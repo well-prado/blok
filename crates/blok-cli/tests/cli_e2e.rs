@@ -536,10 +536,15 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_and_openapi()
     assert!(dir.join("deploy/cloudrun/service.yaml").is_file());
     let fly = std::fs::read_to_string(dir.join("fly.toml")).unwrap();
     assert!(fly.contains("auto_stop_machines = \"stop\""));
+    assert!(fly.contains("kill_timeout = \"30s\""));
     assert!(dir.join("Dockerfile.lambda").is_file());
     let sam = std::fs::read_to_string(dir.join("deploy/aws-lambda/template.yaml")).unwrap();
     assert!(sam.contains("NoEcho: true"));
     assert!(sam.contains("!Ref BlokJwtSecret"));
+    assert!(
+        sam.contains("DATABASE_URL: !Ref DatabaseUrl"),
+        "a function has no disk for SQLite"
+    );
     assert!(!sam.contains("change-me-in-secrets-manager"));
     let azure: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(dir.join("deploy/azure/containerapp.json")).unwrap(),

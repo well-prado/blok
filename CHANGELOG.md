@@ -11,6 +11,14 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`blokctl deploy init --target aws-lambda` writes a function that starts (BLOK-231).** Its template never passed
+  a database, and `serve` cannot open SQLite on a function's read-only disk, so it stopped at boot. The
+  template now asks for `DatabaseUrl`, keeps two connections per function and answers `/` too. CI runs the image
+  under AWS's emulator.
+- `fly.toml` of `blokctl deploy init` gives a stopping machine 30 s for the requests still running, not Fly's 5.
+
 ## [3.0.0-beta.14] — 2026-12-22
 
 BLOK Cloud on servers you own: each app on its own network with its own users, one-off commands, builds
