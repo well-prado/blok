@@ -92,11 +92,13 @@ pub fn host_body(opts: &HostAdd, ssh_key: Option<&str>) -> Result<Value, BlokErr
     }))
 }
 
-/// Creates the host; the answer is the host as the control plane has it (`state: bootstrapping`).
+/// Creates the host; the answer is the host as the control plane has it (`state: bootstrapping`),
+/// out of `{ "host": {..}, "enroll_token", .. }`.
 pub async fn add_host(api: &mut Api, opts: &HostAdd) -> Result<Value, BlokError> {
     let key = ssh_key_text(opts.ssh_key.as_deref())?;
     let body = host_body(opts, key.as_deref())?;
-    api.post("/v1/hosts", &body, "add the host").await
+    let mut answer = api.post("/v1/hosts", &body, "add the host").await?;
+    Ok(answer["host"].take())
 }
 
 /// The hosts list, from either `[..]` or `{ "hosts": [..] }`.

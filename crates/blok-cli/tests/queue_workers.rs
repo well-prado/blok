@@ -340,6 +340,54 @@ async fn a_queue_runs_up_to_its_concurrency_at_once() {
     assert_eq!(Gate::count(&slow.done), 3);
 }
 
+/// CLOUD-221: slots that claim their own next job drain a backlog much longer than the queue's
+/// `concurrency`, run each job once and never go over it; a job queued after the backlog is gone
+/// still runs, and so does a delayed one, which no wake-up announces.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dead_letter_queue_drains_a_backlog_within_its_concurrency() {
+    const JOBS: usize = 100;
+    let store = Arc::new(MemoryStore::new());
+    let clock = Arc::new(FixedClock::new(1_000));
+    let quick = Gate::new("t/quick@1", JOBS + 2);
+    let workflows = [workflow(
+        "t/quick@1",
+        &json!({ "queue": { "name": "q", "concurrency": 3, "deadLetter": true } }),
+    )];
+    let engine = engine(&[h(&quick)], &workflows, &store, &clock);
+    for i in 0..JOBS {
+        enqueue(&store, "q", &format!("j{i}")).await;
+    }
+    let (shutdown, handle) = start(engine, &store, &workflows);
+    let done = |n: usize| {
+        let quick = Arc::clone(&quick);
+        move || Gate::count(&quick.done) == n
+    };
+    assert!(eventually(done(JOBS)).await, "the backlog did not drain");
+
+    enqueue(&store, "q", "after").await;
+    assert!(eventually(done(JOBS + 1)).await, "a later job never ran");
+    let delayed = DispatchItem {
+        id: "delayed".to_owned(),
+        queue: "q".to_owned(),
+        payload: json!({}),
+        run_after_ms: Some(5_000),
+        ..DispatchItem::default()
+    };
+    store.enqueue(&delayed).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(3 * POLL_MS)).await;
+    assert_eq!(Gate::count(&quick.done), JOBS + 1, "ran before it was due");
+    clock.advance_ms(5_000);
+    assert!(eventually(done(JOBS + 2)).await, "a due job never ran");
+
+    shutdown.send(true).unwrap();
+    tokio::time::timeout(BOUND, handle)
+        .await
+        .expect("the workers did not stop")
+        .unwrap();
+    assert_eq!(Gate::count(&quick.started), JOBS + 2, "a job ran twice");
+    assert!(Gate::count(&quick.peak) <= 3, "over its concurrency");
+}
+
 /// The gateway saw a second refund finish while the first was "still waiting" on a queue of
 /// `concurrency` 1. A job whose try fails retryably goes back to the queue ahead of the jobs
 /// behind it: its retry runs before the next job starts, and never two jobs at once, whether its

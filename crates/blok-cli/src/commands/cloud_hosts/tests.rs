@@ -34,15 +34,19 @@ fn answer(method: &Method, path: &str, body: &Value, hit: usize) -> Value {
             { "id": "hst_1", "name": "edge-1", "address": "203.0.113.10", "state": "ready", "roles": ["edge", "worker"] }
         ]}),
         ("POST", "/v1/hosts") => {
-            json!({ "id": "hst_1", "name": body["name"], "state": "bootstrapping" })
+            json!({ "host": { "id": "hst_1", "team_id": "team_me", "name": body["name"], "state": "bootstrapping" },
+                    "enroll_token": null, "enroll_expires_at": null })
         }
         ("GET", "/v1/hosts/hst_1") => {
-            json!({ "id": "hst_1", "state": if hit < 2 { "bootstrapping" } else { "ready" } })
+            json!({ "host": { "id": "hst_1", "state": if hit < 2 { "bootstrapping" } else { "ready" } }, "inventory": null })
         }
         ("GET", "/v1/host-apps/blok-cloud") => {
-            json!({ "name": "blok-cloud", "url": "https://cloud.example.com",
-            "instances": [{ "id": "ins_1", "state": if hit < 2 { "starting" } else { "healthy" } }] })
+            json!({ "app": { "id": "happ_1", "name": "blok-cloud" }, "blueprint": { "id": "bp_1", "instances": [
+                { "id": "ins_1", "state": "running", "health": if hit < 2 { "starting" } else { "healthy" } }] } })
         }
+        ("GET", "/auth/signup") => json!({ "open": true, "first_run": true, "mode": "closed" }),
+        ("POST", "/auth/signup" | "/auth/login") => json!({ "token": "acc_owner" }),
+        ("POST", "/v1/tokens") => json!({ "token": "bkc_made" }),
         ("PATCH", _) => body.clone(),
         ("GET", "/ready") => json!({ "ready": true }),
         _ => json!({ "ok": true }),

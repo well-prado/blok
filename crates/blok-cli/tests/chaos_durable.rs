@@ -122,7 +122,7 @@ async fn start_all(bases: &[String], prefix: &str, runs: usize) -> Vec<(String, 
 }
 
 /// Sends each checkout its `paid` signal while replicas die: on refusal or no answer, again on
-/// the next replica with the same key. Returns the orders whose signal was never accepted.
+/// the next replica with the same key. Returns the orders whose signal was never accepted, with the last answer.
 async fn signal_all(bases: Vec<String>, checkouts: Vec<(String, String)>) -> Vec<String> {
     let bearer = format!("Bearer {}", token());
     let mut refused = Vec::new();
@@ -130,7 +130,7 @@ async fn signal_all(bases: Vec<String>, checkouts: Vec<(String, String)>) -> Vec
         tokio::time::sleep(Duration::from_millis(150)).await;
         let key = format!("psp-evt-{order}");
         let body = json!({ "ref": format!("{order}-paid") });
-        let mut taken = false;
+        let mut last = 0;
         for attempt in 0..40 {
             let base = &bases[(i + attempt) % bases.len()];
             let url = format!("{base}/__blok/api/runs/{run}/signals/paid");
@@ -139,14 +139,14 @@ async fn signal_all(bases: Vec<String>, checkouts: Vec<(String, String)>) -> Vec
                 ("idempotency-key", key.as_str()),
             ];
             let answer = send(&client(), reqwest::Method::POST, &url, &headers, &body).await;
-            if answer.status == 202 {
-                taken = true;
+            last = answer.status;
+            if last == 202 {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
-        if !taken {
-            refused.push(order);
+        if last != 202 {
+            refused.push(format!("{order} (last answer {last})"));
         }
     }
     refused

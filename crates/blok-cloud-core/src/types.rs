@@ -22,6 +22,8 @@ pub struct HostConfig {
     pub firewall: Option<FirewallConfig>,
     #[serde(default)]
     pub builds: Vec<BuildSpec>,
+    #[serde(default)]
+    pub jobs: Vec<JobSpec>,
 }
 
 /// One instance of an app this host runs.
@@ -130,6 +132,23 @@ pub struct GitSource {
     #[serde(rename = "ref")]
     pub git_ref: String,
     pub path: String,
+    /// The repository is private: the agent asks the control plane for a header to fetch it with.
+    #[serde(default)]
+    pub auth: bool,
+}
+
+/// A one-off command of an app (`blokctl cloud run`), with the app's image and environment. It stays
+/// in the config until the control plane has its result; the agent runs an id once.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobSpec {
+    pub id: String,
+    pub app: String,
+    pub image: String,
+    pub argv: Vec<String>,
+    pub cpu: f64,
+    pub mem_mb: u64,
+    pub timeout_secs: u32,
 }
 
 /// What the agent sends on every heartbeat (`POST /agent/v1/heartbeat`).
@@ -146,6 +165,8 @@ pub struct Inventory {
     pub instances: Vec<InstanceStatus>,
     #[serde(default)]
     pub builds: Vec<BuildStatus>,
+    #[serde(default)]
+    pub jobs: Vec<JobStatus>,
     #[serde(default)]
     pub error: Option<String>,
 }
@@ -197,6 +218,7 @@ pub struct BuildStatus {
     pub error: Option<String>,
 }
 
+/// Where a build or a job is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BuildState {
@@ -204,6 +226,29 @@ pub enum BuildState {
     Running,
     Succeeded,
     Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobStatus {
+    pub id: String,
+    /// `succeeded` is exit code 0.
+    pub state: BuildState,
+    #[serde(default)]
+    pub exit_code: Option<i32>,
+    /// The last lines of its output, oldest first.
+    #[serde(default)]
+    pub lines: Vec<OutputLine>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// One line an app or a job wrote.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputLine {
+    pub at: String,
+    pub stream: String,
+    pub text: String,
 }
 
 /// The control plane's answer to a heartbeat.

@@ -9,7 +9,9 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
-use crate::types::{Challenge, EdgeConfig, FirewallConfig, InstanceSpec, Route, WireguardConfig};
+use crate::types::{
+    Challenge, EdgeConfig, FirewallConfig, InstanceSpec, JobSpec, Route, WireguardConfig,
+};
 
 /// The `WireGuard` interface the agent brings up (`wg-quick up blok0`).
 pub const WG_INTERFACE: &str = "blok0";
@@ -22,9 +24,8 @@ pub const CADDY_ADMIN: &str = "unix//var/lib/caddy/admin.sock";
 pub const CADDY_ADMIN_ORIGIN: &str = "localhost";
 /// The `@id` of the config the agent loads: `GET /id/blok` answers 200 while Caddy still holds it.
 pub const CADDY_CONFIG_ID: &str = "blok";
-/// The user every instance runs as (`User=` of its unit), the one `blokctl deploy init` creates in the
-/// image. No service of the host uses it, so the firewall knows an app's packets by it.
-pub const APP_UID: u32 = 10001;
+/// The network of the instances: each has a `/30` of its own in it, told by its port ([`app_subnet`]).
+pub const APPS_CIDR: &str = "10.91.0.0/16";
 /// Where clouds answer a machine's metadata: link-local on all of them, plus Azure's own host address.
 const METADATA_V4: &str = "169.254.0.0/16, 168.63.129.16";
 const METADATA_V6: &str = "fd00:ec2::254";
@@ -111,9 +112,10 @@ fn peer_section(peer: &crate::types::WireguardPeer) -> Result<String, RenderErro
 /// Loopback, established flows and ICMP (IPv6 needs it for neighbour discovery) pass; the public
 /// ports of the config pass from anywhere; everything else only from the mesh CIDR.
 ///
-/// What an app sends ([`APP_UID`]) and what an image build sends (forwarded from its bridge) never
-/// reaches the cloud's metadata service, which would hand out the host's own identity. DNS passes,
-/// since some clouds serve it on the same address, and the host's own services are not touched.
+/// Apps and image builds sit on bridges, so what they send is forwarded. They reach the internet,
+/// and neither another app, the mesh, nor the cloud's metadata service, which would hand out the
+/// host's own identity. DNS passes, since some clouds serve it on the metadata address. New
+/// connections to an app come from the mesh (another host's edge) or from the host itself.
 pub fn nftables(fw: &FirewallConfig) -> Result<String, RenderError> {
     let mesh = check("firewall meshCidr", &fw.mesh_cidr, address)?;
     let family = if mesh.contains(':') { "ip6" } else { "ip" };
@@ -136,24 +138,101 @@ pub fn nftables(fw: &FirewallConfig) -> Result<String, RenderError> {
          \x20   iif \"lo\" accept\n    ct state established,related accept\n    ct state invalid drop\n\
          \x20   meta l4proto {{ icmp, ipv6-icmp }} accept\n{rules}\
          \x20   {family} saddr {mesh} accept\n  }}\n\
-         \x20 chain output {{\n    type filter hook output priority 0; policy accept;\n\
-         \x20   meta skuid {APP_UID} jump metadata\n  }}\n\
          \x20 chain forward {{\n    type filter hook forward priority 0; policy accept;\n\
-         \x20   jump metadata\n  }}\n\
-         \x20 chain metadata {{\n    meta l4proto {{ tcp, udp }} th dport 53 accept\n\
-         \x20   ip daddr {{ {METADATA_V4} }} reject\n    ip6 daddr {METADATA_V6} reject\n  }}\n}}\n"
+         \x20   ct state established,related accept\n\
+         \x20   ip daddr {{ {METADATA_V4} }} meta l4proto {{ tcp, udp }} th dport 53 accept\n\
+         \x20   ip daddr {{ {METADATA_V4} }} reject\n    ip6 daddr {METADATA_V6} reject\n\
+         \x20   iifname != \"{WG_INTERFACE}\" ip daddr {APPS_CIDR} reject\n\
+         \x20   iifname != \"{WG_INTERFACE}\" {family} daddr {mesh} reject\n  }}\n}}\n"
     ))
+}
+
+/// The `/30` of the instance on `port`: gateway `.1`, instance `.2`. The control plane gives every
+/// instance of a host its own port out of 10,000, and 16,384 of these fit in [`APPS_CIDR`].
+pub fn app_subnet(port: u16) -> String {
+    let first = (port % 16_384) * 4;
+    format!("10.91.{}.{}/30", first >> 8, first & 0xff)
+}
+
+/// The Podman network of the instance on `port`.
+pub fn app_network(port: u16) -> String {
+    format!("blok-p{port}")
+}
+
+/// How many jobs may have a network at once ([`job_subnet`]).
+pub const JOB_SLOTS: u16 = 256;
+
+/// The `/30` of a job's network, `slot` below [`JOB_SLOTS`]: past the ones of the instances' ports.
+pub fn job_subnet(slot: u16) -> String {
+    app_subnet(14_000 + slot % JOB_SLOTS)
+}
+
+/// The `podman` arguments that start one job in the background: its own network and users, no
+/// capability, capped CPU and memory. Unlike an instance's ([`quadlet`]) its root is writable, since
+/// `blokctl check` writes schemas into the app's `.blok/`; what it writes goes with the container.
+/// Podman stops it after `timeout_secs`. The container stays after it ends, with its exit code and
+/// output, until the agent removes it.
+pub fn job_args(
+    job: &JobSpec,
+    image: &str,
+    env_file_path: &str,
+) -> Result<Vec<String>, RenderError> {
+    let id = check("job id", &job.id, ident)?;
+    let bad = |what: &'static str, value: String| Err(RenderError { what, value });
+    if !(job.cpu.is_finite() && job.cpu > 0.0) || job.mem_mb == 0 || job.timeout_secs == 0 {
+        return bad(
+            "job limits",
+            format!(
+                "cpu {} memMb {} timeoutSecs {}",
+                job.cpu, job.mem_mb, job.timeout_secs
+            ),
+        );
+    }
+    let Some((program, args)) = job.argv.split_first().filter(|(p, _)| !p.is_empty()) else {
+        return bad("job argv", format!("{:?}", job.argv));
+    };
+    if image.starts_with('-') {
+        return bad("job image", image.to_owned());
+    }
+    let mut out: Vec<String> = ["run", "--detach", "--quiet"].map(str::to_owned).to_vec();
+    out.extend([
+        format!("--name=blok-{id}"),
+        format!("--network=blok-{id}"),
+        format!("--label=blok.job={id}"),
+        format!("--label=blok.app={}", check("job app", &job.app, ident)?),
+        format!(
+            "--env-file={}",
+            check("env file path", env_file_path, path_or_ref)?
+        ),
+        format!("--timeout={}", job.timeout_secs),
+        format!("--cpus={}", job.cpu),
+        format!("--memory={}m", job.mem_mb),
+        "--log-driver=k8s-file".into(),
+        "--log-opt=max-size=10mb".into(),
+        "--userns=auto:size=65536".into(),
+        "--tmpfs=/tmp".into(),
+        "--cap-drop=ALL".into(),
+        "--security-opt=no-new-privileges".into(),
+        format!("--entrypoint={}", serde_json::json!([program])),
+        check("job image", image, path_or_ref)?.to_owned(),
+    ]);
+    out.extend(args.iter().cloned());
+    Ok(out)
 }
 
 /// The Podman Quadlet unit (`/etc/containers/systemd/blok-<id>.container`) of one instance.
 ///
-/// Networking is `Network=host` with `PORT=<port>` (which `blokctl serve` reads): the instance
-/// listens on the host's own port, the firewall lets only the mesh reach it, and an edge on any host
-/// dials `<mesh address>:<port>` as the route's upstreams say. No NAT and no port mapping to keep in
-/// step with the mesh address. It runs as [`APP_UID`] whatever user the image names, so the firewall
-/// can tell an app's traffic from the host's own. The root filesystem is read-only with a tmpfs
+/// The instance has its own network ([`app_network`], which the agent creates) and its own range of
+/// users, so root inside is nobody on the host. It listens on `PORT=<port>` (which `blokctl serve`
+/// reads), published on `bind`, the host's mesh address: an edge on any host dials
+/// `<mesh address>:<port>` as the route's upstreams say. The root filesystem is read-only with a tmpfs
 /// `/tmp`, every capability dropped and no privilege gain; CPU and memory are capped by the config.
-pub fn quadlet(spec: &InstanceSpec, env_file_path: &str) -> Result<String, RenderError> {
+/// After a reboot the mesh address may come up later than the unit, so it retries without a limit.
+pub fn quadlet(
+    spec: &InstanceSpec,
+    bind: &str,
+    env_file_path: &str,
+) -> Result<String, RenderError> {
     let id = check("instance id", &spec.id, ident)?;
     if !(spec.cpu.is_finite() && spec.cpu > 0.0) || spec.mem_mb == 0 {
         return Err(RenderError {
@@ -163,17 +242,20 @@ pub fn quadlet(spec: &InstanceSpec, env_file_path: &str) -> Result<String, Rende
     }
     Ok(format!(
         "# Written by blokctl agent from the control plane's HostConfig. Do not edit.\n\
-         [Unit]\nDescription=BLOK app {app} instance {id} ({release})\n\n\
-         [Container]\nContainerName=blok-{id}\nImage={image}\nNetwork=host\nUser={APP_UID}\n\
+         [Unit]\nDescription=BLOK app {app} instance {id} ({release})\nStartLimitIntervalSec=0\n\n\
+         [Container]\nContainerName=blok-{id}\nImage={image}\nNetwork={net}\n\
+         PublishPort={bind}:{port}:{port}\nUserNS=auto:size=65536\n\
          Environment=PORT={port}\nEnvironmentFile={env}\n\
          Label=blok.instance={id}\nLabel=blok.app={app}\nLabel=blok.release={release}\n\
          PodmanArgs=--cpus={cpu} --memory={mem}m\n\
          ReadOnly=true\nTmpfs=/tmp\nDropCapability=ALL\nNoNewPrivileges=true\n\n\
-         [Service]\nRestart=always\nTimeoutStopSec={STOP_TIMEOUT_SECS}\n\n\
+         [Service]\nRestart=always\nRestartSec=2\nTimeoutStopSec={STOP_TIMEOUT_SECS}\n\n\
          [Install]\nWantedBy=multi-user.target\n",
         app = check("instance app", &spec.app, ident)?,
         release = check("instance release", &spec.release, ident)?,
         image = check("instance image", &spec.image, path_or_ref)?,
+        net = app_network(spec.port),
+        bind = check("instance bind", bind, address)?,
         port = spec.port,
         env = check("env file path", env_file_path, path_or_ref)?,
         cpu = spec.cpu,

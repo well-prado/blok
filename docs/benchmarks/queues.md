@@ -119,19 +119,52 @@ What changed (CLOUD-5):
   until autovacuum reached the table, and at about 2,000 per second from the `ANALYZE` on. This applies to
   queues with `deadLetter`.
 
+## Claiming side by side (CLOUD-221), 2026-12-21
+
+`serve --workers` had one loop per queue that claimed one message at a time, and claimed again after
+every job even when the queue had just been empty. Now, on a queue with `deadLetter`, a claim takes
+as many messages as there are free slots, a claim that found the queue empty is repeated only at a
+wake-up or a poll, and during a backlog each slot claims its own next job. Measured on 3.0.0-beta.12;
+beta.13 also saves a statement per run (BLOK-218), which these numbers do not include.
+
+**With Postgres across a network** this lifts a queue's ceiling, which was one claim per round trip
+whatever its `concurrency`. `serve` reached Postgres through a proxy that made `SELECT 1` take 2.6 ms; 4,000 messages,
+published directly, `BLOK_DB_POOL_MAX=20`, three runs each, before and after in turn:
+
+| `concurrency` | Offered (msg/s) | Before: msg/s | After: msg/s |
+|---|---|---|---|
+| 8 | 1,000 | 279–282 | 282–284 (each job's own round trips are the limit) |
+| 16 | 500 | 337–340, falls behind | 499, p99 21–32 ms |
+| 16 | 1,000 | 337–339 | 616–635 |
+
+**On one machine** (the setup of the table above, 20,000 messages, before and after in turn) it saves
+some CPU, and does not reach the p99 bar at 2,000 msg/s:
+
+| Rate (msg/s) | RabbitMQ p99 (ms) | Before p99 (ms) | After p99 (ms) | CPU per job, before → after |
+|---|---|---|---|---|
+| 1,000 (four runs) | 3.2 | 3.7–4.9 | 3.6–5.8 | 1.87–2.08 → 1.72–1.98 ms |
+| 2,000 (three runs) | 3.2 | 14–96 | 9–33 | 1.49–1.60 → 1.46–1.50 ms |
+
+- **1,000 msg/s: passes** (1.1× to 1.8× RabbitMQ), before and after: no p99 gain shows over the noise.
+- **2,000 msg/s: fails** (3× to 10×; shorter 10,000-message runs went from 6.6 to 269 ms). At
+  1.5 ms of CPU per job the whole machine, producers and Postgres included, is about 75% busy, and
+  any hiccup becomes a queue. RabbitMQ costs 1.25 ms per message there, clients included.
+- **What the rest of the time is:** the record of each job's run. The queue alone (claim and
+  acknowledge, `queue_bench` with its own consumers) gives a p99 of 3.4–3.8 ms at 2,000 msg/s. A
+  build that kept no run record for a workflow without effects gave 3.4–3.8 ms in five runs out of
+  five (1.1× to 1.2×), at 1.0–1.2 ms per job. That is not in BLOK: a job's run is recorded on
+  purpose, so a retry replays its finished steps, and jobs with effects need the record anyway.
+
 What was tried and left out:
 
-- **Claiming several messages in one statement** (`UPDATE … WHERE id = ANY(ARRAY(SELECT … FOR
-  UPDATE SKIP LOCKED LIMIT n))`, one claim for all of a queue's free slots). It measured the same as
-  one claim per slot (2,000 msg/s with `BLOK_DB_POOL_MAX=32`: 1,511–1,536 msg/s without it,
-  1,523 with it; flood 1,444 against 1,419), because a slot frees one job at a time, so it was
-  not kept.
+- **Acknowledging several messages in one statement** (the ones that finish while another
+  acknowledgement is being written go together). No gain at 2,000 msg/s, and 1,950–2,140 msg/s
+  against 2,410–2,620 in a flood.
 - **Deleting acknowledged rows** would make the same id queue again: `queue/enqueue@1` relies on
   the `completed` row to queue an id once. The ranked index already leaves completed rows out
   (`WHERE status <> 'completed'`), so they do not slow the claim.
 
 ## Next steps toward the bars
 
-1. The p99 at 1,000 msg/s and up: find what stalls the slowest jobs (checkpoints and autovacuum share
-   the disk here).
+1. The p99 at 2,000 msg/s: fewer statements for the record of a job's run (see CLOUD-221 above).
 2. Run again on separate machines for the servers and the clients, then publish that table.

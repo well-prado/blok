@@ -9,14 +9,14 @@ use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use blok_cloud_core::types::InstanceSpec;
+use blok_cloud_core::types::{InstanceSpec, JobSpec};
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use tokio::io::{AsyncBufReadExt as _, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
-use super::{ImageStream, Runtime, Stats, now_rfc3339, parse_env_file};
+use super::{ImageStream, JobRun, Runtime, Stats, now_rfc3339, parse_env_file};
 use crate::control::LogLine;
 use crate::{AgentError, Result, check_id};
 
@@ -28,6 +28,7 @@ type LogBuf = Arc<StdMutex<VecDeque<LogLine>>>;
 struct Proc {
     child: Child,
     logs: LogBuf,
+    readers: Vec<tokio::task::JoinHandle<()>>,
 }
 
 /// Runs each instance as a local process.
@@ -38,6 +39,7 @@ pub struct ProcessRuntime {
     stop_timeout: Duration,
     procs: Mutex<HashMap<String, Proc>>,
     exited_logs: Mutex<HashMap<String, LogBuf>>,
+    jobs: Mutex<HashMap<String, (Proc, tokio::time::Instant)>>,
 }
 
 impl ProcessRuntime {
@@ -54,6 +56,7 @@ impl ProcessRuntime {
             stop_timeout: Duration::from_secs(30),
             procs: Mutex::new(HashMap::new()),
             exited_logs: Mutex::new(HashMap::new()),
+            jobs: Mutex::new(HashMap::new()),
         })
     }
 
@@ -83,27 +86,8 @@ impl ProcessRuntime {
         cmd.args(&argv[1..])
             .current_dir(&self.workdir)
             .env("PORT", spec.port.to_string())
-            .env("BLOK_INSTANCE_ID", &spec.id)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        if let Some(file) = env_file {
-            for (k, v) in parse_env_file(&std::fs::read_to_string(file)?) {
-                cmd.env(k, v);
-            }
-        }
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| AgentError::Runtime(format!("{}: {e}", argv[0])))?;
-        let logs: LogBuf = Arc::new(StdMutex::new(VecDeque::new()));
-        if let Some(out) = child.stdout.take() {
-            tokio::spawn(collect(out, "stdout", Arc::clone(&logs)));
-        }
-        if let Some(err) = child.stderr.take() {
-            tokio::spawn(collect(err, "stderr", Arc::clone(&logs)));
-        }
-        Ok(Proc { child, logs })
+            .env("BLOK_INSTANCE_ID", &spec.id);
+        launch(cmd, &argv[0], env_file)
     }
 
     async fn terminate(&self, mut proc: Proc) -> Result<()> {
@@ -118,6 +102,35 @@ impl ProcessRuntime {
         }
         Ok(())
     }
+}
+
+/// Starts `cmd` with the env file's variables, its output collected.
+fn launch(mut cmd: Command, name: &str, env_file: Option<&Path>) -> Result<Proc> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    if let Some(file) = env_file {
+        for (k, v) in parse_env_file(&std::fs::read_to_string(file)?) {
+            cmd.env(k, v);
+        }
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| AgentError::Runtime(format!("{name}: {e}")))?;
+    let logs: LogBuf = Arc::new(StdMutex::new(VecDeque::new()));
+    let mut readers = Vec::new();
+    if let Some(out) = child.stdout.take() {
+        readers.push(tokio::spawn(collect(out, "stdout", Arc::clone(&logs))));
+    }
+    if let Some(err) = child.stderr.take() {
+        readers.push(tokio::spawn(collect(err, "stderr", Arc::clone(&logs))));
+    }
+    Ok(Proc {
+        child,
+        logs,
+        readers,
+    })
 }
 
 async fn collect(stream: impl tokio::io::AsyncRead + Unpin, name: &'static str, logs: LogBuf) {
@@ -178,8 +191,20 @@ impl Runtime for ProcessRuntime {
     }
 
     async fn logs(&self, instance: &str, tail: u32) -> Result<Vec<LogLine>> {
-        let buf = match self.procs.lock().await.get(instance) {
-            Some(p) => Arc::clone(&p.logs),
+        let live = self
+            .procs
+            .lock()
+            .await
+            .get(instance)
+            .map(|p| Arc::clone(&p.logs));
+        let job = self
+            .jobs
+            .lock()
+            .await
+            .get(instance)
+            .map(|(p, _)| Arc::clone(&p.logs));
+        let buf = match live.or(job) {
+            Some(logs) => logs,
             None => match self.exited_logs.lock().await.get(instance) {
                 Some(l) => Arc::clone(l),
                 None => return Ok(Vec::new()),
@@ -202,5 +227,52 @@ impl Runtime for ProcessRuntime {
         Err(AgentError::Runtime(
             "the process runtime keeps no images".into(),
         ))
+    }
+
+    async fn start_job(&self, job: &JobSpec, env_file: &Path) -> Result<()> {
+        check_id("job", &job.id)?;
+        let (program, args) = job
+            .argv
+            .split_first()
+            .ok_or_else(|| AgentError::Invalid("a job needs a command".into()))?;
+        let mut cmd = Command::new(program);
+        cmd.args(args).current_dir(&self.workdir);
+        let proc = launch(cmd, program, Some(env_file))?;
+        let until = tokio::time::Instant::now() + Duration::from_secs(u64::from(job.timeout_secs));
+        self.jobs.lock().await.insert(job.id.clone(), (proc, until));
+        Ok(())
+    }
+
+    async fn job(&self, id: &str) -> Result<Option<JobRun>> {
+        let mut jobs = self.jobs.lock().await;
+        let Some((proc, until)) = jobs.get_mut(id) else {
+            return Ok(None);
+        };
+        let late = tokio::time::Instant::now() >= *until;
+        if late {
+            let _ = proc.child.start_kill();
+        }
+        // It ended once its output was read to the end too.
+        let read = late
+            || proc
+                .readers
+                .iter()
+                .all(tokio::task::JoinHandle::is_finished);
+        Ok(Some(match proc.child.try_wait()? {
+            Some(status) if read => JobRun::Exited(status.code().unwrap_or(137)),
+            _ => JobRun::Running,
+        }))
+    }
+
+    async fn list_jobs(&self) -> Result<Vec<String>> {
+        Ok(self.jobs.lock().await.keys().cloned().collect())
+    }
+
+    async fn remove_job(&self, id: &str) -> Result<()> {
+        let job = self.jobs.lock().await.remove(id);
+        match job {
+            Some((proc, _)) => self.terminate(proc).await,
+            None => Ok(()),
+        }
     }
 }

@@ -45,6 +45,7 @@ where
     assert_lease_conformance(store).await;
     assert_dispatch_conformance(store).await;
     assert_queue_model_2_conformance(store).await;
+    assert_claim_many_conformance(store).await;
     assert_trace_conformance(store).await;
     assert_metadata_conformance(store).await;
 }
@@ -676,6 +677,56 @@ pub async fn assert_queue_model_2_conformance<S: DispatchStore>(store: &S) {
         .unwrap();
     assert_eq!((back.id.as_str(), back.attempts), (id("low").as_str(), 1));
     assert_eq!(store.dead_letters(Some(&queue), 10).await.unwrap().len(), 1);
+}
+
+/// CLOUD-221: a claim of several messages hands them out in the order single claims would, never
+/// more than asked nor one that another worker holds, each claimed for its worker.
+pub async fn assert_claim_many_conformance<S: DispatchStore>(store: &S) {
+    let tag = format!(
+        "{:x}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    );
+    let queue = format!("many-{tag}");
+    for (name, priority, created) in [
+        ("c", 0, 300),
+        ("a", 0, 100),
+        ("top", 5, 400),
+        ("b", 0, 200),
+        ("e", 0, 500),
+        // Same moment as "e": the id decides.
+        ("d", 0, 500),
+    ] {
+        store
+            .enqueue(&DispatchItem {
+                id: format!("{name}-{tag}"),
+                queue: queue.clone(),
+                payload: json!({}),
+                priority,
+                created_at_ms: created,
+                ..DispatchItem::default()
+            })
+            .await
+            .unwrap();
+    }
+    let mut got = Vec::new();
+    for (worker, max, count) in [("w1", 4, 4), ("w2", 4, 2), ("w3", 4, 0)] {
+        let jobs = store
+            .claim_ranked_many(&queue, worker, 10_000, 1_000, max)
+            .await
+            .unwrap();
+        assert_eq!(jobs.len(), count, "{worker}: {jobs:?}");
+        for job in &jobs {
+            assert_eq!(
+                (job.claimed_by.as_deref(), job.attempts, job.lease_until_ms),
+                (Some(worker), 1, Some(11_000))
+            );
+        }
+        got.extend(jobs.into_iter().map(|job| job.id));
+    }
+    let order = ["top", "a", "b", "c", "d", "e"].map(|name| format!("{name}-{tag}"));
+    assert_eq!(got, order);
 }
 
 /// Port 5/6: `TraceStore` records runs + spans and supports filtered queries.
@@ -2721,6 +2772,15 @@ where
             (RunStatus::Waiting, woken),
             "{run_id}"
         );
+        // Once the run has ended: a signal it holds, sent again, was taken; a new one is refused.
+        let done = store
+            .complete_run(&fence, RunStatus::Completed, None, None, 98_550)
+            .await;
+        done.unwrap();
+        let again = store.signal(&target, "go", &json!(1), "s1", 98_560).await;
+        assert_eq!(again.unwrap(), run_id);
+        let new = store.signal(&target, "go", &json!(1), "s9", 98_570).await;
+        assert_eq!(new.unwrap_err().code, blok_engine::CODE_RUN_NOT_FOUND);
     }
     let gone = SignalTarget::Key("no-such-key".to_owned());
     let err = store

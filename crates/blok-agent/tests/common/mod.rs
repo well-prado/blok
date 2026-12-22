@@ -211,6 +211,9 @@ impl Control for FakeControl {
             version: 1,
         })
     }
+    async fn git_auth(&self, _build: &str) -> Result<String> {
+        Ok("Authorization: Basic Zm9yLXRlc3Rz".into())
+    }
     async fn post_logs(&self, id: &str, lines: &[LogLine]) -> Result<()> {
         self.logs
             .lock()

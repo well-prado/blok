@@ -413,7 +413,17 @@ impl RunJournal for MemoryStore {
                 }
         });
         let Some(run) = found else {
-            return Err(target.not_found());
+            // A signal the run took before it ended, sent again: it was taken (BLOK-224).
+            return match target {
+                SignalTarget::Run(id)
+                    if st
+                        .signals
+                        .contains_key(&(id.clone(), dedupe_key.to_owned())) =>
+                {
+                    Ok(id.clone())
+                }
+                _ => Err(target.not_found()),
+            };
         };
         let run_id = run.run_id.clone();
         let fresh = !st
