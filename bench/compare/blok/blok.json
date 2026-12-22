@@ -1,1 +1,8 @@
-{ "name": "compare", "version": "0.1.0", "blok": "3.0.0-beta.11", "runtimes": {} }
+{
+  "name": "compare",
+  "version": "0.1.0",
+  "blok": "3.0.0-beta.14",
+  "runtimes": {
+    "enabled": {}
+  }
+}

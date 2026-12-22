@@ -1,12 +1,12 @@
 {
   "name": "@blok/mail",
   "slug": "mail",
-  "version": "1.2.0",
+  "version": "1.4.0",
   "adapter": "resend",
   "files": {
-    "nodes/v1/mail/send/send.contract.json": "sha256:0755cd0544b5ed3ab882ddf1d27d09dfb0393aa32b9dff205e454f180a3fabc7",
-    "nodes/v1/mail/send/send.mjs": "sha256:e77cbac18b473dc8ce90a036715321a14e0a1074c0c93acc92402a2dc877fc9c",
-    "nodes/v1/mail/send/send.test.json": "sha256:493c2c1a3481f79ba0071a220cfd95428ec068b4eef6cbed3f4423390d83674e",
-    "workflows/v1/mail/send/send.json": "sha256:1866dd06b81546fdb485b8afb42ebd6be43ab7c611a4af964648bef4817607cd"
+    "nodes/v1/mail/send/send.contract.json": "sha256:da79fd363903d26465be05412082a4ee65d130040d5ffcaf9d53fd95f812087e",
+    "nodes/v1/mail/send/send.mjs": "sha256:3b928fd9b09e71cd0c735568370f5bf6614fff3ed1283234ef675f0d44b6ce69",
+    "nodes/v1/mail/send/send.test.json": "sha256:27d7e7f82296ba271ed637e1cd58d3e17abd5088c49773b69fa6370679b4f250",
+    "workflows/v1/mail/send/send.json": "sha256:24f244a6dd570f35536924120d5a00b6c84f4e21897d187549d5a247a0fc4c09"
   }
 }
