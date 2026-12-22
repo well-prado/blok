@@ -11,6 +11,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.17] — 2026-12-22
+
+Deploying to BLOK Cloud without a sign-in now says to log in first, in place of an Azure error, and `cloud logs` reads
+the panel.
+
 ### Changed
 
 - **`blokctl cloud deploy` and `cloud logs` go through the panel unless `--direct` (BLOK-234).** Without a sign-in,
@@ -2200,7 +2205,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.16...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.17...HEAD
+[3.0.0-beta.17]: https://github.com/well-prado/blok/compare/v3.0.0-beta.16...v3.0.0-beta.17
 [3.0.0-beta.16]: https://github.com/well-prado/blok/compare/v3.0.0-beta.15...v3.0.0-beta.16
 [3.0.0-beta.15]: https://github.com/well-prado/blok/compare/v3.0.0-beta.14...v3.0.0-beta.15
 [3.0.0-beta.14]: https://github.com/well-prado/blok/compare/v3.0.0-beta.13...v3.0.0-beta.14
