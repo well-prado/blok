@@ -235,6 +235,8 @@ pub fn job_args(
 /// reads), published on `bind`, the host's mesh address: an edge on any host dials
 /// `<mesh address>:<port>` as the route's upstreams say. The root filesystem is read-only with a tmpfs
 /// `/tmp`, every capability dropped and no privilege gain; CPU and memory are capped by the config.
+/// A `VOLUME` of the image is in that memory too: Podman's default is a folder on the host's disk with
+/// no limit, which goes with the container all the same.
 /// After a reboot the mesh address may come up later than the unit, so it retries without a limit.
 pub fn quadlet(
     spec: &InstanceSpec,
@@ -255,7 +257,7 @@ pub fn quadlet(
          PublishPort={bind}:{port}:{port}\nUserNS=auto:size=65536\n\
          Environment=PORT={port}\nEnvironmentFile={env}\n\
          Label=blok.instance={id}\nLabel=blok.app={app}\nLabel=blok.release={release}\n\
-         PodmanArgs=--cpus={cpu} --memory={mem}m\n\
+         PodmanArgs=--cpus={cpu} --memory={mem}m --image-volume=tmpfs\n\
          ReadOnly=true\nTmpfs=/tmp\nDropCapability=ALL\nNoNewPrivileges=true\n\n\
          [Service]\nRestart=always\nRestartSec=2\nTimeoutStopSec={STOP_TIMEOUT_SECS}\n\n\
          [Install]\nWantedBy=multi-user.target\n",

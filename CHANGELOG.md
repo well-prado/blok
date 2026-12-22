@@ -18,6 +18,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   1 GiB, and `blokctl agent` stops a command once all it wrote is past 1 GiB or 200,000 files, with that
   reason in its result. It looks about five times a second, so a fast disk can take some more before the
   stop. A `VOLUME` of the image lives in the command's memory, inside its cap.
+- **An app whose image declares a `VOLUME` can no longer fill a server's disk (CLOUD-233).** On your own
+  hosts Podman gave each one a folder on the host's disk with no limit. It now lives in the instance's
+  memory, inside its cap. As before, what is written there goes when the instance is replaced.
 
 ## [3.0.0-beta.14] — 2026-12-22
 

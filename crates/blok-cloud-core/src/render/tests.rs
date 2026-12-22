@@ -109,7 +109,7 @@ fn quadlet_golden() -> Result<(), RenderError> {
          Network=blok-p20001\nPublishPort=10.90.0.1:20001:20001\n\
          UserNS=auto:size=65536\nEnvironment=PORT=20001\nEnvironmentFile=/run/blok-agent/env/ins_9f2.env\n\
          Label=blok.instance=ins_9f2\nLabel=blok.app=app_shop\nLabel=blok.release=rel_12\n\
-         PodmanArgs=--cpus=0.5 --memory=512m\n\
+         PodmanArgs=--cpus=0.5 --memory=512m --image-volume=tmpfs\n\
          ReadOnly=true\nTmpfs=/tmp\nDropCapability=ALL\nNoNewPrivileges=true\n\n\
          [Service]\nRestart=always\nRestartSec=2\nTimeoutStopSec=40\n\n\
          [Install]\nWantedBy=multi-user.target\n"
