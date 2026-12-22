@@ -305,7 +305,7 @@ fn job_args_golden() {
         args.join(" "),
         "run --detach --quiet --name=blok-job_1 --network=blok-job_1 --label=blok.job=job_1 \
          --label=blok.app=ca-shop --env-file=/run/blok-agent/jobs/job_1.env --timeout=1800 \
-         --cpus=0.5 --memory=512m --log-driver=k8s-file --log-opt=max-size=10mb --userns=auto:size=65536 --read-only --tmpfs=/tmp --cap-drop=ALL \
+         --cpus=0.5 --memory=512m --log-driver=k8s-file --log-opt=max-size=10mb --userns=auto:size=65536 --tmpfs=/tmp --cap-drop=ALL \
          --security-opt=no-new-privileges --entrypoint=[\"blokctl\"] sha256:4f run --input {\"a b\": 1}"
     );
     assert!(job_args(&job, "--privileged", env).is_err());
