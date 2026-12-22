@@ -11,6 +11,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.19] — 2026-12-22
+
+A request header an app names in `"neverStore"` never reaches the database, not even while its run is open: apps that
+take a card in a header should take this release. A statement that meets a locked table on Postgres waits for it.
+
 ### Security
 
 - **blok.json `"neverStore": ["x-card-secret"]`: request headers no run stores, not even while it is open (BLOK-238).**
@@ -2272,7 +2277,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.18...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.19...HEAD
+[3.0.0-beta.19]: https://github.com/well-prado/blok/compare/v3.0.0-beta.18...v3.0.0-beta.19
 [3.0.0-beta.18]: https://github.com/well-prado/blok/compare/v3.0.0-beta.17...v3.0.0-beta.18
 [3.0.0-beta.17]: https://github.com/well-prado/blok/compare/v3.0.0-beta.16...v3.0.0-beta.17
 [3.0.0-beta.16]: https://github.com/well-prado/blok/compare/v3.0.0-beta.15...v3.0.0-beta.16
