@@ -61,6 +61,9 @@ pub struct ServerConfig {
     /// The secret the edge is about to send instead (`BLOK_ORIGIN_SECRET_NEXT`), taken as well while
     /// `origin_secret` is rotated. Alone it locks nothing.
     pub origin_secret_next: Option<Secret>,
+    /// The deploy this process is (`BLOK_DEPLOY_ID`, set by the platform): every response names it in
+    /// `x-blok-deploy`, so an edge does not have to guess which one answered.
+    pub deploy_id: Option<String>,
     /// `blokctl dev`: cookies drop `Secure`, which a browser that does not count
     /// `http://localhost` as secure (Safari) would refuse, losing the session and flash.
     pub plain_http_cookies: bool,
@@ -86,6 +89,7 @@ impl Default for ServerConfig {
             security_headers: false,
             origin_secret: None,
             origin_secret_next: None,
+            deploy_id: None,
             plain_http_cookies: false,
             protection: None,
         }
@@ -451,6 +455,11 @@ impl BlokServerBuilder {
         Edge {
             origin_secrets: self.config.origin_secrets(),
             security_headers: self.config.security_headers,
+            deploy_id: self
+                .config
+                .deploy_id
+                .as_deref()
+                .and_then(operator::deploy_header),
             protection: self.config.protection.clone(),
             plain_http_cookies: self.config.plain_http_cookies,
         }
@@ -655,13 +664,14 @@ struct Edge {
     /// What the edge may send; empty when the app is not behind one.
     origin_secrets: Vec<Secret>,
     security_headers: bool,
+    deploy_id: Option<axum::http::HeaderValue>,
     protection: Option<crate::protection::Protection>,
     /// `blokctl dev`: drop `Secure` from the cookies set (see `operator::plain_http_cookies`).
     plain_http_cookies: bool,
 }
 
-/// The deployment protection (inside), the origin lock, and the security headers (outside, so a
-/// refusal carries them too).
+/// The deployment protection (inside), the origin lock, the security headers and the deploy's name
+/// (outside, so a refusal carries them too).
 fn with_edge(router: Router, edge: Edge) -> Router {
     let protected = match edge.protection {
         Some(p) => router.layer(middleware::from_fn_with_state(
@@ -674,6 +684,10 @@ fn with_edge(router: Router, edge: Edge) -> Router {
         with_origin_lock(protected, edge.origin_secrets),
         edge.security_headers,
     );
+    let router = match edge.deploy_id {
+        Some(id) => router.layer(middleware::from_fn_with_state(id, operator::name_deploy)),
+        None => router,
+    };
     let router = if edge.plain_http_cookies {
         router.layer(middleware::from_fn(operator::plain_http_cookies))
     } else {
