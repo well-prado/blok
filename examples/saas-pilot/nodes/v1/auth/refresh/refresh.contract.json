@@ -18,6 +18,7 @@
     "additionalProperties": false
   },
   "errors": ["invalid_refresh_token"],
+  "keepsWrites": ["invalid_refresh_token"],
   "effects": ["db"],
   "connections": {
     "jwt": { "provider": "jwt", "optional": true }
