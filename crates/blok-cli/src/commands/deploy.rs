@@ -1032,7 +1032,10 @@ fn render_cloudrun_yaml(slug: &str, image: &str, min: u8) -> String {
 fn render_fly_toml(slug: &str, min: u8) -> String {
     format!(
         "app = \"{slug}\"\n\
-         primary_region = \"gru\"\n\n\
+         primary_region = \"gru\"\n\
+         # Fly gives a stopping machine 5 s by default: too short for a request still running\n\
+         kill_signal = \"SIGTERM\"\n\
+         kill_timeout = \"30s\"\n\n\
          [http_service]\n\
          \x20 internal_port = 8080\n\
          \x20 force_https = true\n\
@@ -1058,7 +1061,12 @@ fn render_sam_template(slug: &str) -> String {
          \x20   Type: String\n\
          \x20   NoEcho: true\n\
          \x20   MinLength: 16\n\
-         \x20   Description: HS256 JWT signing secret (inject from AWS Secrets Manager)\n\n\
+         \x20   Description: HS256 JWT signing secret (inject from AWS Secrets Manager)\n\
+         \x20 DatabaseUrl:\n\
+         \x20   Type: String\n\
+         \x20   NoEcho: true\n\
+         \x20   AllowedPattern: \"postgres(ql)?://.+\"\n\
+         \x20   Description: Postgres of the app. Required, a function's disk is read-only and SQLite cannot open on it\n\n\
          Resources:\n\
          \x20 BlokApiFunction:\n\
          \x20   Type: AWS::Serverless::Function\n\
@@ -1072,12 +1080,13 @@ fn render_sam_template(slug: &str) -> String {
          \x20     Environment:\n\
          \x20       Variables:\n\
          \x20         BLOK_JWT_SECRET: !Ref BlokJwtSecret\n\
+         \x20         DATABASE_URL: !Ref DatabaseUrl\n\
+         \x20         # A function answers one request at a time, and many of them share the database\n\
+         \x20         BLOK_DB_POOL_MAX: \"2\"\n\
          \x20     Events:\n\
+         \x20       # Every method and path, / included\n\
          \x20       HttpRoot:\n\
          \x20         Type: HttpApi\n\
-         \x20         Properties:\n\
-         \x20           Path: /{{proxy+}}\n\
-         \x20           Method: ANY\n\
          \x20   Metadata:\n\
          \x20     Dockerfile: Dockerfile.lambda\n\
          \x20     DockerContext: ../..\n"
