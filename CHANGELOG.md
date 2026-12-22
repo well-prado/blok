@@ -11,6 +11,13 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **The app decides who may use a realtime channel (BLOK-233).** blok.json `"realtime": { "authorize": { "page:":
+  "pages/channel@1" } }` gives the channels of a prefix to a node that gets `{ channel, caller }`, only reads, and
+  returns `{ read, write }`. It holds for WebSocket, SSE, publish, presence and the list of channels; without a
+  rule they stay open as before. New guide: `docs/guides/realtime.md`.
+
 ## [3.0.0-beta.14] — 2026-12-22
 
 BLOK Cloud on servers you own: each app on its own network with its own users, one-off commands, builds

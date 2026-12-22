@@ -65,6 +65,7 @@ The project's manifest at its root: its name, the BLOK release it is on, its run
 | `observability.stackTier` | `"lite"` \| `"full"` |  | The tier of the stack module. |
 | `providers` | map of string |  | Which node runs each family interface a step names (ADR 0045): { "email/send@1": "resend/send-email@1" }. |
 | `realtime` | object |  | The realtime rooms (/__blok/realtime/*). |
+| `realtime.authorize` | map of string |  | Who may use a channel, by the prefix of its name (the longest that fits decides): { "page:": "pages/channel@1" }. A channel no prefix fits is open to every caller; a user: or tenant: channel stays its owner's alone. |
 | `realtime.backplane` | `"local"` \| `"postgres"` |  | How rooms reach other replicas: local (default) keeps each replica's events to itself; postgres sends them through the project database's LISTEN/NOTIFY (an event of 8000 bytes or more stays local), so a message published on one replica reaches every replica's subscribers (BLOK-137). |
 | `redact` | array of string |  | Key names the logs and the Studio run API hide, besides password, token, cardNumber and the other defaults (ADR 0030); matched at any depth, ignoring case, _ and -. |
 | `retention` | object |  | How long serve --workers keeps finished runs, their traces and unused plans (ADR 0029); BLOK_RETENTION_AGE wins. |

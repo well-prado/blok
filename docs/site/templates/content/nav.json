@@ -42,6 +42,11 @@
         "title": "The project database: migrations, queries, `ctx.sql` and transactions"
       },
       {
+        "href": "/docs/guides-realtime",
+        "slug": "guides-realtime",
+        "title": "Realtime: channels, presence and who may use them"
+      },
+      {
         "href": "/docs/guides-query-builders",
         "slug": "guides-query-builders",
         "title": "Your own query builder, through `ctx.sql`"
