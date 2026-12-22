@@ -159,6 +159,7 @@ pub struct BlokServerBuilder {
     authenticator: Option<Arc<dyn Authenticator>>,
     clock: Arc<dyn Clock>,
     log: Arc<dyn Logger>,
+    log_refusals: bool,
     trace_store: Option<Arc<dyn TraceStore>>,
     metadata_store: Option<Arc<dyn StudioMetadataStore>>,
     journal: Option<Arc<dyn RunJournal>>,
@@ -205,6 +206,7 @@ impl BlokServerBuilder {
             authenticator: None,
             clock: Arc::new(SystemClock),
             log: Arc::new(NoopLogger),
+            log_refusals: false,
             trace_store: None,
             metadata_store: None,
             journal: None,
@@ -288,6 +290,13 @@ impl BlokServerBuilder {
         self
     }
 
+    /// One log line for each HTTP request answered with 4xx or 5xx (`obs add logging`).
+    #[must_use]
+    pub fn log_refusals(mut self, on: bool) -> Self {
+        self.log_refusals = on;
+        self
+    }
+
     pub fn logger(mut self, log: Arc<dyn Logger>) -> Self {
         self.log = log;
         self
@@ -353,6 +362,7 @@ impl BlokServerBuilder {
             authenticator: self.authenticator.clone(),
             clock: Arc::clone(&self.clock),
             log: self.engine.redact_log(Arc::clone(&self.log)),
+            log_refusals: self.log_refusals,
             idempotency: self.http_idempotency.clone(),
             runs: self.journal.clone(),
             inertia: self.inertia.clone(),

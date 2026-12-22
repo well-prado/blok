@@ -24,6 +24,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **Contract `"keepsWrites": ["invalid_code"]`:** declared errors after which what the step wrote with `ctx.sql` is
   kept. Every other error still rolls it back. `blokctl check` warns (`kept-writes`) when such a step sits in a
   `transaction` block, which would roll it back.
+- **The `logging` module writes a line for each refused request (CLOUD-245).** With `blokctl obs add logging`, a
+  workflow route that answers 4xx or 5xx logs the route as declared, the status, the error's code, the signed-in
+  caller and the workflow, so a sign-in, a body or a limit that was refused before any run leaves a trace. The real
+  path, the message, the headers and the body are never written.
 
 ### Changed
 
