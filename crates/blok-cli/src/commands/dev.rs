@@ -301,7 +301,9 @@ impl ServerParts {
             .dispatch_store(Arc::clone(&self.stores.dispatch))
             .http_idempotency(Arc::clone(&self.stores.sql) as Arc<dyn blok_http::IdempotencyKeys>)
             .realtime_hub(Arc::clone(&self.realtime_hub));
-        builder = builder.logger(Arc::clone(&self.obs.logger));
+        builder = builder
+            .logger(Arc::clone(&self.obs.logger))
+            .log_refusals(self.obs.log_refusals);
         if let Some(reg) = &self.obs.metrics {
             builder = builder.metrics_registry(Arc::clone(reg));
         }
