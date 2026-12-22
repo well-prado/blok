@@ -4,8 +4,9 @@
 mod podman;
 mod process;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use blok_cloud_core::types::{InstanceSpec, JobSpec};
@@ -64,6 +65,11 @@ pub trait Runtime: Send + Sync {
     /// The image of `digest` as a `podman save` archive, for a peer.
     async fn save_image(&self, digest: &str) -> Result<ImageStream>;
 
+    /// Deletes the images of apps that `keep` (digests and names) does not name and no container uses.
+    async fn remove_images(&self, _keep: &BTreeSet<String>) -> Result<()> {
+        Ok(())
+    }
+
     /// Starts a one-off command and answers once it runs; its output is read with [`Self::logs`].
     async fn start_job(&self, _job: &JobSpec, _env_file: &Path) -> Result<()> {
         no_jobs()
@@ -71,6 +77,12 @@ pub trait Runtime: Send + Sync {
     /// Where the job is; `None` when this runtime was never given it (or removed it).
     async fn job(&self, _id: &str) -> Result<Option<JobRun>> {
         no_jobs()
+    }
+    /// Watches the running job's disk for `time` and kills it once it wrote more than a job may;
+    /// whether it did.
+    async fn cap_job_disk(&self, _id: &str, time: Duration) -> Result<bool> {
+        tokio::time::sleep(time).await;
+        Ok(false)
     }
     /// The jobs this runtime holds, ended ones included.
     async fn list_jobs(&self) -> Result<Vec<String>> {

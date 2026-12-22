@@ -26,15 +26,17 @@ pub fn edge_v1() -> Value {
                 json!({
                     "https": string("The TLS listener, certificates chosen by SNI."),
                     "http": string("The plain listener: redirects to https (308) when there is an https listener, except /.well-known/acme-challenge/; proxies when there is none, and a route with redirectHttp false."),
-                    "admin": string("The operator endpoint (GET /status, GET /load): unix:<socket> (relative to this file, opened by its owner only), or host:port on loopback, unless BLOK_EDGE_ADMIN_TOKEN is set (then a bearer token is required).")
+                    "admin": string("The operator endpoint (GET /status, GET /load, POST /reload): unix:<socket> (relative to this file, opened by its owner only), or host:port on loopback, unless BLOK_EDGE_ADMIN_TOKEN is set (then a bearer token is required).")
                 }),
                 &[],
             ),
             "routes": { "type": "array", "items": route(), "description": "The apps the edge serves, each by its hostnames. An empty list answers 421 to every host." },
             "certs": certs(),
+            "skipBadCerts": { "type": "boolean", "description": "Leaves out a certificate that fails its checks, or whose files are missing, and serves the rest, instead of refusing the file (false when absent). A host left with no certificate is proxied on the http listener, not redirected; of two certificates for one host, the one that expires last is served. GET /status lists what was left out." },
             "acme": acme(),
             "challenges": challenges(),
             "drainTimeout": duration("How long a stopping edge (SIGTERM) lets requests in flight finish: 30s when absent."),
+            "responseTimeout": duration("Longest wait for an app to start its answer, then 504: 1m when absent. A body being streamed has no limit. Changes on the next start."),
             "trustedProxies": strings("Addresses of load balancers in front of the edge whose X-Forwarded-For chain is kept.")
         }),
     );
@@ -46,11 +48,12 @@ fn route() -> Value {
         "One app: the hostnames it answers and where its requests go.",
         json!({
             "hosts": strings("Hostnames routed to this app (exact names)."),
-            "upstreams": strings("The app's listeners as host:port, used in round robin; one that refuses connections is skipped for a while."),
+            "upstreams": strings("The app's listeners as host:port, used in round robin; one that refuses connections is skipped for a while and its request goes to the next. An empty list is an app with nothing running: 503."),
             "static": static_files(),
             "maxRequestBody": max_body(),
             "compress": compress(),
-            "redirectHttp": { "type": "boolean", "description": "Whether the plain listener sends this app to https (true when absent). false proxies it, for a host that has no certificate yet." }
+            "redirectHttp": { "type": "boolean", "description": "Whether the plain listener sends this app to https (true when absent). false proxies it, for a host that has no certificate yet." },
+            "retryFor": duration("How long a request keeps trying when every upstream refuses the connection, as while an app starts again: one round and then 502 when absent.")
         }),
         &["hosts"],
     )

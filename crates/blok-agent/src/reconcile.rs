@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use blok_cloud_core::types::{
-    EdgeConfig, FirewallConfig, HostConfig, InstanceSpec, InstanceState, InstanceStatus,
+    CertRef, EdgeConfig, FirewallConfig, HostConfig, InstanceSpec, InstanceState, InstanceStatus,
     InstanceTarget, WireguardConfig,
 };
 use tokio::sync::{Mutex, watch};
@@ -21,7 +21,8 @@ use crate::edge::Edge;
 use crate::mesh::Mesh;
 use crate::render::EdgeCert;
 use crate::runtime::{Runtime, render_env_file};
-use crate::{Result, note};
+use crate::saved::{Saved, cert_name, env_name};
+use crate::{AgentError, Result, note};
 
 /// How the reconciler runs.
 #[derive(Debug, Clone)]
@@ -68,8 +69,12 @@ struct State {
     certs: HashMap<String, (u64, EdgeCert)>,
     edge_applied: Option<(EdgeConfig, Vec<(String, u64)>)>,
     mesh_applied: Option<(Option<WireguardConfig>, Option<FirewallConfig>)>,
+    /// What the last deletion of old images kept.
+    images_kept: Option<BTreeSet<String>>,
     generation: u64,
     errors: Vec<String>,
+    /// The control plane did not answer in this pass: the rest of it does not wait for it again.
+    away: bool,
 }
 
 /// Drives one host toward its config.
@@ -80,6 +85,7 @@ pub struct Reconciler {
     control: Arc<dyn Control>,
     opts: ReconcilerOptions,
     http: reqwest::Client,
+    saved: Option<Saved>,
     state: Mutex<State>,
 }
 
@@ -121,8 +127,63 @@ impl Reconciler {
             control,
             opts,
             http,
+            saved: None,
             state: Mutex::new(State::default()),
         })
+    }
+
+    /// Keeps sealed copies in `saved`, to start apps while the control plane is away.
+    #[must_use]
+    pub fn with_saved(mut self, saved: Saved) -> Self {
+        self.saved = Some(saved);
+        self
+    }
+
+    /// What `fetch` gives, or the copy kept of it ([`Saved::or_saved`]).
+    async fn or_saved<T>(
+        &self,
+        away: &mut bool,
+        name: &str,
+        fetch: impl Future<Output = Result<T>> + Send,
+    ) -> Result<T>
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync,
+    {
+        let fetched = if *away {
+            Err(AgentError::Unreachable("it did not answer just now".into()))
+        } else {
+            fetch.await
+        };
+        *away |= matches!(fetched, Err(AgentError::Unreachable(_)));
+        match &self.saved {
+            Some(saved) => saved.or_saved(name, fetched).await,
+            None => fetched,
+        }
+    }
+
+    /// Drops the copies this config no longer needs.
+    fn retain_saved(&self, cfg: &HostConfig, errors: &mut Vec<String>) {
+        let Some(saved) = &self.saved else { return };
+        let envs = cfg.instances.iter().map(|s| env_name(&s.id, s.env_version));
+        let certs = cfg.edge.certs.iter().map(|c| cert_name(&c.id, c.version));
+        if let Err(e) = saved.retain(&envs.chain(certs).collect()) {
+            errors.push(format!("saved copies: {e}"));
+        }
+    }
+
+    /// Deletes the app images this config no longer needs, once per config; not in a pass where
+    /// something failed, which may still need one of them.
+    async fn remove_images(&self, st: &mut State, cfg: &HostConfig, errors: &mut Vec<String>) {
+        let Some(keep) = cfg.images_in_use() else {
+            return;
+        };
+        if !errors.is_empty() || st.images_kept.as_ref() == Some(&keep) {
+            return;
+        }
+        match self.runtime.remove_images(&keep).await {
+            Ok(()) => st.images_kept = Some(keep),
+            Err(e) => errors.push(format!("old images: {e}")),
+        }
     }
 
     /// The runtime (log requests read it).
@@ -135,12 +196,15 @@ impl Reconciler {
     pub async fn reconcile(&self, cfg: &HostConfig) {
         let mut st = self.state.lock().await;
         let mut errors = Vec::new();
+        st.away = false;
         self.apply_mesh(&mut st, cfg, &mut errors).await;
         self.ensure_running(&mut st, cfg, &mut errors).await;
         self.probe(&mut st).await;
         self.apply_edge(&mut st, cfg, &mut errors).await;
         self.drain(&mut st, cfg, &mut errors).await;
         self.remove_absent(&mut st, cfg, &mut errors).await;
+        self.retain_saved(cfg, &mut errors);
+        self.remove_images(&mut st, cfg, &mut errors).await;
         if st.generation != cfg.generation {
             note(&format!("applied generation {}", cfg.generation));
         }
@@ -224,7 +288,7 @@ impl Reconciler {
             if restart {
                 note(&format!("restarting {} ({})", spec.id, spec.release));
             }
-            let running = match self.start_instance(spec).await {
+            let running = match self.start_instance(&mut st.away, spec).await {
                 Ok(()) => true,
                 Err(e) => {
                     errors.push(format!("start {}: {e}", spec.id));
@@ -243,9 +307,11 @@ impl Reconciler {
         }
     }
 
-    async fn start_instance(&self, spec: &InstanceSpec) -> Result<()> {
+    async fn start_instance(&self, away: &mut bool, spec: &InstanceSpec) -> Result<()> {
         crate::check_id("instance", &spec.id)?;
-        let env = self.control.instance_env(&spec.id).await?;
+        let name = env_name(&spec.id, spec.env_version);
+        let fetch = self.control.instance_env(&spec.id);
+        let env = self.or_saved(away, &name, fetch).await?;
         let file = self.opts.env_dir.join(format!("{}.env", spec.id));
         crate::fsutil::private_dir(&self.opts.env_dir)?;
         crate::fsutil::write_secret(&file, render_env_file(&env)?.as_bytes())?;
@@ -324,7 +390,7 @@ impl Reconciler {
             {
                 continue;
             }
-            match self.fetch_cert(&cert.id, &cert.hostnames).await {
+            match self.fetch_cert(&mut st.away, cert).await {
                 Ok(ec) => {
                     st.certs.insert(cert.id.clone(), (cert.version, ec));
                 }
@@ -334,9 +400,11 @@ impl Reconciler {
     }
 
     /// Fetches a certificate and writes its chain and key `0600` (never into the ledger).
-    async fn fetch_cert(&self, id: &str, hostnames: &[String]) -> Result<EdgeCert> {
+    async fn fetch_cert(&self, away: &mut bool, cert: &CertRef) -> Result<EdgeCert> {
+        let id = &cert.id;
         crate::check_id("cert", id)?;
-        let bundle = self.control.cert(id).await?;
+        let name = cert_name(id, cert.version);
+        let bundle = self.or_saved(away, &name, self.control.cert(id)).await?;
         crate::fsutil::private_dir(&self.opts.cert_dir)?;
         let chain_file = self.opts.cert_dir.join(format!("{id}.crt.pem"));
         let key_file = self.opts.cert_dir.join(format!("{id}.key.pem"));
@@ -344,7 +412,7 @@ impl Reconciler {
         crate::fsutil::write_secret(&key_file, bundle.key_pem.as_bytes())?;
         Ok(EdgeCert {
             id: id.to_owned(),
-            hostnames: hostnames.to_vec(),
+            hostnames: cert.hostnames.clone(),
             chain_file,
             key_file,
         })
@@ -361,11 +429,15 @@ impl Reconciler {
         versions.sort();
         let want = (edge, versions);
         if st.edge_applied.as_ref() == Some(&want) && self.edge.holds_config().await {
+            errors.extend(self.edge.problems());
             return;
         }
         let certs: Vec<EdgeCert> = st.certs.values().map(|(_, c)| c.clone()).collect();
         match self.edge.apply(&want.0, &certs).await {
-            Ok(()) => st.edge_applied = Some(want),
+            Ok(()) => {
+                st.edge_applied = Some(want);
+                errors.extend(self.edge.problems());
+            }
             Err(e) => errors.push(format!("edge: {e}")),
         }
     }

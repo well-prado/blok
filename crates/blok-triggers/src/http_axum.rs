@@ -58,17 +58,43 @@ impl Default for AxumHttpConfig {
 #[derive(Clone)]
 struct RouteState {
     binding: Arc<HttpBinding>,
+    /// The path's own parameter names, in order: the router may hold the path under another
+    /// route's names (see [`build_http_router`]).
+    params: Arc<[String]>,
     engine: Arc<Engine>,
     config: AxumHttpConfig,
 }
 
+/// Splits a path into its shape, each parameter's name left out, and those names in order.
+/// Two paths of one shape answer the same URLs: `/orders/:id` and `/orders/:order_id`.
+#[must_use]
+pub fn path_shape(path: &str) -> (String, Vec<String>) {
+    let mut names = Vec::new();
+    let segments: Vec<&str> = path
+        .split('/')
+        .map(|segment| match segment.find([':', '*']) {
+            Some(at) => {
+                names.push(segment[at + 1..].to_owned());
+                &segment[..=at]
+            }
+            None => segment,
+        })
+        .collect();
+    (segments.join("/"), names)
+}
+
 /// Builds an `axum::Router` from validated `HttpBinding`s.
+///
+/// The router refuses (panics on) a second path of the same shape with other parameter names, so
+/// such routes, one per method, share the first one's path and each reads its parameters by its
+/// own names.
 pub fn build_http_router(
     bindings: Vec<HttpBinding>,
     engine: &Arc<Engine>,
     config: &AxumHttpConfig,
 ) -> Router {
     let mut router = Router::new();
+    let mut registered: HashMap<String, String> = HashMap::new();
     for binding in bindings {
         let clean_path = {
             let trimmed = binding.path.trim_end_matches('/');
@@ -78,9 +104,12 @@ pub fn build_http_router(
                 trimmed.to_owned()
             }
         };
+        let (shape, params) = path_shape(&clean_path);
+        let clean_path = registered.entry(shape).or_insert(clean_path).clone();
         let method = binding.method;
         let state = RouteState {
             binding: Arc::new(binding),
+            params: params.into(),
             engine: Arc::clone(engine),
             config: config.clone(),
         };
@@ -122,7 +151,7 @@ async fn handle_request(
     method: Method,
     uri: Uri,
     peer: Option<ConnectInfo<SocketAddr>>,
-    params: Option<Path<HashMap<String, String>>>,
+    params: Option<Path<Vec<(String, String)>>>,
     Query(query_pairs): Query<Vec<(String, String)>>,
     headers: HeaderMap,
     raw_body: Bytes,
@@ -136,7 +165,7 @@ async fn handle_request(
         method: method.as_str().to_owned(),
         body: parse_body(content_type, &raw_body),
         query: build_query_object(query_pairs),
-        params: build_params_object(params.map(|Path(m)| m).unwrap_or_default()),
+        params: build_params_object(&state.params, params.map(|Path(p)| p).unwrap_or_default()),
         headers: req_headers,
     };
     let caller = caller_addr(peer.as_ref(), &headers);
@@ -246,10 +275,12 @@ fn pct_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn build_params_object(params: HashMap<String, String>) -> Value {
-    let map: Map<String, Value> = params
-        .into_iter()
-        .map(|(k, v)| (k, Value::String(v)))
+/// The captured values, in the path's order, under the route's own `names`.
+fn build_params_object(names: &[String], params: Vec<(String, String)>) -> Value {
+    let map: Map<String, Value> = names
+        .iter()
+        .zip(params)
+        .map(|(name, (_, value))| (name.clone(), Value::String(value)))
         .collect();
     Value::Object(map)
 }

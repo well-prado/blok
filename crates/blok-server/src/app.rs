@@ -23,12 +23,13 @@ use blok_http::{
 };
 use blok_triggers::{
     AxumHttpConfig, McpConfig, McpServer, SystemBinaryProbe, build_http_router, mcp_axum_router,
+    path_shape,
 };
 use serde_json::json;
 
 use crate::metrics::{PrometheusMetricsRegistry, metrics_router};
 use crate::operator::{self, OperatorGuard, Secret};
-use crate::realtime::{RealtimeHub, RealtimeRouterConfig, realtime_router};
+use crate::realtime::{ChannelRules, RealtimeHub, RealtimeRouterConfig, realtime_router};
 use crate::studio_api::static_ui::serve_public_spa;
 use crate::studio_api::{StudioState, studio_router};
 
@@ -43,6 +44,8 @@ pub struct ServerConfig {
     pub enable_mcp: bool,
     pub enable_realtime: bool,
     pub realtime_require_auth: bool,
+    /// The node that decides who may use the channels of a prefix (blok.json `realtime.authorize`).
+    pub realtime_authorize: BTreeMap<String, String>,
     pub enforce_runtime_readiness: bool,
     /// Production: `/metrics` and `/openapi.json` answer only an operator (see `operator.rs`).
     pub operator_endpoints_require_auth: bool,
@@ -60,6 +63,9 @@ pub struct ServerConfig {
     /// The secret the edge is about to send instead (`BLOK_ORIGIN_SECRET_NEXT`), taken as well while
     /// `origin_secret` is rotated. Alone it locks nothing.
     pub origin_secret_next: Option<Secret>,
+    /// The deploy this process is (`BLOK_DEPLOY_ID`, set by the platform): every response names it in
+    /// `x-blok-deploy`, so an edge does not have to guess which one answered.
+    pub deploy_id: Option<String>,
     /// `blokctl dev`: cookies drop `Secure`, which a browser that does not count
     /// `http://localhost` as secure (Safari) would refuse, losing the session and flash.
     pub plain_http_cookies: bool,
@@ -77,6 +83,7 @@ impl Default for ServerConfig {
             enable_mcp: true,
             enable_realtime: true,
             realtime_require_auth: false,
+            realtime_authorize: BTreeMap::new(),
             enforce_runtime_readiness: true,
             operator_endpoints_require_auth: false,
             public_openapi: false,
@@ -85,6 +92,7 @@ impl Default for ServerConfig {
             security_headers: false,
             origin_secret: None,
             origin_secret_next: None,
+            deploy_id: None,
             plain_http_cookies: false,
             protection: None,
         }
@@ -450,6 +458,11 @@ impl BlokServerBuilder {
         Edge {
             origin_secrets: self.config.origin_secrets(),
             security_headers: self.config.security_headers,
+            deploy_id: self
+                .config
+                .deploy_id
+                .as_deref()
+                .and_then(operator::deploy_header),
             protection: self.config.protection.clone(),
             plain_http_cookies: self.config.plain_http_cookies,
         }
@@ -521,7 +534,7 @@ impl BlokServerBuilder {
                     let t = binding.path.trim_end_matches('/');
                     if t.is_empty() { "/" } else { t }
                 };
-                if !seen.insert((format!("{:?}", binding.method), norm_path.to_owned())) {
+                if !seen.insert((format!("{:?}", binding.method), path_shape(norm_path).0)) {
                     return Err(BlokError::new(
                         "duplicate_http_route",
                         format!(
@@ -572,6 +585,10 @@ impl BlokServerBuilder {
             hub: Arc::clone(&self.realtime_hub),
             authenticator: self.authenticator.clone(),
             require_auth: self.config.realtime_require_auth,
+            rules: ChannelRules::new(
+                Arc::clone(&self.engine),
+                self.config.realtime_authorize.clone(),
+            ),
         })))
     }
 
@@ -654,13 +671,14 @@ struct Edge {
     /// What the edge may send; empty when the app is not behind one.
     origin_secrets: Vec<Secret>,
     security_headers: bool,
+    deploy_id: Option<axum::http::HeaderValue>,
     protection: Option<crate::protection::Protection>,
     /// `blokctl dev`: drop `Secure` from the cookies set (see `operator::plain_http_cookies`).
     plain_http_cookies: bool,
 }
 
-/// The deployment protection (inside), the origin lock, and the security headers (outside, so a
-/// refusal carries them too).
+/// The deployment protection (inside), the origin lock, the security headers and the deploy's name
+/// (outside, so a refusal carries them too).
 fn with_edge(router: Router, edge: Edge) -> Router {
     let protected = match edge.protection {
         Some(p) => router.layer(middleware::from_fn_with_state(
@@ -673,6 +691,10 @@ fn with_edge(router: Router, edge: Edge) -> Router {
         with_origin_lock(protected, edge.origin_secrets),
         edge.security_headers,
     );
+    let router = match edge.deploy_id {
+        Some(id) => router.layer(middleware::from_fn_with_state(id, operator::name_deploy)),
+        None => router,
+    };
     let router = if edge.plain_http_cookies {
         router.layer(middleware::from_fn(operator::plain_http_cookies))
     } else {

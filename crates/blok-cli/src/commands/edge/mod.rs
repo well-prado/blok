@@ -99,7 +99,11 @@ fn describe(plan: &EdgePlan, source: &Path) -> String {
             } else {
                 route.hosts.join(", ")
             },
-            ups.join(", ")
+            if ups.is_empty() && statics.is_empty() {
+                "nothing running (503)".to_owned()
+            } else {
+                ups.join(", ")
+            }
         );
     }
     for cert in &plan.certs {
@@ -109,6 +113,14 @@ fn describe(plan: &EdgePlan, source: &Path) -> String {
             "  Cert:    {} ({}) until {until}",
             cert.cert_file.display(),
             cert.entry.hosts.join(", ")
+        );
+    }
+    for cert in &plan.skipped_certs {
+        let _ = writeln!(
+            out,
+            "  Skipped: the certificate for {}: {}",
+            cert.hosts.join(", "),
+            cert.why
         );
     }
     if let Some(acme) = &plan.acme {

@@ -1459,6 +1459,7 @@ fn server_config(project: &BlokProjectConfig, surface: &Surface) -> ServerConfig
         // rather than open to everyone (or failing the whole server).
         enable_realtime: !realtime_auth || surface.authenticator.is_some(),
         realtime_require_auth: realtime_auth,
+        realtime_authorize: project.realtime.authorize.clone(),
         enforce_runtime_readiness: false,
         // Production (`serve`): the operator endpoints and security headers follow Studio's auth.
         operator_endpoints_require_auth: surface.studio_require_auth,
@@ -1468,6 +1469,7 @@ fn server_config(project: &BlokProjectConfig, surface: &Surface) -> ServerConfig
         security_headers: surface.studio_require_auth,
         origin_secret: env_secret("BLOK_ORIGIN_SECRET"),
         origin_secret_next: env_secret("BLOK_ORIGIN_SECRET_NEXT"),
+        deploy_id: std::env::var("BLOK_DEPLOY_ID").ok(),
         // `blokctl dev` (no production Studio auth) runs on plain http.
         plain_http_cookies: !surface.studio_require_auth,
         protection: blok_server::protection::Protection::from_values(

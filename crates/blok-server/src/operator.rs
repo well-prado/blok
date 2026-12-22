@@ -210,6 +210,23 @@ pub async fn security_headers(req: Request, next: Next) -> Response {
     res
 }
 
+/// `BLOK_DEPLOY_ID` as a header value: up to 64 letters, digits, `-` and `_`, else nothing.
+pub fn deploy_header(id: &str) -> Option<AxumHeaderValue> {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+    if id.is_empty() || id.len() > 64 || !id.bytes().all(plain) {
+        return None;
+    }
+    AxumHeaderValue::from_str(id).ok()
+}
+
+/// Middleware (`BLOK_DEPLOY_ID`): `x-blok-deploy` on every response, over whatever the app set.
+pub async fn name_deploy(State(id): State<AxumHeaderValue>, req: Request, next: Next) -> Response {
+    let mut res = next.run(req).await;
+    res.headers_mut()
+        .insert(HeaderName::from_static("x-blok-deploy"), id);
+    res
+}
+
 /// Middleware for `blokctl dev`: drops `Secure` from every `Set-Cookie` (but a `SameSite=None`
 /// one, which a browser refuses without it), so the session and flash cookies work on
 /// `http://localhost` in every browser.

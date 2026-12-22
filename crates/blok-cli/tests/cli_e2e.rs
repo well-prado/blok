@@ -533,7 +533,11 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_and_openapi()
     let scaler = std::fs::read_to_string(dir.join("deploy/keda/queue-scaled-object.yaml")).unwrap();
     assert!(scaler.contains("minReplicaCount: 0"));
     assert!(scaler.contains("type: external-push") && scaler.contains("type: postgresql"));
-    assert!(dir.join("deploy/cloudrun/service.yaml").is_file());
+    let cloudrun = std::fs::read_to_string(dir.join("deploy/cloudrun/service.yaml")).unwrap();
+    assert!(
+        cloudrun.contains("            periodSeconds: 1"),
+        "Cloud Run probes every 10 s by default, which adds 8 s to a cold start: {cloudrun}"
+    );
     let fly = std::fs::read_to_string(dir.join("fly.toml")).unwrap();
     assert!(fly.contains("auto_stop_machines = \"stop\""));
     assert!(fly.contains("kill_timeout = \"30s\""));

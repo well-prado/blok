@@ -2724,7 +2724,7 @@ where
         error: None,
         wakeup_step_key: None,
         wakeup_at_ms: None,
-        run_key: None,
+        run_key: Some(format!("key_{run_id}")),
         parent_run_id: None,
         abandoned: None,
         created_at_ms: 98_000,
@@ -2777,10 +2777,41 @@ where
             .complete_run(&fence, RunStatus::Completed, None, None, 98_550)
             .await;
         done.unwrap();
-        let again = store.signal(&target, "go", &json!(1), "s1", 98_560).await;
+        for target in [target, SignalTarget::Key(format!("key_{run_id}"))] {
+            let again = store.signal(&target, "go", &json!(1), "s1", 98_560).await;
+            assert_eq!(again.unwrap(), run_id, "{target:?}");
+            let new = store.signal(&target, "go", &json!(1), "s9", 98_570).await;
+            assert_eq!(new.unwrap_err().code, blok_engine::CODE_RUN_NOT_FOUND);
+        }
+    }
+    // By key, a later run of the key that never held the signal does not hide the one that did.
+    let key = SignalTarget::Key("key_run_cas_go".to_owned());
+    let later = RunRecord {
+        run_key: Some("key_run_cas_go".to_owned()),
+        created_at_ms: 98_580,
+        ..start("run_cas_later")
+    };
+    let lease = store.start_run(&later).await.unwrap();
+    let fence = Fence {
+        run_id: "run_cas_later".to_owned(),
+        generation: lease.generation,
+    };
+    // While the later run is open: the earlier run's signal, sent again, is not given to it.
+    let again = store.signal(&key, "go", &json!(1), "s1", 98_581).await;
+    assert_eq!(again.unwrap(), "run_cas_go");
+    let none = store.take_signal(&fence, "go", "wait").await.unwrap();
+    assert_eq!(none, None);
+    store
+        .signal(&key, "go", &json!(1), "s2", 98_581)
+        .await
+        .unwrap();
+    store
+        .complete_run(&fence, RunStatus::Completed, None, None, 98_590)
+        .await
+        .unwrap();
+    for (dedupe, run_id) in [("s1", "run_cas_go"), ("s2", "run_cas_later")] {
+        let again = store.signal(&key, "go", &json!(1), dedupe, 98_595).await;
         assert_eq!(again.unwrap(), run_id);
-        let new = store.signal(&target, "go", &json!(1), "s9", 98_570).await;
-        assert_eq!(new.unwrap_err().code, blok_engine::CODE_RUN_NOT_FOUND);
     }
     let gone = SignalTarget::Key("no-such-key".to_owned());
     let err = store

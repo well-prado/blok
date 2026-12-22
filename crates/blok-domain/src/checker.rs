@@ -1863,7 +1863,7 @@ fn misfit(
     None
 }
 
-/// Effects a credential check may have: it runs on every call, before the run and outside its
+/// Effects a credential check or a channel rule may have: it runs on every call, before the run and outside its
 /// journal, so it changes nothing that must not be lost or repeated.
 const VERIFY_EFFECTS: [&str; 5] = [
     crate::DB_READ,
@@ -1872,6 +1872,40 @@ const VERIFY_EFFECTS: [&str; 5] = [
     "http.read",
     "network.read",
 ];
+
+/// Why a node cannot decide who uses a realtime channel (blok.json `realtime.authorize`), if it
+/// cannot.
+pub fn unfit_channel_rule(shape: &NodeShape) -> Option<String> {
+    let caller = auth_principal_schema().closed();
+    let given = JsonSchema::object(
+        BTreeMap::from([
+            ("channel".to_owned(), JsonSchema::kind("string")),
+            ("caller".to_owned(), caller),
+        ]),
+        vec!["channel".to_owned(), "caller".to_owned()],
+    )
+    .closed();
+    if let Some(why) = misfit(Some(&given), shape.input.as_ref(), "") {
+        return Some(format!(
+            "is called with {{ channel, caller }}, and its input does not take that: {why}"
+        ));
+    }
+    let answers = |key: &str| {
+        shape.output.as_ref().is_some_and(|out| {
+            out.required.iter().flatten().any(|name| name == key)
+                && out
+                    .properties
+                    .as_ref()
+                    .and_then(|p| p.get(key))
+                    .and_then(JsonSchema::single_type)
+                    == Some("boolean")
+        })
+    };
+    if !(answers("read") && answers("write")) {
+        return Some("must return a required \"read\" and \"write\" (boolean)".to_owned());
+    }
+    unfit_guard(shape, "a channel rule")
+}
 
 /// Why a node cannot be an `auth.verify`, if it cannot.
 fn unfit_verifier(shape: &NodeShape) -> Option<String> {
@@ -1898,9 +1932,14 @@ fn unfit_verifier(shape: &NodeShape) -> Option<String> {
     if !subject {
         return Some("must return a required \"subject\" (string), the caller it found".to_owned());
     }
+    unfit_guard(shape, "a credential check")
+}
+
+/// Why a node cannot run before any run, whatever it answers, if it cannot.
+fn unfit_guard(shape: &NodeShape, what: &str) -> Option<String> {
     if let Some(handle) = shape.connections.iter().find(|(_, c)| !c.optional) {
         return Some(format!(
-            "needs the connection \"{}\", which a trigger cannot bind",
+            "needs the connection \"{}\", which {what} cannot bind",
             handle.0
         ));
     }
@@ -1910,7 +1949,7 @@ fn unfit_verifier(shape: &NodeShape) -> Option<String> {
         .find(|effect| !VERIFY_EFFECTS.contains(&effect.as_str()))
         .map(|effect| {
             format!(
-                "declares the effect \"{effect}\"; a credential check may only read ({})",
+                "declares the effect \"{effect}\"; {what} may only read ({})",
                 VERIFY_EFFECTS.join(", ")
             )
         })

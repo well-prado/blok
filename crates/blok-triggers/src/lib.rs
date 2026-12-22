@@ -18,7 +18,7 @@ pub mod stream;
 pub mod syntax_check;
 
 pub use cron::{CronJob, CronScheduler, CronTickOutcome};
-pub use http_axum::{AxumHttpConfig, build_http_router, openapi_router};
+pub use http_axum::{AxumHttpConfig, build_http_router, openapi_router, path_shape};
 pub use local_worker::{
     LocalScriptNodeHandler, LocalWorkerKind, LocalWorkerPool, PersistentLocalWorker, Reload,
     WorkerLaunch, WorkerOutputSink, discover_local_handler, set_worker_output_sink,

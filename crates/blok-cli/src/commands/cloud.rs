@@ -80,6 +80,8 @@ impl Tier {
 #[derive(Debug, Clone)]
 pub struct CloudDeployOptions {
     pub tier: Tier,
+    /// The region of a new project in the panel.
+    pub region: Option<String>,
     /// The container app's name; defaults to the slug of `blok.json` `name`.
     pub name: Option<String>,
     pub base_image: Option<String>,
@@ -179,6 +181,12 @@ pub async fn cmd_cloud_deploy(
     if !opts.direct && cloud_api::load_session()?.is_some() {
         return deploy_through_panel(project_dir, opts).await;
     }
+    if opts.region.is_some() {
+        return Err(cloud_error(
+            "--region is the panel's to choose: a direct deploy goes to its profile's",
+        )
+        .with_remediation("sign in with `blokctl cloud login`, then deploy without --direct"));
+    }
     deploy_direct(project_dir, opts).await
 }
 
@@ -246,6 +254,7 @@ async fn deploy_one(
     let request = cloud_api::ApiDeploy {
         app,
         plan,
+        region: opts.region.as_deref(),
         base_image,
         connections: connections.map(cloud_api::Redacted),
         env: &env,
