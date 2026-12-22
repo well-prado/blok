@@ -19,7 +19,10 @@
       "inputs": {
         "to": "${request.body.to}",
         "template": "${request.body.template}",
-        "subject": "${request.body.subject}"
+        "subject": "${request.body.subject}",
+        "html": "${request.body.html}",
+        "text": "${request.body.text}",
+        "replyTo": "${request.body.replyTo}"
       },
       "connect": { "mail": "mail" }
     }

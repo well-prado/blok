@@ -411,11 +411,15 @@ impl Reconciler {
         versions.sort();
         let want = (edge, versions);
         if st.edge_applied.as_ref() == Some(&want) && self.edge.holds_config().await {
+            errors.extend(self.edge.problems());
             return;
         }
         let certs: Vec<EdgeCert> = st.certs.values().map(|(_, c)| c.clone()).collect();
         match self.edge.apply(&want.0, &certs).await {
-            Ok(()) => st.edge_applied = Some(want),
+            Ok(()) => {
+                st.edge_applied = Some(want);
+                errors.extend(self.edge.problems());
+            }
             Err(e) => errors.push(format!("edge: {e}")),
         }
     }

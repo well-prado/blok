@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use http::uri::Authority;
 
@@ -48,6 +49,10 @@ pub struct RouteOptions {
     /// Whether [`crate::serve_redirect`]'s plain port sends this route to `https` (the default) or
     /// proxies it, for a host that has no certificate yet.
     pub redirect_http: bool,
+    /// A request that no upstream accepted a connection for goes to each of the others once, then
+    /// keeps trying for this long (an app that is starting again). Zero, the default, answers 502
+    /// after the first round.
+    pub retry_for: Duration,
 }
 
 impl Default for RouteOptions {
@@ -57,6 +62,7 @@ impl Default for RouteOptions {
             static_dir: None,
             compress: true,
             redirect_http: true,
+            retry_for: Duration::ZERO,
         }
     }
 }
@@ -81,6 +87,15 @@ impl Route {
             options,
             next: AtomicUsize::new(0),
         })
+    }
+
+    /// The route of an app that has nothing running: its folder's files, else 503.
+    pub fn without_upstreams(options: RouteOptions) -> Self {
+        Self {
+            upstreams: Vec::new(),
+            options,
+            next: AtomicUsize::new(0),
+        }
     }
 
     /// The route's upstreams, in the order given.

@@ -1,6 +1,7 @@
 //! `blokctl edge`'s operator endpoint (`listen.admin`): `GET /status` (also at
-//! `/__blok/api/edge`, the path Studio reads), `GET /load` (requests per upstream) and
-//! `GET /health`. It listens on a Unix socket only its owner opens, or on loopback unless
+//! `/__blok/api/edge`, the path Studio reads), `GET /load` (requests per upstream),
+//! `POST /reload` (reads the file now: 200 once it is served, 422 with the reason when it is refused)
+//! and `GET /health`. It listens on a Unix socket only its owner opens, or on loopback unless
 //! `BLOK_EDGE_ADMIN_TOKEN` is set; with a token every request needs `Authorization: Bearer
 //! <token>`, as the app's operator endpoints do with `BLOK_METRICS_TOKEN`.
 
@@ -11,7 +12,7 @@ use axum::extract::{Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 #[cfg(unix)]
 use hyper_util::{rt::TokioIo, service::TowerToHyperService};
@@ -47,11 +48,22 @@ pub fn router(edge: Arc<Edge>, token: Option<String>) -> Router {
             "/load",
             get(|State(edge): State<Arc<Edge>>| async move { Json(edge.load()) }),
         )
+        .route("/reload", post(reload))
         .route("/health", get(|| async { Json(json!({ "status": "ok" })) }))
         .with_state(edge);
     match token.filter(|t| !t.is_empty()) {
         Some(token) => router.layer(middleware::from_fn_with_state(Arc::new(token), bearer)),
         None => router,
+    }
+}
+
+async fn reload(State(edge): State<Arc<Edge>>) -> Response {
+    match edge.reload_now() {
+        Ok(doc) => Json(doc).into_response(),
+        Err(why) => {
+            let body = json!({ "error": "edge_config_invalid", "message": why });
+            (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
+        }
     }
 }
 

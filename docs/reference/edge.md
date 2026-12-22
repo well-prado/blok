@@ -27,15 +27,18 @@ What blokctl edge serves: its listeners, the apps it routes to by host, their ce
 | `challenges[].token` | string | yes | The token the CA asks for. |
 | `drainTimeout` | string |  | How long a stopping edge (SIGTERM) lets requests in flight finish: 30s when absent. Pattern: `^\s*[0-9]+\s*(ms\|s\|m\|h\|d)\s*$`. |
 | `listen` | object |  | Where the edge listens (host:port each). Absent: https on 0.0.0.0:443 and http on 0.0.0.0:80. Listeners are shared with SO_REUSEPORT, so the next version of the edge starts on the same ports while this one drains. |
-| `listen.admin` | string |  | The operator endpoint (GET /status, GET /load): unix:&lt;socket&gt; (relative to this file, opened by its owner only), or host:port on loopback, unless BLOK_EDGE_ADMIN_TOKEN is set (then a bearer token is required). |
+| `listen.admin` | string |  | The operator endpoint (GET /status, GET /load, POST /reload): unix:&lt;socket&gt; (relative to this file, opened by its owner only), or host:port on loopback, unless BLOK_EDGE_ADMIN_TOKEN is set (then a bearer token is required). |
 | `listen.http` | string |  | The plain listener: redirects to https (308) when there is an https listener, except /.well-known/acme-challenge/; proxies when there is none, and a route with redirectHttp false. |
 | `listen.https` | string |  | The TLS listener, certificates chosen by SNI. |
+| `responseTimeout` | string |  | Longest wait for an app to start its answer, then 504: 1m when absent. A body being streamed has no limit. Changes on the next start. Pattern: `^\s*[0-9]+\s*(ms\|s\|m\|h\|d)\s*$`. |
 | `routes` | array of object | yes | The apps the edge serves, each by its hostnames. An empty list answers 421 to every host. |
 | `routes[].compress` | boolean |  | gzip or brotli by Accept-Encoding for text-like responses of 512 bytes or more, from the folder and from the upstreams (true when absent). Never one already encoded, text/event-stream, a 206 or Cache-Control: no-transform. |
 | `routes[].hosts` | array of string | yes | Hostnames routed to this app (exact names). |
 | `routes[].maxRequestBody` | integer |  | Largest request body in bytes: a larger one gets 413. |
 | `routes[].redirectHttp` | boolean |  | Whether the plain listener sends this app to https (true when absent). false proxies it, for a host that has no certificate yet. |
+| `routes[].retryFor` | string |  | How long a request keeps trying when every upstream refuses the connection, as while an app starts again: one round and then 502 when absent. Pattern: `^\s*[0-9]+\s*(ms\|s\|m\|h\|d)\s*$`. |
 | `routes[].static` | object |  | A folder whose files a GET or HEAD gets before the upstreams (a path naming no file goes upstream; with no upstream, 404). Hidden files are never served. |
 | `routes[].static.dir` | string | yes | The folder, relative to the file that names it. |
-| `routes[].upstreams` | array of string |  | The app's listeners as host:port, used in round robin; one that refuses connections is skipped for a while. |
+| `routes[].upstreams` | array of string |  | The app's listeners as host:port, used in round robin; one that refuses connections is skipped for a while and its request goes to the next. An empty list is an app with nothing running: 503. |
+| `skipBadCerts` | boolean |  | Leaves out a certificate that fails its checks, or whose files are missing, and serves the rest, instead of refusing the file (false when absent). A host left with no certificate is proxied on the http listener, not redirected; of two certificates for one host, the one that expires last is served. GET /status lists what was left out. |
 | `trustedProxies` | array of string |  | Addresses of load balancers in front of the edge whose X-Forwarded-For chain is kept. |

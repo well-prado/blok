@@ -59,6 +59,7 @@ impl Edge {
             "drainTimeoutMs": u64::try_from(plan.drain.as_millis()).unwrap_or(u64::MAX),
             "routes": routes,
             "certificates": certificates,
+            "skippedCertificates": skipped_json(plan),
             "uncoveredHosts": plan.uncovered_hosts(),
             "acme": acme,
         });
@@ -79,6 +80,18 @@ impl Edge {
             )
             .collect();
         json!({ "upstreams": upstreams })
+    }
+
+    /// Reads the file again now, for a writer that must know whether it is served
+    /// ([`super::admin`]'s `POST /reload`).
+    pub fn reload_now(&self) -> Result<Value, String> {
+        let source = self.source.as_deref();
+        self.reload(source.ok_or("this edge has no file to read")?)?;
+        let state = self.state();
+        Ok(json!({
+            "loadedAt": state.loaded_at.to_rfc3339(),
+            "skippedCertificates": skipped_json(&state.plan),
+        }))
     }
 
     /// Each route with its upstreams; every upstream address, to probe.
@@ -104,6 +117,7 @@ impl Edge {
                     "maxRequestBody": route.options.max_request_body,
                     "compress": route.options.compress,
                     "redirectHttp": route.options.redirect_http,
+                    "retryForMs": u64::try_from(route.options.retry_for.as_millis()).unwrap_or(u64::MAX),
                 })
             })
             .collect();
@@ -126,6 +140,14 @@ fn certs_json(plan: &EdgePlan) -> Vec<Value> {
                 "expiresSoon": days.is_some_and(|d| d < EXPIRES_SOON_DAYS),
             })
         })
+        .collect()
+}
+
+/// Each certificate `skipBadCerts` left out, and why.
+fn skipped_json(plan: &EdgePlan) -> Vec<Value> {
+    plan.skipped_certs
+        .iter()
+        .map(|c| json!({ "file": c.cert_file.display().to_string(), "hosts": c.hosts, "message": c.why }))
         .collect()
 }
 
