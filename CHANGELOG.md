@@ -46,6 +46,9 @@ instead of Caddy. It adds host migration 18, applied at the next boot.
   1 GiB, and `blokctl agent` stops a command once all it wrote is past 1 GiB or 200,000 files, with that
   reason in its result. It looks about five times a second, so a fast disk can take some more before the
   stop. A `VOLUME` of the image lives in the command's memory, inside its cap.
+- **On Ubuntu, a restarted server no longer loses its apps' images (CLOUD-242).** Ubuntu runs
+  `podman image prune` at every boot, which deleted an image copied from another server. The agent now
+  names the images it copies, so the app starts from its own disk even with the other server away.
 - **An app whose image declares a `VOLUME` can no longer fill a server's disk (CLOUD-233).** On your own
   hosts Podman gave each one a folder on the host's disk with no limit. It now lives in the instance's
   memory, inside its cap. As before, what is written there goes when the instance is replaced.
