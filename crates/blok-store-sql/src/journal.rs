@@ -815,23 +815,31 @@ fn decoded<T: serde::de::DeserializeOwned>(text: Option<&str>) -> Result<Option<
 }
 
 /// The answer to a signal for a run that is not open: the run's id when it holds that signal, so a
-/// sender that lost the first answer and sends it again learns it was taken (BLOK-224).
+/// sender that lost the first answer and sends it again learns it was taken (BLOK-224). By key, the
+/// newest run of the key that holds it (BLOK-225).
 async fn already_signaled(
     conn: &mut AnyConnection,
     target: &SignalTarget,
     dedupe_key: &str,
 ) -> Result<String, BlokError> {
-    let SignalTarget::Run(run_id) = target else {
-        return Err(target.not_found());
+    let (sql, id) = match target {
+        SignalTarget::Run(id) => (
+            "SELECT run_id FROM blok_run_signals WHERE run_id = $1 AND dedupe_key = $2",
+            id,
+        ),
+        SignalTarget::Key(key) => (
+            "SELECT s.run_id FROM blok_run_signals s JOIN blok_runs r ON r.run_id = s.run_id
+             WHERE r.run_key = $1 AND s.dedupe_key = $2
+             ORDER BY r.created_at_ms DESC, r.run_id DESC LIMIT 1",
+            key,
+        ),
     };
-    let known = sqlx::query("SELECT 1 FROM blok_run_signals WHERE run_id = $1 AND dedupe_key = $2")
-        .bind(run_id)
+    sqlx::query_scalar(sql)
+        .bind(id)
         .bind(dedupe_key)
         .fetch_optional(conn)
         .await
-        .map_err(|e| map_sql_err("signal.known", &e))?;
-    known
-        .map(|_| run_id.clone())
+        .map_err(|e| map_sql_err("signal.known", &e))?
         .ok_or_else(|| target.not_found())
 }
 

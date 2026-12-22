@@ -119,7 +119,8 @@ async fn sqlite_records_each_host_migration_once() {
         { "scope": "host", "version": 14, "name": "streams" },
         { "scope": "host", "version": 15, "name": "kv" },
         { "scope": "host", "version": 16, "name": "outside_spans" },
-        { "scope": "host", "version": 17, "name": "alerting" }
+        { "scope": "host", "version": 17, "name": "alerting" },
+        { "scope": "host", "version": 18, "name": "signal_dedupe" }
     ]);
     assert_eq!(host_migrations(&store).await, expected);
     store.migrate().await.unwrap();

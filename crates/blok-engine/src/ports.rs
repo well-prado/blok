@@ -247,6 +247,15 @@ pub struct Signal {
 }
 
 impl SignalTarget {
+    /// Whether this is the run's id or its key, open or not.
+    #[must_use]
+    pub fn names(&self, run: &RunRecord) -> bool {
+        match self {
+            Self::Run(id) => &run.run_id == id,
+            Self::Key(key) => run.run_key.as_ref() == Some(key),
+        }
+    }
+
     /// The error for a signal no unfinished run takes.
     pub fn not_found(&self) -> BlokError {
         let (what, id) = match self {
@@ -461,8 +470,8 @@ pub trait RunJournal: Send + Sync {
         limit: u32,
     ) -> Result<Vec<RunRecord>, BlokError>;
     /// Records a signal for an unfinished run and wakes the run if it waits, in one atomic write.
-    /// A `dedupe_key` the run already holds is ignored, even once a run given by id has ended: the
-    /// sender may have lost the first answer. Returns the run's id.
+    /// A `dedupe_key` the run already holds is ignored, even once that run has ended (by key, when
+    /// no open run holds the key): the sender may have lost the first answer. Returns the run's id.
     async fn signal(
         &self,
         target: &SignalTarget,
