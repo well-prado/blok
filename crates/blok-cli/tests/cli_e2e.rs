@@ -533,13 +533,22 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_and_openapi()
     let scaler = std::fs::read_to_string(dir.join("deploy/keda/queue-scaled-object.yaml")).unwrap();
     assert!(scaler.contains("minReplicaCount: 0"));
     assert!(scaler.contains("type: external-push") && scaler.contains("type: postgresql"));
-    assert!(dir.join("deploy/cloudrun/service.yaml").is_file());
+    let cloudrun = std::fs::read_to_string(dir.join("deploy/cloudrun/service.yaml")).unwrap();
+    assert!(
+        cloudrun.contains("            periodSeconds: 1"),
+        "Cloud Run probes every 10 s by default, which adds 8 s to a cold start: {cloudrun}"
+    );
     let fly = std::fs::read_to_string(dir.join("fly.toml")).unwrap();
     assert!(fly.contains("auto_stop_machines = \"stop\""));
+    assert!(fly.contains("kill_timeout = \"30s\""));
     assert!(dir.join("Dockerfile.lambda").is_file());
     let sam = std::fs::read_to_string(dir.join("deploy/aws-lambda/template.yaml")).unwrap();
     assert!(sam.contains("NoEcho: true"));
     assert!(sam.contains("!Ref BlokJwtSecret"));
+    assert!(
+        sam.contains("DATABASE_URL: !Ref DatabaseUrl"),
+        "a function has no disk for SQLite"
+    );
     assert!(!sam.contains("change-me-in-secrets-manager"));
     let azure: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(dir.join("deploy/azure/containerapp.json")).unwrap(),

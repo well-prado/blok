@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use blok_cloud_core::types::{InstanceSpec, JobSpec};
@@ -13,7 +14,9 @@ use tokio::process::Command;
 
 use super::{ImageStream, JobRun, Runtime, Stats};
 use crate::control::LogLine;
-use blok_cloud_core::render::{JOB_SLOTS, app_network, app_subnet, job_args, job_subnet, quadlet};
+use blok_cloud_core::render::{
+    JOB_DISK_BYTES, JOB_SLOTS, app_network, app_subnet, job_args, job_subnet, quadlet,
+};
 
 use crate::peer::PeerImages;
 use crate::render::{render_err, shell_line, unit_name};
@@ -50,8 +53,13 @@ impl PodmanRuntime {
     /// What Podman calls `image` here once it has it: the reference itself, or the image's ID when
     /// a builder host made it (`apps/shop@sha256:<id>`: no registry gave it a manifest digest).
     async fn ensure_image(&self, image: &str) -> Result<String> {
-        if let Some(name) = local_name(image).await {
-            return Ok(name);
+        if exists(image).await {
+            return Ok(image.to_owned());
+        }
+        if let Some(id) = digest_of(image)
+            && exists(id).await
+        {
+            return keep(image, id).await;
         }
         if let (Some(peers), Some(id)) = (&self.peers, digest_of(image)) {
             match peers.fetch(id).await {
@@ -60,7 +68,7 @@ impl PodmanRuntime {
                 Err(e) => crate::note(&format!("{image} from a peer: {e}")),
             }
             if exists(id).await {
-                return Ok(id.to_owned());
+                return keep(image, id).await;
             }
         }
         if !names_registry(image) {
@@ -149,6 +157,53 @@ fn parse_job_state(line: &str) -> Option<JobRun> {
     })
 }
 
+/// The files and folders a job may make: a disk also ends when its inodes do.
+const JOB_FILES: usize = 200_000;
+const LOOK_EVERY: Duration = Duration::from_millis(200);
+
+/// Whether `dir` gets past what a job may write within `time`. It looks about five times a second,
+/// less when counting takes longer than that.
+async fn grows_over(dir: PathBuf, time: Duration) -> Result<bool> {
+    let until = Instant::now() + time;
+    loop {
+        let (began, at) = (Instant::now(), dir.clone());
+        let over = tokio::task::spawn_blocking(move || is_over(&at, JOB_DISK_BYTES, JOB_FILES))
+            .await
+            .map_err(|e| AgentError::Runtime(format!("disk use of {}: {e}", dir.display())))?;
+        if over {
+            return Ok(true);
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        tokio::time::sleep(left.min(LOOK_EVERY.max(began.elapsed() * 4))).await;
+        if Instant::now() >= until {
+            return Ok(false);
+        }
+    }
+}
+
+/// Whether what is under `dir` takes more than `bytes` of disk, or is more than `files` entries.
+/// It stops counting there, follows no link and skips what vanishes meanwhile.
+fn is_over(dir: &Path, bytes: u64, files: usize) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    let (mut used, mut seen) = (0_u64, 0_usize);
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            // `DirEntry::metadata` does not follow a link.
+            let Ok(meta) = entry.metadata() else { continue };
+            seen += 1;
+            used = used.saturating_add(meta.blocks().saturating_mul(512));
+            if used > bytes || seen > files {
+                return true;
+            }
+            if meta.is_dir() {
+                dirs.push(entry.path());
+            }
+        }
+    }
+    false
+}
+
 /// Runs `args` and answers its stdout; a non-zero exit is an error carrying stderr.
 pub(crate) async fn run(args: &[&str]) -> Result<String> {
     let (program, rest) = args
@@ -198,12 +253,21 @@ fn digest_of(image: &str) -> Option<&str> {
     crate::peer::valid_digest(digest).then_some(digest)
 }
 
-async fn local_name(image: &str) -> Option<String> {
-    if exists(image).await {
-        return Some(image.to_owned());
+/// Names the image `id` after its reference and answers the ID. A peer's copy comes without a name,
+/// and `podman image prune` deletes such an image while no container uses it: Ubuntu runs one at
+/// every boot and every day (`podman-auto-update`).
+async fn keep(image: &str, id: &str) -> Result<String> {
+    if let Some(name) = kept_name(image) {
+        run(&["podman", "tag", id, &name]).await?;
     }
-    let id = digest_of(image)?;
-    exists(id).await.then(|| id.to_owned())
+    Ok(id.to_owned())
+}
+
+/// `apps/shop@sha256:<hex>` → `apps/shop:<hex>`.
+fn kept_name(image: &str) -> Option<String> {
+    let hex = digest_of(image)?.strip_prefix("sha256:")?;
+    let (repo, _) = image.rsplit_once('@')?;
+    Some(format!("{repo}:{hex}"))
 }
 
 /// `podman load` of a peer's archive.
@@ -456,6 +520,24 @@ impl Runtime for PodmanRuntime {
             .ok_or_else(|| AgentError::Runtime(format!("podman inspect {name}: {out:?}")))
     }
 
+    async fn cap_job_disk(&self, id: &str, time: Duration) -> Result<bool> {
+        check_id("job", id)?;
+        let name = format!("blok-{id}");
+        let format = "{{index .GraphDriver.Data \"UpperDir\"}}";
+        let out = run(&["podman", "container", "inspect", "--format", format, &name]).await?;
+        let dir = PathBuf::from(out.trim());
+        if !dir.is_absolute() {
+            return Err(AgentError::Runtime(format!(
+                "podman inspect {name}: no UpperDir, so its disk use is unknown"
+            )));
+        }
+        if !grows_over(dir, time).await? {
+            return Ok(false);
+        }
+        run(&["podman", "kill", &name]).await?;
+        Ok(true)
+    }
+
     async fn list_jobs(&self) -> Result<Vec<String>> {
         let format = "{{index .Labels \"blok.job\"}}";
         let args = ["podman", "ps", "--all", "--filter", "label=blok.job"];
@@ -501,6 +583,39 @@ mod tests {
         assert_eq!(digest_of("apps/shop@sha256:short"), None);
     }
 
+    #[tokio::test]
+    #[ignore = "needs root and Podman"]
+    async fn a_prune_leaves_an_image_a_peer_gave() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let tar = tmp.path().join("empty.tar");
+        // One of its own each run, so nothing else names it.
+        std::fs::write(
+            tmp.path().join("id"),
+            tmp.path().to_string_lossy().as_bytes(),
+        )?;
+        let (tar, dir) = (tar.to_string_lossy(), tmp.path().to_string_lossy());
+        run(&["tar", "-cf", &tar, "-C", &dir, "id"]).await?;
+        let out = run(&["podman", "import", "--quiet", &tar]).await?;
+        let hex = out.trim().trim_start_matches("sha256:").to_owned();
+        let image = format!("apps/prune-test@sha256:{hex}");
+        PodmanRuntime::default().ensure_image(&image).await?;
+        run(&["podman", "image", "prune", "--force"]).await?;
+        let kept = exists(&format!("sha256:{hex}")).await;
+        run(&["podman", "rmi", "--force", &hex]).await.ok();
+        assert!(kept, "the prune deleted it");
+        Ok(())
+    }
+
+    #[test]
+    fn a_copied_image_is_named_after_its_reference() {
+        let hex = "a".repeat(64);
+        assert_eq!(
+            kept_name(&format!("apps/shop@sha256:{hex}")),
+            Some(format!("apps/shop:{hex}"))
+        );
+        assert_eq!(kept_name("apps/shop:rel_1"), None);
+    }
+
     #[test]
     fn only_an_image_of_a_registry_is_pulled() {
         assert!(names_registry("registry.example/apps/shop@sha256:4f"));
@@ -520,6 +635,24 @@ mod tests {
             std::fs::read_to_string(&file)?,
             "azureuser:100000:65536\ncontainers:2147483647:2147483648\n"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn counts_the_disk_a_job_uses() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let deep = tmp.path().join("a/b");
+        std::fs::create_dir_all(&deep)?;
+        for name in ["one", "two"] {
+            std::fs::write(deep.join(name), vec![1_u8; 1 << 20])?;
+        }
+        // A link out of the container's disk, and one back up, count as themselves only.
+        std::os::unix::fs::symlink("/", deep.join("root"))?;
+        std::os::unix::fs::symlink("..", deep.join("up"))?;
+        assert!(!is_over(tmp.path(), 3 << 20, 6));
+        assert!(is_over(tmp.path(), 1 << 20, 6), "two files over it");
+        assert!(is_over(tmp.path(), 3 << 20, 5), "one entry too many");
+        assert!(!is_over(&tmp.path().join("gone"), 0, 0));
         Ok(())
     }
 

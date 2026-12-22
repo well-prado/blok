@@ -103,11 +103,17 @@ blokctl edge --config edge.json           # serve until SIGTERM or Ctrl-C, then 
 - `listen`: `https` (TLS), `http` (redirects to `https` when there is an `https` listener,
   otherwise proxies) and `admin`. Absent, `https` is `0.0.0.0:443` and `http` `0.0.0.0:80`.
 - `routes`: each with `hosts` and `upstreams` (`host:port`, round robin; one that refuses a
-  connection is skipped for a few seconds), an optional `static` folder, `maxRequestBody` and
+  connection is skipped for a few seconds and the request goes to the next), an optional `static` folder, `maxRequestBody` and
   `compress`. A route with only a `static` folder answers 404 for a path that names no file.
   `"redirectHttp": false` proxies the route on the `http` listener instead of redirecting it, for a
-  host that has no certificate yet. An empty list is valid: every host gets 421.
+  host that has no certificate yet. `"retryFor": "5s"` keeps a request trying for that long when every
+  upstream refuses it, as while an app starts again (without it, 502 after one round). A route with
+  `"upstreams": []` is an app with nothing running: 503. An empty `routes` is valid: every host gets 421.
 - `certs`, `acme`, `drainTimeout`: as in `blok.json`, paths relative to the file.
+- `skipBadCerts`: with `true`, a certificate that fails its checks is left out and the others are
+  served, instead of the whole file being refused; its host is served on the `http` listener.
+  `/status` lists it in `skippedCertificates`. For a machine whose certificates have several owners.
+- `responseTimeout`: longest wait for an app to start its answer (`1m`), then 504.
 - `challenges`: `[{ "token", "keyAuthorization" }]`, HTTP-01 answers for certificates something else
   is issuing (BLOK Cloud's control plane does it for its hosts). Not together with `acme`.
 - `trustedProxies`: load balancers in front of the edge whose `X-Forwarded-For` chain is kept.
@@ -172,7 +178,7 @@ apply on the next start.
 ### Status
 
 `listen.admin` serves `GET /status` (also `/__blok/api/edge`, the document Studio shows),
-`GET /load` and `GET /health`. It must listen on loopback, unless `BLOK_EDGE_ADMIN_TOKEN` is set:
+`GET /load`, `POST /reload` and `GET /health`. It must listen on loopback, unless `BLOK_EDGE_ADMIN_TOKEN` is set:
 then every request needs `Authorization: Bearer <token>` and the endpoint may listen elsewhere.
 Where other users or apps of the machine can dial loopback, use a socket only the edge's own user
 opens: `"admin": "unix:/run/blok-edge/admin.sock"`
@@ -182,6 +188,9 @@ opens: `"admin": "unix:/run/blok-edge/admin.sock"`
 curl -s http://127.0.0.1:9180/status | jq '.routes[].upstreams'
 ```
 
+`POST /reload` reads the file now instead of within a second: 200 once it is served, 422 with the
+reason when it is refused and the configuration in use stays.
+
 `GET /load` counts each upstream's requests: `requests` since the edge started and `inflight` now (a
 stream until it ends, a WebSocket until it closes). An upstream is listed after its first request.
 Two readings give the requests per second:
@@ -190,10 +199,12 @@ Two readings give the requests per second:
 { "upstreams": [{ "address": "127.0.0.1:8081", "requests": 41230, "inflight": 3 }] }
 ```
 
-On a BLOK Cloud host, `blokctl agent run --edge file` writes this edge's `edge.json` (in
-`/run/blok-agent`), reads `/load` from the socket beside it and sends each instance's `rps` and
-`inflight` to the control plane. With `--edge caddy`, the default, `rps` is 0: Caddy keeps no count of
-requests per upstream.
+On a BLOK Cloud host, `blokctl agent run --edge file` writes this edge's `edge.json`, waits until the
+edge serves it (`POST /reload`) before it stops an old instance, and sends each instance's `rps` and
+`inflight` from `/load` to the control plane. `--edge-user blok-edge` gives the file and the
+certificates to the user the edge runs as, `--edge-file` and `--edge-socket` say where they are; the
+bootstrap of a host sets all of them. With `--edge caddy`, the default for a host installed before,
+`rps` is 0: Caddy keeps no count of requests per upstream.
 
 ## Upgrading without downtime
 

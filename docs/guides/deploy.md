@@ -102,6 +102,9 @@ Connections go from `.blok/connections.cloud.secret.json`, sealed into the panel
   replica (`min_machines_running = 1`, `minScale: "1"`) when jobs must run on time.
 - **Never use SQLite in production.** Replicas cannot share it, and these
   platforms throw a container's disk away on redeploy. Use Postgres.
+- **On AWS Lambda a database is required**, not only recommended: a function's disk
+  is read-only, so `serve` without `DATABASE_URL` stops at boot. The template asks for it.
+  Crons and queues do not run there: Lambda freezes the process between requests.
 - **Do not put secrets in `blok.json`, the Dockerfile or `env`.** Use the
   platform's secrets for `BLOK_JWT_SECRET`/`DATABASE_URL`, and connections for
   node credentials.

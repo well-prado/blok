@@ -12,6 +12,9 @@ use serde::Deserialize;
 
 use super::certinfo;
 
+/// With a proxy in front, which has its own limit, a slow answer is not cut at the edge's.
+const BEHIND_PROXY_RESPONSE_TIMEOUT: Duration = Duration::from_hours(1);
+
 /// How long a stopping edge lets requests in flight finish when the file sets no `drainTimeout`.
 pub const DEFAULT_DRAIN: Duration = Duration::from_secs(30);
 
@@ -28,6 +31,10 @@ pub struct EdgeFile {
     pub routes: Option<Vec<RouteSpec>>,
     #[serde(default)]
     pub certs: Vec<CertSpec>,
+    /// Leaves out a certificate that fails its checks instead of refusing the file: on a host with
+    /// many apps, one bad certificate must not freeze the others.
+    #[serde(default)]
+    pub skip_bad_certs: bool,
     #[serde(default)]
     pub acme: Option<AcmeSpec>,
     /// HTTP-01 answers for certificates something else is issuing (BLOK Cloud's control plane).
@@ -35,6 +42,9 @@ pub struct EdgeFile {
     pub challenges: Vec<ChallengeSpec>,
     #[serde(default)]
     pub drain_timeout: Option<String>,
+    /// Longest wait for an app to start its answer (a minute when absent).
+    #[serde(default)]
+    pub response_timeout: Option<String>,
     #[serde(default)]
     pub trusted_proxies: Vec<String>,
 }
@@ -60,8 +70,9 @@ pub struct Listen {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RouteSpec {
     pub hosts: Vec<String>,
+    /// An empty list, written out, is an app with nothing running: 503.
     #[serde(default)]
-    pub upstreams: Vec<String>,
+    pub upstreams: Option<Vec<String>>,
     #[serde(default, rename = "static")]
     pub static_files: Option<StaticSpec>,
     #[serde(default)]
@@ -70,6 +81,8 @@ pub struct RouteSpec {
     pub compress: Option<bool>,
     #[serde(default)]
     pub redirect_http: Option<bool>,
+    #[serde(default)]
+    pub retry_for: Option<String>,
 }
 
 /// One pending HTTP-01 challenge and its answer.
@@ -151,12 +164,28 @@ pub struct CertPlan {
     pub not_after: Option<chrono::DateTime<chrono::Utc>>,
 }
 
+/// A certificate `skipBadCerts` left out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedCert {
+    pub cert_file: PathBuf,
+    pub hosts: Vec<String>,
+    pub why: String,
+}
+
 /// A checked route.
 #[derive(Debug, Clone)]
 pub struct RoutePlan {
     pub hosts: Vec<String>,
     pub upstreams: Vec<Upstream>,
     pub options: RouteOptions,
+}
+
+impl RoutePlan {
+    /// The route the proxy serves; [`plan_route`] made sure an empty one was meant.
+    fn build(&self) -> Route {
+        Route::new(self.upstreams.clone(), self.options.clone())
+            .unwrap_or_else(|_| Route::without_upstreams(self.options.clone()))
+    }
 }
 
 /// Where the operator endpoint listens.
@@ -200,9 +229,12 @@ pub struct EdgePlan {
     /// The app is behind a proxy that terminates TLS: `routes` is one route, for every host.
     pub behind_proxy: bool,
     pub certs: Vec<CertPlan>,
+    pub skipped_certs: Vec<SkippedCert>,
     pub acme: Option<AcmeSpec>,
     pub challenges: Vec<ChallengeSpec>,
     pub drain: Duration,
+    /// `None`: the proxy's own default.
+    pub response_timeout: Option<Duration>,
     pub trusted_proxies: Vec<IpAddr>,
 }
 
@@ -211,18 +243,16 @@ impl EdgePlan {
     pub fn route_table(&self) -> Result<RouteTable, String> {
         let mut table = RouteTable::new();
         if self.behind_proxy {
-            return self.routes.iter().try_fold(table, |table, route| {
-                let built = Route::new(route.upstreams.clone(), route.options.clone());
-                built
-                    .map(|r| table.with_fallback(r))
-                    .map_err(|e| e.to_string())
-            });
+            return Ok(self
+                .routes
+                .iter()
+                .fold(table, |table, route| table.with_fallback(route.build())));
         }
         for route in &self.routes {
             for host in &route.hosts {
-                let built = Route::new(route.upstreams.clone(), route.options.clone())
-                    .map_err(|e| format!("route {host}: {e}"))?;
-                table = table.with_route(host, built).map_err(|e| e.to_string())?;
+                table = table
+                    .with_route(host, route.build())
+                    .map_err(|e| e.to_string())?;
             }
         }
         Ok(table)
@@ -243,24 +273,26 @@ impl EdgePlan {
         if self.https.is_none() {
             return Vec::new();
         }
-        let covered = |host: &str| {
-            self.certs.iter().any(|c| {
-                c.entry.hosts.iter().any(|name| {
-                    name.eq_ignore_ascii_case(host)
-                        || name.strip_prefix("*.").is_some_and(|parent| {
-                            host.split_once('.')
-                                .is_some_and(|(_, rest)| rest.eq_ignore_ascii_case(parent))
-                        })
-                })
-            })
-        };
         self.routes
             .iter()
             .flat_map(|r| r.hosts.iter())
-            .filter(|h| !covered(h))
+            .filter(|h| !covered(&self.certs, h))
             .cloned()
             .collect()
     }
+}
+
+/// Whether one of `certs` is served for `host`.
+fn covered(certs: &[CertPlan], host: &str) -> bool {
+    certs.iter().any(|c| {
+        c.entry.hosts.iter().any(|name| {
+            name.eq_ignore_ascii_case(host)
+                || name.strip_prefix("*.").is_some_and(|parent| {
+                    host.split_once('.')
+                        .is_some_and(|(_, rest)| rest.eq_ignore_ascii_case(parent))
+                })
+        })
+    })
 }
 
 /// Reads and checks `edge.json`; relative paths in it are relative to its folder.
@@ -300,21 +332,34 @@ pub fn plan_edge_file(file: &EdgeFile, base: &Path) -> Result<EdgePlan, String> 
     let Some(routes) = &file.routes else {
         return Err("routes: list the apps the edge serves".to_owned());
     };
-    let routes = routes
+    let mut routes = routes
         .iter()
         .enumerate()
         .map(|(i, r)| plan_route(r, base).map_err(|e| format!("routes[{i}]: {e}")))
         .collect::<Result<Vec<_>, _>>()?;
+    let (certs, skipped_certs) = if file.skip_bad_certs {
+        let (certs, skipped) = usable_certs(&file.certs, base);
+        // A host whose certificate was left out is served on the plain port, not sent to a
+        // handshake that fails.
+        for route in &mut routes {
+            route.options.redirect_http &= route.hosts.iter().all(|h| covered(&certs, h));
+        }
+        (certs, skipped)
+    } else {
+        (plan_certs(&file.certs, base)?, Vec::new())
+    };
     let plan = EdgePlan {
         https,
         http,
         admin,
         routes,
         behind_proxy: false,
-        certs: plan_certs(&file.certs, base)?,
+        certs,
+        skipped_certs,
         acme: check_acme(file.acme.as_ref())?,
         challenges: file.challenges.clone(),
         drain: drain(file.drain_timeout.as_deref())?,
+        response_timeout: duration("responseTimeout", file.response_timeout.as_deref())?,
         trusted_proxies: trusted(&file.trusted_proxies)?,
     };
     check_tls_parts(&plan)?;
@@ -343,11 +388,12 @@ pub fn plan_project_edge(
     }
     let route = RouteSpec {
         hosts: edge.domains.clone(),
-        upstreams: vec![upstream.to_owned()],
+        upstreams: Some(vec![upstream.to_owned()]),
         static_files: edge.static_files.clone(),
         max_request_body: edge.max_request_body,
         compress: edge.compress,
         redirect_http: None,
+        retry_for: None,
     };
     let plan = EdgePlan {
         https: Some(at(edge.https_port.unwrap_or(443))?),
@@ -356,9 +402,11 @@ pub fn plan_project_edge(
         behind_proxy: false,
         routes: vec![plan_route(&route, project_dir).map_err(|e| format!("edge: {e}"))?],
         certs: plan_certs(&edge.certs, project_dir).map_err(|e| format!("edge.{e}"))?,
+        skipped_certs: Vec::new(),
         acme: check_acme(edge.acme.as_ref()).map_err(|e| format!("edge.{e}"))?,
         challenges: Vec::new(),
         drain: drain(edge.drain_timeout.as_deref()).map_err(|e| format!("edge.{e}"))?,
+        response_timeout: None,
         trusted_proxies: Vec::new(),
     };
     check_tls_parts(&plan).map_err(|e| format!("edge: {e}"))?;
@@ -393,9 +441,11 @@ fn plan_behind_proxy(edge: &ProjectEdge, base: &Path, upstream: &str) -> Result<
         routes: vec![route],
         behind_proxy: true,
         certs: Vec::new(),
+        skipped_certs: Vec::new(),
         acme: None,
         challenges: Vec::new(),
         drain: drain(edge.drain_timeout.as_deref())?,
+        response_timeout: Some(BEHIND_PROXY_RESPONSE_TIMEOUT),
         trusted_proxies: Vec::new(),
     })
 }
@@ -428,6 +478,7 @@ fn plan_route(spec: &RouteSpec, base: &Path) -> Result<RoutePlan, String> {
     let upstreams = spec
         .upstreams
         .iter()
+        .flatten()
         .map(|u| Upstream::parse(u).map_err(|e| e.to_string()))
         .collect::<Result<Vec<_>, _>>()?;
     let mut options = route_options(
@@ -437,8 +488,13 @@ fn plan_route(spec: &RouteSpec, base: &Path) -> Result<RoutePlan, String> {
         base,
     )?;
     options.redirect_http = spec.redirect_http.unwrap_or(true);
-    if upstreams.is_empty() && options.static_dir.is_none() {
-        return Err("upstreams: a route needs an upstream or a static folder".to_owned());
+    options.retry_for = duration("retryFor", spec.retry_for.as_deref())?.unwrap_or_default();
+    if spec.upstreams.is_none() && options.static_dir.is_none() {
+        return Err(
+            "upstreams: a route needs an upstream or a static folder (write an empty list for an \
+             app with nothing running)"
+                .to_owned(),
+        );
     }
     Ok(RoutePlan {
         hosts: spec.hosts.iter().map(|h| h.to_ascii_lowercase()).collect(),
@@ -480,6 +536,31 @@ fn plan_certs(specs: &[CertSpec], base: &Path) -> Result<Vec<CertPlan>, String> 
     let entries: Vec<CertEntry> = plans.iter().map(|c| c.entry.clone()).collect();
     CertTable::from_entries(&entries).map_err(|e| format!("certs: {e}"))?;
     Ok(plans)
+}
+
+/// The certificates of `specs` that pass every check, and why each other one did not. Two for one
+/// host: the one that expires last serves it.
+fn usable_certs(specs: &[CertSpec], base: &Path) -> (Vec<CertPlan>, Vec<SkippedCert>) {
+    let (mut certs, mut skipped) = (Vec::new(), Vec::new());
+    for spec in specs {
+        match plan_cert(spec, base) {
+            Ok(cert) => certs.push(cert),
+            Err(why) => skipped.push(SkippedCert {
+                cert_file: base.join(&spec.cert),
+                hosts: spec.hosts.clone().unwrap_or_default(),
+                why,
+            }),
+        }
+    }
+    certs.sort_by_key(|c| std::cmp::Reverse(c.not_after));
+    let mut taken = std::collections::HashSet::new();
+    for cert in &mut certs {
+        cert.entry
+            .hosts
+            .retain(|h| taken.insert(h.trim_end_matches('.').to_ascii_lowercase()));
+    }
+    certs.retain(|c| !c.entry.hosts.is_empty());
+    (certs, skipped)
 }
 
 fn plan_cert(spec: &CertSpec, base: &Path) -> Result<CertPlan, String> {
@@ -556,12 +637,16 @@ fn check_tls_parts(plan: &EdgePlan) -> Result<(), String> {
 }
 
 fn drain(raw: Option<&str>) -> Result<Duration, String> {
-    match raw {
-        None => Ok(DEFAULT_DRAIN),
-        Some(raw) => blok_domain::parse_duration_ms(raw)
+    Ok(duration("drainTimeout", raw)?.unwrap_or(DEFAULT_DRAIN))
+}
+
+fn duration(what: &str, raw: Option<&str>) -> Result<Option<Duration>, String> {
+    raw.map(|raw| {
+        blok_domain::parse_duration_ms(raw)
             .map(Duration::from_millis)
-            .map_err(|e| format!("drainTimeout: {e}")),
-    }
+            .map_err(|e| format!("{what}: {e}"))
+    })
+    .transpose()
 }
 
 fn trusted(raw: &[String]) -> Result<Vec<IpAddr>, String> {

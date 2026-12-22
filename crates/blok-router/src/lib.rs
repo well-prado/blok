@@ -63,6 +63,7 @@ mod headers;
 mod health;
 mod listener;
 mod load;
+mod outbound;
 mod proxy;
 mod server;
 mod static_files;

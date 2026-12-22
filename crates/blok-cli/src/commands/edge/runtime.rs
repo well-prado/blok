@@ -42,6 +42,8 @@ pub struct Edge {
     pub(crate) state: Mutex<EdgeState>,
     pub(crate) mode: EdgeMode,
     pub(crate) source: Option<PathBuf>,
+    /// One read of the file at a time, so an older one never replaces a newer one.
+    reading: Mutex<()>,
 }
 
 impl Edge {
@@ -68,6 +70,7 @@ impl Edge {
             state: Mutex::new(state),
             mode,
             source,
+            reading: Mutex::new(()),
         }))
     }
 
@@ -84,8 +87,11 @@ impl Edge {
         if (plan.https, plan.http, &plan.admin)
             != (state.plan.https, state.plan.http, &state.plan.admin)
             || plan.trusted_proxies != state.plan.trusted_proxies
+            || plan.response_timeout != state.plan.response_timeout
         {
-            eprintln!("[edge] listen and trustedProxies changes take effect on the next start");
+            eprintln!(
+                "[edge] listen, trustedProxies and responseTimeout changes take effect on the next start"
+            );
         }
         if plan.acme != state.plan.acme || plan.uncovered_hosts() != state.plan.uncovered_hosts() {
             state.acme_handle = None;
@@ -106,6 +112,31 @@ impl Edge {
         state.loaded_at = Utc::now();
         state.last_error = None;
         Ok(())
+    }
+
+    /// Reads `config` now and swaps it in whole, or refuses it with its reason.
+    pub fn reload(&self, config: &Path) -> Result<(), String> {
+        let _one = self.reading.lock().unwrap_or_else(PoisonError::into_inner);
+        let loaded = load_edge_file(config).and_then(|plan| self.apply(plan));
+        match &loaded {
+            Ok(()) => {
+                eprintln!("[edge] reloaded {}", config.display());
+                self.report_skipped();
+            }
+            Err(why) => self.refuse(why),
+        }
+        loaded
+    }
+
+    /// Logs the certificates `skipBadCerts` left out.
+    pub(crate) fn report_skipped(&self) {
+        for cert in &self.state().plan.skipped_certs {
+            let hosts = cert.hosts.join(", ");
+            eprintln!(
+                "[edge] not serving the certificate for {hosts}: {}",
+                cert.why
+            );
+        }
     }
 
     /// Records a refused file; the tables in use stay.
@@ -160,17 +191,14 @@ impl Edge {
     }
 }
 
-/// With a proxy in front, which has its own limit, a slow answer is not cut at the edge's.
-const BEHIND_PROXY_RESPONSE_TIMEOUT: Duration = Duration::from_hours(1);
-
 fn proxy_config(plan: &EdgePlan) -> ProxyConfig {
     let mut config = ProxyConfig {
         trusted_proxies: plan.trusted_proxies.clone(),
         behind_proxy: plan.behind_proxy,
         ..ProxyConfig::default()
     };
-    if plan.behind_proxy {
-        config.response_timeout = BEHIND_PROXY_RESPONSE_TIMEOUT;
+    if let Some(longest) = plan.response_timeout {
+        config.response_timeout = longest;
     }
     config
 }
@@ -215,9 +243,8 @@ pub const WATCH_EVERY: Duration = Duration::from_secs(1);
 /// Each watched file's modification time and size: a change in any reloads the file.
 fn fingerprint(config: &Path, plan: &EdgePlan) -> Vec<Option<(SystemTime, u64)>> {
     let mut files: Vec<PathBuf> = vec![config.to_path_buf()];
-    for cert in &plan.certs {
-        files.push(cert.cert_file.clone());
-    }
+    files.extend(plan.certs.iter().map(|c| c.cert_file.clone()));
+    files.extend(plan.skipped_certs.iter().map(|c| c.cert_file.clone()));
     files
         .iter()
         .map(|f| {
@@ -246,12 +273,14 @@ pub fn spawn_watch(
             if now == seen {
                 continue;
             }
-            match load_edge_file(&config).and_then(|plan| edge.apply(plan)) {
-                Ok(()) => eprintln!("[edge] reloaded {}", config.display()),
-                Err(why) => edge.refuse(&why),
-            }
-            // The plan may name other certificate files now.
+            // A refusal is logged and kept for the status page.
+            let _ = edge.reload(&config);
+            // The plan may name other certificate files now. The file's own entry stays the one
+            // seen before it was read, so an edit made meanwhile is read next.
             seen = fingerprint(&config, &edge.state().plan);
+            if let (Some(kept), Some(read)) = (seen.first_mut(), now.first()) {
+                *kept = *read;
+            }
         }
     })
 }
