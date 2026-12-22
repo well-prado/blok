@@ -23,7 +23,8 @@ use blok_server::{BlokServer, BlokServerBuilder, Readiness, RealtimeHub, ServerC
 use blok_store_memory::MemoryStore;
 use blok_store_sql::{SqlKv, SqlStore};
 use blok_triggers::{
-    CronJob, CronScheduler, CronTickOutcome, PolyglotWorkers, QueueWorker, SystemBinaryProbe,
+    CronJob, CronScheduler, CronTickOutcome, PolyglotWorkers, QueueJobOutcome, QueueWorker,
+    SystemBinaryProbe,
 };
 
 use crate::commands::dev_generation::{Generation, Settings};
@@ -34,6 +35,7 @@ use crate::commands::engine_loader::{
 };
 use crate::commands::obs::backend::{AlertLoop, AlertLoopParts, MetricStore};
 use crate::commands::obs::wire::Observability;
+use crate::commands::query_types::visit;
 use crate::commands::realtime_backplane;
 use crate::commands::workflow::{SharedWorkers, build_project_engine};
 use crate::commands::{migrate, retention, wake_listen};
@@ -138,6 +140,8 @@ pub(crate) struct ServeApp {
     pub streams: Arc<dyn SqlGateway>,
     /// The rules BLOK evaluates (`obs add alerting --backend blok`).
     pub alerting: Option<Alerting>,
+    /// Turns true once the edge in front has drained: the app takes its requests until then.
+    pub front_drained: Option<tokio::sync::watch::Receiver<bool>>,
 }
 
 impl From<BuiltServerBundle> for ServeApp {
@@ -151,6 +155,7 @@ impl From<BuiltServerBundle> for ServeApp {
             marks: bundle.marks,
             streams: bundle.streams,
             alerting: None,
+            front_drained: None,
         }
     }
 }
@@ -231,13 +236,14 @@ impl ServerParts {
         probe: Arc<dyn HostBinaryProbe>,
         stores: ServerStores,
         surface: Surface,
-    ) -> Self {
+    ) -> Result<Self, BlokError> {
         let obs = Observability::from_project(project, project_dir);
         obs.start_stores();
         // `--memory` keeps runs in memory: the SQLite beside them holds no journal to watch.
         if !surface.is_memory {
             obs.watch_database(&stores.sql);
         }
+        obs.watch_app_metrics(project_dir, project, &stores.sql)?;
         let stores = ServerStores {
             trace: obs.trace_store(stores.trace),
             ..stores
@@ -255,7 +261,7 @@ impl ServerParts {
             SqlKv::cache_entries_from(std::env::var("BLOK_KV_CACHE_ENTRIES").ok().as_deref()),
         ));
         kv.start(stores.postgres_dsn.as_deref());
-        Self {
+        Ok(Self {
             project_dir: project_dir.to_path_buf(),
             studio_dir: studio_dir.map(Path::to_path_buf),
             probe,
@@ -266,7 +272,7 @@ impl ServerParts {
             kv,
             edge: None,
             evaluates_alerts: evaluates_alerts(project_dir, project),
-        }
+        })
     }
 
     /// Where the alerts BLOK evaluates live, when it does.
@@ -357,7 +363,7 @@ pub async fn build_project_dev_server(
         probe,
         memory_stores(project_dir).await?,
         surface,
-    );
+    )?;
     Ok(first_generation(&parts, &SharedWorkers::default())
         .await?
         .server)
@@ -382,7 +388,7 @@ pub async fn build_project_prod_server(
         probe,
         memory_stores(project_dir).await?,
         surface,
-    );
+    )?;
     Ok(serving_generation(&parts).await?.server)
 }
 
@@ -454,7 +460,7 @@ pub async fn cmd_dev(
         Arc::new(SystemBinaryProbe::new()),
         stores,
         surface,
-    );
+    )?;
     // The OTLP-wrapped store, so a shutdown flush also sends what the exporter holds.
     let trace = Arc::clone(&parts.stores.trace);
     let readiness = parts.obs.readiness();
@@ -487,6 +493,14 @@ pub async fn cmd_dev(
     flush_traces(trace.as_ref()).await;
     Observability::close_stores(stores).await;
     out
+}
+
+/// Where the app listens: behind the edge when it is in front, else on `--host` and `--port`.
+fn app_address(opts: &ServeOptions, behind: Option<std::net::SocketAddr>) -> (String, u16) {
+    behind.map_or_else(
+        || (opts.host.clone(), opts.port),
+        |app| (app.ip().to_string(), app.port()),
+    )
 }
 
 /// `blokctl serve` — production serverless server (`PORT`, `DATABASE_URL`, `BLOK_JWT_SECRET`, `--workers`, `SIGTERM` drain).
@@ -529,9 +543,11 @@ pub async fn cmd_serve(
     if ssr.is_some() {
         super::client::wait_ssr(&project_dir.join("public")).await;
     }
+    let (host, port) = app_address(opts, edge.as_ref().and_then(|e| e.app));
+    app.front_drained = edge.as_ref().map(|e| e.drained.clone());
     let out = run_http_server(
-        &opts.host,
-        opts.port,
+        &host,
+        port,
         "production",
         &store_label,
         opts.enable_studio,
@@ -565,7 +581,7 @@ fn serve_parts(
     opts: &ServeOptions,
     stores: ServerStores,
     surface: Surface,
-) -> Result<(ServerParts, Option<tokio::task::JoinHandle<()>>), BlokError> {
+) -> Result<(ServerParts, Option<Front>), BlokError> {
     let edge =
         super::edge::start_for_serve(project_dir, project.edge.as_ref(), &opts.host, opts.port)?;
     let mut parts = ServerParts::new(
@@ -575,22 +591,36 @@ fn serve_parts(
         Arc::new(SystemBinaryProbe::new()),
         stores,
         surface,
-    );
+    )?;
     parts.edge = edge.as_ref().map(|e| Arc::clone(&e.edge));
     Ok((parts, edge.map(stop_edge_on_signal)))
 }
 
-/// The edge in front of `serve` stops accepting on the same signal as the app, then drains.
-fn stop_edge_on_signal(edge: super::edge::ServeEdge) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        shutdown_signal().await;
-        edge.stop().await;
-    })
+/// The edge running in front of `serve`.
+struct Front {
+    /// Where the app listens instead of `--host` and `--port`, which the edge took.
+    app: Option<std::net::SocketAddr>,
+    drained: tokio::sync::watch::Receiver<bool>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+/// On the stop signal the edge stops accepting and drains; the app serves until it has.
+fn stop_edge_on_signal(edge: super::edge::ServeEdge) -> Front {
+    let (tx, drained) = tokio::sync::watch::channel(false);
+    Front {
+        app: edge.app,
+        drained,
+        task: tokio::spawn(async move {
+            shutdown_signal().await;
+            edge.stop().await;
+            let _ = tx.send(true);
+        }),
+    }
 }
 
 /// Waits for the edge's drain after a clean stop; stops it at once when the app failed.
-async fn finish_edge(edge: Option<tokio::task::JoinHandle<()>>, clean: bool) {
-    match edge {
+async fn finish_edge(edge: Option<Front>, clean: bool) {
+    match edge.map(|e| e.task) {
         Some(task) if clean => {
             let _ = task.await;
         }
@@ -676,8 +706,12 @@ pub fn spawn_background_workers(
         .into_iter()
         .map(|(worker, limit)| spawn_queue(worker, limit, period, shutdown.clone()))
         .collect();
-    for cron in build_cron_schedulers(&engine, (leases, marks), &clock, workflows, &worker_id) {
-        tasks.push(spawn_cron(cron, &clock, period, shutdown.clone()));
+    if crons_on(std::env::var("BLOK_CRONS").ok().as_deref()) {
+        for cron in build_cron_schedulers(&engine, (leases, marks), &clock, workflows, &worker_id) {
+            tasks.push(spawn_cron(cron, &clock, period, shutdown.clone()));
+        }
+    } else {
+        eprintln!("blok: BLOK_CRONS=off, so this process fires no cron");
     }
     tasks.push(spawn_run_claimer(engine, max_runs, period, shutdown));
     tokio::spawn(async move {
@@ -685,6 +719,12 @@ pub fn spawn_background_workers(
             let _ = task.await;
         }
     })
+}
+
+/// `BLOK_CRONS=off` keeps the workers but fires no cron here: a test that runs a sweep itself, or a
+/// replica that only takes jobs. Ticks nobody fired are caught up later as after a downtime.
+fn crons_on(raw: Option<&str>) -> bool {
+    !matches!(raw.map(str::trim), Some("off" | "0" | "false"))
 }
 
 /// Ticks one cron every `period` in its own task, so no queue job nor other cron delays it.
@@ -746,6 +786,21 @@ fn log_cron_failure(outcome: &CronTickOutcome) {
     }
 }
 
+/// The log line of a job that ended without success; one that is tried again has none.
+fn job_failure(queue: &str, outcome: &QueueJobOutcome) -> Option<String> {
+    let (job_id, error, end) = match outcome {
+        QueueJobOutcome::FailedPermanent { job_id, error } => (job_id, error, "failed"),
+        QueueJobOutcome::DeadLettered { job_id, error, .. } => {
+            (job_id, error, "went to the dead letters")
+        }
+        QueueJobOutcome::Completed { .. } | QueueJobOutcome::Retried { .. } => return None,
+    };
+    Some(format!(
+        "[blok-worker] queue {queue}: job {job_id} {end} with \"{}\": {}",
+        error.code, error.message
+    ))
+}
+
 /// Serves one queue: claims while fewer than `limit` of its jobs run here, then waits for one to
 /// end or for `period`. On shutdown it claims no more and lets the jobs in flight finish.
 fn spawn_queue(
@@ -765,8 +820,16 @@ fn spawn_queue(
                     Ok(Some(job)) => {
                         let worker = Arc::clone(&worker);
                         running.spawn(async move {
-                            if let Err(err) = worker.run(job).await {
-                                eprintln!("[blok-worker] queue job error: {}", err.message);
+                            let queue = job.queue.clone();
+                            match worker.run(job).await {
+                                Ok(outcome) => {
+                                    if let Some(line) = job_failure(&queue, &outcome) {
+                                        eprintln!("{line}");
+                                    }
+                                }
+                                Err(err) => {
+                                    eprintln!("[blok-worker] queue job error: {}", err.message);
+                                }
                             }
                         });
                     }
@@ -963,6 +1026,7 @@ async fn run_http_server(
     .with_graceful_shutdown(async move {
         shutdown_signal().await;
         let _ = shutdown_tx.send(true);
+        wait_drained(app.front_drained).await;
     })
     .await
     .map_err(|e| BlokError::unexpected(format!("server exited: {e}"), "cli.serve"))?;
@@ -1007,6 +1071,13 @@ fn alert_loop(alerting: Alerting, app: &ServeApp) -> Result<AlertLoop, BlokError
         engine: Arc::clone(&app.engine),
         owner: worker_id("blok-alerts"),
     })
+}
+
+/// Waits until the edge in front has drained, when there is one.
+async fn wait_drained(front: Option<tokio::sync::watch::Receiver<bool>>) {
+    if let Some(mut drained) = front {
+        let _ = drained.wait_for(|done| *done).await;
+    }
 }
 
 pub(crate) async fn shutdown_signal() {
@@ -1061,9 +1132,9 @@ async fn memory_stores(project_dir: &Path) -> Result<ServerStores, BlokError> {
 }
 
 /// Connections per Postgres pool of the nodes (`BLOK_DB_POOL_MAX`, default 10), read-write and
-/// read-only, plus a quarter of it (at least one) for BLOK's own journal, leases and queues, or one
+/// read-only, plus half of it (at least one) for BLOK's own journal, leases and queues, or one
 /// per worker slot ([`worker_slots`]) up to this number when that is more: a replica opens up to
-/// 2.25 times this, 3 times with busy queues; small servers (Azure B1ms: 35) need it lower.
+/// 2.5 times this, 3 times with busy queues; small servers (Azure B1ms: 35) need it lower.
 fn db_pool_max() -> Result<u32, BlokError> {
     let Ok(raw) = std::env::var("BLOK_DB_POOL_MAX") else {
         return Ok(10);
@@ -1108,7 +1179,8 @@ async fn open_stores(
     } else {
         0
     };
-    let sql = Arc::new(SqlStore::connect_for_workers(&dsn, db_pool_max()?, slots).await?);
+    let store = SqlStore::connect_for_workers(&dsn, db_pool_max()?, slots).await?;
+    let sql = Arc::new(crate::journal_key::sealed(store).await?);
     migrate::apply_at_boot(&sql, project_dir).await?;
     Ok(ServerStores {
         journal: Arc::clone(&sql) as Arc<dyn RunJournal>,
@@ -1234,9 +1306,20 @@ pub(crate) async fn assemble_server(
         ),
     )
     .await?;
+    if workers.mode == Some("serve") {
+        for note in super::workflow::outside_writes_note(&assembled.workflows).lines() {
+            eprintln!("blok: {note}");
+        }
+    }
     if let Some(polyglot) = &assembled.polyglot {
         parts.obs.watch_workers(polyglot);
     }
+    if !assembled.interpreters.is_empty() {
+        parts
+            .obs
+            .watch_interpreters(&workers.pool, assembled.interpreters);
+    }
+    parts.obs.declare_errors(&assembled.contracts);
     let generation = Generation {
         engine: Arc::new(assembled.engine),
         workflows: assembled.workflows,
@@ -1247,6 +1330,18 @@ pub(crate) async fn assemble_server(
         settings,
     };
     serve_generation(parts, &project, generation, assembled.polyglot)
+}
+
+/// Whether a workflow revokes tokens (`jwt/revoke@1`): only then does each signed-in request look
+/// its token up.
+fn revokes_tokens(workflows: &[(String, Workflow)]) -> bool {
+    let mut found = false;
+    for (_, workflow) in workflows {
+        visit(&workflow.steps, &mut |step| {
+            found |= step.node == blok_engine::nodes::jwt_revoke::ID;
+        });
+    }
+    found
 }
 
 /// The HTTP surface around `generation`'s engine. `blokctl dev` also builds it around a
@@ -1276,12 +1371,15 @@ pub(crate) fn serve_generation(
     .project_runtimes(project.runtimes.clone())
     .binary_probe(Arc::clone(&parts.probe));
     let secret = parts.surface.jwt_secret.clone();
-    let builder = with_inertia(
-        parts.finish(builder),
-        &parts.project_dir,
-        &generation.workflows,
-        secret,
-    )?;
+    let mut builder = parts.finish(builder);
+    if let Some(auth) = &parts.surface.authenticator
+        && revokes_tokens(&generation.workflows)
+    {
+        let kv = Arc::clone(&parts.kv) as Arc<dyn blok_engine::KvStore>;
+        let check = blok_http::RevocationCheck::new(Arc::clone(auth), kv);
+        builder = builder.authenticator(Arc::new(check));
+    }
+    let builder = with_inertia(builder, &parts.project_dir, &generation.workflows, secret)?;
     let server = builder.build()?;
     Ok(BuiltServerBundle {
         server,
@@ -1425,8 +1523,29 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        Workflow, idle_workers_line, realtime_requires_auth, sqlite_creating, worker_slots,
+        BlokError, QueueJobOutcome, Workflow, crons_on, idle_workers_line, job_failure,
+        realtime_requires_auth, sqlite_creating, worker_slots,
     };
+
+    #[test]
+    fn crons_run_unless_turned_off() {
+        assert!(crons_on(None) && crons_on(Some("")) && crons_on(Some("on")));
+        assert!(!crons_on(Some("off")) && !crons_on(Some(" 0 ")));
+    }
+
+    #[test]
+    fn a_job_that_ends_in_failure_is_logged() {
+        let (job_id, error) = (
+            "j1".to_owned(),
+            BlokError::business("sku_gone", "Gone.", "n"),
+        );
+        let failed = QueueJobOutcome::FailedPermanent { job_id, error };
+        let line = "[blok-worker] queue sync: job j1 failed with \"sku_gone\": Gone.";
+        assert_eq!(job_failure("sync", &failed).as_deref(), Some(line));
+        let (job_id, output) = ("j2".to_owned(), json!({}));
+        let done = QueueJobOutcome::Completed { job_id, output };
+        assert_eq!(job_failure("sync", &done), None);
+    }
 
     #[test]
     fn every_queue_slot_and_stream_partition_is_a_worker_slot() {

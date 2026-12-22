@@ -159,17 +159,31 @@ const fn default_true() -> bool {
 /// The effect of a node that reads the project database and never writes it: its `ctx.sql` runs
 /// read-only, so running it again changes nothing, and a run that only reads needs no journal.
 pub const DB_READ: &str = "db.read";
+/// The effect of a node whose `ctx.sql` writes may be lost or repeated without harm: the last write
+/// wins (`last_used_at`, a view counter's cache). It gets the database as `db` does, but no journal,
+/// so a route that only reads and touches never becomes a durable run (CORE-40).
+pub const DB_TOUCH: &str = "db.touch";
 /// The effect of a node that reads the host's key-value store and never writes it (`ctx.kv` with
 /// `get` only, ADR 0050): like `db.read`, it changes nothing.
 pub const KV_READ: &str = "kv.read";
 
 impl NodeContract {
-    /// Whether running this node can change something outside its output: any effect but
-    /// `db.read` and `kv.read`.
+    /// Whether running this node can change something that must not be lost or repeated: any
+    /// effect but `db.read`, `kv.read` and `db.touch`.
     pub fn changes_state(&self) -> bool {
         self.effects
             .iter()
-            .any(|effect| effect != DB_READ && effect != KV_READ)
+            .any(|effect| ![DB_READ, KV_READ, DB_TOUCH].contains(&effect.as_str()))
+    }
+
+    /// Whether its `ctx.sql` may write the project database (`db` or `db.touch`).
+    pub fn writes_db(&self) -> bool {
+        self.effects.iter().any(|e| e == "db" || e == DB_TOUCH)
+    }
+
+    /// Whether the host lends it the project database at all.
+    pub fn uses_db(&self) -> bool {
+        self.writes_db() || self.effects.iter().any(|e| e == DB_READ)
     }
 
     /// Creates a minimal implemented node contract with sensible defaults.
@@ -265,6 +279,12 @@ pub struct AuthPolicy {
     pub roles: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scopes: Vec<String>,
+    /// The app's own credential check (API keys): a node called with `{ credential }`, the
+    /// request's Bearer token, when the host's sign-in does not know it. Its output is the
+    /// principal (`subject`, and `tenantId`, `roles`, `scopes`, `claims`), set before the run and
+    /// before `rateLimit` and `idempotency`; an error it declares answers 401 with no run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify: Option<String>,
 }
 
 /// Execution telemetry span emitted for every node or workflow call (`PATTERN.md` step 8).
@@ -296,7 +316,7 @@ pub struct Span {
 mod tests {
     use std::collections::BTreeMap;
 
-    use super::{DB_READ, JsonSchema, KV_READ, NodeContract};
+    use super::{DB_READ, DB_TOUCH, JsonSchema, KV_READ, NodeContract};
 
     #[test]
     fn only_db_read_leaves_state_unchanged() {
@@ -309,6 +329,8 @@ mod tests {
         assert!(!changes(&[]));
         assert!(!changes(&[DB_READ]));
         assert!(!changes(&[DB_READ, KV_READ]));
+        assert!(!changes(&[DB_READ, DB_TOUCH]));
+        assert!(changes(&[DB_TOUCH, "db"]));
         assert!(changes(&["kv"]));
         assert!(changes(&["db"]));
         assert!(changes(&[DB_READ, "http"]));

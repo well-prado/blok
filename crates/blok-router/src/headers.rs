@@ -63,6 +63,9 @@ pub(crate) struct Forwarded<'a> {
     pub(crate) peer: IpAddr,
     /// The peer is a trusted proxy, so its `X-Forwarded-For` chain is kept and extended.
     pub(crate) trusted: bool,
+    /// Every request comes through a proxy that already set them ([`crate::ProxyConfig::behind_proxy`]):
+    /// the headers it sent pass as they are, and only missing ones are set.
+    pub(crate) keep: bool,
     pub(crate) proto: &'a str,
     pub(crate) host: &'a str,
 }
@@ -87,6 +90,9 @@ pub(crate) fn set_forwarded(headers: &mut HeaderMap, fwd: &Forwarded<'_>) {
         (X_FORWARDED_PROTO, fwd.proto),
         (X_FORWARDED_HOST, fwd.host),
     ] {
+        if fwd.keep && headers.contains_key(&name) {
+            continue;
+        }
         headers.remove(&name);
         if let Ok(value) = HeaderValue::from_str(value) {
             headers.insert(name, value);
@@ -144,6 +150,7 @@ mod tests {
         let mut fwd = Forwarded {
             peer,
             trusted: false,
+            keep: false,
             proto: "http",
             host: "a.test",
         };
@@ -155,5 +162,27 @@ mod tests {
         fwd.trusted = true;
         set_forwarded(&mut headers, &fwd);
         assert_eq!(headers["x-forwarded-for"], "1.2.3.4, 10.0.0.9");
+    }
+
+    #[test]
+    fn behind_a_proxy_what_it_set_is_kept_and_the_rest_filled_in() {
+        let fwd = Forwarded {
+            peer: [10, 0, 0, 9].into(),
+            trusted: false,
+            keep: true,
+            proto: "http",
+            host: "a.test",
+        };
+        let mut headers = map(&[
+            ("x-forwarded-for", "1.2.3.4"),
+            ("x-forwarded-proto", "https"),
+        ]);
+        set_forwarded(&mut headers, &fwd);
+        assert_eq!(headers["x-forwarded-for"], "1.2.3.4");
+        assert_eq!(headers["x-forwarded-proto"], "https");
+        assert_eq!(headers["x-forwarded-host"], "a.test");
+        let mut direct = map(&[]);
+        set_forwarded(&mut direct, &fwd);
+        assert_eq!(direct["x-forwarded-for"], "10.0.0.9");
     }
 }

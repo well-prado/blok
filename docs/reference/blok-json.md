@@ -14,6 +14,9 @@ The project's manifest at its root: its name, the BLOK release it is on, its run
 | --- | --- | --- | --- |
 | `$schema` | string |  | The schema this file follows, for editors: the published URL of this schema or a path to a copy (a workflow uses .blok/project-workflow.schema.json, which blokctl writes). BLOK ignores the value. |
 | `blok` | string |  | The BLOK release the project was created or last upgraded with (3.x.y); blokctl upgrade reads it to show the notes of every release since, and writes it. Pattern: `^3\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`. |
+| `budgets` | map of object |  | Calls all replicas together may make with a connection, by the name steps bind it with: { "asaas": { "limit": 25000, "per": "12h" } }. A call over it is not made: the step fails with the retryable rate_limited (503 over http). |
+| `budgets.<key>.limit` | integer | yes | Calls allowed per window. |
+| `budgets.<key>.per` | string | yes | The window: 1m, 12h, at most 31d. |
 | `defaults` | object |  | Project-wide defaults for every http workflow. |
 | `defaults.httpErrors` | map of integer |  | An error code to the http status it answers with, unless the workflow's trigger.http.errors maps it. |
 | `defaults.response` | object |  | What every http route answers with. |
@@ -24,12 +27,13 @@ The project's manifest at its root: its name, the BLOK release it is on, its run
 | `edge.acme.directory` | string |  | The CA's directory URL: Let's Encrypt's production one when absent. |
 | `edge.acme.email` | string | yes | The account's contact email. |
 | `edge.acme.storage` | string |  | Where the account key and issued certificates are kept (written and fsynced before use, keys 0600): .blok/edge/acme when absent, relative to the working directory. |
+| `edge.behindProxy` | boolean |  | The app runs behind a proxy that terminates TLS and sets X-Forwarded-* (BLOK Cloud, a load balancer): the edge listens on serve's own host and port, over plain HTTP, for every host, and the app moves to a free loopback port. Only static, maxRequestBody, compress and drainTimeout go with it. |
 | `edge.certs` | array of object |  | Certificates from files; the edge reloads them when they change. |
 | `edge.certs[].cert` | string | yes | The PEM chain, leaf first (fullchain.pem), relative to the file that names it. |
 | `edge.certs[].hosts` | array of string |  | The hostnames it is served for: the certificate's own DNS names when absent. |
 | `edge.certs[].key` | string | yes | The PEM private key; readable by its owner only (0600). |
 | `edge.compress` | boolean |  | gzip or brotli by Accept-Encoding for text-like responses of 512 bytes or more, from the folder and from the upstreams (true when absent). Never one already encoded, text/event-stream, a 206 or Cache-Control: no-transform. |
-| `edge.domains` | array of string | yes | The hostnames the app answers. |
+| `edge.domains` | array of string |  | The hostnames the app answers. Required unless behindProxy is true. |
 | `edge.drainTimeout` | string |  | How long a stopping edge lets requests in flight finish: 30s when absent. Pattern: `^\s*[0-9]+\s*(ms\|s\|m\|h\|d)\s*$`. |
 | `edge.httpPort` | integer |  | The plain port that redirects to https (80 when absent). |
 | `edge.httpsPort` | integer |  | The TLS port (443 when absent). |
@@ -46,8 +50,15 @@ The project's manifest at its root: its name, the BLOK release it is on, its run
 | `isolation` | `"warn"` \| `"strict"` \| `"off"` |  | What blokctl check does with an import that leaves its node's folder without being declared in uses: warn (the default), strict (fails the check) or off. |
 | `name` | string | yes | The app's name (BLOK Cloud names the app after it). |
 | `observability` | object |  | Opt-in observability modules (blokctl obs add). |
+| `observability.alerts` | object |  | How this app's alert rules differ from BLOK's (blokctl obs add alerting). |
+| `observability.alerts.ignoreCodes` | array of string |  | Error codes that are answers of the business (card_declined), left out of the error rate. |
+| `observability.alerts.severity` | map of string |  | Another severity for a rule, by its name (BlokStepRetries). |
 | `observability.dashboardsBackend` | `"grafana"` \| `"blok"` |  | Where the dashboards module writes the BLOK overview: grafana (observability/grafana/, the default) or blok (dashboards/blok-overview.json, drawn by Studio). |
 | `observability.loggingBackend` | `"stderr"` \| `"blok"` |  | Where the logging module's lines go: stderr (the default) or blok (also kept and indexed in .blok/observability/logs, searched in Studio). |
+| `observability.metrics` | array of object |  | The app's own gauges on GET /metrics (with the metrics module), read at each scrape. |
+| `observability.metrics[].help` | string |  | What the metric counts. |
+| `observability.metrics[].name` | string | yes | The metric's name (payments_unknown), never starting with blok_. Pattern: `^[a-z_][a-z0-9_]*$`. |
+| `observability.metrics[].query` | string | yes | The file in queries/ without .sql (ops/unknown-payments); it takes no :parameter. |
 | `observability.metricsBackend` | `"prometheus"` \| `"blok"` |  | Who keeps the metrics module's series: prometheus (a scraper of /metrics, the default) or blok (the app scrapes itself into .blok/observability/metrics, for Studio's dashboards and BLOK's alert rules). |
 | `observability.modules` | array of string |  | The modules added: metrics, logging, tracing, alerting, dashboards. |
 | `observability.otlpEndpoint` | string |  | Where traces go (OTEL_EXPORTER_OTLP_ENDPOINT wins). |

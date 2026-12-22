@@ -96,8 +96,30 @@ blokctl connection list | grep mail
 ```
 
 On BLOK Cloud the connection comes from `.blok/connections.cloud.secret.json`
-(see the [deploy guide](deploy.md)). With `--db smtp` the block sends over SMTP
-instead.
+(see the [deploy guide](deploy.md)).
+
+### Over SMTP
+
+With `--db smtp` the same node talks to any SMTP server (Amazon SES, Postmark, your own Postfix). The
+client is ejected with it, `nodes/v1/mail/send/smtp.mjs`, and needs no package:
+
+```bash
+blokctl add block @blok/mail --db smtp
+blokctl connection add smtp --name mail --field host=smtp.example.com --field port=587 \
+  --field user=apikey --field password=... --field from=hello@example.com
+```
+
+| Field | What it does |
+|---|---|
+| `host`, `port` | The server. The port is 587 when absent, 465 with `secure`. |
+| `user`, `password` | The login, sent only once the connection is encrypted (a loopback server aside). Leave both out for a relay that takes none. |
+| `secure` | `true` for TLS from the first byte (port 465). Without it the connection upgrades with STARTTLS when the server offers it. |
+| `ca` | The PEM of a private certificate authority. A certificate that does not verify is refused. |
+| `from` | The sender. |
+
+SMTP has no idempotency key and no way to ask what was delivered. So a step that already started once in
+its run (a retry, a restart after a crash) does not send again: it fails, and someone decides whether to
+resend. Nobody is mailed twice. Resend takes the step's key, so there a retry is safe.
 
 ## Send from a queue, not from the request
 
@@ -109,7 +131,7 @@ it picks channels (in-app, e-mail, SMS, push) by each user's preferences.
 ## Pitfalls
 
 - **The outbox is for development.** `blokctl dev` and `run` write `.eml` files
-  when the `mail` connection has no `apiKey`; `blokctl serve` refuses instead,
+  when the `mail` connection has no `apiKey` (or `host`, with SMTP); `blokctl serve` refuses instead,
   failing the step with `mail_not_configured` (give it a status in the trigger's
   `errors`, as above), and `blokctl test` writes nothing.
 - **The block's node puts `subject` and `template` in a simple HTML body.** For a

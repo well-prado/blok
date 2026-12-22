@@ -1,17 +1,19 @@
 //! The edge in front of the instances. [`CaddyEdge`] loads a whole config through Caddy's admin API;
-//! [`FileEdge`] writes `edge.json` for `blokctl edge` (CLOUD-46), which swaps it without a restart.
+//! [`FileEdge`] writes `edge.json` for `blokctl edge` (CLOUD-46), which swaps it without a restart,
+//! and reads the requests per second it counts (CLOUD-209).
 
 use std::collections::HashMap;
-use std::path::PathBuf;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use blok_cloud_core::types::EdgeConfig;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::fsutil::write_atomic;
-use blok_cloud_core::render::caddy_json;
+use blok_cloud_core::render::{CADDY_ADMIN_ORIGIN, CADDY_CONFIG_ID, caddy_json};
 
 use crate::render::{EdgeCert, render_err};
 use crate::{AgentError, Result};
@@ -30,24 +32,48 @@ pub trait Edge: Send + Sync {
     async fn apply(&self, edge: &EdgeConfig, certs: &[EdgeCert]) -> Result<()>;
     /// Requests in flight (and per second, when the edge counts them) per upstream.
     async fn upstream_load(&self) -> HashMap<String, UpstreamLoad>;
+    /// Whether the edge still serves what [`Self::apply`] gave it. `false` (it restarted and came
+    /// back empty) makes the reconciler apply it again.
+    async fn holds_config(&self) -> bool {
+        true
+    }
 }
 
-/// Caddy through its admin API (`http://127.0.0.1:2019`).
+/// Caddy through its admin API, on a Unix socket (`unix//var/lib/caddy/admin.sock`) or a TCP
+/// address (`http://127.0.0.1:2019`: only where no app shares the host's network).
 #[derive(Debug, Clone)]
 pub struct CaddyEdge {
+    /// The admin address as Caddy writes it, kept in every config loaded.
+    listen: String,
+    /// The URL requests go to.
     admin: String,
     http: reqwest::Client,
 }
 
 impl CaddyEdge {
     pub fn new(admin: &str) -> Result<Self> {
-        let http = reqwest::Client::builder()
+        let admin = admin.trim_end_matches('/');
+        let builder = reqwest::Client::builder()
             .no_proxy()
-            .timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(10));
+        let (builder, listen, url) = match admin.strip_prefix("unix/") {
+            Some(path) => (
+                builder.unix_socket(PathBuf::from(path)),
+                admin.to_owned(),
+                format!("http://{CADDY_ADMIN_ORIGIN}"),
+            ),
+            None => (
+                builder,
+                admin.trim_start_matches("http://").to_owned(),
+                admin.to_owned(),
+            ),
+        };
+        let http = builder
             .build()
             .map_err(|e| AgentError::Edge(e.to_string()))?;
         Ok(Self {
-            admin: admin.trim_end_matches('/').to_owned(),
+            listen,
+            admin: url,
             http,
         })
     }
@@ -63,15 +89,15 @@ struct CaddyUpstream {
 #[async_trait]
 impl Edge for CaddyEdge {
     async fn apply(&self, edge: &EdgeConfig, certs: &[EdgeCert]) -> Result<()> {
-        let files = certs
+        let pems = certs
             .iter()
             .map(|c| {
-                let chain = c.chain_file.to_string_lossy().into_owned();
-                let key = c.key_file.to_string_lossy().into_owned();
-                (c.id.clone(), (chain, key))
+                let chain = std::fs::read_to_string(&c.chain_file)?;
+                let key = std::fs::read_to_string(&c.key_file)?;
+                Ok((c.id.clone(), (chain, key)))
             })
-            .collect();
-        let body = caddy_json(edge, &files).map_err(render_err)?;
+            .collect::<Result<_>>()?;
+        let body = caddy_json(edge, &pems, &self.listen).map_err(render_err)?;
         let resp = self
             .http
             .post(format!("{}/load", self.admin))
@@ -110,37 +136,166 @@ impl Edge for CaddyEdge {
             })
             .collect()
     }
+
+    async fn holds_config(&self) -> bool {
+        self.http
+            .get(format!("{}/id/{CADDY_CONFIG_ID}", self.admin))
+            .send()
+            .await
+            .is_ok_and(|r| r.status().is_success())
+    }
 }
 
-/// Writes the edge config to a file (atomically) for `blokctl edge`, naming the `0600` certificate
-/// files the reconciler wrote. It counts no load (reports 0).
-#[derive(Debug, Clone)]
+/// `blokctl edge` through the `edge.json` it watches: written atomically, naming the `0600`
+/// certificate files the reconciler wrote. Its admin socket counts the requests of each upstream.
+#[derive(Debug)]
 pub struct FileEdge {
     path: PathBuf,
+    /// The admin socket, written in the file and asked for the load.
+    socket: PathBuf,
+    http: reqwest::Client,
+    rate: Mutex<Rate>,
 }
 
 impl FileEdge {
-    pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into() }
+    /// An edge that reads `path`, with its admin socket beside it (`edge.json` → `edge.sock`).
+    pub fn new(path: impl Into<PathBuf>) -> Result<Self> {
+        let path = path.into();
+        let socket = path.with_extension("sock");
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .unix_socket(socket.clone())
+            .build()
+            .map_err(|e| AgentError::Edge(e.to_string()))?;
+        Ok(Self {
+            path,
+            socket,
+            http,
+            rate: Mutex::default(),
+        })
+    }
+}
+
+/// The `edge.json` of `blokctl edge` for what the control plane asked: `:80` proxies a host whose
+/// certificate is not here yet, as Caddy does. A route with no upstream is left out, since the edge
+/// refuses a file that has one.
+fn edge_file(edge: &EdgeConfig, certs: &[EdgeCert], socket: &Path) -> Value {
+    let routes: Vec<_> = edge
+        .routes
+        .iter()
+        .filter(|r| !r.upstreams.is_empty())
+        .map(|r| {
+            let has_cert = r
+                .cert_id
+                .as_ref()
+                .is_some_and(|id| certs.iter().any(|c| c.id == *id));
+            json!({ "hosts": [r.host], "upstreams": r.upstreams,
+                    "redirectHttp": r.redirect_http && has_cert })
+        })
+        .collect();
+    let certs: Vec<_> = certs
+        .iter()
+        .map(|c| json!({ "cert": c.chain_file, "key": c.key_file, "hosts": c.hostnames }))
+        .collect();
+    json!({
+        "listen": { "https": "0.0.0.0:443", "http": "0.0.0.0:80",
+                    "admin": format!("unix:{}", socket.display()) },
+        "routes": routes,
+        "certs": certs,
+        "challenges": edge.challenges,
+    })
+}
+
+#[derive(Debug, Deserialize)]
+struct EdgeLoad {
+    upstreams: Vec<EdgeUpstream>,
+}
+
+#[derive(Debug, Deserialize)]
+struct EdgeUpstream {
+    address: String,
+    requests: u64,
+    inflight: u32,
+}
+
+/// Turns the edge's running totals into requests per second between two readings.
+#[derive(Debug, Default)]
+struct Rate {
+    last: Option<Reading>,
+}
+
+/// When the totals were read, and each upstream's total and rate then.
+#[derive(Debug)]
+struct Reading {
+    at: Instant,
+    seen: HashMap<String, (u64, f64)>,
+}
+
+/// Two readings closer than this say too little: the rate of the reading before is kept.
+const MIN_INTERVAL: Duration = Duration::from_secs(1);
+
+impl Rate {
+    /// The load at `now`. The first reading has nothing to compare with, so its rates are 0.
+    fn read(
+        &mut self,
+        now: Instant,
+        upstreams: Vec<EdgeUpstream>,
+    ) -> HashMap<String, UpstreamLoad> {
+        let elapsed = self.last.as_ref().map(|r| now.duration_since(r.at));
+        let before = |address: &str| self.last.as_ref().and_then(|r| r.seen.get(address));
+        let measure = |u: &EdgeUpstream| match elapsed {
+            None => 0.0,
+            Some(d) if d < MIN_INTERVAL => before(&u.address).map_or(0.0, |(_, rps)| *rps),
+            Some(d) => {
+                let total = before(&u.address).map_or(0, |(total, _)| *total);
+                // A total that went down is an edge that started again: all of it is new.
+                let new = u.requests.checked_sub(total).unwrap_or(u.requests);
+                #[allow(clippy::cast_precision_loss)] // far below 2^52 requests in one interval
+                let new = new as f64;
+                new / d.as_secs_f64()
+            }
+        };
+        let rates: Vec<f64> = upstreams.iter().map(measure).collect();
+        if elapsed.is_none_or(|d| d >= MIN_INTERVAL) {
+            let seen = upstreams
+                .iter()
+                .zip(&rates)
+                .map(|(u, rps)| (u.address.clone(), (u.requests, *rps)))
+                .collect();
+            self.last = Some(Reading { at: now, seen });
+        }
+        upstreams
+            .into_iter()
+            .zip(rates)
+            .map(|(u, rps)| {
+                let inflight = f64::from(u.inflight);
+                (u.address, UpstreamLoad { inflight, rps })
+            })
+            .collect()
     }
 }
 
 #[async_trait]
 impl Edge for FileEdge {
     async fn apply(&self, edge: &EdgeConfig, certs: &[EdgeCert]) -> Result<()> {
-        let listed: Vec<_> = certs
-            .iter()
-            .map(|c| {
-                json!({ "id": c.id, "hostnames": c.hostnames,
-                             "chainFile": c.chain_file, "keyFile": c.key_file })
-            })
-            .collect();
-        let doc = json!({ "routes": edge.routes, "challenges": edge.challenges, "certs": listed });
-        write_atomic(&self.path, &serde_json::to_vec_pretty(&doc)?, 0o644)
+        let doc = edge_file(edge, certs, &self.socket);
+        write_atomic(&self.path, &serde_json::to_vec_pretty(&doc)?, 0o600)
     }
 
+    /// Empty while the edge does not answer; the next reading then covers the whole gap.
     async fn upstream_load(&self) -> HashMap<String, UpstreamLoad> {
-        HashMap::new()
+        let asked = self.http.get("http://localhost/load").send().await;
+        let Ok(resp) = asked.and_then(reqwest::Response::error_for_status) else {
+            return HashMap::new();
+        };
+        let Ok(load) = resp.json::<EdgeLoad>().await else {
+            return HashMap::new();
+        };
+        self.rate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .read(Instant::now(), load.upstreams)
     }
 }
 
@@ -148,26 +303,84 @@ impl Edge for FileEdge {
 mod tests {
     use super::*;
 
+    /// A Caddy that answers every request 200 on a Unix socket and records what it was asked.
+    fn fake_caddy(path: &std::path::Path) -> Result<std::sync::Arc<std::sync::Mutex<String>>> {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = tokio::net::UnixListener::bind(path)?;
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let log = std::sync::Arc::clone(&seen);
+        tokio::spawn(async move {
+            while let Ok((mut conn, _)) = listener.accept().await {
+                let mut buf = vec![0; 65536];
+                let n = conn.read(&mut buf).await.unwrap_or(0);
+                if let Ok(mut seen) = log.lock() {
+                    seen.push_str(&String::from_utf8_lossy(&buf[..n]));
+                }
+                let _ = conn
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await;
+            }
+        });
+        Ok(seen)
+    }
+
     #[tokio::test]
-    async fn file_edge_writes_config_naming_cert_files() -> Result<()> {
-        let dir = std::env::temp_dir().join(format!("blok-agent-edge-{}", std::process::id()));
-        let edge = FileEdge::new(dir.join("edge.json"));
-        let cert = EdgeCert {
-            id: "crt_1".into(),
-            hostnames: vec!["a.test".into()],
-            chain_file: dir.join("crt_1.crt.pem"),
-            key_file: dir.join("crt_1.key.pem"),
-        };
-        edge.apply(&EdgeConfig::default(), &[cert]).await?;
-        let doc: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(dir.join("edge.json"))?)?;
-        assert_eq!(doc["certs"][0]["id"], "crt_1");
-        assert!(
-            doc["certs"][0]["keyFile"]
-                .as_str()
-                .is_some_and(|k| k.ends_with("crt_1.key.pem"))
-        );
+    async fn caddy_is_driven_over_its_socket() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("blok-agent-caddy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let sock = dir.join("admin.sock");
+        let _ = std::fs::remove_file(&sock);
+        let edge = CaddyEdge::new(&format!("unix/{}", sock.display()))?;
+        assert!(!edge.holds_config().await, "no Caddy yet");
+        let seen = fake_caddy(&sock)?;
+        edge.apply(&EdgeConfig::default(), &[]).await?;
+        assert!(edge.holds_config().await);
+        let asked = seen.lock().map(|s| s.clone()).unwrap_or_default();
+        assert!(asked.starts_with("POST /load HTTP/1.1\r\n"), "{asked}");
+        assert!(asked.contains("host: localhost\r\n"), "{asked}");
+        assert!(asked.contains("GET /id/blok HTTP/1.1\r\n"), "{asked}");
         let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    fn upstream(address: &str, requests: u64, inflight: u32) -> EdgeUpstream {
+        EdgeUpstream {
+            address: address.to_owned(),
+            requests,
+            inflight,
+        }
+    }
+
+    #[test]
+    fn the_rate_is_the_requests_between_two_readings() {
+        let mut rate = Rate::default();
+        let start = Instant::now();
+        let at = |secs: f64| start + Duration::from_secs_f64(secs);
+        let load = |inflight: f64, rps: f64| UpstreamLoad { inflight, rps };
+        // Nothing to compare with: the total may be days old.
+        let first = rate.read(at(0.0), vec![upstream("a:1", 5000, 2)]);
+        assert_eq!(first["a:1"], load(2.0, 0.0));
+        // 400 requests in 10 s; an instance that just joined counts from 0.
+        let second = rate.read(
+            at(10.0),
+            vec![upstream("a:1", 5400, 3), upstream("b:1", 50, 0)],
+        );
+        assert_eq!(second["a:1"], load(3.0, 40.0));
+        assert_eq!(second["b:1"], load(0.0, 5.0));
+        // Too soon: the same rate, a fresh in-flight count, and the interval keeps its start.
+        let soon = rate.read(at(10.2), vec![upstream("a:1", 5410, 7)]);
+        assert_eq!(soon["a:1"], load(7.0, 40.0));
+        let third = rate.read(at(20.0), vec![upstream("a:1", 5500, 0)]);
+        assert_eq!(third["a:1"], load(0.0, 10.0));
+        // The edge started again and has served 30 since.
+        let restarted = rate.read(at(30.0), vec![upstream("a:1", 30, 0)]);
+        assert_eq!(restarted["a:1"], load(0.0, 3.0));
+    }
+
+    #[tokio::test]
+    async fn an_edge_that_does_not_answer_has_no_load() -> Result<()> {
+        let edge = FileEdge::new("/nonexistent/edge.json")?;
+        assert!(edge.upstream_load().await.is_empty());
         Ok(())
     }
 }

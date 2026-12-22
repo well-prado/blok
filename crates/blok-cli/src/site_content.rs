@@ -53,6 +53,7 @@ const PAGES: &[(&str, &str, &str)] = &[
         "guides/studio-dashboards.md",
         "Guides",
     ),
+    ("guides-objects", "guides/objects.md", "Object storage"),
     ("guides-languages", "guides/languages.md", "Guides"),
     ("guides-mcp", "guides/mcp.md", "Guides"),
     ("reference-cli", "reference/cli.md", "Reference"),

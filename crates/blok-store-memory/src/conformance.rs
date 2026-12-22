@@ -2176,6 +2176,10 @@ where
     );
 }
 
+/// The lease of the live run below. A run whose renewal takes over half of it stops, as it should,
+/// so it leaves a loaded database a second to answer.
+const LIVE_LEASE_MS: u64 = 2_000;
+
 /// P0-4: a run longer than its lease renews it, so no other engine claims it while it runs.
 async fn assert_a_live_run_keeps_its_lease<F, Fut, S>(open_store: &F)
 where
@@ -2195,7 +2199,7 @@ where
             )
             .clock(Arc::clone(&clock) as Arc<dyn Clock>)
             .journal(Arc::new(store))
-            .run_lease_ms(300)
+            .run_lease_ms(LIVE_LEASE_MS)
             .build()
             .unwrap()
             .0
@@ -2205,10 +2209,9 @@ where
     let run = holder.call_with_options("workflows/lease-live@1", json!({}), run_opts("run_live_1"));
     let check = async {
         wait_until(|| calls.load(Ordering::SeqCst) == 1).await;
-        // By the clock the 300 ms lease is long gone; the holder renews it every 100 ms. The clock
-        // stands still from here, so one renewal is enough: leave a slow database time for it.
+        // By the clock the lease is long gone; the holder renews it every third of it.
         clock.advance_ms(5_000);
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        tokio::time::sleep(Duration::from_millis(LIVE_LEASE_MS * 2 / 3)).await;
         let stolen = other.claim_runs(10).await.unwrap();
         open.store(true, Ordering::SeqCst);
         stolen

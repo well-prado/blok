@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
+use blok_router::acme::{ChallengeStore as _, MemoryChallenges};
 use blok_router::{Proxy, ProxyConfig, TlsCerts};
 use chrono::{DateTime, Utc};
 use tokio::sync::watch;
@@ -50,14 +51,9 @@ impl Edge {
         mode: EdgeMode,
         source: Option<PathBuf>,
     ) -> Result<Arc<Self>, String> {
-        let proxy = Proxy::new(
-            plan.route_table()?,
-            ProxyConfig {
-                trusted_proxies: plan.trusted_proxies.clone(),
-                ..ProxyConfig::default()
-            },
-        );
+        let proxy = Proxy::new(plan.route_table()?, proxy_config(&plan));
         let certs = TlsCerts::new(plan.cert_table()?);
+        serve_challenges(&plan, &proxy)?;
         let (acme, handle) = acme_for(&plan, &certs, &proxy);
         let state = EdgeState {
             plan,
@@ -85,8 +81,8 @@ impl Edge {
         let routes = plan.route_table()?;
         let certs = plan.cert_table()?;
         let mut state = self.state();
-        if (plan.https, plan.http, plan.admin)
-            != (state.plan.https, state.plan.http, state.plan.admin)
+        if (plan.https, plan.http, &plan.admin)
+            != (state.plan.https, state.plan.http, &state.plan.admin)
             || plan.trusted_proxies != state.plan.trusted_proxies
         {
             eprintln!("[edge] listen and trustedProxies changes take effect on the next start");
@@ -101,6 +97,9 @@ impl Edge {
             handle.set_file_certs(plan.file_entries())?;
         } else {
             self.certs.replace(certs);
+        }
+        if plan.challenges != state.plan.challenges {
+            serve_challenges(&plan, &self.proxy)?;
         }
         self.proxy.replace_routes(routes);
         state.plan = plan;
@@ -159,6 +158,36 @@ impl Edge {
         }
         Ok(tasks)
     }
+}
+
+/// With a proxy in front, which has its own limit, a slow answer is not cut at the edge's.
+const BEHIND_PROXY_RESPONSE_TIMEOUT: Duration = Duration::from_hours(1);
+
+fn proxy_config(plan: &EdgePlan) -> ProxyConfig {
+    let mut config = ProxyConfig {
+        trusted_proxies: plan.trusted_proxies.clone(),
+        behind_proxy: plan.behind_proxy,
+        ..ProxyConfig::default()
+    };
+    if plan.behind_proxy {
+        config.response_timeout = BEHIND_PROXY_RESPONSE_TIMEOUT;
+    }
+    config
+}
+
+/// Answers the file's own HTTP-01 challenges; with `acme` the manager answers its own.
+fn serve_challenges(plan: &EdgePlan, proxy: &Proxy) -> Result<(), String> {
+    if plan.acme.is_some() {
+        return Ok(());
+    }
+    let store = MemoryChallenges::new();
+    for c in &plan.challenges {
+        store
+            .put_http01(&c.token, &c.key_authorization)
+            .map_err(|e| format!("challenges: {e}"))?;
+    }
+    proxy.set_acme_challenges(Arc::new(store));
+    Ok(())
 }
 
 /// Starts ACME when `plan` asks for it; the result is what the status page shows.

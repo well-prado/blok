@@ -97,6 +97,7 @@ Rules:
   first version built a `serde_json::Value` tree per span: about 60 allocations a span, 15% of a
   request's CPU (see Measurements). `flush()` (called on shutdown) sends what is queued first.
   Every run is exported, whatever the incoming sampled flag: for payments the trace is the record.
+  Since CORE-2 `OTEL_TRACES_SAMPLER` can export a share (addendum below).
 
 ### 3. Logs
 
@@ -108,8 +109,8 @@ expose the current run; see "Changes in other files".
 
 `/health` stays the liveness probe: the process answers. `/ready` (`health.rs`) runs every check at
 once, each within 2 s: `database` (`SELECT 1` on the durable store) and `workers` (a live worker for
-each polyglot language, warmed in its own task so a probe that times out never cancels a boot;
-Node.js, Bun and Python pools are not checked yet, because `LocalWorkerPool` exposes no probe). It
+each polyglot language, warmed in its own task so a probe that times out never cancels a boot) and
+`interpreters` (the same for each of Node.js, Bun and Python that a handler of the project uses). It
 answers `200 {"status":"ready"}` or `503` with each check's verdict, and `503 {"status":"draining"}`
 once `Readiness::drain()` is called; `serve` calls it on the first SIGTERM, so a load balancer stops
 sending while in-flight requests finish. Checks can be replaced after the route is mounted
@@ -171,9 +172,7 @@ Still needed elsewhere:
 - Worker shims: pass `ctx.traceparent` to handlers (request line `ctx`), and write `console.log` /
   `print` as JSON lines carrying the current request's run id and trace id (AsyncLocalStorage in
   Node.js and Bun, `contextvars` in Python). Expose pool stats per language (workers, busy,
-  capacity, waiters, restarts) for `blok_worker_pool_*` gauges, and a probe on `LocalWorkerPool`
-  (a live worker per runtime) so `/ready` covers Node.js, Bun and Python as it covers the polyglot
-  languages.
+  capacity, waiters, restarts) for `blok_worker_pool_*` gauges.
 - `blok-store-sql` `store.rs`: time `pool.acquire()` in `conn()` into a wait histogram
   (`blok_db_pool_wait_ms`); `blok_sql_duration_ms` includes the wait today.
 - Journal: keep the incoming `traceparent` with a durable run, so its resumes stay in the caller's
@@ -244,3 +243,25 @@ app also keep its telemetry, with the stores BLOK Cloud ADRs 0047 and 0048 desig
   of one. A shared store for all of an app's replicas is the platform's, not the process'.
 - **Delivery is a run.** A notification is a durable run of the notify workflow with the
   notification's id, so its retries, its trace and its failure are the ones every run has.
+
+## Addendum: the app's own gauges (CORE-7, December 2026)
+
+`blok.json` `"observability": { "metrics": [{ "name": "payments_unknown", "query":
+"ops/unknown-payments", "help": ".." }] }` makes a gauge of `queries/ops/unknown-payments.sql`. It is one
+more collector: each scrape runs the queries on the read-only side of the project database, off the request
+path. The column `value` is the gauge and every other column a label; a query takes no parameters, gives at
+most 100 series and has 1.5 s. One that fails is left out of the scrape, logged when it starts failing, and
+shows as `blok_app_metric_up{metric=".."} 0`. Every replica exports the same numbers: aggregate them with
+`max`, never `sum`. `blokctl check` and the boot refuse an unknown query, a parameter, a repeated name and a
+name starting with `blok_`.
+
+## Addendum: trace sampling (CORE-2, December 2026)
+
+`OTEL_TRACES_SAMPLER` and `OTEL_TRACES_SAMPLER_ARG` choose which runs are exported, with the standard
+names: `always_on` (still the default: every run), `always_off` and `traceidratio`, alone or as
+`parentbased_*`. The choice is made in the exporter's own task when the run is over, not when it starts, so
+three kinds of run always leave whole, whatever the ratio: one that failed, one with a step that failed or
+needed a second attempt, and one whose caller marked its trace sampled. The ratio is taken on the trace id,
+so every execution of a run that waits or resumes gets the same answer. A run left out is held with its
+steps, among the last 256, until a step of it shows a retry. Studio's own rows are not sampled. An unknown
+sampler or a ratio outside 0 to 1 is reported at boot and exports every run.

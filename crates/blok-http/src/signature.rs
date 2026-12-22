@@ -1,7 +1,7 @@
 //! Constant-time HMAC-SHA256 webhook signature verification (`PATTERN.md`).
 //!
 //! Supports `standard` (Standard Webhooks), `stripe`, `github`, `blok` (`@blok/webhooks`) and
-//! custom `hmac` schemes.
+//! custom `hmac` schemes, and `token`, the shared secret itself in a header.
 
 use std::collections::BTreeMap;
 
@@ -48,7 +48,24 @@ pub fn verify_signature(
             raw,
             headers,
         ),
+        SignatureScheme::Token => verify_token(config, headers),
     }
+}
+
+/// The shared secret itself in `header`, after `prefix`. Both sides are hashed first, so the time
+/// the comparison takes says nothing about the secret, its length included.
+fn verify_token(config: &SignatureConfig, headers: &BTreeMap<String, HeaderValue>) -> bool {
+    if config.secret.is_empty() {
+        return false;
+    }
+    header_first(headers, config.header.as_deref().unwrap_or(""))
+        .and_then(|given| given.strip_prefix(config.prefix.as_deref().unwrap_or("")))
+        .is_some_and(|given| {
+            constant_time_eq(
+                &Sha256::digest(config.secret.as_bytes()),
+                &Sha256::digest(given.as_bytes()),
+            )
+        })
 }
 
 fn verify_standard(
@@ -242,6 +259,36 @@ mod tests {
             encoding: None,
             prefix: None,
         }
+    }
+
+    #[test]
+    fn a_token_is_the_secret_itself_in_its_header() {
+        let asaas = SignatureConfig {
+            scheme: SignatureScheme::Token,
+            header: Some("asaas-access-token".to_owned()),
+            ..blok_config("whsec")
+        };
+        let given = |name: &str, value: &str| {
+            BTreeMap::from([(name.to_owned(), HeaderValue::Single(value.to_owned()))])
+        };
+        let ok = |config: &SignatureConfig, headers| verify_signature(config, b"{}", &headers, 0);
+        assert!(ok(&asaas, given("Asaas-Access-Token", "whsec")));
+        for wrong in ["", "whse", "whsec1", "WHSEC", "Bearer whsec"] {
+            assert!(!ok(&asaas, given("asaas-access-token", wrong)), "{wrong}");
+        }
+        assert!(!ok(&asaas, BTreeMap::new()));
+        let bearer = SignatureConfig {
+            header: Some("authorization".to_owned()),
+            prefix: Some("Bearer ".to_owned()),
+            ..asaas.clone()
+        };
+        assert!(ok(&bearer, given("authorization", "Bearer whsec")));
+        assert!(!ok(&bearer, given("authorization", "whsec")));
+        let unset = SignatureConfig {
+            secret: String::new(),
+            ..asaas
+        };
+        assert!(!ok(&unset, given("asaas-access-token", "")));
     }
 
     /// What `@blok/webhooks` sends (BLOK-201): `t=<ts>,v1=<hex HMAC(<ts>.<body>)>`.

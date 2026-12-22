@@ -171,7 +171,10 @@ fn die_with_host(cmd: &mut Command) {
 fn die_with_host(_: &mut Command) {}
 
 /// The server's own secrets, kept out of every handler worker's environment.
-const SERVER_SECRETS: [&str; 10] = [
+const SERVER_SECRETS: [&str; 13] = [
+    "BLOK_JOURNAL_KEY",
+    "BLOK_JOURNAL_PREVIOUS_KEYS",
+    "BLOK_SECRETS_KEY",
     "DATABASE_URL",
     "BLOK_JWT_SECRET",
     "BLOK_JWT_PREVIOUS_SECRETS",

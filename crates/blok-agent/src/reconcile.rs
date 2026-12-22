@@ -360,7 +360,7 @@ impl Reconciler {
             .collect();
         versions.sort();
         let want = (edge, versions);
-        if st.edge_applied.as_ref() == Some(&want) {
+        if st.edge_applied.as_ref() == Some(&want) && self.edge.holds_config().await {
             return;
         }
         let certs: Vec<EdgeCert> = st.certs.values().map(|(_, c)| c.clone()).collect();

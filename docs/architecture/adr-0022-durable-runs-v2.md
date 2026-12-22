@@ -234,6 +234,15 @@ run or charge (child runs taken over by another replica: 27 of 180).
 - **Cost:** about 15 more columns and 5 tables, one more statement per claim, a renewal per running run every
   10 s.
 
+*Fewer reads (PAG-68, 2026-12-21):* before running a step the engine asked the journal for its stored
+result, one round trip per step. In a run's first generation the answer is always no, since every resume
+and claim raises the generation, so `DeferredJournal::recorded_step` answers it without the store, once
+per step; a step asked for again, and any later generation, still reads it. A transaction block whose
+journal is in another database keeps the read, because nothing fences its commit. Measured on Postgres
+16 with 100 payments of six steps (`pg_stat_statements`): 17 journal statements per payment before, 13
+after. The TLA+ model skips the read too, and its mutation `unread-replay` (no generation reads) breaks
+`NeverRerun`.
+
 ## Not decided here
 
 - Whether `blok_run_events` replaces `blok_trace_spans` for Studio's timeline, or only feeds it.

@@ -1,0 +1,124 @@
+//! A closed input takes its own fields only: the checker names an extra one a step's output
+//! always carries, directly or through a sub-workflow's `request.body` (CORE-46), and checks
+//! the node an `auth.verify` names (CORE-49).
+#![allow(clippy::unwrap_used)]
+
+use std::collections::BTreeMap;
+
+use blok_domain::{NodeContract, Workflow, check_workflows};
+use serde_json::{Value, json};
+
+fn contracts() -> BTreeMap<String, NodeContract> {
+    let charge = |extra: bool| {
+        let mut schema = json!({ "type": "object", "additionalProperties": false,
+            "required": ["id"], "properties": { "id": { "type": "string" } } });
+        if extra {
+            schema["required"] = json!(["id", "anticipation"]);
+            schema["properties"]["anticipation"] = json!({ "type": "string" });
+        }
+        schema
+    };
+    let holds = |extra: bool| {
+        json!({ "type": "object", "additionalProperties": false,
+        "required": ["charge"], "properties": { "charge": charge(extra) } })
+    };
+    let caller = |effect: &str| {
+        json!({ "id": "", "effects": [effect],
+        "input": { "type": "object", "additionalProperties": false, "required": ["credential"],
+            "properties": { "credential": { "type": "string" } } },
+        "output": { "type": "object", "additionalProperties": false, "required": ["subject"],
+            "properties": { "subject": { "type": "string" } } } })
+    };
+    let nodes = [
+        (
+            "a/wide@1",
+            json!({ "input": { "type": "object" }, "output": holds(true) }),
+        ),
+        (
+            "a/exact@1",
+            json!({ "input": { "type": "object" }, "output": holds(false) }),
+        ),
+        (
+            "a/take@1",
+            json!({ "input": holds(false), "output": { "type": "object" } }),
+        ),
+        ("k/verify@1", caller("db.read")),
+        ("k/writes@1", caller("db")),
+    ];
+    nodes
+        .into_iter()
+        .map(|(id, mut raw)| {
+            raw["id"] = json!(id);
+            (id.to_owned(), serde_json::from_value(raw).unwrap())
+        })
+        .collect()
+}
+
+fn workflow(raw: Value) -> Workflow {
+    serde_json::from_value(raw).unwrap()
+}
+
+fn take(name: &str, node: &str, from: &str) -> Value {
+    json!({ "name": name, "node": node, "inputs": { "charge": from } })
+}
+
+fn child(step: &Value) -> (String, Workflow) {
+    let wf = json!({ "name": "child", "steps": [step], "result": { "ok": true } });
+    ("workflows/child@1".to_owned(), workflow(wf))
+}
+
+fn parent(source: &str, target: &str) -> (String, Workflow) {
+    let steps =
+        json!([{ "name": "s", "node": source, "inputs": {} }, take("t", target, "${s.charge}")]);
+    let wf = json!({ "name": "parent", "steps": steps, "result": { "ok": true } });
+    ("workflows/parent@1".to_owned(), workflow(wf))
+}
+
+#[test]
+fn an_extra_field_is_named_through_a_sub_workflow_and_directly() {
+    let body = take("x", "a/take@1", "${request.body.charge}");
+    let nodes = contracts();
+    for target in ["workflows/child@1", "a/take@1"] {
+        let (problems, _) = check_workflows(&[child(&body), parent("a/wide@1", target)], &nodes);
+        assert_eq!(problems.len(), 1, "{target}: {problems:?}");
+        assert!(problems[0].contains("\"anticipation\""), "{problems:?}");
+        let (problems, _) = check_workflows(&[child(&body), parent("a/exact@1", target)], &nodes);
+        assert_eq!(problems, Vec::<String>::new(), "{target}: {problems:?}");
+    }
+    // A step the child may skip does not close its request.
+    let mut skipped = body;
+    skipped["if"] = json!("${request.body.apply} == true");
+    let (problems, _) = check_workflows(
+        &[child(&skipped), parent("a/wide@1", "workflows/child@1")],
+        &nodes,
+    );
+    assert_eq!(problems, Vec::<String>::new(), "{problems:?}");
+}
+
+#[test]
+fn a_verify_node_exists_only_reads_and_names_the_caller() {
+    let found = |auth: Value| {
+        let wf = workflow(json!({
+            "name": "route",
+            "trigger": { "http": { "method": "GET", "path": "/r", "auth": auth } },
+            "steps": [{ "name": "s", "node": "a/exact@1", "inputs": {} }]
+        }));
+        check_workflows(&[("workflows/route@1".to_owned(), wf)], &contracts()).0
+    };
+    let verify = |node: &str| found(json!({ "mode": "optional", "verify": node }));
+    assert_eq!(verify("k/verify@1"), Vec::<String>::new());
+    for (node, why) in [
+        ("k/none@1", "is not a known node"),
+        ("k/writes@1", "may only read"),
+        ("a/exact@1", "\"subject\""),
+        ("a/take@1", "does not take that"),
+    ] {
+        let problems = verify(node);
+        assert!(
+            problems.len() == 1 && problems[0].contains(why),
+            "{node}: {problems:?}"
+        );
+    }
+    let public = found(json!({ "verify": "k/verify@1" }));
+    assert!(public[0].contains("never runs"), "{public:?}");
+}

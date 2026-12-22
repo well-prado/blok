@@ -34,7 +34,7 @@ pub(crate) const API_VERSION: &str = "2026-07-01";
 const DEFAULT_PROFILE: &str = "azure-centralus";
 /// Every resource group BLOK Cloud writes in starts with this.
 const GROUP_PREFIX: &str = "blokcloud-";
-/// Connections per pool and replica (`serve` keeps the nodes' two pools of this, and one of a quarter
+/// Connections per pool and replica (`serve` keeps the nodes' two pools of this, and one of half
 /// of it, at least 1, for its journal, or up to this many with busy queues); the B1ms server takes
 /// 35 in all.
 const DB_POOL_MAX: u32 = 4;

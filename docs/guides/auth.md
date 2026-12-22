@@ -147,6 +147,23 @@ callers in, with `${auth}` null. `blokctl check` refuses a workflow that reads
   `BLOK_JWT_JWKS_URL` verifies tokens from an outside identity provider instead
   ([ADR 0030](../architecture/adr-0030-jwt-for-a-payment-gateway.md)).
 
+### Revoke a token before it expires
+
+A signed token works until its `exp`. To cut one off sooner (a deleted API token, a stolen
+session), run `jwt/revoke@1` in the workflow that deletes it:
+
+```json
+{ "name": "revoked", "node": "jwt/revoke@1", "inputs": { "jwtId": "${row.id}", "expiresAt": "${row.exp}" } }
+```
+
+`jwtId` is the `jwtId` you gave `jwt/sign@1`. For a token issued without one, pass the token itself as
+`token`. From then on every route with `auth` answers it with 401, on every replica, as do MCP tools,
+Studio and new realtime connections; one already open stays open. The server looks tokens up only
+while a workflow of the app uses `jwt/revoke@1`: removing the last one makes revoked tokens work
+again until they expire. When the database cannot be read, a signed-in request gets 503
+`auth_unavailable`. Pass only an id or token your app stored or verified, since the node does not
+check the signature.
+
 Connections live in `.blok/connections.secret.json`, which `blokctl init` puts in
 `.gitignore`. Node tests never read it: each test file declares fake connections.
 

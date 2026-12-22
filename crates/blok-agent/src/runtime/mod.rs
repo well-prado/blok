@@ -43,7 +43,8 @@ pub trait Runtime: Send + Sync {
     async fn stats(&self) -> HashMap<String, Stats>;
     /// The last `tail` lines of the instance's output.
     async fn logs(&self, instance: &str, tail: u32) -> Result<Vec<LogLine>>;
-    /// Builds the image of the context folder `dir` (with its `Dockerfile`) as `image`; the digest.
+    /// Builds the image of the context folder `dir` (with its `Dockerfile`) as `image`; the image's
+    /// ID (`sha256:<hash of its config>`), the one digest that stays the same on another host.
     async fn build(&self, dir: &Path, image: &str) -> Result<String>;
     /// The image of `digest` as a `podman save` archive, for a peer.
     async fn save_image(&self, digest: &str) -> Result<ImageStream>;

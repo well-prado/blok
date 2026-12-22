@@ -23,12 +23,16 @@ pub struct EdgeFile {
     pub schema: Option<String>,
     #[serde(default)]
     pub listen: Option<Listen>,
+    /// Required, but may be empty: a host that serves no app yet answers 421 to every host.
     #[serde(default)]
-    pub routes: Vec<RouteSpec>,
+    pub routes: Option<Vec<RouteSpec>>,
     #[serde(default)]
     pub certs: Vec<CertSpec>,
     #[serde(default)]
     pub acme: Option<AcmeSpec>,
+    /// HTTP-01 answers for certificates something else is issuing (BLOK Cloud's control plane).
+    #[serde(default)]
+    pub challenges: Vec<ChallengeSpec>,
     #[serde(default)]
     pub drain_timeout: Option<String>,
     #[serde(default)]
@@ -45,7 +49,8 @@ pub struct Listen {
     /// Plain listener: redirects to `https` when there is one, else proxies.
     #[serde(default)]
     pub http: Option<String>,
-    /// Operator status endpoint (`GET /status`); loopback unless `BLOK_EDGE_ADMIN_TOKEN` is set.
+    /// Operator endpoint (`GET /status`, `GET /load`): `unix:<socket>`, or `host:port`, loopback
+    /// unless `BLOK_EDGE_ADMIN_TOKEN` is set.
     #[serde(default)]
     pub admin: Option<String>,
 }
@@ -63,6 +68,16 @@ pub struct RouteSpec {
     pub max_request_body: Option<u64>,
     #[serde(default)]
     pub compress: Option<bool>,
+    #[serde(default)]
+    pub redirect_http: Option<bool>,
+}
+
+/// One pending HTTP-01 challenge and its answer.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChallengeSpec {
+    pub token: String,
+    pub key_authorization: String,
 }
 
 /// Files served from a folder before the upstreams.
@@ -99,7 +114,12 @@ pub struct AcmeSpec {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProjectEdge {
+    #[serde(default)]
     pub domains: Vec<String>,
+    /// The app runs behind a proxy that terminates TLS (BLOK Cloud, a load balancer): the edge
+    /// takes `serve`'s own address, over plain HTTP, for every host.
+    #[serde(default)]
+    pub behind_proxy: bool,
     #[serde(default)]
     pub listen: Option<String>,
     #[serde(default)]
@@ -139,15 +159,49 @@ pub struct RoutePlan {
     pub options: RouteOptions,
 }
 
+/// Where the operator endpoint listens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AdminAddr {
+    Tcp(SocketAddr),
+    /// A socket only its owner can open (`0600`), for a machine where others can dial loopback.
+    Unix(PathBuf),
+}
+
+impl std::fmt::Display for AdminAddr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Tcp(addr) => addr.fmt(f),
+            Self::Unix(path) => write!(f, "unix:{}", path.display()),
+        }
+    }
+}
+
+fn admin_addr(raw: &str, base: &Path) -> Result<AdminAddr, String> {
+    match raw.strip_prefix("unix:") {
+        Some("") => Err("listen.admin: unix: needs the socket's path".to_owned()),
+        Some(_) if cfg!(not(unix)) => {
+            Err("listen.admin: unix: sockets need Linux or macOS; use 127.0.0.1:<port>".to_owned())
+        }
+        Some(path) => Ok(AdminAddr::Unix(base.join(path))),
+        None => raw
+            .parse()
+            .map(AdminAddr::Tcp)
+            .map_err(|_| format!("listen.admin: {raw:?} is not host:port or unix:<socket>")),
+    }
+}
+
 /// Everything an edge serves, checked: listeners, routes, certificates and ACME.
 #[derive(Debug, Clone)]
 pub struct EdgePlan {
     pub https: Option<SocketAddr>,
     pub http: Option<SocketAddr>,
-    pub admin: Option<SocketAddr>,
+    pub admin: Option<AdminAddr>,
     pub routes: Vec<RoutePlan>,
+    /// The app is behind a proxy that terminates TLS: `routes` is one route, for every host.
+    pub behind_proxy: bool,
     pub certs: Vec<CertPlan>,
     pub acme: Option<AcmeSpec>,
+    pub challenges: Vec<ChallengeSpec>,
     pub drain: Duration,
     pub trusted_proxies: Vec<IpAddr>,
 }
@@ -156,6 +210,14 @@ impl EdgePlan {
     /// The route table the proxy serves.
     pub fn route_table(&self) -> Result<RouteTable, String> {
         let mut table = RouteTable::new();
+        if self.behind_proxy {
+            return self.routes.iter().try_fold(table, |table, route| {
+                let built = Route::new(route.upstreams.clone(), route.options.clone());
+                built
+                    .map(|r| table.with_fallback(r))
+                    .map_err(|e| e.to_string())
+            });
+        }
         for route in &self.routes {
             for host in &route.hosts {
                 let built = Route::new(route.upstreams.clone(), route.options.clone())
@@ -226,19 +288,19 @@ pub fn plan_edge_file(file: &EdgeFile, base: &Path) -> Result<EdgePlan, String> 
             })
             .transpose()
     };
-    let (https, http, admin) = (
-        addr("https", &listen.https)?,
-        addr("http", &listen.http)?,
-        addr("admin", &listen.admin)?,
-    );
+    let (https, http) = (addr("https", &listen.https)?, addr("http", &listen.http)?);
+    let admin = listen
+        .admin
+        .as_deref()
+        .map(|raw| admin_addr(raw, base))
+        .transpose()?;
     if https.is_none() && http.is_none() {
         return Err("listen: set https, http or both".to_owned());
     }
-    if file.routes.is_empty() {
-        return Err("routes: the edge needs at least one route".to_owned());
-    }
-    let routes = file
-        .routes
+    let Some(routes) = &file.routes else {
+        return Err("routes: list the apps the edge serves".to_owned());
+    };
+    let routes = routes
         .iter()
         .enumerate()
         .map(|(i, r)| plan_route(r, base).map_err(|e| format!("routes[{i}]: {e}")))
@@ -248,8 +310,10 @@ pub fn plan_edge_file(file: &EdgeFile, base: &Path) -> Result<EdgePlan, String> 
         http,
         admin,
         routes,
+        behind_proxy: false,
         certs: plan_certs(&file.certs, base)?,
         acme: check_acme(file.acme.as_ref())?,
+        challenges: file.challenges.clone(),
         drain: drain(file.drain_timeout.as_deref())?,
         trusted_proxies: trusted(&file.trusted_proxies)?,
     };
@@ -266,6 +330,9 @@ pub fn plan_project_edge(
 ) -> Result<EdgePlan, String> {
     let edge: ProjectEdge =
         serde_json::from_value(raw.clone()).map_err(|e| format!("blok.json edge: {e}"))?;
+    if edge.behind_proxy {
+        return plan_behind_proxy(&edge, project_dir, upstream).map_err(|e| format!("edge: {e}"));
+    }
     let host = edge.listen.as_deref().unwrap_or("0.0.0.0");
     let at = |port: u16| match host.parse::<IpAddr>() {
         Ok(ip) => Ok(SocketAddr::new(ip, port)),
@@ -280,19 +347,75 @@ pub fn plan_project_edge(
         static_files: edge.static_files.clone(),
         max_request_body: edge.max_request_body,
         compress: edge.compress,
+        redirect_http: None,
     };
     let plan = EdgePlan {
         https: Some(at(edge.https_port.unwrap_or(443))?),
         http: Some(at(edge.http_port.unwrap_or(80))?),
         admin: None,
+        behind_proxy: false,
         routes: vec![plan_route(&route, project_dir).map_err(|e| format!("edge: {e}"))?],
         certs: plan_certs(&edge.certs, project_dir).map_err(|e| format!("edge.{e}"))?,
         acme: check_acme(edge.acme.as_ref()).map_err(|e| format!("edge.{e}"))?,
+        challenges: Vec::new(),
         drain: drain(edge.drain_timeout.as_deref()).map_err(|e| format!("edge.{e}"))?,
         trusted_proxies: Vec::new(),
     };
     check_tls_parts(&plan).map_err(|e| format!("edge: {e}"))?;
     Ok(plan)
+}
+
+/// The plan of `"behindProxy": true`. Its listener is `serve`'s own address, set when it starts.
+fn plan_behind_proxy(edge: &ProjectEdge, base: &Path, upstream: &str) -> Result<EdgePlan, String> {
+    let tls = !edge.certs.is_empty() || edge.acme.is_some() || edge.https_port.is_some();
+    let own = edge.listen.is_some() || edge.http_port.is_some() || !edge.domains.is_empty();
+    if tls || own {
+        return Err(
+            "behindProxy: the proxy in front has the domains and certificates, and the edge \
+             listens where serve does; remove domains, certs, acme, listen, httpsPort and httpPort"
+                .to_owned(),
+        );
+    }
+    let route = RoutePlan {
+        hosts: Vec::new(),
+        upstreams: vec![Upstream::parse(upstream).map_err(|e| e.to_string())?],
+        options: route_options(
+            edge.static_files.as_ref(),
+            edge.max_request_body,
+            edge.compress,
+            base,
+        )?,
+    };
+    Ok(EdgePlan {
+        https: None,
+        http: None,
+        admin: None,
+        routes: vec![route],
+        behind_proxy: true,
+        certs: Vec::new(),
+        acme: None,
+        challenges: Vec::new(),
+        drain: drain(edge.drain_timeout.as_deref())?,
+        trusted_proxies: Vec::new(),
+    })
+}
+
+fn route_options(
+    files: Option<&StaticSpec>,
+    max_request_body: Option<u64>,
+    compress: Option<bool>,
+    base: &Path,
+) -> Result<RouteOptions, String> {
+    let static_dir = files.map(|s| base.join(&s.dir));
+    if let Some(dir) = static_dir.as_ref().filter(|dir| !dir.is_dir()) {
+        return Err(format!("static.dir: {} is not a folder", dir.display()));
+    }
+    Ok(RouteOptions {
+        max_request_body,
+        static_dir,
+        compress: compress.unwrap_or(true),
+        ..RouteOptions::default()
+    })
 }
 
 fn plan_route(spec: &RouteSpec, base: &Path) -> Result<RoutePlan, String> {
@@ -307,27 +430,20 @@ fn plan_route(spec: &RouteSpec, base: &Path) -> Result<RoutePlan, String> {
         .iter()
         .map(|u| Upstream::parse(u).map_err(|e| e.to_string()))
         .collect::<Result<Vec<_>, _>>()?;
-    let static_dir = match &spec.static_files {
-        Some(s) => {
-            let dir = base.join(&s.dir);
-            if !dir.is_dir() {
-                return Err(format!("static.dir: {} is not a folder", dir.display()));
-            }
-            Some(dir)
-        }
-        None => None,
-    };
-    if upstreams.is_empty() && static_dir.is_none() {
+    let mut options = route_options(
+        spec.static_files.as_ref(),
+        spec.max_request_body,
+        spec.compress,
+        base,
+    )?;
+    options.redirect_http = spec.redirect_http.unwrap_or(true);
+    if upstreams.is_empty() && options.static_dir.is_none() {
         return Err("upstreams: a route needs an upstream or a static folder".to_owned());
     }
     Ok(RoutePlan {
         hosts: spec.hosts.iter().map(|h| h.to_ascii_lowercase()).collect(),
         upstreams,
-        options: RouteOptions {
-            max_request_body: spec.max_request_body,
-            static_dir,
-            compress: spec.compress.unwrap_or(true),
-        },
+        options,
     })
 }
 
@@ -432,6 +548,9 @@ fn check_tls_parts(plan: &EdgePlan) -> Result<(), String> {
     }
     if plan.acme.is_some() && plan.http.is_none() {
         return Err("acme answers its HTTP-01 challenges on the http listener: set one".to_owned());
+    }
+    if plan.acme.is_some() && !plan.challenges.is_empty() {
+        return Err("challenges: acme answers its own; set one of the two".to_owned());
     }
     Ok(())
 }

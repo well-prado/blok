@@ -4,6 +4,7 @@
 //! only the observability layers their app needs via `blokctl obs add <module>`.
 
 pub mod alerting;
+pub mod app_metrics;
 pub mod backend;
 pub mod grafana_import;
 pub mod wire;
@@ -353,7 +354,7 @@ fn scaffold_enabled_obs_files(
         write_project_file(
             project_dir,
             "observability/alerts/blok-alerts.yml",
-            &render_alerts_yml(&project.name),
+            &render_alerts_yml(&project.name, &project.observability.alerts)?,
             written,
         )?;
     }
@@ -391,8 +392,8 @@ fn scaffold_alerts(
     let Some(targets) = targets else {
         return Ok(String::new());
     };
-    let name = BlokProjectConfig::load(project_dir)?.name;
-    alerting::scaffold_blok_alerting(project_dir, &name, targets, written)
+    let project = BlokProjectConfig::load(project_dir)?;
+    alerting::scaffold_blok_alerting(project_dir, &project, targets, written)
 }
 
 /// Its steps each run for one `via` only: none follows another's effect.

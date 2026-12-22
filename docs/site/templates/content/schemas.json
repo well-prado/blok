@@ -222,6 +222,31 @@
           "pattern": "^3\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.]+)?$",
           "type": "string"
         },
+        "budgets": {
+          "additionalProperties": {
+            "additionalProperties": false,
+            "description": "One connection's budget, counted in a sliding window in the project database.",
+            "properties": {
+              "limit": {
+                "description": "Calls allowed per window.",
+                "maximum": 1000000000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "per": {
+                "description": "The window: 1m, 12h, at most 31d.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "limit",
+              "per"
+            ],
+            "type": "object"
+          },
+          "description": "Calls all replicas together may make with a connection, by the name steps bind it with: { \"asaas\": { \"limit\": 25000, \"per\": \"12h\" } }. A call over it is not made: the step fails with the retryable rate_limited (503 over http).",
+          "type": "object"
+        },
         "defaults": {
           "additionalProperties": false,
           "description": "Project-wide defaults for every http workflow.",
@@ -282,6 +307,10 @@
               ],
               "type": "object"
             },
+            "behindProxy": {
+              "description": "The app runs behind a proxy that terminates TLS and sets X-Forwarded-* (BLOK Cloud, a load balancer): the edge listens on serve's own host and port, over plain HTTP, for every host, and the app moves to a free loopback port. Only static, maxRequestBody, compress and drainTimeout go with it.",
+              "type": "boolean"
+            },
             "certs": {
               "description": "Certificates from files; the edge reloads them when they change.",
               "items": {
@@ -317,7 +346,7 @@
               "type": "boolean"
             },
             "domains": {
-              "description": "The hostnames the app answers.",
+              "description": "The hostnames the app answers. Required unless behindProxy is true.",
               "items": {
                 "type": "string"
               },
@@ -364,9 +393,6 @@
               "type": "object"
             }
           },
-          "required": [
-            "domains"
-          ],
           "type": "object"
         },
         "env": {
@@ -418,6 +444,28 @@
           "additionalProperties": false,
           "description": "Opt-in observability modules (blokctl obs add).",
           "properties": {
+            "alerts": {
+              "additionalProperties": false,
+              "description": "How this app's alert rules differ from BLOK's (blokctl obs add alerting).",
+              "properties": {
+                "ignoreCodes": {
+                  "description": "Error codes that are answers of the business (card_declined), left out of the error rate.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "severity": {
+                  "additionalProperties": {
+                    "description": "The severity it alerts with.",
+                    "type": "string"
+                  },
+                  "description": "Another severity for a rule, by its name (BlokStepRetries).",
+                  "type": "object"
+                }
+              },
+              "type": "object"
+            },
             "dashboardsBackend": {
               "description": "Where the dashboards module writes the BLOK overview: grafana (observability/grafana/, the default) or blok (dashboards/blok-overview.json, drawn by Studio).",
               "enum": [
@@ -431,6 +479,34 @@
                 "stderr",
                 "blok"
               ]
+            },
+            "metrics": {
+              "description": "The app's own gauges on GET /metrics (with the metrics module), read at each scrape.",
+              "items": {
+                "additionalProperties": false,
+                "description": "One gauge: the query runs read-only, its column value is the gauge, every other column a label (at most 100 rows, 1.5 s).",
+                "properties": {
+                  "help": {
+                    "description": "What the metric counts.",
+                    "type": "string"
+                  },
+                  "name": {
+                    "description": "The metric's name (payments_unknown), never starting with blok_.",
+                    "pattern": "^[a-z_][a-z0-9_]*$",
+                    "type": "string"
+                  },
+                  "query": {
+                    "description": "The file in queries/ without .sql (ops/unknown-payments); it takes no :parameter.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "query"
+                ],
+                "type": "object"
+              },
+              "type": "array"
             },
             "metricsBackend": {
               "description": "Who keeps the metrics module's series: prometheus (a scraper of /metrics, the default) or blok (the app scrapes itself into .blok/observability/metrics, for Studio's dashboards and BLOK's alert rules).",
@@ -717,7 +793,7 @@
           "type": "string"
         },
         "effects": {
-          "description": "What the node changes outside its output: db (the project database), db.read (reads it only), http, http.read, network, network.read, email, payment, money, ... A node with no effect may run again when a crashed run is replayed; a step whose node has an effect other than db.read makes its run durable.",
+          "description": "What the node changes outside its output: db (the project database), db.read (reads it only), db.touch (writes that may be lost or repeated without harm, like last_used_at), http, http.read, network, network.read, email, payment, money, ... A node with no effect may run again when a crashed run is replayed; a step whose node has an effect other than db.read, kv.read and db.touch makes its run durable.",
           "items": {
             "type": "string"
           },
@@ -1278,6 +1354,29 @@
           },
           "type": "array"
         },
+        "challenges": {
+          "description": "HTTP-01 answers for certificates something else is issuing (BLOK Cloud's control plane), given on the http listener before any route. Not together with acme, which answers its own.",
+          "items": {
+            "additionalProperties": false,
+            "description": "One pending challenge.",
+            "properties": {
+              "keyAuthorization": {
+                "description": "The answer: the token, a dot and the account key's thumbprint.",
+                "type": "string"
+              },
+              "token": {
+                "description": "The token the CA asks for.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "token",
+              "keyAuthorization"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
         "drainTimeout": {
           "description": "How long a stopping edge (SIGTERM) lets requests in flight finish: 30s when absent.",
           "pattern": "^\\s*[0-9]+\\s*(ms|s|m|h|d)\\s*$",
@@ -1288,11 +1387,11 @@
           "description": "Where the edge listens (host:port each). Absent: https on 0.0.0.0:443 and http on 0.0.0.0:80. Listeners are shared with SO_REUSEPORT, so the next version of the edge starts on the same ports while this one drains.",
           "properties": {
             "admin": {
-              "description": "The operator status endpoint (GET /status): loopback, unless BLOK_EDGE_ADMIN_TOKEN is set (then a bearer token is required).",
+              "description": "The operator endpoint (GET /status, GET /load): unix:<socket> (relative to this file, opened by its owner only), or host:port on loopback, unless BLOK_EDGE_ADMIN_TOKEN is set (then a bearer token is required).",
               "type": "string"
             },
             "http": {
-              "description": "The plain listener: redirects to https (308) when there is an https listener, except /.well-known/acme-challenge/; proxies when there is none.",
+              "description": "The plain listener: redirects to https (308) when there is an https listener, except /.well-known/acme-challenge/; proxies when there is none, and a route with redirectHttp false.",
               "type": "string"
             },
             "https": {
@@ -1303,7 +1402,7 @@
           "type": "object"
         },
         "routes": {
-          "description": "The apps the edge serves, each by its hostnames.",
+          "description": "The apps the edge serves, each by its hostnames. An empty list answers 421 to every host.",
           "items": {
             "additionalProperties": false,
             "description": "One app: the hostnames it answers and where its requests go.",
@@ -1323,6 +1422,10 @@
                 "description": "Largest request body in bytes: a larger one gets 413.",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "redirectHttp": {
+                "description": "Whether the plain listener sends this app to https (true when absent). false proxies it, for a host that has no certificate yet.",
+                "type": "boolean"
               },
               "static": {
                 "additionalProperties": false,
@@ -2035,6 +2138,10 @@
                         "type": "string"
                       },
                       "type": "array"
+                    },
+                    "verify": {
+                      "description": "A node that checks the app's own credentials (API keys): called with { credential }, the request's Bearer token, when the host's sign-in does not know it. Its output { subject, tenantId?, roles?, scopes?, claims? } is ${auth}, and rateLimit and idempotency count by that subject; an error it declares answers 401 before any run. Its effects may only read (db.read, db.touch, kv.read, http.read, network.read).",
+                      "type": "string"
                     }
                   },
                   "type": "object"
@@ -2056,9 +2163,20 @@
                   "additionalProperties": false,
                   "description": "Replays the first answer to a retry with the same Idempotency-Key header (ADR 0028). A route that moves money sets required.",
                   "properties": {
+                    "cookie": {
+                      "description": "The cookie of a session the app opens itself (sid): an anonymous caller's keys are scoped by its value, so a stored answer goes only to that session. A caller BLOK signed in is scoped by its subject anyway.",
+                      "type": "string"
+                    },
                     "required": {
                       "description": "A request without the Idempotency-Key header is refused with 400.",
                       "type": "boolean"
+                    },
+                    "retryOn": {
+                      "description": "Error codes, each one in this trigger's errors, whose answer frees the key: a retry with the same key runs again instead of getting the stored error (a 503 the caller should try again). Only for errors that mean nothing was done.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
                     },
                     "ttl": {
                       "description": "How long the answer is kept after the request ends (24h when absent).",
@@ -2089,7 +2207,7 @@
                 },
                 "rateLimit": {
                   "additionalProperties": false,
-                  "description": "At most limit calls per caller in each per window, on each replica (a burst of limit, refilled evenly); the next call gets 429 (ADR 0028).",
+                  "description": "At most limit calls per caller in each per window, on each replica unless shared (a burst of limit, refilled evenly); the next call gets 429 (ADR 0028).",
                   "properties": {
                     "by": {
                       "description": "Whose calls count: the signed-in subject, or the caller's IP when anonymous (subject, the default), or always the IP.",
@@ -2107,6 +2225,10 @@
                       "description": "The window (1m, 1h).",
                       "pattern": "^\\s*[0-9]+\\s*(ms|s|m|h|d)\\s*$",
                       "type": "string"
+                    },
+                    "shared": {
+                      "description": "Count in the project database, so every replica shares one limit (a sliding window; one round trip per call). While the database does not answer, each replica counts alone.",
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -2127,25 +2249,26 @@
                       ]
                     },
                     "header": {
-                      "description": "With the hmac scheme: the header carrying the signature.",
+                      "description": "With the hmac scheme: the header carrying the signature; with token: the header carrying the secret.",
                       "type": "string"
                     },
                     "prefix": {
-                      "description": "With the hmac scheme: a prefix before the signature in its header (sha256=).",
+                      "description": "With the hmac or token scheme: what comes before the signature or the secret in its header (sha256=, Bearer ).",
                       "type": "string"
                     },
                     "scheme": {
-                      "description": "How the sender signs: Standard Webhooks, Stripe, GitHub, a plain HMAC of the body, or another BLOK app's @blok/webhooks delivery (x-blok-signature).",
+                      "description": "How the sender signs: Standard Webhooks, Stripe, GitHub, a plain HMAC of the body, the shared secret itself in a header (token: Asaas and most Brazilian PSPs; it signs nothing, so read the event again at its source), or another BLOK app's @blok/webhooks delivery (x-blok-signature).",
                       "enum": [
                         "standard",
                         "stripe",
                         "github",
                         "hmac",
+                        "token",
                         "blok"
                       ]
                     },
                     "secret": {
-                      "description": "The name of the environment variable holding the signing secret (never the secret itself).",
+                      "description": "The name of the environment variable holding the signing secret (never the secret itself). While <NAME>_PREVIOUS is set too, its value is accepted beside it, for a rotation.",
                       "type": "string"
                     }
                   },
@@ -2197,6 +2320,10 @@
                         "type": "string"
                       },
                       "type": "array"
+                    },
+                    "verify": {
+                      "description": "A node that checks the app's own credentials (API keys): called with { credential }, the request's Bearer token, when the host's sign-in does not know it. Its output { subject, tenantId?, roles?, scopes?, claims? } is ${auth}, and rateLimit and idempotency count by that subject; an error it declares answers 401 before any run. Its effects may only read (db.read, db.touch, kv.read, http.read, network.read).",
+                      "type": "string"
                     }
                   },
                   "type": "object"
@@ -2211,7 +2338,7 @@
                 },
                 "rateLimit": {
                   "additionalProperties": false,
-                  "description": "At most limit calls per caller in each per window, on each replica (a burst of limit, refilled evenly); the next call gets 429 (ADR 0028).",
+                  "description": "At most limit calls per caller in each per window, on each replica unless shared (a burst of limit, refilled evenly); the next call gets 429 (ADR 0028).",
                   "properties": {
                     "by": {
                       "description": "Whose calls count: the signed-in subject, or the caller's IP when anonymous (subject, the default), or always the IP.",
@@ -2229,6 +2356,10 @@
                       "description": "The window (1m, 1h).",
                       "pattern": "^\\s*[0-9]+\\s*(ms|s|m|h|d)\\s*$",
                       "type": "string"
+                    },
+                    "shared": {
+                      "description": "Count in the project database, so every replica shares one limit (a sliding window; one round trip per call). While the database does not answer, each replica counts alone.",
+                      "type": "boolean"
                     }
                   },
                   "required": [

@@ -14,10 +14,10 @@ use crate::edge::{CaddyEdge, Edge, FileEdge};
 use crate::identity::DataDir;
 use crate::ledger::Ledger;
 use crate::mesh::{Mesh, NoopMesh, WgMesh};
-use crate::peer::{PEER_PORT, PeerState, server_config};
+use crate::peer::{PEER_PORT, PeerImages, PeerState, server_config};
 use crate::reconcile::{Reconciler, ReconcilerOptions};
 use crate::runtime::{PodmanRuntime, ProcessRuntime, Runtime};
-use crate::{AgentError, Result, note};
+use crate::{Result, note};
 
 const DEFAULT_DATA: &str = "/var/lib/blok-agent";
 
@@ -31,7 +31,9 @@ pub enum RuntimeKind {
 /// Which edge the agent drives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum EdgeKind {
+    /// Caddy; it does not count requests per second.
     Caddy,
+    /// `blokctl edge`, through the file it watches.
     File,
 }
 
@@ -72,10 +74,11 @@ pub struct RunArgs {
     /// The edge to drive.
     #[arg(long, value_enum, default_value = "caddy")]
     pub edge: EdgeKind,
-    /// Caddy's admin API.
-    #[arg(long, default_value = "http://127.0.0.1:2019")]
+    /// Caddy's admin API: a Unix socket (`unix//path`) or a URL.
+    #[arg(long, default_value = blok_cloud_core::render::CADDY_ADMIN)]
     pub caddy_admin: String,
-    /// The file `--edge file` writes (default `<run-dir>/edge.json`).
+    /// The file `--edge file` writes for `blokctl edge --config` (default `<run-dir>/edge.json`);
+    /// that edge's admin socket is beside it (`edge.sock`).
     #[arg(long)]
     pub edge_file: Option<PathBuf>,
     /// Leave `WireGuard` and `nftables` alone (a single host, or tests).
@@ -123,9 +126,12 @@ fn bare_address(addr: &str) -> String {
     addr.split('/').next().unwrap_or(addr).to_owned()
 }
 
-fn build_runtime(args: &RunArgs) -> Result<Arc<dyn Runtime>> {
+fn build_runtime(args: &RunArgs, dir: &DataDir, ledger: &Arc<Ledger>) -> Result<Arc<dyn Runtime>> {
     Ok(match args.runtime {
-        RuntimeKind::Podman => Arc::new(PodmanRuntime::default()),
+        RuntimeKind::Podman => {
+            let peers = PeerImages::new(dir, Arc::clone(ledger), PEER_PORT)?;
+            Arc::new(PodmanRuntime::default().with_peers(peers))
+        }
         RuntimeKind::Process => {
             let command = args.exec.split_whitespace().map(str::to_owned).collect();
             Arc::new(ProcessRuntime::new(command, &args.run_dir)?)
@@ -141,7 +147,7 @@ fn build_edge(args: &RunArgs) -> Result<Arc<dyn Edge>> {
                 .edge_file
                 .clone()
                 .unwrap_or_else(|| args.run_dir.join("edge.json"));
-            Arc::new(FileEdge::new(path))
+            Arc::new(FileEdge::new(path)?)
         }
     })
 }
@@ -166,7 +172,8 @@ async fn run(args: RunArgs) -> Result<String> {
         .clone()
         .unwrap_or_else(|| identity.control_url.clone());
     let control = Arc::new(HttpControl::new(&control_url, &dir.load_token()?)?);
-    let runtime = build_runtime(&args)?;
+    let ledger = Arc::new(Ledger::open(&dir.ledger())?);
+    let runtime = build_runtime(&args, &dir, &ledger)?;
     let bind = args
         .bind
         .clone()
@@ -186,7 +193,6 @@ async fn run(args: RunArgs) -> Result<String> {
         dir.root().join("builds"),
         blokctl,
     ));
-    let ledger = Arc::new(Ledger::open(&dir.ledger())?);
     let agent = Arc::new(Agent::new(
         &identity.host_id,
         dir.root().to_path_buf(),
@@ -198,7 +204,7 @@ async fn run(args: RunArgs) -> Result<String> {
     let every = Duration::from_secs(args.reconcile_seconds.max(1));
     tokio::spawn(Arc::clone(&reconciler).run(agent.subscribe(), every));
     if !args.no_peer {
-        spawn_peer(&dir, &identity.host_id, &bind, &agent, runtime).await?;
+        spawn_peer(&dir, &identity.host_id, &bind, &agent, runtime)?;
     }
     tokio::spawn(Arc::clone(&agent).heartbeat_loop());
     note(&format!(
@@ -209,7 +215,9 @@ async fn run(args: RunArgs) -> Result<String> {
     Ok("agent stopped\n".to_owned())
 }
 
-async fn spawn_peer(
+/// Serves the peer API once `bind` exists: on a host's first start the mesh interface comes up only
+/// after the first config, so the address is waited for and the agent goes on meanwhile.
+fn spawn_peer(
     dir: &DataDir,
     host_id: &str,
     bind: &str,
@@ -221,17 +229,34 @@ async fn spawn_peer(
         &std::fs::read_to_string(dir.tls_key())?,
         &std::fs::read_to_string(dir.ca())?,
     )?;
-    let listener = tokio::net::TcpListener::bind((bind, PEER_PORT))
-        .await
-        .map_err(|e| AgentError::Tls(format!("peer api on {bind}:{PEER_PORT}: {e}")))?;
     let ledger = Arc::clone(agent.ledger());
     let state = PeerState {
         host_id: host_id.to_owned(),
         runtime,
         generation: Arc::new(move || ledger.generation()),
     };
-    tokio::spawn(crate::peer::serve(listener, tls, state));
+    let bind = bind.to_owned();
+    tokio::spawn(async move {
+        let listener = bind_when_up(&bind, PEER_PORT).await;
+        crate::peer::serve(listener, tls, state).await;
+    });
     Ok(())
+}
+
+/// Binds `address:port`, trying again every 2 s until it works; the first failure is noted.
+async fn bind_when_up(address: &str, port: u16) -> tokio::net::TcpListener {
+    let mut noted = false;
+    loop {
+        match tokio::net::TcpListener::bind((address, port)).await {
+            Ok(listener) => return listener,
+            Err(e) if !noted => {
+                note(&format!("peer api waits for {address}:{port}: {e}"));
+                noted = true;
+            }
+            Err(_) => {}
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
 }
 
 async fn wait_for_shutdown() {
