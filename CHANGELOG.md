@@ -11,6 +11,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.18] — 2026-12-22
+
+A wrong sign-in code counts again and a replayed refresh token ends its session: apps with `@blok/auth` should take
+this release. A refused request now leaves a log line, and a CLI deploy sends the app's crons and connections.
+
 ### Security
 
 - **`@blok/auth` 3.4.1: a refused try counts again, and a replayed refresh token ends its session (BLOK-236).** A step
@@ -32,9 +37,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 ### Changed
 
 - `blokctl test` runs a node's `ctx.sql` as a workflow step does, and journals the runs of a workflow test in its
-  database, as `serve` does: a case that ends in an error sees its writes rolled
-  back, unless the error is in `keepsWrites`. Before, a node that wrote and then failed passed its tests and lost the
-  write in production.
+  database, as `serve` does: a case that ends in an error sees its writes rolled back, unless the error is in
+  `keepsWrites`. Before, a node that wrote and then failed passed its tests and lost the write in production.
 
 ### Fixed
 
@@ -2250,7 +2254,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.17...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.18...HEAD
+[3.0.0-beta.18]: https://github.com/well-prado/blok/compare/v3.0.0-beta.17...v3.0.0-beta.18
 [3.0.0-beta.17]: https://github.com/well-prado/blok/compare/v3.0.0-beta.16...v3.0.0-beta.17
 [3.0.0-beta.16]: https://github.com/well-prado/blok/compare/v3.0.0-beta.15...v3.0.0-beta.16
 [3.0.0-beta.15]: https://github.com/well-prado/blok/compare/v3.0.0-beta.14...v3.0.0-beta.15
