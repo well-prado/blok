@@ -11,6 +11,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **`BLOK_DB_WAIT_SECONDS`: `serve` waits at boot for a Postgres server that is still starting (CLOUD-252).** For a
+  database that sleeps with its app: it tries again each second for up to that long, where it exited and was restarted.
+  A refused password or an unknown database still fails at once. Unset, nothing changes.
+
 ## [3.0.0-beta.19] — 2026-12-22
 
 A request header an app names in `"neverStore"` never reaches the database, not even while its run is open: apps that
