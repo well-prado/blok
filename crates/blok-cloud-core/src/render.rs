@@ -167,8 +167,9 @@ pub fn job_subnet(slot: u16) -> String {
     app_subnet(14_000 + slot % JOB_SLOTS)
 }
 
-/// The `podman` arguments that start one job in the background, as contained as an instance
-/// ([`quadlet`]): its own network and users, a read-only root, no capability, capped CPU and memory.
+/// The `podman` arguments that start one job in the background: its own network and users, no
+/// capability, capped CPU and memory. Unlike an instance's ([`quadlet`]) its root is writable, since
+/// `blokctl check` writes schemas into the app's `.blok/`; what it writes goes with the container.
 /// Podman stops it after `timeout_secs`. The container stays after it ends, with its exit code and
 /// output, until the agent removes it.
 pub fn job_args(
@@ -209,7 +210,6 @@ pub fn job_args(
         "--log-driver=k8s-file".into(),
         "--log-opt=max-size=10mb".into(),
         "--userns=auto:size=65536".into(),
-        "--read-only".into(),
         "--tmpfs=/tmp".into(),
         "--cap-drop=ALL".into(),
         "--security-opt=no-new-privileges".into(),
