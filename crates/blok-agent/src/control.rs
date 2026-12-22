@@ -76,15 +76,16 @@ impl HttpControl {
             .bearer_auth(&self.token)
             .send()
             .await
-            .map_err(|e| AgentError::Control(e.to_string()))?;
+            .map_err(|e| AgentError::Unreachable(e.to_string()))?;
         decode(resp).await
     }
 }
 
-/// The agent's HTTP client: 30 s timeout, system proxies honored.
+/// The agent's HTTP client: 30 s timeout (10 s to connect), system proxies honored.
 pub fn default_client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
+        .connect_timeout(Duration::from_secs(10))
         .user_agent(format!("blok-agent/{}", crate::AGENT_VERSION))
         .build()
         .map_err(|e| AgentError::Control(e.to_string()))
@@ -96,13 +97,16 @@ async fn decode<T: DeserializeOwned>(resp: reqwest::Response) -> Result<T> {
     let body = resp
         .bytes()
         .await
-        .map_err(|e| AgentError::Control(e.to_string()))?;
+        .map_err(|e| AgentError::Unreachable(e.to_string()))?;
     if !status.is_success() {
         let text = String::from_utf8_lossy(&body);
         let text: String = text.chars().take(300).collect();
-        return Err(AgentError::Control(format!(
-            "{url} answered {status}: {text}"
-        )));
+        let why = format!("{url} answered {status}: {text}");
+        return Err(if status.is_server_error() {
+            AgentError::Unreachable(why)
+        } else {
+            AgentError::Control(why)
+        });
     }
     serde_json::from_slice(&body)
         .map_err(|e| AgentError::Control(format!("{url}: unexpected answer: {e}")))

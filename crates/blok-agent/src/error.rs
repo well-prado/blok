@@ -12,6 +12,9 @@ pub enum AgentError {
     Stale { offered: u64, current: u64 },
     #[error("control plane: {0}")]
     Control(String),
+    /// The control plane gave no answer, or a gateway or its own failure (5xx) answered.
+    #[error("control plane: {0}")]
+    Unreachable(String),
     #[error("runtime: {0}")]
     Runtime(String),
     #[error("edge: {0}")]
