@@ -11,6 +11,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.20] — 2026-12-22
+
+`serve` can wait at boot for a database that is still starting, so an app that sleeps together with its Postgres wakes
+in one start instead of being restarted.
+
 ### Added
 
 - **`BLOK_DB_WAIT_SECONDS`: `serve` waits at boot for a Postgres server that is still starting (CLOUD-252).** For a
@@ -2283,7 +2288,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.19...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.20...HEAD
+[3.0.0-beta.20]: https://github.com/well-prado/blok/compare/v3.0.0-beta.19...v3.0.0-beta.20
 [3.0.0-beta.19]: https://github.com/well-prado/blok/compare/v3.0.0-beta.18...v3.0.0-beta.19
 [3.0.0-beta.18]: https://github.com/well-prado/blok/compare/v3.0.0-beta.17...v3.0.0-beta.18
 [3.0.0-beta.17]: https://github.com/well-prado/blok/compare/v3.0.0-beta.16...v3.0.0-beta.17
