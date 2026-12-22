@@ -11,6 +11,29 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.19] — 2026-12-22
+
+A request header an app names in `"neverStore"` never reaches the database, not even while its run is open: apps that
+take a card in a header should take this release. A statement that meets a locked table on Postgres waits for it.
+
+### Security
+
+- **blok.json `"neverStore": ["x-card-secret"]`: request headers no run stores, not even while it is open (BLOK-238).**
+  Since 3.0.0-beta.11 an open run keeps the credential headers its workflow reads, so a retry can read them. An app
+  that takes a card in such a header had it in clear in `blok_runs` until the run ended. A listed header is read by
+  the first attempt only: a retry or a resume reads `"[REDACTED]"`.
+
+### Fixed
+
+- **Postgres: a statement first run while another transaction holds its table waits for it (BLOK-237).** It ran
+  without the reading of `timestamptz`, `jsonb` and the like, and failed for good with `does not support the Postgres
+  type`, so a queue job or a cron that met a migration or a `LOCK TABLE` ended failed.
+
+### Upgrade
+
+- If a request header carries something that must never be stored (a card number, a CVV, a certificate), name it in
+  blok.json `"neverStore"`, and give the step that sends it `"retries": 0`.
+
 ## [3.0.0-beta.18] — 2026-12-22
 
 A wrong sign-in code counts again and a replayed refresh token ends its session: apps with `@blok/auth` should take
@@ -2254,7 +2277,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.18...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.19...HEAD
+[3.0.0-beta.19]: https://github.com/well-prado/blok/compare/v3.0.0-beta.18...v3.0.0-beta.19
 [3.0.0-beta.18]: https://github.com/well-prado/blok/compare/v3.0.0-beta.17...v3.0.0-beta.18
 [3.0.0-beta.17]: https://github.com/well-prado/blok/compare/v3.0.0-beta.16...v3.0.0-beta.17
 [3.0.0-beta.16]: https://github.com/well-prado/blok/compare/v3.0.0-beta.15...v3.0.0-beta.16

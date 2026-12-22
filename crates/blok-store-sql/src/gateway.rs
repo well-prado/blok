@@ -32,7 +32,7 @@ use crate::seal::JournalSeal;
 use crate::shape::{Shapes, Wrapped};
 use crate::store::{Db, SCHEMA_LOCK, SqlStore, map_sql_err};
 
-type Manager = <Any as Database>::TransactionManager;
+pub(crate) type Manager = <Any as Database>::TransactionManager;
 
 #[async_trait]
 impl SqlGateway for SqlStore {
@@ -457,7 +457,10 @@ async fn run_statement(
 ) -> Result<SqlResult, BlokError> {
     let kinds: String = statement.params.iter().map(bound_kind).collect();
     let wrapped = match shapes {
-        Some(shapes) => shapes.wrapped(&statement.sql, &kinds).await,
+        Some(shapes) => shapes
+            .wrapped(conn, &statement.sql, &kinds)
+            .await
+            .map_err(|e| statement_err(&e))?,
         None => None,
     };
     let sql = wrapped

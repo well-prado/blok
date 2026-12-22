@@ -83,7 +83,8 @@ fn manifest_basics() -> Value {
             json!({ "age": { "type": "string", "pattern": "^\\s*([0-9]+[dh]|off)\\s*$", "description": "<n>d or <n>h, at least 1h (30d when absent), or off to keep everything." } }),
             &["age"],
         ),
-        "redact": strings("Key names the logs and the Studio run API hide, besides password, token, cardNumber and the other defaults (ADR 0030); matched at any depth, ignoring case, _ and -.")
+        "redact": strings("Key names the logs and the Studio run API hide, besides password, token, cardNumber and the other defaults (ADR 0030); matched at any depth, ignoring case, _ and -."),
+        "neverStore": strings("Request headers no run ever stores, not even while it is open (x-card-secret): the first attempt reads them, a retry or a resume reads \"[REDACTED]\" (ADR 0030). Whole names, ignoring case; the logs and the Studio hide them too.")
     })
 }
 

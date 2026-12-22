@@ -4,6 +4,7 @@
 //! replay it. Credential headers and cookies land there only when the workflow reads them (an
 //! OIDC callback compares `${request.cookies.state}`), and only until the run ends: the
 //! authenticated `Principal` is stored on its own, and secrets reach nodes through `connections`.
+//! A header the project names in `blok.json` `"neverStore"` never lands there (`blank_headers`).
 //!
 //! Before people and tools read (`Redactor`, ADR 0030): the Studio run API and the logs hide
 //! sensitive keys at any depth. The journal keeps the real values while a run can still resume
@@ -207,6 +208,21 @@ pub fn open_run_input(input: &Value, keep_headers: bool, keep_cookies: bool) -> 
         }
     }
     out
+}
+
+/// Blanks the headers named in `names` (any case), and every cookie when `cookie` is one of them:
+/// what a project says no run may store (`blok.json` `"neverStore"`), whatever its workflow reads.
+pub(crate) fn blank_headers(input: &mut Value, names: &[String]) {
+    let listed = |header: &str| names.iter().any(|name| name.eq_ignore_ascii_case(header));
+    for (part, all) in [("headers", false), ("cookies", listed("cookie"))] {
+        if let Some(Value::Object(values)) = input.get_mut(part) {
+            for (name, value) in values.iter_mut() {
+                if all || (part == "headers" && listed(name)) {
+                    *value = Value::String(REDACTED.to_owned());
+                }
+            }
+        }
+    }
 }
 
 /// True when a stored run input lost values to [`Redactor::finished_input`]: a value outside
