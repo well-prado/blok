@@ -409,7 +409,7 @@ pub enum Command {
         #[command(subcommand)]
         action: blok_agent::cli::AgentAction,
     },
-    /// BLOK Cloud: deploy this project to a live URL. Signed in (`blokctl cloud login`), the panel builds and releases it under your account; else (or with `--direct`) it uses `az login` and the install profile `~/.blokcloud/<BLOK_CLOUD_PROFILE>.secret.json`.
+    /// BLOK Cloud: deploy this project to a live URL. `blokctl cloud login` first: the panel builds and releases it under your account. Only an install's operator uses `--direct`, with `az login` and the profile `~/.blokcloud/<BLOK_CLOUD_PROFILE>.secret.json`.
     Cloud {
         #[command(subcommand)]
         action: CloudAction,
@@ -727,7 +727,7 @@ pub enum CloudAction {
         /// A plain environment variable, `NAME=VALUE` (repeatable; secrets go in `--connections`).
         #[arg(long = "env", value_name = "NAME=VALUE")]
         env: Vec<String>,
-        /// Deploy with your own `az login` and install profile, outside the panel (v0), even when signed in.
+        /// Deploy with your own `az login` and install profile, outside the panel (v0).
         #[arg(long)]
         direct: bool,
     },
@@ -795,9 +795,12 @@ pub enum CloudAction {
         /// Keep streaming new lines.
         #[arg(short, long)]
         follow: bool,
-        /// Container app name (defaults to the slug of `blok.json` `name`).
+        /// The project's name in the panel (defaults to the slug of `blok.json` `name`).
         #[arg(long)]
         name: Option<String>,
+        /// Read them with your own `az login` and install profile, outside the panel (v0).
+        #[arg(long)]
+        direct: bool,
     },
 }
 
@@ -1289,6 +1292,15 @@ async fn dispatch_tools(dir: &Path, command: Command) -> Result<String, BlokErro
     }
 }
 
+async fn dispatch_scale(args: &ScaleArgs) -> Result<String, BlokError> {
+    let scale = crate::commands::cloud_hosts::Scale {
+        min: args.min,
+        max: args.max,
+        target_inflight: args.target_inflight,
+    };
+    crate::commands::cloud_hosts::cmd_scale(&args.app, &scale, args.json).await
+}
+
 async fn dispatch_cloud(dir: &Path, action: CloudAction) -> Result<String, BlokError> {
     match action {
         CloudAction::Deploy {
@@ -1318,7 +1330,11 @@ async fn dispatch_cloud(dir: &Path, action: CloudAction) -> Result<String, BlokE
         }
         CloudAction::Logout => crate::commands::cloud_api::cmd_cloud_logout().await,
         CloudAction::Whoami => crate::commands::cloud_api::cmd_cloud_whoami().await,
-        CloudAction::Logs { follow, name } => cmd_cloud_logs(dir, name.as_deref(), follow),
+        CloudAction::Logs {
+            follow,
+            name,
+            direct,
+        } => cmd_cloud_logs(dir, name.as_deref(), follow, direct).await,
         CloudAction::Verify { json } => {
             crate::commands::cloud_verify::cmd_cloud_verify(dir, json).await
         }
@@ -1327,14 +1343,7 @@ async fn dispatch_cloud(dir: &Path, action: CloudAction) -> Result<String, BlokE
             crate::commands::cloud_api::cmd_cloud_run(&app, &argv).await
         }
         CloudAction::Hosts { action } => dispatch_hosts(action).await,
-        CloudAction::Scale(args) => {
-            let scale = crate::commands::cloud_hosts::Scale {
-                min: args.min,
-                max: args.max,
-                target_inflight: args.target_inflight,
-            };
-            crate::commands::cloud_hosts::cmd_scale(&args.app, &scale, args.json).await
-        }
+        CloudAction::Scale(args) => dispatch_scale(&args).await,
         CloudAction::Bootstrap(args) => dispatch_bootstrap(args).await,
         CloudAction::Manage(action) => crate::commands::cloud_manage::dispatch(dir, action).await,
         CloudAction::Domains { action, name } => {

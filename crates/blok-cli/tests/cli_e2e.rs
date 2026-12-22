@@ -2267,3 +2267,34 @@ fn upper_case_blok_conn_env_fills_the_lower_case_connection() {
         "{warnings:?}"
     );
 }
+
+/// Without a sign-in, `cloud deploy` and `cloud logs` say to sign in: `az login` is the operator's
+/// way, behind `--direct` (BLOK-234).
+#[test]
+fn cloud_commands_ask_for_a_sign_in_not_for_azure() {
+    let home = std::env::temp_dir().join(format!("blok-cloud-sign-in-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let blokctl = |dir: &std::path::Path, args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_blokctl"))
+            .args(args)
+            .current_dir(dir)
+            .env("HOME", &home)
+            .env_remove("BLOK_CLOUD_TOKEN")
+            .env_remove("BLOK_CLOUD_URL")
+            .output()
+            .unwrap()
+    };
+    let made = blokctl(&home, &["new", "guest", "--blueprint", "api"]);
+    assert!(made.status.success(), "{made:?}");
+    let app = home.join("guest");
+    for args in [&["cloud", "deploy"][..], &["cloud", "logs"]] {
+        let out = blokctl(&app, args);
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(!out.status.success(), "{args:?}: {said}");
+        assert!(said.contains("log in first"), "{args:?}: {said}");
+        assert!(said.contains("blokctl cloud login"), "{args:?}: {said}");
+        assert!(!said.contains("az login"), "{args:?}: {said}");
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}
