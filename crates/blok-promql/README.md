@@ -54,11 +54,12 @@ fn query(src: &dyn SeriesSource, q: &str, t_ms: i64) -> (u16, String) {
 | Aggregations | `sum`, `avg`, `max`, `min`, `count`, with `by (..)` / `without (..)` before or after the argument |
 | Arithmetic | `+ - * / %` between scalars, vector and scalar, and two vectors one-to-one (`on (..)`, `ignoring (..)`) |
 | Comparisons | `== != < <= > >=` as filters, or with `bool` |
+| Set operators | `and`, `or`, `unless` between two vectors, with `on (..)` / `ignoring (..)` |
 | Unary | `-v`, `+v`, parentheses |
 
 Everything else is refused with `Error::Unsupported` (422 `unsupported_query`), never evaluated
 differently: other functions (`abs`, `label_replace`, `*_over_time`, …), `topk`/`bottomk`/
-`quantile`/`stddev`/`stdvar`/`count_values`/`group`/`limitk`, `and`/`or`/`unless`, `^`, `atan2`,
+`quantile`/`stddev`/`stdvar`/`count_values`/`group`/`limitk`, `^`, `atan2`,
 `group_left`/`group_right`, subqueries, `@`, string literals, quoted metric names and native
 histograms. A function name the subset does not know is reported the same way.
 
@@ -80,7 +81,7 @@ histograms. A function name the subset does not know is reported the same way.
 
 ## Parity
 
-`tests/parity.rs` compares 1,702 evaluations (46 queries × 37 times, 3,454 samples; those on the 1-minute grid also as range queries) with what
+`tests/parity.rs` compares 1,961 evaluations (53 queries × 37 times, 4,173 samples; those on the 1-minute grid also as range queries) with what
 Prometheus 3.5.0's `promtool` computed on the same fixture, a 30-minute scrape shaped like BLOK's
 `/metrics` (counter resets, a late series, missed scrapes, a staleness marker, a series that fades
 after the lookback delta, BLOK's 14-bucket histograms, inconsistent and `+Inf`-less buckets).

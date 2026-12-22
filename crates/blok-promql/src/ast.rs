@@ -51,6 +51,12 @@ pub enum BinOp {
     Gt,
     /// `>=`
     Ge,
+    /// `and`
+    And,
+    /// `or`
+    Or,
+    /// `unless`
+    Unless,
 }
 
 impl BinOp {
@@ -62,8 +68,15 @@ impl BinOp {
         )
     }
 
+    /// Whether it is a set operator (`and`, `or`, `unless`), which matches many to many.
+    pub fn is_set(self) -> bool {
+        matches!(self, Self::And | Self::Or | Self::Unless)
+    }
+
     pub(crate) fn precedence(self) -> u8 {
         match self {
+            Self::Or => 1,
+            Self::And | Self::Unless => 2,
             Self::Eq | Self::Ne | Self::Lt | Self::Le | Self::Gt | Self::Ge => 3,
             Self::Add | Self::Sub => 4,
             Self::Mul | Self::Div | Self::Mod => 5,
@@ -95,7 +108,7 @@ pub enum Grouping {
     Without(Vec<String>),
 }
 
-/// `on (...)` / `ignoring (...)` of a one-to-one vector match.
+/// `on (...)` / `ignoring (...)` of a one-to-one vector match or a set operator.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct VectorMatching {
     /// `true` for `on`, `false` for `ignoring` (or no clause).

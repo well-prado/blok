@@ -19,9 +19,11 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::WebPkiClientVerifier;
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
-use tokio_util::io::ReaderStream;
+use tokio_util::io::{ReaderStream, StreamReader};
 
-use crate::runtime::Runtime;
+use crate::identity::DataDir;
+use crate::ledger::Ledger;
+use crate::runtime::{ImageStream, Runtime};
 use crate::{AgentError, Result, note};
 
 /// The port of the peer API.
@@ -110,6 +112,78 @@ async fn image(State(s): State<PeerState>, UrlPath(digest): UrlPath<String>) -> 
             (headers, Body::from_stream(ReaderStream::new(stream))).into_response()
         }
         Err(e) => (StatusCode::NOT_FOUND, e.to_string()).into_response(),
+    }
+}
+
+/// Images from the mesh's other hosts, by digest, over their mTLS API with this host's certificate.
+#[derive(Clone)]
+pub struct PeerImages {
+    http: reqwest::Client,
+    ledger: Arc<Ledger>,
+    port: u16,
+}
+
+impl std::fmt::Debug for PeerImages {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PeerImages")
+            .field("port", &self.port)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PeerImages {
+    /// The peers are the ones of the ledger's current config, asked on `port` ([`PEER_PORT`]).
+    pub fn new(dir: &DataDir, ledger: Arc<Ledger>, port: u16) -> Result<Self> {
+        let identity = [
+            std::fs::read(dir.tls_cert())?,
+            b"\n".to_vec(),
+            std::fs::read(dir.tls_key())?,
+        ]
+        .concat();
+        let ca = reqwest::Certificate::from_pem(&std::fs::read(dir.ca())?).map_err(tls_err)?;
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .use_rustls_tls()
+            .tls_built_in_root_certs(false)
+            .add_root_certificate(ca)
+            .identity(reqwest::Identity::from_pem(&identity).map_err(tls_err)?)
+            .connect_timeout(std::time::Duration::from_secs(3))
+            .read_timeout(std::time::Duration::from_mins(1))
+            .build()
+            .map_err(tls_err)?;
+        Ok(Self { http, ledger, port })
+    }
+
+    fn addresses(&self) -> Vec<String> {
+        let peers = self.ledger.current().and_then(|c| c.wireguard);
+        peers
+            .map(|w| w.peers)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|p| p.allowed_ips.first())
+            .map(|ip| ip.split('/').next().unwrap_or(ip).to_owned())
+            .collect()
+    }
+
+    /// The archive of image `digest` from the first peer that has it; `None` when no peer does.
+    pub async fn fetch(&self, digest: &str) -> Result<Option<ImageStream>> {
+        for address in self.addresses() {
+            let url = format!("https://{address}:{}/v1/images/{digest}", self.port);
+            let resp = match self.http.get(url).send().await {
+                Ok(resp) => resp,
+                Err(e) => {
+                    note(&format!("peer {address} did not answer for {digest}: {e}"));
+                    continue;
+                }
+            };
+            if resp.status().is_success() {
+                note(&format!("copying {digest} from {address}"));
+                let body =
+                    futures::TryStreamExt::map_err(resp.bytes_stream(), std::io::Error::other);
+                return Ok(Some(Box::new(StreamReader::new(Box::pin(body)))));
+            }
+        }
+        Ok(None)
     }
 }
 

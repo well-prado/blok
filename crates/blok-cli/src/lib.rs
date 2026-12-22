@@ -20,6 +20,7 @@ pub mod commands;
 mod contract_refs;
 pub mod isolation;
 mod isolation_imports;
+mod journal_key;
 mod node_types;
 pub mod project;
 pub mod sealed;
@@ -277,6 +278,11 @@ pub enum Command {
         input: String,
         #[arg(long)]
         run_id: Option<String>,
+        /// Run it on this database (defaults to `DATABASE_URL`), journaled as a run of `blokctl
+        /// serve` there: an operator's one-off sweep against the served app. Without one, on
+        /// `.blok/dev.sqlite` and not journaled.
+        #[arg(long)]
+        db: Option<String>,
     },
     /// Start the local Blok 3 development server (HTTP triggers, `OpenAPI`, MCP, Studio UI, SQLite persistence).
     Dev {
@@ -369,6 +375,13 @@ pub enum Command {
     Stream {
         #[command(subcommand)]
         action: StreamAction,
+    },
+    /// BLOK's S3-compatible object storage (CLOUD-18): `serve` the API, `replica` on other hosts,
+    /// `buckets`, `keys`, `scrub`, `backup` and `restore`.
+    #[cfg(unix)]
+    Objects {
+        #[command(subcommand)]
+        action: commands::objects::ObjectsAction,
     },
     /// Compile the polyglot workers (Go, Rust, Swift, Java, Kotlin, C#, Dart) into `.blok/build/` without serving.
     Build {
@@ -626,9 +639,12 @@ pub enum ObsAction {
         /// App port scraped by Prometheus (for `stack`).
         #[arg(long, default_value_t = 3000)]
         port: u16,
-        /// Which backend the module writes for. `alerting`: `prometheus` (the default:
+        /// Which backend the module writes for. `metrics`: `prometheus` (the default: something
+        /// scrapes `/metrics`) or `blok` (the app keeps its own series in `.blok/observability`,
+        /// read by Studio and BLOK's alert rules). `logging`: `stderr` (the default) or `blok`
+        /// (the app also keeps and indexes its lines, searched in Studio). `alerting`: `prometheus` (the default:
         /// observability/alerts/*.yml for a Prometheus server) or `blok` (alerts/rules.json,
-        /// evaluated by `blokctl serve` and delivered by workflows/alerts/notify@1 through the
+        /// evaluated by `blokctl serve --workers` and delivered by workflows/alerts/notify@1 through the
         /// mail, notifications and webhooks blocks). `dashboards`: `grafana` (the default: Grafana
         /// JSON under `observability/grafana/`) or `blok` (`dashboards/blok-overview.json`, drawn
         /// by Studio without Grafana).
@@ -1232,6 +1248,8 @@ pub async fn execute_cli(
         Command::Cloud { action } => dispatch_cloud(dir, action).await,
         #[cfg(unix)]
         Command::Agent { action } => dispatch_agent(action).await,
+        #[cfg(unix)]
+        Command::Objects { action } => commands::objects::cmd_objects(action).await,
         Command::Obs { action } => dispatch_obs(dir, action),
     }
 }
@@ -1689,13 +1707,13 @@ async fn dispatch_registry(dir: &Path, command: Command) -> Result<String, BlokE
     }
 }
 
-/// `blokctl test` and `blokctl run`: call the project's nodes and workflows locally.
 /// `--db`, else `BLOK_TEST_DATABASE_URL`: the Postgres server test benches run on.
 fn test_database(flag: Option<String>) -> Option<String> {
     flag.or_else(|| std::env::var("BLOK_TEST_DATABASE_URL").ok())
         .filter(|url| !url.trim().is_empty())
 }
 
+/// `blokctl test` and `blokctl run`: call the project's nodes and workflows locally.
 async fn dispatch_run(
     dir: &Path,
     command: Command,
@@ -1716,14 +1734,13 @@ async fn dispatch_run(
             db,
             ..
         } => {
-            let database = test_database(db);
             commands::fault_test::cmd_test_faults(
                 dir,
                 &workflow,
                 input.as_deref(),
                 auth.as_deref(),
                 json,
-                database.as_deref(),
+                test_database(db).as_deref(),
             )
             .await
         }
@@ -1738,23 +1755,22 @@ async fn dispatch_run(
             junit,
             ..
         } => {
-            let run = properties.then_some(PropertyRun { seed, cases });
-            let extras = commands::node_test::TestExtras {
-                workflows: true,
-                junit,
-            };
-            let database = test_database(db);
             commands::node_test::cmd_test_with(
                 dir,
                 &filters,
                 json,
-                run,
-                database.as_deref(),
-                &extras,
+                properties.then_some(PropertyRun { seed, cases }),
+                test_database(db).as_deref(),
+                &commands::node_test::TestExtras::workflows(junit),
             )
             .await
         }
-        Command::Run { id, input, run_id } => cmd_run(dir, &id, &input, run_id, probe).await,
+        Command::Run {
+            id,
+            input,
+            run_id,
+            db,
+        } => cmd_run(dir, &id, &input, run_id, db.as_deref(), probe).await,
         Command::Prove {
             filters,
             update,

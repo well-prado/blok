@@ -17,7 +17,10 @@ use blok_domain::{
     WorkflowShape, tool_name,
 };
 use blok_engine::{CODE_RUN_KEY_BUSY, CODE_RUN_RETRYING, CallOptions, Clock, Engine, SystemClock};
-use blok_http::{Authenticator, HeaderValue, HttpRequest, RateLimiter, build_request_payload};
+use blok_http::{
+    Authenticator, CredentialError, HeaderValue, HttpRequest, RateLimiter, build_request_payload,
+    verify_credential,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -264,8 +267,14 @@ impl McpServer {
             Err((code, msg)) => return rpc_error(id, code, &msg),
         };
         if let Some(limiter) = &tool.rate_limit
-            && let Some(seconds) =
-                limiter.check_caller(principal.as_ref(), client_ip, SystemClock.now_ms())
+            && let Some(seconds) = limiter
+                .admit(
+                    &self.engine,
+                    &tool.workflow_id,
+                    (principal.as_ref(), client_ip),
+                    SystemClock.now_ms(),
+                )
+                .await
         {
             return rate_limited(id, seconds);
         }
@@ -295,10 +304,15 @@ impl McpServer {
         if policy.mode == AuthMode::Public {
             return Ok(None);
         }
-        let principal = match &self.config.authenticator {
+        let mut principal = match &self.config.authenticator {
             Some(auth) => auth.authenticate(req).await,
             None => None,
         };
+        if principal.is_none() {
+            principal = verify_credential(policy, &self.engine, req)
+                .await
+                .map_err(unverified)?;
+        }
         let Some(p) = principal else {
             return if policy.mode == AuthMode::Required {
                 Err((-32001, "Authentication is required.".to_owned()))
@@ -313,6 +327,17 @@ impl McpServer {
             return Err((-32003, "Insufficient scope for this MCP tool.".to_owned()));
         }
         Ok(Some(p))
+    }
+}
+
+/// The JSON-RPC error of a credential the tool's `auth.verify` did not accept; no run starts.
+fn unverified(why: CredentialError) -> (i64, String) {
+    match why {
+        CredentialError::Refused => (-32001, "The credential was refused.".to_owned()),
+        CredentialError::Unavailable => (
+            -32004,
+            "The credential could not be checked. Try again.".to_owned(),
+        ),
     }
 }
 

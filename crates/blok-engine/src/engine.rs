@@ -6,9 +6,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use blok_domain::{
-    BlokError, Branch, CODE_LEASE_LOST, CODE_WORKFLOW_SUSPENDED, Entry, ErrorCategory, Lookup,
-    NodeContract, NodeShape, Principal, Scope, Span, Step, UnitKind, WaitEntry, Workflow,
-    WorkflowShape, check_workflows, coerce_request, dig_json, eval_condition,
+    BlokError, Branch, CODE_LEASE_LOST, CODE_WORKFLOW_SUSPENDED, ConnectionBudget, Entry,
+    ErrorCategory, Lookup, NodeContract, NodeShape, Principal, Scope, Span, Step, UnitKind,
+    WaitEntry, Workflow, WorkflowShape, check_workflows, coerce_request, dig_json, eval_condition,
     normalize_json_in_place, parse_duration_ms, parse_rfc3339_ms, recheck_workflows, render_json,
     render_string, required_paths, validate_and_apply_defaults,
 };
@@ -16,6 +16,7 @@ use futures::future::join_all;
 use serde_json::{Map, Value, json};
 use tokio::sync::Semaphore;
 
+use crate::budget::BudgetLayer;
 use crate::context::CallOptions;
 use crate::deferred::{DeferredJournal, Tracked};
 use crate::layers::{
@@ -62,6 +63,7 @@ pub struct EngineBuilder {
     http: Option<Arc<dyn HttpClient>>,
     external_sql: Option<Arc<dyn crate::ports::ExternalSql>>,
     services: BTreeMap<String, String>,
+    budgets: BTreeMap<String, ConnectionBudget>,
     extra_layers: Vec<Arc<dyn StepLayer>>,
     outer_layers: Vec<Arc<dyn StepLayer>>,
     run_lease_ms: u64,
@@ -104,6 +106,7 @@ impl EngineBuilder {
             http: None,
             external_sql: None,
             services: BTreeMap::new(),
+            budgets: BTreeMap::new(),
             extra_layers: Vec::new(),
             outer_layers: Vec::new(),
             run_lease_ms: RUN_LEASE_MS,
@@ -254,6 +257,13 @@ impl EngineBuilder {
         self
     }
 
+    /// How many calls all replicas together may make with each connection (blok.json `budgets`),
+    /// counted in the project database; without one they are not counted.
+    pub fn budgets(mut self, budgets: BTreeMap<String, ConnectionBudget>) -> Self {
+        self.budgets = budgets;
+        self
+    }
+
     pub fn layer(mut self, layer: Arc<dyn StepLayer>) -> Self {
         self.extra_layers.push(layer);
         self
@@ -333,7 +343,15 @@ impl EngineBuilder {
         }
         layers.extend(std::mem::take(&mut self.extra_layers));
         layers.push(Arc::new(RetryTimeoutLayer));
+        layers.extend(self.budget_layer());
         layers
+    }
+
+    /// The innermost layer, so each try of a step counts, when the project has budgets.
+    fn budget_layer(&self) -> Option<Arc<dyn StepLayer>> {
+        let sql = self.sql.clone().filter(|_| !self.budgets.is_empty())?;
+        let clock = Arc::clone(&self.clock);
+        Some(Arc::new(BudgetLayer::new(&self.budgets, sql, clock)))
     }
 
     pub fn build(mut self) -> Result<(Engine, BTreeMap<String, WorkflowShape>), Vec<String>> {
@@ -349,6 +367,7 @@ impl EngineBuilder {
             .collect();
         let (checked, shapes) = check_workflows(&self.workflows, &contracts);
         problems.extend(checked);
+        problems.extend(crate::budget::problems(&self.budgets));
         if !problems.is_empty() {
             return Err(problems);
         }
@@ -569,6 +588,18 @@ impl Engine {
     pub async fn call(&self, id: &str, input: Value) -> Result<Value, BlokError> {
         self.call_with_options(id, input, CallOptions::default())
             .await
+    }
+
+    /// Calls a registered node outside any run, as a trigger's guard does: no trace row, no run
+    /// id and no journal. Its contract, timeout and connections hold as in a step.
+    pub async fn call_guard(&self, node: &str, input: Value) -> Result<Value, BlokError> {
+        if !self.nodes.contains_key(node) {
+            return Err(BlokError::workflow_node(
+                format!("Nothing is called \"{node}\"."),
+                node,
+            ));
+        }
+        self.dispatch(node, input, CallOptions::default()).await
     }
 
     /// Calls a registered node or workflow with explicit call metadata (`parent`, `key`, `connect`, `auth`).
@@ -2129,7 +2160,14 @@ impl Engine {
         let (Some(journal), Some(fence)) = (&self.journal, &options.fence) else {
             return Ok(false);
         };
-        if journal.get_step(&fence.run_id, marker).await?.is_some() {
+        // A journal outside the transaction does not fence the block's commit, so the marker is
+        // always read there: a worker that lost the run must not write the block again.
+        let stored = if self.journal_in_tx {
+            journal.done_step(fence, marker).await?
+        } else {
+            journal.get_step(&fence.run_id, marker).await?
+        };
+        if stored.is_some() {
             return Ok(true);
         }
         journal.save_steps(fence, &[]).await?;

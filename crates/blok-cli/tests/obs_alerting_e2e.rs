@@ -198,7 +198,8 @@ async fn prometheus_stays_the_default_and_bad_options_are_refused() {
     for args in [
         &["obs", "add", "alerting", "--backend", "grafana"][..],
         &["obs", "add", "alerting", "--notify", "mail:a@b.c"][..],
-        &["obs", "add", "metrics", "--backend", "blok"][..],
+        &["obs", "add", "tracing", "--backend", "blok"][..],
+        &["obs", "add", "metrics", "--backend", "grafana"][..],
         &[
             "obs",
             "add",

@@ -20,8 +20,13 @@ fn fake_wg() -> blok_agent::Result<(String, String)> {
         "hSDwCYkwp1R0i33ctD73Wg2/Og0mOBr066SpjqqbTmo=".to_owned(),
     ))
 }
-use blok_agent::peer::{PeerState, serve, server_config};
-use blok_cloud_core::types::{EnrollReply, EnrollRequest, HostFacts};
+use blok_agent::ledger::Ledger;
+use blok_agent::peer::{PeerImages, PeerState, serve, server_config};
+use blok_cloud_core::types::{
+    EnrollReply, EnrollRequest, HostFacts, WireguardConfig, WireguardPeer,
+};
+use tokio::io::AsyncReadExt as _;
+
 use rcgen::{
     BasicConstraints, CertificateParams, CertificateSigningRequestParams, ExtendedKeyUsagePurpose,
     IsCa, Issuer, KeyPair, SanType,
@@ -139,7 +144,10 @@ async fn enrolls_and_serves_peers_over_mtls() {
     .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let runtime: Arc<dyn blok_agent::runtime::Runtime> = Arc::new(common::FakeRuntime::default());
+    let digest = format!("sha256:{}", "c".repeat(64));
+    let runtime = common::FakeRuntime::default();
+    runtime.images.lock().unwrap().push(digest.clone());
+    let runtime: Arc<dyn blok_agent::runtime::Runtime> = Arc::new(runtime);
     let state = PeerState {
         host_id: "hst_1".into(),
         runtime,
@@ -193,4 +201,29 @@ async fn enrolls_and_serves_peers_over_mtls() {
         other.get(format!("{base}/v1/health")).send().await.is_err(),
         "foreign CA"
     );
+
+    // Another host copies an image by digest: a peer that does not answer is skipped, and a digest
+    // no peer has is `None` (the runtime then asks the registry).
+    let ledger = Arc::new(Ledger::open(&data.ledger()).unwrap());
+    let images = PeerImages::new(&data, ledger.clone(), port).unwrap();
+    assert!(images.fetch(&digest).await.unwrap().is_none(), "no config");
+    let peer = |ip: &str| WireguardPeer {
+        host_id: "hst_2".into(),
+        public_key: "k".into(),
+        endpoint: "203.0.113.1:51820".into(),
+        allowed_ips: vec![format!("{ip}/32")],
+    };
+    let mut cfg = common::config(1, vec![], &[]);
+    cfg.wireguard = Some(WireguardConfig {
+        address: "10.90.0.1/32".into(),
+        listen_port: 51820,
+        peers: vec![peer("127.0.0.2"), peer("127.0.0.1")],
+    });
+    ledger.store(&cfg).unwrap();
+    let mut archive = String::new();
+    let mut stream = images.fetch(&digest).await.unwrap().expect("a peer has it");
+    stream.read_to_string(&mut archive).await.unwrap();
+    assert_eq!(archive, format!("archive of {digest}"));
+    let unknown = format!("sha256:{}", "d".repeat(64));
+    assert!(images.fetch(&unknown).await.unwrap().is_none());
 }

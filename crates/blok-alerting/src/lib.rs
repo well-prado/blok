@@ -29,7 +29,9 @@ mod template;
 
 pub use alert::{Alert, AlertState, AlertView, RuleHealth};
 pub use duration::parse_duration_ms;
-pub use evaluator::{Evaluation, Evaluator, QueryEngine, RESOLVED_RETENTION_MS, Sample};
+pub use evaluator::{
+    Evaluation, Evaluator, QueryEngine, RESOLVED_RETENTION_MS, Sample, alert_views,
+};
 pub use format::{go_float, humanize, humanize_1024, humanize_duration, humanize_percentage};
 pub use labels::{ALERTNAME, Labels, METRIC_NAME, fingerprint, valid_label_name};
 pub use manager::{AlertManager, SILENCE_RETENTION_MS, TickReport, put_silence};

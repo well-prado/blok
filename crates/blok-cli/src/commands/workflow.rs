@@ -48,6 +48,7 @@ pub async fn cmd_check_with(project_dir: &Path, db: Option<&str>) -> Result<Stri
     crate::workflow_types::write_workflow_types_with(project_dir, &all_contracts, &shapes)?;
     crate::workflow_types::write_page_types(project_dir, &loaded.workflows, &shapes)?;
     crate::node_types::write_polyglot_types(project_dir, &loaded)?;
+    problems.extend(config_problems(project_dir, &loaded));
     problems.extend(crate::commands::deps::check_problems(project_dir));
     problems.extend(crate::capabilities::undeclared_kv(&loaded));
     isolation.push_str(&isolation_report(project_dir, &loaded, &mut problems)?);
@@ -69,6 +70,7 @@ pub async fn cmd_check_with(project_dir: &Path, db: Option<&str>) -> Result<Stri
         ));
     }
     let note = stale_runs_note(project_dir, &loaded.workflows).await
+        + &outside_writes_note(&loaded.workflows)
         + &crate::project::unchecked_keywords_note(&loaded);
     Ok(format!(
         "Check OK: {} workflow(s) validated against {} contract(s). Schema written to {}.\n{note}{isolation}",
@@ -76,6 +78,20 @@ pub async fn cmd_check_with(project_dir: &Path, db: Option<&str>) -> Result<Stri
         loaded.contracts.len(),
         schema_path.display()
     ))
+}
+
+/// What is wrong with blok.json `observability.metrics` and `budgets`.
+fn config_problems(project_dir: &Path, loaded: &crate::project::LoadedProject) -> Vec<String> {
+    let Ok(project) = BlokProjectConfig::load(project_dir) else {
+        return Vec::new();
+    };
+    let mut found = crate::commands::obs::app_metrics::problems(
+        &project.observability.metrics,
+        &loaded.queries,
+    );
+    let budgets = blok_engine::budget::check_budgets(&project.budgets, &loaded.workflows);
+    found.extend(budgets);
+    found
 }
 
 /// Types `db/query@1` / `db/write@1` rows from the migrated database, checks SQL columns against
@@ -241,6 +257,29 @@ fn prove_report(project_dir: &Path, loaded: &crate::project::LoadedProject) -> S
         let _ = writeln!(out, "  warning: {line}");
     }
     out
+}
+
+/// A note per step that writes another database (`db/write@1` with a `db` connection): its write
+/// commits there before the journal's row commits here, so a crash in between runs it again
+/// (CORE-1). `check` prints them, and `serve` does at boot.
+pub(crate) fn outside_writes_note(workflows: &[(String, Workflow)]) -> String {
+    let mut note = String::new();
+    for (id, workflow) in workflows {
+        blok_engine::queries::visit(&workflow.steps, &mut |step| {
+            if step.node != "db/write@1" {
+                return;
+            }
+            if let Some(db) = step.connect.get("db") {
+                let _ = writeln!(
+                    note,
+                    "Note: {id} step \"{}\" writes the database of connection \"{db}\", which does not commit \
+                     with the run's journal: a crash between the two writes again. Make it safe to repeat (INSERT .. ON CONFLICT DO NOTHING on a key the run gives).",
+                    step.name
+                );
+            }
+        });
+    }
+    note
 }
 
 /// Unfinished runs in `.blok/dev.sqlite` whose stored plan differs from the workflows on disk:
