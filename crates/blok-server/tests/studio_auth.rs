@@ -136,6 +136,36 @@ async fn operator_endpoints_need_an_operator_or_the_scrape_token() {
     }
 }
 
+/// `BLOK_DEPLOY_ID`: every response names the deploy, a refusal and a missing page too.
+#[tokio::test]
+async fn every_response_names_its_deploy() {
+    let app = |id: Option<&str>| {
+        let (engine, shapes) = EngineBuilder::new().build().unwrap();
+        BlokServerBuilder::new(Arc::new(engine), vec![], shapes)
+            .config(ServerConfig {
+                enforce_runtime_readiness: false,
+                origin_secret: Some(blok_server::operator::Secret("edge".to_owned())),
+                deploy_id: id.map(str::to_owned),
+                ..ServerConfig::default()
+            })
+            .build()
+            .unwrap()
+            .into_router()
+    };
+    for (id, path, status, expected) in [
+        (Some("dep_7"), "/health", StatusCode::OK, Some("dep_7")),
+        (Some("dep_7"), "/no", StatusCode::FORBIDDEN, Some("dep_7")),
+        (Some("dep 7\n"), "/health", StatusCode::OK, None),
+        (None, "/health", StatusCode::OK, None),
+    ] {
+        let req = Request::builder().uri(path).body(Body::empty()).unwrap();
+        let res = app(id).oneshot(req).await.unwrap();
+        assert_eq!(res.status(), status, "{id:?} {path}");
+        let named = res.headers().get("x-blok-deploy");
+        assert_eq!(named.map(|v| v.to_str().unwrap()), expected, "{path}");
+    }
+}
+
 fn app_behind_an_edge(current: Option<&str>, next: Option<&str>) -> axum::Router {
     let secret = |s: &str| blok_server::operator::Secret(s.to_owned());
     let store = Arc::new(MemoryStore::new());
