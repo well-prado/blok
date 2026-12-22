@@ -124,9 +124,18 @@ fn tool_skip(tool: &str) -> Result<Option<String>, String> {
     Ok(None)
 }
 
+/// A port no other guide of this run gets, below the range the system hands out (32768 and up on
+/// Linux): one it picked and released could go to another guide's server before this one's binds
+/// it, and the guide then talked to the wrong app (BLOK-240).
 fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().port()
+    static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(21_000);
+    loop {
+        let port = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        assert!(port < 32_000, "no free port for a guide");
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
 }
 
 /// The guide as one bash script: shell steps as they are, files as quoted heredocs.
