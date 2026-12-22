@@ -440,6 +440,13 @@
           "description": "The app's name (BLOK Cloud names the app after it).",
           "type": "string"
         },
+        "neverStore": {
+          "description": "Request headers no run ever stores, not even while it is open (x-card-secret): the first attempt reads them, a retry or a resume reads \"[REDACTED]\" (ADR 0030). Whole names, ignoring case; the logs and the Studio hide them too.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "observability": {
           "additionalProperties": false,
           "description": "Opt-in observability modules (blokctl obs add).",

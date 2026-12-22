@@ -35,7 +35,7 @@ use crate::ports::{
     SystemClock, TraceRun, TraceStore, run_backoff_ms,
 };
 use crate::queries::{NamedQuery, check_queries};
-use crate::redact::{RedactingLogger, Redactor, input_lost_secrets, open_run_input};
+use crate::redact::{RedactingLogger, Redactor, blank_headers, input_lost_secrets, open_run_input};
 use crate::run_trace::{
     RunTraceSink, collect_spans, inside_traced_run, next_run_id, next_worker_id, persist_run,
 };
@@ -68,6 +68,8 @@ pub struct EngineBuilder {
     outer_layers: Vec<Arc<dyn StepLayer>>,
     run_lease_ms: u64,
     redactor: Arc<Redactor>,
+    /// Request headers no run stores (`blok.json` `"neverStore"`).
+    never_store: Arc<[String]>,
 }
 
 impl std::fmt::Debug for EngineBuilder {
@@ -111,6 +113,7 @@ impl EngineBuilder {
             outer_layers: Vec::new(),
             run_lease_ms: RUN_LEASE_MS,
             redactor: Arc::new(Redactor::default()),
+            never_store: Arc::default(),
         }
     }
 
@@ -162,6 +165,17 @@ impl EngineBuilder {
         S: AsRef<str>,
     {
         self.redactor = Arc::new(Redactor::new(keys));
+        self
+    }
+
+    /// Request headers no run ever stores, not even while it is open (`blok.json` `"neverStore"`,
+    /// ADR 0030 addendum): the first attempt reads them, a retry or a resume reads `"[REDACTED]"`.
+    pub fn never_store<I, S>(mut self, headers: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.never_store = headers.into_iter().map(Into::into).collect();
         self
     }
 
@@ -417,6 +431,7 @@ impl EngineBuilder {
             worker: next_worker_id(),
             run_lease_ms: self.run_lease_ms,
             redactor: self.redactor,
+            never_store: self.never_store,
             queries,
             templates,
             built_requests,
@@ -448,6 +463,8 @@ pub struct Engine {
     worker: String,
     run_lease_ms: u64,
     redactor: Arc<Redactor>,
+    /// Request headers no run stores (`blok.json` `"neverStore"`).
+    never_store: Arc<[String]>,
     /// The project's parsed queries and templates, and the request shapes a build declared:
     /// what [`Engine::with_workflows`] checks and seals edited workflows with.
     queries: Arc<BTreeMap<String, NamedQuery>>,
@@ -553,6 +570,7 @@ impl Engine {
             worker: next_worker_id(),
             run_lease_ms: self.run_lease_ms,
             redactor: Arc::clone(&self.redactor),
+            never_store: Arc::clone(&self.never_store),
             queries: Arc::clone(&self.queries),
             templates: Arc::clone(&self.templates),
             built_requests: Arc::clone(&self.built_requests),
@@ -1091,6 +1109,17 @@ impl Engine {
         outcome
     }
 
+    /// The input an open run stores: credential headers and cookies only when its workflow reads
+    /// them, so a retry sees them (BLOK-148) and a run that never needs them never stores them; a
+    /// header the project never stores, not even then (BLOK-238).
+    fn stored_input(&self, wf: &LoadedWorkflow, given: &Value) -> Value {
+        let text = serde_json::to_string(&wf.workflow).unwrap_or_default();
+        let reads = |what: &str| text.contains(what);
+        let mut input = open_run_input(given, reads("request.headers"), reads("request.cookies"));
+        blank_headers(&mut input, &self.never_store);
+        input
+    }
+
     /// A run that has ended keeps its input without the values the redactor hides (`password`,
     /// `token`, `cardNumber`, blok.json `"redact"`; ADR 0030 addendum). The store changes only an
     /// ended run, which nothing resumes; an open one keeps what its retry or resume replays.
@@ -1100,7 +1129,7 @@ impl Engine {
         else {
             return;
         };
-        let Some(input) = self.redactor.finished_input(&stored_input(wf, given)) else {
+        let Some(input) = self.redactor.finished_input(&self.stored_input(wf, given)) else {
             return;
         };
         if let Err(err) = journal.redact_finished_input(&fence.run_id, &input).await {
@@ -1418,7 +1447,7 @@ impl Engine {
                 workflow_id: wf.id.clone(),
                 plan_hash,
                 status: RunStatus::Running,
-                input: stored_input(wf, given),
+                input: self.stored_input(wf, given),
                 auth: options.auth.clone(),
                 output: None,
                 error: None,
@@ -2428,14 +2457,6 @@ fn out_of_step_retries(step: &Step, options: &CallOptions, err: BlokError) -> Bl
         }
         _ => err,
     }
-}
-
-/// The input an open run stores: credential headers and cookies only when its workflow reads them,
-/// so a retry sees them (BLOK-148) and a run that never needs them never stores them.
-fn stored_input(wf: &LoadedWorkflow, given: &Value) -> Value {
-    let text = serde_json::to_string(&wf.workflow).unwrap_or_default();
-    let reads = |what: &str| text.contains(what);
-    open_run_input(given, reads("request.headers"), reads("request.cookies"))
 }
 
 /// The execution an untraced top-level call runs as: the run's own when it has an id (a durable

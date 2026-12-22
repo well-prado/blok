@@ -11,6 +11,18 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Security
+
+- **blok.json `"neverStore": ["x-card-secret"]`: request headers no run stores, not even while it is open (BLOK-238).**
+  Since 3.0.0-beta.11 an open run keeps the credential headers its workflow reads, so a retry can read them. An app
+  that takes a card in such a header had it in clear in `blok_runs` until the run ended. A listed header is read by
+  the first attempt only: a retry or a resume reads `"[REDACTED]"`.
+
+### Upgrade
+
+- If a request header carries something that must never be stored (a card number, a CVV, a certificate), name it in
+  blok.json `"neverStore"`, and give the step that sends it `"retries": 0`.
+
 ## [3.0.0-beta.18] — 2026-12-22
 
 A wrong sign-in code counts again and a replayed refresh token ends its session: apps with `@blok/auth` should take

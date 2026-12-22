@@ -126,6 +126,9 @@ docker compose -f observability/docker-compose.yml up -d   # Grafana on :3001, P
   `serve` answers only `blok:studio` tokens; never open it to the internet.
 - **Secrets are redacted by key name** (`password`, `token`, `apiKey`, `cardNumber`, ...)
   in logs and Studio; add your own with `blok.json` `"redact": ["iban", "taxId"]`.
+  A run keeps the real values in its database row until it ends, so a retry can
+  read them. Name a request header no run may store, such as a card typed on your
+  page, in `"neverStore": ["x-card-secret"]`; a retry then reads `"[REDACTED]"`.
 - **Do not log from handlers with `console.log` for data you need later.** Return
   it, or let the run's trace hold it; stdout of a worker is not your log stream.
 - **`stack` is for local use.** In production, point Prometheus and your OTLP

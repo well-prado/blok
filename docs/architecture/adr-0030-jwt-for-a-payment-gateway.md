@@ -217,3 +217,25 @@ with the block, ADR 0027) and Studio read the values as before.
 - Not sealed: `error_text`, queue payloads (`blok_dispatch`, `queue/enqueue@1` writes them through the
   app's own transaction), stored http answers (`blok_idempotency`), `blok_kv` and the app's tables. Lines a
   worker prints to stderr are still not redacted.
+
+## Addendum (2026-12, BLOK-238): headers no run ever stores
+
+The BLOK-148 addendum keeps credential headers in an open run when its workflow reads `request.headers`,
+so a retry reads them. A payment page that sends the card in `X-Card-Secret`, so that it is never stored,
+then had the number and the CVV in `blok_runs.input_json` until the run ended, and longer after a crash or
+while it retried. A CVV may not be kept at all, sealed or not, so `BLOK_JOURNAL_KEY` is not the answer.
+
+Decision: `blok.json` `"neverStore": ["x-card-secret"]` names request headers (whole names, any case) that
+the run row never holds, whatever the workflow reads. The other credential headers are kept as before.
+`cookie` in the list covers the parsed `cookies` too. The names join `"redact"`, so logs and the Studio
+hide a value under them.
+
+- The first attempt reads the header, since it runs on the request itself. A retry, a resume after a crash
+  and a step after a `wait` read `"[REDACTED]"`. The step that sends the value sets `"retries": 0`, so its
+  error answers the caller, who sends the request again; a node behind it refuses the placeholder.
+- It covers the run's input. A step that returns the value stores it as its output, and an undo whose
+  inputs name it stores it too: neither may carry one.
+- Runs opened before the setting keep what they stored until they end.
+
+Rejected: never storing any `*-secret` header (an agent tool's own key would fail its retries again, which
+is BLOK-148), and refusing a run whose retry reads a blanked header (a workflow may check for it itself).

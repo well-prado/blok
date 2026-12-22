@@ -193,3 +193,59 @@ async fn auth_refusals_keep_what_they_wrote_through_the_routes() {
     let out = cli(&app, &["test", "workflows/v1/auth"]).await.unwrap();
     assert!(out.contains("5 passed, 0 failed"), "{out}");
 }
+
+/// BLOK-238: blok.json `"neverStore"` reaches the app's engine: a step reads the header, while the
+/// row of its own open run does not hold it.
+#[tokio::test]
+async fn a_never_stored_header_is_not_in_the_row_of_its_open_run() {
+    let root = fresh_dir("never-store");
+    cli(&root, &["init", "app"]).await.unwrap();
+    let app = root.join("app");
+    let write = |path: &str, text: &str| {
+        let path = app.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(
+        "nodes/v1/peek/peek.contract.json",
+        r#"{ "id": "cards/peek@1", "effects": ["db"], "errors": [],
+             "input": { "type": "object", "properties": { "card": { "type": "string" } }, "required": ["card"], "additionalProperties": false },
+             "output": { "type": "object", "properties": { "last4": { "type": "string" }, "stored": { "type": "boolean" }, "rows": { "type": "integer" } }, "additionalProperties": false } }"#,
+    );
+    write(
+        "nodes/v1/peek/peek.mjs",
+        r#"export default async function execute(input, ctx) {
+  const { rows } = await ctx.sql("SELECT input_json FROM blok_runs WHERE status = 'running'");
+  return { last4: input.card.slice(-4), rows: rows.length, stored: JSON.stringify(rows).includes(input.card) };
+}
+"#,
+    );
+    write(
+        "workflows/v1/peek/peek.json",
+        r#"{ "name": "peek", "version": "1.0.0",
+             "trigger": { "http": { "method": "POST", "path": "/peek" } },
+             "steps": [{ "name": "peek", "node": "cards/peek@1", "inputs": { "card": "${request.headers.x-card-secret}" } }],
+             "result": "${peek}" }"#,
+    );
+    let case = |stored: bool| {
+        serde_json::json!({ "cases": [{
+            "name": "peek",
+            "request": { "headers": { "x-card-secret": "4242424242424242" }, "body": {} },
+            "expect": { "status": 200, "body": { "last4": "4242", "rows": 1, "stored": stored } }
+        }] })
+        .to_string()
+    };
+    // Without the setting the open run keeps it, so a retry can read it (BLOK-148).
+    write("workflows/v1/peek/peek.test.json", &case(true));
+    let out = cli(&app, &["test", "workflows/v1/peek"]).await.unwrap();
+    assert!(out.contains("1 passed, 0 failed"), "{out}");
+
+    let config = std::fs::read_to_string(app.join("blok.json")).unwrap();
+    let mut config: serde_json::Value = serde_json::from_str(&config).unwrap();
+    config["neverStore"] = serde_json::json!(["X-Card-Secret"]);
+    write("blok.json", &config.to_string());
+    write("workflows/v1/peek/peek.test.json", &case(false));
+    cli(&app, &["check"]).await.unwrap();
+    let out = cli(&app, &["test", "workflows/v1/peek"]).await.unwrap();
+    assert!(out.contains("1 passed, 0 failed"), "{out}");
+}

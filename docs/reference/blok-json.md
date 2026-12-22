@@ -49,6 +49,7 @@ The project's manifest at its root: its name, the BLOK release it is on, its run
 | `inertia.share` | map of string |  | Props every page shares (${} templates); a page's own result wins. |
 | `isolation` | `"warn"` \| `"strict"` \| `"off"` |  | What blokctl check does with an import that leaves its node's folder without being declared in uses: warn (the default), strict (fails the check) or off. |
 | `name` | string | yes | The app's name (BLOK Cloud names the app after it). |
+| `neverStore` | array of string |  | Request headers no run ever stores, not even while it is open (x-card-secret): the first attempt reads them, a retry or a resume reads "[REDACTED]" (ADR 0030). Whole names, ignoring case; the logs and the Studio hide them too. |
 | `observability` | object |  | Opt-in observability modules (blokctl obs add). |
 | `observability.alerts` | object |  | How this app's alert rules differ from BLOK's (blokctl obs add alerting). |
 | `observability.alerts.ignoreCodes` | array of string |  | Error codes that are answers of the business (card_declined), left out of the error rate. |

@@ -150,6 +150,7 @@ fn init_project(
         env: Vec::new(),
         retention: None,
         redact: Vec::new(),
+        never_store: Vec::new(),
         isolation: None,
         verify: None,
         verify_allow: BTreeMap::new(),

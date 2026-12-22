@@ -233,6 +233,10 @@ pub struct BlokProjectConfig {
     /// (ADR 0030). Matched at any depth, ignoring case, `_` and `-`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub redact: Vec<String>,
+    /// Request headers no run stores, not even while it is open (ADR 0030 addendum): a retry or a
+    /// resume reads `"[REDACTED]"` in their place. Matched whole, ignoring case.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub never_store: Vec<String>,
     /// What `blokctl check` does with an import that leaves its node's folder without being
     /// declared in `uses`: `warn` (unset), `strict` (fails the check) or `off`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
