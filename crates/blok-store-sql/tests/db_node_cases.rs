@@ -1,5 +1,5 @@
-//! Runs the cases of every system node on the project database (`effects: ["db"]`: `db/claim@1`,
-//! `lock/*`, `limit/check@1`, `once/claim@1`, `counter/incr@1`) from
+//! Runs the cases of every system node on the project database (`effects: ["db"]` or `["kv"]`: `db/claim@1`,
+//! `lock/*`, `limit/check@1`, `once/claim@1`, `counter/incr@1`, `jwt/revoke@1`) from
 //! `blok-engine/src/nodes/tests/*.test.json` on a fresh SQLite with the host migrations, the way
 //! `blokctl test --builtin` does: the file's `setup`, then each case's, the call, its output as a
 //! subset, and its `sql` checks. The engine's own case runner has no database and skips them.
@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use blok_engine::{EngineBuilder, SqlGateway, SqlStatement, system_contracts, system_node_tests};
-use blok_store_sql::SqlStore;
+use blok_store_sql::{SqlKv, SqlStore};
 use serde_json::Value;
 
 fn subset(expected: &Value, actual: &Value) -> bool {
@@ -79,7 +79,7 @@ async fn run_case(
 async fn every_case_of_the_database_nodes_passes_on_sqlite() {
     let on_db: Vec<String> = system_contracts()
         .into_iter()
-        .filter(|c| c.effects.iter().any(|e| e == "db"))
+        .filter(|c| c.effects.iter().any(|e| e == "db" || e == "kv"))
         .map(|c| c.id)
         .collect();
     let (mut failures, mut count) = (Vec::new(), 0);
@@ -95,6 +95,7 @@ async fn every_case_of_the_database_nodes_passes_on_sqlite() {
         }
         let (engine, _) = EngineBuilder::new()
             .sql(Arc::clone(&store) as Arc<dyn SqlGateway>)
+            .kv(Arc::new(SqlKv::new(Arc::clone(&store), None, 0)))
             .build()
             .unwrap();
         for case in file["cases"].as_array().expect(name) {

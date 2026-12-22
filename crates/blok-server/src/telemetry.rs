@@ -1,6 +1,7 @@
 //! Structured JSON logs (`Loki` / `CloudWatch` ready) correlated with the W3C trace context of
 //! the request being answered, and the HTTP middleware that captures that context (ADR 0031).
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -45,20 +46,45 @@ pub async fn observe_request(req: Request, next: Next) -> Response {
 
 /// Structured NDJSON logger writing one JSON line per event to stderr, with the `trace_id` of the
 /// request being answered.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct JsonLogger {
     service: String,
+    tee: Option<LineSink>,
+}
+
+/// Takes each line [`JsonLogger`] wrote. It must not block: it runs on the request path.
+pub type LineSink = Arc<dyn Fn(String) + Send + Sync>;
+
+impl std::fmt::Debug for JsonLogger {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JsonLogger")
+            .field("service", &self.service)
+            .field("tee", &self.tee.is_some())
+            .finish()
+    }
 }
 
 impl JsonLogger {
     pub fn new(service: impl Into<String>) -> Self {
         Self {
             service: service.into(),
+            tee: None,
         }
     }
 
+    /// Also gives every line to `sink` (the log store of `obs add logging --backend blok`).
+    #[must_use]
+    pub fn tee(mut self, sink: LineSink) -> Self {
+        self.tee = Some(sink);
+        self
+    }
+
     fn emit(&self, level: &str, message: &str) {
-        eprintln!("{}", self.line(level, message));
+        let line = self.line(level, message).to_string();
+        eprintln!("{line}");
+        if let Some(tee) = &self.tee {
+            tee(line);
+        }
     }
 
     fn line(&self, level: &str, message: &str) -> serde_json::Value {

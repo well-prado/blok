@@ -237,6 +237,14 @@ impl JsonSchema {
         self
     }
 
+    /// Whether an object of this type may hold no other field than its `properties`.
+    pub const fn is_closed(&self) -> bool {
+        matches!(
+            self.additional_properties,
+            Some(AdditionalProperties::Bool(false))
+        )
+    }
+
     pub fn single_type(&self) -> Option<&str> {
         self.schema_type.as_ref().and_then(SchemaType::as_single)
     }
@@ -911,7 +919,8 @@ fn text_target(shape: &JsonSchema) -> Option<&str> {
 
 fn coerce_text_value(value: &Value, shape: Option<&JsonSchema>) -> Value {
     let kind = shape.and_then(text_target);
-    if kind == Some("array") {
+    // `null` is no list of one: a field that admits it keeps it, another refuses it as null.
+    if kind == Some("array") && !value.is_null() {
         let item_shape = shape.and_then(|s| s.items.as_deref());
         let items = match value {
             Value::Array(list) => list.clone(),
@@ -994,6 +1003,21 @@ mod tests {
 
     fn schema(raw: serde_json::Value) -> JsonSchema {
         serde_json::from_value(raw).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_null_list_stays_null_and_one_value_becomes_a_list() {
+        let body = schema(json!({
+            "type": "object",
+            "properties": {
+                "labels": { "type": ["array", "null"], "items": { "type": "string" } },
+                "ids": { "type": "array", "items": { "type": "integer" } }
+            }
+        }));
+        let mut values = json!({ "labels": null, "ids": "3" });
+        super::coerce_form_fields(&mut values, &body);
+        assert_eq!(values, json!({ "labels": null, "ids": [3] }));
+        assert!(validate_and_apply_defaults(&body, values).is_ok());
     }
 
     // BLOK-169: an edit form left an optional number empty and the old value stayed: `""` was

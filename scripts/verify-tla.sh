@@ -32,6 +32,7 @@ CONFIGS=(
   "mutation-postgres-no-lock:fail"
   "mutation-unfenced-start:fail"
   "mutation-unfenced-save:fail"
+  "mutation-unread-replay:fail"
 )
 status=0
 for entry in "${CONFIGS[@]}"; do

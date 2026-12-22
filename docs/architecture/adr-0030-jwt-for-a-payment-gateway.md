@@ -123,8 +123,8 @@ nothing: the request path does no redaction work.
 - `ring` becomes a dependency of `blok-http` (it was already in `Cargo.lock` through rustls).
 - A durable refresh run that crashes between spending the token and issuing the next one ends that
   session: the user signs in again. That is the safe direction.
-- Not done: revoking a session on logout (`auth/logout`), per-tenant secrets, and encrypting the
-  journal's run input and step output at rest. Lines that local workers print to stderr
+- Not done: revoking a session on logout (`auth/logout`) and per-tenant secrets. (Encrypting the
+  journal at rest: done, see the CORE-11 addendum.) Lines that local workers print to stderr
   (`console.log`, `print`) do not go through the `Logger` port and are not redacted.
 
 ## Addendum (2026-12, CORE-39): an ended run's input forgets its secrets
@@ -181,3 +181,39 @@ enters the run only when the workflow reads it, like `${request.ip}`, and `rawBo
 default hidden keys: it carries every field of the body as text (a `password` included), so
 observers see `"[REDACTED]"` and an ended run's stored input drops it. A failed run that read it
 cannot be replayed by hand (`run_input_redacted`): its signature could not be checked again.
+
+## Addendum (2026-12, BLOK-222): revoking a token
+
+Decision: `jwt/revoke@1` marks a token as revoked in `ctx.kv` (ADR 0050) until its `exp` plus the
+longest leeway, and `blok_http::RevocationCheck`, around the app's authenticator, refuses a marked one.
+One central check, so no workflow or node checks for itself and none can forget to.
+
+- The mark's key is a hash of the `jti`, or of all the claims when the token has none, so tokens
+  issued before an app gave them an id can be revoked too.
+- `ctx.kv`'s per-process cache answers a token seen before without a query, and `NOTIFY` drops it on
+  every replica when the token is revoked. A replica that lost its `LISTEN` reads the table.
+- Only an app with a workflow that uses the node pays for the lookup. The price: removing the last such
+  workflow makes revoked tokens valid again until they expire.
+- It fails closed. A route answers 503 `auth_unavailable`, not 401, so a client does not take a
+  database outage for a sign-out.
+
+Rejected: a check in each node (hundreds of workflows, and one that forgets is a hole) and only
+shorter tokens (a personal API token lives for months by design).
+
+## Addendum (2026-12, CORE-11): the journal sealed at rest
+
+`BLOK_JOURNAL_KEY` (32 bytes in base64, `openssl rand -base64 32`) seals what the run journal keeps of a
+run: its input, output and caller, each step's output, its undos and its signals' payloads. Each value is
+AES-256-GCM under a random nonce, bound to its run, column and step, so one copied to another row does not
+open. The store seals and opens at its edge: replay, claims, `transaction` blocks (whose journal rows commit
+with the block, ADR 0027) and Studio read the values as before.
+
+- **Turning it on** needs no migration: rows written before stay readable, and go with retention.
+- **Rotation:** the new key in `BLOK_JOURNAL_KEY`, the old one in `BLOK_JOURNAL_PREVIOUS_KEYS`
+  (comma-separated) until the runs it sealed are past retention.
+- **A lost key:** `serve` refuses to boot (`journal_sealed`, naming the key's id) while a run that has not
+  ended is sealed under a key it was not given; every replica would otherwise claim it and fail.
+- The keys never reach a worker's environment.
+- Not sealed: `error_text`, queue payloads (`blok_dispatch`, `queue/enqueue@1` writes them through the
+  app's own transaction), stored http answers (`blok_idempotency`), `blok_kv` and the app's tables. Lines a
+  worker prints to stderr are still not redacted.

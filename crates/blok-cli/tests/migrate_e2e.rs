@@ -125,6 +125,44 @@ async fn migrate_new_up_and_status() {
     assert_eq!(err.code, "migration_changed", "{}", err.message);
 }
 
+/// CORE-20: an operator runs a sweep once against the served database, journaled as `serve`'s runs.
+#[tokio::test]
+async fn run_db_runs_a_workflow_once_on_the_served_database() {
+    let dir = project("run_db");
+    let (db, drop) = database(&dir, "run_db").await;
+    let table = "CREATE TABLE sweeps (id BIGINT PRIMARY KEY);\n";
+    std::fs::write(dir.join("migrations/0001_sweeps.sql"), table).unwrap();
+    std::fs::create_dir_all(dir.join("queries")).unwrap();
+    let insert = "INSERT INTO sweeps (id) VALUES (:id)\n";
+    std::fs::write(dir.join("queries/sweep.sql"), insert).unwrap();
+    let wf = dir.join("workflows/v1/sweep/sweep.json");
+    std::fs::create_dir_all(wf.parent().unwrap()).unwrap();
+    let steps = json!([{ "name": "mark", "node": "db/write@1",
+        "inputs": { "query": "sweep", "params": { "id": "${request.body.id}" } } }]);
+    let text = json!({ "name": "sweep", "version": "1.0.0", "steps": steps }).to_string();
+    std::fs::write(&wf, text).unwrap();
+    let input = r#"{"id":7}"#;
+    let sweep = [
+        "run",
+        "workflows/sweep@1",
+        "--input",
+        input,
+        "--run-id",
+        "once",
+        "--db",
+        &db,
+    ];
+    cli(&dir, &sweep).await.unwrap();
+    let rows = query(&db, "SELECT id FROM sweeps").await;
+    assert_eq!(rows, json!([{ "id": 7 }]));
+    let runs = query(&db, "SELECT run_id, status FROM blok_runs").await;
+    assert_eq!(runs, json!([{ "run_id": "once", "status": "completed" }]));
+    assert!(!dir.join(".blok/dev.sqlite").exists());
+    if let Some((admin, sql)) = drop {
+        query(&admin, &sql).await;
+    }
+}
+
 /// The tables the 2.x `sql` handlers of billing, notifications, webhooks and teams created on
 /// their first call (verbatim), with one row each.
 const BLOCKS_2X_TABLES: &str = "
@@ -400,10 +438,17 @@ async fn serve_replicas_migrate_once_retain_from_one_and_refuse_a_changed_file()
         a.log(),
         b.log()
     );
-    let deleted = [a.log(), b.log()]
-        .iter()
-        .filter(|log| log.contains("[blok-retention] deleted 1 runs"))
-        .count();
+    // The row goes before the line that says so is written: wait for that line, then count.
+    let passes = || {
+        let logs = [a.log(), b.log()];
+        let said = |log: &&String| log.contains("[blok-retention] deleted 1 runs");
+        logs.iter().filter(said).count()
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while passes() == 0 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let deleted = passes();
     assert_eq!(
         deleted,
         1,

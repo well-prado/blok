@@ -13,6 +13,7 @@ use sqlx::pool::PoolConnection;
 use sqlx::{Any, AnyConnection, AnyPool, Connection};
 
 use crate::schema::{HOST_MIGRATIONS, HOST_SCOPE, MIGRATIONS_TABLE, Migration};
+use crate::seal::JournalSeal;
 use crate::shape::Shapes;
 use crate::trace::TraceQueue;
 
@@ -59,7 +60,8 @@ fn pool_options(max_connections: u32) -> AnyPoolOptions {
 }
 
 /// Connections of the pool for BLOK's own statements (journal, lease renewals, queues, traces)
-/// next to a project database's `max` for nodes: a quarter of it, at least one. A node's step
+/// next to a project database's `max` for nodes: half of it, at least one, since a request that writes once
+/// makes about as many journal statements as its own (BLOK-218). A node's step
 /// transaction holds its connection for as long as the node runs, and with one shared pool a burst
 /// of slow steps queued every run's lease renewal behind them until the leases ran out and no run
 /// finished (BLOK-56). BLOK's statements each hold a connection for milliseconds.
@@ -68,7 +70,7 @@ fn pool_options(max_connections: u32) -> AnyPoolOptions {
 /// them behind 2 connections ran at half their speed (CLOUD-5). `workers`, how many of them run
 /// statements at once, raises it to one each, never past `max`.
 pub(crate) fn host_pool_size(max: u32, workers: u32) -> u32 {
-    (max / 4).max(workers.min(max)).max(1)
+    (max / 2).max(workers.min(max)).max(1)
 }
 
 /// A lazy Postgres pool whose every transaction is read-only unless a statement turns that off:
@@ -140,6 +142,8 @@ pub struct SqlStore {
     pub(crate) read_pool: Option<AnyPool>,
     /// Postgres: what each `ctx.sql` statement returns, so columns `Any` refuses still read.
     pub(crate) shapes: Option<Arc<Shapes>>,
+    /// The key the run journal is sealed under, when it is (CORE-11).
+    pub(crate) seal: Option<Arc<JournalSeal>>,
     /// `blok_dispatch` is known to have statistics ([`crate::dispatch_ranked::expire`]).
     pub(crate) dispatch_analyzed: Arc<AtomicBool>,
 }
@@ -205,6 +209,15 @@ impl SqlStore {
         Self::open(database_url, max_connections, None).await
     }
 
+    /// A database of BLOK's that is not a project's, without the host schema: its owner makes its
+    /// own tables.
+    pub(crate) async fn connect_plain(
+        database_url: &str,
+        max_connections: u32,
+    ) -> Result<Self, BlokError> {
+        Self::open(database_url, max_connections, None).await
+    }
+
     /// `host_max`: the project database, where BLOK's own statements get a pool of their own of
     /// this many connections ([`host_pool_size`]) beside the nodes' `max_connections`.
     async fn open(
@@ -244,6 +257,7 @@ impl SqlStore {
             traces: Arc::default(),
             read_pool,
             shapes: is_postgres.then(|| Arc::new(Shapes::new(database_url))),
+            seal: None,
             dispatch_analyzed: Arc::default(),
         };
         Ok(store)
@@ -263,8 +277,13 @@ impl SqlStore {
             traces: Arc::default(),
             read_pool: None,
             shapes: None,
+            seal: None,
             dispatch_analyzed: Arc::default(),
         }
+    }
+
+    pub(crate) fn seal(&self) -> Option<&JournalSeal> {
+        self.seal.as_deref()
     }
 
     /// Holds a connection for one of BLOK's own statements or transactions (SQLite: waits for the

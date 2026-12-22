@@ -212,7 +212,7 @@ async fn zero_failed_requests_during_a_rolling_update() {
     .with_stop_timeout(Duration::from_secs(10));
     let mut opts = ReconcilerOptions::new("127.0.0.1", tmp.path().join("env"));
     opts.drain = Duration::from_secs(1);
-    let edge = Arc::new(FileEdge::new(&edge_file));
+    let edge = Arc::new(FileEdge::new(&edge_file).unwrap());
     let rec = Arc::new(
         Reconciler::new(Arc::new(runtime), edge, Arc::new(NoopMesh), control, opts).unwrap(),
     );

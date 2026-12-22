@@ -9,7 +9,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
-use blok_domain::{BlokError, CODE_LEASE_LOST, DB_READ, ErrorCategory, UnitKind};
+use blok_domain::{BlokError, CODE_LEASE_LOST, DB_READ, DB_TOUCH, ErrorCategory, UnitKind};
 use serde_json::Value;
 
 use crate::context::CallOptions;
@@ -132,7 +132,7 @@ impl StepLayer for TxStepLayer {
         if let Some(effect) = contract
             .effects
             .iter()
-            .find(|e| *e != "db" && *e != DB_READ)
+            .find(|e| !["db", DB_READ, DB_TOUCH].contains(&e.as_str()))
         {
             return Err(failure(BlokError::new(
                 "transaction_effect",
@@ -243,18 +243,12 @@ impl TxStepLayer {
         let (Some(fence), Some(key)) = (req.options.fence.take(), step_key(&req.options)) else {
             return next.run(req).await;
         };
-        if let Some(output) = journal
-            .get_step(&fence.run_id, &key)
-            .await
-            .map_err(failure)?
-        {
+        if let Some(output) = journal.done_step(&fence, &key).await.map_err(failure)? {
             return Ok(StepOutcome {
                 output,
                 attempts: 0,
             });
         }
-        // Earlier effect-free results land first: the step never commits before its inputs.
-        journal.save_steps(&fence, &[]).await.map_err(failure)?;
         let event = |kind, detail| RunEvent {
             run_id: fence.run_id.clone(),
             generation: fence.generation,
@@ -263,8 +257,11 @@ impl TxStepLayer {
             at_ms: self.clock.now_ms(),
             detail,
         };
+        // Earlier effect-free results land with it: the step never commits before its inputs.
+        let effects = &req.handler.contract().effects;
+        let only_db = effects.iter().all(|e| e == "db" || e == DB_READ);
         journal
-            .append_event(&event(RunEventKind::Started, None))
+            .start_step(&event(RunEventKind::Started, None), !only_db)
             .await
             .map_err(failure)?;
         let tx = db.begin().await.map_err(failure)?;
@@ -340,7 +337,7 @@ impl StepLayer for TxSqlLayer {
     async fn call(&self, mut req: StepCall, next: Next<'_>) -> Result<StepOutcome, StepFailure> {
         let open = req.options.transaction.as_ref().and_then(TxBlock::running);
         if let (Some(_), Some(open)) = (&req.sql, open) {
-            let read_only = !req.handler.contract().effects.iter().any(|e| e == "db");
+            let read_only = !req.handler.contract().writes_db();
             req.sql = Some(Arc::new(BlockSql {
                 tx: Arc::clone(&open.tx),
                 read_only,

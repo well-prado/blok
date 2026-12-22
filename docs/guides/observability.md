@@ -108,6 +108,9 @@ kill %1
 - **Studio** (`/__blok`, in `dev`; `serve --studio` to opt in): every run with its
   steps, inputs and outputs.
 
+An app can also keep its own metrics, logs and alerts, with no Prometheus or Loki beside it:
+`--backend blok`, in [its own guide](own-observability.md).
+
 To try the whole stack on your machine (Docker needed):
 
 ```bash

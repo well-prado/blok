@@ -984,7 +984,7 @@ fn render_keda_scaler(slug: &str, min: u8) -> String {
          \x20 scaleTargetRef:\n\
          \x20   name: {slug}\n\
          \x20 minReplicaCount: {min} # 1 when the app has a cron: it fires only on a running replica\n\
-         \x20 maxReplicaCount: 20 # each replica opens up to BLOK_DB_POOL_MAX (10) + 3 connections and more to read\n\
+         \x20 maxReplicaCount: 20 # each replica opens up to BLOK_DB_POOL_MAX (10) + 5 connections and more to read\n\
          \x20 pollingInterval: 10\n\
          \x20 cooldownPeriod: 120\n\
          \x20 triggers:\n\
