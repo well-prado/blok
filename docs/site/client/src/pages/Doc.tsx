@@ -1,7 +1,7 @@
 // One documentation page. The props are what workflows/v1/render/render.json returns
 // (`BlokPages["Doc"]`, typed in .blok/pages.d.ts): `html` is already safe, since
 // markdown/render@1 sanitizes what it renders.
-import { Link } from "@inertiajs/react";
+import { Head, Link } from "@inertiajs/react";
 
 type NavPage = { slug: string; title: string; href: string };
 type NavSection = { section: string; pages: NavPage[] };
@@ -11,7 +11,7 @@ export default function Doc({ slug, title, html, nav }: BlokPages["Doc"]) {
   const current = String(slug);
   return (
     <div style={{ display: "flex", gap: "2rem", maxWidth: "72rem", margin: "0 auto", padding: "1.5rem", fontFamily: "system-ui, sans-serif", lineHeight: 1.6 }}>
-      <title>{`${String(title)} · BLOK`}</title>
+      <Head title={`${String(title)} · BLOK`} />
       <nav style={{ minWidth: "14rem" }}>
         <Link href="/" style={{ fontWeight: 700, fontSize: "1.25rem" }}>BLOK docs</Link>
         {sections.map((s) => (
