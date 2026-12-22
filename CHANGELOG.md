@@ -11,6 +11,16 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **`blokctl cloud deploy --region <id>` (BLOK-228).** It chooses where a new project runs, among the
+  regions the panel lists.
+
+### Fixed
+
+- `blokctl cloud deploy` no longer asks for `centralus` every time: the panel refused a new deploy of a
+  project in any other region (BLOK-228).
+
 ## [3.0.0-beta.14] — 2026-12-22
 
 BLOK Cloud on servers you own: each app on its own network with its own users, one-off commands, builds
