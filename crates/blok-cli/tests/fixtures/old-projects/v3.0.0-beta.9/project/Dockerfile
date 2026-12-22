@@ -19,6 +19,7 @@ WORKDIR /app
 COPY . .
 RUN if [ -f package-lock.json ]; then npm ci --omit=dev; elif [ -f package.json ]; then npm install --omit=dev; fi
 RUN chown -R blok:blok /app
+VOLUME /cache
 USER blok
 ENV PORT=8080
 EXPOSE 8080

@@ -1,0 +1,17 @@
+{
+  "id": "disk/fill@1",
+  "description": "Test only: writes files of 100 MB in the working folder until it is stopped.",
+  "input": {
+    "type": "object",
+    "properties": { "files": { "type": "integer" } },
+    "required": ["files"]
+  },
+  "output": {
+    "type": "object",
+    "properties": { "written": { "type": "integer" } },
+    "required": ["written"],
+    "additionalProperties": false
+  },
+  "errors": ["disk_refused"],
+  "effects": []
+}
