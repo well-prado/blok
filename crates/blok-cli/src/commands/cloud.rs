@@ -173,13 +173,15 @@ pub async fn cmd_cloud_deploy(
     project_dir: &Path,
     opts: &CloudDeployOptions,
 ) -> Result<String, BlokError> {
+    if !opts.direct {
+        cloud_api::require_sign_in()?;
+    }
     // BLOK Cloud deploys only BLOK apps (ADR 0039): refuse before building or uploading anything.
     let verdict = crate::commands::cloud_verify::verify_and_check(project_dir).await;
     if !verdict.ok {
         return Err(crate::commands::cloud_verify::not_a_blok_app(&verdict));
     }
     if !opts.direct {
-        cloud_api::require_sign_in()?;
         return deploy_through_panel(project_dir, opts).await;
     }
     if opts.region.is_some() {

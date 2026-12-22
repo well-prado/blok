@@ -2292,6 +2292,7 @@ fn cloud_commands_ask_for_a_sign_in_not_for_azure() {
         let out = blokctl(&app, args);
         let said = String::from_utf8_lossy(&out.stderr).into_owned();
         assert!(!out.status.success(), "{args:?}: {said}");
+        assert!(said.contains("log in first"), "{args:?}: {said}");
         assert!(said.contains("blokctl cloud login"), "{args:?}: {said}");
         assert!(!said.contains("az login"), "{args:?}: {said}");
     }

@@ -72,11 +72,11 @@ pub(crate) fn cloud_error(message: impl Into<String>) -> BlokError {
 fn not_signed_in() -> BlokError {
     BlokError::new(
         "cloud_unauthenticated",
-        "the CLI is not signed in to BLOK Cloud",
+        "you are not signed in to BLOK Cloud: log in first",
         NODE,
         ErrorCategory::Validation,
     )
-    .with_remediation("run `blokctl cloud login --url <your BLOK Cloud panel URL>`")
+    .with_remediation("run `blokctl cloud login --url <your BLOK Cloud panel URL>`, approve the code in the browser, then run your command again")
 }
 
 fn now_secs() -> u64 {
