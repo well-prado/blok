@@ -13,6 +13,24 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **A one-off command can no longer fill a server's disk (CLOUD-232).** On your own hosts,
+  `blokctl cloud run` gave a command a writable disk without a limit. The kernel now refuses a file over
+  1 GiB, and `blokctl agent` stops a command once all it wrote is past 1 GiB or 200,000 files, with that
+  reason in its result. It looks about five times a second, so a fast disk can take some more before the
+  stop. A `VOLUME` of the image lives in the command's memory, inside its cap.
+- **An app whose image declares a `VOLUME` can no longer fill a server's disk (CLOUD-233).** On your own
+  hosts Podman gave each one a folder on the host's disk with no limit. It now lives in the instance's
+  memory, inside its cap. As before, what is written there goes when the instance is replaced.
+- **A server that restarts while the control plane is away brings its apps back (CLOUD-228).**
+  `blokctl agent` keeps each app's environment and the edge's certificates sealed in
+  `/var/lib/blok-agent/saved`, and uses them when the control plane does not answer. `systemd-creds` seals
+  them with a key only root on that host can read, and with its TPM when it has one; without a TPM, a copy
+  of the whole disk can open them. A copy of another version, or a refusal by the control plane, starts
+  nothing.
+- **A signal sent again by run key after its run ended is answered as taken (BLOK-225).** `POST
+  /__blok/api/keys/:key/signals/:name` and `run/signal@1` with `key` answered 404 when the first answer was lost
+  and the run had finished meanwhile; by run id this was fixed in beta.14. It adds host migration 18, an index on
+  `blok_run_signals`, applied at the next boot.
 - **`BLOK_MAVEN_REPOSITORY` also serves `blokctl deps lock` for Java and Kotlin (BLOK-226).** Only the jars'
   download used it: locking still asked Maven Central, which answers bursts with 429. A file Maven cannot get
   is given up after 50 s instead of 6 minutes.
