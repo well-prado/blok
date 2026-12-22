@@ -1205,6 +1205,25 @@ fn db_pool_max() -> Result<u32, BlokError> {
         })
 }
 
+/// How long boot waits for a database that is still starting (`BLOK_DB_WAIT_SECONDS`): for a server
+/// that sleeps with its app. Unset or 0: boot fails as soon as the database does.
+fn db_wait() -> Result<Option<Duration>, BlokError> {
+    let Ok(raw) = std::env::var("BLOK_DB_WAIT_SECONDS") else {
+        return Ok(None);
+    };
+    parse_db_wait(&raw)
+}
+
+fn parse_db_wait(raw: &str) -> Result<Option<Duration>, BlokError> {
+    let seconds = raw.trim().parse::<u32>().map_err(|_| {
+        BlokError::invalid_input(
+            format!("BLOK_DB_WAIT_SECONDS must be a whole number of seconds, not \"{raw}\""),
+            "cli.serve",
+        )
+    })?;
+    Ok((seconds > 0).then(|| Duration::from_secs(seconds.into())))
+}
+
 /// How many of BLOK's own statements `--workers` may run at once: one per job a queue runs at a
 /// time and per stream partition, and one for the run claimer.
 fn worker_slots(workflows: &[(String, Workflow)]) -> u32 {
@@ -1233,6 +1252,13 @@ async fn open_stores(
     } else {
         0
     };
+    if let Some(patience) = db_wait()? {
+        eprintln!(
+            "blok: waiting up to {} s for the database",
+            patience.as_secs()
+        );
+        SqlStore::wait_until_reachable(&dsn, patience).await?;
+    }
     let store = SqlStore::connect_for_workers(&dsn, db_pool_max()?, slots).await?;
     let sql = Arc::new(crate::journal_key::sealed(store).await?);
     migrate::apply_at_boot(&sql, project_dir).await?;
@@ -1580,8 +1606,16 @@ mod tests {
 
     use super::{
         BlokError, QueueJobOutcome, Workflow, crons_on, idle_workers_line, job_failure,
-        realtime_requires_auth, sqlite_creating, worker_slots,
+        parse_db_wait, realtime_requires_auth, sqlite_creating, worker_slots,
     };
+
+    #[test]
+    fn the_database_wait_is_whole_seconds_and_off_at_zero() {
+        let wait = |raw| parse_db_wait(raw).map(|w| w.map(|d| d.as_secs()));
+        assert_eq!(wait("180").ok(), Some(Some(180)));
+        assert_eq!(wait("0").ok(), Some(None));
+        assert!(wait("3m").is_err());
+    }
 
     #[test]
     fn crons_run_unless_turned_off() {

@@ -10,6 +10,7 @@ use blok_domain::{BlokError, ErrorCategory};
 use blok_engine::TraceStore;
 use sqlx::any::AnyPoolOptions;
 use sqlx::pool::PoolConnection;
+use sqlx::postgres::PgConnection;
 use sqlx::{Any, AnyConnection, AnyPool, Connection};
 
 use crate::schema::{HOST_MIGRATIONS, HOST_SCOPE, MIGRATIONS_TABLE, Migration};
@@ -42,6 +43,10 @@ fn ensure_drivers() {
 
 /// A pooled connection idle this long is pinged before use: the database or a proxy may have closed it.
 const PING_AFTER_IDLE: Duration = Duration::from_mins(1);
+
+/// One try of [`SqlStore::wait_until_reachable`], and the pause before the next.
+const REACH_TRY: Duration = Duration::from_secs(5);
+const REACH_PAUSE: Duration = Duration::from_secs(1);
 
 /// Pings only a connection that sat idle: pinging every one (sqlx's default) costs a round trip on
 /// every `ctx.sql` call. A failed ping drops the connection and the pool hands over another.
@@ -176,6 +181,36 @@ impl SqlStore {
         let store = Self::open(database_url, max_connections, Some(host)).await?;
         store.migrate().await?;
         Ok(store)
+    }
+
+    /// Waits up to `patience` for a PostgreSQL server that is still starting (one that sleeps with
+    /// its app takes a minute or more): tries a connection of its own until one opens. Returns the
+    /// reason at once when another try cannot help (a refused password, an unknown database), and
+    /// the last one when `patience` ends. Returns immediately for SQLite.
+    pub async fn wait_until_reachable(
+        database_url: &str,
+        patience: Duration,
+    ) -> Result<(), BlokError> {
+        if !database_url.starts_with("postgres") {
+            return Ok(());
+        }
+        let deadline = tokio::time::Instant::now() + patience;
+        loop {
+            let tried = tokio::time::timeout(REACH_TRY, PgConnection::connect(database_url)).await;
+            let err = match tried {
+                Ok(Ok(conn)) => {
+                    let _ = conn.close().await;
+                    return Ok(());
+                }
+                Ok(Err(err)) => err,
+                // The server's address swallows the packets while it is stopped.
+                Err(_) => sqlx::Error::PoolTimedOut,
+            };
+            if !is_passing(&err) || tokio::time::Instant::now() + REACH_PAUSE >= deadline {
+                return Err(map_sql_err("connect", &err));
+            }
+            tokio::time::sleep(REACH_PAUSE).await;
+        }
     }
 
     /// What a statement of a queue's own bookkeeping ends with so its commit does not wait for the
