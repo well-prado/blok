@@ -1,12 +1,17 @@
 //! `rateLimit` on an http route (ADR 0028): a GCRA counter per caller, in this process's memory.
-//! Each replica counts its own requests, so N replicas let a caller through up to N times the limit.
+//! Each replica counts its own requests, so N replicas let a caller through up to N times the
+//! limit, unless `shared` counts them together in the project database (CORE-10).
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use blok_domain::{HttpRateLimit, Principal, RateLimitBy};
-use serde_json::json;
+use blok_engine::Engine;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::handler::{AnswerOptions, HttpAnswer, HttpBinding};
 
@@ -23,6 +28,35 @@ pub struct RateLimiter {
     /// How far ahead of now a caller's allowance may be spent: `limit` requests at once.
     burst_us: u64,
     callers: Mutex<Callers>,
+    shared: Option<Shared>,
+}
+
+/// The built-in node that counts a `shared` limit, in `blok_limits`.
+const LIMIT_NODE: &str = "limit/check@1";
+
+/// A limit every replica counts in the project database.
+#[derive(Debug)]
+struct Shared {
+    limit: u32,
+    window_ms: u64,
+    /// The last count failed: one log line when the database goes and none until it is back.
+    down: AtomicBool,
+}
+
+impl Shared {
+    /// How long the caller must wait, in ms (0: let through); an error when the database did
+    /// not answer.
+    async fn wait_ms(&self, engine: &Engine, key: String) -> Result<u64, String> {
+        let input = json!({ "key": key, "limit": self.limit, "windowMs": self.window_ms });
+        let counted = engine.call_guard(LIMIT_NODE, input).await;
+        self.down.store(counted.is_err(), Ordering::Relaxed);
+        let counted = counted.map_err(|err| err.code)?;
+        if counted.get("allowed").and_then(Value::as_bool) == Some(true) {
+            return Ok(0);
+        }
+        let wait = counted.get("retryAfterMs").and_then(Value::as_u64);
+        Ok(wait.unwrap_or(1_000).max(1))
+    }
 }
 
 #[derive(Debug)]
@@ -42,6 +76,11 @@ impl RateLimiter {
             callers: Mutex::new(Callers {
                 full_at: HashMap::new(),
                 sweep_at: FIRST_SWEEP,
+            }),
+            shared: config.shared.then(|| Shared {
+                limit: config.limit,
+                window_ms: per_us / 1_000,
+                down: AtomicBool::new(false),
             }),
         })
     }
@@ -76,27 +115,80 @@ impl RateLimiter {
         client_ip: Option<&str>,
         now_ms: u64,
     ) -> Option<u64> {
-        let caller = principal
+        let wait_ms = self.check(self.caller(principal, client_ip), now_ms)?;
+        Some(whole_seconds(wait_ms))
+    }
+
+    /// [`Self::check_caller`] on `route`, counted for all replicas when the limit is `shared`.
+    /// While the database does not answer, this replica counts alone: a limit never takes the
+    /// route down with it.
+    pub async fn admit(
+        &self,
+        engine: &Engine,
+        route: &str,
+        (principal, client_ip): (Option<&Principal>, Option<&str>),
+        now_ms: u64,
+    ) -> Option<u64> {
+        let Some(shared) = &self.shared else {
+            return self.check_caller(principal, client_ip, now_ms);
+        };
+        let caller = self.caller(principal, client_ip);
+        let was_down = shared.down.load(Ordering::Relaxed);
+        match shared.wait_ms(engine, shared_key(route, caller)).await {
+            Ok(0) => None,
+            Ok(wait_ms) => Some(whole_seconds(wait_ms)),
+            Err(code) => {
+                if !was_down {
+                    engine.logger().error(&format!(
+                        "{route}: the shared rateLimit could not be counted ({code}); each replica counts alone until the database answers."
+                    ));
+                }
+                self.check_caller(principal, client_ip, now_ms)
+            }
+        }
+    }
+
+    fn caller<'a>(&self, principal: Option<&'a Principal>, ip: Option<&'a str>) -> &'a str {
+        principal
             .filter(|_| self.by == RateLimitBy::Subject)
             .map(|p| p.subject.as_str())
-            .or(client_ip)
-            .unwrap_or("unknown");
-        let wait_ms = self.check(caller, now_ms)?;
-        Some(wait_ms.div_ceil(1_000).max(1))
+            .or(ip)
+            .unwrap_or("unknown")
     }
 }
 
+const fn whole_seconds(wait_ms: u64) -> u64 {
+    let seconds = wait_ms.div_ceil(1_000);
+    if seconds == 0 { 1 } else { seconds }
+}
+
+/// The caller's row on `route`: hashed, so no address or subject is kept in the table.
+fn shared_key(route: &str, caller: &str) -> String {
+    let digest = Sha256::digest(caller.as_bytes());
+    let mut key = format!("rateLimit:{route}:");
+    for byte in digest.iter().take(16) {
+        let _ = write!(key, "{byte:02x}");
+    }
+    key
+}
+
 /// 429 when the caller spent its allowance on this route; `None` lets the request through.
-pub(crate) fn limit(
+pub(crate) async fn limit(
     binding: &HttpBinding,
+    engine: &Engine,
     principal: Option<&Principal>,
     options: &AnswerOptions,
 ) -> Option<HttpAnswer> {
-    let seconds = binding.rate_limit.as_ref()?.check_caller(
-        principal,
-        options.client_ip.as_deref(),
-        options.clock.now_ms(),
-    )?;
+    let seconds = binding
+        .rate_limit
+        .as_ref()?
+        .admit(
+            engine,
+            &binding.workflow_id,
+            (principal, options.client_ip.as_deref()),
+            options.clock.now_ms(),
+        )
+        .await?;
     Some(HttpAnswer {
         status: 429,
         headers: vec![("retry-after".to_owned(), seconds.to_string())],
@@ -195,6 +287,7 @@ mod tests {
             limit,
             per: per.to_owned(),
             by: RateLimitBy::Ip,
+            shared: false,
         })
         .unwrap()
     }

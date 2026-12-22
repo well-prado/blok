@@ -79,9 +79,9 @@ impl NodeTypes {
     }
 
     /// These types with the rows of the project's queries, when the contract runs SQL (its
-    /// `effects` name `db` or `db.read`); other nodes keep none.
+    /// `effects` name `db`, `db.read` or `db.touch`); other nodes keep none.
     pub fn with_rows(mut self, contract: &NodeContract, rows: &[(String, Shape)]) -> Self {
-        if contract.effects.iter().any(|e| e == "db" || e == "db.read") {
+        if contract.uses_db() {
             self.rows = rows.to_vec();
         }
         self

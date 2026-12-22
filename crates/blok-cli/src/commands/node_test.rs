@@ -203,6 +203,16 @@ pub struct TestExtras {
     pub junit: Option<PathBuf>,
 }
 
+impl TestExtras {
+    /// The workflow tests too, reported to `junit` when set.
+    pub const fn workflows(junit: Option<PathBuf>) -> Self {
+        Self {
+            workflows: true,
+            junit,
+        }
+    }
+}
+
 /// [`cmd_test`] with the workflow tests and the `JUnit` report of [`TestExtras`].
 pub async fn cmd_test_with(
     project_dir: &Path,

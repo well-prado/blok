@@ -142,7 +142,8 @@ delete, so a steady app sees one or two steps per pass.
   - Closed: `put_plan` renews `created_at_ms` when it is more than a day old, and the engine stores the
     plan it uses again a day after its last write, so a pass never deletes a plan an old replica still
     starts runs with.
-  - Completed `blok_dispatch` jobs and expired `blok_leases` rows are not deleted yet.
+  - Closed: a pass deletes completed `blok_dispatch` jobs enqueued before the age and `blok_leases` rows
+    past their end (`RetentionReport.jobs`). Pending, running and dead-letter jobs stay.
   - Children of an unfinished parent (`run/start@1`, when it lands) must be kept: the run batch then adds
     `AND NOT EXISTS (unfinished parent)`.
   - On an upgraded Postgres with millions of runs, creating the two `blok_runs` indexes at boot blocks

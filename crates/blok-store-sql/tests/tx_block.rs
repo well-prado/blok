@@ -114,6 +114,7 @@ const NODES: &[(&str, Act, &[&str])] = &[
     ("t/credit@1", Act::Sql, &["db"]),
     ("t/sql@1", Act::Sql, &["db"]),
     ("t/read@1", Act::Sql, &["db.read"]),
+    ("t/touch@1", Act::Sql, &["db.touch"]),
     ("t/boom@1", Act::Boom, &["db"]),
     ("t/hang@1", Act::Hang, &["db"]),
     ("t/try@1", Act::TryThen, &["db"]),
@@ -316,6 +317,7 @@ where
     a_failed_list_leaves_the_block_usable(&open, &format!("{tag}_try")).await;
     a_read_node_sees_the_block_and_cannot_write(&open, &format!("{tag}_read")).await;
     effects_a_rollback_cannot_undo_are_refused(&open, &format!("{tag}_fx")).await;
+    a_touch_writes_without_a_journaled_run(&open, &format!("{tag}_touch")).await;
 }
 
 async fn a_failing_third_step_undoes_the_first_two<F, Fut>(open: &F, table: &str)
@@ -622,6 +624,35 @@ where
         .await
         .unwrap();
     assert_eq!(balances(&store, table).await, (90, 20));
+}
+
+/// CORE-40: a run that reads and touches writes, and leaves no run in the journal; inside a block
+/// the touch commits with it.
+async fn a_touch_writes_without_a_journaled_run<F, Fut>(open: &F, table: &str)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Arc<SqlStore>>,
+{
+    let store = open().await;
+    accounts(&store, table).await;
+    let touch = || {
+        let sql = format!("UPDATE {table} SET balance = balance + 1 WHERE id = 'b'");
+        step("touch", "t/touch@1", vec![st(&sql, Some(1))])
+    };
+    let run = format!("{table}_run");
+    let engine = Nodes::new().engine(&store, &workflow(vec![touch()]), 30_000);
+    let call = engine.call_with_options("workflows/pay@1", json!({}), run_opts(&run));
+    call.await.unwrap();
+    assert_eq!(balances(&store, table).await, (100, 1));
+    assert!(store.get_run(&run).await.unwrap().is_none());
+
+    let block = workflow(vec![tx(vec![debit(table), touch()])]);
+    let engine = Nodes::new().engine(&store, &block, 30_000);
+    let run = format!("{table}_block");
+    let call = engine.call_with_options("workflows/pay@1", json!({}), run_opts(&run));
+    call.await.unwrap();
+    assert_eq!(balances(&store, table).await, (90, 2));
+    assert!(store.get_run(&run).await.unwrap().is_some());
 }
 
 async fn effects_a_rollback_cannot_undo_are_refused<F, Fut>(open: &F, table: &str)

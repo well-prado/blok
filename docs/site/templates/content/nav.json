@@ -117,6 +117,16 @@
   {
     "pages": [
       {
+        "href": "/docs/guides-objects",
+        "slug": "guides-objects",
+        "title": "BLOK's object storage: an S3 server in `blokctl`"
+      }
+    ],
+    "section": "Object storage"
+  },
+  {
+    "pages": [
+      {
         "href": "/docs/reference-cli",
         "slug": "reference-cli",
         "title": "blokctl command reference"

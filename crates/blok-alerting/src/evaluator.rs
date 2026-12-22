@@ -215,23 +215,7 @@ impl Evaluator {
 
     /// The alerts as Studio shows them at `at_ms`, with the silences holding each.
     pub fn views(&self, at_ms: i64, silences: &[Silence]) -> Vec<AlertView> {
-        let silences = ActiveSilences::at(silences, at_ms);
-        self.alerts()
-            .map(|alert| {
-                let silenced_by = silences.silenced_by(&alert.labels);
-                let status = match alert.state {
-                    AlertState::Pending => "pending",
-                    AlertState::Firing if silenced_by.is_empty() => "firing",
-                    AlertState::Firing => "silenced",
-                    AlertState::Inactive => "resolved",
-                };
-                AlertView {
-                    alert: alert.clone(),
-                    status: status.to_owned(),
-                    silenced_by,
-                }
-            })
-            .collect()
+        alert_views(self.alerts(), at_ms, silences)
     }
 
     /// The `ALERTS` and `ALERTS_FOR_STATE` series Prometheus writes for pending and firing
@@ -294,6 +278,32 @@ fn rule_health(rule: &str, error: Option<String>, at_ms: i64) -> RuleHealth {
         last_error: error,
         last_evaluated_at: Some(at_ms),
     }
+}
+
+/// `alerts` as Studio shows them at `at_ms`, with the silences holding each.
+pub fn alert_views<'a>(
+    alerts: impl IntoIterator<Item = &'a Alert>,
+    at_ms: i64,
+    silences: &[Silence],
+) -> Vec<AlertView> {
+    let silences = ActiveSilences::at(silences, at_ms);
+    alerts
+        .into_iter()
+        .map(|alert| {
+            let silenced_by = silences.silenced_by(&alert.labels);
+            let status = match alert.state {
+                AlertState::Pending => "pending",
+                AlertState::Firing if silenced_by.is_empty() => "firing",
+                AlertState::Firing => "silenced",
+                AlertState::Inactive => "resolved",
+            };
+            AlertView {
+                alert: alert.clone(),
+                status: status.to_owned(),
+                silenced_by,
+            }
+        })
+        .collect()
 }
 
 /// An alert the expression returned this time.

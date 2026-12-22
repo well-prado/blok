@@ -20,6 +20,7 @@ use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
+use tokio::time::error::Elapsed;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_tungstenite::tungstenite::protocol::Role;
@@ -532,5 +533,69 @@ async fn a_static_folder_answers_before_the_upstreams() -> TestResult {
     let (status, _, _) = get("files.test", "/missing").await?;
     assert_eq!(status, StatusCode::NOT_FOUND);
     let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// (requests, in flight) of `upstream`, once `inflight` is what the proxy counts there.
+async fn load_with(proxy: &Proxy, upstream: SocketAddr, inflight: u64) -> Result<u64, Elapsed> {
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let load = proxy.upstream_load();
+            if let Some(u) = load.iter().find(|u| u.address == upstream.to_string())
+                && u.inflight == inflight
+            {
+                return u.requests;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn requests_are_counted_per_upstream_until_their_body_ends() -> TestResult {
+    let h = harness().await?;
+    let (app1, app2, app3) = (h.apps[0].0, h.apps[1].0, h.apps[2].0);
+    assert_eq!(h.proxy.upstream_load(), []);
+    for _ in 0..5 {
+        h.get_text("app1.test", "/").await?;
+    }
+    h.get_text("nobody.test", "/").await?;
+    assert_eq!(load_with(&h.proxy, app1, 0).await?, 5);
+
+    // A stream is in flight until its last event, not until its headers.
+    let stream = h.get("app3.test", "/sse").await?;
+    assert_eq!(load_with(&h.proxy, app3, 1).await?, 1);
+    // Out of every route, it is still counted while it finishes.
+    let only_app1 = || -> Result<RouteTable, RouterError> {
+        RouteTable::new().with_route("app1.test", route(&[app1], RouteOptions::default())?)
+    };
+    h.proxy.replace_routes(only_app1()?);
+    assert_eq!(load_with(&h.proxy, app3, 1).await?, 1);
+    h.apps[2].1.notify_one();
+    stream.into_body().collect().await?;
+    assert_eq!(load_with(&h.proxy, app3, 0).await?, 1);
+    // The next swap forgets it and keeps the total of the one still routed.
+    h.proxy.replace_routes(only_app1()?);
+    let left = h.proxy.upstream_load();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(
+        (left[0].address.as_str(), left[0].requests),
+        (app1.to_string().as_str(), 5)
+    );
+
+    // A WebSocket is in flight until it closes.
+    h.proxy.replace_routes(
+        RouteTable::new().with_route("app2.test", route(&[app2], RouteOptions::default())?)?,
+    );
+    let socket = TcpStream::connect(h.proxy_addr).await?;
+    let (mut ws, _) = tokio_tungstenite::client_async("ws://app2.test/ws", socket).await?;
+    ws.send(Message::text("hi")).await?;
+    tokio::time::timeout(WAIT, ws.next())
+        .await?
+        .ok_or("closed")??;
+    assert_eq!(load_with(&h.proxy, app2, 1).await?, 1);
+    drop(ws);
+    assert_eq!(load_with(&h.proxy, app2, 0).await?, 1);
     Ok(())
 }

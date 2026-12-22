@@ -14,7 +14,7 @@ use blok_domain::BlokError;
 use serde_json::{Value, json};
 
 use crate::commands::marketplace::cmd_add_block;
-use crate::project::write_project_file;
+use crate::project::{BlokProjectConfig, write_project_file};
 
 /// Where the notify workflow lives (its id is [`DEFAULT_NOTIFY_WORKFLOW`]).
 pub const NOTIFY_WORKFLOW_FILE: &str = "workflows/v1/alerts/notify/notify.json";
@@ -194,8 +194,18 @@ pub fn parse_notify(raw: &str) -> Result<NotifyTarget, BlokError> {
     Ok(notify)
 }
 
-/// `alerts/rules.json` with the BLOK overview rules, delivered to `notify`.
-pub fn render_rules_json(project_name: &str, notify: &[NotifyTarget]) -> Result<String, BlokError> {
+/// `alerts/rules.json` with the BLOK overview rules, as blok.json `observability.alerts` changes
+/// them, delivered to `notify`.
+pub fn render_rules_json(
+    project: &BlokProjectConfig,
+    notify: &[NotifyTarget],
+) -> Result<String, BlokError> {
+    let (project_name, tuning) = (project.name.as_str(), &project.observability.alerts);
+    let names: Vec<&str> = BLOK_RULES
+        .iter()
+        .flat_map(|(_, rules)| rules.iter().map(|rule| rule.0))
+        .collect();
+    tuning.check(&names)?;
     let groups = BLOK_RULES
         .iter()
         .map(|(group, rules)| RuleGroup {
@@ -206,10 +216,10 @@ pub fn render_rules_json(project_name: &str, notify: &[NotifyTarget]) -> Result<
                 .iter()
                 .map(|(alert, expr, for_, severity, summary)| Rule {
                     alert: (*alert).to_owned(),
-                    expr: expr.replace("__PROJECT__", project_name),
+                    expr: tuning.expr(expr).replace("__PROJECT__", project_name),
                     for_: for_.map(str::to_owned),
                     keep_firing_for: None,
-                    severity: Some((*severity).to_owned()),
+                    severity: Some(tuning.severity(alert, severity).to_owned()),
                     labels: blok_alerting::Labels::default(),
                     annotations: [("summary".to_owned(), (*summary).to_owned())].into(),
                     repeat_interval: None,
@@ -303,7 +313,7 @@ pub fn render_notify_workflow(vias: &[Via]) -> String {
 /// the notify workflow, and the blocks it needs. Returns notes for the command's output.
 pub fn scaffold_blok_alerting(
     project_dir: &Path,
-    project_name: &str,
+    project: &BlokProjectConfig,
     notify: &[NotifyTarget],
     written: &mut Vec<String>,
 ) -> Result<String, BlokError> {
@@ -338,7 +348,7 @@ pub fn scaffold_blok_alerting(
         write_project_file(
             project_dir,
             RULES_FILE,
-            &render_rules_json(project_name, notify)?,
+            &render_rules_json(project, notify)?,
             written,
         )?;
     }

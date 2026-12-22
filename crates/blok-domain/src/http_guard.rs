@@ -19,6 +19,14 @@ pub struct HttpIdempotency {
     /// How long the answer is kept after the request ends (`24h` when absent).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ttl: Option<String>,
+    /// The cookie of a session the app opens itself: an anonymous caller's keys are scoped by its
+    /// value, so nobody without that session is answered from the store.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cookie: Option<String>,
+    /// Error codes whose answer frees the key instead of being replayed: a retry with the same key
+    /// runs again. Only for errors that mean nothing was done (`refund_unavailable`, a 503).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retry_on: Vec<String>,
 }
 
 impl HttpIdempotency {
@@ -49,7 +57,14 @@ pub struct HttpRateLimit {
     pub per: String,
     #[serde(default)]
     pub by: RateLimitBy,
+    /// Count in the project database, so the limit holds for all replicas together, in a sliding
+    /// window; one database round trip per request.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
 }
+
+/// The longest window `limit/check@1` counts.
+const MAX_SHARED_MS: u64 = 31 * 24 * 3_600 * 1_000;
 
 impl HttpRateLimit {
     /// The window in milliseconds; an error for a zero limit or window.
@@ -57,9 +72,39 @@ impl HttpRateLimit {
         if self.limit == 0 {
             return Err("rateLimit.limit must be at least 1.".to_owned());
         }
-        positive(&self.per, "rateLimit.per")
+        let per = positive(&self.per, "rateLimit.per")?;
+        if self.shared && per > MAX_SHARED_MS {
+            return Err("rateLimit.per is at most 31d when the limit is shared.".to_owned());
+        }
+        Ok(per)
     }
 }
+
+/// blok.json `"budgets": { "asaas": { "limit": 25000, "per": "12h" } }`: the calls all replicas
+/// together may make with a connection, in a sliding window counted in the project database.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ConnectionBudget {
+    pub limit: u32,
+    pub per: String,
+}
+
+impl ConnectionBudget {
+    /// The window in milliseconds; an error for a zero limit, or a window of 0 or over 31 days.
+    pub fn per_ms(&self) -> Result<u64, String> {
+        if !(1..=MAX_LIMIT).contains(&self.limit) {
+            return Err(format!("limit must be from 1 to {MAX_LIMIT}."));
+        }
+        let per = positive(&self.per, "per")?;
+        if per > MAX_SHARED_MS {
+            return Err("per is at most 31d.".to_owned());
+        }
+        Ok(per)
+    }
+}
+
+/// The highest limit `limit/check@1` counts to.
+const MAX_LIMIT: u32 = 1_000_000_000;
 
 fn positive(raw: &str, field: &str) -> Result<u64, String> {
     match parse_duration_ms(raw) {

@@ -153,7 +153,8 @@ async fn serve_accepted(
 
 /// Serves the plain port next to [`serve_tls`]: every request is sent to the same host and path
 /// over `https` with `308`, except ACME HTTP-01 challenges (`/.well-known/acme-challenge/`),
-/// which go through `proxy` unchanged. `https_port` is left out of the target when it is 443.
+/// which go through `proxy` unchanged, as do routes with [`crate::RouteOptions::redirect_http`]
+/// off. `https_port` is left out of the target when it is 443.
 pub async fn serve_redirect(listener: TcpListener, proxy: Proxy, https_port: u16) {
     let handler = redirect_handler(proxy, https_port);
     accept_loop(listener, std::future::pending(), None, handler).await;
@@ -181,8 +182,8 @@ fn redirect_handler(
             let proxy = proxy.clone();
             async move {
                 match https_target(&req, https_port) {
-                    Some(target) => redirect(&target),
-                    None => proxy.handle(req, peer).await,
+                    Some((host, target)) if proxy.redirects(&host) => redirect(&target),
+                    _ => proxy.handle(req, peer).await,
                 }
             }
         };
@@ -396,9 +397,9 @@ where
     }
 }
 
-/// The `https` URL for `req`, or `None` for an ACME challenge (and a request with no host,
+/// The host `req` asks for and its `https` URL, or `None` for an ACME challenge (and a request with no host,
 /// which the proxy answers 400).
-fn https_target<B>(req: &Request<B>, https_port: u16) -> Option<String> {
+fn https_target<B>(req: &Request<B>, https_port: u16) -> Option<(String, String)> {
     let path = req.uri().path_and_query().map_or("/", |p| p.as_str());
     if path.starts_with(ACME_CHALLENGE_PATH) {
         return None;
@@ -409,10 +410,11 @@ fn https_target<B>(req: &Request<B>, https_port: u16) -> Option<String> {
         .map(str::to_owned)
         .or_else(|| req.headers().get(HOST)?.to_str().ok().map(str::to_owned))
         .and_then(|h| normalize_host(&h))?;
-    Some(match https_port {
+    let target = match https_port {
         443 => format!("https://{host}{path}"),
         port => format!("https://{host}:{port}{path}"),
-    })
+    };
+    Some((host, target))
 }
 
 fn redirect(target: &str) -> Response<ProxyBody> {

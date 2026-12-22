@@ -23,7 +23,7 @@ export type AuthMode = "required" | "optional" | "public";
 export interface RateLimit { limit: number; per: string; by?: "subject" | "ip" }
 export interface HttpOptions {
   auth?: AuthMode; status?: number; errors?: Record<string, number>;
-  idempotency?: { required?: boolean; ttl?: string }; rateLimit?: RateLimit;
+  idempotency?: { required?: boolean; ttl?: string; cookie?: string; retryOn?: string[] }; rateLimit?: RateLimit;
 }
 /** `idempotent`: the same caller with the same arguments gets the same run, never a second charge. */
 export interface McpOptions { tool?: string; description?: string; auth?: AuthMode; rateLimit?: RateLimit; idempotent?: boolean }
