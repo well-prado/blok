@@ -1006,7 +1006,8 @@ pub fn pack_context(dir: &Path) -> Result<(Vec<u8>, usize), BlokError> {
 }
 
 /// What the panel would detect in a repository, from the folder: the Postgres extensions the
-/// migrations create (the database step allows them), and the base image to build on.
+/// migrations create (the database step allows them), the crons (its clock wakes a Hibernate app
+/// for each, CLOUD-246), and the base image to build on.
 pub fn detection(dir: &Path, base_image: &str) -> Value {
     let mut extensions: Vec<String> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(dir.join("migrations")) {
@@ -1037,7 +1038,39 @@ pub fn detection(dir: &Path, base_image: &str) -> Value {
             .filter(|e| e.path().extension().is_some_and(|x| x == "sql"))
             .count()
     });
-    json!({ "extensions": extensions, "migrations": migrations, "base_image": base_image, "source": "cli" })
+    json!({
+        "extensions": extensions,
+        "migrations": migrations,
+        "crons": crons(dir),
+        "base_image": base_image,
+        "source": "cli",
+    })
+}
+
+/// Each cron workflow as the panel's own detection lists it: `{ id, schedule, timezone }`.
+fn crons(dir: &Path) -> Vec<Value> {
+    let project = match crate::project::load_project_units(dir) {
+        Ok(project) => project,
+        Err(err) => {
+            eprintln!(
+                "blok cloud: the panel will not know this app's crons: {}",
+                err.message
+            );
+            return Vec::new();
+        }
+    };
+    let mut found: Vec<(String, Value)> = project
+        .workflows
+        .iter()
+        .filter_map(|(id, wf)| {
+            let cron = wf.trigger.as_ref()?.cron.as_ref()?;
+            let timezone = cron.timezone.as_deref().unwrap_or("UTC");
+            let entry = json!({ "id": id, "schedule": cron.schedule, "timezone": timezone });
+            Some((id.clone(), entry))
+        })
+        .collect();
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found.into_iter().map(|(_, entry)| entry).collect()
 }
 
 /// `owner/name` of a GitHub remote URL (https, ssh or scp-like), else None.
@@ -1212,6 +1245,36 @@ mod tests {
         assert_eq!(d["extensions"], json!(["pgcrypto", "vector"]));
         assert_eq!(d["migrations"], json!(1));
         assert_eq!(d["base_image"], json!("img:1"));
+        assert_eq!(d["crons"], json!([]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn detection_lists_the_crons_the_panel_wakes_the_app_for() {
+        let dir = std::env::temp_dir().join(format!("blokctl-crons-{}", std::process::id()));
+        let trigger = |name: &str, trigger: Value| {
+            let folder = dir.join(format!("workflows/v1/{name}"));
+            let _ = std::fs::create_dir_all(&folder);
+            let wf = json!({ "name": name, "version": "1.0.0", "trigger": trigger, "steps": [] });
+            let _ = std::fs::write(folder.join(format!("{name}.json")), wf.to_string());
+        };
+        trigger(
+            "nightly",
+            json!({ "cron": { "schedule": "0 3 * * *", "timezone": "America/Sao_Paulo" } }),
+        );
+        trigger("hourly", json!({ "cron": { "schedule": "5 * * * *" } }));
+        trigger(
+            "ping",
+            json!({ "http": { "method": "GET", "path": "/ping" } }),
+        );
+        let _ = std::fs::write(dir.join("blok.json"), r#"{ "name": "x", "blok": "3.0.0" }"#);
+        assert_eq!(
+            detection(&dir, "img:1")["crons"],
+            json!([
+                { "id": "workflows/hourly@1", "schedule": "5 * * * *", "timezone": "UTC" },
+                { "id": "workflows/nightly@1", "schedule": "0 3 * * *", "timezone": "America/Sao_Paulo" },
+            ])
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -582,10 +582,32 @@ fn load_cloud_connections(
     let text = std::fs::read_to_string(&path).map_err(|e| cli_io("read cloud connections", &e))?;
     let mut store = blok_engine::MemorySecretStore::new();
     let count = crate::commands::engine_loader::merge_connections_from_json(&mut store, &text)?;
-    let compact: Value =
+    let parsed: Value =
         serde_json::from_str(&text).map_err(|e| cloud_error(format!("{}: {e}", path.display())))?;
     eprintln!("blok cloud: {count} connection(s) from {}", path.display());
-    Ok(Some(compact.to_string()))
+    Ok(Some(by_alias(parsed).to_string()))
+}
+
+/// `{ alias: { field: value } }`, the one shape the panel stores: a file like
+/// `.blok/connections.secret.json` wraps the aliases in `connections`, and an alias's values may
+/// sit in `fields`, as `serve` reads them.
+fn by_alias(parsed: Value) -> Value {
+    let Value::Object(mut root) = parsed else {
+        return parsed;
+    };
+    let aliases = match root.remove("connections") {
+        Some(Value::Object(inner)) => inner,
+        Some(other) => {
+            root.insert("connections".to_owned(), other);
+            root
+        }
+        None => root,
+    };
+    let flat = aliases.into_iter().map(|(alias, entry)| {
+        let fields = entry.get("fields").filter(|f| f.is_object()).cloned();
+        (alias, fields.unwrap_or(entry))
+    });
+    Value::Object(flat.collect())
 }
 
 /// Refuses a connections file inside the project that `.dockerignore` would let into the image.
@@ -1187,6 +1209,18 @@ mod tests {
             "NOVALUE",
         ] {
             assert!(parse_env(&[bad.to_owned()]).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn every_connections_file_shape_reaches_the_panel_by_alias() {
+        let want = json!({ "probe": { "apiKey": "k", "url": "u" } });
+        for file in [
+            json!({ "probe": { "apiKey": "k", "url": "u" } }),
+            json!({ "connections": { "probe": { "apiKey": "k", "url": "u" } } }),
+            json!({ "connections": { "probe": { "provider": "x", "fields": { "apiKey": "k", "url": "u" } } } }),
+        ] {
+            assert_eq!(by_alias(file.clone()), want, "{file}");
         }
     }
 
