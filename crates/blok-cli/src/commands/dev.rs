@@ -6,6 +6,7 @@ use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -15,7 +16,7 @@ use blok_domain::{
     RUNTIME_PYTHON3, StreamTrigger, Workflow,
 };
 use blok_engine::{
-    Clock, ConcurrencyLeaseStore, DispatchStore, Engine, HostBinaryProbe, RunJournal,
+    Clock, ConcurrencyLeaseStore, DispatchItem, DispatchStore, Engine, HostBinaryProbe, RunJournal,
     RuntimeManager, SqlGateway, StudioMetadataStore, TraceStore,
 };
 use blok_http::{Authenticator, HttpRequest};
@@ -801,54 +802,105 @@ fn job_failure(queue: &str, outcome: &QueueJobOutcome) -> Option<String> {
     ))
 }
 
-/// Serves one queue: claims while fewer than `limit` of its jobs run here, then waits for one to
-/// end or for `period`. On shutdown it claims no more and lets the jobs in flight finish.
+/// Serves one queue: claims for its free slots (up to `limit` jobs run here at once), then waits
+/// for a wake-up, for a job to end or for `period`. A claim that found the queue empty is not
+/// repeated when a job ends, only at the next wake-up or poll. While there is a backlog, each slot
+/// that ends a job claims its own next one, so the slots claim side by side instead of queuing
+/// behind this loop (CLOUD-221). On shutdown it claims no more and lets the jobs in flight finish.
 fn spawn_queue(
     worker: QueueWorker,
     limit: usize,
     period: Duration,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) -> tokio::task::JoinHandle<()> {
-    let worker = Arc::new(worker);
+    let slot = QueueSlot {
+        worker: Arc::new(worker),
+        backlog: Arc::new(AtomicBool::new(true)),
+        shutdown: shutdown.clone(),
+    };
     // Subscribed before the first claim, so a job queued from then on is never slept through.
     let mut wake = blok_engine::wakeups().queues();
     tokio::spawn(async move {
         let mut running = tokio::task::JoinSet::new();
+        let mut more = true;
+        // From the last claim, not from the last job that ended: a delayed job falls due silently.
+        let mut next_poll = tokio::time::Instant::now() + period;
         loop {
-            while running.len() < limit && !*shutdown.borrow() {
-                match worker.claim().await {
-                    Ok(Some(job)) => {
-                        let worker = Arc::clone(&worker);
-                        running.spawn(async move {
-                            let queue = job.queue.clone();
-                            match worker.run(job).await {
-                                Ok(outcome) => {
-                                    if let Some(line) = job_failure(&queue, &outcome) {
-                                        eprintln!("{line}");
-                                    }
-                                }
-                                Err(err) => {
-                                    eprintln!("[blok-worker] queue job error: {}", err.message);
-                                }
-                            }
-                        });
-                    }
-                    Ok(None) => break,
-                    Err(err) => {
-                        eprintln!("[blok-worker] queue poll error: {}", err.message);
-                        break;
-                    }
-                }
+            while more && running.len() < limit && !*shutdown.borrow() {
+                next_poll = tokio::time::Instant::now() + period;
+                more = slot.fill(limit, &mut running).await;
             }
+            slot.backlog.store(more, Ordering::Relaxed);
             tokio::select! {
-                () = tokio::time::sleep(period) => {},
-                Some(_) = running.join_next(), if !running.is_empty() => {},
-                Ok(()) = wake.changed() => {},
+                () = tokio::time::sleep_until(next_poll) => {
+                    more = true;
+                    next_poll = tokio::time::Instant::now() + period;
+                },
+                // A job that went back to its queue may be due at once.
+                Some(back) = running.join_next(), if !running.is_empty() => {
+                    more |= back.unwrap_or(true);
+                },
+                Ok(()) = wake.changed() => more = true,
                 _ = shutdown.changed() => break,
             }
         }
         while running.join_next().await.is_some() {}
     })
+}
+
+/// What each slot of a queue runs jobs with.
+#[derive(Clone)]
+struct QueueSlot {
+    worker: Arc<QueueWorker>,
+    /// Jobs may be waiting, so a slot that ends one claims the next. Only a hint: the queue's loop
+    /// claims again after a slot stops.
+    backlog: Arc<AtomicBool>,
+    shutdown: tokio::sync::watch::Receiver<bool>,
+}
+
+impl QueueSlot {
+    /// Claims once for the slots `running` leaves free and starts what it got (each task ends with
+    /// whether a job of its went back to the queue); whether claiming again now may find more.
+    async fn fill(&self, limit: usize, running: &mut tokio::task::JoinSet<bool>) -> bool {
+        let claimed = match self.worker.claim_many(limit - running.len()).await {
+            Ok(claimed) => claimed,
+            Err(err) => {
+                eprintln!("[blok-worker] queue poll error: {}", err.message);
+                return false;
+            }
+        };
+        for job in claimed.jobs {
+            running.spawn(self.clone().run(job));
+        }
+        claimed.more
+    }
+
+    /// Runs `job`, then the next ones while the queue has a backlog; whether one went back to it.
+    async fn run(self, job: DispatchItem) -> bool {
+        let mut back = false;
+        let mut next = Some(job);
+        while let Some(job) = next.take() {
+            let queue = job.queue.clone();
+            back |= match self.worker.run(job).await {
+                Ok(outcome) => {
+                    if let Some(line) = job_failure(&queue, &outcome) {
+                        eprintln!("{line}");
+                    }
+                    matches!(outcome, QueueJobOutcome::Retried { .. })
+                }
+                Err(err) => {
+                    eprintln!("[blok-worker] queue job error: {}", err.message);
+                    true
+                }
+            };
+            if !self.backlog.load(Ordering::Relaxed) || *self.shutdown.borrow() {
+                break;
+            }
+            // An error here is the queue loop's to report: it claims as soon as this slot stops.
+            next = self.worker.claim().await.unwrap_or_default();
+        }
+        back
+    }
 }
 
 /// Executes durable runs this process claims, up to `max_runs` at once: due wake-ups and runs

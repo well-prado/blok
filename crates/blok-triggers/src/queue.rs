@@ -33,6 +33,25 @@ pub enum QueueJobOutcome {
     },
 }
 
+/// What [`QueueWorker::claim_many`] took.
+#[derive(Debug)]
+pub struct Claimed {
+    /// To run now, first to last.
+    pub jobs: Vec<DispatchItem>,
+    /// Others may be ready: the claim filled up. When `false` the queue had nothing else, so
+    /// claiming again before a wake-up or the next poll finds nothing.
+    pub more: bool,
+}
+
+/// The most messages one claim takes.
+const MAX_BATCH: usize = 32;
+
+/// The largest power of two within `free` slots, so a queue uses a handful of different claim
+/// statements, each prepared once per connection.
+fn batch_size(free: usize) -> usize {
+    1 << free.clamp(1, MAX_BATCH).ilog2()
+}
+
 /// How often a queue with dead letters moves its expired messages there.
 const EXPIRE_EVERY_MS: u64 = 5_000;
 /// The longest a retry waits (ADR 0051: `min(2^attempt × 1 s, 5 min)`, with jitter).
@@ -129,21 +148,34 @@ impl QueueWorker {
 
     /// Claims the oldest pending job of `queue` for this worker, if there is one.
     pub async fn claim(&self) -> Result<Option<DispatchItem>, BlokError> {
+        Ok(self.claim_many(1).await?.jobs.pop())
+    }
+
+    /// Claims jobs for up to `free` slots: a queue with dead letters takes several in one go
+    /// (CLOUD-221), any other one at a time.
+    pub async fn claim_many(&self, free: usize) -> Result<Claimed, BlokError> {
         let now = self.clock.now_ms();
+        let (queue, worker_id) = (&self.queue, &self.worker_id);
         if !self.dead_letter {
-            return self
+            let next = self
                 .dispatch
-                .claim_next(&self.queue, &self.worker_id, self.lease_ms, now)
-                .await;
+                .claim_next(queue, worker_id, self.lease_ms, now);
+            let jobs: Vec<_> = next.await?.into_iter().collect();
+            let more = !jobs.is_empty();
+            return Ok(Claimed { jobs, more });
         }
         let last = self.last_expire_ms.load(Ordering::Relaxed);
         if now.saturating_sub(last) >= EXPIRE_EVERY_MS || last > now {
             self.last_expire_ms.store(now, Ordering::Relaxed);
-            self.dispatch.expire(&self.queue, now).await?;
+            self.dispatch.expire(queue, now).await?;
         }
-        self.dispatch
-            .claim_ranked(&self.queue, &self.worker_id, self.lease_ms, now)
-            .await
+        let max = batch_size(free);
+        let jobs = self
+            .dispatch
+            .claim_ranked_many(queue, worker_id, self.lease_ms, now, max)
+            .await?;
+        let more = jobs.len() == max;
+        Ok(Claimed { jobs, more })
     }
 
     /// Executes a job `claim` returned; a job that loses its claim while it runs stops with
@@ -597,6 +629,29 @@ mod tests {
             matches!(outcome, QueueJobOutcome::DeadLettered { .. }),
             "{outcome:?}"
         );
+    }
+
+    /// CLOUD-221: a claim that filled up may leave others behind; one that did not is the last.
+    #[tokio::test]
+    async fn a_claim_of_many_says_whether_the_queue_may_hold_more() {
+        let store = Arc::new(MemoryStore::new());
+        let (worker, _) = claimed_model_2(&store, 3).await;
+        for id in ["a", "b", "c"] {
+            let id = id.to_owned();
+            store.enqueue(&DispatchItem { id, ..job() }).await.unwrap();
+        }
+        // Three slots ask for two: claims come in powers of two.
+        let first = worker.claim_many(3).await.unwrap();
+        assert_eq!((first.jobs.len(), first.more), (2, true));
+        let second = worker.claim_many(8).await.unwrap();
+        assert_eq!((second.jobs.len(), second.more), (1, false));
+    }
+
+    #[test]
+    fn a_batch_is_a_power_of_two_within_the_free_slots() {
+        for (free, size) in [(0, 1), (1, 1), (3, 2), (8, 8), (31, 16), (500, 32)] {
+            assert_eq!(batch_size(free), size, "{free} free");
+        }
     }
 
     #[test]

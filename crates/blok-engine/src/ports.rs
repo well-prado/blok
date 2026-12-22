@@ -783,6 +783,28 @@ pub trait DispatchStore: Send + Sync {
         lease_ms: u64,
         now_ms: u64,
     ) -> Result<Option<DispatchItem>, BlokError>;
+    /// Up to `max` messages at once, in the order [`Self::claim_ranked`] would hand them out: fewer
+    /// than `max` means the queue has no other one ready. Postgres takes them in one statement.
+    async fn claim_ranked_many(
+        &self,
+        queue: &str,
+        worker_id: &str,
+        lease_ms: u64,
+        now_ms: u64,
+        max: usize,
+    ) -> Result<Vec<DispatchItem>, BlokError> {
+        let mut items = Vec::new();
+        while items.len() < max {
+            match self.claim_ranked(queue, worker_id, lease_ms, now_ms).await {
+                Ok(Some(item)) => items.push(item),
+                Ok(None) => break,
+                // What is claimed already must run; the next claim meets the error again.
+                Err(_) if !items.is_empty() => break,
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(items)
+    }
     /// Gives a claimed message back, not to be claimed before `run_after_ms` (a retry's
     /// backoff), with the error its run ended with.
     async fn retry_later(

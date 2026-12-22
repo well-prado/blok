@@ -30,6 +30,6 @@ pub use polyglot::{
     prepare_poly_workers, type_files, types_dir_name,
 };
 pub use probe::{SystemBinaryProbe, route_tools, tool_binary};
-pub use queue::{QueueJobOutcome, QueueWorker};
+pub use queue::{Claimed, QueueJobOutcome, QueueWorker};
 pub use stream::{PartitionPoll, STREAM_LEASE_MS, StreamWorker, retry_after_ms};
 pub use syntax_check::{check_handler_syntax, syntax_check_command};
