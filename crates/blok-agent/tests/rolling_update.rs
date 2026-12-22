@@ -21,6 +21,8 @@ use blok_agent::reconcile::{Reconciler, ReconcilerOptions};
 use blok_agent::runtime::ProcessRuntime;
 use blok_cloud_core::types::{HostConfig, InstanceState, InstanceTarget};
 use common::{FakeControl, config, free_port, spec};
+use hyper::service::service_fn;
+use hyper_util::rt::TokioIo;
 use tokio::sync::watch;
 
 fn now_ms() -> u64 {
@@ -183,6 +185,21 @@ async fn start_proxy(edge_file: PathBuf, gone: String) -> (String, Arc<Proxy>) {
     (format!("http://{addr}/"), state)
 }
 
+/// The admin socket of the edge above, which reads the file on every request: any reload is done.
+fn serve_admin(socket: &std::path::Path) {
+    let listener = tokio::net::UnixListener::bind(socket).unwrap();
+    tokio::spawn(async move {
+        while let Ok((conn, _)) = listener.accept().await {
+            let answer = service_fn(|_| async {
+                let body = r#"{"loadedAt":"2026-01-01T00:00:00Z","skippedCertificates":[]}"#;
+                Ok::<_, std::convert::Infallible>(hyper::Response::new(body.to_owned()))
+            });
+            let http = hyper::server::conn::http1::Builder::new();
+            tokio::spawn(http.serve_connection(TokioIo::new(conn), answer));
+        }
+    });
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn zero_failed_requests_during_a_rolling_update() {
     let tmp = tempfile::tempdir().unwrap();
@@ -213,6 +230,7 @@ async fn zero_failed_requests_during_a_rolling_update() {
     let mut opts = ReconcilerOptions::new("127.0.0.1", tmp.path().join("env"));
     opts.drain = Duration::from_secs(1);
     let edge = Arc::new(FileEdge::new(&edge_file).unwrap());
+    serve_admin(&edge_file.with_extension("sock"));
     let rec = Arc::new(
         Reconciler::new(Arc::new(runtime), edge, Arc::new(NoopMesh), control, opts).unwrap(),
     );

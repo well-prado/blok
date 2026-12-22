@@ -11,6 +11,26 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Changed
+
+- **BLOK Cloud's own hosts are served by `blokctl edge`, not Caddy (CLOUD-226).** `blokctl agent run --edge file`
+  waits until the edge serves a new config before it stops the instances it replaces, reports a certificate the
+  edge cannot serve, and with `--edge-user` runs with an edge that is not root (`--edge-file` and `--edge-socket`
+  say where its files are). The default stays `--edge caddy`, so a host already installed changes nothing.
+- **A request whose upstream refuses the connection goes to the route's next one**, body included, instead of 502.
+
+### Added
+
+- **`edge.json` for a machine with many apps (CLOUD-226).** `"skipBadCerts": true` leaves out a certificate that
+  fails its checks and serves the rest, `"retryFor": "5s"` waits for an app that is starting again,
+  `"upstreams": []` answers 503, `"responseTimeout"` sets the wait for an answer (a minute before), and
+  `POST /reload` on the admin endpoint reads the file at once and says whether it was taken.
+
+### Fixed
+
+- An IPv4 client of an edge listening on `[::]` reaches the app as `203.0.113.7` in `X-Forwarded-For`, not as
+  `::ffff:203.0.113.7`.
+
 ## [3.0.0-beta.14] — 2026-12-22
 
 BLOK Cloud on servers you own: each app on its own network with its own users, one-off commands, builds

@@ -11,6 +11,7 @@ use crate::agent::Agent;
 use crate::builds::Builder;
 use crate::control::{HttpControl, default_client};
 use crate::edge::{CaddyEdge, Edge, FileEdge};
+use crate::fsutil::Owner;
 use crate::identity::DataDir;
 use crate::jobs::Jobs;
 use crate::ledger::Ledger;
@@ -78,10 +79,15 @@ pub struct RunArgs {
     /// Caddy's admin API: a Unix socket (`unix//path`) or a URL.
     #[arg(long, default_value = blok_cloud_core::render::CADDY_ADMIN)]
     pub caddy_admin: String,
-    /// The file `--edge file` writes for `blokctl edge --config` (default `<run-dir>/edge.json`);
-    /// that edge's admin socket is beside it (`edge.sock`).
+    /// The file `--edge file` writes for `blokctl edge --config` (default `<run-dir>/edge.json`).
     #[arg(long)]
     pub edge_file: Option<PathBuf>,
+    /// That edge's admin socket (default: beside the file, `edge.sock`).
+    #[arg(long)]
+    pub edge_socket: Option<PathBuf>,
+    /// The user that edge runs as, given the file and the certificates (default: the agent's own).
+    #[arg(long)]
+    pub edge_user: Option<String>,
     /// Leave `WireGuard` and `nftables` alone (a single host, or tests).
     #[arg(long)]
     pub no_mesh: bool,
@@ -148,7 +154,12 @@ fn build_edge(args: &RunArgs) -> Result<Arc<dyn Edge>> {
                 .edge_file
                 .clone()
                 .unwrap_or_else(|| args.run_dir.join("edge.json"));
-            Arc::new(FileEdge::new(path)?)
+            let socket = args
+                .edge_socket
+                .clone()
+                .unwrap_or_else(|| path.with_extension("sock"));
+            let owner = args.edge_user.as_deref().map(Owner::named).transpose()?;
+            Arc::new(FileEdge::with(path, socket, owner)?)
         }
     })
 }
