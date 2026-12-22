@@ -155,36 +155,42 @@ What starts the workflow. A workflow without one runs only as a step of another 
 | `http.auth.mode` | `"required"` \| `"optional"` \| `"public"` |  | public when absent. |
 | `http.auth.roles` | array of string |  | The caller needs one of these roles, else 403. |
 | `http.auth.scopes` | array of string |  | The caller needs all of these scopes, else 403. |
+| `http.auth.verify` | string |  | A node that checks the app's own credentials (API keys): called with { credential }, the request's Bearer token, when the host's sign-in does not know it. Its output { subject, tenantId?, roles?, scopes?, claims? } is ${auth}, and rateLimit and idempotency count by that subject; an error it declares answers 401 before any run. Its effects may only read (db.read, db.touch, kv.read, http.read, network.read). |
 | `http.body` | object |  | The request body's schema, or { "$ref": "../../../schemas/&lt;name&gt;.json" }: a form's text becomes the integer, number or boolean its property declares (an empty input for a field that is not text counts as left out), its defaults fill what the body left out, and a body it refuses answers 422 invalid_request with an error per field (a page app's form goes back with them as errors.&lt;field&gt;). A JSON Schema: BLOK reads type, properties, required, items, enum, additionalProperties, anyOf, oneOf, allOf, description, default, format, pattern, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems and maxItems, and a $ref to a file under the project's schemas/ folder. |
 | `http.errors` | map of integer |  | An error code (a node's declared error or a fail entry's) to the http status it answers with, over blok.json defaults.httpErrors. |
 | `http.idempotency` | object |  | Replays the first answer to a retry with the same Idempotency-Key header (ADR 0028). A route that moves money sets required. |
+| `http.idempotency.cookie` | string |  | The cookie of a session the app opens itself (sid): an anonymous caller's keys are scoped by its value, so a stored answer goes only to that session. A caller BLOK signed in is scoped by its subject anyway. |
 | `http.idempotency.required` | boolean |  | A request without the Idempotency-Key header is refused with 400. |
+| `http.idempotency.retryOn` | array of string |  | Error codes, each one in this trigger's errors, whose answer frees the key: a retry with the same key runs again instead of getting the stored error (a 503 the caller should try again). Only for errors that mean nothing was done. |
 | `http.idempotency.ttl` | string |  | How long the answer is kept after the request ends (24h when absent). Pattern: `^\s*[0-9]+\s*(ms\|s\|m\|h\|d)\s*$`. |
 | `http.method` | `"GET"` \| `"POST"` \| `"PUT"` \| `"PATCH"` \| `"DELETE"` | yes | The http method. |
 | `http.path` | string | yes | The route's path; :name segments read as ${request.params.name}. Pattern: `^/`. |
 | `http.query` | object |  | The query string's schema, or { "$ref": "../../../schemas/&lt;name&gt;.json" }: each value becomes the integer, number or boolean its property declares, its defaults fill what the request left out, and a query it refuses answers 400 invalid_request. A JSON Schema: BLOK reads type, properties, required, items, enum, additionalProperties, anyOf, oneOf, allOf, description, default, format, pattern, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems and maxItems, and a $ref to a file under the project's schemas/ folder. |
-| `http.rateLimit` | object |  | At most limit calls per caller in each per window, on each replica (a burst of limit, refilled evenly); the next call gets 429 (ADR 0028). |
+| `http.rateLimit` | object |  | At most limit calls per caller in each per window, on each replica unless shared (a burst of limit, refilled evenly); the next call gets 429 (ADR 0028). |
 | `http.rateLimit.by` | `"subject"` \| `"ip"` |  | Whose calls count: the signed-in subject, or the caller's IP when anonymous (subject, the default), or always the IP. |
 | `http.rateLimit.limit` | integer | yes | Calls per window. |
 | `http.rateLimit.per` | string | yes | The window (1m, 1h). Pattern: `^\s*[0-9]+\s*(ms\|s\|m\|h\|d)\s*$`. |
+| `http.rateLimit.shared` | boolean |  | Count in the project database, so every replica shares one limit (a sliding window; one round trip per call). While the database does not answer, each replica counts alone. |
 | `http.signature` | object |  | Checks a webhook's signature before the run; a request that fails it answers 401. |
 | `http.signature.encoding` | `"hex"` \| `"base64"` |  | With the hmac scheme: how the signature is encoded (hex when absent). |
-| `http.signature.header` | string |  | With the hmac scheme: the header carrying the signature. |
-| `http.signature.prefix` | string |  | With the hmac scheme: a prefix before the signature in its header (sha256=). |
-| `http.signature.scheme` | `"standard"` \| `"stripe"` \| `"github"` \| `"hmac"` \| `"blok"` | yes | How the sender signs: Standard Webhooks, Stripe, GitHub, a plain HMAC of the body, or another BLOK app's @blok/webhooks delivery (x-blok-signature). |
-| `http.signature.secret` | string | yes | The name of the environment variable holding the signing secret (never the secret itself). |
+| `http.signature.header` | string |  | With the hmac scheme: the header carrying the signature; with token: the header carrying the secret. |
+| `http.signature.prefix` | string |  | With the hmac or token scheme: what comes before the signature or the secret in its header (sha256=, Bearer ). |
+| `http.signature.scheme` | `"standard"` \| `"stripe"` \| `"github"` \| `"hmac"` \| `"token"` \| `"blok"` | yes | How the sender signs: Standard Webhooks, Stripe, GitHub, a plain HMAC of the body, the shared secret itself in a header (token: Asaas and most Brazilian PSPs; it signs nothing, so read the event again at its source), or another BLOK app's @blok/webhooks delivery (x-blok-signature). |
+| `http.signature.secret` | string | yes | The name of the environment variable holding the signing secret (never the secret itself). While &lt;NAME&gt;_PREVIOUS is set too, its value is accepted beside it, for a rotation. |
 | `http.status` | integer |  | The status of a successful answer (200 when absent). |
 | `mcp` | object |  | Serves the workflow as a tool for agents on POST /mcp; the tool's arguments are ${request.body.*}. |
 | `mcp.auth` | object |  | Who may call: public (anyone, the default), optional (anyone; ${auth} is null for an anonymous caller) or required (a signed-in caller, else 401). Never read ${auth.*} unless mode is required or optional. |
 | `mcp.auth.mode` | `"required"` \| `"optional"` \| `"public"` |  | public when absent. |
 | `mcp.auth.roles` | array of string |  | The caller needs one of these roles, else 403. |
 | `mcp.auth.scopes` | array of string |  | The caller needs all of these scopes, else 403. |
+| `mcp.auth.verify` | string |  | A node that checks the app's own credentials (API keys): called with { credential }, the request's Bearer token, when the host's sign-in does not know it. Its output { subject, tenantId?, roles?, scopes?, claims? } is ${auth}, and rateLimit and idempotency count by that subject; an error it declares answers 401 before any run. Its effects may only read (db.read, db.touch, kv.read, http.read, network.read). |
 | `mcp.description` | string |  | What the tool does, for the agent (the workflow's description when absent). |
 | `mcp.idempotent` | boolean |  | The same caller with the same arguments gets the same run (its answer, never a second charge). A tool that moves money sets it. |
-| `mcp.rateLimit` | object |  | At most limit calls per caller in each per window, on each replica (a burst of limit, refilled evenly); the next call gets 429 (ADR 0028). |
+| `mcp.rateLimit` | object |  | At most limit calls per caller in each per window, on each replica unless shared (a burst of limit, refilled evenly); the next call gets 429 (ADR 0028). |
 | `mcp.rateLimit.by` | `"subject"` \| `"ip"` |  | Whose calls count: the signed-in subject, or the caller's IP when anonymous (subject, the default), or always the IP. |
 | `mcp.rateLimit.limit` | integer | yes | Calls per window. |
 | `mcp.rateLimit.per` | string | yes | The window (1m, 1h). Pattern: `^\s*[0-9]+\s*(ms\|s\|m\|h\|d)\s*$`. |
+| `mcp.rateLimit.shared` | boolean |  | Count in the project database, so every replica shares one limit (a sliding window; one round trip per call). While the database does not answer, each replica counts alone. |
 | `mcp.tool` | string |  | The tool's name (the workflow file's name with _ for - when absent). |
 | `queue` | object |  | Runs once for every job queued on this queue (queue/enqueue@1 or @blok/queue). |
 | `queue.concurrency` | integer |  | Jobs run at once per replica (1 when unset). |

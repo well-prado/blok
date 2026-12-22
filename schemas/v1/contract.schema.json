@@ -43,7 +43,7 @@
       "type": "string"
     },
     "effects": {
-      "description": "What the node changes outside its output: db (the project database), db.read (reads it only), http, http.read, network, network.read, email, payment, money, ... A node with no effect may run again when a crashed run is replayed; a step whose node has an effect other than db.read makes its run durable.",
+      "description": "What the node changes outside its output: db (the project database), db.read (reads it only), db.touch (writes that may be lost or repeated without harm, like last_used_at), http, http.read, network, network.read, email, payment, money, ... A node with no effect may run again when a crashed run is replayed; a step whose node has an effect other than db.read, kv.read and db.touch makes its run durable.",
       "items": {
         "type": "string"
       },

@@ -1,5 +1,6 @@
 //! `blokctl edge`'s operator endpoint (`listen.admin`): `GET /status` (also at
-//! `/__blok/api/edge`, the path Studio reads) and `GET /health`. It listens on loopback unless
+//! `/__blok/api/edge`, the path Studio reads), `GET /load` (requests per upstream) and
+//! `GET /health`. It listens on a Unix socket only its owner opens, or on loopback unless
 //! `BLOK_EDGE_ADMIN_TOKEN` is set; with a token every request needs `Authorization: Bearer
 //! <token>`, as the app's operator endpoints do with `BLOK_METRICS_TOKEN`.
 
@@ -12,11 +13,14 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+#[cfg(unix)]
+use hyper_util::{rt::TokioIo, service::TowerToHyperService};
 use serde_json::json;
 use subtle::ConstantTimeEq;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
+use super::config::AdminAddr;
 use super::runtime::Edge;
 
 /// The environment variable holding the admin endpoint's bearer token.
@@ -39,6 +43,10 @@ pub fn router(edge: Arc<Edge>, token: Option<String>) -> Router {
     let router = Router::new()
         .route("/status", get(status))
         .route("/__blok/api/edge", get(status))
+        .route(
+            "/load",
+            get(|State(edge): State<Arc<Edge>>| async move { Json(edge.load()) }),
+        )
         .route("/health", get(|| async { Json(json!({ "status": "ok" })) }))
         .with_state(edge);
     match token.filter(|t| !t.is_empty()) {
@@ -64,24 +72,75 @@ async fn bearer(State(token): State<Arc<String>>, req: Request, next: Next) -> R
 /// Serves the admin router on `addr` until `shutdown`.
 pub fn spawn_admin(
     edge: Arc<Edge>,
-    addr: SocketAddr,
+    addr: &AdminAddr,
     token: Option<String>,
     mut shutdown: watch::Receiver<bool>,
 ) -> Result<JoinHandle<()>, String> {
-    check_admin_addr(addr, token.as_deref())?;
-    // Shared like the other listeners, so the next version of the edge starts beside this one.
-    let listener = blok_router::bind_reuseport(addr)
-        .map_err(|e| format!("cannot listen on {addr} (admin): {e}"))?;
-    let app = router(edge, token);
-    Ok(tokio::spawn(async move {
-        let stop = async move {
-            let _ = shutdown.wait_for(|stopping| *stopping).await;
-        };
-        if let Err(err) = axum::serve(listener, app)
-            .with_graceful_shutdown(stop)
-            .await
-        {
-            eprintln!("[edge] admin endpoint stopped: {err}");
+    let cannot = |e: std::io::Error| format!("cannot listen on {addr} (admin): {e}");
+    let stop = async move {
+        let _ = shutdown.wait_for(|stopping| *stopping).await;
+    };
+    let served = match addr {
+        AdminAddr::Tcp(tcp) => {
+            check_admin_addr(*tcp, token.as_deref())?;
+            // Shared like the other listeners, so the next version of the edge starts beside this one.
+            let listener = blok_router::bind_reuseport(*tcp).map_err(cannot)?;
+            let app = router(edge, token);
+            tokio::spawn(async move {
+                let served = axum::serve(listener, app).with_graceful_shutdown(stop);
+                if let Err(err) = served.await {
+                    eprintln!("[edge] admin endpoint stopped: {err}");
+                }
+            })
         }
-    }))
+        #[cfg(unix)]
+        AdminAddr::Unix(path) => {
+            let listener = bind_socket(path).map_err(cannot)?;
+            tokio::spawn(serve_socket(listener, router(edge, token), stop))
+        }
+        #[cfg(not(unix))]
+        AdminAddr::Unix(_) => return Err(cannot(std::io::ErrorKind::Unsupported.into())),
+    };
+    Ok(served)
+}
+
+/// Binds beside `path`, closes it to others (`0600`), then renames it in place: nobody can dial it
+/// before the mode is set, and the next version of the edge takes the name from this one.
+#[cfg(unix)]
+fn bind_socket(path: &std::path::Path) -> std::io::Result<tokio::net::UnixListener> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut name = path.as_os_str().to_owned();
+    name.push(format!(".{}", std::process::id()));
+    let fresh = std::path::PathBuf::from(name);
+    let _ = std::fs::remove_file(&fresh);
+    let listener = tokio::net::UnixListener::bind(&fresh)?;
+    std::fs::set_permissions(&fresh, std::fs::Permissions::from_mode(0o600))?;
+    std::fs::rename(&fresh, path)?;
+    Ok(listener)
+}
+
+/// Serves `app` on a Unix socket until `stop` completes (axum 0.7 only serves TCP).
+#[cfg(unix)]
+async fn serve_socket(
+    listener: tokio::net::UnixListener,
+    app: Router,
+    stop: impl Future<Output = ()>,
+) {
+    tokio::pin!(stop);
+    loop {
+        let accepted = tokio::select! {
+            () = &mut stop => return,
+            accepted = listener.accept() => accepted,
+        };
+        let Ok((stream, _)) = accepted else {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            continue;
+        };
+        let service = TowerToHyperService::new(app.clone());
+        tokio::spawn(async move {
+            let conn = hyper::server::conn::http1::Builder::new();
+            // An error is the caller hanging up: nothing to do for it.
+            let _ = conn.serve_connection(TokioIo::new(stream), service).await;
+        });
+    }
 }

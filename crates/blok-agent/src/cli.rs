@@ -32,7 +32,9 @@ pub enum RuntimeKind {
 /// Which edge the agent drives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum EdgeKind {
+    /// Caddy; it does not count requests per second.
     Caddy,
+    /// `blokctl edge`, through the file it watches.
     File,
 }
 
@@ -76,7 +78,8 @@ pub struct RunArgs {
     /// Caddy's admin API: a Unix socket (`unix//path`) or a URL.
     #[arg(long, default_value = blok_cloud_core::render::CADDY_ADMIN)]
     pub caddy_admin: String,
-    /// The file `--edge file` writes (default `<run-dir>/edge.json`).
+    /// The file `--edge file` writes for `blokctl edge --config` (default `<run-dir>/edge.json`);
+    /// that edge's admin socket is beside it (`edge.sock`).
     #[arg(long)]
     pub edge_file: Option<PathBuf>,
     /// Leave `WireGuard` and `nftables` alone (a single host, or tests).
@@ -145,7 +148,7 @@ fn build_edge(args: &RunArgs) -> Result<Arc<dyn Edge>> {
                 .edge_file
                 .clone()
                 .unwrap_or_else(|| args.run_dir.join("edge.json"));
-            Arc::new(FileEdge::new(path))
+            Arc::new(FileEdge::new(path)?)
         }
     })
 }

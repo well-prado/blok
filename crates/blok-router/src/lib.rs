@@ -62,6 +62,7 @@ mod error;
 mod headers;
 mod health;
 mod listener;
+mod load;
 mod proxy;
 mod server;
 mod static_files;
@@ -70,6 +71,7 @@ mod tls;
 
 pub use error::{CertError, RouterError};
 pub use listener::bind_reuseport;
+pub use load::UpstreamLoad;
 pub use proxy::{BoxError, Proxy, ProxyBody, ProxyConfig};
 pub use server::{
     IDLE_GRACE, serve, serve_draining, serve_redirect, serve_redirect_draining, serve_tls,

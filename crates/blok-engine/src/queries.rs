@@ -135,7 +135,8 @@ fn step_problem(step: &Step, queries: &BTreeMap<String, NamedQuery>) -> Option<S
     })
 }
 
-pub(crate) fn visit(entries: &[Entry], each: &mut impl FnMut(&Step)) {
+/// Calls `each` on every step of `entries`, those of blocks, branches, undos and `onError` too.
+pub fn visit(entries: &[Entry], each: &mut impl FnMut(&Step)) {
     for entry in entries {
         match entry {
             Entry::Step(step) => {

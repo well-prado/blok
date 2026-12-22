@@ -1,5 +1,11 @@
 //! Rendered templates for opt-in Blok 3 observability modules (Prometheus, Grafana, Loki, Tempo, Alerts).
 
+use std::fmt::Write as _;
+
+use blok_domain::BlokError;
+
+use crate::project::AlertTuning;
+
 pub fn render_prometheus_yml(project_name: &str, scrape_port: u16, with_alerts: bool) -> String {
     let rules = if with_alerts {
         "rule_files:\n  - /etc/prometheus/alerts/*.yml\n\n"
@@ -135,8 +141,28 @@ const ALERTS_YML: &str = r#"groups:
           summary: "{{ $value }} trace spans did not reach the collector in 5 min"
 "#;
 
-pub fn render_alerts_yml(project_name: &str) -> String {
-    ALERTS_YML.replace("__PROJECT__", project_name)
+/// The Prometheus rules as `tuning` (blok.json `observability.alerts`) changes them.
+pub fn render_alerts_yml(project_name: &str, tuning: &AlertTuning) -> Result<String, BlokError> {
+    let rule = |line: &'static str| line.trim().strip_prefix("- alert: ");
+    let names: Vec<&str> = ALERTS_YML.lines().filter_map(rule).collect();
+    tuning.check(&names)?;
+    let mut out = String::with_capacity(ALERTS_YML.len());
+    let mut alert = "";
+    for line in ALERTS_YML.lines() {
+        alert = rule(line).unwrap_or(alert);
+        let usual = line
+            .split_once("labels: { severity: ")
+            .and_then(|(indent, rest)| Some((indent, rest.strip_suffix(" }")?)));
+        match usual {
+            Some((indent, usual)) => {
+                let severity = tuning.severity(alert, usual);
+                let _ = write!(out, "{indent}labels: {{ severity: {severity} }}");
+            }
+            None => out.push_str(&tuning.expr(line)),
+        }
+        out.push('\n');
+    }
+    Ok(out.replace("__PROJECT__", project_name))
 }
 
 pub fn render_grafana_datasources(full: bool) -> String {
@@ -521,7 +547,8 @@ mod tests {
 
     #[test]
     fn alerts_and_dashboard_only_query_families_the_server_emits() {
-        let alerts = render_alerts_yml("gw");
+        let alerts = render_alerts_yml("gw", &AlertTuning::default()).unwrap();
+        assert_eq!(alerts, ALERTS_YML.replace("__PROJECT__", "gw"));
         let dashboard = render_grafana_overview_dashboard("gw");
         for text in [&alerts, &dashboard] {
             for name in referenced(text) {
@@ -534,6 +561,27 @@ mod tests {
             parsed["panels"].as_array().unwrap().len(),
             DASHBOARD_PANELS.len()
         );
+    }
+
+    #[test]
+    fn blok_json_leaves_business_codes_out_and_changes_a_severity() {
+        let tuning: AlertTuning = serde_json::from_value(serde_json::json!({
+            "ignoreCodes": ["card_declined", "not_found"],
+            "severity": { "BlokStepRetries": "info" },
+        }))
+        .unwrap();
+        let text = render_alerts_yml("gw", &tuning).unwrap();
+        let left_out = r#"{status="error",code!~"card_declined|not_found"}[5m]"#;
+        assert_eq!(text.matches(left_out).count(), 2, "{text}");
+        assert_eq!(text.matches("severity: info").count(), 1);
+        for wrong in [
+            serde_json::json!({ "severity": { "BlokStepRetry": "info" } }),
+            serde_json::json!({ "severity": { "BlokStepRetries": "a b" } }),
+            serde_json::json!({ "ignoreCodes": ["a\"} or vector(1)"] }),
+        ] {
+            let wrong: AlertTuning = serde_json::from_value(wrong).unwrap();
+            assert!(render_alerts_yml("gw", &wrong).is_err(), "{wrong:?}");
+        }
     }
 
     /// Studio's importer tests read the committed copy of the Grafana overview: it must stay

@@ -33,7 +33,7 @@ pub const RULE_UNREACHABLE: &str = "unreachable";
 
 /// Effects a database transaction or a re-read leaves nothing behind for; any `<kind>.read`
 /// (`http.read`, `network.read`) is a read too.
-const LOCAL_EFFECTS: &[&str] = &["db", "db.read", "read"];
+const LOCAL_EFFECTS: &[&str] = &["db", "db.read", "db.touch", "read"];
 
 fn is_outside(effect: &str) -> bool {
     !LOCAL_EFFECTS.contains(&effect)

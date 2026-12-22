@@ -122,7 +122,8 @@ Every request answered 200 in all of these. Postgres connections held by the 4 r
   `replicas × BLOK_DB_POOL_MAX / step seconds`: 4 × 10 / 0.2 s = 200 steps/s, 100 two-step runs/s
   (measured 75-88; 177 one-step runs/s). One replica, `ms=50`: 93 runs/s, its cap.
 - A replica opens up to `2.25 × BLOK_DB_POOL_MAX` connections (nodes' read-write, read-only, and
-  a quarter for BLOK); BLOK Cloud's 4 gives 9 per replica (8 before). Since CLOUD-5, up to 3 times
+  a quarter for BLOK); BLOK Cloud's 4 gives 9 per replica (8 before). Since BLOK-218 BLOK's share is
+  half (2.5 times, 10 on BLOK Cloud), and since CLOUD-5 up to 3 times
   with `--workers` and queues whose `concurrency` adds up to it (12 on BLOK Cloud).
 - Past the cap, requests queue for a connection; a node's `ctx.sql` that waits longer than 30 s
   fails. Keep slow work out of a step that writes: call the slow service in a step without

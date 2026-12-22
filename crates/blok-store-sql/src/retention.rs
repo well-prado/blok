@@ -4,6 +4,7 @@
 //! - traces of runs with no journal (`"durable": false`) older than the age, and spans outside
 //!   services sent (CLOUD-15) received before it, counted with them;
 //! - stored plans no run references, once a newer plan of their workflow exists;
+//! - queue jobs that ran, enqueued before the age, and leases past their end;
 //! - idempotency rows past their expiry, and the expired rows of the concurrency nodes' tables
 //!   (`blok_locks`, `blok_limits`, `blok_once`, `blok_counters`), counted with them.
 //!
@@ -62,6 +63,16 @@ const EXPIRED_IDEMPOTENCY: &str = "DELETE FROM blok_idempotency
         SELECT workflow, step_id, runtime_kind, idem_key FROM blok_idempotency
         WHERE expires_at_ms IS NOT NULL AND expires_at_ms <= $1 LIMIT $2)";
 
+/// Jobs that ran, enqueued before `$1`. A job whose id is enqueued again meanwhile queues once, so
+/// its row stays as long as a finished run does; dead letters are another table, and stay.
+const COMPLETED_JOBS: &str = "DELETE FROM blok_dispatch WHERE id IN (
+    SELECT id FROM blok_dispatch
+    WHERE status = 'completed' AND created_at_ms < $1 LIMIT $2)";
+
+/// Leases a replica that died never released: past their end nobody holds them.
+const EXPIRED_LEASES: &str = "DELETE FROM blok_leases WHERE (scope, lease_key, owner_id) IN (
+    SELECT scope, lease_key, owner_id FROM blok_leases WHERE expires_at_ms <= $1 LIMIT $2)";
+
 /// Rows of `lock/acquire@1`, `limit/check@1`, `once/claim@1` and `counter/incr@1` past their
 /// `expires_at_ms` (`$1` now), at most `$2` per table.
 const EXPIRED_KEYS: &[&str] = &[
@@ -93,6 +104,8 @@ pub struct RetentionReport {
     pub traces: u64,
     pub plans: u64,
     pub idempotency: u64,
+    /// Jobs that ran, and leases past their end.
+    pub jobs: u64,
 }
 
 impl RetentionReport {
@@ -101,13 +114,19 @@ impl RetentionReport {
         self.traces += other.traces;
         self.plans += other.plans;
         self.idempotency += other.idempotency;
+        self.jobs += other.jobs;
     }
 
     /// Whether a kind filled its batch, so more may be left.
     fn full(&self) -> bool {
-        [self.runs, self.traces, self.plans, self.idempotency]
-            .iter()
-            .any(|n| *n >= RETENTION_BATCH)
+        let kinds = [
+            self.runs,
+            self.traces,
+            self.plans,
+            self.idempotency,
+            self.jobs,
+        ];
+        kinds.iter().any(|n| *n >= RETENTION_BATCH)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -151,6 +170,8 @@ impl SqlStore {
             traces: traces + outside,
             plans: self.delete_unused_plans(cutoff).await?,
             idempotency: self.delete_expired_idempotency(to_i64(now_ms)).await?,
+            jobs: self.delete_rows(COMPLETED_JOBS, cutoff).await?
+                + self.delete_rows(EXPIRED_LEASES, to_i64(now_ms)).await?,
         })
     }
 

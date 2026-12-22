@@ -364,6 +364,7 @@ async fn boot(shared: &Arc<Shared>) -> Result<Arc<Worker>, BlokError> {
             ErrorCategory::Configuration,
         )
     })?;
+    super::output::forward_stderr(&mut child, node_id);
     let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         return Err(BlokError::unexpected("worker stdio unavailable", node_id));
     };

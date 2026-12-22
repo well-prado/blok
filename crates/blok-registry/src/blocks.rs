@@ -27,7 +27,7 @@ pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
         notifications_block_template("4.0.0"),
         storage_block_template("1.2.0"),
         queue_block_template("2.2.0"),
-        mail_block_template("1.2.0"),
+        mail_block_template("1.4.0"),
         webhooks_block_template("3.1.0"),
         teams_block_template("3.0.0"),
         ledger_block_template("1.1.0"),
@@ -590,7 +590,7 @@ fn queue_block_template(version: &str) -> BlockTemplate {
 }
 
 fn mail_block_template(version: &str) -> BlockTemplate {
-    block(
+    let mut template = block(
         "@blok/mail",
         "mail",
         version,
@@ -599,10 +599,16 @@ fn mail_block_template(version: &str) -> BlockTemplate {
         &[
             ("nodes/v1/mail/send/send.contract.json", MAIL_SEND_CONTRACT),
             ("nodes/v1/mail/send/send.mjs", MAIL_SEND_HANDLER),
+            (MAIL_SMTP_PATH, MAIL_SMTP_CLIENT),
             ("nodes/v1/mail/send/send.test.json", tests_of::MAIL),
             ("workflows/v1/mail/send/send.json", MAIL_SEND_WORKFLOW),
         ],
-    )
+    );
+    // Only the `smtp` adapter needs the SMTP client.
+    template
+        .adapter_files
+        .insert("resend".to_owned(), to_files(&[(MAIL_SMTP_PATH, "")]));
+    template
 }
 
 fn webhooks_block_template(version: &str) -> BlockTemplate {
@@ -1135,12 +1141,23 @@ const QUEUE_ENQUEUE_WORKFLOW: &str = r#"{
 }
 "#;
 
+const MAIL_SMTP_PATH: &str = "nodes/v1/mail/send/smtp.mjs";
+const MAIL_SMTP_CLIENT: &str = include_str!("../blocks/mail/nodes/v1/mail/send/smtp.mjs");
+
 const MAIL_SEND_CONTRACT: &str = r#"{
   "id": "mail/send-template@1",
   "description": "Renders and sends a transactional email via {{ADAPTER}}.",
   "input": {
     "type": "object",
-    "properties": { "to": { "type": "string" }, "template": { "type": "string" }, "subject": { "type": "string" } },
+    "properties": {
+      "to": { "type": "string" },
+      "template": { "type": "string", "description": "The mail's kind; its body too when html and text are absent." },
+      "subject": { "type": "string" },
+      "html": { "type": "string", "description": "The body as HTML (render/template@1 writes one)." },
+      "text": { "type": "string", "description": "The body as plain text, alone or beside html." },
+      "replyTo": { "type": "string" },
+      "idempotencyKey": { "type": "string", "description": "The provider sends one key once; the step's own key when absent." }
+    },
     "required": ["to", "template", "subject"]
   },
   "output": {
@@ -1150,7 +1167,7 @@ const MAIL_SEND_CONTRACT: &str = r#"{
     "additionalProperties": false
   },
   "errors": ["invalid_input", "mail_not_configured"],
-  "errorMeanings": { "mail_not_configured": "Under serve the mail connection has no apiKey: nothing was sent." },
+  "errorMeanings": { "mail_not_configured": "Under serve the mail connection is empty (no apiKey for resend, no host for smtp): nothing was sent." },
   "effects": ["network"],
   "connections": { "mail": { "provider": "{{ADAPTER}}", "optional": true } }
 }
@@ -1177,7 +1194,10 @@ const MAIL_SEND_WORKFLOW: &str = r#"{
       "inputs": {
         "to": "${request.body.to}",
         "template": "${request.body.template}",
-        "subject": "${request.body.subject}"
+        "subject": "${request.body.subject}",
+        "html": "${request.body.html}",
+        "text": "${request.body.text}",
+        "replyTo": "${request.body.replyTo}"
       },
       "connect": { "mail": "mail" }
     }

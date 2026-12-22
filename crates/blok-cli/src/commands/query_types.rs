@@ -281,7 +281,7 @@ fn migration_dialects(project_dir: &Path) -> (bool, bool) {
     (any, pg_ddl)
 }
 
-fn visit(entries: &[Entry], each: &mut impl FnMut(&Step)) {
+pub(crate) fn visit(entries: &[Entry], each: &mut impl FnMut(&Step)) {
     for entry in entries {
         match entry {
             Entry::Step(step) => {

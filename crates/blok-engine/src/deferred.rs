@@ -9,7 +9,7 @@
 //!
 //! Every write retries with jittered backoff until it lands or the run's lease is lost (ADR 0022).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -29,6 +29,10 @@ type Pending = HashMap<String, Deferred>;
 #[derive(Default)]
 struct Deferred {
     executions: usize,
+    /// Two executions held the run at once, so one may have stored steps the other has not run.
+    shared: bool,
+    /// Steps this execution looked for already: one it looks for again may be stored by now.
+    looked: HashSet<String>,
     last_seq: u64,
     /// `(seq, step_key, output)`, oldest first.
     steps: Vec<(u64, String, Value)>,
@@ -113,11 +117,42 @@ impl DeferredJournal {
     /// Starts deferring the run's effect-free steps (the engine does it for a top-level run).
     pub(crate) fn track(&self, run_id: &str) -> Tracked {
         let mut pending = lock(&self.pending);
-        pending.entry(run_id.to_owned()).or_default().executions += 1;
+        let run = pending.entry(run_id.to_owned()).or_default();
+        run.executions += 1;
+        run.shared |= run.executions > 1;
         Tracked {
             pending: Arc::clone(&self.pending),
             run_id: run_id.to_owned(),
         }
+    }
+
+    /// The result `step_key` already has, before running it. A run's first generation, in its only
+    /// execution, has stored no step it looks for the first time, so it does not ask the store
+    /// (BLOK-218).
+    pub(crate) async fn done_step(
+        &self,
+        fence: &Fence,
+        step_key: &str,
+    ) -> Result<Option<Value>, BlokError> {
+        if fence.generation == 1
+            && let Some(run) = lock(&self.pending).get_mut(&fence.run_id)
+            && !run.shared
+            && run.looked.insert(step_key.to_owned())
+        {
+            return Ok(run.get(step_key).cloned());
+        }
+        self.get_step(&fence.run_id, step_key).await
+    }
+
+    /// Records that a step with effects starts, after the deferred results it may have used.
+    pub(crate) async fn start_step(&self, event: &RunEvent, flush: bool) -> Result<(), BlokError> {
+        let (upto, steps) = self.with_pending(&event.run_id, &[]);
+        retried(&event.run_id, self.patience, || {
+            self.inner.start_step(&steps, event, flush)
+        })
+        .await?;
+        self.written(&event.run_id, upto);
+        Ok(())
     }
 
     /// Keeps an effect-free step's result for the run's next durable write. A run nobody tracks
@@ -414,6 +449,8 @@ mod tests {
         steps: Mutex<Vec<Vec<String>>>,
         fail_ends: Mutex<u32>,
         ends: Mutex<u32>,
+        /// What `get_step` answers for every step.
+        stored: Option<Value>,
     }
 
     #[async_trait]
@@ -445,7 +482,7 @@ mod tests {
             Ok(())
         }
         async fn get_step(&self, _: &str, _: &str) -> Result<Option<Value>, BlokError> {
-            Ok(None)
+            Ok(self.stored.clone())
         }
         async fn save_step(&self, fence: &Fence, key: &str, out: &Value) -> Result<(), BlokError> {
             self.save_steps(fence, &[(key.to_owned(), out.clone())])
@@ -509,6 +546,41 @@ mod tests {
         journal.defer_step(&r, "d", &json!(4)).await.unwrap();
         let writes = writes.steps.lock().unwrap().clone();
         assert_eq!(writes, vec![vec!["a", "b", "c"], vec!["d"]]);
+    }
+
+    #[tokio::test]
+    async fn only_a_lone_first_generation_skips_the_store_for_a_done_step() {
+        let inner: Arc<dyn RunJournal> = Arc::new(Writes {
+            stored: Some(json!("stored")),
+            ..Writes::default()
+        });
+        let journal = DeferredJournal::new(inner, Duration::from_secs(1));
+        let r = fence("r");
+        let stored = Some(json!("stored"));
+        assert_eq!(
+            journal.done_step(&r, "a").await.unwrap(),
+            stored,
+            "nobody tracks it"
+        );
+        let first = journal.track("r");
+        assert_eq!(journal.done_step(&r, "a").await.unwrap(), None);
+        journal.defer_step(&r, "a", &json!(1)).await.unwrap();
+        assert_eq!(journal.done_step(&r, "a").await.unwrap(), Some(json!(1)));
+        assert_eq!(journal.done_step(&r, "c").await.unwrap(), None);
+        assert_eq!(
+            journal.done_step(&r, "c").await.unwrap(),
+            stored,
+            "a step delivered twice finds what the first delivery stored"
+        );
+        let resumed = Fence {
+            generation: 2,
+            ..r.clone()
+        };
+        assert_eq!(journal.done_step(&resumed, "b").await.unwrap(), stored);
+        // A second execution, even once the first ended, may find steps the first stored.
+        let _second = journal.track("r");
+        drop(first);
+        assert_eq!(journal.done_step(&r, "b").await.unwrap(), stored);
     }
 
     #[tokio::test]

@@ -46,6 +46,8 @@ pub(crate) fn delivery<'a>(
             .as_deref()
             .and_then(|h| first(&h.to_ascii_lowercase()))
             .map(digest),
+        // The header is the same on every delivery: it names none, and the body's id is the run's to check.
+        SignatureScheme::Token => None,
     }?;
     Some(Delivery {
         keys,
