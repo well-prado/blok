@@ -44,6 +44,11 @@ const PAGES: &[(&str, &str, &str)] = &[
     ("guides-edge", "guides/edge.md", "Guides"),
     ("guides-observability", "guides/observability.md", "Guides"),
     (
+        "guides-own-observability",
+        "guides/own-observability.md",
+        "Guides",
+    ),
+    (
         "guides-studio-dashboards",
         "guides/studio-dashboards.md",
         "Guides",

@@ -97,6 +97,11 @@
         "title": "Observability: metrics, logs, traces and alerts"
       },
       {
+        "href": "/docs/guides-own-observability",
+        "slug": "guides-own-observability",
+        "title": "Metrics, logs and alerts kept by the app"
+      },
+      {
         "href": "/docs/guides-studio-dashboards",
         "slug": "guides-studio-dashboards",
         "title": "Dashboards in Studio"
