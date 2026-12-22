@@ -604,7 +604,7 @@ mod tests {
         let found = verify(inside);
         assert_eq!(rules(&found), [RULE_KEPT_WRITES]);
         assert_eq!(found[0].path, "transaction \"t\" -> step \"check\"");
-        assert!(verify(json!([step])).is_empty());
+        assert_eq!(rules(&verify(json!([step]))), [] as [&str; 0]);
     }
 
     fn contracts() -> BTreeMap<String, NodeContract> {
