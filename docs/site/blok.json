@@ -1,7 +1,7 @@
 {
   "name": "blok-docs",
   "version": "0.1.0",
-  "blok": "3.0.0-beta.18",
+  "blok": "3.0.0-beta.20",
   "runtimes": {
     "enabled": {
       "runtime.nodejs": {}
