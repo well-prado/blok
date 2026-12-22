@@ -14,7 +14,25 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 ## [3.0.0-beta.15] — 2026-12-22
 
 BLOK Cloud on servers you own: a command or an app's `VOLUME` cannot fill the disk, and apps come back
-after a restart even while the control plane is away. It adds host migration 18, applied at the next boot.
+after a restart even while the control plane is away; `blokctl edge` can serve them
+instead of Caddy. It adds host migration 18, applied at the next boot.
+
+### Changed
+
+- **BLOK Cloud's own hosts are served by `blokctl edge`, not Caddy (CLOUD-226).** `blokctl agent run --edge file`
+  waits until the edge serves a new config before it stops the instances it replaces, reports a certificate the
+  edge cannot serve, and with `--edge-user` runs with an edge that is not root (`--edge-file` and `--edge-socket`
+  say where its files are). The default stays `--edge caddy`, so a host already installed changes nothing.
+- **A request whose upstream refuses the connection goes to the route's next one**, body included, instead of 502.
+
+### Added
+
+- **`edge.json` for a machine with many apps (CLOUD-226).** `"skipBadCerts": true` leaves out a certificate that
+  fails its checks and serves the rest, `"retryFor": "5s"` waits for an app that is starting again,
+  `"upstreams": []` answers 503, `"responseTimeout"` sets the wait for an answer (a minute before), and
+  `POST /reload` on the admin endpoint reads the file at once and says whether it was taken.
+- **`blokctl cloud deploy --region <id>` (BLOK-228).** It chooses where a new project runs, among the
+  regions the panel lists.
 
 ### Fixed
 
@@ -42,6 +60,10 @@ after a restart even while the control plane is away. It adds host migration 18,
 - **`BLOK_MAVEN_REPOSITORY` also serves `blokctl deps lock` for Java and Kotlin (BLOK-226).** Only the jars'
   download used it: locking still asked Maven Central, which answers bursts with 429. A file Maven cannot get
   is given up after 50 s instead of 6 minutes.
+- An IPv4 client of an edge listening on `[::]` reaches the app as `203.0.113.7` in `X-Forwarded-For`, not as
+  `::ffff:203.0.113.7`.
+- `blokctl cloud deploy` no longer asks for `centralus` every time: the panel refused a new deploy of a
+  project in any other region (BLOK-228).
 
 ## [3.0.0-beta.14] — 2026-12-22
 
