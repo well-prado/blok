@@ -11,6 +11,20 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A Hibernate app deployed with `blokctl cloud deploy` wakes for its crons (CLOUD-246).** The deploy never told
+  BLOK Cloud about them, so no wake was planned and a cron ran only if the app happened to be awake. Deploys from
+  GitHub were not affected.
+- **`blokctl cloud deploy --connections` takes a file shaped like `.blok/connections.secret.json` (CLOUD-248).** Its
+  outer `connections` key was sent as the name of one connection, so the app went live without any of them and
+  answered `missing_connection`. A flat `{ alias: { field: value } }` file still works.
+
+### Upgrade
+
+- An app on the Hibernate tier with a cron, deployed with `blokctl cloud deploy`: run `blokctl upgrade`, then
+  deploy it once more.
+
 ## [3.0.0-beta.17] — 2026-12-22
 
 Deploying to BLOK Cloud without a sign-in now says to log in first, in place of an Azure error, and `cloud logs` reads
