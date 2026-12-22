@@ -118,11 +118,15 @@ pub fn profile(project_dir: &Path, loaded: &LoadedProject) -> RuntimeProfile {
     }
     out.queues = queues.into_iter().collect();
     out.streams = streams.into_iter().collect();
-    out.runtimes = BlokProjectConfig::load(project_dir)
+    let project = BlokProjectConfig::load(project_dir).ok();
+    let has_channel_rules = project
+        .as_ref()
+        .is_some_and(|p| !p.realtime.authorize.is_empty());
+    out.runtimes = project
         .map(|p| p.runtimes.enabled.into_keys().collect())
         .unwrap_or_default();
     out.ssr = project_dir.join("client/src/ssr.tsx").is_file();
-    out.realtime = uses_realtime(project_dir);
+    out.realtime = has_channel_rules || uses_realtime(project_dir);
     out
 }
 

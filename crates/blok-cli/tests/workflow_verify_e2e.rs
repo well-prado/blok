@@ -116,3 +116,45 @@ async fn check_reports_an_effect_without_undo_and_strict_fails_it() {
     let quiet = cli(&dir, &["check"]).await.unwrap();
     assert!(!quiet.contains("Verify:"), "{quiet}");
 }
+
+#[tokio::test]
+async fn check_refuses_a_channel_rule_that_cannot_decide() {
+    let root = fresh_dir("channels");
+    cli(&root, &["init", "wiki", "--runtimes", "runtime.nodejs"])
+        .await
+        .unwrap();
+    let dir = root.join("wiki");
+    let rule = |id: &str, effects: &[&str]| {
+        let mut doc = contract(id, effects, &["no_page"]);
+        doc["input"] = json!({ "type": "object", "additionalProperties": false,
+            "required": ["channel", "caller"],
+            "properties": { "channel": { "type": "string" }, "caller": { "type": ["object", "null"] } } });
+        doc["output"] = json!({ "type": "object", "additionalProperties": false,
+            "required": ["read", "write"],
+            "properties": { "read": { "type": "boolean" }, "write": { "type": "boolean" } } });
+        doc
+    };
+    node(&dir, "channel", &rule("pages/channel@1", &["db.read"]));
+    node(&dir, "writes", &rule("pages/writes@1", &["db"]));
+    node(&dir, "mute", &contract("pages/mute@1", &[], &[]));
+
+    let rules = json!({ "authorize": { "page:": "pages/channel@1" } });
+    set_blok_json(&dir, "realtime", rules);
+    cli(&dir, &["check"]).await.unwrap();
+    let profile = std::fs::read_to_string(dir.join(".blok/runtime-profile.json")).unwrap();
+    let profile: Value = serde_json::from_str(&profile).unwrap();
+    assert_eq!(profile["realtime"], true);
+
+    let rules = json!({ "authorize": {
+        "a:": "pages/writes@1", "b:": "pages/mute@1", "c:": "pages/none@1" } });
+    set_blok_json(&dir, "realtime", rules);
+    let refused = cli(&dir, &["check"]).await.unwrap_err().message;
+    for why in [
+        "\"a:\": \"pages/writes@1\" declares the effect \"db\"; a channel rule may only read",
+        "\"b:\": \"pages/mute@1\" must return a required \"read\" and \"write\" (boolean)",
+        "\"c:\": \"pages/none@1\" is not a known node",
+    ] {
+        assert!(refused.contains(why), "{why}: {refused}");
+    }
+    std::fs::remove_dir_all(&root).ok();
+}

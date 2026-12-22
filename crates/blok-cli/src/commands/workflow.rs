@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use blok_domain::{BlokError, ErrorCategory, Workflow, check_workflows, verify_workflows};
+use blok_domain::{
+    BlokError, ErrorCategory, NodeContract, Workflow, check_workflows, verify_workflows,
+};
 use blok_engine::{SqlGateway, SqlStatement};
 use blok_http::openapi_document;
 use blok_store_sql::SqlStore;
@@ -80,7 +82,7 @@ pub async fn cmd_check_with(project_dir: &Path, db: Option<&str>) -> Result<Stri
     ))
 }
 
-/// What is wrong with blok.json `observability.metrics` and `budgets`.
+/// What is wrong with blok.json `observability.metrics`, `budgets` and `realtime.authorize`.
 fn config_problems(project_dir: &Path, loaded: &crate::project::LoadedProject) -> Vec<String> {
     let Ok(project) = BlokProjectConfig::load(project_dir) else {
         return Vec::new();
@@ -91,7 +93,34 @@ fn config_problems(project_dir: &Path, loaded: &crate::project::LoadedProject) -
     );
     let budgets = blok_engine::budget::check_budgets(&project.budgets, &loaded.workflows);
     found.extend(budgets);
+    let contracts = with_system_contracts(&loaded.contracts);
+    found.extend(channel_rule_problems(
+        &project.realtime.authorize,
+        &contracts,
+    ));
     found
+}
+
+/// Channel rules (BLOK-233) that name no node, or one that cannot decide.
+fn channel_rule_problems(
+    rules: &BTreeMap<String, String>,
+    contracts: &BTreeMap<String, NodeContract>,
+) -> Vec<String> {
+    let why = |node: &String| {
+        contracts.get(node).map_or_else(
+            || Some("is not a known node".to_owned()),
+            |c| blok_domain::unfit_channel_rule(&blok_domain::NodeShape::from(c)),
+        )
+    };
+    rules
+        .iter()
+        .filter_map(|(prefix, node)| {
+            let why = why(node)?;
+            Some(format!(
+                "blok.json realtime.authorize \"{prefix}\": \"{node}\" {why}."
+            ))
+        })
+        .collect()
 }
 
 /// Types `db/query@1` / `db/write@1` rows from the migrated database, checks SQL columns against

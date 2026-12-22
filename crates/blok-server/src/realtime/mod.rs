@@ -11,6 +11,7 @@
 //! every replica. The presence roster (`/presence/:channel`) stays each replica's own; the
 //! `presence.*` events reach everyone (BLOK-137).
 
+mod access;
 mod routes;
 
 use std::collections::BTreeMap;
@@ -22,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
+pub use access::ChannelRules;
 pub use routes::{RealtimeRouterConfig, realtime_router};
 
 const ROOM_BROADCAST_CAPACITY: usize = 256;

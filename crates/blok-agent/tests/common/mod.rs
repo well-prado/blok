@@ -7,7 +7,7 @@
     clippy::expect_used
 )]
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -172,6 +172,13 @@ impl Runtime for FakeRuntime {
     }
     async fn build(&self, _dir: &Path, _image: &str) -> Result<String> {
         Ok(format!("sha256:{}", "a".repeat(64)))
+    }
+    async fn remove_images(&self, keep: &BTreeSet<String>) -> Result<()> {
+        self.record(format!(
+            "keep {}",
+            keep.iter().cloned().collect::<Vec<_>>().join(" ")
+        ));
+        Ok(())
     }
     async fn save_image(&self, digest: &str) -> Result<ImageStream> {
         if self.images.lock().unwrap().iter().any(|i| i == digest) {

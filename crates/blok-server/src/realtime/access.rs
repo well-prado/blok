@@ -1,0 +1,171 @@
+//! Who may use a channel (BLOK-233): `user:` and `tenant:` channels are their owner's, and blok.json
+//! `"realtime": { "authorize": { "<prefix>": "<node id>" } }` lets a node of the app decide the rest.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use blok_domain::{BlokError, ErrorCategory, Principal};
+use blok_engine::Engine;
+use futures::{StreamExt as _, stream};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::ChannelSummary;
+
+/// Channels asked about at once for one `GET /channels`.
+const LIST_CONCURRENCY: usize = 8;
+
+/// Who is on the other end: the signed-in principal, or an anonymous name.
+#[derive(Debug, Clone)]
+pub(super) struct Caller {
+    pub subject: String,
+    pub principal: Option<Principal>,
+    pub operator: bool,
+}
+
+/// What a caller may do in a channel. `read` joins it, reads its presence and lists it; `write`
+/// publishes to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub(super) struct Access {
+    pub read: bool,
+    pub write: bool,
+}
+
+impl Access {
+    const ALL: Self = Self {
+        read: true,
+        write: true,
+    };
+    const NONE: Self = Self {
+        read: false,
+        write: false,
+    };
+}
+
+/// The rule could not answer (a crash, a timeout, a database that does not answer): nobody gets in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Unavailable;
+
+/// The app's channel rules: a node per channel prefix, the longest prefix that fits deciding. Any
+/// other channel is open to every caller the realtime routes let in.
+#[derive(Clone)]
+pub struct ChannelRules {
+    engine: Arc<Engine>,
+    nodes: BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for ChannelRules {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChannelRules")
+            .field("nodes", &self.nodes)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ChannelRules {
+    /// `nodes` maps a channel prefix to the id of the node that decides.
+    pub const fn new(engine: Arc<Engine>, nodes: BTreeMap<String, String>) -> Self {
+        Self { engine, nodes }
+    }
+
+    fn node_for(&self, channel: &str) -> Option<&str> {
+        self.nodes
+            .iter()
+            .filter(|(prefix, _)| channel.starts_with(prefix.as_str()))
+            .max_by_key(|(prefix, _)| prefix.len())
+            .map(|(_, node)| node.as_str())
+    }
+
+    /// What `caller` may do in `channel`. An operator (`blok:studio`) may do everything; a rule
+    /// narrows a `user:` or `tenant:` channel, never opens it to others.
+    pub(super) async fn access(
+        &self,
+        caller: &Caller,
+        channel: &str,
+    ) -> Result<Access, Unavailable> {
+        if caller.operator {
+            return Ok(Access::ALL);
+        }
+        if !owns(caller, channel) {
+            return Ok(Access::NONE);
+        }
+        let Some(node) = self.node_for(channel) else {
+            return Ok(Access::ALL);
+        };
+        let input = json!({ "channel": channel, "caller": caller_json(caller) });
+        let why = match self.engine.call_guard(node, input).await {
+            Ok(output) => match serde_json::from_value::<Access>(output) {
+                Ok(access) => return Ok(access),
+                Err(_) => "returned no { read, write }".to_owned(),
+            },
+            Err(err) if refuses(&err) => return Ok(Access::NONE),
+            Err(err) => format!("failed: {}", err.code),
+        };
+        let log = self.engine.logger();
+        log.error(&format!("realtime.authorize {node} {why}"));
+        Err(Unavailable)
+    }
+
+    /// The channels `caller` may read, in order.
+    pub(super) async fn readable(
+        &self,
+        caller: &Caller,
+        channels: Vec<ChannelSummary>,
+    ) -> Result<Vec<ChannelSummary>, Unavailable> {
+        let mut answers = stream::iter(channels)
+            .map(|summary| async move {
+                let access = self.access(caller, &summary.channel).await?;
+                Ok(access.read.then_some(summary))
+            })
+            .buffered(LIST_CONCURRENCY);
+        let mut kept = Vec::new();
+        while let Some(answer) = answers.next().await {
+            kept.extend(answer?);
+        }
+        Ok(kept)
+    }
+}
+
+/// `user:<subject>[:...]` is that user's alone and `tenant:<id>[:...]` that tenant's members'
+/// alone; any other name has no owner.
+fn owns(caller: &Caller, channel: &str) -> bool {
+    let owner = |prefix: &str| {
+        channel
+            .strip_prefix(prefix)
+            .map(|rest| rest.split(':').next().unwrap_or_default())
+    };
+    let who = caller.principal.as_ref();
+    if let Some(user) = owner("user:") {
+        return !user.is_empty() && who.is_some_and(|p| p.subject == user);
+    }
+    if let Some(tenant) = owner("tenant:") {
+        return !tenant.is_empty() && who.is_some_and(|p| p.tenant_id.as_deref() == Some(tenant));
+    }
+    true
+}
+
+/// What the node reads of the caller; null when nobody is signed in.
+fn caller_json(caller: &Caller) -> Value {
+    let Some(who) = &caller.principal else {
+        return Value::Null;
+    };
+    let mut out = json!({ "subject": who.subject, "roles": who.roles, "scopes": who.scopes });
+    if let Some(tenant) = &who.tenant_id {
+        out["tenantId"] = json!(tenant);
+    }
+    out
+}
+
+/// An error about this caller or channel (one the node declares, or an input it does not take, as
+/// an anonymous caller's null), not about the check itself.
+const fn refuses(err: &BlokError) -> bool {
+    !err.retryable
+        && matches!(
+            err.category,
+            ErrorCategory::Data
+                | ErrorCategory::Validation
+                | ErrorCategory::Permission
+                | ErrorCategory::NotFound
+                | ErrorCategory::Conflict
+        )
+}

@@ -11,6 +11,33 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.16] — 2026-12-22
+
+Who may read and write each realtime channel is now the app's own rule, a repeated signal is never given to a later
+run of its key, and a server of your own deletes the images it no longer needs.
+
+### Fixed
+
+- **A signal sent again by run key is never given to a later run of the key (BLOK-227).** When the run that took it
+  had ended and another held the key, the repeated signal was stored again, in the new run. The answer now names
+  the run that took it first.
+
+### Added
+
+- **A server of your own deletes the app images no release needs any more (CLOUD-243).** The control plane
+  names the images to keep (`keepImages` in the host's config: each app's 10 newest and the one it runs),
+  and the agent deletes the others it built or copied, and nameless build leftovers older than a week.
+  With a control plane that sends no `keepImages`, it deletes none.
+- **The app decides who may use a realtime channel (BLOK-233).** blok.json `"realtime": { "authorize": { "page:":
+  "pages/channel@1" } }` gives the channels of a prefix to a node that gets `{ channel, caller }`, only reads, and
+  returns `{ read, write }`. It holds for WebSocket, SSE, publish, presence and the list of channels; without a
+  rule they stay open as before. New guide: `docs/guides/realtime.md`.
+
+### Upgrade
+
+- An `Idempotency-Key` sent with `POST /__blok/api/keys/:key/signals/:name` counts over every run of that key, not
+  one run: a sender that repeats a fixed value (`approve`) for each new run must send a new one per event.
+
 ## [3.0.0-beta.15] — 2026-12-22
 
 BLOK Cloud on servers you own: a command or an app's `VOLUME` cannot fill the disk, and apps come back
@@ -2158,7 +2185,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.15...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.16...HEAD
+[3.0.0-beta.16]: https://github.com/well-prado/blok/compare/v3.0.0-beta.15...v3.0.0-beta.16
 [3.0.0-beta.15]: https://github.com/well-prado/blok/compare/v3.0.0-beta.14...v3.0.0-beta.15
 [3.0.0-beta.14]: https://github.com/well-prado/blok/compare/v3.0.0-beta.13...v3.0.0-beta.14
 [3.0.0-beta.13]: https://github.com/well-prado/blok/compare/v3.0.0-beta.12...v3.0.0-beta.13

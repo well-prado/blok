@@ -69,6 +69,8 @@ struct State {
     certs: HashMap<String, (u64, EdgeCert)>,
     edge_applied: Option<(EdgeConfig, Vec<(String, u64)>)>,
     mesh_applied: Option<(Option<WireguardConfig>, Option<FirewallConfig>)>,
+    /// What the last deletion of old images kept.
+    images_kept: Option<BTreeSet<String>>,
     generation: u64,
     errors: Vec<String>,
     /// The control plane did not answer in this pass: the rest of it does not wait for it again.
@@ -169,6 +171,21 @@ impl Reconciler {
         }
     }
 
+    /// Deletes the app images this config no longer needs, once per config; not in a pass where
+    /// something failed, which may still need one of them.
+    async fn remove_images(&self, st: &mut State, cfg: &HostConfig, errors: &mut Vec<String>) {
+        let Some(keep) = cfg.images_in_use() else {
+            return;
+        };
+        if !errors.is_empty() || st.images_kept.as_ref() == Some(&keep) {
+            return;
+        }
+        match self.runtime.remove_images(&keep).await {
+            Ok(()) => st.images_kept = Some(keep),
+            Err(e) => errors.push(format!("old images: {e}")),
+        }
+    }
+
     /// The runtime (log requests read it).
     pub fn runtime(&self) -> &Arc<dyn Runtime> {
         &self.runtime
@@ -187,6 +204,7 @@ impl Reconciler {
         self.drain(&mut st, cfg, &mut errors).await;
         self.remove_absent(&mut st, cfg, &mut errors).await;
         self.retain_saved(cfg, &mut errors);
+        self.remove_images(&mut st, cfg, &mut errors).await;
         if st.generation != cfg.generation {
             note(&format!("applied generation {}", cfg.generation));
         }

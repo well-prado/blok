@@ -38,6 +38,7 @@ const GUIDES: &[&str] = &[
     "objects",
     "oidc-provider",
     "query-builders",
+    "realtime",
     "studio-dashboards",
 ];
 
@@ -311,6 +312,7 @@ guide_tests! {
     guide_objects => "objects",
     guide_oidc_provider => "oidc-provider",
     guide_query_builders => "query-builders",
+    guide_realtime => "realtime",
     guide_studio_dashboards => "studio-dashboards",
 }
 

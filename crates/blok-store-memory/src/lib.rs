@@ -405,45 +405,38 @@ impl RunJournal for MemoryStore {
         at_ms: u64,
     ) -> Result<String, BlokError> {
         let mut st = self.write()?;
-        let found = st
+        // The run that took this signal before, open or ended (BLOK-224), by key the newest run of
+        // the key that holds it (BLOK-225): a later run never gets it (BLOK-227).
+        let known = st
+            .runs
+            .values()
+            .filter(|run| {
+                target.names(run)
+                    && st
+                        .signals
+                        .contains_key(&(run.run_id.clone(), dedupe_key.to_owned()))
+            })
+            .max_by_key(|run| (run.created_at_ms, &run.run_id));
+        if let Some(run) = known {
+            return Ok(run.run_id.clone());
+        }
+        let run = st
             .runs
             .values_mut()
-            .find(|run| is_open(run) && target.names(run));
-        let Some(run) = found else {
-            // A signal the run took before it ended, sent again: it was taken (BLOK-224), by key
-            // by the newest run of the key that holds it (BLOK-225).
-            return st
-                .runs
-                .values()
-                .filter(|run| {
-                    target.names(run)
-                        && st
-                            .signals
-                            .contains_key(&(run.run_id.clone(), dedupe_key.to_owned()))
-                })
-                .max_by_key(|run| (run.created_at_ms, &run.run_id))
-                .map(|run| run.run_id.clone())
-                .ok_or_else(|| target.not_found());
-        };
-        let run_id = run.run_id.clone();
-        let fresh = !st
-            .signals
-            .contains_key(&(run_id.clone(), dedupe_key.to_owned()));
-        if fresh {
-            if let Some(run) = st.runs.get_mut(&run_id)
-                && run.status == RunStatus::Waiting
-            {
-                run.lease.next_at_ms = Some(at_ms);
-            }
-            let signal = StoredSignal {
-                name: name.to_owned(),
-                payload: payload.clone(),
-                at_ms,
-                taken_by: None,
-            };
-            st.signals
-                .insert((run_id.clone(), dedupe_key.to_owned()), signal);
+            .find(|run| is_open(run) && target.names(run))
+            .ok_or_else(|| target.not_found())?;
+        if run.status == RunStatus::Waiting {
+            run.lease.next_at_ms = Some(at_ms);
         }
+        let run_id = run.run_id.clone();
+        let signal = StoredSignal {
+            name: name.to_owned(),
+            payload: payload.clone(),
+            at_ms,
+            taken_by: None,
+        };
+        st.signals
+            .insert((run_id.clone(), dedupe_key.to_owned()), signal);
         Ok(run_id)
     }
 
