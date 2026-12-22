@@ -11,6 +11,21 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Changed
+
+- **`blokctl cloud deploy` and `cloud logs` go through the panel unless `--direct` (BLOK-234).** Without a sign-in,
+  `deploy` took the operator's path and asked for `az login`, also in CI with `BLOK_CLOUD_TOKEN`, and `logs` always
+  did. Now both use the session or the token, and without either they say to run `blokctl cloud login`.
+
+### Fixed
+
+- `blokctl doctor --reuse` counts a node that a trigger's `auth.verify` or blok.json `realtime.authorize` names as used
+  (BLOK-235).
+
+### Upgrade
+
+- An install's operator who deploys with `az login`, not the panel, adds `--direct` to `cloud deploy` and `cloud logs`.
+
 ## [3.0.0-beta.16] — 2026-12-22
 
 Who may read and write each realtime channel is now the app's own rule, a repeated signal is never given to a later

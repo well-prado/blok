@@ -100,7 +100,7 @@ Options every command takes:
 - [`blokctl agent`](#blokctl-agent): BLOK Cloud host agent (`agent enroll` with the token on stdin, `agent run`): keeps this machine's config and runs its instances, edge and mesh
   - [`blokctl agent enroll`](#blokctl-agent-enroll): Enroll this host with the control plane. Reads the one-time enrollment token (`bke_…`) from stdin
   - [`blokctl agent run`](#blokctl-agent-run): Run the agent: heartbeat, ledger, reconciler, edge, mesh and the mTLS peer API
-- [`blokctl cloud`](#blokctl-cloud): BLOK Cloud: deploy this project to a live URL. Signed in (`blokctl cloud login`), the panel builds and releases it under your account; else (or with `--direct`) it uses `az login` and the install profile `~/.blokcloud/<BLOK_CLOUD_PROFILE>.secret.json`
+- [`blokctl cloud`](#blokctl-cloud): BLOK Cloud: deploy this project to a live URL. `blokctl cloud login` first: the panel builds and releases it under your account. Only an install's operator uses `--direct`, with `az login` and the profile `~/.blokcloud/<BLOK_CLOUD_PROFILE>.secret.json`
   - [`blokctl cloud deploy`](#blokctl-cloud-deploy): Build the image in ACR, give the app its database, and create or update its container app
   - [`blokctl cloud login`](#blokctl-cloud-login): Sign the CLI in to a BLOK Cloud panel (opens the browser to approve a code, like `vercel login`); deploys then go through your account
   - [`blokctl cloud logout`](#blokctl-cloud-logout): Sign the CLI out of BLOK Cloud (ends the session in the panel too)
@@ -1259,7 +1259,7 @@ blokctl agent run [OPTIONS]
 
 ## blokctl cloud
 
-BLOK Cloud: deploy this project to a live URL. Signed in (`blokctl cloud login`), the panel builds and releases it under your account; else (or with `--direct`) it uses `az login` and the install profile `~/.blokcloud/<BLOK_CLOUD_PROFILE>.secret.json`
+BLOK Cloud: deploy this project to a live URL. `blokctl cloud login` first: the panel builds and releases it under your account. Only an install's operator uses `--direct`, with `az login` and the profile `~/.blokcloud/<BLOK_CLOUD_PROFILE>.secret.json`
 
 ```text
 blokctl cloud [OPTIONS] <COMMAND>
@@ -1282,7 +1282,7 @@ blokctl cloud deploy [OPTIONS]
 | `--local-docker` | Build with the local Docker and push, instead of ACR Tasks. |
 | `--connections <CONNECTIONS>` | The app's S10 connections in BLOK Cloud, shaped like `.blok/connections.secret.json` (default: `.blok/connections.cloud.secret.json` when present). Sent as one ACA secret. |
 | `--env <NAME=VALUE>` | A plain environment variable, `NAME=VALUE` (repeatable; secrets go in `--connections`) |
-| `--direct` | Deploy with your own `az login` and install profile, outside the panel (v0), even when signed in. |
+| `--direct` | Deploy with your own `az login` and install profile, outside the panel (v0) |
 
 ## blokctl cloud login
 
@@ -1709,7 +1709,8 @@ blokctl cloud logs [OPTIONS]
 | Argument | Description |
 | --- | --- |
 | `-f, --follow` | Keep streaming new lines. |
-| `--name <NAME>` | Container app name (defaults to the slug of `blok.json` `name`) |
+| `--name <NAME>` | The project's name in the panel (defaults to the slug of `blok.json` `name`) |
+| `--direct` | Read them with your own `az login` and install profile, outside the panel (v0) |
 
 ## blokctl obs
 

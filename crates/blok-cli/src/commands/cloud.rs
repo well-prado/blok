@@ -91,7 +91,7 @@ pub struct CloudDeployOptions {
     pub connections: Option<PathBuf>,
     /// Plain `--env NAME=VALUE` values.
     pub env: Vec<String>,
-    /// Deploy with the operator's own `az login`, outside the panel (v0), even when signed in.
+    /// Deploy with the operator's own `az login`, outside the panel (v0).
     pub direct: bool,
 }
 
@@ -178,7 +178,8 @@ pub async fn cmd_cloud_deploy(
     if !verdict.ok {
         return Err(crate::commands::cloud_verify::not_a_blok_app(&verdict));
     }
-    if !opts.direct && cloud_api::load_session()?.is_some() {
+    if !opts.direct {
+        cloud_api::require_sign_in()?;
         return deploy_through_panel(project_dir, opts).await;
     }
     if opts.region.is_some() {
@@ -190,7 +191,7 @@ pub async fn cmd_cloud_deploy(
     deploy_direct(project_dir, opts).await
 }
 
-/// Signed in (`blokctl cloud login`): the panel builds and releases the folder as the person's
+/// Signed in (`blokctl cloud login`, or `BLOK_CLOUD_TOKEN`): the panel builds and releases the folder as the person's
 /// project, so it shows the app, every deploy and its logs.
 async fn deploy_through_panel(
     project_dir: &Path,
@@ -325,13 +326,24 @@ async fn deploy_direct(project_dir: &Path, opts: &CloudDeployOptions) -> Result<
     ))
 }
 
-/// `blokctl cloud logs [-f]`: the app's console logs, through `az containerapp logs show`.
-pub fn cmd_cloud_logs(
+/// `blokctl cloud logs [-f]`: the app's console logs, read from the panel; with `--direct`,
+/// through the operator's own `az containerapp logs show`.
+pub async fn cmd_cloud_logs(
     project_dir: &Path,
     name: Option<&str>,
     follow: bool,
+    direct: bool,
 ) -> Result<String, BlokError> {
     let app = app_name(project_dir, name)?;
+    if direct {
+        return logs_direct(&app, follow);
+    }
+    let mut api = cloud_api::Api::signed_in().await?;
+    cloud_api::print_logs(&mut api, &app, follow, |line| println!("{line}")).await?;
+    Ok(String::new())
+}
+
+fn logs_direct(app: &str, follow: bool) -> Result<String, BlokError> {
     let install = Install::from_profile(&SecretsFile::load()?.doc)?;
     let follow = if follow { "true" } else { "false" };
     let args = [
@@ -339,7 +351,7 @@ pub fn cmd_cloud_logs(
         "logs",
         "show",
         "--name",
-        &app,
+        app,
         "--resource-group",
         &install.apps_group,
         "--type",

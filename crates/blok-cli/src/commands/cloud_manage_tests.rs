@@ -25,6 +25,10 @@ fn answer(method: &Method, path: &str) -> Value {
             "y": "T-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU"
         }}),
         ("PATCH", "/v1/projects/prj_1/pending") => json!({ "project_id": "prj_1", "env": [] }),
+        ("GET", "/v1/projects/prj_1/logs") => json!({ "lines": [
+            { "t": "2026-12-22T10:00:00Z", "level": "info", "source": "stdout", "text": "one" },
+            { "t": "2026-12-22T10:00:01Z", "level": "info", "source": "stderr", "text": "two" }
+        ], "next": "2026-12-22T10:00:01Z" }),
         ("POST", "/v1/projects/prj_1/deploys") => json!({ "deploy_id": "dep_44", "n": 44 }),
         _ => json!({}),
     }
@@ -53,6 +57,17 @@ async fn panel() -> (Api, Seen) {
 
 fn calls(seen: &Seen) -> Vec<(String, Value)> {
     seen.lock().map(|s| s.clone()).unwrap_or_default()
+}
+
+#[tokio::test]
+async fn logs_come_from_the_panel() {
+    let (mut api, seen) = panel().await;
+    let mut lines = Vec::new();
+    super::super::cloud_api::print_logs(&mut api, "forge", false, |l| lines.push(l.to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(lines, ["one", "two"]);
+    assert_eq!(calls(&seen)[1].0, "GET /v1/projects/prj_1/logs?after=");
 }
 
 #[tokio::test]
