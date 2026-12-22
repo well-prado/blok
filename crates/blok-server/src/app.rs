@@ -29,7 +29,7 @@ use serde_json::json;
 
 use crate::metrics::{PrometheusMetricsRegistry, metrics_router};
 use crate::operator::{self, OperatorGuard, Secret};
-use crate::realtime::{RealtimeHub, RealtimeRouterConfig, realtime_router};
+use crate::realtime::{ChannelRules, RealtimeHub, RealtimeRouterConfig, realtime_router};
 use crate::studio_api::static_ui::serve_public_spa;
 use crate::studio_api::{StudioState, studio_router};
 
@@ -44,6 +44,8 @@ pub struct ServerConfig {
     pub enable_mcp: bool,
     pub enable_realtime: bool,
     pub realtime_require_auth: bool,
+    /// The node that decides who may use the channels of a prefix (blok.json `realtime.authorize`).
+    pub realtime_authorize: BTreeMap<String, String>,
     pub enforce_runtime_readiness: bool,
     /// Production: `/metrics` and `/openapi.json` answer only an operator (see `operator.rs`).
     pub operator_endpoints_require_auth: bool,
@@ -81,6 +83,7 @@ impl Default for ServerConfig {
             enable_mcp: true,
             enable_realtime: true,
             realtime_require_auth: false,
+            realtime_authorize: BTreeMap::new(),
             enforce_runtime_readiness: true,
             operator_endpoints_require_auth: false,
             public_openapi: false,
@@ -582,6 +585,10 @@ impl BlokServerBuilder {
             hub: Arc::clone(&self.realtime_hub),
             authenticator: self.authenticator.clone(),
             require_auth: self.config.realtime_require_auth,
+            rules: ChannelRules::new(
+                Arc::clone(&self.engine),
+                self.config.realtime_authorize.clone(),
+            ),
         })))
     }
 

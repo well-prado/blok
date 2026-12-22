@@ -262,7 +262,8 @@ pub struct BlokProjectConfig {
     /// `{ "asaas": { "limit": 25000, "per": "12h" } }`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub budgets: BTreeMap<String, ConnectionBudget>,
-    /// `"realtime": { "backplane": "postgres" }`: rooms that reach every replica (BLOK-137).
+    /// `"realtime": { "backplane": "postgres", "authorize": { "page:": "pages/channel@1" } }`:
+    /// rooms that reach every replica (BLOK-137) and who may use them (BLOK-233).
     #[serde(default, skip_serializing_if = "ProjectRealtimeConfig::is_empty")]
     pub realtime: ProjectRealtimeConfig,
     /// `"edge"`: `blokctl serve` listens on :443 and :80 in front of the app (P1-7), kept as
@@ -316,11 +317,14 @@ pub enum IsolationMode {
 pub struct ProjectRealtimeConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backplane: Option<RealtimeBackplaneKind>,
+    /// Channel prefix to the id of the node that decides who may use those channels (BLOK-233).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub authorize: BTreeMap<String, String>,
 }
 
 impl ProjectRealtimeConfig {
     pub fn is_empty(&self) -> bool {
-        self.backplane.is_none()
+        self.backplane.is_none() && self.authorize.is_empty()
     }
 }
 

@@ -18,7 +18,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 
-use super::{PresenceGuard, RealtimeEvent, RealtimeHub};
+use super::access::{Access, Caller, ChannelRules, Unavailable};
+use super::{RealtimeEvent, RealtimeHub};
 
 /// Configuration for the mounted `/__blok/realtime/*` router.
 #[derive(Clone)]
@@ -26,6 +27,8 @@ pub struct RealtimeRouterConfig {
     pub hub: Arc<RealtimeHub>,
     pub authenticator: Option<Arc<dyn Authenticator>>,
     pub require_auth: bool,
+    /// Who may use which channel (blok.json `realtime.authorize`).
+    pub rules: ChannelRules,
 }
 
 impl std::fmt::Debug for RealtimeRouterConfig {
@@ -116,59 +119,47 @@ fn cross_site() -> Response {
     (StatusCode::FORBIDDEN, axum::Json(body)).into_response()
 }
 
-/// Who is on the other end: the signed-in principal's subject and tenant, or an anonymous name.
-#[derive(Debug, Clone)]
-struct Caller {
-    subject: String,
-    tenant: Option<String>,
-    signed_in: bool,
-    operator: bool,
+fn forbidden(message: &str) -> Response {
+    let body = json!({ "error": "forbidden_channel", "message": message });
+    (StatusCode::FORBIDDEN, Json(body)).into_response()
 }
 
-/// Private channels: `user:<subject>[:...]` is that user's alone, `tenant:<id>[:...]` that
-/// tenant's members' alone (an operator with `blok:studio` reaches both); any other name is open
-/// to every caller the realtime routes let in, as before.
-fn may_use(caller: &Caller, channel: &str) -> bool {
-    let owner = |prefix: &str| {
-        channel
-            .strip_prefix(prefix)
-            .map(|rest| rest.split(':').next().unwrap_or_default())
-    };
-    if caller.operator {
-        return true;
-    }
-    if let Some(user) = owner("user:") {
-        return caller.signed_in && !user.is_empty() && caller.subject == user;
-    }
-    if let Some(tenant) = owner("tenant:") {
-        return caller.signed_in && !tenant.is_empty() && caller.tenant.as_deref() == Some(tenant);
-    }
-    true
+/// The app's channel rule did not answer: nobody gets in on a guess.
+fn rule_unavailable() -> Response {
+    let message = "The channel's access could not be checked. Try again.";
+    let body = json!({ "error": "authorization_unavailable", "message": message });
+    (StatusCode::SERVICE_UNAVAILABLE, Json(body)).into_response()
 }
 
-fn not_yours() -> Response {
-    (
-        StatusCode::FORBIDDEN,
-        Json(json!({
-            "error": "forbidden_channel",
-            "message": "A user: or tenant: channel belongs to that user or tenant only.",
-        })),
-    )
-        .into_response()
-}
-
-/// [`resolve_caller`], then whether it may use `channel`.
+/// [`resolve_caller`], then what it may do in `channel`.
 async fn caller_for(
     cfg: &RealtimeRouterConfig,
     headers: &HeaderMap,
     query: &JoinQuery,
     channel: &str,
-) -> Result<Caller, Response> {
+) -> Result<(Caller, Access), Response> {
+    if !valid_channel(channel) {
+        return Err(bad_channel());
+    }
     let caller = resolve_caller(cfg, headers, query).await?;
-    if may_use(&caller, channel) {
-        Ok(caller)
+    match cfg.rules.access(&caller, channel).await {
+        Ok(access) => Ok((caller, access)),
+        Err(Unavailable) => Err(rule_unavailable()),
+    }
+}
+
+/// [`caller_for`] one that may read `channel`.
+async fn reader_of(
+    cfg: &RealtimeRouterConfig,
+    headers: &HeaderMap,
+    query: &JoinQuery,
+    channel: &str,
+) -> Result<(Caller, Access), Response> {
+    let (caller, access) = caller_for(cfg, headers, query, channel).await?;
+    if access.read {
+        Ok((caller, access))
     } else {
-        Err(not_yours())
+        Err(forbidden("This channel is not open to you."))
     }
 }
 
@@ -211,9 +202,8 @@ async fn resolve_caller(
                 let operator =
                     principal.has_all_scopes(&[crate::studio_api::STUDIO_SCOPE.to_owned()]);
                 return Ok(Caller {
-                    subject: principal.subject,
-                    tenant: principal.tenant_id,
-                    signed_in: true,
+                    subject: principal.subject.clone(),
+                    principal: Some(principal),
                     operator,
                 });
             }
@@ -225,8 +215,7 @@ async fn resolve_caller(
     }
     Ok(Caller {
         subject: short_name(query).unwrap_or_else(|| "anonymous".to_owned()),
-        tenant: None,
-        signed_in: false,
+        principal: None,
         operator: false,
     })
 }
@@ -246,18 +235,15 @@ async fn ws_handler(
     headers: HeaderMap,
     State(cfg): State<Arc<RealtimeRouterConfig>>,
 ) -> Response {
-    if !valid_channel(&channel) {
-        return bad_channel();
-    }
-    let subject = match caller_for(&cfg, &headers, &query, &channel).await {
-        Ok(caller) => caller.subject,
+    let (subject, access) = match reader_of(&cfg, &headers, &query, &channel).await {
+        Ok((caller, access)) => (caller.subject, access),
         Err(resp) => return resp,
     };
     let meta = initial_meta(&query);
     let hub = Arc::clone(&cfg.hub);
     ws.max_message_size(MAX_WS_MESSAGE_BYTES)
         .max_frame_size(MAX_WS_MESSAGE_BYTES)
-        .on_upgrade(move |socket| drive_ws(socket, hub, channel, subject, meta))
+        .on_upgrade(move |socket| drive_ws(socket, hub, channel, subject, access, meta))
 }
 
 async fn drive_ws(
@@ -265,6 +251,7 @@ async fn drive_ws(
     hub: Arc<RealtimeHub>,
     channel: String,
     subject: String,
+    access: Access,
     meta: Value,
 ) {
     let (member, roster, mut rx, guard) = hub.join(&channel, subject.clone(), meta);
@@ -279,6 +266,13 @@ async fn drive_ws(
     {
         return;
     }
+    let room = Seat {
+        hub,
+        channel,
+        subject,
+        client_id: guard.client_id().to_owned(),
+        access,
+    };
 
     loop {
         tokio::select! {
@@ -290,7 +284,7 @@ async fn drive_ws(
             inbound = socket.recv() => {
                 match inbound {
                     Some(Ok(msg)) => {
-                        if !handle_ws_message(&mut socket, &hub, &channel, &subject, &guard, msg).await {
+                        if !handle_ws_message(&mut socket, &room, msg).await {
                             break;
                         }
                     }
@@ -315,63 +309,59 @@ async fn forward_broadcast(socket: &mut WebSocket, recv: Result<RealtimeEvent, R
     }
 }
 
-async fn handle_ws_message(
-    socket: &mut WebSocket,
-    hub: &RealtimeHub,
-    channel: &str,
-    subject: &str,
-    guard: &PresenceGuard,
-    msg: Message,
-) -> bool {
+/// A connected member's room and what it may do there.
+struct Seat {
+    hub: Arc<RealtimeHub>,
+    channel: String,
+    subject: String,
+    client_id: String,
+    access: Access,
+}
+
+impl Seat {
+    fn publish(&self, event: String, payload: Value) {
+        let from = Some(self.client_id.clone());
+        self.hub
+            .publish(&self.channel, event, self.subject.clone(), from, payload);
+    }
+}
+
+async fn handle_ws_message(socket: &mut WebSocket, room: &Seat, msg: Message) -> bool {
     match msg {
-        Message::Text(text) => {
-            dispatch_text_frame(socket, hub, channel, subject, guard.client_id(), &text).await
-        }
+        Message::Text(text) => dispatch_text_frame(socket, room, &text).await,
         Message::Ping(bytes) => socket.send(Message::Pong(bytes)).await.is_ok(),
         Message::Close(_) => false,
         Message::Binary(_) | Message::Pong(_) => true,
     }
 }
 
-async fn dispatch_text_frame(
-    socket: &mut WebSocket,
-    hub: &RealtimeHub,
-    channel: &str,
-    subject: &str,
-    client_id: &str,
-    text: &str,
-) -> bool {
-    if let Ok(frame) = serde_json::from_str::<InboundWsFrame>(text) {
-        match frame {
-            InboundWsFrame::Presence { meta } => {
-                hub.update_presence(channel, client_id, meta);
-            }
-            InboundWsFrame::Publish { event, payload } => {
-                hub.publish(
-                    channel,
-                    event,
-                    subject.to_owned(),
-                    Some(client_id.to_owned()),
-                    payload,
-                );
-            }
-            InboundWsFrame::Ping => {
-                let pong = json!({ "event": "pong" }).to_string();
-                return socket.send(Message::Text(pong)).await.is_ok();
-            }
+/// Any text that is not a frame of ours is published as a `message`.
+fn inbound_frame(text: &str) -> InboundWsFrame {
+    serde_json::from_str(text).unwrap_or_else(|_| InboundWsFrame::Publish {
+        event: default_event(),
+        payload: serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_owned())),
+    })
+}
+
+async fn dispatch_text_frame(socket: &mut WebSocket, room: &Seat, text: &str) -> bool {
+    let answer = match inbound_frame(text) {
+        InboundWsFrame::Presence { meta } => {
+            room.hub
+                .update_presence(&room.channel, &room.client_id, meta);
+            return true;
         }
-    } else {
-        let payload =
-            serde_json::from_str::<Value>(text).unwrap_or_else(|_| Value::String(text.to_owned()));
-        hub.publish(
-            channel,
-            "message",
-            subject.to_owned(),
-            Some(client_id.to_owned()),
-            payload,
-        );
-    }
-    true
+        InboundWsFrame::Publish { event, payload } if room.access.write => {
+            room.publish(event, payload);
+            return true;
+        }
+        InboundWsFrame::Publish { .. } => json!({
+            "event": "error",
+            "error": "forbidden_channel",
+            "message": "You may not publish to this channel.",
+        }),
+        InboundWsFrame::Ping => json!({ "event": "pong" }),
+    };
+    socket.send(Message::Text(answer.to_string())).await.is_ok()
 }
 
 async fn sse_handler(
@@ -380,11 +370,8 @@ async fn sse_handler(
     headers: HeaderMap,
     State(cfg): State<Arc<RealtimeRouterConfig>>,
 ) -> Response {
-    if !valid_channel(&channel) {
-        return bad_channel();
-    }
-    let subject = match caller_for(&cfg, &headers, &query, &channel).await {
-        Ok(caller) => caller.subject,
+    let subject = match reader_of(&cfg, &headers, &query, &channel).await {
+        Ok((caller, _)) => caller.subject,
         Err(resp) => return resp,
     };
     let meta = initial_meta(&query);
@@ -432,11 +419,9 @@ async fn publish_handler(
     State(cfg): State<Arc<RealtimeRouterConfig>>,
     Json(body): Json<PublishBody>,
 ) -> Response {
-    if !valid_channel(&channel) {
-        return bad_channel();
-    }
     let subject = match caller_for(&cfg, &headers, &query, &channel).await {
-        Ok(caller) => caller.subject,
+        Ok((caller, access)) if access.write => caller.subject,
+        Ok(_) => return forbidden("You may not publish to this channel."),
         Err(resp) => return resp,
     };
     let delivered = cfg
@@ -455,7 +440,7 @@ async fn presence_handler(
     headers: HeaderMap,
     State(cfg): State<Arc<RealtimeRouterConfig>>,
 ) -> Response {
-    if let Err(resp) = caller_for(&cfg, &headers, &query, &channel).await {
+    if let Err(resp) = reader_of(&cfg, &headers, &query, &channel).await {
         return resp;
     }
     let members = cfg.hub.presence(&channel);
@@ -471,9 +456,10 @@ async fn channels_handler(
         Ok(caller) => caller,
         Err(resp) => return resp,
     };
-    let mut channels = cfg.hub.channels();
-    channels.retain(|c| may_use(&caller, &c.channel));
-    Json(json!({ "channels": channels })).into_response()
+    match cfg.rules.readable(&caller, cfg.hub.channels()).await {
+        Ok(channels) => Json(json!({ "channels": channels })).into_response(),
+        Err(Unavailable) => rule_unavailable(),
+    }
 }
 
 fn initial_meta(query: &JoinQuery) -> Value {

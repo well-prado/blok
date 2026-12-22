@@ -33,7 +33,7 @@ pub use capability::{
 };
 pub use checker::{
     CheckResult, MAX_NESTED_WORKFLOW_CALLS, NodeShape, Recheck, ShapeParts, WorkflowShape,
-    check_workflow, check_workflows, recheck_workflows,
+    check_workflow, check_workflows, recheck_workflows, unfit_channel_rule,
 };
 pub use contract::{
     AuthMode, AuthPolicy, ConnectionRequirement, DB_READ, DB_TOUCH, KV_READ, NodeContract,

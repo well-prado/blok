@@ -547,6 +547,14 @@
           "additionalProperties": false,
           "description": "The realtime rooms (/__blok/realtime/*).",
           "properties": {
+            "authorize": {
+              "additionalProperties": {
+                "description": "The id of a node called with { channel, caller } (caller: { subject, tenantId?, roles, scopes }, null when nobody is signed in) that only reads and returns { read, write }: read joins the channel, sees its presence and lists it; write publishes to it.",
+                "type": "string"
+              },
+              "description": "Who may use a channel, by the prefix of its name (the longest that fits decides): { \"page:\": \"pages/channel@1\" }. A channel no prefix fits is open to every caller; a user: or tenant: channel stays its owner's alone.",
+              "type": "object"
+            },
             "backplane": {
               "description": "How rooms reach other replicas: local (default) keeps each replica's events to itself; postgres sends them through the project database's LISTEN/NOTIFY (an event of 8000 bytes or more stays local), so a message published on one replica reaches every replica's subscribers (BLOK-137).",
               "enum": [

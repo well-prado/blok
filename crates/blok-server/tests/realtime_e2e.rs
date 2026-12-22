@@ -11,7 +11,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use blok_engine::EngineBuilder;
+use async_trait::async_trait;
+use blok_domain::{BlokError, JsonSchema, NodeContract};
+use blok_engine::{Engine, EngineBuilder, NodeContext, NodeHandler};
 use blok_http::JwtHs256Authenticator;
 use blok_server::{BlokServerBuilder, ServerConfig};
 use futures::{SinkExt as _, StreamExt as _};
@@ -22,6 +24,10 @@ use tokio_tungstenite::tungstenite::Message;
 
 async fn spawn_server(config: ServerConfig, secret: Option<&str>) -> String {
     let (engine, _) = EngineBuilder::new().build().unwrap();
+    spawn_with(engine, config, secret).await
+}
+
+async fn spawn_with(engine: Engine, config: ServerConfig, secret: Option<&str>) -> String {
     let mut builder =
         BlokServerBuilder::new(Arc::new(engine), vec![], BTreeMap::new()).config(config);
     if let Some(s) = secret {
@@ -331,4 +337,148 @@ async fn a_user_or_tenant_channel_is_its_owners_alone() {
         .await
         .unwrap();
     assert!(!listed.to_string().contains("usr_ana"), "{listed}");
+}
+
+/// `pages/channel@1`: `page:p1` is ana's to edit and gus's to read; `page:down` finds the database
+/// gone; anyone else is refused with an error it declares.
+struct PageRule(NodeContract);
+
+#[async_trait]
+impl NodeHandler for PageRule {
+    fn contract(&self) -> &NodeContract {
+        &self.0
+    }
+
+    async fn run(&self, input: Value, _ctx: &NodeContext) -> Result<Value, BlokError> {
+        let id = &self.0.id;
+        match (
+            input["channel"].as_str(),
+            input["caller"]["subject"].as_str(),
+        ) {
+            (Some("page:down"), _) => Err(BlokError::unexpected("the database is gone", id)),
+            (Some("page:p1"), Some("ana")) => Ok(json!({ "read": true, "write": true })),
+            (Some("page:p1"), Some("gus")) => Ok(json!({ "read": true, "write": false })),
+            (Some("page:p1"), _) => Err(BlokError::business("no_page", "No such page.", id)),
+            _ => Ok(json!({ "read": false, "write": false })),
+        }
+    }
+}
+
+/// A server whose `page:` channels [`PageRule`] decides, and `page:lost:` ones a node it lacks.
+async fn spawn_with_page_rule(secret: &str, require_auth: bool) -> String {
+    let flag = || JsonSchema::kind("boolean");
+    let props = BTreeMap::from([("read".to_owned(), flag()), ("write".to_owned(), flag())]);
+    let mut contract = NodeContract::new(
+        "pages/channel@1",
+        JsonSchema::kind("object"),
+        JsonSchema::object(props, vec!["read".to_owned(), "write".to_owned()]).closed(),
+    );
+    contract.errors = vec!["no_page".to_owned()];
+    let (engine, _) = EngineBuilder::new()
+        .node(Arc::new(PageRule(contract)))
+        .build()
+        .unwrap();
+    let config = ServerConfig {
+        enable_studio: false,
+        enable_mcp: false,
+        realtime_require_auth: require_auth,
+        realtime_authorize: BTreeMap::from([
+            ("page:".to_owned(), "pages/channel@1".to_owned()),
+            ("page:lost:".to_owned(), "pages/none@1".to_owned()),
+            ("user:".to_owned(), "pages/channel@1".to_owned()),
+        ]),
+        enforce_runtime_readiness: false,
+        ..ServerConfig::default()
+    };
+    spawn_with(engine, config, Some(secret)).await
+}
+
+fn bearer(secret: &str, sub: &str) -> String {
+    let claims = json!({ "sub": sub, "exp": 4_102_444_800_i64 });
+    blok_http::sign_jwt_hs256(secret.as_bytes(), &claims)
+}
+
+#[tokio::test]
+async fn a_node_of_the_app_decides_who_reads_and_writes_a_channel() {
+    let secret = "realtime-test-hs256-secret";
+    let addr = spawn_with_page_rule(secret, true).await;
+    let base = format!("{addr}/__blok/realtime");
+    let (ana, gus, eve) = (
+        bearer(secret, "ana"),
+        bearer(secret, "gus"),
+        bearer(secret, "eve"),
+    );
+    let http = reqwest::Client::new();
+    let get = |path: &str, token: &str| {
+        let call = http.get(format!("http://{base}/{path}")).bearer_auth(token);
+        async move { call.send().await.unwrap() }
+    };
+
+    let (mut edits, _) = connect_async(format!("ws://{base}/ws/page:p1?token={ana}"))
+        .await
+        .unwrap();
+    assert_eq!(next_ws_json(&mut edits).await["event"], "presence.sync");
+    let (mut reads, _) = connect_async(format!("ws://{base}/ws/page:p1?token={gus}"))
+        .await
+        .unwrap();
+    assert_eq!(next_ws_json(&mut reads).await["event"], "presence.sync");
+    assert_eq!(next_ws_json(&mut edits).await["event"], "presence.join");
+
+    // A reader's publish is answered with an error and reaches nobody; the editor's reaches both.
+    for text in [
+        json!({ "type": "publish", "event": "edit", "payload": "gus" }).to_string(),
+        "plain text".to_owned(),
+    ] {
+        reads.send(Message::Text(text)).await.unwrap();
+        assert_eq!(next_ws_json(&mut reads).await["error"], "forbidden_channel");
+    }
+    let edit = json!({ "type": "publish", "event": "edit", "payload": "ana" });
+    edits.send(Message::Text(edit.to_string())).await.unwrap();
+    assert_eq!(next_ws_json(&mut edits).await["payload"], "ana");
+    assert_eq!(next_ws_json(&mut reads).await["payload"], "ana");
+
+    // The same rule on every other way in.
+    assert!(
+        connect_async(format!("ws://{base}/ws/page:p1?token={eve}"))
+            .await
+            .is_err()
+    );
+    for path in ["sse/page:p1", "presence/page:p1"] {
+        assert_eq!(get(path, &eve).await.status(), 403, "{path}");
+        assert_eq!(get(path, &gus).await.status(), 200, "{path}");
+    }
+    for (token, status) in [(&ana, 202), (&gus, 403), (&eve, 403)] {
+        let body = json!({ "event": "edit", "payload": 1 });
+        let sent = http
+            .post(format!("http://{base}/publish/page:p1"))
+            .bearer_auth(token)
+            .json(&body)
+            .send();
+        assert_eq!(sent.await.unwrap().status(), status);
+    }
+    let seen_by_gus = get("channels", &gus).await.text().await.unwrap();
+    assert!(seen_by_gus.contains("page:p1"), "{seen_by_gus}");
+    let seen_by_eve = get("channels", &eve).await.text().await.unwrap();
+    assert!(!seen_by_eve.contains("page:p1"), "{seen_by_eve}");
+
+    // The longest prefix decides, and a rule whose node is gone or fails lets nobody in.
+    assert!(
+        !get("presence/page:lost:1", &ana)
+            .await
+            .status()
+            .is_success()
+    );
+    assert_eq!(get("presence/page:down", &ana).await.status(), 503);
+    // A rule narrows an owner's channel (this node answers false for it), never opens another's.
+    assert_eq!(get("presence/user:ana", &ana).await.status(), 403);
+    assert_eq!(get("presence/user:ana", &eve).await.status(), 403);
+    assert_eq!(get("presence/lobby", &eve).await.status(), 200);
+}
+
+#[tokio::test]
+async fn a_channel_rule_sees_an_anonymous_caller_as_null() {
+    let addr = spawn_with_page_rule("realtime-test-hs256-secret", false).await;
+    // The name a visitor gives is not who they are.
+    let url = format!("http://{addr}/__blok/realtime/presence/page:p1?name=ana");
+    assert_eq!(reqwest::get(url).await.unwrap().status(), 403);
 }
