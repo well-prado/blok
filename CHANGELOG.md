@@ -27,6 +27,8 @@ instead of Caddy. It adds host migration 18, applied at the next boot.
 
 ### Added
 
+- **A response names the deploy that gave it (CLOUD-241).** With `BLOK_DEPLOY_ID` set, which BLOK Cloud does
+  on each release, every response of the app carries `x-blok-deploy`.
 - **`edge.json` for a machine with many apps (CLOUD-226).** `"skipBadCerts": true` leaves out a certificate that
   fails its checks and serves the rest, `"retryFor": "5s"` waits for an app that is starting again,
   `"upstreams": []` answers 503, `"responseTimeout"` sets the wait for an answer (a minute before), and
@@ -36,6 +38,11 @@ instead of Caddy. It adds host migration 18, applied at the next boot.
 
 ### Fixed
 
+- **`blokctl deploy init --target aws-lambda` writes a function that starts (BLOK-231).** Its template never passed
+  a database, and `serve` cannot open SQLite on a function's read-only disk, so it stopped at boot. The
+  template now asks for `DatabaseUrl`, keeps two connections per function and answers `/` too. CI runs the image
+  under AWS's emulator.
+- `fly.toml` of `blokctl deploy init` gives a stopping machine 30 s for the requests still running, not Fly's 5.
 - **Two methods of one path may name its parameters differently (BLOK-230).** `GET /p/:project/:id` beside
   `POST /p/:project/:item` passed `blokctl check` and then `serve` panicked at boot. Each route now reads its own names.
 - **A cold start on Cloud Run takes about 3 s instead of 10 (BLOK-229).** The `service.yaml` of `blokctl
