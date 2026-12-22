@@ -11,6 +11,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`BLOK_MAVEN_REPOSITORY` also serves `blokctl deps lock` for Java and Kotlin (BLOK-226).** Only the jars'
+  download used it: locking still asked Maven Central, which answers bursts with 429. A file Maven cannot get
+  is given up after 50 s instead of 6 minutes.
+
 ## [3.0.0-beta.14] — 2026-12-22
 
 BLOK Cloud on servers you own: each app on its own network with its own users, one-off commands, builds
