@@ -2,8 +2,9 @@
 //! runs wait for a `paid` signal, and each signal goes to the replica that did not start the run.
 //! The time from the signal's answer to the run's completion is measured with wake-ups off
 //! (`BLOK_PUSH_WAKE=0`: the workers only poll, every second) and on (the signal wakes this
-//! replica's claimer, and the host's trigger `NOTIFY blok_wake` wakes the other one). The numbers
-//! go to docs/benchmarks/engine-durable.md. Needs `initdb`/`pg_ctl` on PATH.
+//! replica's claimer, and the host's trigger `NOTIFY blok_wake` wakes the other one; polling every
+//! 10 s there, so a lost wake-up costs seconds and a slow machine does not). The numbers go to
+//! docs/benchmarks/engine-durable.md. Needs `initdb`/`pg_ctl` on PATH.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod resilience_common;
@@ -22,12 +23,14 @@ fn runs_wanted() -> usize {
         .unwrap_or(40)
 }
 
-/// Signal-to-completion times in ms, one run at a time, with `BLOK_PUSH_WAKE` set to `wake`.
-async fn measure(pg: &Pg, db: &Db, wake: &str) -> Vec<f64> {
+/// Signal-to-completion times in ms, one run at a time, with `BLOK_PUSH_WAKE` set to `wake`
+/// and the workers polling every `poll_ms`.
+async fn measure(pg: &Pg, db: &Db, wake: &str, poll_ms: &str) -> Vec<f64> {
     let dir = resilience_common::project(&format!("wake-{wake}"), &[]).await;
     let env = [("BLOK_PUSH_WAKE", wake)];
-    let a = Replica::start_with(&dir, &pg.url, PORTS[0], &env).await;
-    let b = Replica::start_with(&dir, &pg.url, PORTS[1], &env).await;
+    let args = ["--poll-ms", poll_ms];
+    let a = Replica::start_args(&dir, &pg.url, PORTS[0], &env, &args).await;
+    let b = Replica::start_args(&dir, &pg.url, PORTS[1], &env, &args).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     let prefix = format!("wake{wake}-{}", now_ms());
     let bearer = format!("Bearer {}", token());
@@ -81,8 +84,8 @@ async fn a_signal_resumes_its_run_without_waiting_for_the_poll() {
     let pg = Pg::init("pushwake");
     let db = Db::connect(&pg.url).await;
     db.create_charges().await;
-    let off = measure(&pg, &db, "0").await;
-    let on = measure(&pg, &db, "1").await;
+    let off = measure(&pg, &db, "0", "1000").await;
+    let on = measure(&pg, &db, "1", "10000").await;
     let line = |label: &str, v: &[f64]| {
         format!(
             "{label}: runs={} p50={:.1}ms p99={:.1}ms max={:.1}ms",
@@ -97,5 +100,7 @@ async fn a_signal_resumes_its_run_without_waiting_for_the_poll() {
     // Polling every second leaves a signalled run waiting half a second on average; a push wakes
     // it within the time a claim takes.
     assert!(percentile(&on, 50.0) < 150.0, "{}", line("push", &on));
-    assert!(percentile(&on, 99.0) < 400.0, "{}", line("push", &on));
+    // The slowest run too: a lost wake-up waits for the 10 s poll, a busy CI runner stalls for less
+    // (440 ms seen, BLOK-239).
+    assert!(percentile(&on, 100.0) < 2000.0, "{}", line("push", &on));
 }
