@@ -58,6 +58,8 @@ async fn make_legacy(store: &SqlStore) {
         "DROP TABLE blok_stream_records",
         "DROP TABLE blok_stream_offsets",
         "DROP INDEX blok_dispatch_ranked",
+        "DROP INDEX blok_dispatch_live",
+        "DROP INDEX blok_dispatch_completed",
         "DROP TABLE blok_dispatch_dead",
         "ALTER TABLE blok_dispatch DROP COLUMN priority",
         "ALTER TABLE blok_dispatch DROP COLUMN expires_at_ms",
@@ -121,7 +123,8 @@ async fn sqlite_records_each_host_migration_once() {
         { "scope": "host", "version": 16, "name": "outside_spans" },
         { "scope": "host", "version": 17, "name": "alerting" },
         { "scope": "host", "version": 18, "name": "signal_dedupe" },
-        { "scope": "host", "version": 19, "name": "fewer_run_index_writes" }
+        { "scope": "host", "version": 19, "name": "fewer_run_index_writes" },
+        { "scope": "host", "version": 20, "name": "live_queue_index" }
     ]);
     assert_eq!(host_migrations(&store).await, expected);
     store.migrate().await.unwrap();

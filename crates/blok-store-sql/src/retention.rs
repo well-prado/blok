@@ -394,8 +394,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        EXPIRED_IDEMPOTENCY, EXPIRED_KEYS, LEASE, LEASE_MS, OLD_OUTSIDE_SPANS, RetentionAges,
-        UNJOURNALED_TRACES, UNUSED_PLANS, finished_runs, old_traces,
+        COMPLETED_JOBS, EXPIRED_IDEMPOTENCY, EXPIRED_KEYS, LEASE, LEASE_MS, OLD_OUTSIDE_SPANS,
+        RetentionAges, UNJOURNALED_TRACES, UNUSED_PLANS, finished_runs, old_traces,
     };
     use crate::store::{SqlStore, now_ms};
 
@@ -483,6 +483,7 @@ mod tests {
             (old_traces().as_str(), "idx_blok_trace_runs_started"),
             (OLD_OUTSIDE_SPANS, "blok_trace_external_spans_age"),
             (UNUSED_PLANS, "blok_runs_plan"),
+            (COMPLETED_JOBS, "blok_dispatch_completed"),
             (EXPIRED_IDEMPOTENCY, "idx_blok_idempotency_exp"),
             (EXPIRED_KEYS[0], "blok_locks_expiry"),
             (EXPIRED_KEYS[1], "blok_limits_expiry"),

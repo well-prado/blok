@@ -241,6 +241,21 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
         statements: &[],
         postgres: FEWER_RUN_INDEX_WRITES,
     },
+    Migration {
+        version: 20,
+        name: "live_queue_index",
+        // BLOK-243: the FIFO claim reads the live jobs of a queue in order. By status it sorted the
+        // whole backlog at each claim, so a queue that fell behind never caught up. Jobs that ran
+        // are looked up by age alone, for retention.
+        statements: &[
+            "DROP INDEX IF EXISTS idx_blok_dispatch_queue",
+            "CREATE INDEX blok_dispatch_live ON blok_dispatch (queue, created_at_ms, id)
+                WHERE status <> 'completed'",
+            "CREATE INDEX blok_dispatch_completed ON blok_dispatch (created_at_ms)
+                WHERE status = 'completed'",
+        ],
+        postgres: &[],
+    },
 ];
 
 /// Version 19 (BLOK-242), on Postgres: two index entries a run wrote for nothing. What looks for
