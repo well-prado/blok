@@ -164,6 +164,11 @@ impl KvCapabilityLayer {
 
 #[async_trait]
 impl StepLayer for KvCapabilityLayer {
+    fn applies(&self, req: &StepCall) -> bool {
+        let effects = &req.contract.effects;
+        effects.iter().any(|e| e == KV_EFFECT || e == KV_READ)
+    }
+
     async fn call(&self, mut req: StepCall, next: Next<'_>) -> Result<StepOutcome, StepFailure> {
         let effects = &req.handler.contract().effects;
         if effects.iter().any(|e| e == KV_EFFECT) {
@@ -264,6 +269,7 @@ mod tests {
             let mut contract = blok_domain::NodeContract::new("t/kv@1", schema(), schema());
             contract.effects = effects.iter().map(|e| (*e).to_owned()).collect();
             let call = StepCall {
+                contract: Arc::new(contract.clone()),
                 handler: Arc::new(Probe(contract)),
                 input: json!({}),
                 options: crate::context::CallOptions::default(),

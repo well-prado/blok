@@ -970,6 +970,11 @@ pub struct TraceQuery {
 pub trait TraceStore: Send + Sync {
     async fn save_run(&self, run: &TraceRun) -> Result<(), BlokError>;
     async fn save_span(&self, span: &TraceSpan) -> Result<(), BlokError>;
+    /// Saves a run that was never journaled, with all its spans: nothing else is ever saved under
+    /// its id, so a store can write it at once, and may leave out some when they come too fast.
+    async fn save_whole_run(&self, run: TraceRun, spans: Vec<TraceSpan>) -> Result<(), BlokError> {
+        crate::run_trace::save_apart(self, &run, &spans).await
+    }
     async fn query_runs(&self, query: &TraceQuery) -> Result<Vec<TraceRun>, BlokError>;
     async fn get_spans(&self, run_id: &str) -> Result<Vec<TraceSpan>, BlokError>;
     /// Keeps spans an outside service sent (CLOUD-15); one already kept (same trace and span id)
@@ -1029,6 +1034,20 @@ pub const CODE_SQL_BUSY: &str = "sql_busy";
 /// fails the same way every time, so it is an answer (a route maps it, `400` or `409`), never a
 /// retry.
 pub const CODE_SQL_CONSTRAINT_FAILED: &str = "sql_constraint_failed";
+/// The database went away while a run's one commit was on its way (ADR 0059): it may have landed.
+pub const CODE_WRITE_OUTCOME_UNKNOWN: &str = "write_outcome_unknown";
+
+/// Marks `err` as a statement or commit whose answer never came, so it may have landed.
+#[must_use]
+pub fn lost_answer(err: BlokError) -> BlokError {
+    err.with_details(serde_json::json!({ "outcome": "unknown" }))
+}
+
+/// Whether a store marked `err` with [`lost_answer`].
+pub fn outcome_unknown(err: &BlokError) -> bool {
+    let details = err.extra.as_ref().and_then(|extra| extra.details.as_ref());
+    details.is_some_and(|details| details["outcome"] == "unknown")
+}
 /// A statement got a value it cannot take (SQLSTATE class 22: a day the calendar has not, a number
 /// out of range): the caller's input, never retried; a route maps it to 400.
 pub const CODE_SQL_INVALID_VALUE: &str = "sql_invalid_value";

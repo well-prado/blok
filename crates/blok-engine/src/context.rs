@@ -8,14 +8,14 @@ use blok_domain::{BlokError, JsonSchema, NodeContract, Principal};
 use crate::kv::KvStore;
 use crate::plan::RunPlan;
 use crate::ports::{Fence, Logger, SqlGateway};
-use crate::tx::TxBlock;
+use crate::tx::{OneCommit, TxBlock};
 
 /// Resolved credentials map scoped strictly to one step execution (`handle -> { field -> secret }`).
 pub type ResolvedConnections = BTreeMap<String, BTreeMap<String, String>>;
 
 /// Context passed into `NodeHandler::run`.
 pub struct NodeContext {
-    pub contract: NodeContract,
+    pub contract: Arc<NodeContract>,
     pub log: Arc<dyn Logger>,
     pub connections: ResolvedConnections,
     pub run_id: Option<String>,
@@ -59,9 +59,9 @@ impl std::fmt::Debug for NodeContext {
 }
 
 impl NodeContext {
-    pub fn new(contract: NodeContract, log: Arc<dyn Logger>) -> Self {
+    pub fn new(contract: impl Into<Arc<NodeContract>>, log: Arc<dyn Logger>) -> Self {
         Self {
-            contract,
+            contract: contract.into(),
             log,
             connections: BTreeMap::new(),
             run_id: None,
@@ -129,6 +129,11 @@ pub struct CallOptions {
     /// A call of a node on its own (`blokctl test`) whose `ctx.sql` writes commit or roll back
     /// with the call, as a durable step's do (ADR 0027 §4), without a journal.
     pub as_step: bool,
+    /// The caller waits for the answer and hears when the call fails (an http request): a run
+    /// whose one change is one commit on the project database then needs no journal (ADR 0059).
+    pub caller_waits: bool,
+    /// Set by the engine on such a run: whether its commit is behind.
+    pub one_commit: Option<OneCommit>,
     /// The run's attempt (ADR 0022) from 1, 0 when unknown; `RetryTimeoutLayer` turns it into the
     /// step's own attempt, which the handler sees as `NodeContext::attempt`.
     pub attempt: u32,

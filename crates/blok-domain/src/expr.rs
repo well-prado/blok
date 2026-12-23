@@ -11,30 +11,9 @@ use serde_json::{Map, Number, Value};
 use crate::error::BlokError;
 use crate::schema::{format_json_value, json_strict_eq};
 
-static TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
-    #[allow(clippy::expect_used)]
-    Regex::new(r"\$\$\{|\$\{([^}]*)\}").expect("static token regex is valid")
-});
-
-static PATH_RE: LazyLock<Regex> = LazyLock::new(|| {
-    #[allow(clippy::expect_used)]
-    Regex::new(r"^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$").expect("static path regex is valid")
-});
-
-static CONDITION_RE: LazyLock<Regex> = LazyLock::new(|| {
-    #[allow(clippy::expect_used)]
-    Regex::new(r"^\s*\$\{([^}]*)\}\s*(?:(==|!=|>=|<=|>|<)\s*(.+?))?\s*$")
-        .expect("static condition regex is valid")
-});
-
 static NUMBER_LITERAL_RE: LazyLock<Regex> = LazyLock::new(|| {
     #[allow(clippy::expect_used)]
     Regex::new(r"^-?\d+(\.\d+)?$").expect("static number literal regex is valid")
-});
-
-static WORD_LITERAL_RE: LazyLock<Regex> = LazyLock::new(|| {
-    #[allow(clippy::expect_used)]
-    Regex::new(r"^[A-Za-z0-9_-]+$").expect("static word literal regex is valid")
 });
 
 /// One piece of a template string: literal text or a `${a.b.c}` reference path.
@@ -181,10 +160,19 @@ impl Scope {
     }
 }
 
+/// Letters, digits, `-` and `_`, at least one. By hand, as the parsers below: a run parses every
+/// template and condition it meets, and a regex cost more than reading the values (BLOK-257).
+fn is_word(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 /// Parses the inside of `${...}` into dot-separated path segments.
 pub fn parse_path(inside: &str) -> Result<Vec<String>, String> {
     let trimmed = inside.trim();
-    if !PATH_RE.is_match(trimmed) {
+    if !trimmed.split('.').all(is_word) {
         return Err(format!(
             "\"${{{inside}}}\" is not a path. Only a path such as ${{order.items}} can go inside ${{ }}."
         ));
@@ -195,20 +183,29 @@ pub fn parse_path(inside: &str) -> Result<Vec<String>, String> {
 /// Splits a string into literal pieces and `${...}` paths (`$${` becomes literal `${`).
 pub fn parse_template(text: &str) -> Result<Vec<TemplatePart>, String> {
     let mut out = Vec::new();
-    let mut last = 0;
-    for caps in TOKEN_RE.captures_iter(text) {
-        let Some(whole) = caps.get(0) else {
+    // `text[last..]` is not split yet; `at` is where the next `$` is looked for.
+    let (mut last, mut at) = (0, 0);
+    while let Some(found) = text[at..].find('$') {
+        let start = at + found;
+        let tail = &text[start..];
+        let (piece, end) = if tail.starts_with("$${") {
+            (TemplatePart::Literal("${".to_owned()), start + 3)
+        } else if tail.starts_with("${")
+            && let Some(len) = tail.find('}')
+        {
+            (
+                TemplatePart::Path(parse_path(&tail[2..len])?),
+                start + len + 1,
+            )
+        } else {
+            at = start + 1;
             continue;
         };
-        if whole.start() > last {
-            out.push(TemplatePart::Literal(text[last..whole.start()].to_owned()));
+        if start > last {
+            out.push(TemplatePart::Literal(text[last..start].to_owned()));
         }
-        if whole.as_str() == "$${" {
-            out.push(TemplatePart::Literal("${".to_owned()));
-        } else if let Some(inner) = caps.get(1) {
-            out.push(TemplatePart::Path(parse_path(inner.as_str())?));
-        }
-        last = whole.end();
+        out.push(piece);
+        (last, at) = (end, end);
     }
     if last < text.len() {
         out.push(TemplatePart::Literal(text[last..].to_owned()));
@@ -340,28 +337,36 @@ fn comparison_end(rest: &str) -> usize {
 
 /// Parses one comparison (`${a.b}` or `${a.b} > 100`).
 fn parse_comparison(text: &str) -> Result<Condition, String> {
-    let Some(caps) = CONDITION_RE.captures(text) else {
+    let Some((left_raw, compared)) = split_comparison(text) else {
         return Err(format!(
             "\"{text}\" is not a condition. Write ${{a.b}}, or ${{a.b}} followed by == != > >= < <= and a value; join conditions with && and ||, and turn one around with !."
         ));
     };
-    let left_raw = caps.get(1).map_or("", |m| m.as_str());
     let left = parse_path(left_raw)?;
-    let Some(op_match) = caps.get(2) else {
-        return Ok(Condition {
-            left,
-            op: None,
-            right: None,
-        });
+    let (op, right) = match compared {
+        Some((op, raw)) => (Some(op), Some(parse_condition_rhs(text, raw)?)),
+        None => (None, None),
     };
-    let op = ConditionOp::parse(op_match.as_str());
-    let raw = caps.get(3).map_or("", |m| m.as_str());
-    let rhs = parse_condition_rhs(text, raw)?;
-    Ok(Condition {
-        left,
-        op,
-        right: Some(rhs),
-    })
+    Ok(Condition { left, op, right })
+}
+
+/// An operator and the text of what it compares with.
+type Compared<'t> = (ConditionOp, &'t str);
+
+/// `${left}` alone, or followed by an operator and a value.
+fn split_comparison(text: &str) -> Option<(&str, Option<Compared<'_>>)> {
+    let (left, rest) = text.trim().strip_prefix("${")?.split_once('}')?;
+    let rest = rest.trim_start();
+    if rest.is_empty() {
+        return Some((left, None));
+    }
+    let (op, raw) = ["==", "!=", ">=", "<=", ">", "<"]
+        .into_iter()
+        .find_map(|op| {
+            let raw = rest.strip_prefix(op)?.trim_start();
+            Some((ConditionOp::parse(op)?, raw))
+        })?;
+    (!raw.is_empty() && !raw.contains('\n')).then_some((left, Some((op, raw))))
 }
 
 fn parse_condition_rhs(full: &str, raw: &str) -> Result<ConditionRhs, String> {
@@ -391,7 +396,7 @@ fn parse_condition_rhs(full: &str, raw: &str) -> Result<ConditionRhs, String> {
     if raw == "null" {
         return Ok(ConditionRhs::Value(Value::Null));
     }
-    if WORD_LITERAL_RE.is_match(raw) {
+    if is_word(raw) {
         return Ok(ConditionRhs::Value(Value::String(raw.to_owned())));
     }
     Err(format!(
@@ -663,7 +668,104 @@ fn lookup_as_f64(val: &Lookup) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
+
+    /// The grammar as the regexes the parsers replaced, which say it in one line each.
+    struct Grammar {
+        token: Regex,
+        path: Regex,
+        comparison: Regex,
+    }
+
+    impl Grammar {
+        fn new() -> Self {
+            let of = |text| Regex::new(text).unwrap();
+            Self {
+                token: of(r"\$\$\{|\$\{([^}]*)\}"),
+                path: of(r"^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$"),
+                comparison: of(r"^\s*\$\{([^}]*)\}\s*(?:(==|!=|>=|<=|>|<)\s*(.+?))?\s*$"),
+            }
+        }
+
+        fn path(&self, inside: &str) -> Option<Vec<String>> {
+            let inside = inside.trim();
+            self.path
+                .is_match(inside)
+                .then(|| inside.split('.').map(str::to_owned).collect())
+        }
+
+        fn template(&self, text: &str) -> Option<Vec<TemplatePart>> {
+            let literal = |text: &str| TemplatePart::Literal(text.to_owned());
+            let (mut out, mut last) = (Vec::new(), 0);
+            for caps in self.token.captures_iter(text) {
+                let whole = caps.get(0)?;
+                if whole.start() > last {
+                    out.push(literal(&text[last..whole.start()]));
+                }
+                out.push(match caps.get(1) {
+                    Some(inner) => TemplatePart::Path(self.path(inner.as_str())?),
+                    None => literal("${"),
+                });
+                last = whole.end();
+            }
+            if last < text.len() {
+                out.push(literal(&text[last..]));
+            }
+            Some(out)
+        }
+
+        fn comparison(&self, text: &str) -> Option<Condition> {
+            let caps = self.comparison.captures(text)?;
+            let left = self.path(&caps[1])?;
+            let (op, right) = match (caps.get(2), caps.get(3)) {
+                (Some(op), Some(raw)) => (
+                    ConditionOp::parse(op.as_str()),
+                    Some(parse_condition_rhs(text, raw.as_str()).ok()?),
+                ),
+                _ => (None, None),
+            };
+            Some(Condition { left, op, right })
+        }
+    }
+
+    /// Every string of up to `len` of `pieces`.
+    fn every(pieces: &[&str], len: usize) -> Vec<String> {
+        let mut all = vec![String::new()];
+        let mut from = 0;
+        for _ in 0..len {
+            let to = all.len();
+            for at in from..to {
+                for piece in pieces {
+                    all.push(format!("{}{piece}", all[at]));
+                }
+            }
+            from = to;
+        }
+        all
+    }
+
+    #[test]
+    fn templates_and_comparisons_parse_as_their_grammar_says() {
+        let grammar = Grammar::new();
+        for text in every(&["$", "{", "}", "a", ".", " ", "é", "${a.b}"], 5) {
+            assert_eq!(
+                parse_template(&text).ok(),
+                grammar.template(&text),
+                "{text:?}"
+            );
+        }
+        let pieces = [
+            "${a}", "${a.b}", "=", "!", ">", "<", " ", "7", "'x y'", "\n",
+        ];
+        for text in every(&pieces, 5) {
+            assert_eq!(
+                parse_comparison(&text).ok(),
+                grammar.comparison(&text),
+                "{text:?}"
+            );
+        }
+    }
 
     #[test]
     fn a_scope_shares_its_values_instead_of_copying_them() {

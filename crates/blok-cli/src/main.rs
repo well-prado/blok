@@ -17,6 +17,11 @@ use blok_cli::{Cli, execute_cli};
 use blok_triggers::SystemBinaryProbe;
 use clap::Parser;
 
+/// Many threads allocate at once while serving, and glibc's malloc spent a fifth of a request's CPU
+/// waiting for its arenas (BLOK-257).
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// Stack of each runtime thread. A chain of sub-workflow calls keeps every level's futures on it
 /// (BLOK-53); the engine stops a chain at `MAX_WORKFLOW_DEPTH`, and this leaves room to spare.
 const THREAD_STACK_BYTES: usize = 8 << 20;

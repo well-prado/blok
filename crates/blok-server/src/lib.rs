@@ -15,6 +15,7 @@ macro_rules! eprintln {
 }
 
 pub mod app;
+pub mod around;
 pub mod health;
 pub mod http_client;
 pub mod metrics;
@@ -30,6 +31,7 @@ pub mod telemetry;
 pub use blok_engine::trace_context;
 
 pub use app::{BlokServer, BlokServerBuilder, ServerConfig};
+pub use around::around;
 pub use health::{Readiness, ReadyCheck, with_ready};
 pub use http_client::ReqwestHttpClient;
 pub use metrics::{

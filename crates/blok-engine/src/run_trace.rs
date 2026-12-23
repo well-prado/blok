@@ -9,7 +9,7 @@ use std::hash::{BuildHasher, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
-use blok_domain::Span;
+use blok_domain::{BlokError, Span};
 
 use crate::ports::{Clock, Logger, SpanSink, TraceRun, TraceSpan, TraceStore};
 
@@ -83,24 +83,42 @@ where
 }
 
 /// Persists one finished run and its spans; storage failures are logged, never propagated.
+/// `whole`: the run was never journaled, so no other execution adds to its trace.
 pub(crate) async fn persist_run(
     store: &dyn TraceStore,
     log: &dyn Logger,
     run: TraceRun,
     spans: Vec<(Span, u64)>,
+    whole: bool,
 ) {
-    if let Err(err) = store.save_run(&run).await {
-        log.error(&format!("trace save_run failed: {}", err.message));
-        return;
-    }
-    for (span, recorded_at_ms) in spans {
-        let rec = TraceSpan {
+    let spans = spans
+        .into_iter()
+        .map(|(span, recorded_at_ms)| TraceSpan {
             run_id: run.run_id.clone(),
             span,
             recorded_at_ms,
-        };
-        if let Err(err) = store.save_span(&rec).await {
-            log.error(&format!("trace save_span failed: {}", err.message));
-        }
+        })
+        .collect();
+    let saved = if whole {
+        store.save_whole_run(run, spans).await
+    } else {
+        save_apart(store, &run, &spans).await
+    };
+    if let Err(err) = saved {
+        log.error(&format!("trace save failed: {}", err.message));
     }
+}
+
+/// Saves a run, then each of its spans; a span that fails does not stop the ones after it.
+pub(crate) async fn save_apart<S: TraceStore + ?Sized>(
+    store: &S,
+    run: &TraceRun,
+    spans: &[TraceSpan],
+) -> Result<(), BlokError> {
+    store.save_run(run).await?;
+    let mut saved = Ok(());
+    for span in spans {
+        saved = saved.and(store.save_span(span).await);
+    }
+    saved
 }

@@ -703,7 +703,10 @@ fn with_edge(router: Router, edge: Edge) -> Router {
         edge.security_headers,
     );
     let router = match edge.deploy_id {
-        Some(id) => router.layer(middleware::from_fn_with_state(id, operator::name_deploy)),
+        Some(id) => crate::around(
+            router,
+            middleware::from_fn_with_state(id, operator::name_deploy),
+        ),
         None => router,
     };
     let router = if edge.plain_http_cookies {
@@ -711,7 +714,7 @@ fn with_edge(router: Router, edge: Edge) -> Router {
     } else {
         router
     };
-    router.layer(compression())
+    crate::around(router, compression())
 }
 
 /// gzip or brotli by `Accept-Encoding` (CLOUD-44), as the edge router does (ADR 0053): never a
@@ -758,7 +761,7 @@ fn with_origin_lock(router: Router, secrets: Vec<Secret>) -> Router {
 /// Production: [`operator::security_headers`] on every response.
 fn with_security_headers(router: Router, on: bool) -> Router {
     if on {
-        router.layer(middleware::from_fn(operator::security_headers))
+        crate::around(router, middleware::from_fn(operator::security_headers))
     } else {
         router
     }

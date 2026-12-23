@@ -437,6 +437,7 @@ async fn answer_verified(
     let auth = principal.as_ref().map_or(Value::Null, Principal::to_json);
     let call_opts = CallOptions {
         auth: principal,
+        caller_waits: true,
         ..CallOptions::default()
     };
     let ans = match engine

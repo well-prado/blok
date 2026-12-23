@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use blok_domain::{BlokError, ErrorCategory};
 use blok_engine::{
     BlockJournal, CODE_SQL_CONSTRAINT_FAILED, CODE_SQL_EXPECT_FAILED, CODE_SQL_INVALID_VALUE,
-    Fence, SqlGateway, SqlResult, SqlStatement, SqlTransaction, freeze,
+    Fence, SqlGateway, SqlResult, SqlStatement, SqlTransaction, freeze, lost_answer,
 };
 use futures::TryStreamExt;
 use serde_json::{Map, Value, json};
@@ -280,7 +280,7 @@ impl SqlTransaction for StoreTx {
         }
         Manager::commit(&mut conn)
             .await
-            .map_err(|e| map_sql_err("transaction.commit", &e))
+            .map_err(|e| answered(&e, map_sql_err("transaction.commit", &e)))
     }
 
     async fn rollback(&self) -> Result<(), BlokError> {
@@ -390,7 +390,7 @@ async fn run_all(
     }
     tx.commit()
         .await
-        .map_err(|e| map_sql_err("sql.commit", &e))?;
+        .map_err(|e| answered(&e, map_sql_err("sql.commit", &e)))?;
     Ok(results)
 }
 
@@ -525,8 +525,19 @@ fn statement_err(err: &sqlx::Error) -> BlokError {
             "store.sql",
         ),
         _ if is_decode(err) => decode_err(err),
-        _ => map_sql_err("sql.statement", err),
+        _ => answered(err, map_sql_err("sql.statement", err)),
     }
+}
+
+/// `mapped`, marked when the connection died with no answer from the server: what it was asked may
+/// have been done. An error the server sent, a refusal or a shutdown, says it was not, except a
+/// crash (`57P02`), which ends every session wherever it was.
+fn answered(err: &sqlx::Error, mapped: BlokError) -> BlokError {
+    let lost = match err {
+        sqlx::Error::Database(db) => db.code().as_deref() == Some("57P02"),
+        other => is_lost_connection(other),
+    };
+    if lost { lost_answer(mapped) } else { mapped }
 }
 
 /// sqlx could not read a value the statement returned: the same row fails the same way on every

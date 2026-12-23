@@ -62,6 +62,9 @@ fn pool_options(max_connections: u32) -> AnyPoolOptions {
                     return Ok(false);
                 }
                 if meta.idle_for >= PING_AFTER_IDLE {
+                    sqlx::query("SELECT 1").execute(&mut *conn).await?;
+                } else {
+                    // No round trip: finds out what the server already closed (a restart).
                     conn.ping().await?;
                 }
                 Ok(true)

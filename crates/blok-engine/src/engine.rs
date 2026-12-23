@@ -26,7 +26,7 @@ use crate::layers::{
 use crate::nodes::SystemDeps;
 use crate::nodes::parse_named_files;
 use crate::nodes::signal::fresh_dedupe_key;
-use crate::plan::{LoadedWorkflow, RunPlan, reached, seal_plans};
+use crate::plan::{Does, LoadedWorkflow, RunPlan, reached, seal_plans};
 use crate::ports::{
     BlockJournal, CODE_RUN_NOT_FOUND, CODE_RUN_RETRYING, CODE_WAIT_TIMEOUT, Clock, Fence,
     HttpClient, IdempotencyStore, Logger, MemorySecretStore, NextAttempt, NodeHandler, NoopLogger,
@@ -42,11 +42,13 @@ use crate::run_trace::{
 };
 use crate::templates::{Template, check_templates};
 use crate::trace_context::{TraceContext, current_segment, in_segment, incoming_trace};
-use crate::tx::{COMMITTED, TxBlock, TxSqlLayer, TxStepLayer};
+use crate::tx::{COMMITTED, OneCommit, TxBlock, TxSqlLayer, TxStepLayer};
 
 /// Builder enforcing explicit dependency injection (DIP — zero singletons, zero `std::env`).
 pub struct EngineBuilder {
     nodes: BTreeMap<String, Arc<dyn NodeHandler>>,
+    /// The ids of the engine's own nodes, which run in the host.
+    native: BTreeSet<String>,
     workflows: Vec<(String, Workflow)>,
     built_requests: BTreeMap<String, blok_domain::JsonSchema>,
     env: BTreeMap<String, String>,
@@ -92,6 +94,7 @@ impl EngineBuilder {
     pub fn new() -> Self {
         Self {
             nodes: BTreeMap::new(),
+            native: BTreeSet::new(),
             workflows: Vec::new(),
             built_requests: BTreeMap::new(),
             env: BTreeMap::new(),
@@ -310,7 +313,10 @@ impl EngineBuilder {
         };
         for node in crate::nodes::handlers(&deps) {
             let id = node.contract().id.clone();
-            self.nodes.entry(id).or_insert(node);
+            if let std::collections::btree_map::Entry::Vacant(free) = self.nodes.entry(id) {
+                self.native.insert(free.key().clone());
+                free.insert(node);
+            }
         }
     }
 
@@ -330,6 +336,7 @@ impl EngineBuilder {
                 clock: Arc::clone(&self.clock),
                 db: self.sql.clone(),
                 journal_in_tx,
+                native_write: self.native.contains(crate::nodes::write::ID),
             }));
         }
         if let Some(journal) = journal {
@@ -412,11 +419,16 @@ impl EngineBuilder {
 
         let effects = |id: &str| {
             let node = self.nodes.get(id)?;
-            Some(node.contract().changes_state())
+            Some(Does::of(node.contract(), self.native.contains(id)))
         };
         let plans = seal_plans(&loaded, &effects);
         let engine = Engine {
             nodes: self.nodes,
+            contracts: contracts
+                .into_iter()
+                .map(|(id, contract)| (id, Arc::new(contract)))
+                .collect(),
+            native: self.native,
             plans,
             stored_plans: std::sync::Mutex::default(),
             plans_stored_at: std::sync::Mutex::default(),
@@ -445,6 +457,10 @@ impl EngineBuilder {
 /// Immutable, thread-safe Blok execution engine.
 pub struct Engine {
     nodes: BTreeMap<String, Arc<dyn NodeHandler>>,
+    /// Each node's contract, shared by its calls.
+    contracts: BTreeMap<String, Arc<NodeContract>>,
+    /// The ids of the engine's own nodes, which run in the host.
+    native: BTreeSet<String>,
     /// Each loaded workflow's current plan, keyed by workflow id.
     plans: BTreeMap<String, Arc<RunPlan>>,
     /// Plans this engine stored or read, keyed by hash, so each is read once.
@@ -597,6 +613,8 @@ impl Engine {
         let plans = self.plans_after(workflows, &recheck.rechecked, &recheck.shapes);
         let engine = Self {
             nodes: self.nodes.clone(),
+            contracts: self.contracts.clone(),
+            native: self.native.clone(),
             plans,
             stored_plans: std::sync::Mutex::default(),
             plans_stored_at: std::sync::Mutex::default(),
@@ -639,7 +657,10 @@ impl Engine {
             .filter(|(id, _)| reach.contains(id))
             .collect();
         let loaded = load_workflows(needed, &self.built_requests, shapes);
-        let effects = |id: &str| Some(self.nodes.get(id)?.contract().changes_state());
+        let effects = |id: &str| {
+            let node = self.nodes.get(id)?;
+            Some(Does::of(node.contract(), self.native.contains(id)))
+        };
         for id in resealed {
             plans.insert(id.clone(), Arc::new(RunPlan::seal(id, &loaded, &effects)));
         }
@@ -701,6 +722,11 @@ impl Engine {
         mut options: CallOptions,
     ) -> Result<Value, BlokError> {
         let started_at_ms = self.clock.now_ms();
+        let journaled = options.run_id.is_some()
+            || self
+                .plans
+                .get(id)
+                .is_none_or(|plan| plan.durable() && !(options.caller_waits && plan.one_commit()));
         let run_id = options
             .run_id
             .clone()
@@ -724,7 +750,9 @@ impl Engine {
             trace_id: Some(seg.trace_id_hex()),
             parent_span_id: incoming.map(|c| format!("{:016x}", c.span_id)),
         };
-        persist_run(store, self.log.as_ref(), run, spans).await;
+        // A run that failed may have gone on as a durable one, which a later execution finishes.
+        let whole = !journaled && (run.ok || self.plans.get(id).is_some_and(|p| !p.durable()));
+        persist_run(store, self.log.as_ref(), run, spans, whole).await;
         outcome
     }
 
@@ -737,6 +765,10 @@ impl Engine {
         if let Some(handler) = self.nodes.get(id) {
             let req = StepCall {
                 handler: Arc::clone(handler),
+                contract: self
+                    .contracts
+                    .get(id)
+                    .map_or_else(|| Arc::new(handler.contract().clone()), Arc::clone),
                 input,
                 options,
                 log: Arc::clone(&self.log),
@@ -1207,12 +1239,57 @@ impl Engine {
         given: &Value,
         mut options: CallOptions,
     ) -> Result<Value, BlokError> {
+        if self.commits_once(&options) {
+            let ran = self.run_one_commit(wf, given, &mut options).await;
+            if let Some(outcome) = ran {
+                return outcome;
+            }
+        }
         let scope = self.workflow_scope(wf, given, &options)?;
         self.record_run_start(wf, given, &mut options).await?;
         let body = self.execute_workflow_body(wf, scope, &options);
         let outcome = self.keep_lease(&options, body).await;
         self.forget_secrets(wf, given, &options).await;
         outcome
+    }
+
+    /// Whether the run needs no journal because its one change is one commit on the project
+    /// database, and its caller waits for the answer: a crash before the commit left nothing, and
+    /// the caller sees that its request failed (ADR 0059). A run held by a key, retried by its
+    /// caller or resumed is journaled as ever.
+    fn commits_once(&self, options: &CallOptions) -> bool {
+        options.caller_waits
+            && options.parent.is_none()
+            && options.fence.is_none()
+            && options.run_key.is_none()
+            && options.caller_retries.is_none()
+            && options.parent_run.is_none()
+            && self.journal.is_some()
+            && self.sql.is_some()
+            && options.plan.as_ref().is_some_and(|plan| plan.one_commit())
+    }
+
+    /// Runs a workflow whose one change is one commit, without the journal. `None` when it failed
+    /// for a passing reason (a busy database, a lost worker) with nothing committed: the caller
+    /// then runs it again as a journaled run, which retries it as any durable run.
+    async fn run_one_commit(
+        &self,
+        wf: &LoadedWorkflow,
+        given: &Value,
+        options: &mut CallOptions,
+    ) -> Option<Result<Value, BlokError>> {
+        let scope = match self.workflow_scope(wf, given, options) {
+            Ok(scope) => scope,
+            Err(err) => return Some(Err(err)),
+        };
+        let once = OneCommit::default();
+        options.one_commit = Some(once.clone());
+        let outcome = self.execute_workflow_body(wf, scope, options).await;
+        options.one_commit = None;
+        match outcome {
+            Err(err) if err.retryable && !once.committed() => None,
+            outcome => Some(outcome),
+        }
     }
 
     /// The input an open run stores: credential headers and cookies only when its workflow reads
@@ -1513,6 +1590,10 @@ impl Engine {
     /// ADR default). A step's `onError` waits for that last attempt: a worker lost to a restart
     /// must not record a failure the retry then cannot undo.
     async fn will_retry(&self, options: &CallOptions, err: &BlokError) -> Result<bool, BlokError> {
+        if let Some(once) = &options.one_commit {
+            // `run_one_commit` runs it again as a journaled run.
+            return Ok(err.retryable && !once.committed());
+        }
         let (Some(journal), Some(fence), None) = (&self.journal, &options.fence, &options.parent)
         else {
             return Ok(false);
@@ -2184,6 +2265,7 @@ impl Engine {
             depth: parent_options.depth,
             now_ms: parent_options.now_ms,
             unwinding: parent_options.unwinding.clone(),
+            one_commit: parent_options.one_commit.clone(),
             ..CallOptions::default()
         };
         let output = self
@@ -2335,7 +2417,10 @@ impl Engine {
         held: &BlockJournal,
     ) -> Result<(), BlokError> {
         let (Some(journal), Some(fence)) = (&self.journal, &options.fence) else {
-            return tx.commit(None).await;
+            return match &options.one_commit {
+                Some(once) => once.commit(tx).await,
+                None => tx.commit(None).await,
+            };
         };
         if !self.journal_in_tx {
             // Another store keeps the journal: it hears of the block once the block committed.

@@ -88,7 +88,10 @@ impl Readiness {
 /// Answers `GET /ready` in front of `router`'s routes: a workflow bound at `/ready` neither
 /// collides with it (axum panics on overlapping routes) nor hides it from the load balancer.
 pub fn with_ready(router: Router, readiness: Readiness) -> Router {
-    router.layer(axum::middleware::from_fn_with_state(readiness, ready_layer))
+    crate::around(
+        router,
+        axum::middleware::from_fn_with_state(readiness, ready_layer),
+    )
 }
 
 async fn ready_layer(State(readiness): State<Readiness>, req: Request, next: Next) -> Response {

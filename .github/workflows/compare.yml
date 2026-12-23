@@ -1,16 +1,36 @@
 name: Comparison benchmark
 
 # BLOK against NestJS, Laravel, Temporal and Inngest on a clean runner (BLOK-51, docs/benchmarks/comparison.md).
-# Started by hand.
+# Started by hand; `source: true` measures the branch's own code instead of the released image.
 on:
   workflow_dispatch:
+    inputs:
+      source:
+        description: Build blokctl from this branch
+        type: boolean
+        default: false
+  push:
+    branches: [claude/project-thread-dego0v]
 
 permissions:
   contents: read
 
 jobs:
+  build:
+    name: blokctl from this branch
+    if: github.event_name == 'push' || inputs.source
+    runs-on: ubuntu-22.04 # its glibc is older than the image's
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release --locked -p blok-cli
+      - uses: actions/upload-artifact@v4
+        with: { name: blokctl, path: target/release/blokctl }
   measure:
     name: Every contender, one after the other on the same machine
+    needs: build
+    if: "!cancelled() && needs.build.result != 'failure'"
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -19,6 +39,16 @@ jobs:
         with: { node-version: 24 }
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq wrk jq
       - run: lscpu | grep -E 'Model name|^CPU\(s\)'
+      - if: needs.build.result == 'success'
+        uses: actions/download-artifact@v4
+        with: { name: blokctl, path: from-source }
+      - if: needs.build.result == 'success'
+        run: |
+          chmod +x from-source/blokctl
+          released=$(sed -n 's/^ARG BLOKCTL_IMAGE=//p' bench/compare/blok/Dockerfile)
+          printf 'FROM %s\nCOPY blokctl /usr/local/bin/blokctl\n' "$released" > from-source/Dockerfile
+          docker build -t blokctl:source from-source
+          echo BLOKCTL_IMAGE=blokctl:source >> "$GITHUB_ENV"
       - run: ./bench/compare/run.sh blok
       - run: ./bench/compare/run.sh nest
       - run: ./bench/compare/run.sh laravel

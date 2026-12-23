@@ -22,7 +22,9 @@ services:
   blok:
     <<: *app
     profiles: [blok]
-    build: ./blok
+    build:
+      context: ./blok
+      args: { BLOKCTL_IMAGE: }
     environment: { DATABASE_URL: *url, BLOK_JWT_SECRET: compare-compare-compare-compare-32, BLOK_HTTP_ALLOW_PRIVATE: "1" }
   nest:
     <<: *app

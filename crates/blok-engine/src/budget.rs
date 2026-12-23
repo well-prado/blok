@@ -99,6 +99,10 @@ pub fn check_budgets(
 
 #[async_trait]
 impl StepLayer for BudgetLayer {
+    fn applies(&self, req: &StepCall) -> bool {
+        !req.contract.connections.is_empty()
+    }
+
     async fn call(&self, req: StepCall, next: Next<'_>) -> Result<StepOutcome, StepFailure> {
         let contract = req.handler.contract();
         for (handle, requirement) in &contract.connections {

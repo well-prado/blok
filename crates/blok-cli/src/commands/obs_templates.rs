@@ -521,6 +521,7 @@ mod tests {
         "blok_trace_writer_rows_written_total",
         "blok_trace_writer_rows_dropped_total",
         "blok_trace_writer_rows_failed_total",
+        "blok_trace_writer_runs_left_out_total",
         "blok_db_pool_connections",
         "blok_db_pool_max_connections",
         "blok_otlp_spans_exported_total",
