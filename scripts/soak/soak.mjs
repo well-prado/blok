@@ -26,6 +26,10 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const sql = (text) => execFileSync("psql", [database, "-Atc", text], { encoding: "utf8" }).trim();
 mkdirSync(out, { recursive: true });
 
+// A second start on the same database counts the first one's rows as its own: it repeats order ids,
+// and its cron runs and memory baseline are wrong.
+if (sql("SELECT count(*) FROM pg_tables WHERE schemaname = 'public'") !== "0") throw new Error("the database is not empty: give the soak a new one");
+
 // The payment provider: 5 ms an answer, one charge per key, 402 for an amount of 13.
 const psp = createServer((req, res) => {
   let raw = "";
@@ -144,12 +148,20 @@ if (Object.keys(errors).length) problems.push(`unexpected answers: ${JSON.string
 
 // Flat: the last tenth against the second one (the first is warm-up).
 const tenth = Math.max(1, Math.floor(samples.length / 10));
+// MiB an hour from the middle of the run on, by least squares: `flat` alone cannot tell a plateau
+// reached late from a slow leak.
+const slope = (column) => {
+  const rows = samples.slice(Math.floor(samples.length / 2));
+  const [x, y] = ["minute", column].map((c) => rows.reduce((sum, r) => sum + r[c], 0) / rows.length);
+  const over = rows.reduce((sum, r) => sum + (r.minute - x) ** 2, 0);
+  return over ? (60 * rows.reduce((sum, r) => sum + (r.minute - x) * (r[column] - y), 0)) / over : 0;
+};
 const mean = (rows, column) => rows.reduce((sum, r) => sum + r[column], 0) / rows.length;
 const report = { hours, rate, requests: sent, orders: state, errors };
 for (const [column, limit, slack] of [["host1", 1.1, 5], ["all1", 1.1, 10], ["host2", 1.1, 5], ["all2", 1.1, 10], ["connections", 1.1, 1], ["p50", 1.5, 1], ["p99", 1.5, 5]]) {
   const before = mean(samples.slice(tenth, 2 * tenth), column);
   const after = mean(samples.slice(-tenth), column);
-  report[column] = { early: Math.round(before * 10) / 10, late: Math.round(after * 10) / 10, max: Math.max(...samples.map((s) => s[column])) };
+  report[column] = { early: Math.round(before * 10) / 10, late: Math.round(after * 10) / 10, max: Math.max(...samples.map((s) => s[column])), perHour: Math.round(slope(column) * 1000) / 1000 };
   if (after > before * limit + slack) problems.push(`${column} grew from ${before.toFixed(1)} to ${after.toFixed(1)}`);
 }
 report.problems = problems;
