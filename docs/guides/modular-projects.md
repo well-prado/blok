@@ -27,6 +27,23 @@ Three layers hold the app, and each has one job:
    It does not answer `queued` and queue nothing.
 6. **A flow repeated in several workflows is a workflow of its own**, called as a step.
 
+### Errors
+
+An error stops, says what happened and leaves a way out. It never repeats without end.
+
+- **Every retry has a limit.** A durable run and a queue have one by default. A `stream` trigger
+  sets `maxAttempts`, and the record it gives up on goes to the stream `<name>.dead` with its error.
+- **Only an error that can pass is retried.** An outage or a rate limit goes in the contract's
+  `retryable`. A refusal (`invalid_input`, `forbidden`) does not: it will be refused again.
+- **A screen never retries by itself without a count.** It tries once, then shows what happened and
+  a button. A sign-in page renews a session only when `flash.session` is `expired`.
+- **What gives up is kept somewhere a person looks:** the dead letters (`blokctl queue dead`), the
+  dead stream (`blokctl stream tail <name>.dead`), or a `stuck` run in Studio.
+
+BLOK enforces the last line itself: a run or job that kills its process at every attempt is undone
+and ended with `run_never_ended`, and a page and a sign-in page that send the browser to each other
+are stopped with `sign_in_loop`.
+
 ### Nodes
 
 7. **Climb the reuse ladder first:** a built-in node, a `@blok/*` block, a catalog node, a node the

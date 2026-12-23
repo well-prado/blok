@@ -745,6 +745,7 @@
                 "no-undo",
                 "money-guard",
                 "wait-forever",
+                "blocked-stream",
                 "unreachable",
                 "kept-writes"
               ]
@@ -2473,7 +2474,7 @@
             },
             "stream": {
               "additionalProperties": false,
-              "description": "Runs once for every record appended to this stream (stream/append@1), in order per partition, for one consumer group; the group's offset moves past a record only once its run succeeded, so a failing record is retried (with backoff) before the next one.",
+              "description": "Runs once for every record appended to this stream (stream/append@1), in order per partition, for one consumer group; the group's offset moves past a record only once its run succeeded, so a failing record is retried (with backoff) before the next one, up to maxAttempts.",
               "properties": {
                 "compact": {
                   "description": "Keep only the newest record of each key (records without a key stay until retention removes them).",
@@ -2489,6 +2490,11 @@
                 "group": {
                   "description": "The consumer group: each group reads every record once, at its own offsets (blokctl stream ls, reset).",
                   "type": "string"
+                },
+                "maxAttempts": {
+                  "description": "Runs a failing record gets before it moves to the stream <name>.dead, with its error, and the group goes on; an error that is not retryable moves it at once. Unset: the record is retried ever more slowly (up to 5 minutes apart) and holds every record after it in its partition.",
+                  "minimum": 1,
+                  "type": "integer"
                 },
                 "name": {
                   "description": "The stream's name.",

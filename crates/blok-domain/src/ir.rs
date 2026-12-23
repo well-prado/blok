@@ -253,6 +253,11 @@ pub struct StreamTrigger {
     /// Keep only the newest record of each key (records without a key are kept).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub compact: bool,
+    /// Runs a failing record gets before it moves to the stream [`Self::dead_stream`] and the
+    /// group goes on (an error that is not retryable moves it at once). Unset: it is retried,
+    /// ever more slowly, and the records after it wait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_attempts: Option<u32>,
 }
 
 /// The most partitions a stream may have.
@@ -262,6 +267,11 @@ impl StreamTrigger {
     /// The partitions the trigger asks for (1 when unset).
     pub fn partition_count(&self) -> u32 {
         self.partitions.unwrap_or(1).clamp(1, MAX_STREAM_PARTITIONS)
+    }
+
+    /// Where the records this trigger gives up on go (`maxAttempts`).
+    pub fn dead_stream(&self) -> String {
+        format!("{}.dead", self.name)
     }
 
     /// `retention.maxAge` in milliseconds, when it is set and parses.
@@ -298,6 +308,9 @@ impl StreamTrigger {
             problems.push(format!(
                 "A stream has 1 to {MAX_STREAM_PARTITIONS} partitions."
             ));
+        }
+        if self.max_attempts == Some(0) {
+            problems.push("A stream's maxAttempts is at least 1.".to_owned());
         }
         let age = self.retention.as_ref().and_then(|r| r.max_age.as_deref());
         if let Some(Err(why)) = age.map(parse_duration_ms) {
@@ -570,9 +583,10 @@ mod stream_trigger_tests {
         assert_eq!(t.max_age_ms(), Some(7 * 86_400_000));
         assert!(t.problems().is_empty(), "{:?}", t.problems());
         let bad = stream(serde_json::json!({
-            "name": "a b", "group": "", "partitions": 0, "retention": { "maxAge": "soon" }
+            "name": "a b", "group": "", "partitions": 0, "retention": { "maxAge": "soon" },
+            "maxAttempts": 0
         }));
-        assert_eq!(bad.problems().len(), 4, "{:?}", bad.problems());
+        assert_eq!(bad.problems().len(), 5, "{:?}", bad.problems());
         assert_eq!(
             stream(serde_json::json!({ "name": "s", "group": "g" })).partition_count(),
             1

@@ -96,7 +96,7 @@ fn manifest_checks() -> Value {
         "standard": mode("a node with a service connection whose errors stray from the common codes (ADR 0045)"),
         "providers": map_of(json!({ "type": "string" }), "Which node runs each family interface a step names (ADR 0045): { \"email/send@1\": \"resend/send-email@1\" }."),
         "verifyAllow": map_of(
-            json!({ "type": "array", "items": { "enum": ["no-undo", "money-guard", "wait-forever", "unreachable", "kept-writes"] } }),
+            json!({ "type": "array", "items": { "enum": ["no-undo", "money-guard", "wait-forever", "blocked-stream", "unreachable", "kept-writes"] } }),
             "Verifier rules a workflow accepts on purpose, by workflow id: { \"workflows/notify@1\": [\"no-undo\"] }.",
         ),
         "services": map_of(service(), "The project's services (ADR 0038): at a project's root, each one a BLOK app in its own folder that blokctl check, dev and cloud deploy take in turn; in any app, the services its http/request@1 steps call by name."),

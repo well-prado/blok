@@ -27,6 +27,7 @@ pub use jwks::{
 };
 
 use crate::handler::{Authenticator, HttpRequest, parse_cookie_header};
+use crate::sign_in::REFUSED_EXPIRED;
 use crate::signature::{constant_time_eq, header_first, hmac_sha256, sign_hmac_hex};
 
 /// Longest compact token read; a longer one is refused before any decoding.
@@ -245,34 +246,62 @@ impl JwtAuthenticator {
         }
     }
 
-    #[allow(clippy::cast_precision_loss)]
     fn claims_ok(&self, claims: &Map<String, Value>) -> bool {
+        self.claims_problem(claims).is_none()
+    }
+
+    /// Why these claims sign no one in, whoever signed them.
+    #[allow(clippy::cast_precision_loss)]
+    fn claims_problem(&self, claims: &Map<String, Value>) -> Option<&'static str> {
         let (Ok(Some(exp)), Ok(nbf), Ok(iat)) = (
             timestamp(claims, "exp"),
             timestamp(claims, "nbf"),
             timestamp(claims, "iat"),
         ) else {
-            return false;
+            return Some("its exp, nbf or iat is missing or not a number");
         };
         let now = (self.clock.now_ms() as f64) / 1_000.0;
         let leeway = self.policy.leeway_secs as f64;
         let too_old = |max_age: u64| iat.is_none_or(|iat| now - iat > max_age as f64 + leeway);
-        if now >= exp + leeway
-            || nbf.is_some_and(|nbf| now + leeway < nbf)
-            || iat.is_some_and(|iat| iat > now + leeway)
-            || self.policy.max_age_secs.is_some_and(too_old)
-        {
-            return false;
+        if now >= exp + leeway {
+            return Some(REFUSED_EXPIRED);
+        }
+        if nbf.is_some_and(|nbf| now + leeway < nbf) || iat.is_some_and(|iat| iat > now + leeway) {
+            return Some("it is from the future (check the clocks)");
+        }
+        if self.policy.max_age_secs.is_some_and(too_old) {
+            return Some("it is older than BLOK_JWT_MAX_AGE_SECONDS");
         }
         let issuer = claims.get("iss").and_then(Value::as_str);
-        let iss_ok = self
-            .policy
-            .issuer
-            .as_deref()
-            .is_none_or(|iss| issuer == Some(iss));
-        let aud_ok = (self.policy.audience.as_deref())
-            .is_none_or(|aud| audience_has(claims.get("aud"), aud));
-        iss_ok && aud_ok
+        if (self.policy.issuer.as_deref()).is_some_and(|iss| issuer != Some(iss)) {
+            return Some("its iss is not BLOK_JWT_ISSUER");
+        }
+        let wrong_audience = (self.policy.audience.as_deref())
+            .is_some_and(|aud| !audience_has(claims.get("aud"), aud));
+        wrong_audience.then_some("its aud is not BLOK_JWT_AUDIENCE")
+    }
+
+    /// Why `token` signs no one in; `None` when it does.
+    async fn token_problem(&self, token: &str) -> Option<&'static str> {
+        let Some(jwt) = Compact::parse(token) else {
+            return Some("it is not a JWT this server reads");
+        };
+        if let Some(why) = self.claims_problem(&jwt.claims) {
+            return Some(why);
+        }
+        if self.verify(token).await.is_some() {
+            return None;
+        }
+        Some(match (jwt.alg, &self.jwks) {
+            (Alg::Hs256, _) if self.hs256_ok(&jwt) => "it has no sub",
+            (Alg::Hs256, _) => {
+                "it is signed with a key that is neither BLOK_JWT_SECRET nor in BLOK_JWT_PREVIOUS_SECRETS"
+            }
+            (_, None) => "it is signed with RS256 or ES256 and BLOK_JWT_JWKS_URL is not set",
+            (_, Some(_)) => {
+                "its signature or sub did not check out with the keys of BLOK_JWT_JWKS_URL"
+            }
+        })
     }
 }
 
@@ -340,6 +369,15 @@ impl Authenticator for JwtAuthenticator {
             }
         }
         None
+    }
+
+    async fn refusal(&self, req: &HttpRequest) -> Option<&'static str> {
+        if let Some(token) = crate::handler::bearer_token(req) {
+            return self.token_problem(token).await;
+        }
+        let cookies = parse_cookie_header(header_first(&req.headers, "cookie")?);
+        let token = self.cookie_names.iter().find_map(|n| cookies.get(n))?;
+        self.token_problem(token).await
     }
 }
 

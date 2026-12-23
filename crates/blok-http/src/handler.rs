@@ -122,6 +122,13 @@ pub trait Authenticator: Send + Sync {
     async fn try_authenticate(&self, req: &HttpRequest) -> Result<Option<Principal>, BlokError> {
         Ok(self.authenticate(req).await)
     }
+
+    /// Why the credential `req` carries signs no one in, for the log and the sign-in page (never
+    /// the credential itself); `None` when it carries none, or when this host cannot tell.
+    async fn refusal(&self, req: &HttpRequest) -> Option<&'static str> {
+        let _ = req;
+        None
+    }
 }
 
 /// Options supplied per request or per adapter mount.
@@ -482,15 +489,26 @@ async fn refused(
     request: &HttpRequest,
     options: &AnswerOptions,
 ) -> HttpAnswer {
+    let log = options.log.as_ref();
+    // A route with `auth.verify` takes credentials of the app's own, which no session check knows.
+    let sessions_only = binding.auth.as_ref().is_some_and(|a| a.verify.is_none());
+    let refusal = match &options.authenticate {
+        Some(authenticator) if ans.status == 401 && sessions_only => {
+            authenticator.refusal(request).await
+        }
+        _ => None,
+    };
+    if let Some(why) = refusal {
+        crate::sign_in::log_refusal(why, options.clock.now_ms(), log);
+    }
     let Some(setup) = &options.inertia else {
         return ans;
     };
     let at = (
         setup.as_ref(),
         options.url.as_deref().unwrap_or("/"),
-        &Value::Null,
+        refusal,
     );
-    let log = options.log.as_ref();
     let ans = inertia::refused(ans, binding.page.is_some(), request, at, log);
     inertia::server_render(ans, setup, log).await
 }

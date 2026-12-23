@@ -47,6 +47,14 @@ impl Authenticator for RevocationCheck {
         let mark = self.kv.call(KvOp::Get { key, fresh: false }).await?;
         Ok((mark == Value::Null).then_some(principal))
     }
+
+    async fn refusal(&self, req: &HttpRequest) -> Option<&'static str> {
+        match self.inner.refusal(req).await {
+            // A token good by itself was turned away here.
+            None if self.inner.authenticate(req).await.is_some() => Some("revoked"),
+            why => why,
+        }
+    }
 }
 
 #[cfg(test)]

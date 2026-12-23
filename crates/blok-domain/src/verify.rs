@@ -18,6 +18,8 @@
 //!   or in a workflow it calls) is served by an `http` trigger without `idempotency.required`
 //!   and `rateLimit`, or by an `mcp` trigger that is not `idempotent` (ADR 0028).
 //! - `wait-forever`: a `wait` for an event without `timeout`: that path may never end.
+//! - `blocked-stream`: a `stream` trigger without `maxAttempts`: a record that always fails holds
+//!   every record after it in its partition, for good.
 //! - `unreachable`: entries after a `fail` with no `if` never run.
 //! - `kept-writes`: a step inside a `transaction` block whose node keeps its writes on an error
 //!   (contract `keepsWrites`): the error rolls the whole block back,
@@ -32,6 +34,7 @@ use crate::ir::{Branch, Entry, Step, Workflow};
 pub const RULE_NO_UNDO: &str = "no-undo";
 pub const RULE_MONEY_GUARD: &str = "money-guard";
 pub const RULE_WAIT_FOREVER: &str = "wait-forever";
+pub const RULE_BLOCKED_STREAM: &str = "blocked-stream";
 pub const RULE_UNREACHABLE: &str = "unreachable";
 pub const RULE_KEPT_WRITES: &str = "kept-writes";
 
@@ -99,10 +102,25 @@ pub fn verify_workflows(
         walker.walk(&workflow.steps, &Trail::default(), Vec::new());
         findings.extend(walker.finish());
         findings.extend(money_guard(id, workflow, &units));
+        findings.extend(blocked_stream(id, workflow));
     }
     findings.sort();
     findings.dedup();
     findings
+}
+
+/// A stream consumer that never gives up on a record (BLOK-251).
+fn blocked_stream(id: &str, workflow: &Workflow) -> Option<Finding> {
+    let stream = workflow.trigger.as_ref()?.stream.as_ref()?;
+    stream.max_attempts.is_none().then(|| Finding {
+        workflow: id.to_owned(),
+        rule: RULE_BLOCKED_STREAM,
+        path: format!("trigger stream \"{}\"", stream.name),
+        message: format!(
+            "has no \"maxAttempts\", so a record that always fails is retried without end and holds every record after it in its partition; with \"maxAttempts\": 10 it moves to the stream \"{}\" and the group goes on",
+            stream.dead_stream()
+        ),
+    })
 }
 
 /// Unit info for nodes (from contracts) and workflows used as steps (from their own steps).
@@ -725,6 +743,17 @@ mod tests {
         let timed =
             json!([{ "name": "approval", "wait": { "event": "approved", "timeout": "1d" } }]);
         assert_eq!(run(json!({ "name": "w", "steps": timed })), NONE);
+    }
+
+    #[test]
+    fn a_stream_that_never_gives_up_on_a_record_is_reported() {
+        let mut trigger = json!({ "stream": { "name": "orders", "group": "billing" } });
+        let of = |trigger: &serde_json::Value| {
+            run(json!({ "name": "w", "trigger": trigger, "steps": [] }))
+        };
+        assert_eq!(rules(&of(&trigger)), [RULE_BLOCKED_STREAM]);
+        trigger["stream"]["maxAttempts"] = json!(10);
+        assert_eq!(of(&trigger), NONE);
     }
 
     #[test]

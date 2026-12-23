@@ -132,20 +132,33 @@ callers in, with `${auth}` null. `blokctl check` refuses a workflow that reads
   `user` and `admin`, so you can call protected routes without logging in. When
   the `jwt` connection is missing, login answers such a `dev:` token too.
 - **`blokctl serve`** (production) accepts only signed JWTs. Give the server the
-  secret, and give the same secret to the `jwt` connection the login step binds,
-  so the tokens it issues are ones the server accepts:
-
-  ```bash guide-test
-  blokctl connection add jwt --name jwt --field secret=a-long-random-secret-for-tests
-  ```
+  secret and nothing else: it makes the `jwt` connection the login step signs with from
+  that same secret.
 
   ```bash
   BLOK_JWT_SECRET=a-long-random-secret-for-tests blokctl serve --port 8080 --db postgres://...
   ```
 
+  Do not add a `jwt` connection of your own (`BLOK_CONN_JWT__SECRET`,
+  `BLOK_CONNECTIONS_JSON`): it replaces that one, and with another secret every login
+  succeeds and every page after it asks to log in again. `serve` refuses to start then,
+  with `session_keys_differ`, and `blokctl doctor` warns.
+
   `BLOK_JWT_PREVIOUS_SECRETS` keeps old secrets valid while you rotate, and
   `BLOK_JWT_JWKS_URL` verifies tokens from an outside identity provider instead
   ([ADR 0030](../architecture/adr-0030-jwt-for-a-payment-gateway.md)).
+
+### When a session is refused
+
+On a page app, a visitor who is not signed in goes to blok.json `inertia.login`. When they did
+send a session, the sign-in page reads why it was refused in `flash.session`: `expired`, or
+`refused` when it can never work (signed with another key, another issuer). Renew by yourself
+only on `expired`; on `refused` show the form.
+
+A sign-in page that renews and goes back anyway cannot go on for ever: after 5 trips, each within
+10 seconds of the last, the page answers 401 `sign_in_loop` with a link to the sign-in page (your
+`inertia.errorPage` gets the path as `login`). The server's log says why each kind of session was
+refused, at most once a minute, and never shows the token.
 
 ### Revoke a token before it expires
 

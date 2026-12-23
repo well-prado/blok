@@ -32,7 +32,8 @@ use crate::commands::dev_generation::{Generation, Settings};
 use crate::commands::dev_reload::{self, DevReloader};
 use crate::commands::dev_vm;
 use crate::commands::engine_loader::{
-    is_local_polyglot, require_polyglot_workers, runtimes_probed_at_boot, warm_polyglot_workers,
+    check_own_sessions, is_local_polyglot, require_polyglot_workers, runtimes_probed_at_boot,
+    warm_polyglot_workers,
 };
 use crate::commands::obs::backend::{AlertLoop, AlertLoopParts, MetricStore};
 use crate::commands::obs::wire::Observability;
@@ -99,6 +100,20 @@ impl Authenticator for DevBearerAuthenticator {
             Some(jwt) => jwt.authenticate(req).await,
             None => None,
         }
+    }
+
+    async fn refusal(&self, req: &HttpRequest) -> Option<&'static str> {
+        if let Some(jwt) = &self.jwt {
+            return jwt.refusal(req).await;
+        }
+        let cookies = blok_http::parse_cookie_header(req.headers.get("cookie")?.first()?);
+        let sent = req.headers.contains_key("authorization")
+            || ["blok_session", "session-id"]
+                .iter()
+                .any(|name| cookies.contains_key(*name));
+        sent.then_some(
+            "`blokctl dev` takes `dev:<subject>` sessions, or real ones when BLOK_JWT_SECRET is set to the secret they are signed with",
+        )
     }
 }
 
@@ -1393,6 +1408,10 @@ async fn serving_generation(parts: &ServerParts) -> Result<BuiltServerBundle, Bl
     let bundle = assemble_server(parts, &workers).await?;
     if let Some(polyglot) = &bundle.polyglot {
         require_polyglot_workers(polyglot).await?;
+    }
+    if let (Some(auth), Some(secret)) = (&parts.surface.authenticator, &parts.surface.jwt_secret) {
+        let workflows = &bundle.generation.workflows;
+        check_own_sessions(&parts.project_dir, workflows, secret, auth.as_ref()).await?;
     }
     Ok(bundle)
 }

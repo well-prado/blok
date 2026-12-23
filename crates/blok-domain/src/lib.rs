@@ -85,6 +85,6 @@ pub use schema::{
 pub use schemas::http_trigger_schema;
 pub use shape::{ConnectionShape, FieldShape, NodeTypes, ObjectShape, Shape};
 pub use verify::{
-    Finding, RULE_KEPT_WRITES, RULE_MONEY_GUARD, RULE_NO_UNDO, RULE_UNREACHABLE, RULE_WAIT_FOREVER,
-    verify_workflows,
+    Finding, RULE_BLOCKED_STREAM, RULE_KEPT_WRITES, RULE_MONEY_GUARD, RULE_NO_UNDO,
+    RULE_UNREACHABLE, RULE_WAIT_FOREVER, verify_workflows,
 };

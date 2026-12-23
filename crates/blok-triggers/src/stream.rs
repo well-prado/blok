@@ -2,7 +2,9 @@
 //! for one consumer group. A worker holds a partition by a lease on the group's offset row, runs
 //! each record as the run `stream:<stream>:<group>:<partition>:<offset>`, and moves the offset
 //! past the record only once that run succeeded. A failed run keeps the offset where it is: the
-//! record runs again after a backoff, and nothing after it runs before it does.
+//! record runs again after a backoff, and nothing after it runs before it does. With the
+//! trigger's `maxAttempts` that ends (BLOK-251): the record goes to the stream `<name>.dead`, with
+//! its error, and the offset moves past it.
 //!
 //! After a crash (`kill -9`) the offset row still names the record in flight; once the lease runs
 //! out another worker (or the restarted one) runs that record again, as the same run, so the
@@ -13,7 +15,8 @@ use std::sync::Arc;
 
 use blok_domain::{BlokError, CODE_LEASE_LOST, StreamStart, StreamTrigger};
 use blok_engine::streams::{
-    Held, Holder, StreamRecord, claim, commit, join_group, record_failure, register, release,
+    Append, Holder, StreamRecord, append, claim, commit, join_group, record_failure, register,
+    release,
 };
 use blok_engine::streams_tier::{SegmentTier, fetch_spanning};
 use blok_engine::{CODE_RUN_RETRYING, CallOptions, Clock, Engine, SqlGateway, jitter_permille};
@@ -25,7 +28,7 @@ pub const STREAM_LEASE_MS: u64 = 20_000;
 /// Records read from a partition at a time.
 const BATCH: u32 = 64;
 /// The longest wait before a failed record runs again.
-const BACKOFF_CAP_MS: u64 = 10_000;
+const BACKOFF_CAP_MS: u64 = 300_000;
 
 /// What one poll of one partition did.
 #[derive(Debug)]
@@ -37,6 +40,14 @@ pub enum PartitionPoll {
     /// The record at `offset` failed (its `attempts`th failure): it runs again after
     /// [`retry_after_ms`], before any record after it.
     Failed {
+        delivered: usize,
+        offset: u64,
+        attempts: u32,
+        error: BlokError,
+    },
+    /// The record at `offset` failed for good (its `attempts`th failure) and is now in the dead
+    /// stream (`maxAttempts`); the records after it run next.
+    DeadLettered {
         delivered: usize,
         offset: u64,
         attempts: u32,
@@ -74,6 +85,7 @@ impl std::fmt::Debug for StreamWorker {
 enum Delivery {
     Done,
     Failed(BlokError),
+    Dead(BlokError),
     Busy,
     Lost,
 }
@@ -165,12 +177,29 @@ impl StreamWorker {
                 }
                 renewed = now;
             }
-            match self.deliver(&h, &record).await? {
+            // The count the claim read is that of the first record left.
+            let failures = if delivered == 0 { held.attempts } else { 0 };
+            let attempts = failures.saturating_add(1);
+            let offset = record.offset;
+            match self.deliver(&h, &record, attempts).await? {
                 Delivery::Done => delivered += 1,
                 Delivery::Busy => return Ok(PartitionPoll::Busy { delivered }),
                 Delivery::Lost => return Ok(PartitionPoll::Lost { delivered }),
                 Delivery::Failed(error) => {
-                    return Ok(failed(&held, &record, delivered, error));
+                    return Ok(PartitionPoll::Failed {
+                        delivered,
+                        offset,
+                        attempts,
+                        error,
+                    });
+                }
+                Delivery::Dead(error) => {
+                    return Ok(PartitionPoll::DeadLettered {
+                        delivered,
+                        offset,
+                        attempts,
+                        error,
+                    });
                 }
             }
         }
@@ -178,7 +207,13 @@ impl StreamWorker {
     }
 
     /// Runs one record and settles the group's offset by how its run ended.
-    async fn deliver(&self, h: &Holder<'_>, record: &StreamRecord) -> Result<Delivery, BlokError> {
+    /// `attempts` counts this one.
+    async fn deliver(
+        &self,
+        h: &Holder<'_>,
+        record: &StreamRecord,
+        attempts: u32,
+    ) -> Result<Delivery, BlokError> {
         let payload = json!({
             "body": record.value,
             "params": {
@@ -195,7 +230,7 @@ impl StreamWorker {
         // worker retries it itself, so the engine never hands it to the run claimer.
         let opts = CallOptions {
             run_id: Some(run_id(h, record.offset)),
-            caller_retries: Some(u32::MAX),
+            caller_retries: Some(self.trigger.max_attempts.unwrap_or(u32::MAX)),
             ..CallOptions::default()
         };
         let call = self
@@ -217,12 +252,54 @@ impl StreamWorker {
         if held_elsewhere(&error) {
             return Ok(Delivery::Busy);
         }
+        let given_up = |max: u32| !error.retryable || attempts >= max;
+        if self.trigger.max_attempts.is_some_and(given_up) {
+            return self.give_up(h, record, attempts, error).await;
+        }
         let detail =
             json!({ "code": error.code, "message": error.message, "offset": record.offset });
         if !record_failure(self.db.as_ref(), h, &detail, now).await? {
             return Ok(Delivery::Lost);
         }
         Ok(Delivery::Failed(error))
+    }
+
+    /// Moves a record that failed for good to the dead stream, then the offset past it. The copy
+    /// has its run's id, so a crash between the two writes it once.
+    async fn give_up(
+        &self,
+        h: &Holder<'_>,
+        record: &StreamRecord,
+        attempts: u32,
+        error: BlokError,
+    ) -> Result<Delivery, BlokError> {
+        let now = self.clock.now_ms();
+        let value = json!({
+            "stream": record.stream,
+            "group": h.group,
+            "partition": record.partition,
+            "offset": record.offset,
+            "recordId": record.id,
+            "key": record.key,
+            "value": record.value,
+            "attempts": attempts,
+            "error": { "code": error.code, "message": error.message },
+        });
+        let dead = Append {
+            stream: &self.trigger.dead_stream(),
+            id: &run_id(h, record.offset),
+            key: record.key.as_deref(),
+            partition: None,
+            value: &value,
+            now_ms: now,
+        };
+        append(self.db.as_ref(), &dead).await?;
+        let moved = commit(self.db.as_ref(), h, record.offset, now).await?;
+        Ok(if moved {
+            Delivery::Dead(error)
+        } else {
+            Delivery::Lost
+        })
     }
 
     /// Renews the partition every third of its lease while a record runs; returns when the
@@ -244,25 +321,13 @@ impl StreamWorker {
     }
 }
 
-/// A failed record's poll: the count the claim read is that of the first record left, so a later
-/// one starts at 1.
-fn failed(held: &Held, record: &StreamRecord, delivered: usize, error: BlokError) -> PartitionPoll {
-    let before = if delivered == 0 { held.attempts } else { 0 };
-    PartitionPoll::Failed {
-        delivered,
-        offset: record.offset,
-        attempts: before.saturating_add(1),
-        error,
-    }
-}
-
 /// The run of the record at `offset`.
 pub fn run_id(h: &Holder<'_>, offset: u64) -> String {
     format!("stream:{}:{}:{}:{offset}", h.stream, h.group, h.partition)
 }
 
 /// How long to wait before a record that failed `attempts` times runs again:
-/// `min(2^(attempts-1) × 500 ms, 10 s)`, times a random half to whole.
+/// `min(2^(attempts-1) × 500 ms, 5 min)`, times a random half to whole.
 pub fn retry_after_ms(attempts: u32) -> u64 {
     let base = 500_u64
         .saturating_mul(1_u64 << attempts.saturating_sub(1).min(20))

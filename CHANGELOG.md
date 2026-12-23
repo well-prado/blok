@@ -11,6 +11,32 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+An error no longer repeats without end: sign-in, runs, jobs and streams each stop, say why and leave a way out. No migration.
+
+### Added
+
+- **A page and a sign-in page stop sending the browser to each other (BLOK-249).** When the server refused every session
+  the sign-in page renewed, the two redirected for ever and no log said a word. After 5 trips, each within 10 seconds of
+  the last, the page answers 401 `sign_in_loop` with a link to the sign-in page (`login` in the error page's props). The
+  sign-in page reads `flash.session` (`expired` or `refused`), and the log says why a session was refused.
+- **`serve` refuses an app that signs sessions with one key and checks them with another (BLOK-248)**: `session_keys_differ`.
+  `blokctl doctor` warns about it when `BLOK_JWT_SECRET` is set.
+- **`"maxAttempts"` on a `stream` trigger (BLOK-251).** A record that always fails moves to the stream `<name>.dead` with its
+  error, and the group goes on. `blokctl check` warns (`blocked-stream`) about a stream without it.
+
+### Changed
+
+- **A run or job that kills its process at every attempt ends (BLOK-250).** It was started again for ever. After 5 attempts
+  more than its errors are allowed, it undoes what it did and fails with `run_never_ended`; a run that dies undoing too is
+  left `stuck`.
+- **A failing stream record is retried more slowly:** the wait between tries grows up to 5 minutes instead of 10 seconds.
+
+### Upgrade
+
+- An app that sets `BLOK_CONN_JWT__SECRET` (or a `jwt` connection) different from `BLOK_JWT_SECRET` no longer starts: remove
+  the connection, since `serve` makes it. Nobody could stay signed in to such an app.
+- Under `"verify": "strict"`, give each `stream` trigger `"maxAttempts"`, or accept `blocked-stream` in `verifyAllow`.
+
 ## [3.0.0-beta.23] — 2026-12-23
 
 One workflow can answer several routes, and `blokctl doctor` checks the rules of a modular project. No migration.
