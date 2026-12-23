@@ -11,6 +11,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.23] — 2026-12-23
+
+One workflow can answer several routes, and `blokctl doctor` checks the rules of a modular project. No migration.
+
 ### Added
 
 - **One workflow, several routes (BLOK-244).** An `http` trigger takes `"aliases": [{ "method"?, "path"? }]`: more routes for
@@ -2349,7 +2353,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.22...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.23...HEAD
+[3.0.0-beta.23]: https://github.com/well-prado/blok/compare/v3.0.0-beta.22...v3.0.0-beta.23
 [3.0.0-beta.22]: https://github.com/well-prado/blok/compare/v3.0.0-beta.21...v3.0.0-beta.22
 [3.0.0-beta.21]: https://github.com/well-prado/blok/compare/v3.0.0-beta.20...v3.0.0-beta.21
 [3.0.0-beta.20]: https://github.com/well-prado/blok/compare/v3.0.0-beta.19...v3.0.0-beta.20
