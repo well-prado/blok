@@ -132,7 +132,7 @@ fn into_response(ans: blok_http::HttpAnswer) -> Response {
 
 /// A browser's visit to a page app path no route serves, when the app has no error page.
 fn not_found_html() -> Response {
-    let html = "<!DOCTYPE html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\" /><title>404</title></head>\n<body><h1>404</h1><p>This page does not exist.</p></body>\n</html>\n";
+    let html = blok_http::inertia::plain_page(404, "This page does not exist.", None);
     (
         StatusCode::NOT_FOUND,
         [(
@@ -142,6 +142,16 @@ fn not_found_html() -> Response {
         html,
     )
         .into_response()
+}
+
+/// The script a page app's pages load for the errors no page of theirs can show. Its address
+/// changes with its content, so a browser may keep it.
+pub(crate) async fn page_errors() -> Response {
+    let headers = [
+        (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+        (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+    ];
+    (headers, blok_http::inertia::PAGE_ERRORS_JS).into_response()
 }
 
 fn accepts_html(headers: &HeaderMap) -> bool {

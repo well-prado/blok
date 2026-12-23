@@ -112,6 +112,45 @@ export default function Home({ greeting }: BlokPages["Home"]) {
 }
 "#;
 
+/// The component `add spa` names in blok.json `inertia.errorPage`.
+const ERROR_PAGE: &str = "Error";
+
+const ERROR_TSX: &str = r#"import { Head } from "@inertiajs/react";
+
+// Every failed or missing page renders here (blok.json `inertia.errorPage`): make it look like your app.
+// When the app does not answer at all, the server's own notice shows instead: its colors are the CSS
+// properties --blok-notice-bg, -text, -accent, -accent-text, -border, -focus and -radius.
+const TITLES: Record<number, string> = {
+  401: "Sign in to see this page",
+  403: "You do not have access to this page",
+  404: "Page not found",
+  429: "Too many tries in a row",
+};
+
+type Props = { status: number; error?: string; message?: string; login?: string };
+
+export default function Error({ status, message, login }: Props) {
+  const title = TITLES[status] ?? "Something went wrong";
+  const retry = status >= 500 || status === 429;
+  return (
+    <main>
+      <Head title={title} />
+      <h1>{title}</h1>
+      {message && <p>{message}</p>}
+      <p>
+        {login ? (
+          <a href={login}>Sign in</a>
+        ) : retry ? (
+          <button type="button" onClick={() => location.reload()}>Try again</button>
+        ) : (
+          <a href="/">Go to the home page</a>
+        )}
+      </p>
+    </main>
+  );
+}
+"#;
+
 const HOME_WORKFLOW: &str = r#"{
   "$schema": "../../../.blok/project-workflow.schema.json",
   "name": "home",
@@ -149,6 +188,7 @@ pub fn cmd_add_spa(project_dir: &Path, force: bool) -> Result<String, BlokError>
         ("client/tsconfig.json", TSCONFIG),
         ("client/src/main.tsx", MAIN_TSX),
         ("client/src/pages/Home.tsx", HOME_TSX),
+        ("client/src/pages/Error.tsx", ERROR_TSX),
     ];
     if !force && let Some((taken, _)) = files.iter().find(|(p, _)| project_dir.join(p).exists()) {
         return Err(BlokError::invalid_input(
@@ -167,6 +207,7 @@ pub fn cmd_add_spa(project_dir: &Path, force: bool) -> Result<String, BlokError>
         std::fs::write(&path, text).map_err(|e| cli_io("write client file", &e))?;
     }
     ignore_build_output(project_dir)?;
+    set_error_page(project_dir)?;
     // The home page's props type (`BlokPages["Home"]`), before the first `blokctl dev`.
     if let Ok(loaded) = crate::project::load_project_units(project_dir) {
         let contracts = crate::project::with_system_contracts(&loaded.contracts);
@@ -181,6 +222,18 @@ pub fn cmd_add_spa(project_dir: &Path, force: bool) -> Result<String, BlokError>
     Ok(format!(
         "Added the page app client in client/ (React, Vite and the BLOK Inertia plugin) and {home_line}.\nNext: `bun install` in client/, then `blokctl dev` runs its Vite too; `bun run build` there writes public/ for `blokctl serve`.\n"
     ))
+}
+
+/// Names the error page in blok.json, unless the app already has one.
+fn set_error_page(project_dir: &Path) -> Result<(), BlokError> {
+    let Ok(mut project) = crate::project::BlokProjectConfig::load(project_dir) else {
+        return Ok(());
+    };
+    if project.inertia.error_page.is_some() {
+        return Ok(());
+    }
+    project.inertia.error_page = Some(ERROR_PAGE.to_owned());
+    project.save(project_dir)
 }
 
 fn ignore_build_output(project_dir: &Path) -> Result<(), BlokError> {
@@ -521,7 +574,11 @@ mod tests {
     fn add_spa_writes_the_client_and_home_page_once() {
         let dir = temp("add");
         std::fs::write(dir.join(".gitignore"), "target/").unwrap();
+        std::fs::write(dir.join("blok.json"), r#"{ "name": "shop", "version": "0.1.0", "blok": "3.0.0", "runtimes": { "enabled": {} } }"#).unwrap();
         let out = cmd_add_spa(&dir, false).unwrap();
+        let project = crate::project::BlokProjectConfig::load(&dir).unwrap();
+        assert_eq!(project.inertia.error_page.as_deref(), Some("Error"));
+        assert!(dir.join("client/src/pages/Error.tsx").is_file());
         assert!(out.contains("a home page at /"), "{out}");
         assert!(has_client(&dir));
         let config = std::fs::read_to_string(dir.join("client/vite.config.ts")).unwrap();

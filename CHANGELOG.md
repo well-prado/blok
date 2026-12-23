@@ -26,6 +26,14 @@ An error no longer repeats without end: sign-in, runs, jobs and streams each sto
 - **`"maxAttempts"` on a `stream` trigger (BLOK-251).** A record that always fails moves to the stream `<name>.dead` with its
   error, and the group goes on. `blokctl check` warns (`blocked-stream`) about a stream without it.
 
+- **Every page app shows its errors in a notice, not in a white window (BLOK-254).** A visit answered with something that
+  is not a page (the app down or starting, a proxy's own JSON) opened Inertia's window with the raw answer. The host now
+  puts a small script before the bundle: a read waits for `/ready` and opens again once, a write is never sent again, and
+  every other case offers a button. It also covers a page that crashed or whose files did not load. Its texts follow the
+  shell's `lang` (`pt`, else English) and its colors the `--blok-notice-*` CSS properties.
+- **`blokctl add spa` writes an error page** (`client/src/pages/Error.tsx`) and names it in blok.json `inertia.errorPage`. An
+  app without one gets a readable page with a way out instead of a bare status.
+
 ### Changed
 
 - **A run or job that kills its process at every attempt ends (BLOK-250).** It was started again for ever. After 5 attempts
@@ -44,6 +52,8 @@ An error no longer repeats without end: sign-in, runs, jobs and streams each sto
 
 - An app that sets `BLOK_CONN_JWT__SECRET` (or a `jwt` connection) different from `BLOK_JWT_SECRET` no longer starts: remove
   the connection, since `serve` makes it. Nobody could stay signed in to such an app.
+- A page app whose Content-Security-Policy does not allow scripts from its own origin (`script-src 'self'`) must allow
+  `/.well-known/blok/page-errors.js`. To use your colors, set `--blok-notice-*` on `:root`.
 - Under `"verify": "strict"`, give each `stream` trigger `"maxAttempts"`, or accept `blocked-stream` in `verifyAllow`.
 
 ## [3.0.0-beta.23] — 2026-12-23

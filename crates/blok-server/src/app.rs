@@ -30,7 +30,7 @@ use serde_json::json;
 use crate::metrics::{PrometheusMetricsRegistry, metrics_router};
 use crate::operator::{self, OperatorGuard, Secret};
 use crate::realtime::{ChannelRules, RealtimeHub, RealtimeRouterConfig, realtime_router};
-use crate::studio_api::static_ui::serve_public_spa;
+use crate::studio_api::static_ui::{page_errors, serve_public_spa};
 use crate::studio_api::{StudioState, studio_router};
 
 /// High-level metadata for a `BlokServer` instance.
@@ -770,6 +770,9 @@ fn attach_public_and_cors(
     pages: Option<Arc<blok_http::Inertia>>,
     cors_origins: Vec<String>,
 ) -> Router {
+    if pages.is_some() {
+        router = router.route(blok_http::inertia::PAGE_ERRORS_PATH, get(page_errors));
+    }
     if let Some(dir) = public_dir {
         router = router.fallback(move |method: Method, headers: HeaderMap, uri: Uri| {
             serve_public_spa(dir.clone(), pages.clone(), method, headers, uri)
@@ -988,6 +991,20 @@ mod tests {
                 .unwrap();
             assert_eq!(r.status(), status, "{uri}");
         }
+        // The script for the errors no page can show (BLOK-254), kept by browsers.
+        let req = Request::get(blok_http::inertia::PAGE_ERRORS_PATH);
+        let r = app.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(
+            r.headers()["content-type"],
+            "text/javascript; charset=utf-8"
+        );
+        assert!(
+            r.headers()["cache-control"]
+                .to_str()
+                .unwrap()
+                .contains("immutable")
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
