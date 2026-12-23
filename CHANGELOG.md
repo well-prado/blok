@@ -11,6 +11,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.22] — 2026-12-23
+
+A queue that falls behind catches up again, a durable run writes less to Postgres, and traces can be deleted before
+their runs. Two host migrations (19 and 20) run at boot.
+
 ### Added
 
 - **Traces can go before their runs (BLOK-242).** `"retention": { "age": "30d", "traces": "3d" }` in blok.json, or
@@ -2329,7 +2334,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.21...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.22...HEAD
+[3.0.0-beta.22]: https://github.com/well-prado/blok/compare/v3.0.0-beta.21...v3.0.0-beta.22
 [3.0.0-beta.21]: https://github.com/well-prado/blok/compare/v3.0.0-beta.20...v3.0.0-beta.21
 [3.0.0-beta.20]: https://github.com/well-prado/blok/compare/v3.0.0-beta.19...v3.0.0-beta.20
 [3.0.0-beta.19]: https://github.com/well-prado/blok/compare/v3.0.0-beta.18...v3.0.0-beta.19
