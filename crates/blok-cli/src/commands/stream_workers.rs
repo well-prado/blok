@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use blok_domain::Workflow;
 use blok_engine::streams::Retention;
 use blok_engine::streams_tier::{SegmentTier, TierPolicy, partitions, sweep_spanning, tier_out};
-use blok_engine::{Clock, Engine, SqlGateway};
+use blok_engine::{Clock, Engine, SqlGateway, freeze};
 use blok_store_sql::{FsyncPolicy, SegmentConfig, SegmentStore};
 use blok_triggers::{PartitionPoll, StreamWorker, retry_after_ms};
 use tokio::sync::watch;
@@ -164,6 +164,7 @@ async fn consume(
         let mut pause = period;
         if retry_at.is_none_or(|at| Instant::now() >= at) {
             retry_at = None;
+            let _work = freeze().background().await;
             match worker.poll(partition).await {
                 Ok(PartitionPoll::CaughtUp { delivered }) if delivered > 0 => continue,
                 Ok(PartitionPoll::Failed {

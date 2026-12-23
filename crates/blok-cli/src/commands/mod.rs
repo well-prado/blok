@@ -28,6 +28,7 @@ pub mod edge;
 pub mod engine_loader;
 pub mod family;
 pub mod fault_test;
+pub(crate) mod frozen;
 pub(crate) mod junit;
 pub(crate) mod managed;
 pub mod marketplace;

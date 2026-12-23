@@ -419,6 +419,7 @@ impl EngineBuilder {
             plans,
             stored_plans: std::sync::Mutex::default(),
             plans_stored_at: std::sync::Mutex::default(),
+            holding: HeldRuns::default(),
             env: self.env,
             spans,
             log: self.log,
@@ -462,6 +463,8 @@ pub struct Engine {
     /// The owner this engine writes on the runs it holds.
     worker: String,
     run_lease_ms: u64,
+    /// The runs under way here, whose leases a thaw renews before anything is claimed.
+    holding: HeldRuns,
     redactor: Arc<Redactor>,
     /// Request headers no run stores (`blok.json` `"neverStore"`).
     never_store: Arc<[String]>,
@@ -470,6 +473,44 @@ pub struct Engine {
     queries: Arc<BTreeMap<String, NamedQuery>>,
     templates: Arc<BTreeMap<String, Template>>,
     built_requests: Arc<BTreeMap<String, blok_domain::JsonSchema>>,
+}
+
+/// The fences of the runs an engine runs now, and the thaw their leases were last renewed after.
+#[derive(Default)]
+struct HeldRuns {
+    runs: std::sync::Mutex<BTreeMap<String, Fence>>,
+    renewed_at_thaw: tokio::sync::Mutex<u64>,
+}
+
+impl HeldRuns {
+    fn runs(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Fence>> {
+        self.runs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn hold(&self, fence: &Fence) -> HeldRun<'_> {
+        self.runs().insert(fence.run_id.clone(), fence.clone());
+        HeldRun {
+            held: self,
+            fence: fence.clone(),
+        }
+    }
+}
+
+struct HeldRun<'a> {
+    held: &'a HeldRuns,
+    fence: Fence,
+}
+
+impl Drop for HeldRun<'_> {
+    fn drop(&mut self) {
+        let mut runs = self.held.runs();
+        let mine = |held: &Fence| held.generation == self.fence.generation;
+        if runs.get(&self.fence.run_id).is_some_and(mine) {
+            runs.remove(&self.fence.run_id);
+        }
+    }
 }
 
 impl std::fmt::Debug for Engine {
@@ -558,6 +599,7 @@ impl Engine {
             plans,
             stored_plans: std::sync::Mutex::default(),
             plans_stored_at: std::sync::Mutex::default(),
+            holding: HeldRuns::default(),
             env: self.env.clone(),
             spans: Arc::clone(&self.spans),
             log: Arc::clone(&self.log),
@@ -974,10 +1016,30 @@ impl Engine {
         let Some(journal) = &self.journal else {
             return Ok(Vec::new());
         };
+        self.renew_after_thaw(journal).await?;
         let now = self.clock.now_ms();
         journal
             .claim_runs(&self.worker, now, self.run_lease_ms, limit)
             .await
+    }
+
+    /// After a freeze every lease held here may have run out by the clock while its run is still
+    /// under way: they are renewed before this process claims, or it would take its own runs and
+    /// start their steps a second time (BLOK-241). One another replica took meanwhile stays its:
+    /// the renewal is refused and that run's watchdog stops it.
+    async fn renew_after_thaw(&self, journal: &DeferredJournal) -> Result<(), BlokError> {
+        let thaws = crate::freeze().thaws();
+        let mut renewed = self.holding.renewed_at_thaw.lock().await;
+        if *renewed == thaws {
+            return Ok(());
+        }
+        let held: Vec<Fence> = self.holding.runs().values().cloned().collect();
+        for fence in &held {
+            let until = self.clock.now_ms().saturating_add(self.run_lease_ms);
+            journal.renew_lease(fence, until).await?;
+        }
+        *renewed = thaws;
+        Ok(())
     }
 
     /// Runs a claimed run to its end or its next suspension, fenced by the claim's generation.
@@ -1068,6 +1130,8 @@ impl Engine {
                 return Err(too_deep(&wf.id));
             }
         }
+        // Under way until it ends, whoever started it: the process is not frozen meanwhile.
+        let _work = options.parent.is_none().then(|| crate::freeze().work());
         let start = std::time::Instant::now();
         let (parent, key) = (options.parent.clone(), options.key.clone());
         // A sub-workflow step's path is the prefix its steps' keys carry (ADR 0035).
@@ -1151,6 +1215,7 @@ impl Engine {
         else {
             return work.await;
         };
+        let _held = self.holding.hold(fence);
         tokio::select! {
             out = work => out,
             lost = self.watchdog(journal, fence) => Err(self.still_running(options, lost)),
@@ -1158,15 +1223,27 @@ impl Engine {
     }
 
     /// Renews `fence`'s lease until it is lost; returns the `lease_lost` that stops the run.
-    /// The stop margin is a sixth of the lease (5 s of the default 30 s, ADR 0022).
+    /// The stop margin is a sixth of the lease (5 s of the default 30 s, ADR 0022). A thaw renews
+    /// at once, even past that margin: the lease may have run out while the process was frozen, and
+    /// only the journal knows whether another worker took the run (its generation moved) or not.
     async fn watchdog(&self, journal: &DeferredJournal, fence: &Fence) -> BlokError {
         use tokio::time::{Duration, Instant};
         let lease_ms = self.run_lease_ms.max(1);
         let lease = Duration::from_millis(lease_ms);
         let held = Duration::from_millis(lease_ms - lease_ms / 6);
         let mut stop_at = Instant::now() + held;
+        let mut phase = crate::freeze().watch();
+        let mut thaws = crate::freeze().thaws();
         loop {
-            tokio::time::sleep_until((Instant::now() + lease / 3).min(stop_at)).await;
+            tokio::select! {
+                () = tokio::time::sleep_until((Instant::now() + lease / 3).min(stop_at)) => {},
+                Ok(_) = phase.wait_for(|phase| phase.thaws != thaws) => {},
+            }
+            let seen = crate::freeze().thaws();
+            if seen != thaws {
+                thaws = seen;
+                stop_at = Instant::now() + held;
+            }
             if Instant::now() >= stop_at {
                 break;
             }

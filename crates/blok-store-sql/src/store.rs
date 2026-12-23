@@ -7,7 +7,7 @@ use std::sync::{Arc, Once};
 use std::time::Duration;
 
 use blok_domain::{BlokError, ErrorCategory};
-use blok_engine::TraceStore;
+use blok_engine::{TraceStore, freeze};
 use sqlx::any::AnyPoolOptions;
 use sqlx::pool::PoolConnection;
 use sqlx::postgres::PgConnection;
@@ -49,13 +49,18 @@ const REACH_TRY: Duration = Duration::from_secs(5);
 const REACH_PAUSE: Duration = Duration::from_secs(1);
 
 /// Pings only a connection that sat idle: pinging every one (sqlx's default) costs a round trip on
-/// every `ctx.sql` call. A failed ping drops the connection and the pool hands over another.
+/// every `ctx.sql` call. A failed ping drops the connection and the pool hands over another. One
+/// opened before the process was frozen is dropped unasked: `idle_for` counts by a clock that may
+/// stand still meanwhile, and a ping to a peer that is gone may never answer (BLOK-241).
 fn pool_options(max_connections: u32) -> AnyPoolOptions {
     AnyPoolOptions::new()
         .max_connections(max_connections)
         .test_before_acquire(false)
         .before_acquire(|conn, meta| {
             Box::pin(async move {
+                if freeze().is_stale(meta.age) {
+                    return Ok(false);
+                }
                 if meta.idle_for >= PING_AFTER_IDLE {
                     conn.ping().await?;
                 }
@@ -338,6 +343,7 @@ impl SqlStore {
     }
 
     async fn conn_of(db: &Db) -> Result<Conn<'_>, BlokError> {
+        freeze().open().await;
         match db {
             Db::Pool(pool) => pool
                 .acquire()
@@ -436,6 +442,31 @@ impl SqlStore {
         .await
         .map_err(err)?;
         Ok(())
+    }
+
+    /// Closes the Postgres connections nothing uses, before the process is frozen; the pools open
+    /// new ones when asked. Returns how many are still in use.
+    pub async fn close_idle(&self) -> usize {
+        if let Some(shapes) = &self.shapes {
+            shapes.disconnect().await;
+        }
+        let of = |db: &Db| match db {
+            Db::Pool(pool) => Some(pool.clone()),
+            Db::Sqlite(_) => None,
+        };
+        let pools = [
+            of(&self.db),
+            self.app.as_ref().and_then(of),
+            self.read_pool.clone(),
+        ];
+        let mut in_use = 0;
+        for pool in pools.into_iter().flatten() {
+            while let Some(conn) = pool.try_acquire() {
+                let _ = tokio::time::timeout(REACH_TRY, conn.close()).await;
+            }
+            in_use += pool.size() as usize;
+        }
+        in_use
     }
 
     /// Writes the queued traces, then closes the connection(s) gracefully.

@@ -18,10 +18,13 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use blok_domain::{BlokError, ErrorCategory};
-use blok_engine::{CODE_KV_NOT_A_NUMBER, CODE_KV_UNAVAILABLE, KvDeliver, KvOp, KvStore as KvPort};
+use blok_engine::{
+    CODE_KV_NOT_A_NUMBER, CODE_KV_UNAVAILABLE, KvDeliver, KvOp, KvStore as KvPort, freeze,
+};
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 
+use crate::realtime::{Heard, hear};
 use crate::store::{SqlStore, now_ms, to_i64};
 
 /// The `LISTEN`/`NOTIFY` channel of `ctx.kv`: `k <origin> <key>` drops a key from every other
@@ -80,6 +83,9 @@ struct Cache {
     epoch: AtomicU64,
     /// Whether the cache may serve and fill: on Postgres only while `LISTEN` holds.
     live: AtomicBool,
+    /// The thaw its values were read after: another replica may have written any of them while
+    /// this process was frozen (a revoked token), so an older one serves nothing (BLOK-241).
+    thaws: AtomicU64,
 }
 
 impl Cache {
@@ -89,11 +95,17 @@ impl Cache {
             capacity,
             epoch: AtomicU64::new(0),
             live: AtomicBool::new(live && capacity > 0),
+            thaws: AtomicU64::new(freeze().thaws()),
         }
     }
 
+    /// Whether it may serve and fill now.
+    fn usable(&self) -> bool {
+        self.live.load(Ordering::Acquire) && self.thaws.load(Ordering::Acquire) == freeze().thaws()
+    }
+
     fn get(&self, key: &str) -> Option<Cached> {
-        if !self.live.load(Ordering::Acquire) {
+        if !self.usable() {
             return None;
         }
         self.entries.read().ok()?.get(key).cloned()
@@ -106,7 +118,7 @@ impl Cache {
     /// Keeps what a read that started at `epoch` found, unless a key was dropped since: that
     /// drop may be of a write the read did not see.
     fn fill(&self, epoch: u64, key: &str, entry: Cached) {
-        if !self.live.load(Ordering::Acquire) {
+        if !self.usable() {
             return;
         }
         let Ok(mut entries) = self.entries.write() else {
@@ -135,14 +147,17 @@ impl Cache {
         }
     }
 
-    /// Empties the cache and serves from it again only when `live`.
-    fn reset(&self, live: bool) {
+    /// Empties the cache; it serves again only with the thaw its next values are read after.
+    fn reset(&self, thaws: Option<u64>) {
         if let Ok(mut entries) = self.entries.write() {
             self.epoch.fetch_add(1, Ordering::AcqRel);
             entries.clear();
         }
+        if let Some(thaws) = thaws {
+            self.thaws.store(thaws, Ordering::Release);
+        }
         self.live
-            .store(live && self.capacity > 0, Ordering::Release);
+            .store(thaws.is_some() && self.capacity > 0, Ordering::Release);
     }
 }
 
@@ -216,6 +231,11 @@ impl SqlKv {
 
     async fn get(&self, key: &str, fresh: bool) -> Result<Value, BlokError> {
         let now = to_i64(now_ms());
+        let thaws = freeze().thaws();
+        // No `LISTEN` to restart on SQLite: the first read after a thaw empties the cache.
+        if !self.store.is_postgres && self.cache.thaws.load(Ordering::Acquire) != thaws {
+            self.cache.reset(Some(thaws));
+        }
         if !fresh && let Some(hit) = self.cache.get(key) {
             return Ok(alive(hit, now));
         }
@@ -437,9 +457,15 @@ async fn sweep_loop(kv: Weak<SqlKv>) {
     }
 }
 
-/// Keeps `LISTEN blok_kv` open, reconnecting every 5 s: the cache serves only while it holds.
+/// Keeps `LISTEN blok_kv` open, reconnecting every 5 s (at once after a freeze): the cache serves
+/// only while it holds.
 async fn listen_loop(kv: Weak<SqlKv>, dsn: String) {
+    let mut phase = freeze().watch();
     loop {
+        freeze().open().await;
+        phase.mark_unchanged();
+        // Read before listening: a thaw after it leaves the cache off until the next round.
+        let thaws = freeze().thaws();
         let listener = crate::realtime::listen(&dsn, KV_CHANNEL).await;
         let Some(this) = kv.upgrade() else {
             return;
@@ -449,20 +475,25 @@ async fn listen_loop(kv: Weak<SqlKv>, dsn: String) {
             tokio::time::sleep(Duration::from_secs(5)).await;
             continue;
         };
-        this.cache.reset(true);
+        let _open = freeze().keep_open();
+        this.cache.reset(Some(thaws));
         drop(this);
         loop {
-            let note = listener.recv().await;
+            let heard = hear(&mut listener, &mut phase).await;
             let Some(this) = kv.upgrade() else {
                 return;
             };
-            match note {
-                Ok(note) => this.heard(note.payload()),
-                Err(err) => {
+            match heard {
+                Heard::Note(note) => this.heard(note.payload()),
+                Heard::Frozen => {
+                    this.cache.reset(None);
+                    break;
+                }
+                Heard::Lost(err) => {
                     eprintln!(
                         "blok: LISTEN {KV_CHANNEL} lost its connection ({err}); the kv cache is off until it is back"
                     );
-                    this.cache.reset(false);
+                    this.cache.reset(None);
                     break;
                 }
             }

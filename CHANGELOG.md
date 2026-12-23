@@ -11,6 +11,19 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **`serve` survives being frozen and restored (BLOK-241, ADR 0057).** On a host that saves an idle app's memory and
+  brings it back (gVisor, a microVM, the cgroup freezer), the first request is served on new database connections, no
+  cached value from before the freeze is used, and no run, job or cron is started twice. With `BLOK_FREEZE_TOKEN` set,
+  `POST /__blok/freeze` prepares it: `200 {"frozen": true, "nextAt"}` once nothing is under way and every database
+  connection is closed, `409` otherwise.
+
+### Fixed
+
+- **`ctx.kv`: a replica whose `LISTEN` connection was cut empties its cache.** The driver reconnected by itself and told
+  no one, so a change made by another replica in between (a revoked token) could be missed.
+
 ## [3.0.0-beta.20] — 2026-12-22
 
 `serve` can wait at boot for a database that is still starting, so an app that sleeps together with its Postgres wakes

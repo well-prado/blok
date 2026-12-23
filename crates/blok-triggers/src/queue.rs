@@ -1,11 +1,12 @@
 //! Durable Queue / Outbox worker consuming `DispatchStore` with lease release on retryable failure.
 
-use std::sync::Arc;
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use blok_domain::{BlokError, CODE_LEASE_LOST};
 use blok_engine::{
-    CODE_RUN_RETRYING, CallOptions, Clock, DeadReason, DispatchItem, DispatchStore, Engine,
+    CODE_RUN_RETRYING, CallOptions, Clock, DeadReason, DispatchItem, DispatchStore, Engine, freeze,
     jitter_permille,
 };
 use serde_json::{Value, json};
@@ -70,6 +71,9 @@ pub struct QueueWorker {
     /// Queue model 2 (ADR 0051): priority, TTL, backoff and dead letters.
     dead_letter: bool,
     last_expire_ms: AtomicU64,
+    /// The jobs under way here, whose claims a thaw renews before another is claimed.
+    holding: Mutex<BTreeSet<String>>,
+    renewed_at_thaw: AtomicU64,
 }
 
 impl std::fmt::Debug for QueueWorker {
@@ -102,6 +106,8 @@ impl QueueWorker {
             max_attempts: 3,
             dead_letter: false,
             last_expire_ms: AtomicU64::new(0),
+            holding: Mutex::default(),
+            renewed_at_thaw: AtomicU64::new(freeze().thaws()),
         }
     }
 
@@ -126,8 +132,13 @@ impl QueueWorker {
     /// twice; returns when the claim is lost, which stops the job.
     async fn keep_claim(&self, job_id: &str) -> BlokError {
         let every = std::time::Duration::from_millis((self.lease_ms / 3).max(1));
+        let mut phase = freeze().watch();
+        phase.mark_unchanged();
         loop {
-            tokio::time::sleep(every).await;
+            tokio::select! {
+                () = tokio::time::sleep(every) => {},
+                Ok(()) = phase.changed() => {},
+            }
             let now = self.clock.now_ms();
             let beat = self
                 .dispatch
@@ -154,6 +165,7 @@ impl QueueWorker {
     /// Claims jobs for up to `free` slots: a queue with dead letters takes several in one go
     /// (CLOUD-221), any other one at a time.
     pub async fn claim_many(&self, free: usize) -> Result<Claimed, BlokError> {
+        self.renew_after_thaw().await?;
         let now = self.clock.now_ms();
         let (queue, worker_id) = (&self.queue, &self.worker_id);
         if !self.dead_letter {
@@ -178,6 +190,28 @@ impl QueueWorker {
         Ok(Claimed { jobs, more })
     }
 
+    /// After a freeze the claims held here may have run out by the clock while their jobs are
+    /// under way: they are renewed first, or this worker would claim its own jobs again (BLOK-241).
+    async fn renew_after_thaw(&self) -> Result<(), BlokError> {
+        let thaws = freeze().thaws();
+        if self.renewed_at_thaw.load(Ordering::Acquire) == thaws {
+            return Ok(());
+        }
+        let held: Vec<String> = self.holding().iter().cloned().collect();
+        for job_id in &held {
+            let now = self.clock.now_ms();
+            self.dispatch
+                .heartbeat(job_id, &self.worker_id, self.lease_ms, now)
+                .await?;
+        }
+        self.renewed_at_thaw.store(thaws, Ordering::Release);
+        Ok(())
+    }
+
+    fn holding(&self) -> MutexGuard<'_, BTreeSet<String>> {
+        self.holding.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Executes a job `claim` returned; a job that loses its claim while it runs stops with
     /// `lease_lost`.
     pub async fn run(&self, item: DispatchItem) -> Result<QueueJobOutcome, BlokError> {
@@ -196,6 +230,7 @@ impl QueueWorker {
             ..CallOptions::default()
         };
 
+        let _held = HeldJob::new(self, &item.id);
         let call = self
             .engine
             .call_with_options(&self.workflow_id, payload, opts);
@@ -285,6 +320,22 @@ impl QueueWorker {
             reason,
             error,
         })
+    }
+}
+
+/// A job in its worker's `holding` until dropped.
+struct HeldJob<'a>(&'a QueueWorker, String);
+
+impl<'a> HeldJob<'a> {
+    fn new(worker: &'a QueueWorker, job_id: &str) -> Self {
+        worker.holding().insert(job_id.to_owned());
+        Self(worker, job_id.to_owned())
+    }
+}
+
+impl Drop for HeldJob<'_> {
+    fn drop(&mut self) {
+        self.0.holding().remove(&self.1);
     }
 }
 

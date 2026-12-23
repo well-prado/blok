@@ -114,7 +114,7 @@ jobs:
         run: |
           export PATH="$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -n 1):$PATH"
           cargo test -p blok-cli --test resilience_replica_kill --test resilience_queue_kill \
-            --test resilience_wait_signals --test resilience_postgres_restart --test resilience_realtime_replicas --test resilience_push_wake --test revoked_tokens_e2e --test chaos_durable -- --ignored --nocapture --test-threads=1
+            --test resilience_wait_signals --test resilience_postgres_restart --test resilience_realtime_replicas --test resilience_push_wake --test resilience_freeze --test revoked_tokens_e2e --test chaos_durable -- --ignored --nocapture --test-threads=1
 
   proved-nodes:
     # A job of its own: beside the workspace's test binaries, Lean did not fit on the runner's disk.

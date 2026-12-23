@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use blok_domain::BlokError;
+use blok_engine::freeze;
 use serde_json::{Map, Value};
 use sqlx::any::AnyTypeInfo;
 use sqlx::postgres::{PgConnection, PgTypeInfo, PgTypeKind};
@@ -62,7 +63,8 @@ impl Wrapped {
 #[derive(Debug)]
 pub(crate) struct Shapes {
     url: String,
-    conn: Mutex<Option<PgConnection>>,
+    /// The connection statements are described on, and the thaw it was opened after.
+    conn: Mutex<Option<(u64, PgConnection)>>,
     known: RwLock<HashMap<String, Option<Arc<Wrapped>>>>,
 }
 
@@ -129,6 +131,13 @@ impl Shapes {
         Ok(found)
     }
 
+    /// Closes the connection statements are described on; the next description opens another.
+    pub(crate) async fn disconnect(&self) {
+        if let Some((_, conn)) = self.conn.lock().await.take() {
+            let _ = conn.close().await;
+        }
+    }
+
     /// Forgets `sql`, so its next run describes it again: its table may have changed.
     pub(crate) fn forget(&self, sql: &str, kinds: &str) {
         let mut known = self.known.write().unwrap_or_else(PoisonError::into_inner);
@@ -138,16 +147,17 @@ impl Shapes {
     /// The columns `sql` returns, prepared with the parameter types the gateway binds.
     async fn describe(&self, sql: &str, kinds: &str) -> Described {
         let mut slot = self.conn.lock().await;
-        if slot.is_none() {
+        let thaws = freeze().thaws();
+        if slot.as_ref().is_none_or(|(opened, _)| *opened != thaws) {
             let Ok(mut conn) = PgConnection::connect(&self.url).await else {
                 return Described::Lost;
             };
             if conn.execute(DESCRIBE_LOCK_TIMEOUT).await.is_err() {
                 return Described::Lost;
             }
-            *slot = Some(conn);
+            *slot = Some((thaws, conn));
         }
-        let Some(conn) = slot.as_mut() else {
+        let Some((_, conn)) = slot.as_mut() else {
             return Described::Lost;
         };
         let types: Vec<PgTypeInfo> = kinds.chars().map(bound_type).collect();
