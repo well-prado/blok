@@ -245,6 +245,7 @@ async fn deploy_one(
     opts: &CloudDeployOptions,
 ) -> Result<String, BlokError> {
     let env = parse_env(&opts.env)?;
+    ensure_dockerignore(dir)?;
     let connections = load_cloud_connections(dir, opts.connections.as_deref())?;
     let base_image = opts.base_image.as_deref().unwrap_or(DEFAULT_BLOKCTL_IMAGE);
     for rel in ensure_dockerfile(dir, base_image)? {
@@ -278,6 +279,7 @@ async fn deploy_direct(project_dir: &Path, opts: &CloudDeployOptions) -> Result<
     let started = Instant::now();
     let app = app_name(project_dir, opts.name.as_deref())?;
     let env = parse_env(&opts.env)?;
+    ensure_dockerignore(project_dir)?;
     let connections = load_cloud_connections(project_dir, opts.connections.as_deref())?;
     let mut secrets = SecretsFile::load()?;
     let install = Install::from_profile(&secrets.doc)?;
@@ -633,21 +635,30 @@ fn ensure_ignored(project_dir: &Path, path: &Path) -> Result<(), BlokError> {
     .with_remediation("add `.blok/*.secret.json` to .dockerignore"))
 }
 
-/// Writes the `deploy init` Dockerfile and `.dockerignore` when the project has none.
+/// Writes the `deploy init` `.dockerignore` when the project has none: before the connections
+/// file is read, which it keeps out of the image (BLOK-247).
+fn ensure_dockerignore(project_dir: &Path) -> Result<(), BlokError> {
+    if project_dir.join(".dockerignore").exists() {
+        return Ok(());
+    }
+    let mut written = Vec::new();
+    write_project_file(
+        project_dir,
+        ".dockerignore",
+        DOCKERIGNORE_CONTENT,
+        &mut written,
+    )?;
+    eprintln!("blok cloud: wrote .dockerignore");
+    Ok(())
+}
+
+/// Writes the `deploy init` Dockerfile when the project has none.
 fn ensure_dockerfile(project_dir: &Path, base_image: &str) -> Result<Vec<String>, BlokError> {
     let mut written = Vec::new();
     if !project_dir.join("Dockerfile").exists() {
         let project = BlokProjectConfig::load(project_dir)?;
         let dockerfile = render_project_dockerfile(project_dir, &project.runtimes, base_image);
         write_project_file(project_dir, "Dockerfile", &dockerfile, &mut written)?;
-    }
-    if !project_dir.join(".dockerignore").exists() {
-        write_project_file(
-            project_dir,
-            ".dockerignore",
-            DOCKERIGNORE_CONTENT,
-            &mut written,
-        )?;
     }
     Ok(written)
 }
@@ -1235,6 +1246,22 @@ mod tests {
         assert!(ensure_ignored(&dir, &file).is_ok());
         assert!(ensure_ignored(&dir, &dir.join("conn.json")).is_err());
         assert!(ensure_ignored(&dir, Path::new("/elsewhere/conn.json")).is_ok());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_project_without_a_dockerignore_gets_one_before_its_connections_are_read() {
+        let dir =
+            std::env::temp_dir().join(format!("blok-cloud-noignore-{}", random_hex(6).unwrap()));
+        std::fs::create_dir_all(dir.join(".blok")).unwrap();
+        let file = dir.join(CLOUD_CONNECTIONS_FILE);
+        std::fs::write(&file, r#"{ "probe": { "apiKey": "k" } }"#).unwrap();
+        ensure_dockerignore(&dir).unwrap();
+        assert!(load_cloud_connections(&dir, None).unwrap().is_some());
+        // One the project wrote is never touched.
+        std::fs::write(dir.join(".dockerignore"), "node_modules\n").unwrap();
+        ensure_dockerignore(&dir).unwrap();
+        assert!(load_cloud_connections(&dir, None).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
