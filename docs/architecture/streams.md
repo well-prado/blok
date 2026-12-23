@@ -53,6 +53,12 @@ unless the trigger sets `maxAttempts` (BLOK-251): after that many failures, or a
 that is not retryable, the record is appended to the stream `<name>.dead` (its id is its run's, so
 a crash in between writes it once) with its value, error and attempts, and the offset moves on.
 
+A record that kills the process (out of memory) records no failure, so a worker counts the first
+record it runs on a partition it just took before running it (BLOK-252): after a crash, that is the
+record the crash cut short. Deploys and crashes elsewhere cut records short too, so these get 5
+attempts more than `maxAttempts`. After them the run undoes what it did and the record goes to
+`<name>.dead` with `run_never_ended`.
+
 After `kill -9`, the killed process's lease runs out and another task (or the restarted one)
 claims the partition: every record before the one in flight was committed, none after it was
 started, and the one in flight runs again as the same run, so the steps it finished replay from

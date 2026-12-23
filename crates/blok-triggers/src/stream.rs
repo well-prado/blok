@@ -6,20 +6,28 @@
 //! trigger's `maxAttempts` that ends (BLOK-251): the record goes to the stream `<name>.dead`, with
 //! its error, and the offset moves past it.
 //!
+//! A record that kills the process fails without a word (BLOK-252). So the first record a worker
+//! runs on a partition it just took is counted before it runs: after a crash that is the record
+//! the crash cut short. One write per takeover, none per record.
+//!
 //! After a crash (`kill -9`) the offset row still names the record in flight; once the lease runs
 //! out another worker (or the restarted one) runs that record again, as the same run, so the
 //! steps it had finished replay from the journal instead of running twice. Every record before
 //! it was committed, none after it was started: none is lost, at most that one is redelivered.
 
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use blok_domain::{BlokError, CODE_LEASE_LOST, StreamStart, StreamTrigger};
 use blok_engine::streams::{
-    Append, Holder, StreamRecord, append, claim, commit, join_group, record_failure, register,
-    release,
+    Append, Holder, StreamRecord, append, claim, commit, join_group, record_failure, record_start,
+    register, release,
 };
 use blok_engine::streams_tier::{SegmentTier, fetch_spanning};
-use blok_engine::{CODE_RUN_RETRYING, CallOptions, Clock, Engine, SqlGateway, jitter_permille};
+use blok_engine::{
+    CODE_RUN_RETRYING, CallOptions, Clock, Engine, NextAttempt, SqlGateway, jitter_permille,
+    next_attempt, run_never_ended,
+};
 use serde_json::{Value, json};
 
 /// How long a worker holds a partition without renewing it: a crashed holder's partition is
@@ -70,6 +78,9 @@ pub struct StreamWorker {
     lease_ms: u64,
     /// The file-segment tier (CLOUD-9): reads span it and the database.
     tier: Option<Arc<dyn SegmentTier>>,
+    /// The partitions this worker holds and has run a record of, each with the offset it counted
+    /// at its start and has not settled.
+    counted: Mutex<BTreeMap<u32, Option<u64>>>,
 }
 
 impl std::fmt::Debug for StreamWorker {
@@ -108,6 +119,7 @@ impl StreamWorker {
             worker_id: worker_id.into(),
             lease_ms: STREAM_LEASE_MS,
             tier: None,
+            counted: Mutex::default(),
         }
     }
 
@@ -154,6 +166,7 @@ impl StreamWorker {
         let h = self.holder(partition);
         let now = self.clock.now_ms();
         let Some(held) = claim(self.db.as_ref(), &h, self.lease_ms, now).await? else {
+            self.settled(partition, None);
             return Ok(PartitionPoll::NotHeld);
         };
         let records = fetch_spanning(
@@ -173,15 +186,20 @@ impl StreamWorker {
                     .await?
                     .is_none()
                 {
+                    self.settled(partition, None);
                     return Ok(PartitionPoll::Lost { delivered });
                 }
                 renewed = now;
             }
             // The count the claim read is that of the first record left.
-            let failures = if delivered == 0 { held.attempts } else { 0 };
-            let attempts = failures.saturating_add(1);
+            let before = if delivered == 0 { held.attempts } else { 0 };
             let offset = record.offset;
-            match self.deliver(&h, &record, attempts).await? {
+            let Some(attempts) = self.count_start(&h, offset, before).await? else {
+                return Ok(PartitionPoll::Lost { delivered });
+            };
+            let delivery = self.deliver(&h, &record, attempts).await?;
+            self.settled(partition, Some(&delivery));
+            match delivery {
                 Delivery::Done => delivered += 1,
                 Delivery::Busy => return Ok(PartitionPoll::Busy { delivered }),
                 Delivery::Lost => return Ok(PartitionPoll::Lost { delivered }),
@@ -206,6 +224,43 @@ impl StreamWorker {
         Ok(PartitionPoll::CaughtUp { delivered })
     }
 
+    /// Which attempt of the record at `offset` comes now, `before` being the count in the
+    /// database. On a partition this worker just took, the count is written first; None when the
+    /// partition went to another worker.
+    async fn count_start(
+        &self,
+        h: &Holder<'_>,
+        offset: u64,
+        before: u32,
+    ) -> Result<Option<u32>, BlokError> {
+        let known = self.counted().get(&h.partition).copied();
+        let attempts = before.saturating_add(1);
+        match known {
+            // Counted by an earlier poll that found its run still held.
+            Some(Some(at)) if at == offset => return Ok(Some(before)),
+            Some(_) => return Ok(Some(attempts)),
+            None => {}
+        }
+        if !record_start(self.db.as_ref(), h, attempts, self.clock.now_ms()).await? {
+            return Ok(None);
+        }
+        self.counted().insert(h.partition, Some(offset));
+        Ok(Some(attempts))
+    }
+
+    /// Notes how a record's delivery ended; None when the partition is not held.
+    fn settled(&self, partition: u32, delivery: Option<&Delivery>) {
+        match delivery {
+            None | Some(Delivery::Lost) => self.counted().remove(&partition),
+            Some(Delivery::Busy) => None,
+            Some(_) => self.counted().insert(partition, None),
+        };
+    }
+
+    fn counted(&self) -> std::sync::MutexGuard<'_, BTreeMap<u32, Option<u64>>> {
+        self.counted.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Runs one record and settles the group's offset by how its run ended.
     /// `attempts` counts this one.
     async fn deliver(
@@ -226,10 +281,19 @@ impl StreamWorker {
                 "appendedAt": record.appended_at_ms,
             }
         });
+        let run_id = run_id(h, record.offset);
+        let never_ended = || run_never_ended(&run_id, attempts.into(), None);
+        let next = |max: u32| next_attempt(attempts.into(), max.into());
+        let unwinding = match self.trigger.max_attempts.map_or(NextAttempt::Run, next) {
+            NextAttempt::Run => None,
+            NextAttempt::Unwind => Some(never_ended().to_string()),
+            NextAttempt::GiveUp => return self.give_up(h, record, attempts, never_ended()).await,
+        };
         // One run per record: a retry replays it, so the steps it finished do not run again. The
         // worker retries it itself, so the engine never hands it to the run claimer.
         let opts = CallOptions {
-            run_id: Some(run_id(h, record.offset)),
+            run_id: Some(run_id),
+            unwinding,
             caller_retries: Some(self.trigger.max_attempts.unwrap_or(u32::MAX)),
             ..CallOptions::default()
         };
@@ -258,7 +322,7 @@ impl StreamWorker {
         }
         let detail =
             json!({ "code": error.code, "message": error.message, "offset": record.offset });
-        if !record_failure(self.db.as_ref(), h, &detail, now).await? {
+        if !record_failure(self.db.as_ref(), h, attempts, &detail, now).await? {
             return Ok(Delivery::Lost);
         }
         Ok(Delivery::Failed(error))

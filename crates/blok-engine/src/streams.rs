@@ -287,7 +287,8 @@ pub struct Holder<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Held {
     pub next_offset: u64,
-    /// Failed runs of the record at `next_offset` so far.
+    /// Runs of the record at `next_offset` so far that failed, or that a worker counted at their
+    /// start and did not finish.
     pub attempts: u32,
 }
 
@@ -388,18 +389,41 @@ pub async fn commit(
     Ok(done.first().is_some_and(|r| r.rows_affected > 0))
 }
 
-const FAILED: &str = "UPDATE blok_stream_offsets
-    SET attempts = attempts + 1, last_error_json = $5, updated_at_ms = $6
+const STARTED: &str = "UPDATE blok_stream_offsets SET attempts = $5, updated_at_ms = $6
     WHERE stream = $1 AND grp = $2 AND part = $3 AND owner = $4";
 
-/// Counts a failed run of the record at the group's offset, which stays where it is.
+/// Counts an attempt of the record at the group's offset before it runs, so one that kills the
+/// process counts too (BLOK-252); false when the holder lost the partition.
+pub async fn record_start(
+    db: &dyn SqlGateway,
+    h: &Holder<'_>,
+    attempts: u32,
+    now_ms: u64,
+) -> Result<bool, BlokError> {
+    let params = holder_params(h, vec![json!(attempts), json!(int(now_ms))]);
+    let done = db.run(&[statement(STARTED, params)]).await?;
+    Ok(done.first().is_some_and(|r| r.rows_affected > 0))
+}
+
+const FAILED: &str = "UPDATE blok_stream_offsets
+    SET attempts = $7, last_error_json = $5, updated_at_ms = $6
+    WHERE stream = $1 AND grp = $2 AND part = $3 AND owner = $4";
+
+/// Records the failed `attempts`th run of the record at the group's offset, which stays where it
+/// is.
 pub async fn record_failure(
     db: &dyn SqlGateway,
     h: &Holder<'_>,
+    attempts: u32,
     error: &Value,
     now_ms: u64,
 ) -> Result<bool, BlokError> {
-    let params = holder_params(h, vec![json!(error.to_string()), json!(int(now_ms))]);
+    let failure = vec![
+        json!(error.to_string()),
+        json!(int(now_ms)),
+        json!(attempts),
+    ];
+    let params = holder_params(h, failure);
     let done = db.run(&[statement(FAILED, params)]).await?;
     Ok(done.first().is_some_and(|r| r.rows_affected > 0))
 }

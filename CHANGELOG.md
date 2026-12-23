@@ -29,6 +29,13 @@ An error no longer repeats without end: sign-in, runs, jobs and streams each sto
 - **A run or job that kills its process at every attempt ends (BLOK-250).** It was started again for ever. After 5 attempts
   more than its errors are allowed, it undoes what it did and fails with `run_never_ended`; a run that dies undoing too is
   left `stuck`.
+- **A stream record that kills its process counts as an attempt (BLOK-252),** so on a trigger with `maxAttempts` it moves to
+  `<name>.dead` with `run_never_ended`, after 5 attempts more than its errors are allowed.
+
+### Fixed
+
+- **A run that dies while undoing never runs its failed step again when that step writes the database (BLOK-253).** The
+  resume ran a step with the effect `db`, or a `transaction` block, once more; if it passed then, the run went on past its failure.
 - **A failing stream record is retried more slowly:** the wait between tries grows up to 5 minutes instead of 10 seconds.
 
 ### Upgrade

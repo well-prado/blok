@@ -2270,6 +2270,10 @@ impl Engine {
             inner.transaction = Some(TxBlock::replay());
             return self.run_entries(wf_id, steps, scope, undos, &inner).await;
         }
+        // An unwinding run (CLOUD-35) starts nothing new: its undos are all that is left.
+        if let Some(stopped) = &options.unwinding {
+            return Err(unwound_error(stopped));
+        }
         let tx = gateway.begin().await?;
         let block = TxBlock::open(Arc::clone(&tx));
         inner.transaction = Some(block.clone());
