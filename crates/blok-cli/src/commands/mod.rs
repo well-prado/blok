@@ -65,4 +65,5 @@ pub mod upgrade;
 pub mod wake;
 pub(crate) mod wake_listen;
 pub mod workflow;
+pub mod workflow_lint;
 pub mod workflow_test;

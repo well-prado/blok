@@ -2155,6 +2155,32 @@
                   "description": "Reserved: the content type the route expects. BLOK parses it and does not act on it yet.",
                   "type": "string"
                 },
+                "aliases": {
+                  "description": "Other routes that run this same workflow, instead of a copy of it: [{ \"path\": \"/api/v1/orders\" }, { \"method\": \"PUT\" }]. They share the rest of the trigger, the count of its rateLimit and its idempotency keys included.",
+                  "items": {
+                    "additionalProperties": false,
+                    "description": "Another route of this workflow; what it leaves out is the trigger's own.",
+                    "properties": {
+                      "method": {
+                        "description": "The http method (the trigger's when absent).",
+                        "enum": [
+                          "GET",
+                          "POST",
+                          "PUT",
+                          "PATCH",
+                          "DELETE"
+                        ]
+                      },
+                      "path": {
+                        "description": "The path (the trigger's when absent). It names every :param of the trigger's own path.",
+                        "pattern": "^/",
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
                 "auth": {
                   "additionalProperties": false,
                   "description": "Who may call: public (anyone, the default), optional (anyone; ${auth} is null for an anonymous caller) or required (a signed-in caller, else 401). Never read ${auth.*} unless mode is required or optional.",

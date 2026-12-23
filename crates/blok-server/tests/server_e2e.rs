@@ -46,6 +46,7 @@ fn ping_workflow() -> Workflow {
         version: Some("1.0.0".to_owned()),
         trigger: Some(Trigger {
             http: Some(HttpTrigger {
+                aliases: vec![],
                 query: None,
                 body: None,
                 idempotency: None,

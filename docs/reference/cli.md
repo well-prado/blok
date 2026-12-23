@@ -291,7 +291,9 @@ blokctl doctor [OPTIONS]
 | Argument | Description |
 | --- | --- |
 | `--reuse` | Run only the reuse lint: custom nodes that look like a built-in node, an `@blok/*` block or a catalog connector, and how many steps run ready-made nodes. Fails while a finding has no answer in its contract's `"reuse": { "checked", "why" }`. |
-| `--json` | With `--reuse`: print the report as JSON (on failure, the error message is that JSON) |
+| `--min <PERCENT>` | With `--reuse`: also fail while fewer than this percent of the steps run built-in or ready-made (block, connector, package) nodes. |
+| `--workflows` | Run only the workflow lint: copies of a workflow made for one more route, names that are not the file's or end in a number, no description, a write with no `body` schema. Fails while there is a finding. |
+| `--json` | With `--reuse` or `--workflows`: print the report as JSON (on failure, the error message is that JSON) |
 
 ## blokctl check
 

@@ -19,7 +19,6 @@ pub fn openapi_document(
         let Some(http) = wf.trigger.as_ref().and_then(|t| t.http.as_ref()) else {
             continue;
         };
-        let openapi_path = express_to_openapi_path(&http.path);
         let shape = shapes.get(id);
         let requires_auth = http
             .auth
@@ -30,12 +29,18 @@ pub fn openapi_document(
         }
 
         let op = build_operation(id, wf, http, shape, requires_auth);
-        let method_key = http.method.as_str().to_ascii_lowercase();
-        let entry = paths
-            .entry(openapi_path)
-            .or_insert_with(|| Value::Object(Map::new()));
-        if let Value::Object(methods) = entry {
-            methods.insert(method_key, op);
+        for (n, (method, path)) in http.routes().enumerate() {
+            let mut op = op.clone();
+            if n > 0 {
+                // An operationId names one operation of the document.
+                op["operationId"] = json!(format!("{id}#{}", n + 1));
+            }
+            let entry = paths
+                .entry(express_to_openapi_path(path))
+                .or_insert_with(|| Value::Object(Map::new()));
+            if let Value::Object(methods) = entry {
+                methods.insert(method.as_str().to_ascii_lowercase(), op);
+            }
         }
     }
 

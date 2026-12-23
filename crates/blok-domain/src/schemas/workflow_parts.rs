@@ -11,6 +11,18 @@ pub(crate) fn http_trigger_props() -> Value {
     json!({
         "method": { "enum": ["GET", "POST", "PUT", "PATCH", "DELETE"], "description": "The http method." },
         "path": { "type": "string", "pattern": "^/", "description": "The route's path; :name segments read as ${request.params.name}." },
+        "aliases": {
+            "type": "array",
+            "items": closed(
+                "Another route of this workflow; what it leaves out is the trigger's own.",
+                json!({
+                    "method": { "enum": ["GET", "POST", "PUT", "PATCH", "DELETE"], "description": "The http method (the trigger's when absent)." },
+                    "path": { "type": "string", "pattern": "^/", "description": "The path (the trigger's when absent). It names every :param of the trigger's own path." }
+                }),
+                &[],
+            ),
+            "description": "Other routes that run this same workflow, instead of a copy of it: [{ \"path\": \"/api/v1/orders\" }, { \"method\": \"PUT\" }]. They share the rest of the trigger, the count of its rateLimit and its idempotency keys included."
+        },
         "query": user_schema("The query string's schema, or { \"$ref\": \"../../../schemas/<name>.json\" }: each value becomes the integer, number or boolean its property declares, its defaults fill what the request left out, and a query it refuses answers 400 invalid_request."),
         "body": user_schema("The request body's schema, or { \"$ref\": \"../../../schemas/<name>.json\" }: a form's text becomes the integer, number or boolean its property declares (an empty input for a field that is not text counts as left out), its defaults fill what the body left out, and a body it refuses answers 422 invalid_request with an error per field (a page app's form goes back with them as errors.<field>)."),
         "accept": string("Reserved: the content type the route expects. BLOK parses it and does not act on it yet."),

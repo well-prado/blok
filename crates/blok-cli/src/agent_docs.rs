@@ -107,7 +107,8 @@ Scaffold with `blokctl new workflow <name|group/name> --method POST --path /<rou
 blokctl check              # Static contract, path, auth, and transaction check + schema regen; types db/query@1 rows from queries/*.sql on the migrated database, .blok/queries.d.ts + .blok/queries.json (row types for compiled handlers; ADR 0046)
 blokctl doctor             # Verify host runtimes, blok.lock SRI digests, and workflows
 blokctl upgrade            # Newest BLOK release: blokctl, blocks, connectors, these guides, deploy files (your edits kept); --check to preview
-blokctl doctor --reuse     # Reuse lint: fails while a custom node duplicates a built-in, block or catalog node, or has no "reuse"."why"
+blokctl doctor --reuse     # Reuse lint: fails while a custom node duplicates a built-in, block or catalog node, or has no "reuse"."why" (--min 60: or fewer than 60% of the steps are ready-made)
+blokctl doctor --workflows # Workflow lint: fails on a workflow copied for one more route, a name that is not its path or ends in a number, no description, a write with no `body` schema
 blokctl openapi            # Preview OpenAPI 3.1 spec
 blokctl dev --port 3000    # Local dev: HTTP + OpenAPI + MCP + Studio (/__blok) + SQLite (.blok/dev.sqlite); hot-reloads nodes/, workflows/ (an edited workflow alone, with the ones that call it), schemas/, queries/ + templates/
 blokctl dev --vm           # Same, with every language's workers in a microVM built like the production image (macOS on Apple Silicon or Linux; fetches libkrun once)
@@ -151,7 +152,8 @@ blokctl new workflow <name|group/name> --method POST --path /<route> --node <dom
 blokctl connection add <provider> --name <alias> --field key=val
 blokctl check && blokctl doctor
 blokctl upgrade --check   # A newer BLOK release, what it changes here and what to do
-blokctl doctor --reuse [--json]                          # Reuse lint: custom nodes a built-in, block or catalog node already covers
+blokctl doctor --reuse [--min <percent>] [--json]        # Reuse lint: custom nodes a built-in, block or catalog node already covers; --min fails below that share of ready-made steps
+blokctl doctor --workflows                               # Workflow lint: copies made for one more route, unclear names, no description, a write with no `body` schema
 blokctl dev --port 3000                                  # Local dev + Studio (/__blok) + SQLite
 blokctl serve --port 8080                                # Production/Serverless (BLOK_JWT_SECRET, DATABASE_URL, SIGTERM)
 blokctl migrate new <name> && blokctl migrate up|status  # App tables in migrations/NNNN_<name>.sql
@@ -174,7 +176,8 @@ blokctl monitor --host http://127.0.0.1:3000 [--once]     # Real-time terminal m
 - Keep data in the project database through `ctx.sql` (declare `"effects": ["db"]`), never in a file inside the container: replicas and redeploys would lose it.
 - `${env.NAME}` in a workflow only sees `BLOK_PUBLIC_*` variables and names listed in `blok.json` `"env": [...]`.
 - Never use `${auth.*}` without `"auth": { "mode": "required" }` on the trigger.
-- Always run `blokctl check`, `blokctl doctor` and `blokctl doctor --reuse` after edits.
+- One workflow is one behaviour: another route for it is an entry in the `http` trigger's `"aliases": [{ "path": "/v1/orders" }]`, never a copied file. Name it `<resource>/<verb>` like its path, with a one-sentence `description`; a write declares its `body`; a route that does nothing says so with an error.
+- Always run `blokctl check`, `blokctl doctor`, `blokctl doctor --reuse` and `blokctl doctor --workflows` after edits.
 "#;
 
 /// The agent guides `blokctl` writes into a project, by path (`blokctl upgrade` refreshes them).

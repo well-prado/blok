@@ -99,41 +99,45 @@ pub fn build_http_router(
     let mut router = Router::new();
     let mut registered: HashMap<String, String> = HashMap::new();
     for binding in bindings {
-        let clean_path = {
-            let trimmed = binding.path.trim_end_matches('/');
-            if trimmed.is_empty() {
-                "/".to_owned()
-            } else {
-                trimmed.to_owned()
-            }
-        };
-        let (shape, params) = path_shape(&clean_path);
-        let clean_path = registered.entry(shape).or_insert(clean_path).clone();
-        let method = binding.method;
-        let state = RouteState {
-            binding: Arc::new(binding),
-            params: params.into(),
-            engine: Arc::clone(engine),
-            config: config.clone(),
-        };
-        let handler_router: MethodRouter = match method {
-            HttpMethod::Get => get(handle_request),
-            HttpMethod::Post => post(handle_request),
-            HttpMethod::Put => put(handle_request),
-            HttpMethod::Patch => patch(handle_request),
-            HttpMethod::Delete => delete(handle_request),
-        }
-        .with_state(state);
-        if clean_path == "/" {
-            router = router.route("/", handler_router);
-        } else {
-            let with_slash = format!("{clean_path}/");
-            router = router
-                .route(&clean_path, handler_router.clone())
-                .route(&with_slash, handler_router);
+        let binding = Arc::new(binding);
+        let own = std::iter::once((binding.method, binding.path.as_str()));
+        let aliases = binding.aliases.iter().map(|(m, path)| (*m, path.as_str()));
+        for (method, path) in own.chain(aliases) {
+            let trimmed = path.trim_end_matches('/');
+            let clean_path = if trimmed.is_empty() { "/" } else { trimmed };
+            let (shape, params) = path_shape(clean_path);
+            let clean_path = registered
+                .entry(shape)
+                .or_insert_with(|| clean_path.to_owned())
+                .clone();
+            let state = RouteState {
+                binding: Arc::clone(&binding),
+                params: params.into(),
+                engine: Arc::clone(engine),
+                config: config.clone(),
+            };
+            router = mount(router, &clean_path, method, state);
         }
     }
     router.layer(DefaultBodyLimit::max(10 * 1024 * 1024))
+}
+
+/// Adds one route, with and without a trailing slash.
+fn mount(router: Router, path: &str, method: HttpMethod, state: RouteState) -> Router {
+    let handler: MethodRouter = match method {
+        HttpMethod::Get => get(handle_request),
+        HttpMethod::Post => post(handle_request),
+        HttpMethod::Put => put(handle_request),
+        HttpMethod::Patch => patch(handle_request),
+        HttpMethod::Delete => delete(handle_request),
+    }
+    .with_state(state);
+    if path == "/" {
+        return router.route("/", handler);
+    }
+    router
+        .route(path, handler.clone())
+        .route(&format!("{path}/"), handler)
 }
 
 /// Serves a generated `OpenAPI` 3.1 document at `GET /openapi.json`.

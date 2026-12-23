@@ -181,6 +181,32 @@ pub struct HttpTrigger {
     /// `errors.<field>`), and its `default`s fill the fields the body left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<JsonSchema>,
+    /// Other routes that run this same workflow (an API's `/v1` next to its own path, `PUT` next
+    /// to `PATCH`). They share everything else of the trigger, its rate limit's count and its
+    /// idempotency keys included: one operation with several addresses.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<HttpAlias>,
+}
+
+impl HttpTrigger {
+    /// Every route the workflow answers: the trigger's own, then its aliases.
+    pub fn routes(&self) -> impl Iterator<Item = (HttpMethod, &str)> {
+        let aliases = self.aliases.iter().map(|alias| {
+            let path = alias.path.as_deref().unwrap_or(&self.path);
+            (alias.method.unwrap_or(self.method), path)
+        });
+        std::iter::once((self.method, self.path.as_str())).chain(aliases)
+    }
+}
+
+/// One more route of an http trigger: what it leaves out is the trigger's own.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HttpAlias {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<HttpMethod>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

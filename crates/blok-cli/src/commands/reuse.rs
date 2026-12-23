@@ -149,6 +149,9 @@ pub struct ReuseStats {
 pub struct ReuseReport {
     pub ok: bool,
     pub stats: ReuseStats,
+    /// The share of reused steps asked for with `--min`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_percent: Option<u32>,
     pub findings: Vec<ReuseFinding>,
     pub builtins: Vec<String>,
 }
@@ -161,11 +164,23 @@ impl ReuseReport {
             .filter(|f| f.answered.is_none() && f.code != "unused")
             .count()
     }
+
+    fn below_min(&self) -> bool {
+        self.min_percent
+            .is_some_and(|min| self.stats.reuse_percent < min)
+    }
 }
 
-/// `blokctl doctor --reuse [--json]`: fails while any finding is open.
-pub fn cmd_doctor_reuse(project_dir: &Path, json: bool) -> Result<String, BlokError> {
-    let report = reuse_report(project_dir)?;
+/// `blokctl doctor --reuse [--min <percent>] [--json]`: fails while any finding is open, or while
+/// fewer than `min` percent of the steps run built-in or ready-made nodes.
+pub fn cmd_doctor_reuse(
+    project_dir: &Path,
+    min: Option<u32>,
+    json: bool,
+) -> Result<String, BlokError> {
+    let mut report = reuse_report(project_dir)?;
+    report.min_percent = min;
+    report.ok = report.ok && !report.below_min();
     let text = if json {
         serde_json::to_string_pretty(&report)
             .map_err(|e| BlokError::unexpected(e.to_string(), "cli.doctor"))?
@@ -226,6 +241,7 @@ pub fn reuse_report(project_dir: &Path) -> Result<ReuseReport, BlokError> {
     let mut report = ReuseReport {
         ok: true,
         stats,
+        min_percent: None,
         findings,
         builtins: builtins.into_iter().collect(),
     };
@@ -780,6 +796,13 @@ pub fn render_report(report: &ReuseReport) -> String {
             "{open} open finding(s). For each: use what exists, or answer in the node's contract: \"reuse\": {{ \"checked\": [\"db/query@1\", \"catalog: stripe\"], \"why\": \"..\" }}."
         );
     }
+    if let Some(min) = report.min_percent.filter(|_| report.below_min()) {
+        let _ = writeln!(
+            out,
+            "{}% of the steps are reused and --min asks for {min}%: move steps to built-in, block or catalog nodes.",
+            s.reuse_percent
+        );
+    }
     out
 }
 
@@ -849,7 +872,7 @@ mod tests {
         assert_eq!(report.stats.builtin_steps, 1);
         assert_eq!(report.stats.reuse_percent, 50);
         assert_eq!(
-            cmd_doctor_reuse(&dir, false).unwrap_err().code,
+            cmd_doctor_reuse(&dir, None, false).unwrap_err().code,
             "reuse_findings"
         );
 
@@ -863,10 +886,14 @@ mod tests {
         assert!(report.ok, "{report:?}");
         assert!(report.findings.iter().all(|f| f.answered.is_some()));
         assert!(
-            cmd_doctor_reuse(&dir, false)
+            cmd_doctor_reuse(&dir, None, false)
                 .unwrap()
                 .contains("answered: pages with a cursor")
         );
+        // Half of the steps are built-in: enough for 50, not for 51.
+        assert!(cmd_doctor_reuse(&dir, Some(50), false).is_ok());
+        let low = cmd_doctor_reuse(&dir, Some(51), false).unwrap_err();
+        assert!(low.message.contains("--min asks for 51%"), "{low:?}");
     }
 
     #[test]
@@ -1029,7 +1056,7 @@ mod tests {
         let report = reuse_report(&dir).unwrap();
         assert!(codes(&report, "shop/quote@1").contains(&"reuse_unanswered"));
         assert!(!report.ok);
-        let json = cmd_doctor_reuse(&dir, true).unwrap_err().message;
+        let json = cmd_doctor_reuse(&dir, None, true).unwrap_err().message;
         let parsed: Value = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed["ok"], false);
     }

@@ -151,6 +151,9 @@ What starts the workflow. A workflow without one runs only as a step of another 
 | `cron.timezone` | string |  | An IANA time zone (America/Sao_Paulo) the schedule reads in; UTC when absent. |
 | `http` | object |  | Serves the workflow as an http route. |
 | `http.accept` | string |  | Reserved: the content type the route expects. BLOK parses it and does not act on it yet. |
+| `http.aliases` | array of object |  | Other routes that run this same workflow, instead of a copy of it: [{ "path": "/api/v1/orders" }, { "method": "PUT" }]. They share the rest of the trigger, the count of its rateLimit and its idempotency keys included. |
+| `http.aliases[].method` | `"GET"` \| `"POST"` \| `"PUT"` \| `"PATCH"` \| `"DELETE"` |  | The http method (the trigger's when absent). |
+| `http.aliases[].path` | string |  | The path (the trigger's when absent). It names every :param of the trigger's own path. Pattern: `^/`. |
 | `http.auth` | object |  | Who may call: public (anyone, the default), optional (anyone; ${auth} is null for an anonymous caller) or required (a signed-in caller, else 401). Never read ${auth.*} unless mode is required or optional. |
 | `http.auth.mode` | `"required"` \| `"optional"` \| `"public"` |  | public when absent. |
 | `http.auth.roles` | array of string |  | The caller needs one of these roles, else 403. |

@@ -10,6 +10,7 @@ the others can be read in any order.
 |---|---|
 | [Auth](auth.md) | `@blok/auth`: sign-up, login, tokens, protecting routes with `auth`, dev vs production tokens. |
 | [The project database](database.md) | Migrations, `queries/` with `db/query@1` and `db/write@1`, `ctx.sql` in a node, `transaction` blocks. |
+| [A modular project](modular-projects.md) | The rules an example app follows, the commands that check them, and how to compare a port with its original. |
 | [Queues and crons](queues.md) | `queue/enqueue@1`, queue and cron triggers, `@blok/queue`, `--workers`, retries. |
 | [Mail](mail.md) | `@blok/mail` (Resend or SMTP), the dev outbox, sending from your own workflow. |
 | [Storage](storage.md) | `@blok/storage`: signed upload URLs, keys derived from the caller. |

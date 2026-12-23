@@ -1,14 +1,13 @@
 # The BLOK port of Plane (well-prado/blok-forge, plane/): one container that serves the same web app, admin
 # and API, plus Postgres. The Dockerfile takes the front from Plane's own images, so both sides serve the
-# same files. PLANE_APP is the plane/ folder of a blok-forge checkout, BLOKCTL a Linux blokctl binary's folder.
+# same files. PLANE_APP is a folder with the port (run.sh clones the public one).
 name: plane-port
 services:
   plane:
     build:
-      context: ${PLANE_APP:?the plane/ folder of a blok-forge checkout}
+      context: ${PLANE_APP:?the plane/ folder of the port}
       dockerfile: ${PWD}/port.Dockerfile
-      additional_contexts: { tools: "${TOOLS:?a folder with the blokctl and bun binaries}" }
-    ports: ["127.0.0.1:18091:8080"]
+      args: { BLOK_VERSION: "${BLOK_VERSION:?the BLOK release the port runs on}" }
     environment:
       DATABASE_URL: postgres://plane:plane@plane-db/plane?sslmode=disable
       BLOK_JWT_SECRET: bench-only-secret-key-with-enough-characters-1234
