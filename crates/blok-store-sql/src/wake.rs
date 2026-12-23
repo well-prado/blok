@@ -16,7 +16,8 @@ const NEXT_WAKE_SQL: &str = "SELECT MIN(t) AS next_at FROM (
         UNION ALL
         SELECT MIN(CASE WHEN status = 'pending' THEN COALESCE(run_after_ms, created_at_ms)
                         ELSE lease_until_ms END) AS t
-          FROM blok_dispatch WHERE status IN ('pending', 'claimed')
+          FROM blok_dispatch
+         WHERE status <> 'completed' AND status IN ('pending', 'claimed')
      ) AS wakes";
 
 impl SqlStore {

@@ -17,6 +17,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `BLOK_TRACE_RETENTION_AGE`, deletes the traces of ended runs after 3 days and keeps the runs for 30. Traces were half
   of the database in a 24-hour load test. Nothing changes without it.
 
+### Fixed
+
+- **A queue that falls behind catches up (BLOK-243).** Without `deadLetter`, each claim read and sorted every waiting job,
+  so a backlog made claims slower and grew: in a load test 404 waiting jobs became 31,771 in 8 minutes. A claim now reads
+  one entry of an index of the live jobs (host migration 20): 21 ms to 0.02 ms with 30,000 waiting.
+
 ### Changed
 
 - **A durable run writes less to Postgres (BLOK-242).** Host migration 19 drops an index over every run's status

@@ -12,6 +12,17 @@ use sqlx::{AssertSqlSafe, Connection, Row};
 
 use crate::store::{SqlStore, from_i64, map_json_err, map_sql_err, to_i64, u32_from_i64};
 
+/// The next free job of a queue, oldest first (`$1` the queue, `$2` now). `status <> 'completed'`
+/// repeats the predicate of `blok_dispatch_live`, which SQLite asks for word for word: the claim
+/// reads that index in order instead of sorting the backlog (BLOK-243). Jobs not yet due are
+/// skipped row by row.
+const NEXT_JOB: &str = "FROM blok_dispatch
+     WHERE queue = $1 AND status <> 'completed'
+       AND (status = 'pending' OR (status = 'claimed' AND lease_until_ms <= $2))
+       AND (run_after_ms IS NULL OR run_after_ms <= $2)
+     ORDER BY created_at_ms ASC, id ASC
+     LIMIT 1";
+
 /// Every column a message is decoded from.
 pub(crate) const COLUMNS: &str = "id, queue, payload_json, status, claimed_by, lease_until_ms, \
      attempts, created_at_ms, run_after_ms, priority, expires_at_ms, max_attempts";
@@ -70,22 +81,12 @@ impl DispatchStore for SqlStore {
                 .begin()
                 .await
                 .map_err(|e| map_sql_err("dispatch.claim.begin", &e))?;
-            let row = sqlx::query(AssertSqlSafe(format!(
-                "SELECT {COLUMNS}
-                 FROM blok_dispatch
-                 WHERE queue = $1
-                   AND (status = 'pending' OR (status = 'claimed' AND lease_until_ms <= $2))
-                   AND (run_after_ms IS NULL OR run_after_ms <= $2)
-                 -- shortcut: jobs not yet due are skipped row by row; index run_after_ms when
-                 -- queues hold many delayed jobs.
-                 ORDER BY created_at_ms ASC, id ASC
-                 LIMIT 1"
-            )))
-            .bind(queue)
-            .bind(to_i64(now_ms))
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|e| map_sql_err("dispatch.claim.select", &e))?;
+            let row = sqlx::query(AssertSqlSafe(format!("SELECT {COLUMNS} {NEXT_JOB}")))
+                .bind(queue)
+                .bind(to_i64(now_ms))
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|e| map_sql_err("dispatch.claim.select", &e))?;
 
             let Some(row) = row else {
                 return Ok(None);
@@ -294,4 +295,59 @@ fn optional_ms(row: &AnyRow, column: &str) -> Result<Option<u64>, BlokError> {
         .try_get::<Option<i64>, _>(column)
         .map_err(|e| map_sql_err("dispatch.row", &e))?
         .map(from_i64))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use blok_engine::{SqlGateway, SqlStatement};
+
+    use super::NEXT_JOB;
+    use crate::SqlStore;
+
+    async fn run(store: &SqlStore, sql: String) -> String {
+        let statement = SqlStatement {
+            sql,
+            params: Vec::new(),
+            expect: None,
+        };
+        format!("{:?}", store.run(&[statement]).await.unwrap()[0].rows)
+    }
+
+    /// The claim follows `blok_dispatch_live` and sorts nothing, however long the backlog.
+    async fn claims_in_index_order(store: &SqlStore, explain: &str) {
+        let backlog =
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
+             INSERT INTO blok_dispatch (id, queue, payload_json, status, attempts, created_at_ms)
+             SELECT 'plan-' || CAST(i AS TEXT), 'plan', '{}',
+                    CASE WHEN i % 2 = 0 THEN 'pending' ELSE 'completed' END, 0, i FROM n";
+        run(store, backlog.to_owned()).await;
+        run(store, "ANALYZE blok_dispatch".to_owned()).await;
+        let next = NEXT_JOB.replace("$1", "'plan'").replace("$2", "9000");
+        let plan = run(store, format!("{explain} SELECT id {next}")).await;
+        assert!(plan.contains("blok_dispatch_live"), "{plan}");
+        assert!(!plan.contains("Sort") && !plan.contains("B-TREE"), "{plan}");
+        run(
+            store,
+            "DELETE FROM blok_dispatch WHERE queue = 'plan'".to_owned(),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn sqlite_claims_a_backlog_in_index_order() {
+        let store = SqlStore::in_memory_sqlite().await.unwrap();
+        claims_in_index_order(&store, "EXPLAIN QUERY PLAN").await;
+    }
+
+    #[tokio::test]
+    async fn postgres_claims_a_backlog_in_index_order() {
+        let Ok(dsn) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+            return;
+        };
+        let store = SqlStore::connect(&dsn).await.unwrap();
+        claims_in_index_order(&store, "EXPLAIN").await;
+        store.close().await;
+    }
 }
