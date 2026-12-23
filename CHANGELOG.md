@@ -11,6 +11,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A page app that loses one of its files while the app starts keeps its page** (BLOK-258): the notice asks
+  `/ready` first and loads the page once the app answers. It used to load it at once, and the browser showed
+  the platform's bare answer instead.
+
 ## [3.0.0-beta.24] — 2026-12-23
 
 An error no longer repeats without end: sign-in, runs, jobs and streams each stop, say why and leave a way out, and a page

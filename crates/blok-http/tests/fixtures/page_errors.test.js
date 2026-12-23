@@ -32,13 +32,14 @@ function page({ ready = [true], stored = {} } = {}) {
     },
     getElementById: () => ({ childElementCount: 1 }),
   });
+  const own = new EventTarget();
   const window = {
     document: doc, navigator: { onLine: true, language: "en" }, Element: Node,
     location: { href: "https://shop.test/a", pathname: "/a", search: "", assign: (u) => opened.push(u), reload: () => opened.push("reload") },
     sessionStorage: { getItem: (k) => stored[k] ?? null, setItem: (k, v) => { stored[k] = v; } },
     fetch: async (url) => { asked.push(url); return { ok: ready[Math.min(asked.length, ready.length) - 1] }; },
     CSSStyleSheet: class { replaceSync() {} },
-    addEventListener: () => {},
+    addEventListener: own.addEventListener.bind(own),
     // The waits between two questions pass at once; the "still loading" bar never shows.
     setTimeout: (run, ms) => (ms === 2000 ? setTimeout(run, 0) : 0), clearTimeout: () => {},
   };
@@ -53,7 +54,8 @@ function page({ ready = [true], stored = {} } = {}) {
     send("finish", { visit: v });
     return white;
   };
-  return { fail, opened, asked, stored, doc, text: () => shadow[0]?.text ?? "", buttons: () => shadow[0]?.find("BUTTON") ?? [] };
+  const lose = () => own.dispatchEvent(new Event("vite:preloadError"));
+  return { fail, lose, opened, asked, stored, doc, text: () => shadow[0]?.text ?? "", buttons: () => shadow[0]?.find("BUTTON") ?? [] };
 }
 const settle = () => new Promise((r) => setTimeout(r, 20));
 
@@ -120,4 +122,17 @@ test("the app's own error page and the app's own listener win", () => {
   event.preventDefault();
   own.doc.dispatchEvent(event);
   expect(own.asked).toEqual([]);
+});
+
+test("a page's file that did not arrive brings a full load once, and only when the app answers", async () => {
+  const p = page({ ready: [false, true] });
+  p.lose();
+  expect(p.opened).toEqual([]);
+  await settle();
+  expect([p.asked.length, p.opened]).toEqual([2, ["reload"]]);
+  const again = page({ stored: p.stored });
+  again.lose();
+  await settle();
+  expect([again.asked, again.opened]).toEqual([[], []]);
+  expect(again.text()).toContain("This page did not load");
 });
