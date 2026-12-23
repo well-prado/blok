@@ -15,6 +15,7 @@ struct Count {
     seen: Mutex<Vec<u64>>,
     fail_at: Mutex<Option<u64>>,
     hang_at: Mutex<Option<u64>>,
+    retryable: Mutex<bool>,
 }
 
 #[async_trait]
@@ -27,12 +28,10 @@ impl NodeHandler for Count {
         let offset = input["offset"].as_u64().unwrap();
         self.seen.lock().unwrap().push(offset);
         if *self.fail_at.lock().unwrap() == Some(offset) {
-            return Err(BlokError::new(
-                "nope",
-                "no",
-                "t/count@1",
-                ErrorCategory::Validation,
-            ));
+            return Err(
+                BlokError::new("nope", "no", "t/count@1", ErrorCategory::Validation)
+                    .with_retryable(*self.retryable.lock().unwrap()),
+            );
         }
         let hang = self
             .hang_at
@@ -65,6 +64,7 @@ fn count() -> Arc<Count> {
         seen: Mutex::new(Vec::new()),
         fail_at: Mutex::new(None),
         hang_at: Mutex::new(None),
+        retryable: Mutex::new(false),
     })
 }
 
@@ -201,6 +201,46 @@ async fn a_failing_record_holds_the_partition_until_it_succeeds() {
     );
 }
 
+/// BLOK-251: with `maxAttempts` a record that always fails does not hold the ones after it.
+#[tokio::test]
+async fn a_record_that_always_fails_goes_to_the_dead_stream_and_the_rest_go_on() {
+    let s = Setup::new().await;
+    let mut w = s.worker("w1", None);
+    w.trigger.max_attempts = Some(3);
+    w.start().await.unwrap();
+    for n in 0..4 {
+        s.append(n).await;
+    }
+    for (code_retries, fail_at, runs) in [(false, 1, 1), (true, 2, 3)] {
+        *s.node.fail_at.lock().unwrap() = Some(fail_at);
+        *s.node.retryable.lock().unwrap() = code_retries;
+        for _ in 1..runs {
+            let poll = w.poll(0).await.unwrap();
+            assert!(matches!(poll, PartitionPoll::Failed { .. }), "{poll:?}");
+            s.clock.advance_ms(1_000_000);
+        }
+        let poll = w.poll(0).await.unwrap();
+        assert!(
+            matches!(poll, PartitionPoll::DeadLettered { offset, attempts, .. }
+                if (offset, attempts) == (fail_at, runs)),
+            "{poll:?}"
+        );
+    }
+    let poll = w.poll(0).await.unwrap();
+    assert!(
+        matches!(poll, PartitionPoll::CaughtUp { delivered: 1 }),
+        "{poll:?}"
+    );
+    assert_eq!(s.seen(), vec![0, 1, 2, 2, 2, 3]);
+    let dead = blok_engine::streams::fetch(s.store.as_ref(), ("orders.dead", 0), 0, 10)
+        .await
+        .unwrap();
+    assert_eq!(dead.len(), 2);
+    assert_eq!(dead[1].value["value"], json!({ "n": 2 }));
+    assert_eq!(dead[1].value["error"]["code"], "nope");
+    assert_eq!(dead[1].value["attempts"], 3);
+}
+
 #[tokio::test]
 async fn one_worker_holds_a_partition_until_its_lease_runs_out() {
     let s = Setup::new().await;
@@ -281,8 +321,14 @@ async fn a_worker_that_dies_mid_record_loses_nothing_and_repeats_only_that_recor
 }
 
 #[test]
-fn a_retry_waits_longer_each_time_up_to_ten_seconds() {
-    for (attempts, base) in [(1, 500), (2, 1_000), (4, 4_000), (9, 10_000)] {
+fn a_retry_waits_longer_each_time_up_to_five_minutes() {
+    for (attempts, base) in [
+        (1, 500),
+        (2, 1_000),
+        (4, 4_000),
+        (9, 128_000),
+        (30, 300_000),
+    ] {
         let ms = retry_after_ms(attempts);
         assert!((base / 2..=base).contains(&ms), "{attempts}: {ms}");
     }

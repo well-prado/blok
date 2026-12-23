@@ -5,13 +5,14 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use blok_domain::{BlokError, JsonSchema, NodeContract};
 use blok_engine::testkit::{FaultKit, run_with_faults};
 use blok_engine::{
-    EngineBuilder, Fence, NodeContext, NodeHandler, RunEvent, RunJournal, RunLease, RunRecord,
-    RunStatus, UndoEntry,
+    CallOptions, Clock, EngineBuilder, Fence, FixedClock, NodeContext, NodeHandler, RunEvent,
+    RunJournal, RunLease, RunRecord, RunStatus, UndoEntry,
 };
 use blok_store_memory::MemoryStore;
 use serde_json::{Value, json};
@@ -175,4 +176,77 @@ async fn the_kit_catches_a_journal_that_runs_steps_again() {
         crash.problems.iter().any(|p| p.contains("ran 2 times")),
         "{crash:#?}"
     );
+}
+
+/// Never returns: its process died (out of memory, killed).
+struct Fatal(NodeContract);
+
+#[async_trait]
+impl NodeHandler for Fatal {
+    fn contract(&self) -> &NodeContract {
+        &self.0
+    }
+    async fn run(&self, _: Value, _: &NodeContext) -> Result<Value, BlokError> {
+        std::future::pending().await
+    }
+}
+
+/// Starts a run of `hold` (with an undo) then `fatal`, and claims it again after each death
+/// until it ends: how many attempts died, and how the run ended.
+async fn deaths_until_the_end(fatal_changes_state: bool) -> (u32, RunRecord) {
+    let store = Arc::new(MemoryStore::new());
+    let journal: Arc<dyn RunJournal> = Arc::clone(&store) as _;
+    let clock = Arc::new(FixedClock::new(1_000));
+    let open = || JsonSchema::object(BTreeMap::new(), vec![]);
+    let mut contract = NodeContract::new("pdf/render@1", open(), open());
+    if fatal_changes_state {
+        contract.effects = vec!["files".to_owned()];
+    }
+    let workflow = serde_json::from_value(json!({ "name": "Render", "steps": [
+        { "name": "hold", "node": "saga/hold@1",
+          "undo": [{ "name": "undo-hold", "node": "saga/undo-hold@1" }] },
+        { "name": "render", "node": "pdf/render@1" }
+    ] }))
+    .unwrap();
+    let (engine, _) = EngineBuilder::new()
+        .node(effect("saga/hold@1"))
+        .node(effect("saga/undo-hold@1"))
+        .node(Arc::new(Fatal(contract)))
+        .workflow("workflows/render@1", workflow)
+        .clock(Arc::clone(&clock) as Arc<dyn Clock>)
+        .journal(Arc::clone(&journal))
+        .build()
+        .unwrap();
+    let options = CallOptions {
+        run_id: Some("r1".to_owned()),
+        ..CallOptions::default()
+    };
+    let dies = Duration::from_millis(20);
+    let first = engine.call_with_options("workflows/render@1", json!({}), options);
+    assert!(tokio::time::timeout(dies, first).await.is_err());
+    let mut deaths = 1;
+    while deaths < 50 {
+        clock.advance_ms(3_600_000);
+        match tokio::time::timeout(dies, engine.process_claimed(1)).await {
+            Err(_) => deaths += 1,
+            Ok(ended) => {
+                assert_eq!(ended.unwrap().len(), 1);
+                break;
+            }
+        }
+    }
+    clock.advance_ms(3_600_000);
+    assert!(engine.claim_runs(1).await.unwrap().is_empty(), "it is over");
+    (deaths, journal.get_run("r1").await.unwrap().unwrap())
+}
+
+/// BLOK-250: a run whose step kills the process was claimed again every ten minutes, forever.
+#[tokio::test]
+async fn a_run_that_kills_every_process_undoes_what_it_did_and_ends() {
+    let (deaths, run) = deaths_until_the_end(true).await;
+    assert_eq!((deaths, run.status), (10, RunStatus::Compensated));
+    assert!(run.error.unwrap().contains("run_never_ended"));
+    // A step with no effects runs again while undoing, and dies again: the run is left to a person.
+    let (deaths, run) = deaths_until_the_end(false).await;
+    assert_eq!((deaths, run.status), (13, RunStatus::Stuck));
 }

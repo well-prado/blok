@@ -29,10 +29,11 @@ use crate::nodes::signal::fresh_dedupe_key;
 use crate::plan::{LoadedWorkflow, RunPlan, reached, seal_plans};
 use crate::ports::{
     BlockJournal, CODE_RUN_NOT_FOUND, CODE_RUN_RETRYING, CODE_WAIT_TIMEOUT, Clock, Fence,
-    HttpClient, IdempotencyStore, Logger, MemorySecretStore, NodeHandler, NoopLogger, NoopSpanSink,
-    RUN_LEASE_MS, RUN_MAX_ATTEMPTS, RunAbandon, RunEvent, RunEventKind, RunJournal, RunLease,
-    RunRecord, RunStatus, SecretStore, SignalTarget, SpanSink, SqlGateway, SqlTransaction,
-    SystemClock, TraceRun, TraceStore, run_backoff_ms,
+    HttpClient, IdempotencyStore, Logger, MemorySecretStore, NextAttempt, NodeHandler, NoopLogger,
+    NoopSpanSink, RUN_LEASE_MS, RUN_MAX_ATTEMPTS, RunAbandon, RunEvent, RunEventKind, RunJournal,
+    RunLease, RunRecord, RunStatus, SecretStore, SignalTarget, SpanSink, SqlGateway,
+    SqlTransaction, SystemClock, TraceRun, TraceStore, next_attempt, run_backoff_ms,
+    run_never_ended,
 };
 use crate::queries::{NamedQuery, check_queries};
 use crate::redact::{RedactingLogger, Redactor, blank_headers, input_lost_secrets, open_run_input};
@@ -1045,7 +1046,48 @@ impl Engine {
     /// Runs a claimed run to its end or its next suspension, fenced by the claim's generation.
     pub async fn run_claimed(&self, run: RunRecord) -> Result<Value, BlokError> {
         let fence = self.fence_of(&run.run_id, &run.lease)?;
+        let run = self.stop_endless(run, &fence).await?;
         self.run_held(run, fence).await
+    }
+
+    /// A claimed run whose attempts keep dying without a word (BLOK-250) comes back `unwinding`,
+    /// so it undoes what it did and fails; one that dies undoing too ends `stuck`, with the error.
+    async fn stop_endless(
+        &self,
+        mut run: RunRecord,
+        fence: &Fence,
+    ) -> Result<RunRecord, BlokError> {
+        let max = self
+            .nodes
+            .values()
+            .filter_map(|node| node.contract().retries)
+            .map(|retries| u64::from(retries) + 1)
+            .fold(RUN_MAX_ATTEMPTS, u64::max);
+        let next = next_attempt(run.lease.attempt, max);
+        let (Some(journal), true) = (&self.journal, next != NextAttempt::Run) else {
+            return Ok(run);
+        };
+        let now = self.clock.now_ms();
+        if next == NextAttempt::GiveUp {
+            let err = run_never_ended(&run.run_id, run.lease.attempt, run.error.as_deref());
+            self.log.error(&err.to_string());
+            journal
+                .complete_run(fence, RunStatus::Stuck, None, Some(&err.to_string()), now)
+                .await?;
+            if let Some(parent) = &run.parent_run_id {
+                self.tell_parent(journal, parent, &run.run_id, RunStatus::Stuck)
+                    .await;
+            }
+            return Err(err);
+        }
+        if run.status != RunStatus::Unwinding {
+            let err = run_never_ended(&run.run_id, run.lease.attempt, run.error.as_deref());
+            self.log.error(&err.to_string());
+            journal.begin_unwind(fence, &err.to_string(), now).await?;
+            run.status = RunStatus::Unwinding;
+            run.error = Some(err.to_string());
+        }
+        Ok(run)
     }
 
     /// A new lease held by this engine from `now`: the start of a run or a manual resume. A run

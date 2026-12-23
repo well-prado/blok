@@ -1170,7 +1170,7 @@ pub enum ConnectionAction {
 }
 
 /// `doctor`, or with `--reuse` or `--workflows` only that lint.
-fn dispatch_doctor(
+async fn dispatch_doctor(
     dir: &Path,
     command: &Command,
     probe: &dyn HostBinaryProbe,
@@ -1194,7 +1194,9 @@ fn dispatch_doctor(
             "cli.doctor",
         ))
     } else {
-        cmd_doctor(dir, probe)
+        let report = cmd_doctor(dir, probe)?;
+        let sessions = commands::engine_loader::session_key_warning(dir).await?;
+        Ok(format!("{report}{sessions}"))
     }
 }
 
@@ -1237,7 +1239,7 @@ pub async fn execute_cli(
         } => cmd_init(dir, &name, &runtimes, force, probe),
         Command::New { .. } | Command::Blueprints { .. } => scaffold(dir, cli.command, probe).await,
         Command::Runtime { action } => dispatch_runtime(dir, action, probe),
-        Command::Doctor { .. } => dispatch_doctor(dir, &cli.command, probe),
+        Command::Doctor { .. } => dispatch_doctor(dir, &cli.command, probe).await,
         Command::Check { .. }
         | Command::Openapi { .. }
         | Command::Reference { .. }

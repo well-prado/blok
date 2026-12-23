@@ -12,9 +12,9 @@ use blok_domain::{
     Workflow, WorkflowShape,
 };
 use blok_engine::{
-    CallOptions, Engine, EngineBuilder, HostBinaryProbe, Logger, MemorySecretStore, NodeContext,
-    NodeHandler, RUN_LEASE_MS, RunJournal, RuntimeManager, RuntimePlugin, SecretStore, SpanSink,
-    SqlGateway, TraceStore, connection_key,
+    CallOptions, Clock, Engine, EngineBuilder, HostBinaryProbe, Logger, MemorySecretStore,
+    NodeContext, NodeHandler, RUN_LEASE_MS, RunJournal, RuntimeManager, RuntimePlugin, SecretStore,
+    SpanSink, SqlGateway, SystemClock, TraceStore, connection_key,
 };
 use blok_registry::{BlokLockfile, PackageKind, safe_rel_path, verify_sri};
 use blok_runtime_grpc::GrpcSidecarPlugin;
@@ -630,6 +630,104 @@ fn load_secret_store(
     }
     merge_connections_from_env(&mut store, std::env::vars());
     Ok(store)
+}
+
+/// Refuses an app whose sign-in steps (`auth/*`) sign sessions this server then refuses
+/// (BLOK-248): a `jwt` connection of the project's own replaces the one made from
+/// `BLOK_JWT_SECRET`, so every sign-in works and every page after it asks to sign in again.
+pub(crate) async fn check_own_sessions(
+    project_dir: &Path,
+    workflows: &[(String, Workflow)],
+    jwt_secret: &str,
+    auth: &dyn blok_http::Authenticator,
+) -> Result<(), BlokError> {
+    let mut signers = BTreeSet::new();
+    for (_, workflow) in workflows {
+        if let Ok(doc) = serde_json::to_value(workflow) {
+            collect_session_signers(&doc, &mut signers);
+        }
+    }
+    let store = load_secret_store(project_dir, Some(jwt_secret))?;
+    for alias in signers {
+        let Some(fields) = store.resolve_connection(&alias) else {
+            continue;
+        };
+        let Some(why) = own_session_problem(&fields, auth).await else {
+            continue;
+        };
+        let spelled = connection_key(&alias).to_ascii_uppercase();
+        return Err(BlokError::new(
+            "session_keys_differ",
+            format!(
+                "Connection \"{alias}\" signs the app's sessions, and this server refuses them: {why}. \
+                 Everyone who signs in would be asked to sign in again, without end. `blokctl serve` makes \
+                 connection \"jwt\" from BLOK_JWT_SECRET by itself, so remove the project's own \
+                 (BLOK_CONN_{spelled}__SECRET, BLOK_CONNECTIONS_JSON or .blok/connections.secret.json); \
+                 to keep accepting an old key, put it in BLOK_JWT_PREVIOUS_SECRETS."
+            ),
+            "cli.serve",
+            ErrorCategory::Configuration,
+        ));
+    }
+    Ok(())
+}
+
+/// The `blokctl doctor` warning for what [`check_own_sessions`] refuses at boot, when the
+/// environment has the server's secret; empty when there is nothing to say.
+pub(crate) async fn session_key_warning(project_dir: &Path) -> Result<String, BlokError> {
+    let env = |name: &str| std::env::var(name).ok();
+    let Some(secret) = env("BLOK_JWT_SECRET").filter(|s| !s.is_empty()) else {
+        return Ok(String::new());
+    };
+    let Some(auth) = crate::commands::auth_config::production_authenticator(Some(&secret), &env)?
+    else {
+        return Ok(String::new());
+    };
+    let loaded = load_project_units(project_dir)?;
+    let checked = check_own_sessions(project_dir, &loaded.workflows, &secret, auth.as_ref());
+    Ok(match checked.await {
+        Ok(()) => String::new(),
+        Err(err) => format!("Warning: {}\n", err.message),
+    })
+}
+
+/// Why `auth` refuses a session signed with the `jwt` connection `fields`, as `@blok/auth` signs.
+async fn own_session_problem(
+    fields: &BTreeMap<String, String>,
+    auth: &dyn blok_http::Authenticator,
+) -> Option<&'static str> {
+    let secret = fields.get("secret").filter(|s| !s.is_empty())?;
+    let now = SystemClock.now_ms() / 1_000;
+    let mut claims = json!({ "sub": "blok-self-check", "iat": now, "exp": now + 60 });
+    for (field, claim) in [("issuer", "iss"), ("audience", "aud")] {
+        if let Some(value) = fields.get(field).filter(|v| !v.is_empty()) {
+            claims[claim] = json!(value);
+        }
+    }
+    let token = blok_http::sign_jwt_hs256(secret.as_bytes(), &claims);
+    let mut request = blok_http::HttpRequest::default();
+    request.headers.insert(
+        "authorization".to_owned(),
+        blok_http::HeaderValue::Single(format!("Bearer {token}")),
+    );
+    auth.refusal(&request).await
+}
+
+/// The alias each `auth/*` step binds its `jwt` handle to.
+fn collect_session_signers(doc: &Value, out: &mut BTreeSet<String>) {
+    match doc {
+        Value::Object(map) => {
+            let node = map.get("node").and_then(Value::as_str);
+            if node.is_some_and(|id| id.starts_with("auth/"))
+                && let Some(alias) = map.get("connect").and_then(|c| c["jwt"].as_str())
+            {
+                out.insert(alias.to_owned());
+            }
+            map.values().for_each(|v| collect_session_signers(v, out));
+        }
+        Value::Array(items) => items.iter().for_each(|v| collect_session_signers(v, out)),
+        _ => {}
+    }
 }
 
 /// Merges S10 managed connections from a JSON secret payload (`BLOK_CONNECTIONS_JSON`).

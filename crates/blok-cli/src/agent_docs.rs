@@ -177,6 +177,7 @@ blokctl monitor --host http://127.0.0.1:3000 [--once]     # Real-time terminal m
 - `${env.NAME}` in a workflow only sees `BLOK_PUBLIC_*` variables and names listed in `blok.json` `"env": [...]`.
 - Never use `${auth.*}` without `"auth": { "mode": "required" }` on the trigger.
 - One workflow is one behaviour: another route for it is an entry in the `http` trigger's `"aliases": [{ "path": "/v1/orders" }]`, never a copied file. Name it `<resource>/<verb>` like its path, with a one-sentence `description`; a write declares its `body`; a route that does nothing says so with an error.
+- An error never repeats without end: it stops, says what happened and leaves a way out. Retry only `retryable` codes, give a `stream` trigger `"maxAttempts"`, and let a page try again by itself once at most, then show the error and a button. A sign-in page renews a session only when `flash.session` is `"expired"`. Never set a `jwt` connection beside `BLOK_JWT_SECRET`: `serve` makes it.
 - Always run `blokctl check`, `blokctl doctor`, `blokctl doctor --reuse` and `blokctl doctor --workflows` after edits.
 "#;
 

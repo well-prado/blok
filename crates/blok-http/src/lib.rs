@@ -12,6 +12,7 @@ pub mod multipart;
 pub mod openapi;
 pub mod rate_limit;
 pub mod revocation;
+mod sign_in;
 pub mod signature;
 mod webhook_once;
 
@@ -30,4 +31,5 @@ pub use multipart::parse_multipart_form_data;
 pub use openapi::openapi_document;
 pub use rate_limit::{RateLimiter, client_addr, client_ip, join_forwarded_for, rate_limit_key};
 pub use revocation::RevocationCheck;
+pub use sign_in::CODE_SIGN_IN_LOOP;
 pub use signature::{sign_hmac_hex, verify_signature};

@@ -832,12 +832,14 @@ pub(crate) fn failed(
 
 /// A page app's request refused before its run (not signed in, not allowed): a page route, or
 /// any Inertia visit, not signed in goes to blok.json `inertia.login` when the app has one (never
-/// from the login page itself); otherwise it renders the error page, or plain HTML.
+/// from the login page itself, nor once the two keep sending the browser to each other, see
+/// [`crate::sign_in`]); otherwise it renders the error page, or plain HTML. `refusal` is why the
+/// session it carried was refused.
 pub(crate) fn refused(
-    ans: HttpAnswer,
+    mut ans: HttpAnswer,
     page_route: bool,
     request: &HttpRequest,
-    (setup, url, auth): (&Inertia, &str, &Value),
+    (setup, url, refusal): (&Inertia, &str, Option<&str>),
     log: &dyn Logger,
 ) -> HttpAnswer {
     if !(page_route || is_inertia(request)) {
@@ -847,9 +849,12 @@ pub(crate) fn refused(
     if ans.status == 401
         && let Some(login) = setup.login.as_deref().filter(|l| *l != path)
     {
-        return redirect(Vec::new(), login, request);
+        match crate::sign_in::to_login(request, (setup, login, path), refusal, log) {
+            Ok(redirected) => return redirected,
+            Err(stopped) => ans = stopped,
+        }
     }
-    error_page(ans, request, (setup, url, auth), log)
+    error_page(ans, request, (setup, url, &Value::Null), log)
 }
 
 /// The deferred props a failed partial reload asked for, when it asked for nothing else: the
@@ -896,6 +901,9 @@ fn error_page(
                 "error": ans.body.get("error"),
                 "message": ans.body.get("message"),
             });
+            if let Some(login) = ans.body.get("login") {
+                props["login"] = login.clone();
+            }
             let shared = setup.shared_props(request, auth);
             let keys: Vec<String> = shared.keys().cloned().collect();
             if let Value::Object(map) = &mut props {
@@ -1013,8 +1021,12 @@ fn error_html(ans: HttpAnswer) -> HttpAnswer {
         .and_then(Value::as_str)
         .unwrap_or("The request failed.");
     let status = ans.status;
+    let way_out = match ans.body.get("login").and_then(Value::as_str) {
+        Some(login) => format!("<p><a href=\"{}\">Sign in</a></p>", attr(login)),
+        None => String::new(),
+    };
     let html = format!(
-        "<!DOCTYPE html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\" /><title>{status}</title></head>\n<body><h1>{status}</h1><p>{}</p></body>\n</html>\n",
+        "<!DOCTYPE html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\" /><title>{status}</title></head>\n<body><h1>{status}</h1><p>{}</p>{way_out}</body>\n</html>\n",
         text_escape(message)
     );
     let mut headers = ans.headers;

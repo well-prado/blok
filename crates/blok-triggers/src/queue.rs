@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use blok_domain::{BlokError, CODE_LEASE_LOST};
 use blok_engine::{
-    CODE_RUN_RETRYING, CallOptions, Clock, DeadReason, DispatchItem, DispatchStore, Engine, freeze,
-    jitter_permille,
+    CODE_RUN_RETRYING, CallOptions, Clock, DeadReason, DispatchItem, DispatchStore, Engine,
+    NextAttempt, freeze, jitter_permille, next_attempt, run_never_ended,
 };
 use serde_json::{Value, json};
 
@@ -223,10 +223,23 @@ impl QueueWorker {
                 "attempt": item.attempts,
             }
         });
+        // A job whose deliveries keep dying without a word (BLOK-250) undoes what it did and
+        // fails; one that dies undoing too is not run again.
+        let max = item.max_attempts.unwrap_or(self.max_attempts).max(1);
+        let never_ended = || run_never_ended(&item.id, item.attempts.into(), None);
+        let unwinding = match next_attempt(item.attempts.into(), max.into()) {
+            NextAttempt::Run => None,
+            NextAttempt::Unwind => Some(never_ended().to_string()),
+            NextAttempt::GiveUp => {
+                let error = never_ended();
+                return self.settle(item, Err(error)).await;
+            }
+        };
         // One run per job: a retry replays it, so the steps it finished do not run again.
         let opts = CallOptions {
             run_id: Some(format!("job:{}", item.id)),
             caller_retries: Some(self.max_attempts),
+            unwinding,
             ..CallOptions::default()
         };
 

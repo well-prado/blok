@@ -194,13 +194,14 @@ fn stream_trigger() -> Value {
         &[],
     );
     closed(
-        "Runs once for every record appended to this stream (stream/append@1), in order per partition, for one consumer group; the group's offset moves past a record only once its run succeeded, so a failing record is retried (with backoff) before the next one.",
+        "Runs once for every record appended to this stream (stream/append@1), in order per partition, for one consumer group; the group's offset moves past a record only once its run succeeded, so a failing record is retried (with backoff) before the next one, up to maxAttempts.",
         json!({
             "name": string("The stream's name."),
             "group": string("The consumer group: each group reads every record once, at its own offsets (blokctl stream ls, reset)."),
             "partitions": { "type": "integer", "minimum": 1, "maximum": 256, "description": "Partitions of the stream (1 when unset): records of one key keep their order; partitions run in parallel. A stream only ever gains partitions." },
             "from": { "enum": ["earliest", "latest"], "description": "Where a new group starts: every record kept (earliest, default), or only those appended after it starts (latest)." },
             "retention": retention,
+            "maxAttempts": { "type": "integer", "minimum": 1, "description": "Runs a failing record gets before it moves to the stream <name>.dead, with its error, and the group goes on; an error that is not retryable moves it at once. Unset: the record is retried ever more slowly (up to 5 minutes apart) and holds every record after it in its partition." },
             "compact": { "type": "boolean", "description": "Keep only the newest record of each key (records without a key stay until retention removes them)." }
         }),
         &["name", "group"],

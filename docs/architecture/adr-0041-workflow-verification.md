@@ -39,6 +39,8 @@ be found exactly, at no cost to a node's author, by walking the IR.
      `"idempotency": { "required": true }` and `"rateLimit"`, or an `mcp` trigger without
      `"idempotent": true` and `"rateLimit"` (ADR 0028).
    - **`wait-forever`**: a `wait` for an event with no `timeout`: that path may never end.
+   - **`blocked-stream`** (BLOK-251): a `stream` trigger with no `maxAttempts`: a record that always
+     fails holds every record after it in its partition.
    - **`unreachable`**: entries after a `fail` with no `if`.
    - **`kept-writes`**: a step in a `transaction` block whose node keeps its writes on an error
      (contract `keepsWrites`, ADR 0027 §6): the error rolls the block back, and those writes too.

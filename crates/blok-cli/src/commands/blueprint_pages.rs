@@ -467,16 +467,19 @@ fn credentials_tsx(path: &str, signup: bool) -> String {
         "current-password"
     };
     format!(
-        r#"import {{ Form, Link }} from "@inertiajs/react";
+        r#"import {{ Form, Link, usePage }} from "@inertiajs/react";
 
 // Made by the blueprint: posts to {path} (workflows/v1/auth/page-{slug}-post), which sets the
 // blok_session cookie and goes on; a failed form comes back with `errors.<field>`. A user with
 // two-factor sign-in on (@blok/auth POST /auth/totp/enroll, then /auth/totp/confirm) comes back
 // with `errors.totpCode`, and the form then asks for the authenticator code too.
 export default function {page}({{ title, errors }}: BlokPages["Auth/{page}"]) {{
+  // Why the server turned away the session this browser had: "expired" or "refused".
+  const {{ flash }} = usePage() as unknown as {{ flash?: {{ session?: string }} }};
   return (
     <main>
       <h1>{{title}}</h1>
+      {{flash?.session && <p className="flash">Your session ended. Sign in again.</p>}}
       <Form action="{path}" method="post">
         {{({{ processing }}) => (
           <>

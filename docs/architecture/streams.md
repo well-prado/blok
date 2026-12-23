@@ -47,8 +47,11 @@ group's offset row with a lease (20 s, renewed while it works), reads up to 64 r
 `next_offset` and runs each as the durable run `stream:<stream>:<group>:<partition>:<offset>`;
 after the run succeeds it moves `next_offset` past the record, fenced by `owner`. A failed run
 leaves the offset where it is, counts the attempt and its error, and the record runs again after
-a backoff (`min(2^(n-1) × 500 ms, 10 s)`, jittered) before any later record. A record that keeps
-failing holds its partition until it succeeds or `blokctl stream reset --to-offset` skips it.
+a backoff (`min(2^(n-1) × 500 ms, 5 min)`, jittered) before any later record. A record that keeps
+failing holds its partition until it succeeds or `blokctl stream reset --to-offset` skips it,
+unless the trigger sets `maxAttempts` (BLOK-251): after that many failures, or at once for an error
+that is not retryable, the record is appended to the stream `<name>.dead` (its id is its run's, so
+a crash in between writes it once) with its value, error and attempts, and the offset moves on.
 
 After `kill -9`, the killed process's lease runs out and another task (or the restarted one)
 claims the partition: every record before the one in flight was committed, none after it was
@@ -115,5 +118,5 @@ with `BLOK_STREAM_SEGMENTS_DIR`:
 
 ## Not yet
 
-Studio panel, a dead-letter for records that keep failing, tombstones (a keyed record with a null value removing the key), and
+Studio panel, counting the attempts of a record that kills the process (BLOK-252), tombstones (a keyed record with a null value removing the key), and
 the TypeScript/Rust workflow helpers for the trigger.

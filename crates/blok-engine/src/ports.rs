@@ -213,6 +213,50 @@ pub const RUN_LEASE_MS: u64 = 30_000;
 /// ADR 0022 default attempts of a run whose failing step's contract sets no `retries`.
 pub const RUN_MAX_ATTEMPTS: u64 = 5;
 
+/// A run (or job) started over and over with no attempt ever recording how it ended (BLOK-250).
+pub const CODE_RUN_NEVER_ENDED: &str = "run_never_ended";
+/// Attempts a run gets past its allowance, for those cut short by a deploy or a crash.
+const LOST_ATTEMPTS: u64 = 5;
+/// Attempts its undos then get, before it is left to a person.
+const UNWIND_ATTEMPTS: u64 = 3;
+
+/// What to do with a run at its `attempt`th start when its errors allow `max` attempts. An error
+/// is counted and ends the run by itself; only an attempt that died without a word (the process
+/// was killed, the run's plan is gone) gets past `max`, and would come back forever.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NextAttempt {
+    Run,
+    /// Start no step with effects any more: undo what finished and fail.
+    Unwind,
+    /// The undoing died too: end it here.
+    GiveUp,
+}
+
+pub const fn next_attempt(attempt: u64, max: u64) -> NextAttempt {
+    let unwind_after = max.saturating_add(LOST_ATTEMPTS);
+    if attempt <= unwind_after {
+        NextAttempt::Run
+    } else if attempt <= unwind_after.saturating_add(UNWIND_ATTEMPTS) {
+        NextAttempt::Unwind
+    } else {
+        NextAttempt::GiveUp
+    }
+}
+
+/// The error of a run that [`next_attempt`] stops; `last` is the last one it recorded.
+pub fn run_never_ended(id: &str, attempt: u64, last: Option<&str>) -> BlokError {
+    let last = last.map_or_else(String::new, |e| format!(" Its last recorded error: {e}"));
+    BlokError::new(
+        CODE_RUN_NEVER_ENDED,
+        format!(
+            "\"{id}\" was started {attempt} times and never ended: a step may be killing the process (out of memory).{last}"
+        ),
+        "engine",
+        blok_domain::ErrorCategory::Internal,
+    )
+    .with_retryable(false)
+}
+
 /// Starting a run on a key that an unfinished run holds.
 pub const CODE_RUN_KEY_BUSY: &str = "run_key_busy";
 /// An `event` wait whose timeout passed before its signal came.

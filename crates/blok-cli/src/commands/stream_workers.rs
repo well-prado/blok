@@ -167,6 +167,15 @@ async fn consume(
             let _work = freeze().background().await;
             match worker.poll(partition).await {
                 Ok(PartitionPoll::CaughtUp { delivered }) if delivered > 0 => continue,
+                Ok(PartitionPoll::DeadLettered {
+                    offset,
+                    attempts,
+                    error,
+                    ..
+                }) => {
+                    log_dead(&worker, (partition, offset, attempts), &error);
+                    continue;
+                }
                 Ok(PartitionPoll::Failed {
                     offset,
                     attempts,
@@ -201,8 +210,24 @@ fn log_failure(
 ) {
     let t = worker.trigger();
     eprintln!(
-        "[blok-worker] stream {} group {} partition {partition} offset {offset} failed (attempt {attempts}) with \"{}\": {}; it runs again before any later record (blokctl stream reset skips it)",
+        "[blok-worker] stream {} group {} partition {partition} offset {offset} failed (attempt {attempts}) with \"{}\": {}; it runs again before any later record (blokctl stream reset skips it; the trigger's maxAttempts gives up on it)",
         t.name, t.group, error.code, error.message
+    );
+}
+
+fn log_dead(
+    worker: &StreamWorker,
+    (partition, offset, attempts): (u32, u64, u32),
+    error: &blok_domain::BlokError,
+) {
+    let t = worker.trigger();
+    eprintln!(
+        "[blok-worker] stream {} group {} partition {partition} offset {offset} failed for good (attempt {attempts}) with \"{}\": {}; it is in stream {} now (blokctl stream tail) and the group goes on",
+        t.name,
+        t.group,
+        error.code,
+        error.message,
+        t.dead_stream()
     );
 }
 
