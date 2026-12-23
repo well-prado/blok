@@ -1,11 +1,13 @@
 //! How long `serve --workers` keeps finished runs, their traces and unused plans (ADR 0029):
 //! `"retention": { "age": "30d" }` in `blok.json`, overridden by `BLOK_RETENTION_AGE`. An age is
-//! `<n>d` or `<n>h`, at least one hour; `off` keeps everything.
+//! `<n>d` or `<n>h`, at least one hour; `off` keeps everything. `"traces": "3d"`
+//! (`BLOK_TRACE_RETENTION_AGE`) deletes traces before their runs (BLOK-242).
 
 use std::path::Path;
 use std::time::Duration;
 
 use blok_domain::{BlokError, ErrorCategory};
+use blok_store_sql::RetentionAges;
 
 /// A month of history: a monthly billing cycle can be compared with the one before it, while the
 /// journal stays bounded. Money records live in the app's own tables, which retention never reads.
@@ -25,13 +27,36 @@ fn invalid(source: &str, raw: &str) -> BlokError {
     )
 }
 
+/// What `serve --workers` deletes and when. Traces no older than their runs' age: they go with them.
+pub(crate) fn ages(project_dir: &Path) -> Result<RetentionAges, BlokError> {
+    let runs = age(project_dir)?;
+    let traces = trace_age(project_dir)?.filter(|traces| runs.is_none_or(|runs| *traces < runs));
+    Ok(RetentionAges { runs, traces })
+}
+
+fn manifest(project_dir: &Path) -> serde_json::Value {
+    let manifest = std::fs::read_to_string(project_dir.join("blok.json")).unwrap_or_default();
+    serde_json::from_str(&manifest).unwrap_or_default()
+}
+
+fn trace_age(project_dir: &Path) -> Result<Option<Duration>, BlokError> {
+    if let Ok(raw) = std::env::var("BLOK_TRACE_RETENTION_AGE") {
+        return parse(&raw, "BLOK_TRACE_RETENTION_AGE");
+    }
+    let source = "blok.json retention.traces";
+    match manifest(project_dir).pointer("/retention/traces") {
+        None => Ok(None),
+        Some(serde_json::Value::String(raw)) => parse(raw, source),
+        Some(other) => Err(invalid(source, &other.to_string())),
+    }
+}
+
 /// The retention age, `None` when retention is off.
-pub(crate) fn age(project_dir: &Path) -> Result<Option<Duration>, BlokError> {
+fn age(project_dir: &Path) -> Result<Option<Duration>, BlokError> {
     if let Ok(raw) = std::env::var("BLOK_RETENTION_AGE") {
         return parse(&raw, "BLOK_RETENTION_AGE");
     }
-    let manifest = std::fs::read_to_string(project_dir.join("blok.json")).unwrap_or_default();
-    let manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap_or_default();
+    let manifest = manifest(project_dir);
     let Some(retention) = manifest.get("retention") else {
         return Ok(Some(DEFAULT_AGE));
     };
@@ -42,17 +67,26 @@ pub(crate) fn age(project_dir: &Path) -> Result<Option<Duration>, BlokError> {
 }
 
 /// One line for the boot log.
-pub(crate) fn describe(age: Option<Duration>) -> String {
-    let Some(age) = age else {
-        return "retention off: finished runs are kept forever".to_owned();
+pub(crate) fn describe(ages: RetentionAges) -> String {
+    let text = |age: Duration| {
+        let hours = age.as_secs() / HOUR;
+        if hours.is_multiple_of(24) {
+            format!("{}d", hours / 24)
+        } else {
+            format!("{hours}h")
+        }
     };
-    let hours = age.as_secs() / HOUR;
-    let age = if hours.is_multiple_of(24) {
-        format!("{}d", hours / 24)
-    } else {
-        format!("{hours}h")
+    let runs = match ages.runs {
+        Some(age) => format!(
+            "retention deletes finished runs, their traces and unused plans after {}",
+            text(age)
+        ),
+        None => "retention off: finished runs are kept forever".to_owned(),
     };
-    format!("retention deletes finished runs, their traces and unused plans after {age}")
+    match ages.traces {
+        Some(age) => format!("{runs}; traces after {}", text(age)),
+        None => runs,
+    }
 }
 
 fn parse(raw: &str, source: &str) -> Result<Option<Duration>, BlokError> {
@@ -77,7 +111,7 @@ mod tests {
 
     use std::time::Duration;
 
-    use super::{DEFAULT_AGE, age, parse};
+    use super::{DEFAULT_AGE, age, ages, describe, parse};
 
     #[test]
     fn ages_parse_in_days_or_hours_and_nothing_under_an_hour() {
@@ -107,5 +141,33 @@ mod tests {
         assert_eq!(age(&dir).unwrap(), None);
         manifest(r#"{"name":"a","version":"1","retention":{"days":7}}"#);
         assert!(age(&dir).is_err());
+    }
+
+    #[test]
+    fn traces_get_an_age_of_their_own_only_when_shorter() {
+        let dir = std::env::temp_dir().join(format!("blok-trace-age-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let read = |retention: &str| {
+            let body = format!(r#"{{"name":"a","version":"1","retention":{retention}}}"#);
+            std::fs::write(dir.join("blok.json"), body).unwrap();
+            ages(&dir)
+        };
+        let three_days = Some(Duration::from_hours(3 * 24));
+        let both = read(r#"{"age":"30d","traces":"3d"}"#).unwrap();
+        assert_eq!((both.runs, both.traces), (Some(DEFAULT_AGE), three_days));
+        assert!(describe(both).ends_with("after 30d; traces after 3d"));
+        // Kept forever, but not their traces.
+        let kept = read(r#"{"age":"off","traces":"3d"}"#).unwrap();
+        assert_eq!((kept.runs, kept.traces), (None, three_days));
+        for same in [
+            r#"{"age":"3d"}"#,
+            r#"{"age":"3d","traces":"3d"}"#,
+            r#"{"age":"3d","traces":"off"}"#,
+        ] {
+            assert_eq!(read(same).unwrap().traces, None, "{same}");
+        }
+        assert!(read(r#"{"age":"3d","traces":3}"#).is_err());
+        assert!(read(r#"{"age":"3d","traces":"3m"}"#).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -226,6 +226,46 @@ async fn deletes_only_what_it_should(store: &SqlStore) {
     assert!(again.is_empty(), "{again:?}");
 }
 
+/// Traces with an age of their own go before their runs; an open run keeps its trace (BLOK-242).
+async fn deletes_traces_before_their_runs(store: &SqlStore) {
+    run(store, "tr-done", "completed", OLD, None).await;
+    run(store, "tr-failed", "failed", OLD, None).await;
+    run(store, "tr-open", "running", OLD, None).await;
+    run(store, "tr-new", "completed", RECENT, None).await;
+    trace(store, "tr-no-journal", OLD).await;
+    let step = store.trace_retention_step(CUTOFF).await.unwrap();
+    assert_eq!(
+        step,
+        RetentionReport {
+            traces: 3,
+            ..RetentionReport::default()
+        }
+    );
+    let kept = |table: &str| {
+        format!("SELECT run_id AS id FROM {table} WHERE run_id LIKE 'tr-%' ORDER BY id")
+    };
+    for table in ["blok_trace_runs", "blok_trace_spans"] {
+        assert_eq!(
+            ids(store, &kept(table)).await,
+            ["tr-new", "tr-open"],
+            "{table}"
+        );
+    }
+    for table in [
+        "blok_runs",
+        "blok_run_steps",
+        "blok_run_events",
+        "blok_run_undos",
+    ] {
+        assert_eq!(
+            ids(store, &kept(table)).await,
+            ["tr-done", "tr-failed", "tr-new", "tr-open"],
+            "{table}"
+        );
+    }
+    assert!(store.trace_retention_step(CUTOFF).await.unwrap().is_empty());
+}
+
 /// More than a batch: a step deletes one batch, a pass all of them.
 async fn deletes_in_batches(store: &SqlStore) {
     let total = RETENTION_BATCH * 2 + 234;
@@ -255,6 +295,34 @@ async fn sqlite_retention_deletes_only_what_it_should() {
     let store = SqlStore::in_memory_sqlite().await.unwrap();
     deletes_in_batches(&store).await;
     store.close().await;
+    let store = SqlStore::in_memory_sqlite().await.unwrap();
+    deletes_traces_before_their_runs(&store).await;
+    store.close().await;
+}
+
+/// Host migration 19 dropped the index on every run's status: what looks for unfinished runs on
+/// Postgres must fit a partial index, or it reads every finished run (BLOK-242).
+async fn reads_unfinished_runs_through_indexes(store: &SqlStore) {
+    let statement = |sql: String| SqlStatement {
+        sql,
+        params: Vec::new(),
+        expect: None,
+    };
+    for status in [
+        "IN ('running', 'waiting', 'unwinding')",
+        "IN ('running', 'waiting')",
+        "= 'queued'",
+    ] {
+        let sql = format!("EXPLAIN SELECT workflow_id FROM blok_runs WHERE status {status}");
+        // One transaction: an empty table is read whole unless told otherwise.
+        let no_scan = "SET LOCAL enable_seqscan = off".to_owned();
+        let out = store
+            .run(&[statement(no_scan), statement(sql)])
+            .await
+            .unwrap();
+        let plan = format!("{:?}", out[1].rows);
+        assert!(plan.contains("Index"), "{status}: {plan}");
+    }
 }
 
 #[tokio::test]
@@ -263,7 +331,7 @@ async fn postgres_retention_deletes_only_what_it_should_when_dsn_configured() {
         return;
     };
     let admin = SqlStore::connect(&dsn).await.unwrap();
-    for case in 0..2 {
+    for case in 0..3 {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -275,8 +343,11 @@ async fn postgres_retention_deletes_only_what_it_should_when_dsn_configured() {
         let store = SqlStore::connect(&url).await.unwrap();
         if case == 0 {
             deletes_only_what_it_should(&store).await;
-        } else {
+        } else if case == 1 {
             deletes_in_batches(&store).await;
+        } else {
+            deletes_traces_before_their_runs(&store).await;
+            reads_unfinished_runs_through_indexes(&store).await;
         }
         store.close().await;
         exec(&admin, &format!("DROP SCHEMA {schema} CASCADE"), &[]).await;

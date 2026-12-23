@@ -235,6 +235,22 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
         ],
         postgres: &[],
     },
+    Migration {
+        version: 19,
+        name: "fewer_run_index_writes",
+        statements: &[],
+        postgres: FEWER_RUN_INDEX_WRITES,
+    },
+];
+
+/// Version 19 (BLOK-242), on Postgres: two index entries a run wrote for nothing. What looks for
+/// unfinished runs fits the partial indexes `blok_runs_claimable` and `blok_runs_queued` (SQLite
+/// still uses the old one), and a run with no key needs no entry among the open keys.
+const FEWER_RUN_INDEX_WRITES: &[&str] = &[
+    "DROP INDEX IF EXISTS idx_blok_runs_wakeup",
+    "DROP INDEX IF EXISTS blok_runs_open_key",
+    "CREATE UNIQUE INDEX blok_runs_open_key ON blok_runs (run_key)
+        WHERE run_key IS NOT NULL AND status IN ('running', 'waiting')",
 ];
 
 /// Version 17 (CLOUD-16): alert state and silences, metadata of the metrics store (ADR 0047). An

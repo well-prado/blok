@@ -3,6 +3,8 @@
 //! - finished runs older than the retention age, with every row keyed by their id;
 //! - traces of runs with no journal (`"durable": false`) older than the age, and spans outside
 //!   services sent (CLOUD-15) received before it, counted with them;
+//! - with an age of their own (`RetentionAges::traces`), traces older than it of any run that ended,
+//!   while the run stays;
 //! - stored plans no run references, once a newer plan of their workflow exists;
 //! - queue jobs that ran, enqueued before the age, and leases past their end;
 //! - idempotency rows past their expiry, and the expired rows of the concurrency nodes' tables
@@ -43,6 +45,19 @@ const UNJOURNALED_TRACES: &str = "DELETE FROM blok_trace_runs WHERE run_id IN (
     WHERE t.started_at_ms < $1
       AND NOT EXISTS (SELECT 1 FROM blok_runs r WHERE r.run_id = t.run_id)
     LIMIT $2) RETURNING run_id";
+
+/// Traces older than `$1` of runs that ended or have no journal row; returns their ids. An open
+/// run keeps its trace, which its next attempt adds to.
+fn old_traces() -> String {
+    format!(
+        "DELETE FROM blok_trace_runs WHERE run_id IN (
+            SELECT t.run_id FROM blok_trace_runs t
+            WHERE t.started_at_ms < $1
+              AND NOT EXISTS (SELECT 1 FROM blok_runs r
+                  WHERE r.run_id = t.run_id AND r.status NOT IN {FINISHED})
+            LIMIT $2) RETURNING run_id"
+    )
+}
 
 /// Spans outside services sent (CLOUD-15) received before `$1`.
 const OLD_OUTSIDE_SPANS: &str = "DELETE FROM blok_trace_external_spans
@@ -96,6 +111,15 @@ const PERIOD: Duration = Duration::from_mins(10);
 const FIRST_PASS_AFTER: Duration = Duration::from_secs(5);
 const LEASE_MS: u64 = 60_000;
 const LEASE: (&str, &str) = ("blok.retention", "pass");
+
+/// How long a replica keeps what a project no longer needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetentionAges {
+    /// Finished runs with everything of theirs, unused plans and jobs that ran; `None` keeps them.
+    pub runs: Option<Duration>,
+    /// Traces alone, when they go before their runs (BLOK-242); `None`: they go with their run.
+    pub traces: Option<Duration>,
+}
 
 /// Rows one retention step or pass deleted.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -160,10 +184,12 @@ impl SqlStore {
     ) -> Result<RetentionReport, BlokError> {
         let cutoff = to_i64(cutoff_ms);
         let runs = self
-            .delete_batch(&finished_runs(self.is_postgres), cutoff)
+            .delete_batch(&finished_runs(self.is_postgres), cutoff, RUN_TABLES)
             .await?;
         // A durable run's trace went with its run; these are runs with no journal row.
-        let traces = self.delete_batch(UNJOURNALED_TRACES, cutoff).await?;
+        let traces = self
+            .delete_batch(UNJOURNALED_TRACES, cutoff, RUN_TABLES)
+            .await?;
         let outside = self.delete_rows(OLD_OUTSIDE_SPANS, cutoff).await?;
         Ok(RetentionReport {
             runs,
@@ -175,9 +201,27 @@ impl SqlStore {
         })
     }
 
+    /// One batch of traces older than `cutoff_ms`, whose runs ended but stay, and of outside spans.
+    pub async fn trace_retention_step(&self, cutoff_ms: u64) -> Result<RetentionReport, BlokError> {
+        let cutoff = to_i64(cutoff_ms);
+        let traces = self
+            .delete_batch(&old_traces(), cutoff, &["blok_trace_spans"])
+            .await?;
+        let outside = self.delete_rows(OLD_OUTSIDE_SPANS, cutoff).await?;
+        Ok(RetentionReport {
+            traces: traces + outside,
+            ..RetentionReport::default()
+        })
+    }
+
     /// Runs `delete` (which returns the run ids it deleted) and deletes their rows in
-    /// [`RUN_TABLES`], in one transaction.
-    async fn delete_batch(&self, delete: &str, cutoff: i64) -> Result<u64, BlokError> {
+    /// `tables`, in one transaction.
+    async fn delete_batch(
+        &self,
+        delete: &str,
+        cutoff: i64,
+        tables: &[&str],
+    ) -> Result<u64, BlokError> {
         let err = |e: sqlx::Error| map_sql_err("retention.delete", &e);
         let mut conn = self.conn().await?;
         let mut tx = sqlx::Connection::begin(&mut *conn).await.map_err(err)?;
@@ -188,7 +232,7 @@ impl SqlStore {
             .await
             .map_err(err)?;
         if !ids.is_empty() {
-            delete_run_rows(&mut tx, &ids).await?;
+            delete_run_rows(&mut tx, tables, &ids).await?;
         }
         tx.commit().await.map_err(err)?;
         Ok(u64::try_from(ids.len()).unwrap_or(u64::MAX))
@@ -234,28 +278,31 @@ impl SqlStore {
         Ok(total)
     }
 
-    /// Every `PERIOD`, the replica holding the retention lease deletes what is older than `age`,
-    /// so replicas under `serve --workers` take turns. Aborting the task rolls back the batch in
+    /// Every `PERIOD`, the replica holding the retention lease deletes what is older than `ages`,
+    /// so replicas under `serve --workers` take turns; `None` with no age set. Aborting the task rolls back the batch in
     /// flight.
-    pub fn spawn_retention(&self, age: Duration) -> tokio::task::JoinHandle<()> {
+    pub fn spawn_retention(&self, ages: RetentionAges) -> Option<tokio::task::JoinHandle<()>> {
+        ages.runs.or(ages.traces)?;
         let store = self.clone();
         let mut hasher = RandomState::new().build_hasher();
         hasher.write_u32(std::process::id());
         let owner = format!("blok-retention-{:016x}", hasher.finish());
-        tokio::spawn(async move {
+        Some(tokio::spawn(async move {
             tokio::time::sleep(FIRST_PASS_AFTER).await;
             loop {
-                if let Err(err) = store.leased_pass(&owner, age).await {
+                if let Err(err) = store.leased_pass(&owner, ages).await {
                     eprintln!("[blok-retention] pass failed: {}", err.message);
                 }
                 tokio::time::sleep(PERIOD).await;
             }
-        })
+        }))
     }
 
-    async fn leased_pass(&self, owner: &str, age: Duration) -> Result<(), BlokError> {
+    async fn leased_pass(&self, owner: &str, ages: RetentionAges) -> Result<(), BlokError> {
         let started = Instant::now();
-        let age_ms = u64::try_from(age.as_millis()).unwrap_or(u64::MAX);
+        let before = |now: u64, age: Duration| {
+            now.saturating_sub(u64::try_from(age.as_millis()).unwrap_or(u64::MAX))
+        };
         let mut total = RetentionReport::default();
         loop {
             let now = now_ms();
@@ -266,9 +313,19 @@ impl SqlStore {
             {
                 return Ok(());
             }
-            let step = self.retention_step(now.saturating_sub(age_ms), now).await?;
+            let mut step = RetentionReport::default();
+            if let Some(age) = ages.runs {
+                step = self.retention_step(before(now, age), now).await?;
+            }
+            // Read apart, so a full batch of either kind asks for another step.
+            let mut more = step.full();
+            if let Some(age) = ages.traces {
+                let traces = self.trace_retention_step(before(now, age)).await?;
+                more |= traces.full();
+                step.add(traces);
+            }
             total.add(step);
-            if !step.full() {
+            if !more {
                 break;
             }
         }
@@ -305,13 +362,17 @@ fn finished_runs(postgres: bool) -> String {
     )
 }
 
-/// Deletes the rows of `ids` in every [`RUN_TABLES`] table.
-async fn delete_run_rows(conn: &mut AnyConnection, ids: &[String]) -> Result<(), BlokError> {
+/// Deletes the rows of `ids` in every table of `tables`.
+async fn delete_run_rows(
+    conn: &mut AnyConnection,
+    tables: &[&str],
+    ids: &[String],
+) -> Result<(), BlokError> {
     let list = (1..=ids.len())
         .map(|i| format!("${i}"))
         .collect::<Vec<_>>()
         .join(", ");
-    for table in RUN_TABLES {
+    for table in tables {
         let sql = format!("DELETE FROM {table} WHERE run_id IN ({list})");
         let mut query = sqlx::query(AssertSqlSafe(sql)).persistent(false);
         for id in ids {
@@ -333,8 +394,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        EXPIRED_IDEMPOTENCY, EXPIRED_KEYS, LEASE, LEASE_MS, OLD_OUTSIDE_SPANS, UNJOURNALED_TRACES,
-        UNUSED_PLANS, finished_runs,
+        EXPIRED_IDEMPOTENCY, EXPIRED_KEYS, LEASE, LEASE_MS, OLD_OUTSIDE_SPANS, RetentionAges,
+        UNJOURNALED_TRACES, UNUSED_PLANS, finished_runs, old_traces,
     };
     use crate::store::{SqlStore, now_ms};
 
@@ -366,11 +427,14 @@ mod tests {
                 .await
                 .unwrap()
         );
-        let age = std::time::Duration::from_hours(1);
-        store.leased_pass("me", age).await.unwrap();
+        let ages = RetentionAges {
+            runs: Some(std::time::Duration::from_hours(1)),
+            traces: None,
+        };
+        store.leased_pass("me", ages).await.unwrap();
         assert_eq!(sql(&store, count).await, [json!({ "n": 1 })]);
         store.release(scope, key, "other").await.unwrap();
-        store.leased_pass("me", age).await.unwrap();
+        store.leased_pass("me", ages).await.unwrap();
         assert_eq!(sql(&store, count).await, [json!({ "n": 0 })]);
         assert_eq!(
             store.active_count(scope, key, now).await.unwrap(),
@@ -416,6 +480,7 @@ mod tests {
         for (text, index) in [
             (finished_runs(false).as_str(), "blok_runs_finished"),
             (UNJOURNALED_TRACES, "idx_blok_trace_runs_started"),
+            (old_traces().as_str(), "idx_blok_trace_runs_started"),
             (OLD_OUTSIDE_SPANS, "blok_trace_external_spans_age"),
             (UNUSED_PLANS, "blok_runs_plan"),
             (EXPIRED_IDEMPOTENCY, "idx_blok_idempotency_exp"),
