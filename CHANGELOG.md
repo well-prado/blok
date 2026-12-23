@@ -11,6 +11,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.21] — 2026-12-23
+
+An app can be frozen and restored: `serve` drops what a freeze would leave stale and repeats nothing, and BLOK Cloud
+hosts of your own put idle apps to sleep this way. `ctx.kv` no longer misses a change when its `LISTEN` connection is cut.
+
 ### Added
 
 - **`serve` survives being frozen and restored (BLOK-241, ADR 0057).** On a host that saves an idle app's memory and
@@ -2307,7 +2312,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.20...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.21...HEAD
+[3.0.0-beta.21]: https://github.com/well-prado/blok/compare/v3.0.0-beta.20...v3.0.0-beta.21
 [3.0.0-beta.20]: https://github.com/well-prado/blok/compare/v3.0.0-beta.19...v3.0.0-beta.20
 [3.0.0-beta.19]: https://github.com/well-prado/blok/compare/v3.0.0-beta.18...v3.0.0-beta.19
 [3.0.0-beta.18]: https://github.com/well-prado/blok/compare/v3.0.0-beta.17...v3.0.0-beta.18
