@@ -48,7 +48,7 @@ pub use external::{ExternalDatabases, close_idle_external};
 pub use kv::{KV_CACHE_ENTRIES, KV_CHANNEL, SqlKv};
 pub use objects::SqlObjects;
 pub use realtime::{REALTIME_CHANNEL, REALTIME_MAX_BYTES, realtime_listen, wake_listen};
-pub use retention::{RETENTION_BATCH, RetentionReport};
+pub use retention::{RETENTION_BATCH, RetentionAges, RetentionReport};
 pub use scratch::ScratchDatabase;
 pub use seal::JournalSeal;
 pub use segments::{FsyncPolicy, SegmentConfig, SegmentStore};

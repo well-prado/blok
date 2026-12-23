@@ -11,6 +11,17 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **Traces can go before their runs (BLOK-242).** `"retention": { "age": "30d", "traces": "3d" }` in blok.json, or
+  `BLOK_TRACE_RETENTION_AGE`, deletes the traces of ended runs after 3 days and keeps the runs for 30. Traces were half
+  of the database in a 24-hour load test. Nothing changes without it.
+
+### Changed
+
+- **A durable run writes less to Postgres (BLOK-242).** Host migration 19 drops an index over every run's status
+  (its readers use the ones over unfinished runs) and leaves runs with no key out of the open-key index: 6.6 % less WAL per run with one effect (3,027 to 2,828 bytes).
+
 ## [3.0.0-beta.21] — 2026-12-23
 
 An app can be frozen and restored: `serve` drops what a freeze would leave stale and repeats nothing, and BLOK Cloud

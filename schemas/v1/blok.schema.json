@@ -378,6 +378,11 @@
           "description": "<n>d or <n>h, at least 1h (30d when absent), or off to keep everything.",
           "pattern": "^\\s*([0-9]+[dh]|off)\\s*$",
           "type": "string"
+        },
+        "traces": {
+          "description": "Deletes the traces of ended runs after this age, before the runs themselves (<n>d or <n>h); they go with their run when absent, off or longer than age. BLOK_TRACE_RETENTION_AGE wins.",
+          "pattern": "^\\s*([0-9]+[dh]|off)\\s*$",
+          "type": "string"
         }
       },
       "required": [

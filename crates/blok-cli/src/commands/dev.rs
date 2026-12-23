@@ -517,7 +517,7 @@ pub async fn cmd_serve(
         .assert_project_ready(&runtimes_probed_at_boot(&project.runtimes), probe)?;
     // Started first, so the SSR server boots while the rest of the server does.
     let ssr = super::client::start_ssr(project_dir)?;
-    let retention_age = retention::age(project_dir)?;
+    let retention_ages = retention::ages(project_dir)?;
     let db = opts
         .db
         .clone()
@@ -542,8 +542,8 @@ pub async fn cmd_serve(
     let wake = spawn_wake_hints(&parts.stores.sql, opts.memory, draining)?;
     let _listen = wake_listen::start(parts.stores.postgres_dsn.as_deref(), opts.enable_workers);
     let retention = (opts.enable_workers && !opts.memory).then(|| {
-        eprintln!("blok: {}", retention::describe(retention_age));
-        retention_age.map(|age| parts.stores.sql.spawn_retention(age))
+        eprintln!("blok: {}", retention::describe(retention_ages));
+        parts.stores.sql.spawn_retention(retention_ages)
     });
     if ssr.is_some() {
         super::client::wait_ssr(&project_dir.join("public")).await;

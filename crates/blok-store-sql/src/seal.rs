@@ -186,9 +186,14 @@ impl SqlStore {
     pub async fn with_journal_seal(mut self, seal: Option<JournalSeal>) -> Result<Self, BlokError> {
         let err = |e: sqlx::Error| map_sql_err("journal_seal", &e);
         let rows = sqlx::query(
-            "SELECT DISTINCT SUBSTR(input_json, 11, 8) AS key_id FROM blok_runs
-             WHERE status IN ('running', 'waiting', 'queued', 'unwinding')
-               AND SUBSTR(input_json, 1, 10) = 'sealed:v1:'",
+            // In two halves, each the predicate of a partial index: together Postgres would read
+            // every finished run (host migration 19).
+            "SELECT SUBSTR(input_json, 11, 8) AS key_id FROM blok_runs
+             WHERE status IN ('running', 'waiting', 'unwinding')
+               AND SUBSTR(input_json, 1, 10) = 'sealed:v1:'
+             UNION
+             SELECT SUBSTR(input_json, 11, 8) FROM blok_runs
+             WHERE status = 'queued' AND SUBSTR(input_json, 1, 10) = 'sealed:v1:'",
         )
         .fetch_all(&mut *self.conn().await?)
         .await
