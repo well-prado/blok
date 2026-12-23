@@ -129,8 +129,8 @@ jobs:
       - name: Freeze and restore a real app
         run: |
           cargo build -p blok-cli --bin blokctl
-          cargo test -p blok-cli --test resilience_sleep --no-run
-          test=$(ls -t target/debug/deps/resilience_sleep-* | grep -v '\.d$' | head -n 1)
+          test=$(cargo test -p blok-cli --test resilience_sleep --no-run --message-format=json \
+            | jq -r 'select(.target.name? == "resilience_sleep") | .executable // empty')
           sudo env PATH="$PATH" scripts/resilience/sleep-podman.sh target/debug/blokctl "$test"
 
   proved-nodes:

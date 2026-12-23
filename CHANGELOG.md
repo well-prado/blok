@@ -21,7 +21,7 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **Apps sleep on your own BLOK Cloud hosts (CLOUD-263, ADR 0058).** An instance with `"sleep": {"afterSecs": N}` in its
   host config runs under gVisor. Idle, the agent freezes it to disk and its memory is free; the edge holds the next
   request while the agent restores it, or starts it cold when that fails. It also wakes for its next run, job or cron.
-  Needs gVisor on the host (`scripts/install-gvisor.sh`) and `blokctl edge`; without them it runs as before.
+  Needs gVisor on the host (`crates/blok-cloud-core/install-gvisor.sh`) and `blokctl edge`; without them it runs as before.
 - **`blokctl edge`: `gates`.** An address the edge listens on for one instance, holding its requests until it is told the
   instance is up (`/gates` on the admin endpoint; docs/guides/edge.md).
 

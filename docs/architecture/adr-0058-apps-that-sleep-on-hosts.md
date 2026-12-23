@@ -11,7 +11,7 @@ What is left is who decides, what holds the request meanwhile, and what does the
 ## Decision
 
 **gVisor under Podman.** An instance whose config has `"sleep": {"afterSecs": N}` runs under `runsc`
-(`/usr/local/lib/blok-gvisor`, installed by `scripts/install-gvisor.sh`). It stays the Quadlet unit it
+(`/usr/local/lib/blok-gvisor`, installed by `crates/blok-cloud-core/install-gvisor.sh`). It stays the Quadlet unit it
 was, with a small script of its own as Podman's OCI runtime. `runsc checkpoint` writes the sandbox to
 `/var/lib/blok-agent/frozen/<instance>/image` and **ends the process**. The next start of the same unit
 makes a new container, and the script restores the image into it.

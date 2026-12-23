@@ -17,7 +17,14 @@ pub const AGENT_UNIT: &str = "blok-agent.service";
 /// Where [`Template::InstallBlokctl`] installs the binary.
 pub const BLOKCTL_PATH: &str = "/usr/local/bin/blokctl";
 /// What [`Template::InstallPackages`] installs.
-pub const PACKAGES: [&str; 5] = ["podman", "wireguard-tools", "nftables", "curl", "git"];
+pub const PACKAGES: [&str; 6] = [
+    "podman",
+    "wireguard-tools",
+    "nftables",
+    "curl",
+    "git",
+    "zstd",
+];
 /// The user `blokctl edge` runs as: what parses the internet's requests is not root.
 pub const EDGE_USER: &str = "blok-edge";
 /// The edge's configuration, written by the agent in a folder [`EDGE_USER`] reads and cannot change.
@@ -102,6 +109,9 @@ pub enum Template {
         sha256: String,
         url: String,
     },
+    /// Installs the pinned gVisor, checked against its SHA-512: apps that sleep run under it (ADR
+    /// 0058). A host where this fails works, and its apps stay awake.
+    InstallGvisor,
     /// Makes [`EDGE_USER`], writes [`EDGE_UNIT_PATH`] and starts the edge, in the place of the Caddy
     /// that hosts of BLOK before 3.0.0-beta.15 have on the same ports.
     StartEdge,
@@ -199,6 +209,7 @@ pub fn render(template: &Template) -> Rendered {
             sha256,
             url,
         } => plain(install_blokctl(version, sha256, url)),
+        Template::InstallGvisor => plain(include_str!("../install-gvisor.sh").to_owned()),
         Template::StartEdge => Rendered {
             argv_script: start_edge(),
             stdin: Some(EDGE_UNIT_TEXT.to_owned()),

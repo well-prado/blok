@@ -29,7 +29,7 @@ if pgrep -f "blokctl edge --config" >/dev/null; then
   echo "An edge runs already: it would share the test's ports, and take some of its requests." >&2
   exit 1
 fi
-scripts/install-gvisor.sh "$gvisor"
+crates/blok-cloud-core/install-gvisor.sh "$gvisor"
 
 # The app's image: blokctl, bun, their libraries and the project of the resilience tests.
 root=$work/root

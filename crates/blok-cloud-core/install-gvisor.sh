@@ -1,9 +1,10 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # Installs the gVisor release BLOK's hosts use (CLOUD-263) into the folder given, checked against
 # its SHA-512. Does nothing when that release is there already. Needs curl, tar and zstd.
+# The control plane runs this text over SSH (blok-cloud lib/hosts/gvisor.ts): change both together.
 #
-#   scripts/install-gvisor.sh [/usr/local/lib/blok-gvisor]
-set -euo pipefail
+#   install-gvisor.sh [/usr/local/lib/blok-gvisor]
+set -eu
 to=${1:-/usr/local/lib/blok-gvisor}
 release=20261223.0
 case $(uname -m) in
@@ -17,17 +18,16 @@ case $(uname -m) in
     ;;
   *) echo "gVisor has no build for $(uname -m)" >&2; exit 1 ;;
 esac
-if [ -x "$to/runsc" ] && "$to/runsc" --version | grep -q "release-$release"; then
+if [ -x "$to/runsc" ] && "$to/runsc" --version </dev/null | grep -q "release-$release"; then
   exit 0
 fi
 new=$(mktemp -d "$to.XXXXXX")
 trap 'rm -rf "$new"' EXIT
-base=https://storage.googleapis.com/gvisor/releases/release
-curl -fsSL --retry 3 -o "$new/gvisor.tar.zstd" "$base/$release/$arch/gvisor.tar.zstd"
-echo "$sum  $new/gvisor.tar.zstd" | sha512sum --check --quiet
+curl -fsSL --proto =https --retry 3 -o "$new/gvisor.tar.zstd" "https://storage.googleapis.com/gvisor/releases/release/$release/$arch/gvisor.tar.zstd" </dev/null
+printf '%s  %s\n' "$sum" "$new/gvisor.tar.zstd" | sha512sum --check --quiet
 mkdir "$new/files"
-zstd -dc "$new/gvisor.tar.zstd" | tar -x --no-same-owner -C "$new/files"
+zstd -dc "$new/gvisor.tar.zstd" </dev/null | tar -x --no-same-owner -C "$new/files"
 chmod 755 "$new/files"
 rm -rf "$to"
 mv "$new/files" "$to"
-"$to/runsc" --version | head -1
+"$to/runsc" --version </dev/null | head -n 1
