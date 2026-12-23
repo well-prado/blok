@@ -796,6 +796,7 @@ pub async fn assert_trace_conformance<S: TraceStore>(store: &S) {
     assert_eq!(spans[0].span.path.as_deref(), Some("charge"));
     assert_spans_keep_their_order_across_runs(store).await;
     assert_a_burst_of_traces_is_kept(store).await;
+    assert_whole_runs_come_back_as_saved(store).await;
     assert_runs_and_outside_spans_are_found_by_trace(store).await;
 }
 
@@ -934,6 +935,65 @@ async fn assert_spans_keep_their_order_across_runs<S: TraceStore>(store: &S) {
     let found = store.query_runs(&one).await.unwrap();
     assert_eq!(found.len(), 1);
     assert!(found[0].ok, "the run's last save wins");
+}
+
+/// A run saved with its spans at once (`save_whole_run`) reads back equal, in batches larger than a
+/// statement, whatever its text holds; the one with a NUL is what Postgres `json` cannot read.
+async fn assert_whole_runs_come_back_as_saved<S: TraceStore>(store: &S) {
+    const RUNS: u64 = 1_200;
+    let texts = [
+        "plain",
+        "quote \" and \\",
+        "não é ASCII",
+        "nul \0 inside",
+        "line\nbreak",
+    ];
+    let saved = |n: u64| {
+        let run_id = format!("whole_{n:04}");
+        let text = texts[usize::try_from(n).unwrap() % texts.len()];
+        let run = TraceRun {
+            run_id: run_id.clone(),
+            workflow_id: "workflows/whole@1".to_owned(),
+            ok: n.is_multiple_of(2),
+            error_code: (n % 2 == 1).then(|| "no_\"stock\"".to_owned()),
+            duration_ms: 0.125,
+            started_at_ms: RUNS - n,
+            trace_id: Some(format!("{n:032x}")),
+            parent_span_id: n.is_multiple_of(3).then(|| format!("{n:016x}")),
+        };
+        let span = |id: &str, at: u64| TraceSpan {
+            run_id: run_id.clone(),
+            span: Span {
+                id: id.to_owned(),
+                kind: UnitKind::Node,
+                parent: None,
+                key: Some(text.to_owned()),
+                ms: 0.5,
+                attempts: 1,
+                ok: true,
+                error: None,
+                path: Some(id.to_owned()),
+                within: None,
+            },
+            recorded_at_ms: at,
+        };
+        (run, vec![span("first", 9), span("second", 8)])
+    };
+    for n in 0..RUNS {
+        let (run, spans) = saved(n);
+        store.save_whole_run(run, spans).await.unwrap();
+    }
+    let query = TraceQuery {
+        workflow_id: Some("workflows/whole@1".to_owned()),
+        limit: 2_000,
+        ..TraceQuery::default()
+    };
+    let want: Vec<TraceRun> = (0..RUNS).map(|n| saved(n).0).collect();
+    assert_eq!(store.query_runs(&query).await.unwrap(), want);
+    for n in 0..10 {
+        let (run, spans) = saved(n);
+        assert_eq!(store.get_spans(&run.run_id).await.unwrap(), spans);
+    }
 }
 
 /// More runs at once than Postgres has locks for (64 per connection, shared): all are kept, and
@@ -1127,7 +1187,7 @@ where
 
 /// A scenario that never ends fails by name (BLOK-255) instead of holding the suite for hours.
 async fn within(scenario: &str, run: impl Future<Output = ()>) {
-    let ended = tokio::time::timeout(Duration::from_secs(120), run).await;
+    let ended = tokio::time::timeout(Duration::from_mins(2), run).await;
     assert!(ended.is_ok(), "{scenario} did not end in 2 minutes");
 }
 

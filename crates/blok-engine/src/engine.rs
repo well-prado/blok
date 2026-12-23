@@ -377,6 +377,15 @@ impl EngineBuilder {
         Some(Arc::new(BudgetLayer::new(&self.budgets, sql, clock)))
     }
 
+    /// Where steps report their spans: kept per run too when a store takes the run's trace.
+    fn spans_per_run(&self) -> Arc<dyn SpanSink> {
+        let spans = Arc::clone(&self.spans);
+        if self.trace_store.is_none() {
+            return spans;
+        }
+        Arc::new(RunTraceSink::new(spans, Arc::clone(&self.clock)))
+    }
+
     pub fn build(mut self) -> Result<(Engine, BTreeMap<String, WorkflowShape>), Vec<String>> {
         self.log = Arc::new(RedactingLogger::new(self.log, Arc::clone(&self.redactor)));
         let (queries, templates, mut problems) =
@@ -395,14 +404,7 @@ impl EngineBuilder {
             return Err(problems);
         }
 
-        let spans: Arc<dyn SpanSink> = if self.trace_store.is_some() {
-            Arc::new(RunTraceSink::new(
-                Arc::clone(&self.spans),
-                Arc::clone(&self.clock),
-            ))
-        } else {
-            Arc::clone(&self.spans)
-        };
+        let spans = self.spans_per_run();
         // The store under any decorator (the `metrics` timer), not the gateway object itself.
         let journal_in_tx = matches!(
             (&self.journal, &self.sql),

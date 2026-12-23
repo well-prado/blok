@@ -62,7 +62,9 @@ are stopped with `sign_in_loop`.
 12. **Fixed SQL goes in `queries/<resource>/<verb>.sql`** and runs with `db/query@1` or
     `db/write@1`, with a comment for what the statement does not show.
 13. **Tables change only in migrations**, and an applied one is never edited.
-14. **Reads declare `db.read`.** A read marked `db` makes each request a journaled run.
+14. **Reads declare `db.read`.** A read marked `db` counts as a write: beside a real write it makes each
+    request a journaled run. A route whose only change is one `db` step, or one `transaction` block, runs
+    without the journal by itself ([ADR 0059](../architecture/adr-0059-fast-runs-chosen-by-the-engine.md)).
 
 ### How these map to SOLID
 

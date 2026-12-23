@@ -9,8 +9,6 @@ on:
         description: Build blokctl from this branch
         type: boolean
         default: false
-  push:
-    branches: [claude/project-thread-dego0v]
 
 permissions:
   contents: read
@@ -18,7 +16,7 @@ permissions:
 jobs:
   build:
     name: blokctl from this branch
-    if: github.event_name == 'push' || inputs.source
+    if: inputs.source
     runs-on: ubuntu-22.04 # its glibc is older than the image's
     timeout-minutes: 45
     steps:

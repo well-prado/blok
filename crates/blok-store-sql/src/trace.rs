@@ -63,7 +63,7 @@ impl TraceQueue {
         }
         let second = (at_ms / 1000) << 32;
         self.plain_kept
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |kept| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |kept| {
                 let count = if kept >> 32 == second >> 32 {
                     kept & u64::from(u32::MAX)
                 } else {
@@ -300,22 +300,19 @@ fn split(rows: &[TraceRow]) -> (Vec<TraceRun>, Vec<SpanRow<'_>>) {
     let mut spans = Vec::new();
     for row in rows {
         match row {
-            TraceRow::Run(run) => match places
-                .get(run.run_id.as_str())
-                .and_then(|at| runs.get_mut(*at))
-            {
-                Some(saved) => {
+            TraceRow::Run(run) => {
+                let place = places.get(run.run_id.as_str());
+                if let Some(saved) = place.and_then(|at| runs.get_mut(*at)) {
                     let trace_id = saved.trace_id.take().or_else(|| run.trace_id.clone());
                     let parent = saved.parent_span_id.take();
                     *saved = run.clone();
                     saved.trace_id = trace_id;
                     saved.parent_span_id = parent.or_else(|| run.parent_span_id.clone());
-                }
-                None => {
+                } else {
                     places.insert(&run.run_id, runs.len());
                     runs.push(run.clone());
                 }
-            },
+            }
             // `take_whole` took them all.
             TraceRow::Whole(_) => {}
             TraceRow::Span {
@@ -839,7 +836,7 @@ mod tests {
         );
         assert_eq!(store.trace_writer_stats().left_out_total, 1);
         assert_eq!(store.get_spans("slow").await.unwrap().len(), 1);
-        assert!(store.get_spans("three").await.unwrap().is_empty());
+        assert_eq!(store.get_spans("three").await.unwrap(), []);
     }
 
     #[tokio::test]

@@ -195,7 +195,7 @@ async fn auth_refusals_keep_what_they_wrote_through_the_routes() {
 }
 
 /// BLOK-238: blok.json `"neverStore"` reaches the app's engine: a step reads the header, while the
-/// row of its own open run does not hold it.
+/// row of its own open run does not hold it (its `network` effect gives the run a journal).
 #[tokio::test]
 async fn a_never_stored_header_is_not_in_the_row_of_its_open_run() {
     let root = fresh_dir("never-store");
@@ -208,7 +208,7 @@ async fn a_never_stored_header_is_not_in_the_row_of_its_open_run() {
     };
     write(
         "nodes/v1/peek/peek.contract.json",
-        r#"{ "id": "cards/peek@1", "effects": ["db"], "errors": [],
+        r#"{ "id": "cards/peek@1", "effects": ["db", "network"], "errors": [],
              "input": { "type": "object", "properties": { "card": { "type": "string" } }, "required": ["card"], "additionalProperties": false },
              "output": { "type": "object", "properties": { "last4": { "type": "string" }, "stored": { "type": "boolean" }, "rows": { "type": "integer" } }, "additionalProperties": false } }"#,
     );

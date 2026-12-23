@@ -40,6 +40,7 @@ unchanged (rule 5 below).
 - [ADR 0046: Raw SQL stays the default; types come from the database, not a query builder](adr-0046-raw-sql-stays-the-default.md)
 - [ADR 0057: `serve` survives being frozen and restored](adr-0057-frozen-and-restored.md)
 - [ADR 0058: Apps that sleep on your own hosts](adr-0058-apps-that-sleep-on-hosts.md)
+- [ADR 0059: The engine chooses the fast path of a run](adr-0059-fast-runs-chosen-by-the-engine.md)
 - [Node isolation: `uses` and shared modules](node-isolation.md)
 - [blok-tsdb: BLOK's embedded metric store (CLOUD-10)](blok-tsdb.md)
 - [Streams on the host database (CLOUD-8)](streams.md)

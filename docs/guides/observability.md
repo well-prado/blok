@@ -107,8 +107,11 @@ kill %1
   over OTLP/HTTP to `otlpEndpoint` (or `OTEL_EXPORTER_OTLP_ENDPOINT`). An incoming
   W3C `traceparent` joins the caller's trace, and `http/request@1` passes it on,
   so a call across services is one trace ([ADR 0038](../architecture/adr-0038-services-and-distributed-traces.md)).
-- **Studio** (`/__blok`, in `dev`; `serve --studio` to opt in): every run with its
-  steps, inputs and outputs.
+- **Studio** (`/__blok`, in `dev`; `serve --studio` to opt in): the runs with their
+  steps, inputs and outputs. Failed, slow (1 s or more) and durable runs, and those in a caller's trace, are always
+  there. Of the plain ones each process keeps up to 200 a second: `BLOK_TRACE_RUNS_PER_SECOND` changes that, `all`
+  keeps every run ([ADR 0059](../architecture/adr-0059-fast-runs-chosen-by-the-engine.md)). To count
+  requests use `/metrics`, which sees them all.
 
 An app can also keep its own metrics, logs and alerts, with no Prometheus or Loki beside it:
 `--backend blok`, in [its own guide](own-observability.md).

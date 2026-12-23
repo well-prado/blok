@@ -423,9 +423,7 @@ mod tests {
         }
     }
 
-    /// Which workflows run without the journal when their caller waits (ADR 0059).
-    #[test]
-    fn only_a_single_commit_with_nothing_that_can_fail_after_it_skips_the_journal() {
+    fn assert_keeps(keeps: Keeps, workflows: &[serde_json::Value]) {
         let effects = |id: &str| {
             Some(match id {
                 "pure" => Does::Computes,
@@ -435,77 +433,54 @@ mod tests {
                 _ => return None,
             })
         };
-        let step = |node: &str| serde_json::json!({ "name": node, "node": node });
-        let with = |node: &str, key: &str, value: serde_json::Value| {
-            let mut step = step(node);
+        for steps in workflows {
+            let all: BTreeMap<_, _> = [loaded("w@1", steps)].into_iter().collect();
+            assert_eq!(seal_plans(&all, &effects)["w@1"].keeps, keeps, "{steps}");
+        }
+    }
+
+    /// Which workflows run without the journal when their caller waits (ADR 0059).
+    #[test]
+    fn only_a_single_commit_with_nothing_that_can_fail_after_it_skips_the_journal() {
+        use serde_json::{Value, json};
+        let step = |node: &str| json!({ "name": node, "node": node });
+        let with = |key: &str, value: Value| {
+            let mut step = step("db");
             step[key] = value;
             step
         };
-        let block =
-            |steps: serde_json::Value| serde_json::json!({ "transaction": "t", "steps": steps });
-        let either = |yes: serde_json::Value, no: serde_json::Value| serde_json::json!({ "conditions": [{ "if": "1 == 1", "steps": yes }, { "else": no }] });
-        let refuse = serde_json::json!({ "if": "1 == 1", "fail": "no" });
+        let block = |steps: Value| json!({ "transaction": "t", "steps": steps });
+        let either = |yes: Value, no: Value| json!({ "conditions": [{ "if": "1 == 1", "steps": yes }, { "else": no }] });
+        let refuse = json!({ "if": "1 == 1", "fail": "no" });
         let (pure, read, db, act) = (step("pure"), step("read"), step("db"), step("act"));
-        let undo = serde_json::json!([db]);
-        for (steps, keeps) in [
-            (serde_json::json!([read, pure]), Keeps::Nothing),
-            (serde_json::json!([db]), Keeps::OneCommit),
-            (
-                serde_json::json!([read, refuse, db, pure, refuse]),
-                Keeps::OneCommit,
-            ),
-            (
-                serde_json::json!([read, block(serde_json::json!([db, read, db]))]),
-                Keeps::OneCommit,
-            ),
-            (
-                serde_json::json!([either(serde_json::json!([db]), serde_json::json!([db]))]),
-                Keeps::OneCommit,
-            ),
-            (serde_json::json!([db, db]), Keeps::Journal),
-            (serde_json::json!([db, read]), Keeps::Journal),
-            (
-                serde_json::json!([db, block(serde_json::json!([db]))]),
-                Keeps::Journal,
-            ),
-            (
-                serde_json::json!([either(serde_json::json!([db]), serde_json::json!([])), db]),
-                Keeps::Journal,
-            ),
-            (serde_json::json!([act]), Keeps::Journal),
-            (serde_json::json!([step("unknown")]), Keeps::Journal),
-            (
-                serde_json::json!([block(serde_json::json!([act]))]),
-                Keeps::Journal,
-            ),
-            (
-                serde_json::json!([{ "parallel": [db, read] }]),
-                Keeps::Journal,
-            ),
-            (
-                serde_json::json!([with("db", "each", "${request.body.items}".into())]),
-                Keeps::Journal,
-            ),
-            (
-                serde_json::json!([with("db", "undo", undo.clone())]),
-                Keeps::Journal,
-            ),
-            (
-                serde_json::json!([with("db", "onError", undo.clone())]),
-                Keeps::Journal,
-            ),
-            (
-                serde_json::json!([with("db", "deadline", "1m".into())]),
-                Keeps::Journal,
-            ),
-            (
-                serde_json::json!([db, { "wait": { "event": "paid" } }]),
-                Keeps::Journal,
-            ),
-        ] {
-            let all: BTreeMap<_, _> = [loaded("w@1", &steps)].into_iter().collect();
-            assert_eq!(seal_plans(&all, &effects)["w@1"].keeps, keeps, "{steps}");
-        }
+        assert_keeps(Keeps::Nothing, &[json!([read, pure])]);
+        assert_keeps(
+            Keeps::OneCommit,
+            &[
+                json!([db]),
+                json!([read, refuse, db, pure, refuse]),
+                json!([read, block(json!([db, read, db]))]),
+                json!([either(json!([db]), json!([db]))]),
+            ],
+        );
+        assert_keeps(
+            Keeps::Journal,
+            &[
+                json!([db, db]),
+                json!([db, read]),
+                json!([db, block(json!([db]))]),
+                json!([either(json!([db]), json!([])), db]),
+                json!([act]),
+                json!([step("unknown")]),
+                json!([block(json!([act]))]),
+                json!([{ "parallel": [db, read] }]),
+                json!([with("each", json!("${request.body.items}"))]),
+                json!([with("undo", json!([db]))]),
+                json!([with("onError", json!([db]))]),
+                json!([with("deadline", json!("1m"))]),
+                json!([db, { "wait": { "event": "paid" } }]),
+            ],
+        );
     }
 
     #[test]
