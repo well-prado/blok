@@ -11,8 +11,8 @@ use blok_domain::error::{
     CODE_WORKER_LOST,
 };
 use blok_domain::{
-    AuthMode, AuthPolicy, BlokError, HttpMethod, JsonSchema, PageProps, Principal, SignatureConfig,
-    Workflow,
+    AuthMode, AuthPolicy, BlokError, HttpMethod, HttpTrigger, JsonSchema, PageProps, Principal,
+    SignatureConfig, Workflow,
 };
 use blok_engine::{CallOptions, Clock, Engine, Logger, NoopLogger, RunJournal, SystemClock};
 use serde::{Deserialize, Serialize};
@@ -86,6 +86,8 @@ pub struct HttpBinding {
     pub workflow_id: String,
     pub method: HttpMethod,
     pub path: String,
+    /// The trigger's other routes, answered by this same binding.
+    pub aliases: Vec<(HttpMethod, String)>,
     pub success: u16,
     pub status: BTreeMap<String, u16>,
     pub signature: Option<SignatureConfig>,
@@ -173,6 +175,13 @@ impl Default for AnswerOptions {
     }
 }
 
+fn alias_routes(http: &HttpTrigger) -> Vec<(HttpMethod, String)> {
+    http.routes()
+        .skip(1)
+        .map(|(method, path)| (method, path.to_owned()))
+        .collect()
+}
+
 /// Extracts an `HttpBinding` from a workflow, resolving any webhook secret from `env` (fail-closed).
 pub fn http_binding(
     workflow_id: &str,
@@ -229,6 +238,7 @@ pub fn http_binding(
         workflow_id: workflow_id.to_owned(),
         method: http.method,
         path: http.path.clone(),
+        aliases: alias_routes(http),
         success: http.status.unwrap_or(200),
         status: http.errors.clone(),
         signature,
@@ -1074,6 +1084,7 @@ mod tests {
             workflow_id: "workflows/pay@1".to_owned(),
             method: HttpMethod::Post,
             path: "/pay".to_owned(),
+            aliases: Vec::new(),
             success: 200,
             status: BTreeMap::new(),
             signature: None,

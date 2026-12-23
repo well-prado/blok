@@ -131,8 +131,18 @@ pub enum Command {
         /// finding has no answer in its contract's `"reuse": { "checked", "why" }`.
         #[arg(long)]
         reuse: bool,
-        /// With `--reuse`: print the report as JSON (on failure, the error message is that JSON).
-        #[arg(long, requires = "reuse")]
+        /// With `--reuse`: also fail while fewer than this percent of the steps run built-in or
+        /// ready-made (block, connector, package) nodes.
+        #[arg(long, value_name = "PERCENT", requires = "reuse", value_parser = clap::value_parser!(u32).range(0..=100))]
+        min: Option<u32>,
+        /// Run only the workflow lint: copies of a workflow made for one more route, names that are
+        /// not the file's or end in a number, no description, a write with no `body` schema. Fails
+        /// while there is a finding.
+        #[arg(long, conflicts_with = "reuse")]
+        workflows: bool,
+        /// With `--reuse` or `--workflows`: print the report as JSON (on failure, the error message
+        /// is that JSON).
+        #[arg(long)]
         json: bool,
     },
     /// Statically check all workflows and emit `.blok/project-workflow.schema.json`.
@@ -1159,15 +1169,30 @@ pub enum ConnectionAction {
     Unseal,
 }
 
-/// `doctor`, or with `--reuse` only the reuse lint.
+/// `doctor`, or with `--reuse` or `--workflows` only that lint.
 fn dispatch_doctor(
     dir: &Path,
-    reuse: bool,
-    json: bool,
+    command: &Command,
     probe: &dyn HostBinaryProbe,
 ) -> Result<String, BlokError> {
+    let &Command::Doctor {
+        reuse,
+        min,
+        workflows,
+        json,
+    } = command
+    else {
+        return Err(BlokError::unexpected("not a doctor command", "cli"));
+    };
     if reuse {
-        commands::reuse::cmd_doctor_reuse(dir, json)
+        commands::reuse::cmd_doctor_reuse(dir, min, json)
+    } else if workflows {
+        commands::workflow_lint::cmd_doctor_workflows(dir, json)
+    } else if json {
+        Err(BlokError::invalid_input(
+            "--json goes with --reuse or --workflows".to_owned(),
+            "cli.doctor",
+        ))
     } else {
         cmd_doctor(dir, probe)
     }
@@ -1212,7 +1237,7 @@ pub async fn execute_cli(
         } => cmd_init(dir, &name, &runtimes, force, probe),
         Command::New { .. } | Command::Blueprints { .. } => scaffold(dir, cli.command, probe).await,
         Command::Runtime { action } => dispatch_runtime(dir, action, probe),
-        Command::Doctor { reuse, json } => dispatch_doctor(dir, reuse, json, probe),
+        Command::Doctor { .. } => dispatch_doctor(dir, &cli.command, probe),
         Command::Check { .. }
         | Command::Openapi { .. }
         | Command::Reference { .. }

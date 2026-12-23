@@ -11,6 +11,16 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **One workflow, several routes (BLOK-244).** An `http` trigger takes `"aliases": [{ "method"?, "path"? }]`: more routes for
+  the same behaviour, which share its rate limit and idempotency keys and appear in the OpenAPI document. Before, each route
+  needed a copy of the file.
+- **The rules of a modular project, and commands that check them (BLOK-245).** `blokctl doctor --workflows` finds workflows
+  copied for one more route, names that say nothing, missing descriptions and writes with no `body` schema.
+  `blokctl doctor --reuse --min <percent>` fails when fewer steps than that run ready-made nodes. The guide
+  `docs/guides/modular-projects.md` has the rules, and the script for comparing a port with its original.
+
 ## [3.0.0-beta.22] — 2026-12-23
 
 A queue that falls behind catches up again, a durable run writes less to Postgres, and traces can be deleted before

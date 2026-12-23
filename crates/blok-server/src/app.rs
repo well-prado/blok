@@ -376,9 +376,10 @@ impl BlokServerBuilder {
         }
         let bindings = self.resolve_http_bindings()?;
         // An app route on `/v1/traces` keeps it; ingest stays on `/__blok/otlp/v1/traces`.
-        let standard_ingest = !bindings
-            .iter()
-            .any(|b| b.path == crate::otlp_ingest::INGEST_PATH);
+        let standard_ingest = !bindings.iter().any(|b| {
+            let mut paths = std::iter::once(&b.path).chain(b.aliases.iter().map(|(_, p)| p));
+            paths.any(|path| path == crate::otlp_ingest::INGEST_PATH)
+        });
         let bindings_count = bindings.len();
         let edge = self.edge();
         let wf_count = self.workflows.len();

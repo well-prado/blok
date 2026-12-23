@@ -16,7 +16,7 @@ use crate::expr::{
 use crate::guard::{add_null, implies, proven_present, strip_null};
 use crate::ids::{ErrorCode, StepName};
 use crate::ir::{
-    Branch, Entry, HttpMethod, SignatureScheme, Step, Workflow, parse_duration_ms,
+    Branch, Entry, HttpMethod, HttpTrigger, SignatureScheme, Step, Workflow, parse_duration_ms,
     parse_rfc3339_ms, tool_name,
 };
 use crate::schema::{JsonSchema, SchemaType, dig_json, json_kind_name, required_paths};
@@ -300,6 +300,39 @@ fn shape_of(result: CheckResult) -> WorkflowShape {
     })
 }
 
+/// The names of a path's `:name` segments.
+fn route_params(path: &str) -> BTreeSet<&str> {
+    ROUTE_PARAM_RE
+        .captures_iter(path)
+        .filter_map(|c| c.get(1).map(|m| m.as_str()))
+        .collect()
+}
+
+/// An alias names every parameter of the trigger's own path: the steps read them by those names,
+/// whichever route the request came in by.
+fn alias_problems(http: &HttpTrigger) -> Vec<String> {
+    let own = route_params(&http.path);
+    let mut problems = Vec::new();
+    for (alias, (method, path)) in http.aliases.iter().zip(http.routes().skip(1)) {
+        if alias.method.is_none() && alias.path.is_none() {
+            problems.push("A trigger alias is empty. Give it a path, a method or both.".to_owned());
+            continue;
+        }
+        if !path.starts_with('/') {
+            problems.push(format!(
+                "The trigger's alias path is \"{path}\". A path starts with \"/\", like \"/orders\"."
+            ));
+        }
+        for missing in own.difference(&route_params(path)) {
+            problems.push(format!(
+                "The trigger's alias {} {path} has no \":{missing}\", which its own path has. Name the same parameters in every route.",
+                method.as_str()
+            ));
+        }
+    }
+    problems
+}
+
 fn check_duplicate_triggers(workflows: &[(String, Workflow)], problems: &mut Vec<String>) {
     let mut taken: BTreeMap<String, String> = BTreeMap::new();
     let mut claim = |key: String, id: &str, msg: String| {
@@ -314,17 +347,15 @@ fn check_duplicate_triggers(workflows: &[(String, Workflow)], problems: &mut Vec
             continue;
         };
         if let Some(http) = &trigger.http {
-            let normalized = ROUTE_PARAM_RE.replace_all(&http.path, ":");
-            let key = format!("http {} {normalized}", http.method.as_str());
-            claim(
-                key,
-                id,
-                format!(
-                    "both answer {} {}. A route belongs to one workflow.",
-                    http.method.as_str(),
-                    http.path
-                ),
-            );
+            for (method, path) in http.routes() {
+                let normalized = ROUTE_PARAM_RE.replace_all(path, ":");
+                let method = method.as_str();
+                claim(
+                    format!("http {method} {normalized}"),
+                    id,
+                    format!("both answer {method} {path}. A route belongs to one workflow."),
+                );
+            }
         }
         if let Some(queue) = &trigger.queue
             && !queue.name.is_empty()
@@ -1552,6 +1583,7 @@ impl<'a> WorkflowChecker<'a> {
                 http.path
             ));
         }
+        self.problems.extend(alias_problems(http));
         for (code, who) in &self.fails {
             if !http.errors.contains_key(code) {
                 self.problems.push(format!(
