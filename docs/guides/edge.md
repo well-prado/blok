@@ -206,6 +206,27 @@ certificates to the user the edge runs as, `--edge-file` and `--edge-socket` say
 bootstrap of a host sets all of them. With `--edge caddy`, the default for a host installed before,
 `rps` is 0: Caddy keeps no count of requests per upstream.
 
+### Gates: holding requests for an app that sleeps
+
+A gate is an address the edge listens on for one instance. While it is shut, requests wait instead of
+failing. `blokctl agent` writes them for the instances that may sleep
+([ADR 0058](../architecture/adr-0058-apps-that-sleep-on-hosts.md)):
+
+```json
+{ "gates": [{ "listen": "127.0.0.1:3190", "instance": "10.91.49.218:3190" }] }
+```
+
+`listen` is what the routes name as the upstream: keep it on loopback or a private network. A gate starts shut.
+It opens when it is told to, or by itself when the instance answers `GET /health`. A request waits up to 60 s,
+then gets `503` with `Retry-After: 5`. On the admin endpoint:
+
+| Request | Answer |
+| --- | --- |
+| `GET /gates` | Each gate: `listen`, `open`, `held`, `inflight`, `idleMs` |
+| `GET /gates/held?waitMs=25000` | The gates with a request waiting, as soon as there is one |
+| `POST /gates/open` `{"listen"}` | 200 once requests pass |
+| `POST /gates/shut` `{"listen", "idleMs"}` | 200 when shut; 409 when a request is under way or came within `idleMs` |
+
 ## Upgrading without downtime
 
 Every edge listener binds with `SO_REUSEPORT`, so a new `blokctl edge` (a new version, or a new

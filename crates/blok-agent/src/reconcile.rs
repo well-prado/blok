@@ -12,16 +12,17 @@ use std::time::{Duration, Instant};
 
 use blok_cloud_core::types::{
     CertRef, EdgeConfig, FirewallConfig, HostConfig, InstanceSpec, InstanceState, InstanceStatus,
-    InstanceTarget, WireguardConfig,
+    InstanceTarget, SleepSpec, WireguardConfig,
 };
 use tokio::sync::{Mutex, watch};
 
 use crate::control::Control;
-use crate::edge::Edge;
+use crate::edge::{Edge, GateSpec};
 use crate::mesh::Mesh;
 use crate::render::EdgeCert;
 use crate::runtime::{Runtime, render_env_file};
 use crate::saved::{Saved, cert_name, env_name};
+use crate::sleep::{FREEZE_TOKEN, Phase, Sleeper};
 use crate::{AgentError, Result, note};
 
 /// How the reconciler runs.
@@ -37,6 +38,8 @@ pub struct ReconcilerOptions {
     pub cert_dir: PathBuf,
     /// How long a started instance may fail its health probe before it counts as unhealthy.
     pub start_grace: Duration,
+    /// An app with work due sooner than this is not put to sleep (30 s).
+    pub worth_sleeping: Duration,
 }
 
 impl ReconcilerOptions {
@@ -49,6 +52,7 @@ impl ReconcilerOptions {
             env_dir: run_dir.join("env"),
             cert_dir: run_dir.join("certs"),
             start_grace: Duration::from_mins(2),
+            worth_sleeping: crate::sleep::WORTH_IT,
         }
     }
 }
@@ -63,11 +67,27 @@ struct Tracked {
     drain_since: Option<Instant>,
 }
 
+/// The edge's config, its certificates' versions and its gates.
+type EdgeApplied = (EdgeConfig, Vec<(String, u64)>, Vec<GateSpec>);
+
+impl Tracked {
+    fn new(spec: &InstanceSpec, state: InstanceState, restarts: u32, running: bool) -> Self {
+        Self {
+            spec: spec.clone(),
+            state,
+            restarts,
+            running,
+            started_at: Instant::now(),
+            drain_since: None,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct State {
     tracked: BTreeMap<String, Tracked>,
     certs: HashMap<String, (u64, EdgeCert)>,
-    edge_applied: Option<(EdgeConfig, Vec<(String, u64)>)>,
+    edge_applied: Option<EdgeApplied>,
     mesh_applied: Option<(Option<WireguardConfig>, Option<FirewallConfig>)>,
     /// What the last deletion of old images kept.
     images_kept: Option<BTreeSet<String>>,
@@ -75,6 +95,14 @@ struct State {
     errors: Vec<String>,
     /// The control plane did not answer in this pass: the rest of it does not wait for it again.
     away: bool,
+}
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 /// Drives one host toward its config.
@@ -86,6 +114,8 @@ pub struct Reconciler {
     opts: ReconcilerOptions,
     http: reqwest::Client,
     saved: Option<Saved>,
+    /// Instances that may sleep, where the edge has gates.
+    sleeper: Option<Arc<Sleeper>>,
     state: Mutex<State>,
 }
 
@@ -120,8 +150,21 @@ impl Reconciler {
             .timeout(Duration::from_secs(2))
             .build()
             .map_err(|e| crate::AgentError::Runtime(e.to_string()))?;
+        let sleeper = edge
+            .gates()
+            .map(|gates| {
+                Sleeper::new(
+                    Arc::clone(&runtime),
+                    gates,
+                    &opts.bind,
+                    opts.env_dir.clone(),
+                )
+            })
+            .transpose()?
+            .map(|s| Arc::new(s.worth(opts.worth_sleeping)));
         Ok(Self {
             runtime,
+            sleeper,
             edge,
             mesh,
             control,
@@ -197,6 +240,9 @@ impl Reconciler {
         let mut st = self.state.lock().await;
         let mut errors = Vec::new();
         st.away = false;
+        if let Some(sleeper) = &self.sleeper {
+            sleeper.sync(&cfg.instances);
+        }
         self.apply_mesh(&mut st, cfg, &mut errors).await;
         self.ensure_running(&mut st, cfg, &mut errors).await;
         self.probe(&mut st).await;
@@ -222,6 +268,11 @@ impl Reconciler {
         mut config: watch::Receiver<Option<HostConfig>>,
         every: Duration,
     ) {
+        // Beside the passes: a wake never waits for one that pulls an image.
+        let _sleeps = self
+            .sleeper
+            .clone()
+            .map(|s| AbortOnDrop(tokio::spawn(s.run())));
         let mut tick = tokio::time::interval(every);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -271,7 +322,23 @@ impl Reconciler {
                 t.drain_since = None;
                 t.state = InstanceState::Starting;
             }
+            let nap = match &self.sleeper {
+                Some(sleeper) => sleeper.consider(spec).await,
+                None => None,
+            };
+            // Held until it started, so a wake does not start it too.
+            let mut phase = match &nap {
+                Some(nap) => Some(nap.lock().await),
+                None => None,
+            };
+            let asleep = matches!(phase.as_deref(), Some(Phase::Asleep(_)));
+            if asleep && !st.tracked.contains_key(&spec.id) {
+                // Frozen before this agent started: it sleeps on.
+                let tracked = Tracked::new(spec, InstanceState::Healthy, 0, true);
+                st.tracked.insert(spec.id.clone(), tracked);
+            }
             let (restart, restarts) = match st.tracked.get(&spec.id) {
+                Some(t) if t.running && asleep && same_run(&t.spec, spec) => continue,
                 Some(t) if t.running && same_run(&t.spec, spec) => {
                     match self.runtime.is_running(&spec.id).await {
                         Ok(true) => continue,
@@ -288,34 +355,47 @@ impl Reconciler {
             if restart {
                 note(&format!("restarting {} ({})", spec.id, spec.release));
             }
-            let running = match self.start_instance(&mut st.away, spec).await {
+            if let Some(phase) = phase.as_deref_mut() {
+                *phase = Phase::Starting;
+            }
+            let started = self.start_instance(&mut st.away, spec, nap.is_some()).await;
+            let running = match started {
                 Ok(()) => true,
                 Err(e) => {
                     errors.push(format!("start {}: {e}", spec.id));
                     false
                 }
             };
-            let tracked = Tracked {
-                spec: spec.clone(),
-                state: InstanceState::Starting,
-                restarts,
-                running,
-                started_at: Instant::now(),
-                drain_since: None,
-            };
+            let tracked = Tracked::new(spec, InstanceState::Starting, restarts, running);
             st.tracked.insert(spec.id.clone(), tracked);
         }
     }
 
-    async fn start_instance(&self, away: &mut bool, spec: &InstanceSpec) -> Result<()> {
+    async fn start_instance(
+        &self,
+        away: &mut bool,
+        spec: &InstanceSpec,
+        may_sleep: bool,
+    ) -> Result<()> {
         crate::check_id("instance", &spec.id)?;
         let name = env_name(&spec.id, spec.env_version);
         let fetch = self.control.instance_env(&spec.id);
-        let env = self.or_saved(away, &name, fetch).await?;
+        let mut env = self.or_saved(away, &name, fetch).await?;
+        let mut spec = spec.clone();
+        match &self.sleeper {
+            Some(sleeper) if may_sleep => {
+                // Also for one whose config lost `sleep`: it stays as it was started.
+                spec.sleep = spec.sleep.or(Some(SleepSpec { after_secs: 0 }));
+                env.insert(FREEZE_TOKEN.to_owned(), sleeper.token(&spec.id));
+            }
+            _ => spec.sleep = None,
+        }
         let file = self.opts.env_dir.join(format!("{}.env", spec.id));
         crate::fsutil::private_dir(&self.opts.env_dir)?;
         crate::fsutil::write_secret(&file, render_env_file(&env)?.as_bytes())?;
-        self.runtime.start(spec, &self.opts.bind, Some(&file)).await
+        self.runtime
+            .start(&spec, &self.opts.bind, Some(&file))
+            .await
     }
 
     async fn probe(&self, st: &mut State) {
@@ -323,21 +403,32 @@ impl Reconciler {
             .tracked
             .values()
             .filter(|t| t.running && t.drain_since.is_none())
-            .map(|t| {
-                let url = format!(
-                    "http://{}:{}{}",
-                    self.opts.bind, t.spec.port, t.spec.health_path
+            .filter_map(|t| {
+                let nap = self.sleeper.as_ref().and_then(|s| s.nap(&t.spec.id));
+                // One that sleeps, or is on its way, is well; a probe would keep it from it.
+                let lock = match &nap {
+                    Some(nap) => Some(
+                        nap.try_lock()
+                            .filter(|p| !matches!(**p, Phase::Asleep(_)))?,
+                    ),
+                    None => None,
+                };
+                let address = nap.map_or_else(
+                    || format!("{}:{}", self.opts.bind, t.spec.port),
+                    |nap| nap.address().to_owned(),
                 );
+                let url = format!("http://{address}{}", t.spec.health_path);
                 let id = t.spec.id.clone();
                 let http = self.http.clone();
-                async move {
+                Some(async move {
+                    let _lock = lock;
                     let ok = http
                         .get(url)
                         .send()
                         .await
                         .is_ok_and(|r| r.status().is_success());
                     (id, ok)
-                }
+                })
             });
         let results = futures::future::join_all(checks).await;
         for (id, ok) in results {
@@ -427,13 +518,14 @@ impl Reconciler {
             .map(|(id, (v, _))| (id.clone(), *v))
             .collect();
         versions.sort();
-        let want = (edge, versions);
+        let gates = self.sleeper.as_ref().map(|s| s.gates()).unwrap_or_default();
+        let want = (edge, versions, gates);
         if st.edge_applied.as_ref() == Some(&want) && self.edge.holds_config().await {
             errors.extend(self.edge.problems());
             return;
         }
         let certs: Vec<EdgeCert> = st.certs.values().map(|(_, c)| c.clone()).collect();
-        match self.edge.apply(&want.0, &certs).await {
+        match self.edge.apply(&want.0, &certs, &want.2).await {
             Ok(()) => {
                 st.edge_applied = Some(want);
                 errors.extend(self.edge.problems());
@@ -481,18 +573,19 @@ impl Reconciler {
     /// A draining instance the agent does not track (it restarted mid-drain).
     async fn adopt_draining(&self, spec: &InstanceSpec) -> Tracked {
         let running = self.runtime.is_running(&spec.id).await.unwrap_or(false);
-        Tracked {
-            spec: spec.clone(),
-            state: InstanceState::Draining,
-            restarts: 0,
-            running,
-            started_at: Instant::now(),
-            drain_since: None,
-        }
+        Tracked::new(spec, InstanceState::Draining, 0, running)
     }
 
     async fn stop_instance(&self, id: &str) -> Result<()> {
         note(&format!("stopping {id}"));
+        let nap = self.sleeper.as_ref().and_then(|s| s.nap(id));
+        let mut phase = match &nap {
+            Some(nap) => Some(nap.lock().await),
+            None => None,
+        };
+        if let Some(phase) = phase.as_deref_mut() {
+            *phase = Phase::Starting;
+        }
         self.runtime.stop(id).await?;
         let file = self.opts.env_dir.join(format!("{id}.env"));
         match std::fs::remove_file(file) {
@@ -529,6 +622,7 @@ impl Reconciler {
         st.tracked
             .values()
             .map(|t| {
+                let asleep = self.sleeper.as_ref().is_some_and(|s| s.asleep(&t.spec.id));
                 let s = stats.get(&t.spec.id).copied().unwrap_or_default();
                 let l = load
                     .get(&format!("{}:{}", self.opts.bind, t.spec.port))
@@ -538,7 +632,10 @@ impl Reconciler {
                     id: t.spec.id.clone(),
                     app: t.spec.app.clone(),
                     release: t.spec.release.clone(),
-                    state: t.state,
+                    state: match t.state {
+                        InstanceState::Healthy if asleep => InstanceState::Asleep,
+                        other => other,
+                    },
                     restarts: t.restarts,
                     cpu_pct: s.cpu_pct,
                     mem_mb: s.mem_mb,

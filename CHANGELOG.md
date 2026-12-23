@@ -16,8 +16,14 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **`serve` survives being frozen and restored (BLOK-241, ADR 0057).** On a host that saves an idle app's memory and
   brings it back (gVisor, a microVM, the cgroup freezer), the first request is served on new database connections, no
   cached value from before the freeze is used, and no run, job or cron is started twice. With `BLOK_FREEZE_TOKEN` set,
-  `POST /__blok/freeze` prepares it: `200 {"frozen": true, "nextAt"}` once nothing is under way and every database
-  connection is closed, `409` otherwise.
+  `POST /__blok/freeze` prepares it: `200 {"frozen": true, "nextAt", "nextCronAt"}` once nothing is under way and every
+  database connection is closed, `409` otherwise.
+- **Apps sleep on your own BLOK Cloud hosts (CLOUD-263, ADR 0058).** An instance with `"sleep": {"afterSecs": N}` in its
+  host config runs under gVisor. Idle, the agent freezes it to disk and its memory is free; the edge holds the next
+  request while the agent restores it, or starts it cold when that fails. It also wakes for its next run, job or cron.
+  Needs gVisor on the host (`scripts/install-gvisor.sh`) and `blokctl edge`; without them it runs as before.
+- **`blokctl edge`: `gates`.** An address the edge listens on for one instance, holding its requests until it is told the
+  instance is up (`/gates` on the admin endpoint; docs/guides/edge.md).
 
 ### Fixed
 

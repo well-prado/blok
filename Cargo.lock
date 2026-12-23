@@ -442,6 +442,7 @@ dependencies = [
  "base64 0.22.1",
  "blok-agent",
  "blok-alerting",
+ "blok-cloud-core",
  "blok-domain",
  "blok-engine",
  "blok-http",

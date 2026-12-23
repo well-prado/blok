@@ -9,6 +9,7 @@
 #   scripts/resilience/run.sh replica    # 5. a replica killed -9 mid-run, taken over by the other (~1 min)
 #   scripts/resilience/run.sh chaos      # 6. three replicas killed -9 in turn under timers, signals and child runs (~2 min)
 #   scripts/resilience/run.sh freeze     # 7. serve frozen (SIGSTOP) and restored, its connections gone silent (~3 min)
+#   scripts/resilience/run.sh sleep      # 8. apps that sleep on a host: the agent, `blokctl edge` and serve (~3 min)
 #   scripts/resilience/run.sh soak       # 4. 2 h soak, 2 replicas, mixed load (BLOK_SOAK_MINUTES=120)
 #   scripts/resilience/run.sh all        # 1-3 and 5
 #   scripts/resilience/run.sh queue claim_runs_out   # only the tests whose name has this
@@ -29,9 +30,10 @@ case "${1:-}" in
   soak) tests=(resilience_soak) ;;
   replica) tests=(resilience_replica_kill) ;;
   freeze) tests=(resilience_freeze) ;;
+  sleep) tests=(resilience_sleep) ;;
   chaos) tests=(chaos_durable) ;;
   all) tests=(resilience_postgres_restart resilience_queue_kill resilience_wait_signals resilience_replica_kill) ;;
-  *) sed -n '2,20p' "$0"; exit 2 ;;
+  *) sed -n "2,21p" "$0"; exit 2 ;;
 esac
 
 free_gb=$(df -Pk / | awk 'NR==2 {print int($4 / 1048576)}')

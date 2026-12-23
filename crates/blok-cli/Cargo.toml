@@ -64,6 +64,8 @@ hyper.workspace = true
 hyper-util.workspace = true
 
 [dev-dependencies]
+# What a control plane sends a host (CLOUD-263): the sleep tests write one.
+blok-cloud-core.workspace = true
 # The S3 tests (CLOUD-18): ETags, checksum trailers, folders of replicas.
 crc32fast.workspace = true
 md-5 = "0.11"

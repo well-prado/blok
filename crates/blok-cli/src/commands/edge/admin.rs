@@ -1,14 +1,16 @@
 //! `blokctl edge`'s operator endpoint (`listen.admin`): `GET /status` (also at
 //! `/__blok/api/edge`, the path Studio reads), `GET /load` (requests per upstream),
 //! `POST /reload` (reads the file now: 200 once it is served, 422 with the reason when it is refused)
-//! and `GET /health`. It listens on a Unix socket only its owner opens, or on loopback unless
+//! and `GET /health`. `GET /gates`, `GET /gates/held`, `POST /gates/open` and `POST /gates/shut` are
+//! how a host's agent puts instances to sleep ([`super::gates`]). It listens on a Unix socket only its owner opens, or on loopback unless
 //! `BLOK_EDGE_ADMIN_TOKEN` is set; with a token every request needs `Authorization: Bearer
 //! <token>`, as the app's operator endpoints do with `BLOK_METRICS_TOKEN`.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
-use axum::extract::{Request, State};
+use axum::extract::{Query, Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -16,6 +18,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 #[cfg(unix)]
 use hyper_util::{rt::TokioIo, service::TowerToHyperService};
+use serde::Deserialize;
 use serde_json::json;
 use subtle::ConstantTimeEq;
 use tokio::sync::watch;
@@ -49,6 +52,10 @@ pub fn router(edge: Arc<Edge>, token: Option<String>) -> Router {
             get(|State(edge): State<Arc<Edge>>| async move { Json(edge.load()) }),
         )
         .route("/reload", post(reload))
+        .route("/gates", get(gates))
+        .route("/gates/held", get(held))
+        .route("/gates/open", post(open))
+        .route("/gates/shut", post(shut))
         .route("/health", get(|| async { Json(json!({ "status": "ok" })) }))
         .with_state(edge);
     match token.filter(|t| !t.is_empty()) {
@@ -64,6 +71,54 @@ async fn reload(State(edge): State<Arc<Edge>>) -> Response {
             let body = json!({ "error": "edge_config_invalid", "message": why });
             (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
         }
+    }
+}
+
+async fn gates(State(edge): State<Arc<Edge>>) -> Response {
+    Json(json!({ "gates": edge.gates.list() })).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HeldQuery {
+    #[serde(default)]
+    wait_ms: u64,
+}
+
+/// Answers once a request waits at a gate, or with none after `waitMs` (30 s at most).
+async fn held(State(edge): State<Arc<Edge>>, Query(query): Query<HeldQuery>) -> Response {
+    let wait = Duration::from_millis(query.wait_ms.min(30_000));
+    Json(json!({ "held": edge.gates.held(wait).await })).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GateOrder {
+    listen: SocketAddr,
+    /// `/gates/shut` only when no request came for this long.
+    #[serde(default)]
+    idle_ms: u64,
+}
+
+fn no_gate(listen: SocketAddr) -> Response {
+    let body = json!({ "error": "gate_not_found", "message": format!("no gate on {listen}") });
+    (StatusCode::NOT_FOUND, Json(body)).into_response()
+}
+
+async fn open(State(edge): State<Arc<Edge>>, Json(order): Json<GateOrder>) -> Response {
+    if edge.gates.open(order.listen) {
+        return Json(json!({ "open": true })).into_response();
+    }
+    no_gate(order.listen)
+}
+
+/// 200 once requests are held; 409 with what the gate is doing while it is busy.
+async fn shut(State(edge): State<Arc<Edge>>, Json(order): Json<GateOrder>) -> Response {
+    let idle = Duration::from_millis(order.idle_ms);
+    match edge.gates.shut(order.listen, idle) {
+        Some(Ok(())) => Json(json!({ "open": false })).into_response(),
+        Some(Err(doc)) => (StatusCode::CONFLICT, Json(doc)).into_response(),
+        None => no_gate(order.listen),
     }
 }
 

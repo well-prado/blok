@@ -8,6 +8,7 @@ pub mod acme;
 pub mod admin;
 pub mod certinfo;
 pub mod config;
+pub mod gates;
 pub mod runtime;
 pub mod status;
 
@@ -106,6 +107,28 @@ fn describe(plan: &EdgePlan, source: &Path) -> String {
             }
         );
     }
+    for gate in &plan.gates {
+        let _ = writeln!(
+            out,
+            "  Gate:    {} -> {}",
+            gate.listen,
+            gate.instance.authority()
+        );
+    }
+    describe_certs(&mut out, plan);
+    if let Some(acme) = &plan.acme {
+        let _ = writeln!(
+            out,
+            "  ACME:    {} at {} for {}",
+            acme.email,
+            acme::directory(acme),
+            plan.uncovered_hosts().join(", ")
+        );
+    }
+    out
+}
+
+fn describe_certs(out: &mut String, plan: &EdgePlan) {
     for cert in &plan.certs {
         let until = cert.not_after.map(|t| t.to_rfc3339()).unwrap_or_default();
         let _ = writeln!(
@@ -123,16 +146,6 @@ fn describe(plan: &EdgePlan, source: &Path) -> String {
             cert.why
         );
     }
-    if let Some(acme) = &plan.acme {
-        let _ = writeln!(
-            out,
-            "  ACME:    {} at {} for {}",
-            acme.email,
-            acme::directory(acme),
-            plan.uncovered_hosts().join(", ")
-        );
-    }
-    out
 }
 
 /// The edge `blokctl serve` runs in front of the app when `blok.json` has `"edge"`.

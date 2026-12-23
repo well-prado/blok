@@ -12,10 +12,12 @@ use blok_cloud_core::types::{InstanceSpec, JobSpec};
 use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
 
-use super::{ImageStream, JobRun, Runtime, Stats};
+use super::gvisor::{Home, RUNSC};
+use super::{Frozen, ImageStream, JobRun, Runtime, Stats};
 use crate::control::LogLine;
 use blok_cloud_core::render::{
-    JOB_DISK_BYTES, JOB_SLOTS, app_network, app_subnet, job_args, job_subnet, quadlet,
+    JOB_DISK_BYTES, JOB_SLOTS, Sleeper, app_address, app_network, app_subnet, job_args, job_subnet,
+    quadlet,
 };
 
 use crate::peer::PeerImages;
@@ -27,6 +29,8 @@ use crate::{AgentError, Result, check_id, note};
 pub struct PodmanRuntime {
     unit_dir: PathBuf,
     peers: Option<PeerImages>,
+    /// Where the images of sleeping instances go.
+    frozen: PathBuf,
 }
 
 impl Default for PodmanRuntime {
@@ -40,7 +44,30 @@ impl PodmanRuntime {
         Self {
             unit_dir: unit_dir.into(),
             peers: None,
+            frozen: PathBuf::from("/var/lib/blok-agent/frozen"),
         }
+    }
+
+    /// Keeps the images of sleeping instances under `dir`.
+    #[must_use]
+    pub fn with_frozen(mut self, dir: PathBuf) -> Self {
+        self.frozen = dir;
+        self
+    }
+
+    fn home(&self, instance: &str) -> Home {
+        Home::new(&self.frozen, instance)
+    }
+
+    /// The unit of `spec`, whose image Podman has.
+    fn unit(&self, spec: &InstanceSpec, bind: &str, env: &str) -> Result<String> {
+        let home = self.home(&spec.id);
+        let (runtime, log) = (home.runtime(), home.log());
+        let sleeper = Sleeper {
+            runtime: &runtime.to_string_lossy(),
+            log: &log.to_string_lossy(),
+        };
+        quadlet(spec, bind, env, spec.sleep.map(|_| &sleeper)).map_err(render_err)
     }
 
     /// Asks the mesh's other hosts for an image this one lacks, before a registry.
@@ -378,7 +405,7 @@ impl Runtime for PodmanRuntime {
             image: self.ensure_image(&spec.image).await?,
             ..spec.clone()
         };
-        let unit = quadlet(spec, bind, &env).map_err(render_err)?;
+        let unit = self.unit(spec, bind, &env)?;
         let path = self.unit_file(&spec.id);
         // The same unit, active: nothing to do (an agent restart must not restart instances).
         if std::fs::read_to_string(&path).is_ok_and(|old| old == unit)
@@ -390,6 +417,9 @@ impl Runtime for PodmanRuntime {
             ensure_id_range(Path::new(file))?;
         }
         create_network(spec.port).await?;
+        if spec.sleep.is_some() {
+            self.home(&spec.id).prepare()?;
+        }
         crate::fsutil::write_atomic(&path, unit.as_bytes(), 0o644)?;
         run(&["systemctl", "daemon-reload"]).await?;
         run(&["systemctl", "restart", &unit_name(&spec.id)]).await?;
@@ -406,7 +436,48 @@ impl Runtime for PodmanRuntime {
             Err(e) => return Err(e.into()),
         }
         run(&["systemctl", "daemon-reload"]).await?;
+        self.home(instance).remove()
+    }
+
+    async fn can_freeze(&self) -> bool {
+        Path::new(RUNSC).is_file()
+    }
+
+    fn sleeper_address(&self, spec: &InstanceSpec) -> String {
+        format!("{}:{}", app_address(spec.port), spec.port)
+    }
+
+    async fn may_sleep(&self, instance: &str) -> bool {
+        self.home(instance).runtime().is_file()
+    }
+
+    async fn freeze(&self, instance: &str, frozen: &Frozen) -> Result<()> {
+        check_id("instance", instance)?;
+        let name = format!("blok-{instance}");
+        let format = "--format={{.Id}}";
+        let id = run(&["podman", "container", "inspect", format, &name]).await?;
+        self.home(instance).checkpoint(id.trim(), frozen).await?;
+        // Its container ended; this waits until Podman took its network down.
+        run(&["systemctl", "stop", &unit_name(instance)]).await?;
         Ok(())
+    }
+
+    async fn restore(&self, instance: &str) -> Result<()> {
+        check_id("instance", instance)?;
+        run(&["systemctl", "start", &unit_name(instance)]).await?;
+        // All of it is in memory again.
+        self.home(instance).discard()
+    }
+
+    async fn restart(&self, instance: &str) -> Result<()> {
+        check_id("instance", instance)?;
+        self.home(instance).discard()?;
+        run(&["systemctl", "restart", &unit_name(instance)]).await?;
+        Ok(())
+    }
+
+    async fn frozen(&self, instance: &str) -> Option<Frozen> {
+        self.home(instance).frozen()
     }
 
     async fn list(&self) -> Result<Vec<String>> {
@@ -444,6 +515,9 @@ impl Runtime for PodmanRuntime {
 
     async fn logs(&self, instance: &str, tail: u32) -> Result<Vec<LogLine>> {
         check_id("instance", instance)?;
+        if self.may_sleep(instance).await {
+            return self.home(instance).logs(tail);
+        }
         let name = format!("blok-{instance}");
         let tail = tail.to_string();
         let out = Command::new("podman")

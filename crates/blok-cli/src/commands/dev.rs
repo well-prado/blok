@@ -536,7 +536,8 @@ pub async fn cmd_serve(
     let readiness = parts.obs.readiness();
     app.router = Observability::mount(app.router, readiness.clone());
     app.alerting = parts.alerting();
-    app.router = super::frozen::mount(app.router, &parts.stores.sql, &trace);
+    let crons = served_crons(opts, &app.workflows);
+    app.router = super::frozen::mount(app.router, &parts.stores.sql, &trace, crons);
     let draining = drain_on_signal(readiness);
     let wake = spawn_wake_hints(&parts.stores.sql, opts.memory, draining)?;
     let _listen = wake_listen::start(parts.stores.postgres_dsn.as_deref(), opts.enable_workers);
@@ -1010,7 +1011,33 @@ fn build_cron_schedulers(
     workflows: &[(String, Workflow)],
     worker_id: &str,
 ) -> Vec<CronScheduler> {
-    let mut schedulers = Vec::new();
+    cron_jobs(workflows)
+        .into_iter()
+        .map(|job| {
+            CronScheduler::new(
+                Arc::clone(engine),
+                Arc::clone(leases),
+                Arc::clone(clock),
+                worker_id.to_owned(),
+                vec![job],
+            )
+            .with_marks(Arc::clone(marks))
+        })
+        .collect()
+}
+
+/// The crons this process fires itself.
+fn served_crons(opts: &ServeOptions, workflows: &[(String, Workflow)]) -> Vec<CronJob> {
+    if opts.enable_workers && crons_on(std::env::var("BLOK_CRONS").ok().as_deref()) {
+        cron_jobs(workflows)
+    } else {
+        Vec::new()
+    }
+}
+
+/// The cron of each workflow that has one; an invalid one is logged and left out.
+fn cron_jobs(workflows: &[(String, Workflow)]) -> Vec<CronJob> {
+    let mut jobs = Vec::new();
     for (wf_id, wf) in workflows {
         let Some(c) = wf.trigger.as_ref().and_then(|t| t.cron.as_ref()) else {
             continue;
@@ -1023,20 +1050,11 @@ fn build_cron_schedulers(
             // A tick's lease outlives any replica that could still reach it (a paused one).
             86_400_000,
         ) {
-            Ok(job) => schedulers.push(
-                CronScheduler::new(
-                    Arc::clone(engine),
-                    Arc::clone(leases),
-                    Arc::clone(clock),
-                    worker_id.to_owned(),
-                    vec![job],
-                )
-                .with_marks(Arc::clone(marks)),
-            ),
+            Ok(job) => jobs.push(job),
             Err(err) => eprintln!("[blok-worker] invalid cron \"{wf_id}\": {}", err.message),
         }
     }
-    schedulers
+    jobs
 }
 
 #[allow(clippy::too_many_arguments)]

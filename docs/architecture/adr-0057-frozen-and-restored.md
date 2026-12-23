@@ -40,9 +40,9 @@ connections and an empty cache, nothing else.
 | A claim waiting for an answer | Given up after 5 s; what it took comes back when its lease runs out. |
 
 **Asking first.** With `BLOK_FREEZE_TOKEN` set, `POST /__blok/freeze` (that bearer token) answers `200
-{"frozen": true, "nextAt"}` once no request, run or job is under way and every database connection is
+{"frozen": true, "nextAt", "nextCronAt"}` once no request, run or job is under way and every database connection is
 closed. Then background work waits. `409 {"frozen": false, "busy"}` changes nothing. `nextAt` is when a
-run or a job next falls due (crons are the host's to compute). Any request but `GET /health` ends it,
+run or a job next falls due, `nextCronAt` the next tick of the crons this process fires. Any request but `GET /health` ends it,
 and so does `POST /__blok/thaw`, or 15 seconds without a freeze. Without the token the routes do not
 exist: behind a proxy on the same machine a loopback address proves nothing.
 

@@ -114,7 +114,24 @@ jobs:
         run: |
           export PATH="$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -n 1):$PATH"
           cargo test -p blok-cli --test resilience_replica_kill --test resilience_queue_kill \
-            --test resilience_wait_signals --test resilience_postgres_restart --test resilience_realtime_replicas --test resilience_push_wake --test resilience_freeze --test revoked_tokens_e2e --test chaos_durable -- --ignored --nocapture --test-threads=1
+            --test resilience_wait_signals --test resilience_postgres_restart --test resilience_realtime_replicas --test resilience_push_wake --test resilience_freeze --test resilience_sleep --test revoked_tokens_e2e --test chaos_durable -- --ignored --nocapture --test-threads=1
+
+  sleeping-apps:
+    # A job of its own: it needs root, and a machine whose systemd it may write units for.
+    name: Apps that sleep, on systemd, Podman and gVisor (ADR 0058)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: oven-sh/setup-bun@v2
+      - name: Freeze and restore a real app
+        run: |
+          cargo build -p blok-cli --bin blokctl
+          cargo test -p blok-cli --test resilience_sleep --no-run
+          test=$(ls -t target/debug/deps/resilience_sleep-* | grep -v '\.d$' | head -n 1)
+          sudo env PATH="$PATH" scripts/resilience/sleep-podman.sh target/debug/blokctl "$test"
 
   proved-nodes:
     # A job of its own: beside the workspace's test binaries, Lean did not fit on the runner's disk.

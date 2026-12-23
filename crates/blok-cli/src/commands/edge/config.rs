@@ -11,6 +11,7 @@ use blok_router::{CertEntry, CertTable, Route, RouteOptions, RouteTable, Upstrea
 use serde::Deserialize;
 
 use super::certinfo;
+use super::gates::GatePlan;
 
 /// With a proxy in front, which has its own limit, a slow answer is not cut at the edge's.
 const BEHIND_PROXY_RESPONSE_TIMEOUT: Duration = Duration::from_hours(1);
@@ -47,6 +48,18 @@ pub struct EdgeFile {
     pub response_timeout: Option<String>,
     #[serde(default)]
     pub trusted_proxies: Vec<String>,
+    /// Addresses of the edge's own in front of app instances that may sleep: a host's agent opens
+    /// and shuts them, and requests wait at a shut one.
+    #[serde(default)]
+    pub gates: Vec<GateSpec>,
+}
+
+/// One gate: where the instance's requests come, and where the instance listens.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GateSpec {
+    pub listen: String,
+    pub instance: String,
 }
 
 /// Where the edge listens. Absent: `https` on `0.0.0.0:443` and `http` on `0.0.0.0:80`.
@@ -236,6 +249,7 @@ pub struct EdgePlan {
     /// `None`: the proxy's own default.
     pub response_timeout: Option<Duration>,
     pub trusted_proxies: Vec<IpAddr>,
+    pub gates: Vec<GatePlan>,
 }
 
 impl EdgePlan {
@@ -361,6 +375,7 @@ pub fn plan_edge_file(file: &EdgeFile, base: &Path) -> Result<EdgePlan, String> 
         drain: drain(file.drain_timeout.as_deref())?,
         response_timeout: duration("responseTimeout", file.response_timeout.as_deref())?,
         trusted_proxies: trusted(&file.trusted_proxies)?,
+        gates: plan_gates(&file.gates)?,
     };
     check_tls_parts(&plan)?;
     Ok(plan)
@@ -408,6 +423,7 @@ pub fn plan_project_edge(
         drain: drain(edge.drain_timeout.as_deref()).map_err(|e| format!("edge.{e}"))?,
         response_timeout: None,
         trusted_proxies: Vec::new(),
+        gates: Vec::new(),
     };
     check_tls_parts(&plan).map_err(|e| format!("edge: {e}"))?;
     Ok(plan)
@@ -447,7 +463,25 @@ fn plan_behind_proxy(edge: &ProjectEdge, base: &Path, upstream: &str) -> Result<
         drain: drain(edge.drain_timeout.as_deref())?,
         response_timeout: Some(BEHIND_PROXY_RESPONSE_TIMEOUT),
         trusted_proxies: Vec::new(),
+        gates: Vec::new(),
     })
+}
+
+fn plan_gates(specs: &[GateSpec]) -> Result<Vec<GatePlan>, String> {
+    let mut plans: Vec<GatePlan> = Vec::new();
+    for (i, spec) in specs.iter().enumerate() {
+        let bad = |why: String| format!("gates[{i}]: {why}");
+        let listen = spec
+            .listen
+            .parse()
+            .map_err(|_| bad(format!("listen: {:?} is not host:port", spec.listen)))?;
+        if plans.iter().any(|p| p.listen == listen) {
+            return Err(bad(format!("two gates listen on {listen}")));
+        }
+        let instance = Upstream::parse(&spec.instance).map_err(|e| bad(e.to_string()))?;
+        plans.push(GatePlan { listen, instance });
+    }
+    Ok(plans)
 }
 
 fn route_options(

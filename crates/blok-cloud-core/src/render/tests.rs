@@ -96,13 +96,19 @@ fn instance() -> InstanceSpec {
         health_path: "/ready".into(),
         state: InstanceTarget::Running,
         env_version: 3,
+        sleep: None,
     }
 }
 
 #[test]
 fn quadlet_golden() -> Result<(), RenderError> {
     assert_eq!(
-        quadlet(&instance(), "10.90.0.1", "/run/blok-agent/env/ins_9f2.env")?,
+        quadlet(
+            &instance(),
+            "10.90.0.1",
+            "/run/blok-agent/env/ins_9f2.env",
+            None
+        )?,
         "# Written by blokctl agent from the control plane's HostConfig. Do not edit.\n\
          [Unit]\nDescription=BLOK app app_shop instance ins_9f2 (rel_12)\nStartLimitIntervalSec=0\n\n\
          [Container]\nContainerName=blok-ins_9f2\nImage=registry.example/apps/shop@sha256:4f\n\
@@ -121,18 +127,18 @@ fn quadlet_golden() -> Result<(), RenderError> {
 fn quadlet_refuses_bad_values() {
     let mut bad = instance();
     bad.image = "x\nExec=reboot".into();
-    assert!(quadlet(&bad, "10.90.0.1", "/e").is_err());
+    assert!(quadlet(&bad, "10.90.0.1", "/e", None).is_err());
     let mut bad = instance();
     bad.cpu = f64::NAN;
-    assert!(quadlet(&bad, "10.90.0.1", "/e").is_err());
+    assert!(quadlet(&bad, "10.90.0.1", "/e", None).is_err());
     let mut bad = instance();
     bad.mem_mb = 0;
-    assert!(quadlet(&bad, "10.90.0.1", "/e").is_err());
+    assert!(quadlet(&bad, "10.90.0.1", "/e", None).is_err());
     let mut bad = instance();
     bad.id = "../x".into();
-    assert!(quadlet(&bad, "10.90.0.1", "/e").is_err());
-    assert!(quadlet(&instance(), "10.90.0.1", "/e/%h").is_err());
-    assert!(quadlet(&instance(), "0.0.0.0:80\nExec=x", "/e").is_err());
+    assert!(quadlet(&bad, "10.90.0.1", "/e", None).is_err());
+    assert!(quadlet(&instance(), "10.90.0.1", "/e/%h", None).is_err());
+    assert!(quadlet(&instance(), "0.0.0.0:80\nExec=x", "/e", None).is_err());
 }
 
 #[test]
@@ -326,4 +332,26 @@ fn job_subnets_are_apart_from_the_instances() {
     let of_jobs: std::collections::BTreeSet<String> = (0..JOB_SLOTS).map(job_subnet).collect();
     assert_eq!(of_jobs.len(), usize::from(JOB_SLOTS));
     assert!(of_jobs.is_disjoint(&of_ports));
+}
+
+/// One that may sleep: its own runtime and log, no published port, and exit code 0 is a freeze.
+#[test]
+fn a_sleeper_has_its_own_runtime_and_no_port() -> Result<(), RenderError> {
+    let sleeper = Sleeper {
+        runtime: "/var/lib/blok-agent/frozen/ins_9f2/runsc",
+        log: "/var/lib/blok-agent/frozen/ins_9f2/app.log",
+    };
+    let unit = quadlet(&instance(), "10.90.0.1", "/e", Some(&sleeper))?;
+    assert!(!unit.contains("PublishPort"), "{unit}");
+    assert!(
+        unit.contains("PodmanArgs=--runtime=/var/lib/blok-agent/frozen/ins_9f2/runsc --mac-address=02:62:6c:6b:4e:21\n"),
+        "{unit}"
+    );
+    assert!(
+        unit.contains("--log-opt=path=/var/lib/blok-agent/frozen/ins_9f2/app.log\nReadOnly=true\n")
+    );
+    assert!(unit.contains("Restart=on-failure\n"));
+    assert_eq!(app_address(20001), "10.91.56.134");
+    assert_eq!(app_subnet(20001), "10.91.56.132/30");
+    Ok(())
 }

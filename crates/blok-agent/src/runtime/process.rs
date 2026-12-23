@@ -16,12 +16,14 @@ use tokio::io::{AsyncBufReadExt as _, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
-use super::{ImageStream, JobRun, Runtime, Stats, now_rfc3339, parse_env_file};
+use super::{Frozen, ImageStream, JobRun, Runtime, Stats, now_rfc3339, parse_env_file};
 use crate::control::LogLine;
 use crate::{AgentError, Result, check_id};
 
 const LOG_LINES: usize = 2000;
 
+/// The arguments of [`Runtime::start`].
+type Start = (InstanceSpec, String, Option<PathBuf>);
 type LogBuf = Arc<StdMutex<VecDeque<LogLine>>>;
 
 #[derive(Debug)]
@@ -29,15 +31,36 @@ struct Proc {
     child: Child,
     logs: LogBuf,
     readers: Vec<tokio::task::JoinHandle<()>>,
+    frozen: Option<Frozen>,
 }
 
-/// Runs each instance as a local process.
+impl Proc {
+    fn signal(&self, signal: Signal) -> Result<()> {
+        let pid = self.child.id().and_then(|p| i32::try_from(p).ok());
+        let pid = pid.ok_or_else(|| AgentError::Runtime("the process ended".into()))?;
+        kill(Pid::from_raw(pid), signal).map_err(|e| AgentError::Runtime(e.to_string()))
+    }
+}
+
+/// The port of an instance that may sleep: its own is the gate's.
+fn inner_port(port: u16) -> u16 {
+    if port < 45_000 {
+        port + 20_000
+    } else {
+        port - 20_000
+    }
+}
+
+/// Runs each instance as a local process. One that sleeps is stopped with `SIGSTOP`: it uses no CPU,
+/// and keeps its memory.
 #[derive(Debug)]
 pub struct ProcessRuntime {
     command: Vec<String>,
     workdir: PathBuf,
     stop_timeout: Duration,
     procs: Mutex<HashMap<String, Proc>>,
+    /// How each instance that may sleep was started, to start it again.
+    started: Mutex<HashMap<String, Start>>,
     exited_logs: Mutex<HashMap<String, LogBuf>>,
     jobs: Mutex<HashMap<String, (Proc, tokio::time::Instant)>>,
 }
@@ -54,7 +77,8 @@ impl ProcessRuntime {
             command,
             workdir: workdir.into(),
             stop_timeout: Duration::from_secs(30),
-            procs: Mutex::new(HashMap::new()),
+            procs: Mutex::default(),
+            started: Mutex::default(),
             exited_logs: Mutex::new(HashMap::new()),
             jobs: Mutex::new(HashMap::new()),
         })
@@ -81,6 +105,16 @@ impl ProcessRuntime {
     }
 
     fn spawn(&self, spec: &InstanceSpec, bind: &str, env_file: Option<&Path>) -> Result<Proc> {
+        let inner;
+        let spec = if spec.sleep.is_some() {
+            inner = InstanceSpec {
+                port: inner_port(spec.port),
+                ..spec.clone()
+            };
+            &inner
+        } else {
+            spec
+        };
         let argv = self.argv(spec, bind);
         let mut cmd = Command::new(&argv[0]);
         cmd.args(&argv[1..])
@@ -91,8 +125,9 @@ impl ProcessRuntime {
     }
 
     async fn terminate(&self, mut proc: Proc) -> Result<()> {
-        if let Some(pid) = proc.child.id().and_then(|p| i32::try_from(p).ok()) {
-            let _ = kill(Pid::from_raw(pid), Signal::SIGTERM);
+        let _ = proc.signal(Signal::SIGTERM);
+        if proc.frozen.is_some() {
+            let _ = proc.signal(Signal::SIGCONT);
         }
         if tokio::time::timeout(self.stop_timeout, proc.child.wait())
             .await
@@ -130,6 +165,7 @@ fn launch(mut cmd: Command, name: &str, env_file: Option<&Path>) -> Result<Proc>
         child,
         logs,
         readers,
+        frozen: None,
     })
 }
 
@@ -158,10 +194,17 @@ impl Runtime for ProcessRuntime {
         }
         let proc = self.spawn(spec, bind, env_file)?;
         self.procs.lock().await.insert(spec.id.clone(), proc);
+        let start = (
+            spec.clone(),
+            bind.to_owned(),
+            env_file.map(Path::to_path_buf),
+        );
+        self.started.lock().await.insert(spec.id.clone(), start);
         Ok(())
     }
 
     async fn stop(&self, instance: &str) -> Result<()> {
+        self.started.lock().await.remove(instance);
         let proc = self.procs.lock().await.remove(instance);
         if let Some(proc) = proc {
             let logs = Arc::clone(&proc.logs);
@@ -172,6 +215,53 @@ impl Runtime for ProcessRuntime {
                 .insert(instance.to_owned(), logs);
         }
         Ok(())
+    }
+
+    async fn can_freeze(&self) -> bool {
+        true
+    }
+
+    fn sleeper_address(&self, spec: &InstanceSpec) -> String {
+        format!("127.0.0.1:{}", inner_port(spec.port))
+    }
+
+    async fn may_sleep(&self, instance: &str) -> bool {
+        let started = self.started.lock().await;
+        started
+            .get(instance)
+            .is_some_and(|(spec, ..)| spec.sleep.is_some())
+    }
+
+    async fn freeze(&self, instance: &str, frozen: &Frozen) -> Result<()> {
+        let mut procs = self.procs.lock().await;
+        let proc = procs.get_mut(instance);
+        let proc = proc.ok_or_else(|| AgentError::Runtime(format!("no process {instance}")))?;
+        proc.signal(Signal::SIGSTOP)?;
+        proc.frozen = Some(frozen.clone());
+        Ok(())
+    }
+
+    async fn restore(&self, instance: &str) -> Result<()> {
+        let mut procs = self.procs.lock().await;
+        let proc = procs.get_mut(instance);
+        let proc = proc.ok_or_else(|| AgentError::Runtime(format!("no process {instance}")))?;
+        if proc.child.try_wait()?.is_some() {
+            return Err(AgentError::Runtime(format!("{instance} died asleep")));
+        }
+        proc.signal(Signal::SIGCONT)?;
+        proc.frozen = None;
+        Ok(())
+    }
+
+    async fn restart(&self, instance: &str) -> Result<()> {
+        let started = self.started.lock().await.get(instance).cloned();
+        let started = started.ok_or_else(|| AgentError::Runtime(format!("no {instance}")))?;
+        self.start(&started.0, &started.1, started.2.as_deref())
+            .await
+    }
+
+    async fn frozen(&self, instance: &str) -> Option<Frozen> {
+        self.procs.lock().await.get(instance)?.frozen.clone()
     }
 
     async fn list(&self) -> Result<Vec<String>> {

@@ -22,6 +22,7 @@ pub mod reconcile;
 pub mod render;
 pub mod runtime;
 pub mod saved;
+pub mod sleep;
 pub mod sysinfo;
 
 pub use error::{AgentError, Result};

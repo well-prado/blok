@@ -13,6 +13,7 @@ use tokio::task::JoinHandle;
 
 use super::acme::{AcmeHandle, start_acme};
 use super::config::{EdgePlan, load_edge_file};
+use super::gates::Gates;
 
 /// Where the plan came from, for the status page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +43,7 @@ pub struct Edge {
     pub(crate) state: Mutex<EdgeState>,
     pub(crate) mode: EdgeMode,
     pub(crate) source: Option<PathBuf>,
+    pub(crate) gates: Gates,
     /// One read of the file at a time, so an older one never replaces a newer one.
     reading: Mutex<()>,
 }
@@ -70,6 +72,7 @@ impl Edge {
             state: Mutex::new(state),
             mode,
             source,
+            gates: Gates::default(),
             reading: Mutex::new(()),
         }))
     }
@@ -111,7 +114,20 @@ impl Edge {
         state.plan = plan;
         state.loaded_at = Utc::now();
         state.last_error = None;
+        drop(state);
+        self.serve_gates();
         Ok(())
+    }
+
+    /// Serves the plan's gates; one that cannot listen yet is logged and tried again.
+    fn serve_gates(&self) {
+        let (plans, drain) = {
+            let state = self.state();
+            (state.plan.gates.clone(), state.plan.drain)
+        };
+        for problem in self.gates.apply(&plans, drain) {
+            eprintln!("[edge] {problem}");
+        }
     }
 
     /// Reads `config` now and swaps it in whole, or refuses it with its reason.
@@ -187,6 +203,12 @@ impl Edge {
                 None => tokio::spawn(blok_router::serve_draining(listener, proxy, stop, drain)),
             });
         }
+        self.serve_gates();
+        let (edge, stop) = (Arc::clone(self), stop(shutdown));
+        tasks.push(tokio::spawn(async move {
+            stop.await;
+            edge.gates.stop().await;
+        }));
         Ok(tasks)
     }
 }
@@ -271,6 +293,10 @@ pub fn spawn_watch(
             }
             let now = fingerprint(&config, &edge.state().plan);
             if now == seen {
+                let gates = edge.state().plan.gates.len();
+                if edge.gates.list().len() < gates {
+                    edge.serve_gates();
+                }
                 continue;
             }
             // A refusal is logged and kept for the status page.

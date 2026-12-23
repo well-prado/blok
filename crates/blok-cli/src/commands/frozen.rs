@@ -2,9 +2,9 @@
 //! (BLOK-241, ADR 0057). The beat that notices a restore always runs; the routes that prepare a
 //! freeze exist only with `BLOK_FREEZE_TOKEN`, the bearer token of the host:
 //!
-//! - `POST /__blok/freeze`: `200 {"frozen": true, "nextAt"}` once nothing is under way and the
-//!   database connections are closed (`nextAt`: when a run or a job next falls due, or null; crons
-//!   are the host's to compute), or `409 {"frozen": false, "busy"}`, changing nothing.
+//! - `POST /__blok/freeze`: `200 {"frozen": true, "nextAt", "nextCronAt"}` once nothing is under way
+//!   and the database connections are closed (when a run or a job next falls due, and the next tick
+//!   of a cron this process fires; null when there is none), or `409 {"frozen": false, "busy"}`, changing nothing.
 //! - `POST /__blok/thaw`: ends it. Any request but `GET /health` does too, and so does a freeze
 //!   that did not come within [`FREEZE_WITHIN`].
 
@@ -19,9 +19,12 @@ use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
+use blok_domain::next_run;
 use blok_engine::{BEAT_EVERY, TraceStore, Work, freeze};
 use blok_server::operator::Secret;
 use blok_store_sql::{SqlStore, close_idle_external};
+use blok_triggers::cron::CronJob;
+use chrono::{DateTime, Utc};
 use http_body::{Frame, SizeHint};
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
@@ -41,10 +44,17 @@ struct Host {
     token: Option<Secret>,
     sql: Arc<SqlStore>,
     trace: Arc<dyn TraceStore>,
+    /// The crons this process fires, which a frozen one would miss.
+    crons: Arc<[CronJob]>,
 }
 
 /// Starts the beat, and counts every request of `router` as work under way.
-pub(crate) fn mount(router: Router, sql: &Arc<SqlStore>, trace: &Arc<dyn TraceStore>) -> Router {
+pub(crate) fn mount(
+    router: Router,
+    sql: &Arc<SqlStore>,
+    trace: &Arc<dyn TraceStore>,
+    crons: Vec<CronJob>,
+) -> Router {
     tokio::spawn(async {
         loop {
             freeze().beat();
@@ -56,6 +66,7 @@ pub(crate) fn mount(router: Router, sql: &Arc<SqlStore>, trace: &Arc<dyn TraceSt
         token: token.filter(|t| !t.trim().is_empty()).map(Secret),
         sql: Arc::clone(sql),
         trace: Arc::clone(trace),
+        crons: crons.into(),
     };
     router.layer(axum::middleware::from_fn_with_state(host, gate))
 }
@@ -121,7 +132,18 @@ async fn prepare(host: &Host) -> Response {
     });
     // The host's own connection must not stay in the snapshot either.
     let close = [(header::CONNECTION, "close")];
-    (close, Json(json!({ "frozen": true, "nextAt": next_at }))).into_response()
+    let next_cron_at = hint_body(next_cron_ms(&host.crons, Utc::now()))["next_at"].take();
+    let body = json!({ "frozen": true, "nextAt": next_at, "nextCronAt": next_cron_at });
+    (close, Json(body)).into_response()
+}
+
+/// The first tick of `crons` after `now`.
+fn next_cron_ms(crons: &[CronJob], now: DateTime<Utc>) -> Option<u64> {
+    let next = crons
+        .iter()
+        .filter_map(|job| next_run(&job.schedule, now, job.timezone.name()).ok())
+        .min()?;
+    u64::try_from(next.timestamp_millis()).ok()
 }
 
 /// Prepares the freeze once nothing is under way, or answers how much still is.
