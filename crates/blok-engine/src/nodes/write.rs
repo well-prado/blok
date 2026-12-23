@@ -23,10 +23,8 @@ pub fn contract() -> NodeContract {
     let mut contract = NodeContract::new(ID, query_input(expect), rows_output(true));
     contract.effects = vec!["db".to_owned()];
     contract.errors = vec![CODE_SQL_EXPECT_FAILED.to_owned()];
-    contract.error_inputs = BTreeMap::from([(
-        CODE_SQL_EXPECT_FAILED.to_owned(),
-        vec!["expect".to_owned()],
-    )]);
+    contract.error_inputs =
+        BTreeMap::from([(CODE_SQL_EXPECT_FAILED.to_owned(), vec!["expect".to_owned()])]);
     contract.connections = other_database();
     contract
 }
