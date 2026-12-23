@@ -36,7 +36,9 @@ An error stops, says what happened and leaves a way out. It never repeats withou
 - **Only an error that can pass is retried.** An outage or a rate limit goes in the contract's
   `retryable`. A refusal (`invalid_input`, `forbidden`) does not: it will be refused again.
 - **A screen never retries by itself without a count.** It tries once, then shows what happened and
-  a button. A sign-in page renews a session only when `flash.session` is `expired`.
+  a button. A sign-in page renews a session only when `flash.session` is `expired`. When no page
+  answers at all, the host's own notice does this for every page app: a read opens again once, after
+  `/ready` answers, and a write is never sent again.
 - **What gives up is kept somewhere a person looks:** the dead letters (`blokctl queue dead`), the
   dead stream (`blokctl stream tail <name>.dead`), or a `stuck` run in Studio.
 

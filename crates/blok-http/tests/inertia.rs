@@ -343,6 +343,9 @@ async fn a_build_descriptor_puts_preloads_styles_and_the_entry_in_the_head() {
     let preload = at(r#"<link rel="modulepreload" href="/assets/vendor-1.js" />"#);
     let style = at(r#"<link rel="stylesheet" href="/assets/app-1.css" />"#);
     let entry = at(r#"<script type="module" src="/assets/app-1.js"></script>"#);
+    // BLOK-254: before the bundle, so it sees the bundle fail to load.
+    let errors = at(r#"<script src="/.well-known/blok/page-errors.js?v="#);
+    assert!(errors < preload);
     assert!(preload < style && style < entry && entry < at("</head>"));
     assert!(
         !html.contains("@react-refresh"),
@@ -934,7 +937,11 @@ async fn a_page_route_sends_a_visitor_who_is_not_signed_in_to_the_login_page() {
     )
     .await;
     assert_eq!(ans.status, 401);
-    assert!(text(&ans).contains("<h1>401</h1>"), "{}", text(&ans));
+    assert!(
+        text(&ans).contains("<h1>Sign in to see this page</h1>"),
+        "{}",
+        text(&ans)
+    );
     let errors = Inertia::default()
         .with_error_page(Some("Errors/Show".to_owned()))
         .unwrap();

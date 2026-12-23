@@ -320,6 +320,69 @@ async fn a_worker_that_dies_mid_record_loses_nothing_and_repeats_only_that_recor
     assert_eq!(s.next_offset().await, 5);
 }
 
+/// BLOK-252: a record that kills its worker each time (no failure is ever recorded) still ends in
+/// the dead stream, and the records after it run.
+#[tokio::test]
+async fn a_record_that_kills_the_worker_every_time_goes_to_the_dead_stream() {
+    let s = Setup::new().await;
+    for n in 0..3 {
+        s.append(n).await;
+    }
+    let mut deaths = 0;
+    let dead = loop {
+        let mut w = s.worker(&format!("w{deaths}"), None);
+        w.trigger.max_attempts = Some(2);
+        w.start().await.unwrap();
+        *s.node.hang_at.lock().unwrap() = Some(1);
+        let runs = s.seen().len();
+        let poll = tokio::spawn(async move { (w.poll(0).await, w) });
+        while !poll.is_finished() && s.seen()[runs..].last() != Some(&1) {
+            tokio::task::yield_now().await;
+        }
+        if poll.is_finished() {
+            break poll.await.unwrap();
+        }
+        poll.abort();
+        deaths += 1;
+        assert!(deaths < 30, "record 1 runs without end");
+        s.clock.advance_ms(60_000);
+    };
+    // Its first death was in the middle of a batch, so it is not counted: 2 allowed, 5 more for
+    // attempts cut short.
+    assert_eq!(deaths, 8);
+    let (poll, w) = dead;
+    assert!(
+        matches!(&poll, Ok(PartitionPoll::DeadLettered { offset: 1, attempts: 8, error, .. })
+            if error.code == "run_never_ended"),
+        "{poll:?}"
+    );
+    *s.node.hang_at.lock().unwrap() = None;
+    let poll = w.poll(0).await.unwrap();
+    assert!(
+        matches!(poll, PartitionPoll::CaughtUp { delivered: 1 }),
+        "{poll:?}"
+    );
+    let dead = blok_engine::streams::fetch(s.store.as_ref(), ("orders.dead", 0), 0, 10)
+        .await
+        .unwrap();
+    assert_eq!(dead.len(), 1);
+    assert_eq!(dead[0].value["value"], json!({ "n": 1 }));
+}
+
+/// A worker that stops with nothing in flight leaves no count on the next record.
+#[tokio::test]
+async fn workers_that_die_idle_count_nothing() {
+    let s = Setup::new().await;
+    for n in 0..20 {
+        let w = s.worker(&format!("w{n}"), None);
+        w.start().await.unwrap();
+        w.poll(0).await.unwrap();
+        s.clock.advance_ms(60_000);
+    }
+    let groups = list(s.store.as_ref()).await.unwrap();
+    assert_eq!(groups[0].groups[0].attempts, 0);
+}
+
 #[test]
 fn a_retry_waits_longer_each_time_up_to_five_minutes() {
     for (attempts, base) in [

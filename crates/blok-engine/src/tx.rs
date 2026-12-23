@@ -280,7 +280,7 @@ impl TxStepLayer {
             return next.run(req).await;
         };
         let handler = Arc::clone(&req.handler);
-        if let Some(done) = done_before(journal, &fence, &key, handler.contract()).await? {
+        if let Some(done) = done_before(journal, &fence, &key, &req).await? {
             return Ok(done);
         }
         let event = |kind, detail| RunEvent {
@@ -339,12 +339,13 @@ impl TxStepLayer {
 }
 
 /// What a lone step committed before a crash: its output, or the error its writes were kept with,
-/// which a replay answers again instead of writing twice.
+/// which a replay answers again instead of writing twice. In an `unwinding` run (CLOUD-35) a step
+/// that committed nothing fails with the error that started the unwinding, never a new run.
 async fn done_before(
     journal: &DeferredJournal,
     fence: &Fence,
     key: &str,
-    contract: &NodeContract,
+    req: &StepCall,
 ) -> Result<Option<StepOutcome>, StepFailure> {
     if let Some(output) = journal.done_step(fence, key).await.map_err(failure)? {
         return Ok(Some(StepOutcome {
@@ -352,13 +353,15 @@ async fn done_before(
             attempts: 0,
         }));
     }
-    if contract.keeps_writes.is_empty() {
-        return Ok(None);
+    if !req.handler.contract().keeps_writes.is_empty() {
+        let refused = format!("{key}{FAILED}");
+        let stored = journal.done_step(fence, &refused).await.map_err(failure)?;
+        if let Some(error) = stored.and_then(|error| serde_json::from_value(error).ok()) {
+            return Err(failure(error));
+        }
     }
-    let refused = format!("{key}{FAILED}");
-    let stored = journal.done_step(fence, &refused).await.map_err(failure)?;
-    match stored.and_then(|error| serde_json::from_value(error).ok()) {
-        Some(error) => Err(failure(error)),
+    match &req.options.unwinding {
+        Some(stopped) => Err(failure(crate::engine::unwound_error(stopped))),
         None => Ok(None),
     }
 }

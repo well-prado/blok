@@ -333,6 +333,7 @@ where
     a_touch_writes_without_a_journaled_run(&open, &format!("{tag}_touch")).await;
     a_refusal_that_keeps_its_writes_keeps_them_once(&open, &format!("{tag}_keep")).await;
     a_kept_refusal_is_replayed_not_written_again(&open, &format!("{tag}_kept")).await;
+    an_unwinding_run_never_runs_the_failed_step_again(&open, &format!("{tag}_unwind")).await;
 }
 
 async fn a_failing_third_step_undoes_the_first_two<F, Fut>(open: &F, table: &str)
@@ -567,6 +568,50 @@ where
     assert_eq!(nodes.calls("t/hang@1"), 2, "onError ran again");
     assert_eq!(balances(&store, table).await, (90, 0), "written once");
     assert_eq!(nodes.calls("t/refuse@1"), 1);
+}
+
+/// BLOK-253: the process dies while the run undoes its steps. The resume finishes the undos and
+/// runs neither a failed step that writes the database nor a failed block again.
+async fn an_unwinding_run_never_runs_the_failed_step_again<F, Fut>(open: &F, table: &str)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Arc<SqlStore>>,
+{
+    let boom = step("fail", "t/boom@1", vec![]);
+    for (kind, failing) in [("alone", boom.clone()), ("block", tx(vec![boom]))] {
+        let nodes = Nodes::new();
+        let store = open().await;
+        let mut paid = step("pay", "t/sql@1", vec![]);
+        paid["undo"] = json!([step("refund", "t/hang@1", vec![])]);
+        let wf = workflow(vec![paid, failing]);
+        let run = format!("unwind_{table}_{kind}");
+        nodes.hang.store(true, Ordering::SeqCst);
+        let first = nodes.engine(&store, &wf, LEASE_MS);
+        let id = run.clone();
+        let dying = tokio::spawn(async move {
+            let call = first.call_with_options("workflows/pay@1", json!({}), run_opts(&id));
+            call.await
+        });
+        while nodes.calls("t/hang@1") == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        dying.abort();
+        nodes.hang.store(false, Ordering::SeqCst);
+        let second = nodes.engine(&store, &wf, LEASE_MS);
+        let err = loop {
+            match second.resume_run(&run).await {
+                Err(err) if still_held(&err) => {
+                    tokio::time::sleep(Duration::from_millis(LEASE_MS / 10)).await;
+                }
+                ended => break ended.unwrap_err(),
+            }
+        };
+        assert_eq!(err.code, "boom", "{kind}: {err:?}");
+        assert_eq!(nodes.calls("t/boom@1"), 1, "{kind}: it ran again");
+        assert_eq!(nodes.calls("t/hang@1"), 2, "{kind}: the undo finished");
+        let ended = store.get_run(&run).await.unwrap().unwrap();
+        assert_eq!(ended.status, RunStatus::Compensated, "{kind}");
+    }
 }
 
 async fn a_failed_expect_rolls_back_its_list<F, Fut>(open: &F, table: &str)

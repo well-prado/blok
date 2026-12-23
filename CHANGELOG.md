@@ -11,7 +11,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
-An error no longer repeats without end: sign-in, runs, jobs and streams each stop, say why and leave a way out. No migration.
+## [3.0.0-beta.24] — 2026-12-23
+
+An error no longer repeats without end: sign-in, runs, jobs and streams each stop, say why and leave a way out, and a page
+app shows its errors in a notice. No migration.
 
 ### Added
 
@@ -23,18 +26,34 @@ An error no longer repeats without end: sign-in, runs, jobs and streams each sto
   `blokctl doctor` warns about it when `BLOK_JWT_SECRET` is set.
 - **`"maxAttempts"` on a `stream` trigger (BLOK-251).** A record that always fails moves to the stream `<name>.dead` with its
   error, and the group goes on. `blokctl check` warns (`blocked-stream`) about a stream without it.
+- **Every page app shows its errors in a notice, not in a white window (BLOK-254).** A visit answered with something that
+  is not a page (the app down or starting, a proxy's own JSON) opened Inertia's window with the raw answer. The host now
+  puts a small script before the bundle: a read waits for `/ready` and opens again once, a write is never sent again, and
+  every other case offers a button. It also covers a page that crashed or whose files did not load. Its texts follow the
+  shell's `lang` (`pt`, else English) and its colors the `--blok-notice-*` CSS properties.
+- **`blokctl add spa` writes an error page** (`client/src/pages/Error.tsx`) and names it in blok.json `inertia.errorPage`. An
+  app without one gets a readable page with a way out instead of a bare status.
 
 ### Changed
 
 - **A run or job that kills its process at every attempt ends (BLOK-250).** It was started again for ever. After 5 attempts
   more than its errors are allowed, it undoes what it did and fails with `run_never_ended`; a run that dies undoing too is
   left `stuck`.
+- **A stream record that kills its process counts as an attempt (BLOK-252),** so on a trigger with `maxAttempts` it moves to
+  `<name>.dead` with `run_never_ended`, after 5 attempts more than its errors are allowed.
 - **A failing stream record is retried more slowly:** the wait between tries grows up to 5 minutes instead of 10 seconds.
+
+### Fixed
+
+- **A run that dies while undoing never runs its failed step again when that step writes the database (BLOK-253).** The
+  resume ran a step with the effect `db`, or a `transaction` block, once more; if it passed then, the run went on past its failure.
 
 ### Upgrade
 
 - An app that sets `BLOK_CONN_JWT__SECRET` (or a `jwt` connection) different from `BLOK_JWT_SECRET` no longer starts: remove
   the connection, since `serve` makes it. Nobody could stay signed in to such an app.
+- A page app whose Content-Security-Policy does not allow scripts from its own origin (`script-src 'self'`) must allow
+  `/.well-known/blok/page-errors.js`. To use your colors, set `--blok-notice-*` on `:root`.
 - Under `"verify": "strict"`, give each `stream` trigger `"maxAttempts"`, or accept `blocked-stream` in `verifyAllow`.
 
 ## [3.0.0-beta.23] — 2026-12-23
@@ -2379,7 +2398,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.23...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.24...HEAD
+[3.0.0-beta.24]: https://github.com/well-prado/blok/compare/v3.0.0-beta.23...v3.0.0-beta.24
 [3.0.0-beta.23]: https://github.com/well-prado/blok/compare/v3.0.0-beta.22...v3.0.0-beta.23
 [3.0.0-beta.22]: https://github.com/well-prado/blok/compare/v3.0.0-beta.21...v3.0.0-beta.22
 [3.0.0-beta.21]: https://github.com/well-prado/blok/compare/v3.0.0-beta.20...v3.0.0-beta.21

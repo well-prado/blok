@@ -43,6 +43,13 @@ pub const ASSETS_MARKER: &str = "<!--blok:assets-->";
 /// Where the shell takes the app root and the page object.
 pub const APP_MARKER: &str = "<!--blok:app-->";
 
+/// Where the host serves [`PAGE_ERRORS_JS`]. Under `/.well-known/blok/`: a platform's edge refuses
+/// `/__blok/` from the internet.
+pub const PAGE_ERRORS_PATH: &str = "/.well-known/blok/page-errors.js";
+/// The script every page loads before the app's bundle (BLOK-254): what a visitor sees when a
+/// visit is not answered with a page, instead of Inertia's window with the raw answer.
+pub const PAGE_ERRORS_JS: &str = include_str!("page_errors.js");
+
 /// The shell when the project has no `templates/app.html`.
 pub const DEFAULT_SHELL: &str = "<!DOCTYPE html>
 <html lang=\"en\">
@@ -267,8 +274,21 @@ impl Inertia {
             .as_ref()
             .and_then(|dir| std::fs::read_to_string(dir.join(DESCRIPTOR_FILE)).ok())
             .and_then(|text| serde_json::from_str::<Value>(&text).ok());
-        descriptor.as_ref().and_then(tags_for).unwrap_or_default()
+        match descriptor.as_ref().and_then(tags_for) {
+            Some(tags) => format!("{}\n{tags}", page_errors_tag()),
+            None => String::new(),
+        }
     }
+}
+
+/// The tag of [`PAGE_ERRORS_JS`], its address naming its content so browsers may keep it for good.
+fn page_errors_tag() -> &'static str {
+    static TAG: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let digest = ring::digest::digest(&ring::digest::SHA256, PAGE_ERRORS_JS.as_bytes());
+        let version: String = B64URL.encode(digest).chars().take(12).collect();
+        format!("<script src=\"{PAGE_ERRORS_PATH}?v={version}\"></script>")
+    });
+    &TAG
 }
 
 /// Attribute-safe: these values are file names and a dev server URL, not markup.
@@ -1015,32 +1035,44 @@ fn back(request: &HttpRequest) -> String {
 
 /// A failed page as plain HTML, for a browser's first visit when the app has no error page.
 fn error_html(ans: HttpAnswer) -> HttpAnswer {
-    let message = ans
-        .body
-        .get("message")
-        .and_then(Value::as_str)
-        .unwrap_or("The request failed.");
-    let status = ans.status;
-    let way_out = match ans.body.get("login").and_then(Value::as_str) {
-        Some(login) => format!("<p><a href=\"{}\">Sign in</a></p>", attr(login)),
-        None => String::new(),
-    };
-    let html = format!(
-        "<!DOCTYPE html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\" /><title>{status}</title></head>\n<body><h1>{status}</h1><p>{}</p>{way_out}</body>\n</html>\n",
-        text_escape(message)
-    );
+    let text = |key: &str| ans.body.get(key).and_then(Value::as_str);
+    let message = text("message").unwrap_or("The request failed.");
+    let html = plain_page(ans.status, message, text("login"));
     let mut headers = ans.headers;
     headers.push((
         "Content-Type".to_owned(),
         "text/html; charset=utf-8".to_owned(),
     ));
     HttpAnswer {
-        status,
+        status: ans.status,
         headers,
         body: Value::Null,
         raw_body: Some(html.into_bytes()),
     }
 }
+
+/// The error page of an app that has none: what happened, and a way out (sign in, try again when
+/// that may help, or the home page). It reads well without its style, which a strict CSP refuses.
+pub fn plain_page(status: u16, message: &str, login: Option<&str>) -> String {
+    let title = match status {
+        401 => "Sign in to see this page",
+        403 => "You do not have access to this page",
+        404 => "Page not found",
+        429 => "Too many tries in a row",
+        _ => "Something went wrong",
+    };
+    let way_out = match login {
+        Some(login) => format!("<a href=\"{}\">Sign in</a>", attr(login)),
+        None if status >= 500 || status == 429 => "<a href=\"\">Try again</a>".to_owned(),
+        None => "<a href=\"/\">Go to the home page</a>".to_owned(),
+    };
+    format!(
+        "<!DOCTYPE html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\" /><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /><title>{title}</title>\n<style>{PLAIN_STYLE}</style></head>\n<body><main><h1>{title}</h1><p>{}</p><p>{way_out}</p><small>{status}</small></main></body>\n</html>\n",
+        text_escape(message)
+    )
+}
+
+const PLAIN_STYLE: &str = ":root{color-scheme:light dark}body{font:1rem/1.5 system-ui,sans-serif;margin:0}main{max-width:32rem;margin:20vh auto 0;padding:0 1.5rem}h1{font-size:1.5rem;line-height:1.25;margin:0 0 .5rem}p{margin:0 0 1rem;overflow-wrap:anywhere}a{color:inherit;font-weight:600;text-underline-offset:.25em}small{opacity:.65}";
 
 fn text_escape(text: &str) -> String {
     attr(text).replace('>', "&gt;").replace('\'', "&#39;")

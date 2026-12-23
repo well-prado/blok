@@ -1081,6 +1081,13 @@ fn simple_contract(id: &str, errors: Vec<&str>) -> NodeContract {
     c
 }
 
+/// Runs each scenario in turn, bounded by [`within`].
+macro_rules! scenarios {
+    ($open:expr; $($scenario:ident),* $(,)?) => {
+        $( within(stringify!($scenario), $scenario($open)).await; )*
+    };
+}
+
 /// Chaos suite proving DBOS-style crash-replay memoization, durable `wait`, and post-restart LIFO `undo`.
 ///
 /// `open_store` is invoked fresh after every simulated crash so file-backed SQL stores prove real
@@ -1091,28 +1098,37 @@ where
     Fut: Future<Output = S>,
     S: RunJournal + 'static,
 {
-    assert_crash_replay_skips_completed_steps(&open_store).await;
-    assert_durable_wait_and_wakeup(&open_store).await;
-    assert_post_crash_lifo_undo_compensation(&open_store).await;
-    assert_effect_free_steps_ride_the_next_durable_write(&open_store).await;
-    assert_a_read_only_run_skips_the_journal(&open_store).await;
-    assert_resume_replays_the_stored_plan(&open_store).await;
-    assert_orphaned_run_is_claimed_after_its_lease(&open_store).await;
-    assert_a_job_delivered_again_runs_its_next_attempt(&open_store).await;
-    assert_a_live_run_keeps_its_lease(&open_store).await;
-    assert_two_engines_never_claim_the_same_run(&open_store).await;
-    assert_claimed_runs_execute_concurrently(&open_store).await;
-    assert_retryable_errors_retry_with_backoff(&open_store).await;
-    assert_retries_zero_never_retries(&open_store).await;
-    assert_waits_resume_at_their_own_time(&open_store).await;
-    assert_signals_reach_waiting_runs(&open_store).await;
-    assert_a_suspension_sees_a_signal_that_came_first(&open_store).await;
-    assert_a_sub_workflow_step_resumes_and_undoes_with_its_run(&open_store).await;
-    assert_child_runs_fan_out_and_survive_a_crash(&open_store).await;
-    assert_child_runs_queue_on_a_busy_key(&open_store).await;
-    assert_a_late_step_alerts_once_and_resolves(&open_store).await;
-    assert_a_crash_mid_unwind_resumes_the_undos(&open_store).await;
-    assert_a_failed_undo_leaves_the_run_stuck_until_abandoned(&open_store).await;
+    scenarios!(
+        &open_store;
+        assert_crash_replay_skips_completed_steps,
+        assert_durable_wait_and_wakeup,
+        assert_post_crash_lifo_undo_compensation,
+        assert_effect_free_steps_ride_the_next_durable_write,
+        assert_a_read_only_run_skips_the_journal,
+        assert_resume_replays_the_stored_plan,
+        assert_orphaned_run_is_claimed_after_its_lease,
+        assert_a_job_delivered_again_runs_its_next_attempt,
+        assert_a_live_run_keeps_its_lease,
+        assert_two_engines_never_claim_the_same_run,
+        assert_claimed_runs_execute_concurrently,
+        assert_retryable_errors_retry_with_backoff,
+        assert_retries_zero_never_retries,
+        assert_waits_resume_at_their_own_time,
+        assert_signals_reach_waiting_runs,
+        assert_a_suspension_sees_a_signal_that_came_first,
+        assert_a_sub_workflow_step_resumes_and_undoes_with_its_run,
+        assert_child_runs_fan_out_and_survive_a_crash,
+        assert_child_runs_queue_on_a_busy_key,
+        assert_a_late_step_alerts_once_and_resolves,
+        assert_a_crash_mid_unwind_resumes_the_undos,
+        assert_a_failed_undo_leaves_the_run_stuck_until_abandoned,
+    );
+}
+
+/// A scenario that never ends fails by name (BLOK-255) instead of holding the suite for hours.
+async fn within(scenario: &str, run: impl Future<Output = ()>) {
+    let ended = tokio::time::timeout(Duration::from_secs(120), run).await;
+    assert!(ended.is_ok(), "{scenario} did not end in 2 minutes");
 }
 
 async fn assert_crash_replay_skips_completed_steps<F, Fut, S>(open_store: &F)
