@@ -21,6 +21,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `blokctl doctor --reuse --min <percent>` fails when fewer steps than that run ready-made nodes. The guide
   `docs/guides/modular-projects.md` has the rules, and the script for comparing a port with its original.
 
+### Fixed
+
+- **`blokctl cloud deploy` writes a missing `.dockerignore` (BLOK-247).** It wrote one, but only after refusing the
+  project's connections file because no `.dockerignore` kept it out of the image.
+
 ## [3.0.0-beta.22] — 2026-12-23
 
 A queue that falls behind catches up again, a durable run writes less to Postgres, and traces can be deleted before
