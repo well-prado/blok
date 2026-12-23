@@ -7,11 +7,12 @@
 //! was down fires once when one comes back, and a job seen for the first time fires nothing past.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use blok_domain::{BlokError, Schedule, next_run, parse_schedule, parse_time_zone};
 use blok_engine::{
-    CallOptions, Clock, ConcurrencyLeaseStore, Engine, MetadataRecord, StudioMetadataStore,
+    CallOptions, Clock, ConcurrencyLeaseStore, Engine, MetadataRecord, StudioMetadataStore, freeze,
 };
 use chrono::{DateTime, TimeZone, Utc};
 use chrono_tz::Tz;
@@ -76,6 +77,8 @@ pub struct CronScheduler {
     born_ms: u64,
     /// The last tick each job handled here, as read from or written to `marks`.
     seen: Mutex<HashMap<String, u64>>,
+    /// The thaw `seen` was read after.
+    thaws: AtomicU64,
 }
 
 /// Where each job's last handled tick is kept.
@@ -109,6 +112,7 @@ impl CronScheduler {
             jobs,
             marks: None,
             seen: Mutex::new(HashMap::new()),
+            thaws: AtomicU64::new(freeze().thaws()),
         }
     }
 
@@ -123,6 +127,14 @@ impl CronScheduler {
     /// the cluster was down). A job without a mark starts when this scheduler was made. A store
     /// error leaves the mark where it was, so the next tick tries again.
     pub async fn tick(&self, now_ms: u64) -> Result<Vec<CronTickOutcome>, BlokError> {
+        // Other replicas moved the marks while this process was frozen (BLOK-241).
+        let thaws = freeze().thaws();
+        if self.marks.is_some() && self.thaws.swap(thaws, Ordering::AcqRel) != thaws {
+            self.seen
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clear();
+        }
         let mut outcomes = Vec::new();
         for job in &self.jobs {
             let since = self.mark(job, now_ms).await?;

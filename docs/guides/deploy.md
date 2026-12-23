@@ -108,6 +108,12 @@ Connections go from `.blok/connections.cloud.secret.json`, sealed into the panel
 - **Do not put secrets in `blok.json`, the Dockerfile or `env`.** Use the
   platform's secrets for `BLOK_JWT_SECRET`/`DATABASE_URL`, and connections for
   node credentials.
+- **A host that freezes an idle app instead of stopping it** (gVisor
+  `checkpoint`, a microVM snapshot) should ask first: set `BLOK_FREEZE_TOKEN` and call
+  `POST /__blok/freeze` with it as the bearer token. `200` means nothing is under way
+  and every database connection is closed; `409` means not now. After a restore the
+  first request is served on new connections
+  ([ADR 0057](../architecture/adr-0057-frozen-and-restored.md)).
 - **Migrations run at boot.** A migration that fails stops the new version from
   starting; a rolling deploy then keeps the old one serving. Never edit an
   applied migration.

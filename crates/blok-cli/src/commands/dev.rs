@@ -17,7 +17,7 @@ use blok_domain::{
 };
 use blok_engine::{
     Clock, ConcurrencyLeaseStore, DispatchItem, DispatchStore, Engine, HostBinaryProbe, RunJournal,
-    RuntimeManager, SqlGateway, StudioMetadataStore, TraceStore,
+    RuntimeManager, SqlGateway, StudioMetadataStore, TraceStore, Work, freeze,
 };
 use blok_http::{Authenticator, HttpRequest};
 use blok_server::{BlokServer, BlokServerBuilder, Readiness, RealtimeHub, ServerConfig};
@@ -536,6 +536,8 @@ pub async fn cmd_serve(
     let readiness = parts.obs.readiness();
     app.router = Observability::mount(app.router, readiness.clone());
     app.alerting = parts.alerting();
+    let crons = served_crons(opts, &app.workflows);
+    app.router = super::frozen::mount(app.router, &parts.stores.sql, &trace, crons);
     let draining = drain_on_signal(readiness);
     let wake = spawn_wake_hints(&parts.stores.sql, opts.memory, draining)?;
     let _listen = wake_listen::start(parts.stores.postgres_dsn.as_deref(), opts.enable_workers);
@@ -740,10 +742,12 @@ fn spawn_cron(
     let clock = Arc::clone(clock);
     tokio::spawn(async move {
         loop {
+            let work = freeze().background().await;
             match cron.tick(clock.now_ms()).await {
                 Ok(outcomes) => outcomes.iter().for_each(log_cron_failure),
                 Err(err) => eprintln!("[blok-worker] cron tick error: {}", err.message),
             }
+            drop(work);
             tokio::select! {
                 () = tokio::time::sleep(period) => {},
                 _ = shutdown.changed() => break,
@@ -864,7 +868,12 @@ impl QueueSlot {
     /// Claims once for the slots `running` leaves free and starts what it got (each task ends with
     /// whether a job of its went back to the queue); whether claiming again now may find more.
     async fn fill(&self, limit: usize, running: &mut tokio::task::JoinSet<bool>) -> bool {
-        let claimed = match self.worker.claim_many(limit - running.len()).await {
+        let work = freeze().background().await;
+        let claim = self.worker.claim_many(limit - running.len());
+        let Some(claimed) = freeze().unless_lost(claim).await else {
+            return true;
+        };
+        let claimed = match claimed {
             Ok(claimed) => claimed,
             Err(err) => {
                 eprintln!("[blok-worker] queue poll error: {}", err.message);
@@ -872,13 +881,16 @@ impl QueueSlot {
             }
         };
         for job in claimed.jobs {
-            running.spawn(self.clone().run(job));
+            running.spawn(self.clone().run(job, freeze().work()));
         }
+        drop(work);
         claimed.more
     }
 
     /// Runs `job`, then the next ones while the queue has a backlog; whether one went back to it.
-    async fn run(self, job: DispatchItem) -> bool {
+    /// `work` keeps the process from being frozen meanwhile.
+    async fn run(self, job: DispatchItem, work: Work<'static>) -> bool {
+        let _work = work;
         let mut back = false;
         let mut next = Some(job);
         while let Some(job) = next.take() {
@@ -899,7 +911,8 @@ impl QueueSlot {
                 break;
             }
             // An error here is the queue loop's to report: it claims as soon as this slot stops.
-            next = self.worker.claim().await.unwrap_or_default();
+            let claim = freeze().unless_lost(self.worker.claim()).await;
+            next = claim.and_then(Result::ok).flatten();
         }
         back
     }
@@ -918,22 +931,11 @@ fn spawn_run_claimer(
         let mut running = tokio::task::JoinSet::new();
         loop {
             let free = u32::try_from(max_runs.saturating_sub(running.len())).unwrap_or(u32::MAX);
-            if free > 0 {
-                match engine.claim_runs(free).await {
-                    Ok(claimed) => {
-                        for run in claimed {
-                            let engine = Arc::clone(&engine);
-                            // A failed or suspended run is recorded in the journal.
-                            running.spawn(async move { drop(engine.run_claimed(run).await) });
-                        }
-                    }
-                    Err(err) => eprintln!("[blok-worker] claim error: {}", err.message),
-                }
-            }
-            // Steps past their `deadline` alert once, whichever replica sees them (CLOUD-34).
-            if let Err(err) = engine.alert_deadlines(100).await {
-                eprintln!("[blok-worker] deadline scan error: {}", err.message);
-            }
+            let work = freeze().background().await;
+            let scan = claim_and_scan(&engine, free, &mut running);
+            // Given up after a thaw: the next round starts on connections of its own.
+            let _ = freeze().unless_lost(scan).await;
+            drop(work);
             tokio::select! {
                 () = tokio::time::sleep(period) => {},
                 Some(_) = running.join_next(), if !running.is_empty() => {},
@@ -943,6 +945,29 @@ fn spawn_run_claimer(
         }
         while running.join_next().await.is_some() {}
     })
+}
+
+/// Claims up to `free` runs into `running`, then alerts of the steps past their `deadline` (once,
+/// whichever replica sees them; CLOUD-34).
+async fn claim_and_scan(engine: &Arc<Engine>, free: u32, running: &mut tokio::task::JoinSet<()>) {
+    if free > 0 {
+        match engine.claim_runs(free).await {
+            Ok(claimed) => {
+                for run in claimed {
+                    let (engine, work) = (Arc::clone(engine), freeze().work());
+                    // A failed or suspended run is recorded in the journal.
+                    running.spawn(async move {
+                        drop(engine.run_claimed(run).await);
+                        drop(work);
+                    });
+                }
+            }
+            Err(err) => eprintln!("[blok-worker] claim error: {}", err.message),
+        }
+    }
+    if let Err(err) = engine.alert_deadlines(100).await {
+        eprintln!("[blok-worker] deadline scan error: {}", err.message);
+    }
 }
 
 fn build_queue_workers(
@@ -986,7 +1011,33 @@ fn build_cron_schedulers(
     workflows: &[(String, Workflow)],
     worker_id: &str,
 ) -> Vec<CronScheduler> {
-    let mut schedulers = Vec::new();
+    cron_jobs(workflows)
+        .into_iter()
+        .map(|job| {
+            CronScheduler::new(
+                Arc::clone(engine),
+                Arc::clone(leases),
+                Arc::clone(clock),
+                worker_id.to_owned(),
+                vec![job],
+            )
+            .with_marks(Arc::clone(marks))
+        })
+        .collect()
+}
+
+/// The crons this process fires itself.
+fn served_crons(opts: &ServeOptions, workflows: &[(String, Workflow)]) -> Vec<CronJob> {
+    if opts.enable_workers && crons_on(std::env::var("BLOK_CRONS").ok().as_deref()) {
+        cron_jobs(workflows)
+    } else {
+        Vec::new()
+    }
+}
+
+/// The cron of each workflow that has one; an invalid one is logged and left out.
+fn cron_jobs(workflows: &[(String, Workflow)]) -> Vec<CronJob> {
+    let mut jobs = Vec::new();
     for (wf_id, wf) in workflows {
         let Some(c) = wf.trigger.as_ref().and_then(|t| t.cron.as_ref()) else {
             continue;
@@ -999,20 +1050,11 @@ fn build_cron_schedulers(
             // A tick's lease outlives any replica that could still reach it (a paused one).
             86_400_000,
         ) {
-            Ok(job) => schedulers.push(
-                CronScheduler::new(
-                    Arc::clone(engine),
-                    Arc::clone(leases),
-                    Arc::clone(clock),
-                    worker_id.to_owned(),
-                    vec![job],
-                )
-                .with_marks(Arc::clone(marks)),
-            ),
+            Ok(job) => jobs.push(job),
             Err(err) => eprintln!("[blok-worker] invalid cron \"{wf_id}\": {}", err.message),
         }
     }
-    schedulers
+    jobs
 }
 
 #[allow(clippy::too_many_arguments)]

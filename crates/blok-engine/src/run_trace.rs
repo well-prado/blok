@@ -58,7 +58,8 @@ pub(crate) fn inside_traced_run() -> bool {
 /// Generates a unique, sortable, multi-replica-safe run id when the caller supplied none.
 pub(crate) fn next_run_id(now_ms: u64) -> String {
     let seq = RUN_SEQ.fetch_add(1, Ordering::Relaxed);
-    format!("run_{now_ms}_{}_{seq}", *INSTANCE_SALT)
+    let salt = crate::freeze().salt() & 0xffff_ffff;
+    format!("run_{now_ms}_{salt:08x}_{seq}")
 }
 
 /// A name for one engine, unique across processes and engines, as the owner of the runs it holds.

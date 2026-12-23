@@ -254,6 +254,8 @@ async fn drive_ws(
     access: Access,
     meta: Value,
 ) {
+    // An open socket would not live through a freeze.
+    let _work = blok_engine::freeze().work();
     let (member, roster, mut rx, guard) = hub.join(&channel, subject.clone(), meta);
     let sync = json!({
         "channel": channel,

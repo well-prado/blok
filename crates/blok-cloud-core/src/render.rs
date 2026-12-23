@@ -154,6 +154,13 @@ pub fn app_subnet(port: u16) -> String {
     format!("10.91.{}.{}/30", first >> 8, first & 0xff)
 }
 
+/// The address of the instance on `port` in its own network, where the edge's gate dials one that may
+/// sleep.
+pub fn app_address(port: u16) -> String {
+    let second = (port % 16_384) * 4 + 2;
+    format!("10.91.{}.{}", second >> 8, second & 0xff)
+}
+
 /// The Podman network of the instance on `port`.
 pub fn app_network(port: u16) -> String {
     format!("blok-p{port}")
@@ -228,6 +235,21 @@ pub fn job_args(
     Ok(out)
 }
 
+/// What the unit of an instance that may sleep needs besides ([`quadlet`]).
+#[derive(Debug, Clone, Copy)]
+pub struct Sleeper<'a> {
+    /// The OCI runtime that restores it.
+    pub runtime: &'a str,
+    /// Where its output goes, which outlives its containers.
+    pub log: &'a str,
+}
+
+/// The hardware address of the instance on `port`: its own, locally administered.
+fn app_mac(port: u16) -> String {
+    let [high, low] = port.to_be_bytes();
+    format!("02:62:6c:6b:{high:02x}:{low:02x}")
+}
+
 /// The Podman Quadlet unit (`/etc/containers/systemd/blok-<id>.container`) of one instance.
 ///
 /// The instance has its own network ([`app_network`], which the agent creates) and its own range of
@@ -238,10 +260,16 @@ pub fn job_args(
 /// A `VOLUME` of the image is in that memory too: Podman's default is a folder on the host's disk with
 /// no limit, which goes with the container all the same.
 /// After a reboot the mesh address may come up later than the unit, so it retries without a limit.
+///
+/// One that may sleep runs under `sleeper`'s runtime and publishes no port: the edge's gate listens on
+/// `<mesh address>:<port>` and dials [`app_address`]. Freezing it ends its container with exit code 0,
+/// so only a failure starts the unit again. Its hardware address stays the same in every container,
+/// since a restored one keeps the network state it was frozen with.
 pub fn quadlet(
     spec: &InstanceSpec,
     bind: &str,
     env_file_path: &str,
+    sleeper: Option<&Sleeper<'_>>,
 ) -> Result<String, RenderError> {
     let id = check("instance id", &spec.id, ident)?;
     if !(spec.cpu.is_finite() && spec.cpu > 0.0) || spec.mem_mb == 0 {
@@ -250,23 +278,41 @@ pub fn quadlet(
             value: format!("cpu {} memMb {}", spec.cpu, spec.mem_mb),
         });
     }
+    let bind = check("instance bind", bind, address)?;
+    let port = spec.port;
+    let (publish, runtime, restart) = match sleeper {
+        None => (
+            format!("PublishPort={bind}:{port}:{port}\n"),
+            String::new(),
+            "always",
+        ),
+        Some(s) => (
+            String::new(),
+            format!(
+                "PodmanArgs=--runtime={} --mac-address={}\n\
+                 PodmanArgs=--log-driver=k8s-file --log-opt=max-size=10mb --log-opt=path={}\n",
+                check("instance runtime", s.runtime, path_or_ref)?,
+                app_mac(port),
+                check("instance log", s.log, path_or_ref)?,
+            ),
+            "on-failure",
+        ),
+    };
     Ok(format!(
         "# Written by blokctl agent from the control plane's HostConfig. Do not edit.\n\
          [Unit]\nDescription=BLOK app {app} instance {id} ({release})\nStartLimitIntervalSec=0\n\n\
          [Container]\nContainerName=blok-{id}\nImage={image}\nNetwork={net}\n\
-         PublishPort={bind}:{port}:{port}\nUserNS=auto:size=65536\n\
+         {publish}UserNS=auto:size=65536\n\
          Environment=PORT={port}\nEnvironmentFile={env}\n\
          Label=blok.instance={id}\nLabel=blok.app={app}\nLabel=blok.release={release}\n\
-         PodmanArgs=--cpus={cpu} --memory={mem}m --image-volume=tmpfs\n\
+         PodmanArgs=--cpus={cpu} --memory={mem}m --image-volume=tmpfs\n{runtime}\
          ReadOnly=true\nTmpfs=/tmp\nDropCapability=ALL\nNoNewPrivileges=true\n\n\
-         [Service]\nRestart=always\nRestartSec=2\nTimeoutStopSec={STOP_TIMEOUT_SECS}\n\n\
+         [Service]\nRestart={restart}\nRestartSec=2\nTimeoutStopSec={STOP_TIMEOUT_SECS}\n\n\
          [Install]\nWantedBy=multi-user.target\n",
         app = check("instance app", &spec.app, ident)?,
         release = check("instance release", &spec.release, ident)?,
         image = check("instance image", &spec.image, path_or_ref)?,
         net = app_network(spec.port),
-        bind = check("instance bind", bind, address)?,
-        port = spec.port,
         env = check("env file path", env_file_path, path_or_ref)?,
         cpu = spec.cpu,
         mem = spec.mem_mb,

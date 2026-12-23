@@ -1,0 +1,11 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "Flag",
+  "version": "1.0.0",
+  "description": "What ctx.kv holds under one key.",
+  "trigger": { "http": { "method": "GET", "path": "/flag", "status": 200 } },
+  "steps": [
+    { "name": "read", "node": "pay/flag@1", "inputs": { "key": "flag" } }
+  ],
+  "result": { "value": "${read.value}" }
+}

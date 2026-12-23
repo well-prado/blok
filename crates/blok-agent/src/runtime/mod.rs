@@ -1,6 +1,7 @@
 //! Where instances run. [`PodmanRuntime`] drives Podman Quadlet units through systemd;
 //! [`ProcessRuntime`] runs a local command per instance (tests, hosts without Podman).
 
+mod gvisor;
 mod podman;
 mod process;
 
@@ -44,10 +45,25 @@ fn no_jobs<T>() -> Result<T> {
     ))
 }
 
+/// What is kept of an instance while it sleeps.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Frozen {
+    /// When its next run, job or cron is due (`None`: only a request wakes it).
+    pub next_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+fn no_sleep<T>() -> Result<T> {
+    Err(crate::AgentError::Runtime(
+        "this runtime freezes no instance".into(),
+    ))
+}
+
 /// What the reconciler asks of the place instances run.
 #[async_trait]
 pub trait Runtime: Send + Sync {
-    /// Starts (or restarts) the instance with its env file, listening on `bind:port`.
+    /// Starts (or restarts) the instance with its env file, listening on `bind:port`; one with
+    /// `sleep` listens on [`Self::sleeper_address`] instead, and never starts from a frozen image.
     async fn start(&self, spec: &InstanceSpec, bind: &str, env_file: Option<&Path>) -> Result<()>;
     /// Sends `SIGTERM` (a graceful stop), waits for the exit and removes the instance.
     async fn stop(&self, instance: &str) -> Result<()>;
@@ -68,6 +84,35 @@ pub trait Runtime: Send + Sync {
     /// Deletes the images of apps that `keep` (digests and names) does not name and no container uses.
     async fn remove_images(&self, _keep: &BTreeSet<String>) -> Result<()> {
         Ok(())
+    }
+
+    /// Whether instances can sleep here; the ones with `sleep` run as the others when not.
+    async fn can_freeze(&self) -> bool {
+        false
+    }
+    /// Where an instance that may sleep listens (`host:port`): a gate has its public address.
+    fn sleeper_address(&self, spec: &InstanceSpec) -> String {
+        format!("127.0.0.1:{}", spec.port)
+    }
+    /// Whether the instance, running or frozen, was started as one that may sleep.
+    async fn may_sleep(&self, _instance: &str) -> bool {
+        false
+    }
+    /// Freezes the running instance, which ends it until [`Self::restore`].
+    async fn freeze(&self, _instance: &str, _frozen: &Frozen) -> Result<()> {
+        no_sleep()
+    }
+    /// Starts the frozen instance where it was. After an error it may be gone: start it again.
+    async fn restore(&self, _instance: &str) -> Result<()> {
+        no_sleep()
+    }
+    /// Starts an instance that may sleep from nothing, whatever is left of it.
+    async fn restart(&self, _instance: &str) -> Result<()> {
+        no_sleep()
+    }
+    /// The instance, when it is frozen now.
+    async fn frozen(&self, _instance: &str) -> Option<Frozen> {
+        None
     }
 
     /// Starts a one-off command and answers once it runs; its output is read with [`Self::logs`].

@@ -1,10 +1,10 @@
 //! The reqwest adapter of the engine's `HttpClient` port, for `http/request@1`.
 
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use blok_engine::{HttpCall, HttpClient, HttpFault, HttpReply};
+use blok_engine::{HttpCall, HttpClient, HttpFault, HttpReply, freeze};
 
 use crate::outbound::{GuardedResolver, OutboundGuard};
 
@@ -17,9 +17,13 @@ const MAX_REDIRECTS: usize = 10;
 /// One pooled client for every `http/request@1` step. Redirects are followed, and reqwest drops
 /// `authorization` when one leaves for another host. A guarded client (`blokctl serve`) refuses
 /// the server's own network unless the project names the host as a service (`outbound`).
+///
+/// A thaw replaces the client (BLOK-241): its idle connections may be gone without a word, and a
+/// request sent on one would hang, or fail as one that may have been received.
 #[derive(Debug, Clone, Default)]
 pub struct ReqwestHttpClient {
-    client: reqwest::Client,
+    /// The thaw the client was made after, and the client.
+    client: Arc<RwLock<(u64, reqwest::Client)>>,
     guard: Option<OutboundGuard>,
     /// An `HTTP(S)_PROXY` or `ALL_PROXY` sends the calls: the proxy resolves each name, so the
     /// guard resolves it here first and follows redirects itself, hop by hop (BLOK-175).
@@ -39,32 +43,35 @@ impl ReqwestHttpClient {
     }
 
     fn guarded_with(guard: OutboundGuard, proxied: bool) -> Self {
-        let hop_guard = guard.clone();
-        let redirects = if proxied {
-            reqwest::redirect::Policy::none()
-        } else {
-            reqwest::redirect::Policy::custom(move |attempt| {
-                if attempt.previous().len() >= MAX_REDIRECTS {
-                    return attempt.error("too many redirects");
-                }
-                match hop_guard.refuse_url(attempt.url()) {
-                    Some(why) => attempt.error(why),
-                    None => attempt.follow(),
-                }
-            })
-        };
-        let client = reqwest::Client::builder()
-            .redirect(redirects)
-            .dns_resolver(Arc::new(GuardedResolver {
-                guard: guard.clone(),
-            }))
-            .build()
-            .unwrap_or_default();
-        Self {
-            client,
+        let made = Self {
+            client: Arc::default(),
             guard: Some(guard),
             proxied,
+        };
+        made.replace(freeze().thaws());
+        made
+    }
+
+    /// The client to send with now.
+    fn current(&self) -> reqwest::Client {
+        let thaws = freeze().thaws();
+        {
+            let held = self.client.read().unwrap_or_else(PoisonError::into_inner);
+            if held.0 == thaws {
+                return held.1.clone();
+            }
         }
+        self.replace(thaws)
+    }
+
+    fn replace(&self, thaws: u64) -> reqwest::Client {
+        let fresh = match &self.guard {
+            Some(guard) => guarded_client(guard, self.proxied),
+            None => reqwest::Client::new(),
+        };
+        let mut held = self.client.write().unwrap_or_else(PoisonError::into_inner);
+        *held = (thaws, fresh.clone());
+        fresh
     }
 
     /// Refuses `url` when its host is internal: as written, and, behind a proxy, as DNS answers
@@ -87,7 +94,7 @@ impl ReqwestHttpClient {
         call: &HttpCall,
     ) -> RequestBuilder {
         let mut req = self
-            .client
+            .current()
             .request(method, url)
             .timeout(Duration::from_millis(call.timeout_ms));
         for (name, value) in &call.headers {
@@ -131,6 +138,32 @@ impl ReqwestHttpClient {
         }
         Err(HttpFault::NotSent("too many redirects".to_owned()))
     }
+}
+
+/// A client that refuses internal addresses in what DNS answers and, without a proxy, on every
+/// redirect.
+fn guarded_client(guard: &OutboundGuard, proxied: bool) -> reqwest::Client {
+    let hop_guard = guard.clone();
+    let redirects = if proxied {
+        reqwest::redirect::Policy::none()
+    } else {
+        reqwest::redirect::Policy::custom(move |attempt| {
+            if attempt.previous().len() >= MAX_REDIRECTS {
+                return attempt.error("too many redirects");
+            }
+            match hop_guard.refuse_url(attempt.url()) {
+                Some(why) => attempt.error(why),
+                None => attempt.follow(),
+            }
+        })
+    };
+    reqwest::Client::builder()
+        .redirect(redirects)
+        .dns_resolver(Arc::new(GuardedResolver {
+            guard: guard.clone(),
+        }))
+        .build()
+        .unwrap_or_default()
 }
 
 type RequestBuilder = reqwest::RequestBuilder;

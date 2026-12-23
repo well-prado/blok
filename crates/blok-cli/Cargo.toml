@@ -36,6 +36,8 @@ blok-triggers.workspace = true
 blok-tsdb.workspace = true
 async-trait.workspace = true
 axum.workspace = true
+# Counts a response as under way until its last byte (`serve` on a host that freezes it).
+http-body = "1.1.0"
 clap.workspace = true
 flate2.workspace = true
 futures.workspace = true
@@ -62,6 +64,8 @@ hyper.workspace = true
 hyper-util.workspace = true
 
 [dev-dependencies]
+# What a control plane sends a host (CLOUD-263): the sleep tests write one.
+blok-cloud-core.workspace = true
 # The S3 tests (CLOUD-18): ETags, checksum trailers, folders of replicas.
 crc32fast.workspace = true
 md-5 = "0.11"

@@ -11,6 +11,30 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.21] — 2026-12-23
+
+An app can be frozen and restored: `serve` drops what a freeze would leave stale and repeats nothing, and BLOK Cloud
+hosts of your own put idle apps to sleep this way. `ctx.kv` no longer misses a change when its `LISTEN` connection is cut.
+
+### Added
+
+- **`serve` survives being frozen and restored (BLOK-241, ADR 0057).** On a host that saves an idle app's memory and
+  brings it back (gVisor, a microVM, the cgroup freezer), the first request is served on new database connections, no
+  cached value from before the freeze is used, and no run, job or cron is started twice. With `BLOK_FREEZE_TOKEN` set,
+  `POST /__blok/freeze` prepares it: `200 {"frozen": true, "nextAt", "nextCronAt"}` once nothing is under way and every
+  database connection is closed, `409` otherwise.
+- **Apps sleep on your own BLOK Cloud hosts (CLOUD-263, ADR 0058).** An instance with `"sleep": {"afterSecs": N}` in its
+  host config runs under gVisor. Idle, the agent freezes it to disk and its memory is free; the edge holds the next
+  request while the agent restores it, or starts it cold when that fails. It also wakes for its next run, job or cron.
+  Needs gVisor on the host (`crates/blok-cloud-core/install-gvisor.sh`) and `blokctl edge`; without them it runs as before.
+- **`blokctl edge`: `gates`.** An address the edge listens on for one instance, holding its requests until it is told the
+  instance is up (`/gates` on the admin endpoint; docs/guides/edge.md).
+
+### Fixed
+
+- **`ctx.kv`: a replica whose `LISTEN` connection was cut empties its cache.** The driver reconnected by itself and told
+  no one, so a change made by another replica in between (a revoked token) could be missed.
+
 ## [3.0.0-beta.20] — 2026-12-22
 
 `serve` can wait at boot for a database that is still starting, so an app that sleeps together with its Postgres wakes
@@ -2288,7 +2312,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.20...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.21...HEAD
+[3.0.0-beta.21]: https://github.com/well-prado/blok/compare/v3.0.0-beta.20...v3.0.0-beta.21
 [3.0.0-beta.20]: https://github.com/well-prado/blok/compare/v3.0.0-beta.19...v3.0.0-beta.20
 [3.0.0-beta.19]: https://github.com/well-prado/blok/compare/v3.0.0-beta.18...v3.0.0-beta.19
 [3.0.0-beta.18]: https://github.com/well-prado/blok/compare/v3.0.0-beta.17...v3.0.0-beta.18

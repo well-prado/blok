@@ -26,11 +26,47 @@ pub struct UpstreamLoad {
     pub rps: f64,
 }
 
+/// An address of the edge's own in front of an instance that may sleep: requests for `listen` go to
+/// `instance` while the gate is open and wait at it while it is shut.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct GateSpec {
+    pub listen: String,
+    pub instance: String,
+}
+
+/// What a gate is doing.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GateState {
+    pub listen: String,
+    pub open: bool,
+    pub inflight: u64,
+    /// Requests waiting for the instance.
+    pub held: usize,
+    /// Since the last request.
+    pub idle_ms: u64,
+}
+
+/// The gates of an edge that has them ([`GateSpec`]).
+#[async_trait]
+pub trait Gates: Send + Sync {
+    async fn list(&self) -> Result<Vec<GateState>>;
+    /// The gates (`listen`) where requests wait, as soon as there is one, or none after `wait`.
+    async fn held(&self, wait: Duration) -> Result<Vec<String>>;
+    async fn open(&self, listen: &str) -> Result<()>;
+    /// Holds requests from now on; `false` when the gate was not idle for `idle`.
+    async fn shut(&self, listen: &str, idle: Duration) -> Result<bool>;
+}
+
 /// What the reconciler asks of the edge.
 #[async_trait]
 pub trait Edge: Send + Sync {
     /// Serves `edge` with `certs` from now on, without dropping requests in flight.
-    async fn apply(&self, edge: &EdgeConfig, certs: &[EdgeCert]) -> Result<()>;
+    async fn apply(&self, edge: &EdgeConfig, certs: &[EdgeCert], gates: &[GateSpec]) -> Result<()>;
+    /// The gates it can hold requests at; `None`: no instance behind it can sleep.
+    fn gates(&self) -> Option<std::sync::Arc<dyn Gates>> {
+        None
+    }
     /// Requests in flight (and per second, when the edge counts them) per upstream.
     async fn upstream_load(&self) -> HashMap<String, UpstreamLoad>;
     /// Whether the edge still serves what [`Self::apply`] gave it. `false` (it restarted and came
@@ -93,7 +129,12 @@ struct CaddyUpstream {
 
 #[async_trait]
 impl Edge for CaddyEdge {
-    async fn apply(&self, edge: &EdgeConfig, certs: &[EdgeCert]) -> Result<()> {
+    async fn apply(
+        &self,
+        edge: &EdgeConfig,
+        certs: &[EdgeCert],
+        _gates: &[GateSpec],
+    ) -> Result<()> {
         let pems = certs
             .iter()
             .map(|c| {
@@ -160,6 +201,8 @@ pub struct FileEdge {
     socket: PathBuf,
     /// The user the edge runs as, when it is not this one: the files are its.
     owner: Option<Owner>,
+    /// Its https and http ports.
+    ports: (u16, u16),
     http: reqwest::Client,
     rate: Mutex<Rate>,
     /// The certificates the edge left out of the last config it took.
@@ -189,10 +232,18 @@ impl FileEdge {
             path,
             socket,
             owner,
+            ports: (443, 80),
             http,
             rate: Mutex::default(),
             skipped: Mutex::default(),
         })
+    }
+
+    /// Has the edge listen on these ports instead of 443 and 80.
+    #[must_use]
+    pub fn on_ports(mut self, https: u16, http: u16) -> Self {
+        self.ports = (https, http);
+        self
     }
 
     fn cert_dir(&self) -> PathBuf {
@@ -296,7 +347,7 @@ fn every_address() -> &'static str {
 /// The `edge.json` of `blokctl edge` for what the control plane asked, with what a host of many apps
 /// needs: one bad certificate leaves the others served, an app that restarts is waited for, an app
 /// with no instance answers 503, and a slow answer is the app's own business.
-fn edge_file(edge: &EdgeConfig, certs: &[EdgeCert], socket: &Path) -> Value {
+fn edge_file(edge: &EdgeConfig, certs: &[EdgeCert], gates: &[GateSpec], socket: &Path) -> Value {
     let routes: Vec<_> = edge
         .routes
         .iter()
@@ -314,16 +365,90 @@ fn edge_file(edge: &EdgeConfig, certs: &[EdgeCert], socket: &Path) -> Value {
         .iter()
         .map(|c| json!({ "cert": c.chain_file, "key": c.key_file, "hosts": c.hostnames }))
         .collect();
-    let any = every_address();
-    json!({
-        "listen": { "https": format!("{any}:443"), "http": format!("{any}:80"),
-                    "admin": format!("unix:{}", socket.display()) },
+    let mut file = json!({
+        "listen": { "admin": format!("unix:{}", socket.display()) },
         "routes": routes,
         "certs": certs,
         "skipBadCerts": true,
         "responseTimeout": "1h",
         "challenges": edge.challenges,
-    })
+    });
+    // Left out when there is none: an edge from before gates refuses a field it does not know.
+    if !gates.is_empty() {
+        let gates = gates
+            .iter()
+            .map(|g| json!({ "listen": g.listen, "instance": g.instance }));
+        file["gates"] = gates.collect();
+    }
+    file
+}
+
+/// The gates of `blokctl edge`, through its admin socket.
+#[derive(Debug, Clone)]
+struct SocketGates {
+    http: reqwest::Client,
+}
+
+impl SocketGates {
+    async fn answer(&self, request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
+        let sent = request.send().await;
+        sent.map_err(|e| AgentError::Edge(format!("blokctl edge gates: {e}")))
+    }
+
+    async fn order(&self, what: &str, body: Value) -> Result<reqwest::StatusCode> {
+        let url = format!("http://localhost/gates/{what}");
+        let status = self.answer(self.http.post(url).json(&body)).await?.status();
+        if status.is_success() || status == reqwest::StatusCode::CONFLICT {
+            return Ok(status);
+        }
+        let why = format!("blokctl edge gates/{what} {body} answered {status}");
+        Err(AgentError::Edge(why))
+    }
+}
+
+async fn read<T: serde::de::DeserializeOwned>(answer: reqwest::Response) -> Result<T> {
+    let bad = |e| AgentError::Edge(format!("blokctl edge gates: {e}"));
+    answer
+        .error_for_status()
+        .map_err(bad)?
+        .json()
+        .await
+        .map_err(bad)
+}
+
+#[derive(Deserialize)]
+struct GateList {
+    gates: Vec<GateState>,
+}
+
+#[derive(Deserialize)]
+struct HeldList {
+    held: Vec<String>,
+}
+
+#[async_trait]
+impl Gates for SocketGates {
+    async fn list(&self) -> Result<Vec<GateState>> {
+        let answer = self.answer(self.http.get("http://localhost/gates"));
+        Ok(read::<GateList>(answer.await?).await?.gates)
+    }
+
+    async fn held(&self, wait: Duration) -> Result<Vec<String>> {
+        let url = format!("http://localhost/gates/held?waitMs={}", wait.as_millis());
+        let asked = self.http.get(url).timeout(wait + Duration::from_secs(5));
+        Ok(read::<HeldList>(self.answer(asked).await?).await?.held)
+    }
+
+    async fn open(&self, listen: &str) -> Result<()> {
+        self.order("open", json!({ "listen": listen })).await?;
+        Ok(())
+    }
+
+    async fn shut(&self, listen: &str, idle: Duration) -> Result<bool> {
+        let idle_ms = u64::try_from(idle.as_millis()).unwrap_or(u64::MAX);
+        let body = json!({ "listen": listen, "idleMs": idle_ms });
+        Ok(self.order("shut", body).await?.is_success())
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -397,17 +522,25 @@ impl Rate {
 
 #[async_trait]
 impl Edge for FileEdge {
-    async fn apply(&self, edge: &EdgeConfig, certs: &[EdgeCert]) -> Result<()> {
+    async fn apply(&self, edge: &EdgeConfig, certs: &[EdgeCert], gates: &[GateSpec]) -> Result<()> {
         if let Some(dir) = self.path.parent() {
             shared_dir(dir, self.owner)?;
         }
         let certs = self.place_certs(certs)?;
-        let doc = edge_file(edge, &certs, &self.socket);
+        let mut doc = edge_file(edge, &certs, gates, &self.socket);
+        let (any, (https, http)) = (every_address(), self.ports);
+        doc["listen"]["https"] = format!("{any}:{https}").into();
+        doc["listen"]["http"] = format!("{any}:{http}").into();
         let text = serde_json::to_vec_pretty(&doc)?;
         write_owned(&self.path, &text, 0o600, self.owner)?;
         let skipped = self.reload().await?;
         *self.skipped.lock().unwrap_or_else(PoisonError::into_inner) = skipped;
         self.sweep_certs(&certs)
+    }
+
+    fn gates(&self) -> Option<std::sync::Arc<dyn Gates>> {
+        let http = self.http.clone();
+        Some(std::sync::Arc::new(SocketGates { http }))
     }
 
     /// The edge starts from its file, so it holds the config whenever it answers.
@@ -473,7 +606,7 @@ mod tests {
         let edge = CaddyEdge::new(&format!("unix/{}", sock.display()))?;
         assert!(!edge.holds_config().await, "no Caddy yet");
         let seen = fake_caddy(&sock)?;
-        edge.apply(&EdgeConfig::default(), &[]).await?;
+        edge.apply(&EdgeConfig::default(), &[], &[]).await?;
         assert!(edge.holds_config().await);
         let asked = seen.lock().map(|s| s.clone()).unwrap_or_default();
         assert!(asked.starts_with("POST /load HTTP/1.1\r\n"), "{asked}");

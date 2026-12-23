@@ -1,0 +1,18 @@
+{
+  "id": "pay/flag@1",
+  "description": "Reads one key of ctx.kv, which the process caches.",
+  "effects": ["kv.read"],
+  "errors": [],
+  "input": {
+    "type": "object",
+    "properties": { "key": { "type": "string" } },
+    "required": ["key"],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": { "value": { "type": ["string", "null"] } },
+    "required": ["value"],
+    "additionalProperties": false
+  }
+}

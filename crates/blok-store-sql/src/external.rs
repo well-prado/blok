@@ -5,7 +5,7 @@
 //! DECIMAL, DATETIME and JSON columns) and a server to prove it against.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, Weak};
 
 use async_trait::async_trait;
 use blok_domain::{BlokError, ErrorCategory};
@@ -16,6 +16,24 @@ use crate::store::SqlStore;
 
 /// Connections per other database: a step's queries are short, and each URL is its own pool.
 const POOL_SIZE: u32 = 5;
+
+/// Every other database open in this process, for [`close_idle_external`].
+static OPEN: std::sync::Mutex<Vec<Weak<SqlStore>>> = std::sync::Mutex::new(Vec::new());
+
+/// Closes the idle connections to other databases, before the process is frozen; how many are
+/// still in use.
+pub async fn close_idle_external() -> usize {
+    let open: Vec<Arc<SqlStore>> = {
+        let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+        open.retain(|db| db.strong_count() > 0);
+        open.iter().filter_map(Weak::upgrade).collect()
+    };
+    let mut in_use = 0;
+    for db in open {
+        in_use += db.close_idle().await;
+    }
+    in_use
+}
 
 #[derive(Default)]
 pub struct ExternalDatabases {
@@ -46,6 +64,9 @@ impl ExternalSql for ExternalDatabases {
         }
         let db = Arc::new(SqlStore::connect_external(url, POOL_SIZE).await?);
         open.insert(url.to_owned(), Arc::clone(&db));
+        OPEN.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Arc::downgrade(&db));
         Ok(db as Arc<dyn SqlGateway>)
     }
 }

@@ -507,7 +507,11 @@ async fn the_agent_drives_the_edge_and_reads_requests_per_second() -> BoxResult<
     };
     // No edge yet: the file waits for it, and the agent says so.
     let nothing = serde_json::from_value(json!({}))?;
-    let why = agent.apply(&nothing, &[]).await.unwrap_err().to_string();
+    let why = agent
+        .apply(&nothing, &[], &[])
+        .await
+        .unwrap_err()
+        .to_string();
     assert!(why.contains("does not answer"), "{why}");
     assert!(!agent.holds_config().await);
 
@@ -525,7 +529,7 @@ async fn the_agent_drives_the_edge_and_reads_requests_per_second() -> BoxResult<
         cert("crt_1", "secure.test"),
         cert("crt_pending", "plain.test"),
     ];
-    agent.apply(&config, &certs).await?;
+    agent.apply(&config, &certs, &[]).await?;
     let problems = agent.problems();
     assert!(
         matches!(&problems[..], [p] if p.contains("plain.test")),
@@ -540,7 +544,7 @@ async fn the_agent_drives_the_edge_and_reads_requests_per_second() -> BoxResult<
     let copies = || std::fs::read_dir(dir.join("edge-certs")).map(|d| d.flatten().count());
     assert_eq!(copies()?, 4);
     let renewed = write_cert(&dir, &["secure.test"]);
-    agent.apply(&config, &certs[..1]).await?;
+    agent.apply(&config, &certs[..1], &[]).await?;
     assert_eq!((copies()?, agent.problems().len()), (2, 0));
     get_tls(https, "secure.test", &renewed, "/x").await?;
     assert!(get_tls(https, "secure.test", &root, "/x").await.is_err());

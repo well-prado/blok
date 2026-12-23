@@ -138,7 +138,12 @@ fn build_runtime(args: &RunArgs, dir: &DataDir, ledger: &Arc<Ledger>) -> Result<
     Ok(match args.runtime {
         RuntimeKind::Podman => {
             let peers = PeerImages::new(dir, Arc::clone(ledger), PEER_PORT)?;
-            Arc::new(PodmanRuntime::default().with_peers(peers))
+            let frozen = dir.root().join("frozen");
+            Arc::new(
+                PodmanRuntime::default()
+                    .with_peers(peers)
+                    .with_frozen(frozen),
+            )
         }
         RuntimeKind::Process => {
             let command = args.exec.split_whitespace().map(str::to_owned).collect();

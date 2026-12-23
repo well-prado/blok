@@ -14,7 +14,7 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use blok_agent::control::{CertBundle, Control, LogLine};
-use blok_agent::edge::{Edge, UpstreamLoad};
+use blok_agent::edge::{Edge, GateSpec, UpstreamLoad};
 use blok_agent::render::EdgeCert;
 use blok_agent::runtime::{ImageStream, Runtime, Stats};
 use blok_agent::saved::Seal;
@@ -23,11 +23,15 @@ use blok_cloud_core::types::{
     EdgeConfig, HeartbeatReply, HostConfig, InstanceSpec, InstanceTarget, Inventory, Route,
 };
 
-/// A port nobody listens on now.
+/// A port nobody listens on now, below the ones the kernel gives outgoing connections: a test's own
+/// client could take one of those before its server listens on it.
 pub fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|l| l.local_addr())
-        .map(|a| a.port())
+    static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+    let seed = u16::try_from(std::process::id() % 1_000).expect("below 1000") * 10;
+    (0..10_000)
+        .map(|_| NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+        .map(|n| 20_000 + (seed + n) % 10_000)
+        .find(|port| std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok())
         .expect("free port")
 }
 
@@ -43,6 +47,7 @@ pub fn spec(id: &str, release: &str, port: u16, state: InstanceTarget) -> Instan
         health_path: "/ready".into(),
         state,
         env_version: 1,
+        sleep: None,
     }
 }
 
@@ -285,7 +290,12 @@ impl Edge for RecordingEdge {
     async fn holds_config(&self) -> bool {
         !self.restarted.load(std::sync::atomic::Ordering::SeqCst)
     }
-    async fn apply(&self, edge: &EdgeConfig, certs: &[EdgeCert]) -> Result<()> {
+    async fn apply(
+        &self,
+        edge: &EdgeConfig,
+        certs: &[EdgeCert],
+        _gates: &[GateSpec],
+    ) -> Result<()> {
         self.restarted
             .store(false, std::sync::atomic::Ordering::SeqCst);
         self.applied

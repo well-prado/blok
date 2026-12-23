@@ -3,8 +3,6 @@
 //! another request 422, and one while the first still runs 409. Keys are scoped per route and per
 //! caller, and live in a shared store, so a restart or another replica answers the same way.
 
-use std::hash::{BuildHasher, Hasher};
-use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use async_trait::async_trait;
@@ -471,16 +469,12 @@ fn sha256_hex(bytes: &[u8]) -> String {
         })
 }
 
-/// A run id unique across processes: time, 64 random bits per process, and a counter.
+/// A run id unique across processes: time, 64 random bits per process (and per restore of its
+/// memory), and a counter.
 fn new_run_id(now_ms: u64) -> String {
-    static SALT: LazyLock<u64> = LazyLock::new(|| {
-        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
-        hasher.write_u32(std::process::id());
-        hasher.finish()
-    });
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    format!("run_{now_ms}_{:016x}_{seq}", *SALT)
+    format!("run_{now_ms}_{:016x}_{seq}", blok_engine::freeze().salt())
 }
 
 fn replayed(mut ans: HttpAnswer) -> HttpAnswer {

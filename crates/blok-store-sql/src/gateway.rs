@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use blok_domain::{BlokError, ErrorCategory};
 use blok_engine::{
     BlockJournal, CODE_SQL_CONSTRAINT_FAILED, CODE_SQL_EXPECT_FAILED, CODE_SQL_INVALID_VALUE,
-    Fence, SqlGateway, SqlResult, SqlStatement, SqlTransaction,
+    Fence, SqlGateway, SqlResult, SqlStatement, SqlTransaction, freeze,
 };
 use futures::TryStreamExt;
 use serde_json::{Map, Value, json};
@@ -49,6 +49,7 @@ impl SqlGateway for SqlStore {
 
     async fn read(&self, statements: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError> {
         if let Some(pool) = &self.read_pool {
+            freeze().open().await;
             let mut conn = pool
                 .acquire()
                 .await
@@ -164,6 +165,7 @@ enum Slot {
 /// Takes a connection and begins. On SQLite the write lock comes up front: a lock upgrade
 /// mid-block could fail with "busy".
 async fn start(db: &Db) -> Result<Held, BlokError> {
+    freeze().open().await;
     let conn = match db {
         Db::Pool(pool) => return start_pooled(pool).await,
         Db::Sqlite(conn) => Arc::clone(conn).lock_owned().await,

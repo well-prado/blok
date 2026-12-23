@@ -33,7 +33,7 @@ members = [
 exclude = ["crates/vendor/sqlx-sqlite"]
 
 [workspace.package]
-version = "3.0.0-beta.20"
+version = "3.0.0-beta.21"
 edition = "2024"
 rust-version = "1.95"
 license = "Apache-2.0"
@@ -41,29 +41,29 @@ repository = "https://github.com/deskree-inc/blok"
 
 [workspace.dependencies]
 # Internal crates (Clean Architecture rings)
-blok-domain = { path = "crates/blok-domain", version = "3.0.0-beta.20" }
-blok-engine = { path = "crates/blok-engine", version = "3.0.0-beta.20" }
-blok-http = { path = "crates/blok-http", version = "3.0.0-beta.20" }
-blok-proto = { path = "crates/blok-proto", version = "3.0.0-beta.20" }
-blok-runtime-wasm = { path = "crates/blok-runtime-wasm", version = "3.0.0-beta.20" }
-blok-runtime-grpc = { path = "crates/blok-runtime-grpc", version = "3.0.0-beta.20" }
-blok-store-memory = { path = "crates/blok-store-memory", version = "3.0.0-beta.20" }
-blok-store-sql = { path = "crates/blok-store-sql", version = "3.0.0-beta.20" }
-blok-triggers = { path = "crates/blok-triggers", version = "3.0.0-beta.20" }
-blok-server = { path = "crates/blok-server", version = "3.0.0-beta.20" }
-blok-ffi = { path = "crates/blok-ffi", version = "3.0.0-beta.20" }
-blok-registry = { path = "crates/blok-registry", version = "3.0.0-beta.20" }
-blok-macros = { path = "crates/blok-macros", version = "3.0.0-beta.20" }
-blok-lower = { path = "crates/blok-lower", version = "3.0.0-beta.20" }
-blok-tsdb = { path = "crates/blok-tsdb", version = "3.0.0-beta.20" }
-blok-promql = { path = "crates/blok-promql", version = "3.0.0-beta.20" }
-blok-logs = { path = "crates/blok-logs", version = "3.0.0-beta.20" }
-blok-alerting = { path = "crates/blok-alerting", version = "3.0.0-beta.20" }
-blok-router = { path = "crates/blok-router", version = "3.0.0-beta.20" }
-blok = { path = "crates/blok", version = "3.0.0-beta.20" }
-blok-cloud-core = { path = "crates/blok-cloud-core", version = "3.0.0-beta.20" }
-blok-agent = { path = "crates/blok-agent", version = "3.0.0-beta.20" }
-blok-objects = { path = "crates/blok-objects", version = "3.0.0-beta.20", default-features = false }
+blok-domain = { path = "crates/blok-domain", version = "3.0.0-beta.21" }
+blok-engine = { path = "crates/blok-engine", version = "3.0.0-beta.21" }
+blok-http = { path = "crates/blok-http", version = "3.0.0-beta.21" }
+blok-proto = { path = "crates/blok-proto", version = "3.0.0-beta.21" }
+blok-runtime-wasm = { path = "crates/blok-runtime-wasm", version = "3.0.0-beta.21" }
+blok-runtime-grpc = { path = "crates/blok-runtime-grpc", version = "3.0.0-beta.21" }
+blok-store-memory = { path = "crates/blok-store-memory", version = "3.0.0-beta.21" }
+blok-store-sql = { path = "crates/blok-store-sql", version = "3.0.0-beta.21" }
+blok-triggers = { path = "crates/blok-triggers", version = "3.0.0-beta.21" }
+blok-server = { path = "crates/blok-server", version = "3.0.0-beta.21" }
+blok-ffi = { path = "crates/blok-ffi", version = "3.0.0-beta.21" }
+blok-registry = { path = "crates/blok-registry", version = "3.0.0-beta.21" }
+blok-macros = { path = "crates/blok-macros", version = "3.0.0-beta.21" }
+blok-lower = { path = "crates/blok-lower", version = "3.0.0-beta.21" }
+blok-tsdb = { path = "crates/blok-tsdb", version = "3.0.0-beta.21" }
+blok-promql = { path = "crates/blok-promql", version = "3.0.0-beta.21" }
+blok-logs = { path = "crates/blok-logs", version = "3.0.0-beta.21" }
+blok-alerting = { path = "crates/blok-alerting", version = "3.0.0-beta.21" }
+blok-router = { path = "crates/blok-router", version = "3.0.0-beta.21" }
+blok = { path = "crates/blok", version = "3.0.0-beta.21" }
+blok-cloud-core = { path = "crates/blok-cloud-core", version = "3.0.0-beta.21" }
+blok-agent = { path = "crates/blok-agent", version = "3.0.0-beta.21" }
+blok-objects = { path = "crates/blok-objects", version = "3.0.0-beta.21", default-features = false }
 clap = { version = "4", features = ["derive"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 napi = { version = "2", default-features = false, features = ["napi8", "async", "tokio_rt", "serde-json"] }

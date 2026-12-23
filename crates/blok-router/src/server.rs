@@ -62,6 +62,23 @@ pub async fn serve_draining(
     accept_loop(listener, shutdown, Some(drain), plain_handler(proxy)).await;
 }
 
+/// Answers every request on `listener` with `respond` until `shutdown`, then drains.
+pub(crate) async fn serve_with<R, Fut>(
+    listener: TcpListener,
+    shutdown: impl Future<Output = ()>,
+    drain: Duration,
+    respond: R,
+) where
+    R: Fn(Request<hyper::body::Incoming>, SocketAddr) -> Fut + Clone + Send + Sync + 'static,
+    Fut: Future<Output = Response<ProxyBody>> + Send + 'static,
+{
+    let on_conn = move |stream, peer, stop| -> Conn {
+        let respond = respond.clone();
+        Box::pin(drive(stream, peer, move |req| respond(req, peer), stop))
+    };
+    accept_loop(listener, shutdown, Some(drain), on_conn).await;
+}
+
 fn plain_handler(proxy: Proxy) -> impl FnMut(TcpStream, SocketAddr, Stop) -> Conn {
     move |stream, peer, stop| Box::pin(serve_http(stream, peer, proxy.clone(), Scheme::Plain, stop))
 }

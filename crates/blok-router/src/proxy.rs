@@ -389,7 +389,7 @@ fn empty() -> ProxyBody {
 }
 
 /// A short text answer from the router itself.
-fn plain(status: StatusCode, text: &'static str) -> Response<ProxyBody> {
+pub(crate) fn plain(status: StatusCode, text: &'static str) -> Response<ProxyBody> {
     let mut response = Response::new(
         Full::new(Bytes::from_static(text.as_bytes()))
             .map_err(BoxError::from)

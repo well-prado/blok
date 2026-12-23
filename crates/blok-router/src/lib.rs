@@ -59,6 +59,7 @@
 pub mod acme;
 mod compress;
 mod error;
+mod gate;
 mod headers;
 mod health;
 mod listener;
@@ -71,6 +72,7 @@ mod table;
 mod tls;
 
 pub use error::{CertError, RouterError};
+pub use gate::{Gate, GateStatus, HOLD_FOR, serve_gate};
 pub use listener::bind_reuseport;
 pub use load::UpstreamLoad;
 pub use proxy::{BoxError, Proxy, ProxyBody, ProxyConfig};

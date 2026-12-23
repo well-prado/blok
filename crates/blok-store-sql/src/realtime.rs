@@ -5,7 +5,8 @@
 use std::time::Duration;
 
 use blok_domain::{BlokError, ErrorCategory};
-use tokio::sync::mpsc;
+use blok_engine::{Phase, freeze};
+use tokio::sync::{mpsc, watch};
 
 use crate::store::{SqlStore, map_sql_err};
 
@@ -82,34 +83,68 @@ pub(crate) async fn listen(
     Ok(listener)
 }
 
+/// What ended a wait on a `LISTEN` connection.
+pub(crate) enum Heard {
+    Note(sqlx::postgres::PgNotification),
+    Lost(sqlx::Error),
+    /// The process was frozen or is about to be: the connection may be gone without a word.
+    Frozen,
+}
+
+/// The next message of `listener`, unless the process is frozen or thaws first.
+pub(crate) async fn hear(
+    listener: &mut sqlx::postgres::PgListener,
+    phase: &mut watch::Receiver<Phase>,
+) -> Heard {
+    tokio::select! {
+        // Not `recv`, which reconnects by itself and never tells that messages were missed.
+        note = listener.try_recv() => match note {
+            Ok(Some(note)) => Heard::Note(note),
+            Ok(None) => Heard::Lost(sqlx::Error::PoolClosed),
+            Err(err) => Heard::Lost(err),
+        },
+        Ok(()) = phase.changed() => Heard::Frozen,
+    }
+}
+
 async fn forward(
-    mut listener: sqlx::postgres::PgListener,
+    listener: sqlx::postgres::PgListener,
     (url, channel): (String, &'static str),
     tx: mpsc::Sender<String>,
 ) {
+    let mut phase = freeze().watch();
+    let mut open = Some((listener, freeze().keep_open()));
     loop {
-        match listener.recv().await {
-            Ok(note) => {
+        let Some((listener, _)) = open.as_mut() else {
+            freeze().open().await;
+            if tx.is_closed() {
+                return;
+            }
+            phase.mark_unchanged();
+            match listen(&url, channel).await {
+                Ok(fresh) => open = Some((fresh, freeze().keep_open())),
+                Err(_) => tokio::time::sleep(Duration::from_secs(1)).await,
+            }
+            // Wake-ups sent while it was away are lost: one empty one wakes everything.
+            let missed = open.is_some() && channel == blok_engine::WAKE_CHANNEL;
+            if missed && tx.send(String::new()).await.is_err() {
+                return;
+            }
+            continue;
+        };
+        match hear(listener, &mut phase).await {
+            Heard::Note(note) => {
                 if tx.send(note.payload().to_owned()).await.is_err() {
                     return;
                 }
             }
-            Err(err) => {
+            Heard::Frozen => open = None,
+            Heard::Lost(err) => {
                 eprintln!(
                     "blok: LISTEN {channel} lost its Postgres connection ({err}); reconnecting"
                 );
+                open = None;
                 tokio::time::sleep(Duration::from_secs(1)).await;
-                if tx.is_closed() {
-                    return;
-                }
-                if let Ok(fresh) = listen(&url, channel).await {
-                    listener = fresh;
-                    // Wake-ups sent while it was away are lost: one empty one wakes everything.
-                    if channel == blok_engine::WAKE_CHANNEL && tx.send(String::new()).await.is_err()
-                    {
-                        return;
-                    }
-                }
             }
         }
     }

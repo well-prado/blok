@@ -62,6 +62,18 @@ pub struct InstanceSpec {
     pub health_path: String,
     pub state: InstanceTarget,
     pub env_version: u64,
+    /// The instance sleeps while nobody uses it (CLOUD-263). Absent: it always runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sleep: Option<SleepSpec>,
+}
+
+/// When an instance goes to sleep: frozen to the host's disk, and woken by its next request or by the
+/// next run, job or cron due.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SleepSpec {
+    /// Seconds without a request.
+    pub after_secs: u32,
 }
 
 /// `running`, or `draining` (already out of every route; stopped after the drain).
@@ -225,6 +237,8 @@ pub enum InstanceState {
     Unhealthy,
     Draining,
     Stopped,
+    /// Frozen to disk; the next request wakes it.
+    Asleep,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
