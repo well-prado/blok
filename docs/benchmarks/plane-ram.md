@@ -1,62 +1,101 @@
-# Plane on BLOK against the official Plane: memory (BLOK-52)
+# Plane on BLOK against the official Plane (BLOK-52, FORGE-56)
 
-The [port of Plane to BLOK 3](https://github.com/well-prado/blok-forge/tree/main/plane) serves
-Plane's own web app from one process. This measures what each needs in memory to do the work below.
+[Plane on BLOK 3](https://github.com/well-prado/plane-on-blok) serves Plane's own web app with its
+backend rewritten as BLOK workflows. This page compares the two as
+[every example is compared](../guides/modular-projects.md#comparing-a-port-with-its-original).
 
-## Results, 2026-12-21
+## What is compared
 
-One machine with 4 vCPUs and 16 GB, one system up at a time. MiB as `docker stats` reports them.
+| | |
+|---|---|
+| Original | Plane Community, the `stable` images of 2026-12-21, installed as its self-hosting file does |
+| Port | FORGE-56 (blok-forge pull request 82), BLOK 3.0.0-beta.21 |
+| Date and machine | 2026-12-23, 4 vCPUs and 16 GB, one system up at a time, clients on the same machine |
+| Data | 500 work items in one project, made through each API; Postgres 15.7 on both sides |
 
-| | Official Plane | Port on BLOK 3 | Difference |
+## Same work
+
+Every request Plane's web, admin and public-page apps make, and that Plane's API answers, has a
+workflow in the port, and the answers were compared call by call. The port sends no email, has no
+sign-in through Google, GitHub, GitLab or Gitea, and has none of what Plane sells in its paid plans.
+Pages are edited together on both sides; the port does it without a separate service.
+
+## Architecture
+
+| | Official Plane | Port on BLOK 3 |
+|---|---|---|
+| Containers | 12 | 2 (the app and Postgres) |
+| Backend | Django, Celery and a Node.js service | BLOK workflows, SQL, 11 nodes in TypeScript |
+| Also runs | RabbitMQ, Redis, object storage, a proxy | Nothing |
+| A request | Proxy, gunicorn, Django view and serializers, Postgres | BLOK, a workflow of a few steps, Postgres |
+
+## Code
+
+Lines that are not blank, without tests and the web app.
+
+| Official Plane | Lines | Port on BLOK 3 | Lines |
 |---|---|---|---|
-| Containers | 12 | 2 | |
-| At rest, 500 issues | **1278** | **184** | 6.9 times less |
-| Peak under load | **1357** | **336** | 4.0 times less |
-| At rest, without the database | 1208 | 77 | 16 times less |
-| Requests per second | 11 | 124 | |
-| p50 / p95 / p99 (ms) | 1454 / 1934 / 2049 | 100 / 271 / 326 | |
+| Python of `apps/api` | 65,645 | TypeScript of the nodes | 510 |
+| Python migrations | 22,751 | SQL, queries | 2,176 |
+| TypeScript of `apps/live` | 4,033 | SQL, migrations | 2,220 |
+| | | Workflows and schemas (JSON) | about 20,000 |
 
-No request failed on either side.
+Django writes most of its migrations by itself. The original also does more: email, sign-in through
+other services, background exports. The port's JSON is data, one file per behaviour, which
+`blokctl check` verifies. Of its 1,129 steps, 65 % run nodes that come with BLOK.
 
-Where the memory goes at rest:
+## Memory and speed
 
-| Official Plane | MiB | Port on BLOK 3 | MiB |
+16 signed-in clients for a minute: 40 % list 100 work items, 40 % open one, 10 % edit one, 10 % create
+one. The official API ran three times: with its default of one gunicorn worker, with one per CPU, and
+with the 2 × CPU + 1 that gunicorn's documentation suggests. Memory is what `docker stats` reports, in MiB.
+
+| | Official, 1 worker | Official, 4 workers | Official, 9 workers | Port on BLOK 3 |
+|---|---|---|---|---|
+| Memory at rest | 1453 | 1406 | 1719 | **291** |
+| Requests per second | 14 | 24 | 27 | **128** |
+| p50 (ms) | 1160 | 700 | 581 | **108** |
+| p95 (ms) | 1537 | 1304 | 970 | **276** |
+| p99 (ms) | 1704 | 1779 | 1325 | **364** |
+| Failed requests | 0 | 0 | 0 | 0 |
+
+Under load, the peak was 1642 with 4 workers, 2030 with 9, and 477 for the port. Against its best run,
+the port answers 4.7 times the requests with less than a quarter of the memory.
+
+At rest, by container:
+
+| Official Plane, 4 workers | MiB | Port on BLOK 3 | MiB |
 |---|---|---|---|
-| Celery worker | 401 | BLOK (API, web app, jobs) | 77 |
-| API (Django, 1 gunicorn worker) | 160 | Postgres | 108 |
-| Live (collaborative editing) | 155 | | |
-| Celery beat | 147 | | |
-| RabbitMQ | 130 | | |
-| Space (public pages) | 107 | | |
-| Postgres | 70 | | |
-| Object storage | 63 | | |
-| Proxy, web, admin, Redis | 45 | | |
+| Celery worker | 379 | BLOK (API, web app, live editing, jobs) | 109 |
+| API | 276 | Postgres | 182 |
+| Live (editing together) | 155 | | |
+| RabbitMQ | 151 | | |
+| Celery beat | 149 | | |
+| Space (public pages) | 106 | | |
+| Object storage | 79 | | |
+| Postgres | 54 | | |
+| Proxy, web, admin, Redis | 58 | | |
+
+## Repeat it
+
+```sh
+git clone https://github.com/well-prado/blok && blok/bench/plane-ram/run.sh
+```
+
+It needs Docker with Compose and git, and takes about 15 minutes, most of it the official
+migrations. It clones the public port; `PLANE_APP=<folder>` measures another copy, `WORKERS="1 4"`
+picks the official runs, and `SECONDS_OF_LOAD` and `CLIENTS` set the load.
 
 ## What this does not say
 
-- **The two do not have the same features.** On 2026-12-22, 79 of the 331 calls the web app makes to
-  the official Community API had no route in the port (among them actions on comments, cycles, views,
-  pages and members), it did not send webhooks or notifications, and it had no real-time
-  collaborative editor (the official `live` service). The numbers hold for the calls measured, no
-  more; the [port's README](https://github.com/well-prado/plane-on-blok#what-is-missing) keeps the
-  list. Only the services the port needs run beside it. Leaving `live`, `space` and object
-  storage out of the official total still leaves 953 MiB at rest.
-- **The speed line is not a race between frameworks.** The official API runs as its self-hosting
-  file ships it, with one gunicorn worker; more workers answer more requests and take more memory
-  (about 160 MiB is what the one takes, master process included). The load is there so that memory
-  is measured while both work.
-- The port kept its peak for more than ten times the requests in the same minute, so its Postgres
-  cached more. At an equal request rate its peak would be lower.
+- **It compares two systems, not Python with Rust or Django with BLOK.** Much of the difference is in
+  how each builds an answer: the port asks Postgres for the finished JSON.
+- One run of each, on one machine that also ran the clients. Expect other numbers on yours, and
+  compare the proportions.
+- The load is four calls out of hundreds. Others were compared for what they answer, not timed.
+- The port's Postgres is measured at rest after its load of 500 work items, and holds more memory
+  than the original's, which was restarted between runs.
+- "Plane" is a name of Plane Software, Inc., which did not take part in this.
 
-## How it runs
-
-```sh
-PLANE_APP=<blok-forge>/plane TOOLS=<folder with blokctl and bun> bench/plane-ram/run.sh
-```
-
-`official.yml` runs the images Plane publishes, with the defaults of its self-hosting file, and
-`port.yml` runs the port with the same Postgres 15.7. For each system, `load.ts` signs up, creates a workspace,
-a project and 500 issues, waits a minute and reads the memory. Then 16 signed-in clients work for a
-minute (40 % list 100 issues, 40 % open one, 10 % edit one, 10 % create one) while the memory is
-read in a loop; the peak is the highest total. The run takes about 12 minutes, most of it the
-official migrations.
+The numbers published on 2026-12-21 (1278 against 184 MiB, 11 against 124 requests per second) were of
+an earlier port, without a quarter of the calls, and of the official API with one worker only.
