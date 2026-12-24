@@ -44,6 +44,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **A process no longer claims a run it cannot open (BLOK-331).** While an app gained or changed its `BLOK_JOURNAL_KEY`, the old
   process claimed runs the new one had sealed: the whole batch failed with `journal_sealed`, each of its runs lost an attempt and
   waited for the lease to end. It now leaves them to the process that has the key.
+- `blokctl cloud deploy` says why a deploy stopped, in the panel's own words ("failed at database: Connect a database first: ..."),
+  not only the step it stopped at (BLOK-330).
 
 ### Upgrade
 
