@@ -663,16 +663,36 @@ impl RunJournal for SqlStore {
             .collect()
     }
 
-    async fn count_step_starts(&self, run_id: &str, step_key: &str) -> Result<u32, BlokError> {
-        let row = sqlx::query(
-            "SELECT COUNT(*) AS n FROM blok_run_events
-             WHERE run_id = $1 AND step_key = $2 AND kind = 'started'",
-        )
-        .bind(run_id)
-        .bind(step_key)
-        .fetch_one(&mut *self.conn().await?)
-        .await
-        .map_err(|e| map_sql_err("count_step_starts", &e))?;
+    async fn count_step_starts(
+        &self,
+        run_id: &str,
+        step_key: &str,
+        settled: &[String],
+    ) -> Result<u32, BlokError> {
+        let codes: Vec<String> = (3..settled.len() + 3).map(|n| format!("${n}")).collect();
+        let did_nothing = if codes.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " AND NOT EXISTS (SELECT 1 FROM blok_run_events f
+                    WHERE f.run_id = s.run_id AND f.step_key = s.step_key
+                      AND f.generation = s.generation AND f.kind = 'failed'
+                      AND f.detail IN ({}))",
+                codes.join(", ")
+            )
+        };
+        let sql = format!(
+            "SELECT COUNT(*) AS n FROM blok_run_events s
+             WHERE s.run_id = $1 AND s.step_key = $2 AND s.kind = 'started'{did_nothing}"
+        );
+        let mut query = sqlx::query(AssertSqlSafe(sql)).bind(run_id).bind(step_key);
+        for code in settled {
+            query = query.bind(code);
+        }
+        let row = query
+            .fetch_one(&mut *self.conn().await?)
+            .await
+            .map_err(|e| map_sql_err("count_step_starts", &e))?;
         let n: i64 = row
             .try_get("n")
             .map_err(|e| map_sql_err("count_step_starts", &e))?;

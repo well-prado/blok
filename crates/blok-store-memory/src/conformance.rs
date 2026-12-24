@@ -23,10 +23,10 @@ use blok_domain::{
 };
 use blok_engine::{
     CODE_RUN_KEY_BUSY, CODE_RUN_RETRYING, CallOptions, Clock, ConcurrencyLeaseStore, DeadReason,
-    DispatchItem, DispatchStatus, DispatchStore, EngineBuilder, Fence, FixedClock,
-    IdempotencyStore, MetadataRecord, NodeContext, NodeHandler, RUN_LEASE_MS, RunEvent,
-    RunEventKind, RunJournal, RunLease, RunRecord, RunStatus, SignalTarget, StudioMetadataStore,
-    TraceQuery, TraceRun, TraceSpan, TraceStore,
+    DispatchItem, DispatchStatus, DispatchStore, EngineBuilder, Fence, FixedClock, HttpCall,
+    HttpClient, HttpFault, HttpReply, IdempotencyStore, MetadataRecord, NodeContext, NodeHandler,
+    RUN_LEASE_MS, RunEvent, RunEventKind, RunJournal, RunLease, RunRecord, RunStatus, SignalTarget,
+    StudioMetadataStore, TraceQuery, TraceRun, TraceSpan, TraceStore,
 };
 use serde_json::{Value, json};
 
@@ -1173,6 +1173,8 @@ where
         assert_claimed_runs_execute_concurrently,
         assert_retryable_errors_retry_with_backoff,
         assert_retries_zero_never_retries,
+        assert_a_refused_start_is_not_a_start,
+        assert_a_refused_request_is_sent_again,
         assert_waits_resume_at_their_own_time,
         assert_signals_reach_waiting_runs,
         assert_a_suspension_sees_a_signal_that_came_first,
@@ -2407,6 +2409,144 @@ async fn drain_claims(engine: &blok_engine::Engine) -> usize {
         }
         assert!(done.iter().all(|(_, out)| out.is_ok()), "{done:?}");
         ran += done.len();
+    }
+}
+
+/// Fails with each scripted code in turn, then succeeds; keeps the `ctx.stepStarts` of each call.
+struct ScriptedNode {
+    contract: NodeContract,
+    codes: Vec<&'static str>,
+    seen: Arc<Mutex<Vec<u32>>>,
+}
+
+#[async_trait]
+impl NodeHandler for ScriptedNode {
+    fn contract(&self) -> &NodeContract {
+        &self.contract
+    }
+
+    async fn run(&self, _input: Value, ctx: &NodeContext) -> Result<Value, BlokError> {
+        let call = {
+            let mut seen = self.seen.lock().unwrap();
+            seen.push(ctx.step_starts);
+            seen.len()
+        };
+        match self.codes.get(call - 1) {
+            Some(code) => {
+                Err(BlokError::business(*code, *code, &self.contract.id).with_retryable(true))
+            }
+            None => Ok(json!({ "ok": true, "call": call })),
+        }
+    }
+}
+
+/// Runs `node` as the only step of a durable run until it ends, each retry on a claim of its own.
+async fn run_until_it_ends<S: RunJournal + 'static>(
+    store: S,
+    builder: EngineBuilder,
+    steps: &Value,
+    run_id: &str,
+) -> RunRecord {
+    let clock = Arc::new(FixedClock::new(900_000));
+    let store = Arc::new(store);
+    let (engine, _) = builder
+        .workflow("workflows/refused@1", workflow_of(steps))
+        .clock(Arc::clone(&clock) as Arc<dyn Clock>)
+        .journal(Arc::clone(&store) as Arc<dyn RunJournal>)
+        .build()
+        .unwrap();
+    let _ = engine
+        .call_with_options("workflows/refused@1", json!({}), run_opts(run_id))
+        .await;
+    for _ in 0..6 {
+        clock.advance_ms(3_600_000);
+        engine.process_claimed(10).await.unwrap();
+    }
+    store.get_run(run_id).await.unwrap().unwrap()
+}
+
+/// BLOK-259: a start that ended with an error in the contract's `nothingDone` is not counted in
+/// `ctx.stepStarts`; a start that ended any other way is, for ever.
+async fn assert_a_refused_start_is_not_a_start<F, Fut, S>(open_store: &F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+    S: RunJournal + 'static,
+{
+    let codes = vec!["rate_limited", "upstream_down", "rate_limited"];
+    for (nothing_done, expected) in [
+        (vec!["rate_limited".to_owned()], vec![1, 1, 2, 2]),
+        (Vec::new(), vec![1, 2, 3, 4]),
+    ] {
+        let mut contract = effect_contract("chat/send@1", vec!["rate_limited", "upstream_down"]);
+        contract.retryable = contract.errors.clone();
+        contract.nothing_done.clone_from(&nothing_done);
+        let seen: Arc<Mutex<Vec<u32>>> = Arc::default();
+        let builder = EngineBuilder::new().node(Arc::new(ScriptedNode {
+            contract,
+            codes: codes.clone(),
+            seen: Arc::clone(&seen),
+        }));
+        let steps = json!([{ "name": "send", "node": "chat/send@1" }]);
+        let run_id = format!("run_refused_{}", nothing_done.len());
+        let run = run_until_it_ends(open_store().await, builder, &steps, &run_id).await;
+        assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+        assert_eq!(*seen.lock().unwrap(), expected, "{nothing_done:?}");
+    }
+}
+
+/// Answers each request with the next scripted reply.
+struct ScriptedHttp {
+    replies: Mutex<Vec<Result<u16, HttpFault>>>,
+    sent: AtomicU32,
+}
+
+#[async_trait]
+impl HttpClient for ScriptedHttp {
+    async fn send(&self, _call: HttpCall) -> Result<HttpReply, HttpFault> {
+        self.sent.fetch_add(1, Ordering::SeqCst);
+        let status = self.replies.lock().unwrap().remove(0)?;
+        Ok(HttpReply {
+            status,
+            headers: Vec::new(),
+            body: Vec::new(),
+        })
+    }
+}
+
+/// BLOK-259: a POST with no idempotency key that was refused with a 429, or never left, goes out
+/// again on the retry; one that was lost never does.
+async fn assert_a_refused_request_is_sent_again<F, Fut, S>(open_store: &F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+    S: RunJournal + 'static,
+{
+    let steps = json!([{ "name": "send", "node": "http/request@1",
+        "inputs": { "method": "POST", "url": "https://x.test/messages", "body": { "text": "hi" } } }]);
+    let never_left = || Err(HttpFault::NotSent("refused".to_owned()));
+    let lost = Err(HttpFault::Lost("timeout".to_owned()));
+    for (name, replies, sent, status) in [
+        (
+            "sent",
+            vec![Ok(429), never_left(), Ok(200)],
+            3,
+            RunStatus::Completed,
+        ),
+        ("lost", vec![Ok(429), lost, Ok(200)], 2, RunStatus::Failed),
+    ] {
+        let client = Arc::new(ScriptedHttp {
+            replies: Mutex::new(replies),
+            sent: AtomicU32::new(0),
+        });
+        let builder = EngineBuilder::new().http(Arc::clone(&client) as Arc<dyn HttpClient>);
+        let run_id = format!("run_request_{name}");
+        let run = run_until_it_ends(open_store().await, builder, &steps, &run_id).await;
+        assert_eq!(
+            (run.status, client.sent.load(Ordering::SeqCst)),
+            (status, sent),
+            "{name}: {run:?}"
+        );
     }
 }
 

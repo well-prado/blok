@@ -880,6 +880,13 @@
             "workflow"
           ]
         },
+        "nothingDone": {
+          "description": "Retryable errors that mean the call did nothing outside, on every path of the handler that raises them (a 429 on its only write): a start that ended with one is not counted in ctx.stepStarts, so a node that sends only on its first start sends on the retry. Not for a node whose earlier call may have gone through, nor for timeout.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "output": {
           "description": "What the node returns; keep it closed (additionalProperties: false). An output it refuses fails the call with invalid_output. A JSON Schema: BLOK reads type, properties, required, items, enum, additionalProperties, anyOf, oneOf, allOf, description, default, format, pattern, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems and maxItems, and a $ref to a file under the project's schemas/ folder.",
           "type": "object"

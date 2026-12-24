@@ -29,7 +29,8 @@ separately deployed services.
   its run (a queue job delivered again after a crash included). `stepStarts` counts the starts of
   this step only, in its run and this one included: a step first reached on a retried run sees 1,
   and a start that may have reached the outside world (a crash or timeout after it began) makes
-  every later one 2 or more. A handler passes `stepKey` to an outside service as the idempotency
+  every later one 2 or more. A start that ended with an error the contract lists in
+  `"nothingDone"` is not counted (ADR 0022, BLOK-259). A handler passes `stepKey` to an outside service as the idempotency
   key of an effect, and sends an effect whose receiver takes no such key only when `stepStarts` is
   1. The engine reads the count from the run's `started` events only once the run is past its
   first generation, so a first run pays no read for it. `now` is the time in unix ms: the instant a
