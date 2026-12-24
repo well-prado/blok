@@ -48,7 +48,8 @@ official blocks pass every check BLOK has.
 
 ### Fixed
 
-- A host of sandboxes goes on when Podman left a sandbox's network behind (CLOUD-339).
+- A host of sandboxes goes on when Podman left a sandbox's network behind (CLOUD-339), and asks again when Podman gives up on
+  a network while many start at once (CLOUD-346).
 - The official blocks, the blueprints and the starter pass BLOK's own checks: `doctor --workflows`, and `test --properties` on SQLite and
   on Postgres (BLOK-284). Their workflows are named after their path, and every write declares its `body`. CI checks all of them.
 - On Postgres, a query with a write inside its `WITH` returns `jsonb`, `timestamptz` and the other columns the driver
