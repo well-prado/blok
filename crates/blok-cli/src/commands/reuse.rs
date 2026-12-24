@@ -208,9 +208,19 @@ pub fn reuse_report(project_dir: &Path) -> Result<ReuseReport, BlokError> {
         .collect();
     let origin = Origins::read(project_dir)?;
     let mut uses: BTreeMap<String, usize> = BTreeMap::new();
+    let rules = access_steps(project_dir)?;
+    for rule in &rules {
+        if let Entry::Step(step) = rule {
+            *uses.entry(step.node.clone()).or_default() += 1;
+        }
+    }
     for (_, wf) in &loaded.workflows {
         let mut nodes = Vec::new();
-        step_nodes(&wf.steps, &mut nodes);
+        let written = match wf.steps.split_first() {
+            Some((first, rest)) if rules.contains(first) => rest,
+            _ => &wf.steps[..],
+        };
+        step_nodes(written, &mut nodes);
         for node in nodes {
             *uses.entry(node.to_owned()).or_default() += 1;
         }
@@ -247,6 +257,14 @@ pub fn reuse_report(project_dir: &Path) -> Result<ReuseReport, BlokError> {
     };
     report.ok = report.open() == 0;
     Ok(report)
+}
+
+/// The step of each access rule in blok.json (ADR 0060): written once there, so it counts once
+/// and not in every workflow whose route names it.
+fn access_steps(project_dir: &Path) -> Result<Vec<Entry>, BlokError> {
+    let rules = BlokProjectConfig::load(project_dir)?.access;
+    let steps = rules.values().filter_map(|rule| rule.step().ok().flatten());
+    Ok(steps.map(Entry::Step).collect())
 }
 
 /// Nodes the host calls outside a step: a trigger's `auth.verify` and blok.json `realtime.authorize`.

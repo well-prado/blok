@@ -11,6 +11,13 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **Who may use a route is written once (BLOK-268, ADR 0060).** blok.json `"access"` names the app's rules, each a node
+  that only reads and fails when the caller may not go on, and a route or MCP tool picks one in `auth.access`. The rule runs as the
+  workflow's first step and reads as `${access.<field>}`. In a project with rules, a route that names none does not load; one that
+  needs no check names an `open` rule, which says why. `doctor --reuse` counts a rule once, where it is written.
+
 ### Fixed
 
 - **A message refused with a 429 is sent on the retry (BLOK-259).** A node whose service takes no idempotency key sends

@@ -126,6 +126,39 @@ caller as `${auth.subject}` (and `${auth.roles}`):
 callers in, with `${auth}` null. `blokctl check` refuses a workflow that reads
 `${auth.*}` on a route without `"mode": "required"` or `"optional"`.
 
+### Rules the app decides: who may use this shop
+
+`auth` says who is calling. Whether that person may touch *this* shop is a question for your own
+tables, and nearly every route asks it. Write it once in `blok.json`:
+
+```json
+"access": {
+  "member": {
+    "node": "db/query@1",
+    "inputs": {
+      "query": "access/member",
+      "params": { "shop": "${request.params.shop}", "person": "${auth.subject}" },
+      "expect": 1
+    }
+  },
+  "own": { "open": "Reads only the caller's own rows, by ${auth.subject}." }
+}
+```
+
+and name it on the route:
+
+```json
+"auth": { "mode": "required", "access": "member" }
+```
+
+- The rule's node runs as the workflow's first step. It only reads, and it fails when the caller
+  may not go on: map its error to 403 in `defaults.httpErrors`. What it returns reads as
+  `${access.<field>}` (`${access.rows.0.role}` here).
+- **A route nobody thought about does not open.** Once `blok.json` has a rule, an http route or MCP
+  tool that names none is refused by `blokctl check`, `dev` and `serve`.
+- A route that needs no check names an `open` rule, and its text says why. Reading `blok.json` then
+  shows every reason a route of the app is not checked.
+
 ## Tokens in development and production
 
 - **`blokctl dev`** accepts `Bearer dev:<user id>` for any user, with the roles
