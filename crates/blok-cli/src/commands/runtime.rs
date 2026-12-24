@@ -153,6 +153,7 @@ fn init_project(
         never_store: Vec::new(),
         isolation: None,
         verify: None,
+        access: BTreeMap::default(),
         verify_allow: BTreeMap::new(),
         providers: BTreeMap::new(),
         standard: None,

@@ -172,6 +172,7 @@ async fn declarative_auth_enforces_401_403_200_fail_closed_and_openapi() {
                     roles: vec!["admin".to_owned()],
                     scopes: vec!["orders:write".to_owned()],
                     verify: None,
+                    access: None,
                 }),
             }),
             ..Trigger::default()
@@ -600,6 +601,7 @@ async fn durable_wait_and_resume_preserves_authenticated_principal() {
                     roles: vec![],
                     scopes: vec![],
                     verify: None,
+                    access: None,
                 }),
             }),
             ..Trigger::default()

@@ -425,6 +425,10 @@
               "additionalProperties": false,
               "description": "Who may call: public (anyone, the default), optional (anyone; ${auth} is null for an anonymous caller) or required (a signed-in caller, else 401). Never read ${auth.*} unless mode is required or optional.",
               "properties": {
+                "access": {
+                  "description": "The rule of blok.json access the caller must pass (ADR 0060). It runs as the workflow's first step, before anything else, and its output reads as ${access.<field>}. In a project with access rules every http route and MCP tool names one.",
+                  "type": "string"
+                },
                 "mode": {
                   "description": "public when absent.",
                   "enum": [
@@ -668,6 +672,10 @@
               "additionalProperties": false,
               "description": "Who may call: public (anyone, the default), optional (anyone; ${auth} is null for an anonymous caller) or required (a signed-in caller, else 401). Never read ${auth.*} unless mode is required or optional.",
               "properties": {
+                "access": {
+                  "description": "The rule of blok.json access the caller must pass (ADR 0060). It runs as the workflow's first step, before anything else, and its output reads as ${access.<field>}. In a project with access rules every http route and MCP tool names one.",
+                  "type": "string"
+                },
                 "mode": {
                   "description": "public when absent.",
                   "enum": [

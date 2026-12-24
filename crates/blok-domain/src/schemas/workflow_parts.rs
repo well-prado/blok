@@ -96,7 +96,8 @@ pub(crate) fn auth() -> Value {
             "mode": { "enum": ["required", "optional", "public"], "description": "public when absent." },
             "roles": strings("The caller needs one of these roles, else 403."),
             "scopes": strings("The caller needs all of these scopes, else 403."),
-            "verify": string("A node that checks the app's own credentials (API keys): called with { credential }, the request's Bearer token, when the host's sign-in does not know it. Its output { subject, tenantId?, roles?, scopes?, claims? } is ${auth}, and rateLimit and idempotency count by that subject; an error it declares answers 401 before any run. Its effects may only read (db.read, db.touch, kv.read, http.read, network.read).")
+            "verify": string("A node that checks the app's own credentials (API keys): called with { credential }, the request's Bearer token, when the host's sign-in does not know it. Its output { subject, tenantId?, roles?, scopes?, claims? } is ${auth}, and rateLimit and idempotency count by that subject; an error it declares answers 401 before any run. Its effects may only read (db.read, db.touch, kv.read, http.read, network.read)."),
+            "access": string("The rule of blok.json access the caller must pass (ADR 0060). It runs as the workflow's first step, before anything else, and its output reads as ${access.<field>}. In a project with access rules every http route and MCP tool names one.")
         }),
         &[],
     )

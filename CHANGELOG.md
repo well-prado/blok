@@ -13,6 +13,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **Who may use a route is written once (BLOK-268, ADR 0060).** blok.json `"access"` names the app's rules, each a node
+  that only reads and fails when the caller may not go on (or whose answer an `allow` condition judges, else 403), and a route or MCP tool picks one in `auth.access`. The rule runs as the
+  workflow's first step and reads as `${access.<field>}`. In a project with rules, a route that names none does not load; one that
+  needs no check names an `open` rule, which says why. `doctor --reuse` counts a rule once, where it is written.
 - **A route takes an NDJSON body of any length while it arrives (BLOK-273, ADR 0062).** `"lines": { "run":
   "workflows/batches/items@1", "batch": 100 }` on an `http` trigger hands the lines to that workflow, one batch after the
   other, and runs the route's own workflow once the body came whole. The sender is held back while a batch runs, so
