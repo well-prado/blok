@@ -33,6 +33,7 @@ CONFIGS=(
   "mutation-unfenced-start:fail"
   "mutation-unfenced-save:fail"
   "mutation-unread-replay:fail"
+  "mutation-settle-any:fail"
 )
 status=0
 for entry in "${CONFIGS[@]}"; do

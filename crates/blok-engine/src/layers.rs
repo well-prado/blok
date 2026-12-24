@@ -395,14 +395,20 @@ impl JournalLayer {
         Self { journal, clock }
     }
 
-    /// How many earlier generations of the run started this step. A run's first generation has
-    /// none, so a first run reads nothing for it.
-    async fn earlier_starts(&self, fence: &Fence, step_key: &str) -> Result<u32, BlokError> {
+    /// How many earlier generations of the run started this step and may have acted: one that
+    /// ended with an error in `settled` did nothing. A run's first generation has none, so a
+    /// first run reads nothing for it.
+    async fn earlier_starts(
+        &self,
+        fence: &Fence,
+        step_key: &str,
+        settled: &[String],
+    ) -> Result<u32, BlokError> {
         if fence.generation <= 1 {
             return Ok(0);
         }
         self.journal
-            .count_step_starts(&fence.run_id, step_key)
+            .count_step_starts(&fence.run_id, step_key, settled)
             .await
     }
 
@@ -459,7 +465,10 @@ impl StepLayer for JournalLayer {
             return Err(fail(crate::engine::unwound_error(stopped)));
         }
         if !effect_free {
-            req.options.step_starts = self.earlier_starts(&fence, &step_key).await.map_err(fail)?;
+            req.options.step_starts = self
+                .earlier_starts(&fence, &step_key, contract.settling_errors())
+                .await
+                .map_err(fail)?;
             self.event(&fence, &step_key, RunEventKind::Started, None)
                 .await
                 .map_err(fail)?;

@@ -47,7 +47,8 @@ named the vendor in every step: changing providers meant editing workflows.
    core: a connection takes an optional `apiBase` (tests point it at a fake); a file is
    `{ storageKey }` or `contentBase64` with a `maxLength` of at most 5 MB, never a path; a node that
    moves money or sends a message passes `ctx.stepKey` as the idempotency key when the service takes
-   one, and otherwise acts only when `ctx.stepStarts == 1` (ADR 0022 addendum).
+   one, and otherwise acts only when `ctx.stepStarts == 1` (ADR 0022 addendum), listing in
+   `"nothingDone"` the errors after which it may send again.
 
 3. **Family interfaces.** The core ships the catalog's interfaces (`email/send@1`, `sms/send@1`,
    `chat/post@1`, `push/send@1`, `storage/{put,get,delete,presign}@1`, `llm/{chat,embed}@1`,

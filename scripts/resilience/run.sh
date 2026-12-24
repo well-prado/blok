@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the resilience scenarios (crates/blok-cli/tests/resilience_*.rs) against real processes:
-# a private Postgres each test makes with initdb on port 55470 (BLOK_RESILIENCE_PG_PORT) and
+# a private Postgres each test makes with initdb on port 25470 (BLOK_RESILIENCE_PG_PORT) and
 # blokctl serve replicas on ports 3170-3186. Needs initdb/pg_ctl and bun on PATH.
 #
 #   scripts/resilience/run.sh postgres   # 1. Postgres restarted under load (~6 min)

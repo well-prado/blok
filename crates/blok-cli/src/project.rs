@@ -592,7 +592,29 @@ fn check_error_lists(contract: &NodeContract) -> Result<(), String> {
     if let Some(code) = unknown {
         return Err(format!("retryable \"{code}\" is not one of its errors"));
     }
+    check_nothing_done(contract)?;
     check_keeps_writes(contract)
+}
+
+/// A contract's `nothingDone` names its own `retryable` errors, never one that leaves open
+/// whether the call acted, on a node that is not idempotent (such a node just acts again).
+fn check_nothing_done(contract: &NodeContract) -> Result<(), String> {
+    for code in &contract.nothing_done {
+        if !contract.retryable.contains(code) {
+            return Err(format!(
+                "nothingDone \"{code}\" is not one of its retryable errors"
+            ));
+        }
+        if ["timeout", "worker_lost"].contains(&code.as_str()) {
+            return Err(format!(
+                "nothingDone \"{code}\" cannot be: after it the call may have acted"
+            ));
+        }
+    }
+    if !contract.nothing_done.is_empty() && contract.idempotent {
+        return Err("nothingDone is for a node that is not idempotent".to_owned());
+    }
+    Ok(())
 }
 
 /// A contract's `keepsWrites` names its own errors that are not `retryable` (a retry would write
@@ -1216,6 +1238,28 @@ mod tests {
         }
         contract.keeps_writes = vec!["wrong".into()];
         contract.effects = vec!["db.read".into()];
+        assert!(super::check_error_lists(&contract).is_err());
+    }
+
+    #[test]
+    fn nothing_done_names_retryable_errors_that_leave_no_doubt() {
+        let any = blok_domain::JsonSchema::any;
+        let mut contract = NodeContract::new("chat/send@1", any(), any());
+        contract.errors = vec!["rate_limited".into(), "refused".into(), "timeout".into()];
+        contract.retryable = vec!["rate_limited".into(), "timeout".into()];
+        for (code, why) in [
+            ("rate_limited", None),
+            ("refused", Some("not one of its retryable errors")),
+            ("other", Some("not one of its retryable errors")),
+            ("timeout", Some("may have acted")),
+        ] {
+            contract.nothing_done = vec![code.to_owned()];
+            let found = super::check_error_lists(&contract).err();
+            assert_eq!(found.is_some(), why.is_some(), "{found:?}");
+            assert!(found.unwrap_or_default().contains(why.unwrap_or_default()));
+        }
+        contract.nothing_done = vec!["rate_limited".into()];
+        contract.idempotent = true;
         assert!(super::check_error_lists(&contract).is_err());
     }
 

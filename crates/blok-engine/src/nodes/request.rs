@@ -4,7 +4,8 @@
 //! left) or `http_lost` (a timeout, a reset or a 5xx: it may have acted).
 //!
 //! A request that is not safe to repeat (POST or PATCH without `idempotencyHeader`) is sent only
-//! on its step's first start (`ctx.stepStarts`), and a lost one is not retried. With
+//! on its step's first start (`ctx.stepStarts`), and a lost one is not retried; a start that ended
+//! `http_busy` or `http_unreachable` did nothing, so the retry sends (BLOK-259). With
 //! `idempotencyHeader` the step's key goes in that header, so the receiver drops a repeat.
 //! Secrets go in the optional connection `auth`, whose fields are sent as headers; never in
 //! `headers`, which the run's journal keeps.
@@ -62,6 +63,7 @@ pub fn contract() -> NodeContract {
     contract.errors = [CODE_REFUSED, CODE_BUSY, CODE_UNREACHABLE, CODE_LOST]
         .map(str::to_owned)
         .to_vec();
+    contract.nothing_done = vec![CODE_BUSY.to_owned(), CODE_UNREACHABLE.to_owned()];
     let auth = ConnectionRequirement {
         provider: "http".to_owned(),
         optional: true,

@@ -60,6 +60,11 @@ pub struct NodeContract {
     /// on them, with backoff, like `timeout`; every other declared error fails it at once.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub retryable: Vec<String>,
+    /// Declared errors that say the call did nothing outside (a 429, a connection never made), on
+    /// every path of the handler that raises them: a start that ended with one is not counted in
+    /// `ctx.stepStarts`, so a node whose receiver takes no idempotency key sends again (BLOK-259).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nothing_done: Vec<String>,
     /// Declared errors after which the step's `ctx.sql` writes are kept (ADR 0027 §6): a counted
     /// try, a session ended because its token was replayed. Any other error rolls them back.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -205,6 +210,7 @@ impl NodeContract {
             idempotent: false,
             retries: None,
             retryable: Vec::new(),
+            nothing_done: Vec::new(),
             keeps_writes: Vec::new(),
             implements: None,
             timeout_ms: None,
@@ -221,6 +227,16 @@ impl NodeContract {
     pub fn declares_error(&self, code: &str) -> bool {
         self.errors.iter().any(|declared| declared == code)
             || self.error_meanings.contains_key(code)
+    }
+
+    /// The errors after which a start of the node leaves nothing behind (`nothingDone`). An
+    /// idempotent node retries in place, where only its last try's error is known, so none count.
+    pub fn settling_errors(&self) -> &[String] {
+        if self.idempotent {
+            &[]
+        } else {
+            &self.nothing_done
+        }
     }
 
     /// Returns all declared error codes in deterministic order.

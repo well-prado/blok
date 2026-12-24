@@ -581,13 +581,27 @@ pub trait RunJournal: Send + Sync {
         }
         self.append_event(event).await
     }
-    /// How many generations of the run started step `step_key`: its `started` events, each
-    /// committed apart from the step (ADR 0022). Read from `list_events` unless the store counts.
-    async fn count_step_starts(&self, run_id: &str, step_key: &str) -> Result<u32, BlokError> {
+    /// How many generations of the run started step `step_key` and may have acted: its `started`
+    /// events, each committed apart from the step (ADR 0022), without those whose generation
+    /// recorded a failure named in `settled` (the contract's `nothingDone`, BLOK-259). Read from
+    /// `list_events` unless the store counts.
+    async fn count_step_starts(
+        &self,
+        run_id: &str,
+        step_key: &str,
+        settled: &[String],
+    ) -> Result<u32, BlokError> {
         let events = self.list_events(run_id).await?;
-        let started = events
-            .iter()
-            .filter(|e| e.kind == RunEventKind::Started && e.step_key == step_key)
+        let of_step = || events.iter().filter(|e| e.step_key == step_key);
+        let did_nothing = |generation: u64| {
+            of_step().any(|e| {
+                e.generation == generation
+                    && e.kind == RunEventKind::Failed
+                    && e.detail.as_ref().is_some_and(|code| settled.contains(code))
+            })
+        };
+        let started = of_step()
+            .filter(|e| e.kind == RunEventKind::Started && !did_nothing(e.generation))
             .count();
         Ok(u32::try_from(started).unwrap_or(u32::MAX))
     }

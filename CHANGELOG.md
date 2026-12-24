@@ -11,6 +11,18 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A message refused with a 429 is sent on the retry (BLOK-259).** A node whose service takes no idempotency key sends
+  only when `ctx.stepStarts` is 1, and a refused call counted as a start, so a durable run gave up on a send that never
+  happened. The contract's new `"nothingDone": ["rate_limited"]` names the errors that mean the call never acted: a start
+  that ended with one is not counted. `http/request@1` does it for `http_busy` and `http_unreachable`.
+
+### Upgrade
+
+- A node of yours that checks `ctx.stepStarts` keeps counting every start until its contract lists `nothingDone`. List only
+  errors that mean nothing was sent on every path that raises them, never one a second call of the same handler can raise.
+
 ## [3.0.0-beta.25] — 2026-12-24
 
 A route that only reads, or writes once, runs without the machinery of a durable run, with no change to its workflow.

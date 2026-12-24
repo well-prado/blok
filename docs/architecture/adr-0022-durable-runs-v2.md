@@ -243,6 +243,22 @@ journal is in another database keeps the read, because nothing fences its commit
 after. The TLA+ model skips the read too, and its mutation `unread-replay` (no generation reads) breaks
 `NeverRerun`.
 
+*A refused start is not a start (BLOK-259, 2026-12-24):* a node whose service takes no idempotency key
+sends only when `ctx.stepStarts` is 1. A 429 also counted as a start, so the retry of a durable run saw 2 and
+gave up on a message that never went out. The contract now names the errors that leave nothing behind,
+`"nothingDone": ["rate_limited"]`, and `count_step_starts` leaves out a generation whose fenced `failed`
+event carries one.
+
+- **Named by the contract, not guessed from `rate_limited`:** a node that makes two calls may be refused on
+  the second after the first went through. Only its author knows, so a node that says nothing counts as before.
+- **The host counts, not the handler:** a `ctx.lastError` would hide an older start that crashed. One
+  crash or timeout keeps the count above 1 for good, whatever came after it.
+- `blokctl check` refuses a code that is not `retryable`, `timeout` and `worker_lost` (the call may have acted),
+  and an idempotent node (it retries in place, where only the last try's error is recorded).
+- `http/request@1` lists `http_busy` and `http_unreachable`.
+- The TLA+ model has the refused call, and its mutation `settle-any` (an error raised after acting settles
+  its start) breaks `OneFirstStart`.
+
 ## Not decided here
 
 - Whether `blok_run_events` replaces `blok_trace_spans` for Studio's timeline, or only feeds it.

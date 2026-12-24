@@ -17,12 +17,13 @@ static PG_PORT_LOCK: Mutex<()> = Mutex::new(());
 
 pub const SECRET: &str = "resilience-test-secret-0123456789abcdef";
 
-/// The private Postgres port (55470 unless `BLOK_RESILIENCE_PG_PORT` says otherwise).
+/// The private Postgres port (25470 unless `BLOK_RESILIENCE_PG_PORT` says otherwise).
+/// Below 32768: Linux lends the ports from there on to outgoing connections.
 pub fn pg_port() -> u16 {
     std::env::var("BLOK_RESILIENCE_PG_PORT")
         .ok()
         .and_then(|p| p.parse().ok())
-        .unwrap_or(55470)
+        .unwrap_or(25470)
 }
 
 /// A fresh directory for one scenario, under the system temp dir.

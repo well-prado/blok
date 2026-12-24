@@ -110,7 +110,10 @@ async fn fenced_out(with_steps: bool) {
         .unwrap()
         .unwrap_err();
     assert_eq!(err.code, CODE_LEASE_LOST, "{err}");
-    assert_eq!(store.count_step_starts(&run_id, "pay").await.unwrap(), 0);
+    assert_eq!(
+        store.count_step_starts(&run_id, "pay", &[]).await.unwrap(),
+        0
+    );
     assert_eq!(store.get_step(&run_id, "id").await.unwrap(), None);
 }
 
@@ -127,7 +130,10 @@ async fn a_step_s_start_lands_once_with_the_steps_before_it() {
     for flush in [true, false] {
         store.start_step(&steps, &event, flush).await.unwrap();
     }
-    assert_eq!(store.count_step_starts(&run_id, "pay").await.unwrap(), 1);
+    assert_eq!(
+        store.count_step_starts(&run_id, "pay", &[]).await.unwrap(),
+        1
+    );
     let step = store.get_step(&run_id, "id").await.unwrap();
     assert_eq!(step, Some(json!({ "id": 2 })));
 }

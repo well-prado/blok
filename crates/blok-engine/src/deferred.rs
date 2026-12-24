@@ -432,8 +432,15 @@ impl RunJournal for DeferredJournal {
         self.inner.list_events(run_id).await
     }
 
-    async fn count_step_starts(&self, run_id: &str, step_key: &str) -> Result<u32, BlokError> {
-        self.inner.count_step_starts(run_id, step_key).await
+    async fn count_step_starts(
+        &self,
+        run_id: &str,
+        step_key: &str,
+        settled: &[String],
+    ) -> Result<u32, BlokError> {
+        self.inner
+            .count_step_starts(run_id, step_key, settled)
+            .await
     }
 }
 
