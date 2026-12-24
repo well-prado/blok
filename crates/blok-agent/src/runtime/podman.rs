@@ -133,6 +133,12 @@ fn ensure_id_range(file: &Path) -> Result<()> {
     crate::fsutil::write_atomic(file, text.as_bytes(), 0o644)
 }
 
+/// [`ensure_id_range`] for users and groups.
+pub(crate) fn ensure_id_ranges() -> Result<()> {
+    ensure_id_range(Path::new("/etc/subuid"))?;
+    ensure_id_range(Path::new("/etc/subgid"))
+}
+
 /// The network of the instance on `port`. It stays after the instance: the port's next one has the
 /// same subnet, and with no container on it there is no interface either. Podman's own DNS is off,
 /// since it would listen on the host, where the firewall drops it.
@@ -413,9 +419,7 @@ impl Runtime for PodmanRuntime {
         {
             return Ok(());
         }
-        for file in ["/etc/subuid", "/etc/subgid"] {
-            ensure_id_range(Path::new(file))?;
-        }
+        ensure_id_ranges()?;
         create_network(spec.port).await?;
         if spec.sleep.is_some() {
             self.home(&spec.id).prepare()?;
@@ -602,9 +606,7 @@ impl Runtime for PodmanRuntime {
         check_id("job", &job.id)?;
         let image = self.ensure_image(&job.image).await?;
         let args = job_args(job, &image, &env_file.to_string_lossy()).map_err(render_err)?;
-        for file in ["/etc/subuid", "/etc/subgid"] {
-            ensure_id_range(Path::new(file))?;
-        }
+        ensure_id_ranges()?;
         create_job_network(&format!("blok-{}", job.id)).await?;
         let args: Vec<&str> = std::iter::once("podman")
             .chain(args.iter().map(String::as_str))
