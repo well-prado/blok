@@ -193,6 +193,15 @@ fn stream_trigger() -> Value {
         }),
         &[],
     );
+    let source = closed(
+        "Where the records come from when a message broker holds them (ADR 0061): serve --workers keeps this node listening, one per stream over every replica, and stores each message in the stream before the broker hears that it arrived. The trigger then runs as for any stream.",
+        json!({
+            "node": string("A node whose contract declares the effect stream.source (rabbitmq/listen@1, kafka/listen@1, mqtt/listen@1 in the catalog)."),
+            "inputs": { "type": "object", "description": "The node's input: plain values, no ${}." },
+            "connect": { "type": "object", "additionalProperties": { "type": "string" }, "description": "The node's connection handles, each bound to a saved connection." }
+        }),
+        &["node"],
+    );
     closed(
         "Runs once for every record appended to this stream (stream/append@1), in order per partition, for one consumer group; the group's offset moves past a record only once its run succeeded, so a failing record is retried (with backoff) before the next one, up to maxAttempts.",
         json!({
@@ -201,6 +210,7 @@ fn stream_trigger() -> Value {
             "partitions": { "type": "integer", "minimum": 1, "maximum": 256, "description": "Partitions of the stream (1 when unset): records of one key keep their order; partitions run in parallel. A stream only ever gains partitions." },
             "from": { "enum": ["earliest", "latest"], "description": "Where a new group starts: every record kept (earliest, default), or only those appended after it starts (latest)." },
             "retention": retention,
+            "source": source,
             "maxAttempts": { "type": "integer", "minimum": 1, "description": "Runs a failing record gets before it moves to the stream <name>.dead, with its error, and the group goes on; an error that is not retryable moves it at once. Unset: the record is retried ever more slowly (up to 5 minutes apart) and holds every record after it in its partition." },
             "compact": { "type": "boolean", "description": "Keep only the newest record of each key (records without a key stay until retention removes them)." }
         }),

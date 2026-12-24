@@ -64,6 +64,16 @@ claims the partition: every record before the one in flight was committed, none 
 started, and the one in flight runs again as the same run, so the steps it finished replay from
 the journal. Nothing is lost; at most that record is delivered twice.
 
+## A source: messages from a broker (ADR 0061)
+
+A trigger's `source` names a node with the effect `stream.source` that listens to a broker (`rabbitmq/listen@1`,
+`kafka/listen@1`, `mqtt/listen@1` in the catalog). One replica holds it by a 20 s lease on its row in
+`blok_stream_sources` (host migration 21: stream, node, cursor, `owner` + `lease_until_ms`, `attempts`,
+`last_error_json`). `ctx.deliver(messages, cursor)` appends the messages and moves the cursor in one transaction,
+fenced by the owner, and the node acknowledges the broker after it returns. An id already in the stream is left out. The
+source waits while a group has 10,000 records to run, and with no `retention` or `compact` the records every group
+finished over 7 days ago are deleted. `blokctl stream ls` shows who holds the source and its last error.
+
 ## Retention and compaction
 
 Each trigger may set `retention: { maxAge, maxBytes }` and `compact`. Triggers on one stream keep

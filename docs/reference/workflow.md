@@ -212,6 +212,10 @@ What starts the workflow. A workflow without one runs only as a step of another 
 | `stream.retention` | object |  | How much the stream keeps; serve --workers deletes the rest every minute. |
 | `stream.retention.maxAge` | string |  | Records older than this are deleted (7d, 12h). Pattern: `^\s*[0-9]+\s*(ms\|s\|m\|h\|d)\s*$`. |
 | `stream.retention.maxBytes` | integer |  | The oldest records of a partition are deleted while its values hold more bytes than this. |
+| `stream.source` | object |  | Where the records come from when a message broker holds them (ADR 0061): serve --workers keeps this node listening, one per stream over every replica, and stores each message in the stream before the broker hears that it arrived. The trigger then runs as for any stream. |
+| `stream.source.connect` | map of string |  | The node's connection handles, each bound to a saved connection. |
+| `stream.source.inputs` | object |  | The node's input: plain values, no ${}. |
+| `stream.source.node` | string | yes | A node whose contract declares the effect stream.source (rabbitmq/listen@1, kafka/listen@1, mqtt/listen@1 in the catalog). |
 
 ## `wait`
 

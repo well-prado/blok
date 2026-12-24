@@ -29,6 +29,10 @@ fn on_path(bin: &str) -> bool {
 }
 
 async fn project(label: &str) -> PathBuf {
+    project_of(label, "stream-kill").await
+}
+
+async fn project_of(label: &str, fixture: &str) -> PathBuf {
     use clap::Parser;
     let dir = fresh_dir(label);
     let probe = FakeBinaryProbe::new(HostOs::Linux).with_binary("node", "22.0.0");
@@ -36,7 +40,9 @@ async fn project(label: &str) -> PathBuf {
     blok_cli::execute_cli(cli, &dir, &probe)
         .await
         .unwrap_or_else(|e| panic!("blokctl init failed: {}", e.message));
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/stream-kill");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(fixture);
     copy_tree(&fixtures, &dir);
     dir
 }
@@ -145,6 +151,53 @@ async fn a_stream_consumer_killed_with_sigkill_resumes_on_postgres() {
     scenario(&dir, &dsn, &db, (3196, &[])).await;
     db.close().await;
     let _ = scratch.drop_database().await;
+}
+
+/// BLOK-264 (ADR 0061): a stream fed by a node that listens to a broker (here a folder of files,
+/// deleted once stored). Killed twice in the middle, no message is lost, none is skipped, their
+/// order holds, and only the ones in flight at a kill run again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_broker_source_killed_with_sigkill_loses_no_message() {
+    const MESSAGES: u64 = 60;
+    if !on_path("node") {
+        eprintln!("skip: node is not on PATH");
+        return;
+    }
+    let dir = project_of("source-kill", "source-kill").await;
+    let broker = dir.join("broker");
+    std::fs::create_dir_all(&broker).unwrap();
+    for n in 0..MESSAGES {
+        let body = json!({ "n": n }).to_string();
+        std::fs::write(broker.join(format!("{n:04}.json")), body).unwrap();
+    }
+    let dsn = dir.join(".blok/stream.sqlite").display().to_string();
+    let db = SqlStore::connect(&format!("sqlite://{dsn}?mode=rwc"))
+        .await
+        .unwrap();
+    for want in [5, 25] {
+        let mut replica = Replica::start_with(&dir, &dsn, 3198, &[]).await;
+        let got = wait_delivered(&db, want, 60).await;
+        assert!(got >= want, "nothing was heard:\n{}", replica.log());
+        replica.kill9();
+        assert!(delivered(&db).await < MESSAGES, "it finished before a kill");
+    }
+    let replica = Replica::start_with(&dir, &dsn, 3198, &[]).await;
+    let after = wait_delivered(&db, MESSAGES, 120).await;
+    assert_eq!(after, MESSAGES, "messages lost:\n{}", replica.log());
+    let order = rows(&db, "SELECT off FROM seen ORDER BY at_ms, off").await;
+    let mut order: Vec<u64> = order.iter().map(|r| r["off"].as_u64().unwrap()).collect();
+    let ran = order.len() as u64;
+    assert!(
+        ran <= MESSAGES + 2,
+        "ran more than the two cut short: {order:?}"
+    );
+    order.dedup();
+    assert_eq!(order, (0..MESSAGES).collect::<Vec<_>>(), "out of order");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while std::fs::read_dir(&broker).unwrap().count() > 0 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(std::fs::read_dir(&broker).unwrap().count(), 0, "not acked");
 }
 
 async fn scenario(dir: &Path, dsn: &str, db: &SqlStore, (port, env): (u16, &[(&str, &str)])) {

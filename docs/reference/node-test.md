@@ -19,7 +19,9 @@ A node's own tests, beside its contract: blokctl test calls the node in its lang
 | `balance.list` | string | yes | The input field holding the lines. |
 | `cases` | array of object |  | The cases, run in order on the same database. |
 | `cases[].connections` | map of map of string |  | Replaces the file's connection of the same handle for this case. |
+| `cases[].cursor` | any |  | The ctx.cursor a stream's source starts from (null when absent). |
 | `cases[].expect` | object |  | What the case expects: an output or a declared error, and the rows queries read afterwards. |
+| `cases[].expect.delivered` | array |  | What a stream's source handed to ctx.deliver, in order, each message matched as a subset. |
 | `cases[].expect.error` | string |  | A code the contract declares: the call must fail with it. |
 | `cases[].expect.output` | any |  | The output, matched as a subset: objects may hold more keys; arrays and scalars must be equal. |
 | `cases[].expect.sql` | array of object |  | Queries run after the case. |

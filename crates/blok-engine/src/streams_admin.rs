@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use crate::ports::{SqlGateway, SqlStatement};
 use crate::stdlib_db::{cell, first_row, statement};
 use crate::streams::{StreamRecord, int, records, text, u32_cell, u64_cell};
+use crate::streams_source::{SourceState, list_sources};
 
 /// How much a stream keeps. Several triggers on one stream keep the most any of them asks for:
 /// the longest age, the most bytes, and compaction only when every one compacts.
@@ -131,6 +132,9 @@ pub struct StreamState {
     pub records: u64,
     pub bytes: u64,
     pub groups: Vec<GroupState>,
+    /// The node that brings its records from a broker, if any (ADR 0061).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<SourceState>,
 }
 
 /// One consumer group in one partition: where it is, how far behind, and who holds it.
@@ -183,6 +187,7 @@ pub async fn list(db: &dyn SqlGateway) -> Result<Vec<StreamState>, BlokError> {
             records: u64_cell(row, "records"),
             bytes: u64_cell(row, "bytes"),
             groups: Vec::new(),
+            source: None,
         })
         .collect();
     let rows = done.get(1).map(|r| r.rows.as_slice()).unwrap_or_default();
@@ -202,6 +207,10 @@ pub async fn list(db: &dyn SqlGateway) -> Result<Vec<StreamState>, BlokError> {
             attempts: u32_cell(row, "attempts"),
             last_error: text(row, "last_error_json").and_then(|e| serde_json::from_str(&e).ok()),
         });
+    }
+    let mut sources = list_sources(db).await?;
+    for state in &mut streams {
+        state.source = sources.remove(&state.name);
     }
     Ok(streams)
 }
