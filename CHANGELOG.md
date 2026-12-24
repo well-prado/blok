@@ -11,6 +11,21 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- `${error.retryAfterMs}` and `${error.details}` in a step's `onError` and `undo`: how long the service asked to wait, and what the
+  node said besides (`http/request@1`: the `{ status, body }` it was answered). Both are null when the error has none (BLOK-324).
+
+### Changed
+
+- **A form field sent more than once is a list (BLOK-322).** `types=A&types=B` in an `application/x-www-form-urlencoded` body reads as
+  `["A", "B"]`, as it does in a query and in `multipart/form-data`; only the last value was kept. A form that sends a hidden field before a
+  checkbox of the same name now gets both.
+
+### Fixed
+
+- The reference said that `onError` keeps the run from failing. It never did: its entries run, then the run fails with the step's error.
+
 ## [3.0.0-beta.30] — 2026-12-24
 
 A client can keep one request open and talk both ways over it, a sign-in node reads the headers it needs, `@blok/auth` keeps

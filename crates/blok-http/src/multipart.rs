@@ -129,7 +129,8 @@ fn extract_quoted_param(header: &str, key: &str) -> Option<String> {
     None
 }
 
-fn insert_or_append(map: &mut Map<String, Value>, key: String, val: Value) {
+/// Adds a field to a form or a query: a name that comes again makes a list of its values.
+pub fn insert_or_append(map: &mut Map<String, Value>, key: String, val: Value) {
     match map.get_mut(&key) {
         None => {
             map.insert(key, val);

@@ -1990,6 +1990,10 @@ fn error_shape() -> JsonSchema {
     props.insert("code".to_owned(), JsonSchema::kind("string"));
     props.insert("message".to_owned(), JsonSchema::kind("string"));
     props.insert("node".to_owned(), JsonSchema::kind("string"));
+    let mut wait = JsonSchema::kind("integer");
+    crate::guard::add_null(&mut wait);
+    props.insert(crate::error::RETRY_AFTER_MS.to_owned(), wait);
+    props.insert("details".to_owned(), JsonSchema::any());
     JsonSchema::object(props, Vec::new()).closed()
 }
 

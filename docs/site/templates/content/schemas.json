@@ -2303,7 +2303,7 @@
             },
             "onError": {
               "$ref": "#/$defs/entries",
-              "description": "Entries that run when the step fails, instead of failing the run."
+              "description": "Entries that run once the step failed for good (after its last retry), before the run fails with the same error. They read ${error.code}, ${error.message}, ${error.node}, ${error.retryAfterMs} (how long the service asked to wait, else null) and ${error.details} (what the node said besides, else null: http/request@1 gives the { status, body } it was answered)."
             },
             "output": {
               "description": "What the node returns at this step, narrower than its contract (a query's rows): later steps are checked against it, and the output is validated against it. A JSON Schema: BLOK reads type, properties, required, items, enum, additionalProperties, anyOf, oneOf, allOf, description, default, format, pattern, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems and maxItems, and a $ref to a file under the project's schemas/ folder.",

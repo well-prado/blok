@@ -22,7 +22,8 @@ use blok_http::live::{LiveHost, LiveSlot, LiveStream};
 use blok_http::{
     AnswerOptions, Authenticator, BodySource, FrameSlot, FrameStream, HeaderValue, HttpAnswer,
     HttpBinding, HttpRequest, IdempotencyKeys, Inertia, answer, client_addr, finish, framed,
-    join_forwarded_for, parse_multipart_form_data, preflight, rate_limit_key, too_large,
+    insert_or_append, join_forwarded_for, parse_multipart_form_data, preflight, rate_limit_key,
+    too_large,
 };
 use bytes::BytesMut;
 use futures::{StreamExt, TryStreamExt};
@@ -442,15 +443,13 @@ fn parse_body(content_type: &str, raw: &[u8]) -> Value {
 }
 
 fn parse_form_urlencoded(raw: &str) -> Value {
-    let mut map = Map::new();
-    for pair in raw.split('&') {
-        if pair.is_empty() {
-            continue;
-        }
-        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-        map.insert(pct_decode(k), Value::String(pct_decode(v)));
-    }
-    Value::Object(map)
+    let pairs = raw.split('&').filter(|pair| !pair.is_empty());
+    let fields = pairs.map(|pair| pair.split_once('=').unwrap_or((pair, "")));
+    build_query_object(
+        fields
+            .map(|(k, v)| (pct_decode(k), pct_decode(v)))
+            .collect(),
+    )
 }
 
 fn pct_decode(s: &str) -> String {
@@ -493,21 +492,11 @@ fn build_params_object(names: &[String], params: Vec<(String, String)>) -> Value
     Value::Object(map)
 }
 
+/// A name that comes more than once is a list, in a query and in a form.
 fn build_query_object(pairs: Vec<(String, String)>) -> Value {
     let mut map: Map<String, Value> = Map::new();
     for (k, v) in pairs {
-        match map.get_mut(&k) {
-            None => {
-                map.insert(k, Value::String(v));
-            }
-            Some(Value::Array(arr)) => {
-                arr.push(Value::String(v));
-            }
-            Some(prev) => {
-                let first = prev.take();
-                *prev = Value::Array(vec![first, Value::String(v)]);
-            }
-        }
+        insert_or_append(&mut map, k, Value::String(v));
     }
     Value::Object(map)
 }

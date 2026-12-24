@@ -46,7 +46,7 @@ connection:
   (SQLite `PRAGMA query_only`; Postgres `SET LOCAL transaction_read_only` in a
   savepoint that is rolled back after);
 - the block commits when its last entry ends, and rolls back when any step
-  fails (a step whose `onError` handles the failure does not fail the block).
+  fails (a step's `onError` runs first, inside the block, and its writes roll back with it).
 
 A block inside a block joins the outer one. Without a database the block runs
 as before: there is nothing to hold together.
