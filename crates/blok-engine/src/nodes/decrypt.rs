@@ -71,10 +71,7 @@ fn open_as<'a>(
     call: &Call<'_>,
 ) -> Result<(String, &'a str, bool), BlokError> {
     let failed = || call.fail("decrypt_failed", "The ciphertext could not be decrypted.");
-    let (kid, body) = ciphertext
-        .trim()
-        .split_once('.')
-        .ok_or_else(failed)?;
+    let (kid, body) = ciphertext.trim().split_once('.').ok_or_else(failed)?;
     let (key_text, current) = key_for(kid, call)?;
     let key = aes_key(key_text, call)?;
     let mut bytes = b64url_decode(body).ok_or_else(failed)?;
@@ -84,11 +81,7 @@ fn open_as<'a>(
     let mut sealed = bytes.split_off(aead::NONCE_LEN);
     let nonce = aead::Nonce::try_assume_unique_for_key(&bytes).map_err(|_| failed())?;
     let plain = key
-        .open_in_place(
-            nonce,
-            aead::Aad::from(aad.as_bytes()),
-            &mut sealed,
-        )
+        .open_in_place(nonce, aead::Aad::from(aad.as_bytes()), &mut sealed)
         .map_err(|_| failed())?;
     let plaintext = String::from_utf8(plain.to_vec()).map_err(|_| failed())?;
     Ok((plaintext, kid, current))
