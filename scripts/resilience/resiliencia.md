@@ -3,7 +3,7 @@
 Branch `claude/resiliencia-02f5b0`, base `ff4a70d4`. Testes em `crates/blok-cli/tests/resilience_*.rs`,
 harness em `crates/blok-cli/tests/resilience_common/mod.rs`, fixtures em
 `crates/blok-cli/tests/fixtures/resilience/`, script `scripts/resilience/run.sh <postgres|queue|signals|soak>`.
-Postgres privado (initdb novo a cada teste) na 55470; réplicas reais `blokctl serve --workers --studio`
+Postgres privado (initdb novo a cada teste) na 25470; réplicas reais `blokctl serve --workers --studio`
 nas portas 3170-3179. Build debug. Cópia deste arquivo no repo: `scripts/resilience/resiliencia.md`.
 
 ## Como provar as correções no `main` depois do merge
@@ -15,7 +15,7 @@ export PATH=/opt/homebrew/bin:$PATH   # initdb, pg_ctl (Postgres 17) e bun 1.4+
 export CARGO_TARGET_DIR=$HOME/.cache/blok-target/resiliencia CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_BUILD_JOBS=3
 ```
 
-Precisa das portas 55470 e 3170-3179 livres e de 8 GB livres no disco (o script recusa abaixo disso).
+Precisa das portas 25470 e 3170-3179 livres e de 8 GB livres no disco (o script recusa abaixo disso).
 Cada comando compila, copia os binários para `$CARGO_TARGET_DIR/resilience/`, roda e imprime as linhas
 `RESULT`; o log fica na mesma pasta. Corrigido = `test result: ok`.
 

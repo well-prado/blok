@@ -13,7 +13,7 @@ test=$(realpath "$2")
 work=$(mktemp -d)
 chmod 755 "$work"
 gvisor=/usr/local/lib/blok-gvisor
-port=55471
+port=25471 # below 32768: Linux lends the ports from there on to outgoing connections
 
 pg_bin=$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)
 as_pg() { setpriv --reuid=postgres --regid=postgres --clear-groups env LC_ALL=C "$@"; }
@@ -22,6 +22,7 @@ finish() {
   rm -rf /etc/containers/systemd/blok-ins_shop.container /var/lib/blok-agent/frozen/ins_shop
   as_pg "$pg_bin/pg_ctl" -D "$work/pg/data" -m immediate stop >/dev/null 2>&1 || true
   rm -rf "$work"
+  systemctl start podman-auto-update.timer 2>/dev/null || true
 }
 trap finish EXIT
 
@@ -29,6 +30,8 @@ if pgrep -f "blokctl edge --config" >/dev/null; then
   echo "An edge runs already: it would share the test's ports, and take some of its requests." >&2
   exit 1
 fi
+# Its prune deletes an image still without a name, as `podman import` makes one before it names it.
+systemctl stop podman-auto-update.timer podman-auto-update.service 2>/dev/null || true
 crates/blok-cloud-core/install-gvisor.sh "$gvisor"
 
 # The app's image: blokctl, bun, their libraries and the project of the resilience tests.
