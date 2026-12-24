@@ -113,6 +113,77 @@ async fn the_http_answer_carries_the_runs_headers_and_cookies() {
     );
 }
 
+/// BLOK-336: how long a session lasts may come from the run.
+#[tokio::test]
+async fn a_cookies_max_age_may_come_from_the_run() {
+    let answered = async |max_age: &str| {
+        let wf = workflow(&json!({ "cookies": {
+            "sid": { "value": "${signin.token}", "maxAge": max_age } } }));
+        let (engine, _) = EngineBuilder::new()
+            .node(login())
+            .workflow("workflows/login@1", wf.clone())
+            .build()
+            .unwrap();
+        let binding = http_binding("workflows/login@1", &wf, &BTreeMap::new())
+            .unwrap()
+            .unwrap();
+        let post = HttpRequest {
+            method: "POST".to_owned(),
+            body: json!({ "token": "t" }),
+            ..HttpRequest::default()
+        };
+        answer(&binding, &engine, &post, &AnswerOptions::default()).await
+    };
+    let from_run = Box::pin(answered("${signin.ttl}")).await;
+    assert_eq!(
+        from_run.headers[0].1,
+        "sid=t; Path=/; Max-Age=3600; HttpOnly; Secure; SameSite=Lax"
+    );
+    // Nothing to read: a cookie for the browser session.
+    let none = Box::pin(answered("${request.body.ttl}")).await;
+    assert_eq!(
+        none.headers[0].1,
+        "sid=t; Path=/; HttpOnly; Secure; SameSite=Lax"
+    );
+    // Not seconds: refused, never a cookie that lasts something else.
+    let bad = Box::pin(answered("${signin.user}")).await;
+    assert_eq!(bad.status, 500, "{}", bad.body);
+    assert!(bad.headers.is_empty(), "{:?}", bad.headers);
+}
+
+/// BLOK-334: a `fail` with a `field` names it in JSON as the body schema's 422 does.
+#[tokio::test]
+async fn a_refusal_that_names_a_field_answers_it_in_fields() {
+    let mut raw = serde_json::to_value(workflow(&json!({}))).unwrap();
+    raw["trigger"]["http"]["errors"] = json!({ "email_taken": 409, "closed": 409 });
+    raw["steps"] = json!([
+        { "fail": "email_taken", "message": "Taken.", "field": "email",
+          "if": "${request.body.email} == 'a@b.co'" },
+        { "fail": "closed", "message": "Closed." }
+    ]);
+    raw["result"] = json!({});
+    let wf: Workflow = serde_json::from_value(raw).unwrap();
+    let (engine, _) = EngineBuilder::new()
+        .workflow("workflows/login@1", wf.clone())
+        .build()
+        .unwrap();
+    let binding = http_binding("workflows/login@1", &wf, &BTreeMap::new())
+        .unwrap()
+        .unwrap();
+    let post = async |email: &str| {
+        let request = HttpRequest {
+            method: "POST".to_owned(),
+            body: json!({ "email": email }),
+            ..HttpRequest::default()
+        };
+        answer(&binding, &engine, &request, &AnswerOptions::default()).await
+    };
+    let taken = post("a@b.co").await;
+    assert_eq!(taken.status, 409);
+    assert_eq!(taken.body["fields"], json!({ "email": "Taken." }));
+    assert!(post("x@b.co").await.body.get("fields").is_none());
+}
+
 #[tokio::test]
 async fn a_route_may_answer_null_for_what_reads_nothing() {
     for (response, want) in [

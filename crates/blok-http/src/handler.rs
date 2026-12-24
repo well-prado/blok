@@ -91,6 +91,7 @@ impl HttpAnswer {
 }
 
 /// Resolved HTTP trigger binding for one workflow.
+#[allow(clippy::struct_excessive_bools)] // each is one part of the request the workflow reads
 #[derive(Debug, Clone)]
 pub struct HttpBinding {
     pub workflow_id: String,
@@ -117,6 +118,8 @@ pub struct HttpBinding {
     /// Whether the workflow reads `${request.ip}`: only then does the caller's address go into
     /// the run's input, which the journal stores (a route that never reads it keeps no IP).
     pub reads_ip: bool,
+    /// Whether the workflow reads `${request.path}`, the path this request asked for.
+    pub reads_path: bool,
     /// Whether the workflow reads `${request.rawBody}`: only then do the body's exact bytes go
     /// into the run's input, as text (a body that is not UTF-8 is refused with 400).
     pub reads_raw_body: bool,
@@ -304,6 +307,7 @@ pub fn http_binding(
             .as_ref()
             .and_then(|r| Some((r.page.clone()?, r.props.clone()))),
         reads_ip: reads_request(workflow, "request.ip"),
+        reads_path: reads_request(workflow, "request.path"),
         reads_raw_body: reads_request(workflow, "request.rawBody"),
         reads_raw_base64: reads_request(workflow, "request.rawBase64"),
         lines: http.lines.clone(),
@@ -687,7 +691,7 @@ async fn refused(
     inertia::server_render(ans, setup, log).await
 }
 
-/// The run's `request`, with the caller's address as `ip` and the body's bytes as `rawBody` when
+/// The run's `request`, with the caller's address as `ip`, the path asked for as `path` and the body's bytes as `rawBody` when
 /// they are known and the workflow reads them; a page route's also says which lazy props the
 /// visit asks for.
 pub(crate) fn payload(
@@ -701,6 +705,10 @@ pub(crate) fn payload(
     };
     if let (Some(ip), true) = (&options.remote_ip, binding.reads_ip) {
         map.insert("ip".to_owned(), Value::String(ip.clone()));
+    }
+    if let (Some(url), true) = (&options.url, binding.reads_path) {
+        let path = url.split_once('?').map_or(url.as_str(), |(path, _)| path);
+        map.insert("path".to_owned(), Value::String(path.to_owned()));
     }
     // `check_raw_body` refused a body that is not UTF-8 before the run.
     if let (Some(raw), true) = (&options.raw, binding.reads_raw_body) {
@@ -980,6 +988,10 @@ pub(crate) fn error_to_answer(
                 "node": err.node,
             }),
         );
+        // As a refused body names its fields: an Inertia form gets it as `errors.<field>`.
+        if let Some(field) = details().get("field").and_then(Value::as_str) {
+            answer.body["fields"] = json!({ field: err.message });
+        }
         // A fresh worker is up within milliseconds (ADR 0019): the caller may try again at once.
         if err.code == CODE_WORKER_LOST {
             answer
@@ -1044,8 +1056,9 @@ fn check_raw_body(binding: &HttpBinding, options: &AnswerOptions) -> Result<(), 
     ))
 }
 
-/// The request with its body checked against the route's `body` schema (form text typed, its
-/// defaults filled in); a body it refuses answers 422 with each field's problem in `fields`.
+/// The request with its body checked against the route's `body` schema (a form's text typed, its
+/// defaults filled in). JSON is checked as it came: in a form an empty input is no value, in an API
+/// `""` for a number is a mistake, and dropping it could turn "this amount" into "all of it"; a body it refuses answers 422 with each field's problem in `fields`.
 fn check_body(
     binding: &HttpBinding,
     request: &HttpRequest,
@@ -1058,7 +1071,9 @@ fn check_body(
         Value::Null => Value::Object(Map::new()),
         other => other.clone(),
     };
-    blok_domain::coerce_form_fields(&mut body, schema);
+    if inertia::from_form(request) {
+        blok_domain::coerce_form_fields(&mut body, schema);
+    }
     match blok_domain::validate_fields(schema, body) {
         Ok(body) => Ok(Some(HttpRequest {
             body,
@@ -1267,7 +1282,7 @@ async fn check_auth(
         _ => None,
     };
     if principal.is_none() {
-        principal = verify_credential(policy, engine, request)
+        principal = verify_credential(policy, engine, request, options.remote_ip.as_deref())
             .await
             .map_err(|why| unverified(binding, why))?;
     }
@@ -1334,6 +1349,7 @@ mod tests {
             body: None,
             page: None,
             reads_ip: false,
+            reads_path: false,
             reads_raw_body: false,
             reads_raw_base64: false,
             lines: None,
@@ -1455,6 +1471,60 @@ mod tests {
             panic!("a valid query was refused");
         };
         assert_eq!(checked.query, json!({ "status": "paid", "page": "1" }));
+    }
+
+    /// A refund with an empty amount once gave the whole sale back: the route read `""` as "no
+    /// amount" (BLOK-332).
+    #[test]
+    fn json_is_checked_as_it_came_and_only_a_form_is_typed_from_text() {
+        let mut route = binding();
+        route.body = Some(
+            serde_json::from_value(json!({ "type": "object", "properties": {
+                "amount": { "type": "integer", "minimum": 1 },
+                "tags": { "type": "array", "items": { "type": "string" } },
+            }}))
+            .unwrap(),
+        );
+        let request = |header: (&str, &str), body: &Value| HttpRequest {
+            method: "POST".to_owned(),
+            body: body.clone(),
+            query: json!({}),
+            params: json!({}),
+            headers: BTreeMap::from([(
+                header.0.to_owned(),
+                HeaderValue::Single(header.1.to_owned()),
+            )]),
+        };
+        let json_kind = ("content-type", "application/json");
+        for bad in [
+            json!(""),
+            json!("100"),
+            json!("0x64"),
+            json!([100]),
+            json!([]),
+        ] {
+            let body = json!({ "amount": bad });
+            let Err(refused) = check_body(&route, &request(json_kind, &body)) else {
+                panic!("{body} passed");
+            };
+            assert_eq!(refused.status, 422, "{body}");
+            assert!(refused.body["fields"]["amount"].is_string(), "{body}");
+        }
+        assert!(check_body(&route, &request(json_kind, &json!({ "tags": "a" }))).is_err());
+
+        for form in [
+            ("content-type", "application/x-www-form-urlencoded"),
+            ("content-type", "multipart/form-data; boundary=x"),
+            ("x-inertia", "true"),
+            ("precognition", "true"),
+        ] {
+            let typed = |body: Value| match check_body(&route, &request(form, &body)) {
+                Ok(Some(checked)) => checked.body,
+                _ => panic!("{form:?} refused {body}"),
+            };
+            assert_eq!(typed(json!({ "amount": "100" })), json!({ "amount": 100 }));
+            assert_eq!(typed(json!({ "amount": "" })), json!({}));
+        }
     }
 
     #[test]

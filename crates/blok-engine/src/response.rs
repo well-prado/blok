@@ -2,8 +2,8 @@
 //! trigger answers with: its headers, one `set-cookie` line per cookie, the Inertia `page` and
 //! the `redirect`.
 
-use blok_domain::response::{header_value_ok, is_local_path, is_location};
-use blok_domain::{BlokError, HttpResponse, Lookup, Scope, render_string};
+use blok_domain::response::{Cookie, MaxAge, header_value_ok, is_local_path, is_location};
+use blok_domain::{BlokError, HttpResponse, Lookup, Scope, render_json, render_string};
 use serde_json::{Map, Value};
 
 /// The answer's headers. A header or cookie whose template renders to nothing is left out;
@@ -27,7 +27,7 @@ fn headers(
     for (name, cookie) in &response.cookies {
         if let Some(value) = rendered(&cookie.value, scope, wf_id, name)? {
             let line = cookie
-                .line(name, &value)
+                .line(name, &value, max_age(cookie, scope, wf_id, name)?)
                 .map_err(|msg| BlokError::invalid_output(msg, wf_id))?;
             cookies.push(Value::String(line));
         }
@@ -36,6 +36,27 @@ fn headers(
         headers.insert("set-cookie".to_owned(), Value::Array(cookies));
     }
     Ok(headers)
+}
+
+/// The cookie's `Max-Age`; an error names the cookie.
+fn max_age(
+    cookie: &Cookie,
+    scope: &Scope,
+    wf_id: &str,
+    name: &str,
+) -> Result<Option<i64>, BlokError> {
+    let template = match &cookie.max_age {
+        None => return Ok(None),
+        Some(MaxAge::Seconds(age)) => return Ok(Some(*age)),
+        Some(MaxAge::From(template)) => template,
+    };
+    let Some(text) = rendered(template, scope, wf_id, name)? else {
+        return Ok(None);
+    };
+    text.parse::<i64>().map(Some).map_err(|_| {
+        let msg = format!("Cookie \"{name}\" got a maxAge that is not whole seconds.");
+        BlokError::invalid_output(msg, wf_id)
+    })
 }
 
 /// The `$http` fields: `headers`, and `page` and `redirect` when the route has them.
@@ -56,8 +77,13 @@ pub(crate) fn answer(
             http.insert("props".to_owned(), props);
         }
     }
-    for (key, map) in [("share", &response.share), ("flash", &response.flash)] {
-        let values = values(map, scope, wf_id)?;
+    let share = present(response.share.iter(), |text| {
+        render_string(text, scope, wf_id)
+    })?;
+    let flash = present(response.flash.iter(), |value| {
+        render_json(value, scope, wf_id)
+    })?;
+    for (key, values) in [("share", share), ("flash", flash)] {
         if !values.is_empty() {
             http.insert(key.to_owned(), Value::Object(values));
         }
@@ -82,15 +108,7 @@ pub(crate) fn answer(
     if response.clear_history {
         http.insert("clearHistory".to_owned(), Value::Bool(true));
     }
-    if let Some(template) = &response.status
-        && let Some(text) = rendered(template, scope, wf_id, "status")?
-    {
-        let status = text.parse::<u16>().ok();
-        let Some(status) = status.filter(|s| (200..=599).contains(s)) else {
-            let msg =
-                format!("\"status\" rendered \"{text}\", which is no status from 200 to 599.");
-            return Err(BlokError::invalid_output(msg, wf_id));
-        };
+    if let Some(status) = status(response, scope, wf_id)? {
         http.insert("status".to_owned(), Value::from(status));
     }
     if let Some(wait) = &response.wait
@@ -112,16 +130,31 @@ pub(crate) fn answer(
     Ok(http)
 }
 
+/// The status `"status"` rendered, when it rendered one.
+fn status(response: &HttpResponse, scope: &Scope, wf_id: &str) -> Result<Option<u16>, BlokError> {
+    let Some(template) = &response.status else {
+        return Ok(None);
+    };
+    let Some(text) = rendered(template, scope, wf_id, "status")? else {
+        return Ok(None);
+    };
+    let status = text.parse::<u16>().ok();
+    if let Some(status) = status.filter(|s| (200..=599).contains(s)) {
+        return Ok(Some(status));
+    }
+    let msg = format!("\"status\" rendered \"{text}\", which is no status from 200 to 599.");
+    Err(BlokError::invalid_output(msg, wf_id))
+}
+
 /// The values of `share` or `flash`: any JSON a template renders, nothing for what renders to
 /// nothing.
-fn values(
-    map: &std::collections::BTreeMap<String, String>,
-    scope: &Scope,
-    wf_id: &str,
+fn present<'a, T: 'a>(
+    map: impl Iterator<Item = (&'a String, &'a T)>,
+    render: impl Fn(&T) -> Result<Lookup, BlokError>,
 ) -> Result<Map<String, Value>, BlokError> {
     let mut out = Map::new();
     for (name, template) in map {
-        if let Lookup::Present(value) = render_string(template, scope, wf_id)?
+        if let Lookup::Present(value) = render(template)?
             && !value.is_null()
         {
             out.insert(name.clone(), value);

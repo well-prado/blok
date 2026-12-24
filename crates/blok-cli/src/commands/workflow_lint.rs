@@ -8,9 +8,9 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use blok_domain::{BlokError, ErrorCategory, HttpMethod, Workflow};
+use blok_domain::{BlokError, ErrorCategory, HttpMethod, Workflow, route_params};
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::project::load_project_units;
 
@@ -149,7 +149,10 @@ fn copy_key(wf: &Workflow) -> Option<String> {
     for key in ["method", "path", "aliases"] {
         http.as_object_mut()?.remove(key);
     }
-    Some(Value::to_string(&value))
+    // An alias names the same parameters as its trigger's path, so a route with others needs a
+    // workflow of its own.
+    let path = &wf.trigger.as_ref()?.http.as_ref()?.path;
+    Some(format!("{:?} {value}", route_params(path)))
 }
 
 fn render(findings: &[WorkflowFinding], total: usize) -> String {
@@ -177,7 +180,7 @@ fn render(findings: &[WorkflowFinding], total: usize) -> String {
 mod tests {
     use super::*;
 
-    fn wf(name: &str, path: &str, extra: &Value) -> (String, Workflow) {
+    fn wf(name: &str, path: &str, extra: &serde_json::Value) -> (String, Workflow) {
         let mut whole = json!({
             "name": name,
             "description": "Lists the orders of the shop.",
@@ -217,6 +220,17 @@ mod tests {
         assert_eq!(
             codes(&[first, copy, other]),
             [("workflows/orders/list-old@1".to_owned(), "copied_workflow")]
+        );
+    }
+
+    #[test]
+    fn a_route_with_other_parameters_is_no_copy_an_alias_could_replace() {
+        let by_org = wf("teams/list", "/orgs/:org/teams", &json!({}));
+        let by_user = wf("teams/of-user", "/users/:user/teams", &json!({}));
+        let same = wf("teams/old", "/v1/:org/teams", &json!({}));
+        assert_eq!(
+            codes(&[by_org, by_user, same]),
+            [("workflows/teams/old@1".to_owned(), "copied_workflow")]
         );
     }
 

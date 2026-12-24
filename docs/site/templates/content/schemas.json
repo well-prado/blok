@@ -2137,8 +2137,16 @@
                     "type": "boolean"
                   },
                   "maxAge": {
-                    "description": "Seconds; 0 deletes the cookie, none makes it last the browser session.",
-                    "type": "integer"
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "pattern": "\\$\\{",
+                        "type": "string"
+                      }
+                    ],
+                    "description": "Seconds, or a ${} template of them (${org.sessionSeconds}); 0 deletes the cookie, none (or a template that renders to nothing) makes it last the browser session."
                   },
                   "path": {
                     "description": "The cookie's path (/ when absent).",
@@ -2176,10 +2184,8 @@
               "type": "boolean"
             },
             "flash": {
-              "additionalProperties": {
-                "type": "string"
-              },
-              "description": "One-shot messages for the next page (${} templates), in its page object's flash.",
+              "additionalProperties": {},
+              "description": "One-shot values for the next page (${} templates, also inside an object or a list), in its page object's flash.",
               "type": "object"
             },
             "headers": {
@@ -2537,6 +2543,10 @@
                               },
                               "type": "array"
                             },
+                            "ip": {
+                              "description": "The node also gets the caller's address, as { credential, ip }: the one ${request.ip} reads. When the host cannot tell it, the call answers 503 instead of asking the node without it.",
+                              "type": "boolean"
+                            },
                             "node": {
                               "description": "The node's id.",
                               "type": "string"
@@ -2554,7 +2564,7 @@
                   "type": "object"
                 },
                 "body": {
-                  "description": "The request body's schema, or { \"$ref\": \"../../../schemas/<name>.json\" }: a form's text becomes the integer, number or boolean its property declares (an empty input for a field that is not text counts as left out), its defaults fill what the body left out, and a body it refuses answers 422 invalid_request with an error per field (a page app's form goes back with them as errors.<field>). A JSON Schema: BLOK reads type, properties, required, items, enum, additionalProperties, anyOf, oneOf, allOf, description, default, format, pattern, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems and maxItems, and a $ref to a file under the project's schemas/ folder.",
+                  "description": "The request body's schema, or { \"$ref\": \"../../../schemas/<name>.json\" }: the text of a form (a form post, an Inertia visit) becomes the integer, number or boolean its property declares, and an empty input for a field that is not text counts as left out (null when the field takes null); JSON from any other client is checked as it came, so \"\" or \"100\" for an integer is refused. Its defaults fill what the body left out, and a body it refuses answers 422 invalid_request with an error per field (a page app's form goes back with them as errors.<field>). A JSON Schema: BLOK reads type, properties, required, items, enum, additionalProperties, anyOf, oneOf, allOf, description, default, format, pattern, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems and maxItems, and a $ref to a file under the project's schemas/ folder.",
                   "type": "object"
                 },
                 "cors": {
@@ -2977,6 +2987,10 @@
                                 "type": "string"
                               },
                               "type": "array"
+                            },
+                            "ip": {
+                              "description": "The node also gets the caller's address, as { credential, ip }: the one ${request.ip} reads. When the host cannot tell it, the call answers 503 instead of asking the node without it.",
+                              "type": "boolean"
                             },
                             "node": {
                               "description": "The node's id.",

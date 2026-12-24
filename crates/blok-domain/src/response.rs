@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -25,9 +26,10 @@ pub struct HttpResponse {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub share: BTreeMap<String, String>,
     /// One-shot messages for the next page the browser renders (`{ "success": "Saved." }`),
-    /// `${}` templates; they ride a signed cookie into that page object's `flash`.
+    /// `${}` templates, also inside an object or a list (the values a form was sent with); they
+    /// ride a signed cookie into that page object's `flash`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub flash: BTreeMap<String, String>,
+    pub flash: BTreeMap<String, Value>,
     /// A path on this site to send the browser to instead (a `${}` template; one that renders to
     /// nothing redirects nowhere): 302, or 303 after PUT, PATCH or DELETE.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -156,7 +158,7 @@ pub struct Cookie {
     pub value: String,
     /// Seconds; 0 deletes the cookie, none makes it last the browser session.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_age: Option<i64>,
+    pub max_age: Option<MaxAge>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -167,6 +169,15 @@ pub struct Cookie {
     pub secure: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub same_site: Option<SameSite>,
+}
+
+/// How long a cookie lasts, in seconds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum MaxAge {
+    Seconds(i64),
+    /// A `${}` template; one that renders to nothing sets no `Max-Age`.
+    From(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -186,14 +197,17 @@ impl Cookie {
         if !attr_ok(&self.path) || !attr_ok(&self.domain) {
             return Some("its path and domain cannot hold \";\" or control characters");
         }
+        if matches!(&self.max_age, Some(MaxAge::From(t)) if !t.contains("${")) {
+            return Some("its maxAge is text; give whole seconds, or a ${} template of them");
+        }
         if self.same_site == Some(SameSite::None) && self.secure == Some(false) {
             return Some("sameSite \"None\" needs secure");
         }
         None
     }
 
-    /// The `Set-Cookie` line for this cookie with its rendered value.
-    pub fn line(&self, name: &str, value: &str) -> Result<String, String> {
+    /// The `Set-Cookie` line for this cookie with its rendered value and `Max-Age`.
+    pub fn line(&self, name: &str, value: &str, max_age: Option<i64>) -> Result<String, String> {
         if !value.bytes().all(cookie_octet) {
             return Err(format!(
                 "Cookie \"{name}\" has a character a cookie value cannot carry (a space, quote, comma, semicolon, backslash or control character)."
@@ -204,7 +218,7 @@ impl Cookie {
         if let Some(domain) = &self.domain {
             parts.push(format!("Domain={domain}"));
         }
-        if let Some(age) = self.max_age {
+        if let Some(age) = max_age {
             parts.push(format!("Max-Age={age}"));
         }
         if self.http_only != Some(false) {
@@ -268,17 +282,17 @@ mod tests {
     fn a_cookie_is_safe_by_default_and_refuses_what_could_split_it() {
         let plain = cookie(r#"{ "value": "x" }"#);
         assert_eq!(
-            plain.line("sid", "a.b-c_d"),
+            plain.line("sid", "a.b-c_d", None),
             Ok("sid=a.b-c_d; Path=/; HttpOnly; Secure; SameSite=Lax".to_owned())
         );
         let gone =
             cookie(r#"{ "value": "x", "maxAge": 0, "httpOnly": false, "sameSite": "Strict" }"#);
         assert_eq!(
-            gone.line("sid", ""),
+            gone.line("sid", "", Some(0)),
             Ok("sid=; Path=/; Max-Age=0; Secure; SameSite=Strict".to_owned())
         );
         for bad in ["a b", "a;b", "a\r\nSet-Cookie: x=y", "a,b", "\"a\""] {
-            assert!(plain.line("sid", bad).is_err(), "{bad:?}");
+            assert!(plain.line("sid", bad, None).is_err(), "{bad:?}");
         }
         assert!(
             cookie(r#"{ "value": "x", "sameSite": "None", "secure": false }"#)
@@ -289,6 +303,15 @@ mod tests {
             cookie(r#"{ "value": "x", "path": "/; Domain=evil" }"#)
                 .problem()
                 .is_some()
+        );
+        assert!(
+            cookie(r#"{ "value": "x", "maxAge": "3600" }"#)
+                .problem()
+                .is_some()
+        );
+        assert_eq!(
+            cookie(r#"{ "value": "x", "maxAge": "${org.ttl}" }"#).problem(),
+            None
         );
         assert!(serde_json::from_str::<Cookie>(r#"{ "value": "x", "maxage": 1 }"#).is_err());
         assert!(is_token("X-Request-Id") && !is_token("bad name") && !is_token(""));

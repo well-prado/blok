@@ -192,6 +192,34 @@ fn a_verify_node_takes_the_headers_the_trigger_names() {
     }
 }
 
+/// BLOK-335: a check that asks for the caller's address has an input that takes it.
+#[test]
+fn a_verify_node_takes_the_callers_address_when_the_trigger_asks() {
+    let mut contracts = contracts();
+    let mut doors = serde_json::to_value(&contracts["k/verify@1"]).unwrap();
+    doors["id"] = json!("k/doors@1");
+    doors["input"]["properties"]["ip"] = json!({ "type": "string" });
+    contracts.insert("k/doors@1".into(), serde_json::from_value(doors).unwrap());
+    let verify = |node: &str| {
+        let verify = json!({ "node": node, "ip": true });
+        let wf = workflow(json!({
+            "name": "route",
+            "trigger": { "http": { "method": "GET", "path": "/r",
+                "auth": { "mode": "optional", "verify": verify } } },
+            "steps": [{ "name": "s", "node": "a/exact@1", "inputs": {} }]
+        }));
+        let written = serde_json::to_value(&wf).unwrap();
+        assert_eq!(written["trigger"]["http"]["auth"]["verify"], verify);
+        check_workflows(&[("workflows/route@1".to_owned(), wf)], &contracts).0
+    };
+    assert_eq!(verify("k/doors@1"), Vec::<String>::new());
+    let problems = verify("k/verify@1");
+    assert!(
+        problems.len() == 1 && problems[0].contains("{ credential, ip }"),
+        "{problems:?}"
+    );
+}
+
 /// BLOK-303: `auth.header` names a header of its own, whose credential a node checks.
 #[test]
 fn a_credential_header_is_checked_by_a_node_and_is_a_header_name() {

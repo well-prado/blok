@@ -181,3 +181,38 @@ async fn a_called_workflow_reads_the_address_of_the_routes_caller() {
     let why = refused(route, json!({ "ip": "${request.params.id}" }));
     assert!(why.contains("reads ${request.params}"), "{why}");
 }
+
+/// BLOK-337: a route with aliases or a `*` reads which path was asked for, without its query.
+#[tokio::test]
+async fn a_workflow_reads_the_path_it_was_asked_by() {
+    let echo: NodeContract = serde_json::from_value(json!({
+        "id": "test/echo@1", "output": { "type": "object" },
+        "input": { "type": "object", "properties": { "ip": { "type": "string" } } }
+    }))
+    .unwrap();
+    let wf: Workflow = serde_json::from_value(json!({
+        "name": "who",
+        "trigger": { "http": { "method": "GET", "path": "/v1/orders/:id",
+            "aliases": [{ "path": "/old/:id" }] } },
+        "steps": [{ "name": "s", "node": "test/echo@1", "inputs": { "ip": "${request.path}" } }],
+        "result": "${s}"
+    }))
+    .unwrap();
+    let (engine, _) = EngineBuilder::new()
+        .node(Arc::new(Echo(echo)))
+        .workflow(WHO, wf.clone())
+        .build()
+        .unwrap();
+    let binding = http_binding(WHO, &wf, &BTreeMap::new()).unwrap().unwrap();
+    let app = build_http_router(vec![binding], &Arc::new(engine), &AxumHttpConfig::default());
+    for (uri, path) in [
+        ("/v1/orders/7?page=2", "/v1/orders/7"),
+        ("/old/a%20b", "/old/a%20b"),
+    ] {
+        let req = Request::builder().uri(uri).body(Body::empty()).unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        let seen: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(seen, json!({ "ip": path }));
+    }
+}
