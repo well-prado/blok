@@ -90,6 +90,7 @@ fn case() -> Value {
             "connections": connections("Replaces the file's connection of the same handle for this case."),
             "setup": statements("Statements run just before this case, after the cases above it."),
             "now": string("Replaces the file's now for this case."),
+            "cursor": { "description": "The ctx.cursor a stream's source starts from (null when absent)." },
             "expect": expectation()
         }),
         &["name"],
@@ -111,7 +112,8 @@ fn expectation() -> Value {
         json!({
             "output": { "description": "The output, matched as a subset: objects may hold more keys; arrays and scalars must be equal." },
             "error": string("A code the contract declares: the call must fail with it."),
-            "sql": { "type": "array", "items": check, "description": "Queries run after the case." }
+            "sql": { "type": "array", "items": check, "description": "Queries run after the case." },
+            "delivered": { "type": "array", "description": "What a stream's source handed to ctx.deliver, in order, each message matched as a subset." }
         }),
         &[],
     )

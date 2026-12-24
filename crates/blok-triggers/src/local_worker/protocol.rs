@@ -1,6 +1,7 @@
 //! The lines the host writes to a worker and the frames it reads back (ADR 0019, ADR 0025).
 
 use blok_domain::{BlokError, ErrorCategory, KV_READ};
+use blok_engine::streams_source::{CODE_SOURCE_LOST, SourceMessage};
 use blok_engine::{
     CODE_KV_INVALID, CODE_KV_NOT_A_NUMBER, CODE_KV_UNAVAILABLE, CODE_SQL_BUSY,
     CODE_SQL_EXPECT_FAILED, KV_EFFECT, KvOp, NodeContext, ResolvedConnections, SqlResult,
@@ -60,6 +61,9 @@ pub(super) struct WorkerCtx<'a> {
     /// The run's W3C `traceparent` (`NodeContext::traceparent`): a handler that calls another
     /// service sends it, so that service joins the run's trace (ADR 0031).
     pub traceparent: Option<&'a str>,
+    /// Where a stream's source left off (`stream.source`, ADR 0061); absent for any other call.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<&'a Value>,
     /// Now in unix ms: the bench's fixed instant (`NodeContext::now_ms`), else the host clock.
     /// A handler reads `ctx.now` instead of its language's clock so a test can fix the time.
     pub now: u64,
@@ -79,6 +83,7 @@ impl<'a> WorkerCtx<'a> {
             attempt: ctx.attempt,
             step_starts: ctx.step_starts,
             traceparent: ctx.traceparent.as_deref(),
+            cursor: ctx.source.as_ref().map(|feed| &feed.cursor),
             now: ctx.now_ms.unwrap_or_else(host_now_ms),
         }
     }
@@ -145,6 +150,10 @@ pub(super) struct WorkerResponse {
     pub fresh: bool,
     pub channel: Option<String>,
     pub payload: Option<Value>,
+    /// A `deliver` call's messages and the cursor past them (ADR 0061).
+    #[serde(default)]
+    pub messages: Vec<SourceMessage>,
+    pub cursor: Option<Value>,
     /// In the probe's answer: `"calls"` when the worker takes more requests only at their calls.
     pub yields: Option<String>,
 }
@@ -374,6 +383,9 @@ pub(super) async fn answer_call(frame: &WorkerResponse, ctx: &NodeContext, id: u
     if frame.call.as_deref() == Some("kv") {
         return answer_kv(frame, ctx, id).await;
     }
+    if frame.call.as_deref() == Some("deliver") {
+        return answer_deliver(frame, ctx, id).await;
+    }
     if frame.call.as_deref() != Some("sql") {
         let call = frame.call.as_deref().unwrap_or_default();
         let message = format!("The Blok host has no \"{call}\" call.");
@@ -438,6 +450,33 @@ async fn answer_kv(frame: &WorkerResponse, ctx: &NodeContext, id: u64) -> CallRe
             value,
         },
         Err(err) => CallReply::refused(id, kv_code(&err.code), err.message),
+    }
+}
+
+/// Answers a `deliver` call once the messages are stored: only then may the node tell its broker.
+async fn answer_deliver(frame: &WorkerResponse, ctx: &NodeContext, id: u64) -> CallReply {
+    let Some(feed) = &ctx.source else {
+        let message = format!(
+            "ctx.deliver only works in a node that a `stream` trigger names as its \"source\"; {} was called another way.",
+            ctx.contract.id
+        );
+        return CallReply::refused(id, "capability_denied", message);
+    };
+    match feed
+        .sink
+        .deliver(&frame.messages, frame.cursor.as_ref())
+        .await
+    {
+        Ok(stored) => CallReply::Kv {
+            id,
+            ok: true,
+            value: Value::from(stored),
+        },
+        Err(err) if err.code == CODE_SOURCE_LOST => {
+            CallReply::refused(id, CODE_SOURCE_LOST, err.message)
+        }
+        Err(err) if err.retryable => CallReply::refused(id, CODE_SQL_BUSY, err.message),
+        Err(err) => CallReply::refused(id, "deliver_failed", err.message),
     }
 }
 

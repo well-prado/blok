@@ -82,9 +82,22 @@ pub struct FaultReport {
     pub outcomes: Vec<FaultOutcome>,
 }
 
+/// The clean status of a run the journal does not hold: its workflow is not durable.
+const NOT_JOURNALED: &str = "not started";
+
 impl FaultReport {
     pub fn ok(&self) -> bool {
-        self.outcomes.iter().all(|o| o.problems.is_empty())
+        self.clean_ok() && self.outcomes.iter().all(|o| o.problems.is_empty())
+    }
+
+    /// Whether the run with no fault ended well, or stopped at its wait for a signal. When it did
+    /// not, no plan ran: a run that fails by itself says nothing about a fault.
+    pub fn clean_ok(&self) -> bool {
+        match self.clean_status.as_str() {
+            "completed" | "waiting" => true,
+            NOT_JOURNALED => self.clean_error.is_none(),
+            _ => false,
+        }
     }
 }
 
@@ -310,7 +323,8 @@ fn in_undo(options: &CallOptions) -> bool {
 }
 
 /// Runs `workflow` with `input` cleanly, then under every fault plan its clean run allows, each as
-/// its own run (`<prefix>-<n>`), and reports what each found.
+/// its own run (`<prefix>-<n>`), and reports what each found. A clean run that fails ends the
+/// test there ([`FaultReport::clean_ok`]).
 pub async fn run_with_faults(
     kit: &FaultKit,
     engine: &Engine,
@@ -320,19 +334,33 @@ pub async fn run_with_faults(
 ) -> Result<FaultReport, BlokError> {
     kit.arm(None);
     let base_id = format!("{run_prefix}-clean");
-    drive(kit, engine, workflow, input, &base_id).await?;
+    let refused = drive(kit, engine, workflow, input, &base_id).await?;
     let base = kit.journal.get_run(&base_id).await?;
-    let steps = kit.state().reached;
-    let clean_error = base.as_ref().and_then(|run| run.error.clone());
+    let clean_error = match &base {
+        Some(run) => run.error.clone(),
+        None => refused.map(|err| format!("[{}] {}", err.code, err.message)),
+    };
     let (base_status, base_output) =
         base.map_or((None, None), |run| (Some(run.status), run.output));
+    let mut report = FaultReport {
+        workflow: workflow.to_owned(),
+        steps: kit.state().reached,
+        undos: 0,
+        clean_status: base_status
+            .map_or(NOT_JOURNALED, RunStatus::as_str)
+            .to_owned(),
+        clean_error,
+        outcomes: Vec::new(),
+    };
+    if !report.clean_ok() {
+        return Ok(report);
+    }
     // How many undo steps a failure of the last step unwinds.
-    kit.arm(Some(FaultPlan::Fail(steps.max(1))));
+    kit.arm(Some(FaultPlan::Fail(report.steps.max(1))));
     let undo_probe = format!("{run_prefix}-undos");
     drive(kit, engine, workflow, input, &undo_probe).await?;
-    let undos = kit.state().undos_reached;
-    let mut outcomes = Vec::new();
-    for (n, plan) in plans(steps, undos).into_iter().enumerate() {
+    report.undos = kit.state().undos_reached;
+    for (n, plan) in plans(report.steps, report.undos).into_iter().enumerate() {
         let run_id = format!("{run_prefix}-{n}");
         kit.arm(Some(plan));
         drive(kit, engine, workflow, input, &run_id).await?;
@@ -340,18 +368,10 @@ pub async fn run_with_faults(
             FaultPlan::Fail(_) | FaultPlan::UndoTwice(_) => None,
             _ => Some((base_status, base_output.clone())),
         };
-        outcomes.push(check(kit, engine, plan, &run_id, expected).await?);
+        let outcome = check(kit, engine, plan, &run_id, expected).await?;
+        report.outcomes.push(outcome);
     }
-    Ok(FaultReport {
-        workflow: workflow.to_owned(),
-        steps,
-        undos,
-        clean_status: base_status
-            .map_or("not started", RunStatus::as_str)
-            .to_owned(),
-        clean_error,
-        outcomes,
-    })
+    Ok(report)
 }
 
 fn plans(steps: usize, undos: usize) -> Vec<FaultPlan> {
@@ -370,34 +390,34 @@ fn plans(steps: usize, undos: usize) -> Vec<FaultPlan> {
 }
 
 /// Starts the run, then resumes it as claims would until it ends: past a crashed holder's or a
-/// thief's lease, and past each time wait. A run waiting for a signal stops there.
+/// thief's lease, and past each time wait. A run waiting for a signal stops there. Returns the first call's error, the only trace
+/// of a run that is not journaled.
 async fn drive(
     kit: &FaultKit,
     engine: &Engine,
     workflow: &str,
     input: &Value,
     run_id: &str,
-) -> Result<(), BlokError> {
+) -> Result<Option<BlokError>, BlokError> {
     let options = CallOptions {
         run_id: Some(run_id.to_owned()),
         auth: kit.auth.clone(),
         ..CallOptions::default()
     };
-    drop(
-        engine
-            .call_with_options(workflow, input.clone(), options)
-            .await,
-    );
+    let refused = engine
+        .call_with_options(workflow, input.clone(), options)
+        .await
+        .err();
     for _ in 0..50 {
         let Some(run) = kit.journal.get_run(run_id).await? else {
-            return Ok(());
+            return Ok(refused);
         };
         let open = matches!(
             run.status,
             RunStatus::Running | RunStatus::Waiting | RunStatus::Unwinding
         );
         if !open || (run.status == RunStatus::Waiting && run.lease.next_at_ms.is_none()) {
-            return Ok(());
+            return Ok(refused);
         }
         let due = run
             .lease
@@ -414,7 +434,7 @@ async fn drive(
             _ => {}
         }
     }
-    Ok(())
+    Ok(refused)
 }
 
 /// The output's shape (keys and value types, not values): a fresh id or a timestamp a step

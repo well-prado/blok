@@ -176,13 +176,22 @@ pub const DB_TOUCH: &str = "db.touch";
 /// `get` only, ADR 0050): like `db.read`, it changes nothing.
 pub const KV_READ: &str = "kv.read";
 
+/// The effect of a node that listens to a broker for a stream (`trigger.stream.source`, ADR 0061):
+/// it gets `ctx.deliver`, runs outside any run, and is never a step.
+pub const STREAM_SOURCE: &str = "stream.source";
+
 impl NodeContract {
     /// Whether running this node can change something that must not be lost or repeated: any
-    /// effect but `db.read`, `kv.read` and `db.touch`.
+    /// effect but `db.read`, `kv.read` and `db.touch` (and `stream.source`, which is no step).
     pub fn changes_state(&self) -> bool {
         self.effects
             .iter()
-            .any(|effect| ![DB_READ, KV_READ, DB_TOUCH].contains(&effect.as_str()))
+            .any(|e| ![DB_READ, KV_READ, DB_TOUCH, STREAM_SOURCE].contains(&e.as_str()))
+    }
+
+    /// Whether it listens to a broker for a stream (`stream.source`).
+    pub fn is_stream_source(&self) -> bool {
+        self.effects.iter().any(|e| e == STREAM_SOURCE)
     }
 
     /// Whether its `ctx.sql` may write the project database (`db` or `db.touch`).

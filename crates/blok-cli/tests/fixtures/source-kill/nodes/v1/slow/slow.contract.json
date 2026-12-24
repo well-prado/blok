@@ -1,0 +1,19 @@
+{
+  "id": "stream/slow@1",
+  "description": "Records that it ran for a stream record (one row per delivery), then takes 25 ms, so a test can kill the server in the middle of a stream.",
+  "effects": ["db"],
+  "errors": [],
+  "reuse": { "checked": ["db/write@1"], "why": "A test fixture that counts deliveries and is slow on purpose." },
+  "input": {
+    "type": "object",
+    "properties": { "offset": { "type": "integer" }, "n": { "type": "integer" } },
+    "required": ["offset", "n"],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": { "ok": { "type": "boolean" } },
+    "required": ["ok"],
+    "additionalProperties": false
+  }
+}

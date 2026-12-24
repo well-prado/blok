@@ -256,6 +256,24 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
         ],
         postgres: &[],
     },
+    Migration {
+        version: 21,
+        name: "stream_sources",
+        // BLOK-264 (ADR 0061): who listens to a broker for a stream, and where it is in it. The
+        // cursor moves in the transaction that stores the messages.
+        statements: &["CREATE TABLE IF NOT EXISTS blok_stream_sources (
+                stream TEXT PRIMARY KEY,
+                node TEXT NOT NULL,
+                cursor_json TEXT,
+                delivered BIGINT NOT NULL DEFAULT 0,
+                owner TEXT,
+                lease_until_ms BIGINT,
+                attempts BIGINT NOT NULL DEFAULT 0,
+                last_error_json TEXT,
+                updated_at_ms BIGINT NOT NULL
+            )"],
+        postgres: &[],
+    },
 ];
 
 /// Version 19 (BLOK-242), on Postgres: two index entries a run wrote for nothing. What looks for

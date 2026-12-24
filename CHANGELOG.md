@@ -11,8 +11,19 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **A workflow for each message of RabbitMQ, Kafka or MQTT (BLOK-264, ADR 0061).** A `stream` trigger takes a `source`: a
+  node that listens to a broker (`rabbitmq/listen@1`, `kafka/listen@1`, `mqtt/listen@1` in the catalog, or your own with
+  the effect `stream.source` and `ctx.deliver`). Each message is stored in the project database before the broker is
+  acknowledged and then runs like any record of the stream, so a `kill -9` in the middle loses and skips none. An app with
+  a source must stay running.
+
 ### Fixed
 
+- **`blokctl test --faults` sees the app's connections (BLOK-265).** It uses the `connections` and `setup` of the workflow's
+  `<name>.test.json`. A clean run that fails now fails the command with its reason and runs no fault plan, instead of
+  printing plans as `ok` that never reached the step.
 - **A message refused with a 429 is sent on the retry (BLOK-259).** A node whose service takes no idempotency key sends
   only when `ctx.stepStarts` is 1, and a refused call counted as a start, so a durable run gave up on a send that never
   happened. The contract's new `"nothingDone": ["rate_limited"]` names the errors that mean the call never acted: a start
@@ -20,6 +31,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Upgrade
 
+- A CI job that runs `blokctl test --faults` with an input whose clean run fails now fails: give it a good `--input` and
+  `--auth`, and put the connections in the workflow's test file.
 - A node of yours that checks `ctx.stepStarts` keeps counting every start until its contract lists `nothingDone`. List only
   errors that mean nothing was sent on every path that raises them, never one a second call of the same handler can raise.
 

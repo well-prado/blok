@@ -114,6 +114,7 @@ impl<'a> Next<'a> {
         ctx.step_starts = call.options.step_starts.max(1);
         ctx.sql = call.sql;
         ctx.kv = call.kv;
+        ctx.source = call.options.source;
         ctx.now_ms = call.options.now_ms;
         ctx.traceparent = crate::trace_context::current_segment().map(|seg| seg.header());
         match call.handler.run(call.input, &ctx).await {

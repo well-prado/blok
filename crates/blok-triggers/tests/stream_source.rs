@@ -1,0 +1,249 @@
+//! A stream fed by a node that listens to a broker (`trigger.stream.source`, ADR 0061): what it
+//! delivers is stored once with its cursor, only for the replica that holds the source, and it
+//! waits while the consumers are far behind. On `SQLite`, and on Postgres when
+//! `BLOK_TEST_POSTGRES_URL` names a server.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use blok_domain::{BlokError, ErrorCategory, JsonSchema, NodeContract, StreamSource, StreamStart};
+use blok_engine::streams::{fetch, join_group, list};
+use blok_engine::streams_source::{SourceMessage, claim_source, deliver, sweep_read};
+use blok_engine::{Engine, EngineBuilder, NodeContext, NodeHandler, SqlGateway};
+use blok_store_sql::SqlStore;
+use blok_triggers::{
+    LocalScriptNodeHandler, LocalWorkerKind, LocalWorkerPool, SourcePoll, SourceWorker,
+};
+use serde_json::{Value, json};
+
+fn contract() -> NodeContract {
+    let open = || JsonSchema::object(BTreeMap::new(), vec![]);
+    let mut c = NodeContract::new("t/listen@1", open(), open());
+    c.effects = vec![blok_domain::STREAM_SOURCE.to_owned()];
+    c.errors = vec!["upstream_unavailable".to_owned()];
+    c
+}
+
+fn message(n: u64) -> SourceMessage {
+    serde_json::from_value(json!({ "id": format!("m{n}"), "value": { "n": n } })).unwrap()
+}
+
+/// Delivers the batches it is given, one per call, and notes the cursor each call starts from.
+struct Broker {
+    contract: NodeContract,
+    batches: Mutex<Vec<Vec<SourceMessage>>>,
+    cursors: Mutex<Vec<Value>>,
+    down: Mutex<bool>,
+}
+
+#[async_trait]
+impl NodeHandler for Broker {
+    fn contract(&self) -> &NodeContract {
+        &self.contract
+    }
+
+    async fn run(&self, _: Value, ctx: &NodeContext) -> Result<Value, BlokError> {
+        let feed = ctx.source.as_ref().unwrap();
+        self.cursors.lock().unwrap().push(feed.cursor.clone());
+        if *self.down.lock().unwrap() {
+            let why = "no answer";
+            let err = BlokError::new(
+                "upstream_unavailable",
+                why,
+                "t/listen@1",
+                ErrorCategory::Dependency,
+            );
+            return Err(err);
+        }
+        let next = {
+            let mut batches = self.batches.lock().unwrap();
+            (!batches.is_empty()).then(|| batches.remove(0))
+        };
+        if let Some(batch) = next {
+            let last = json!({ "after": batch.last().map(|m| m.id.clone()) });
+            feed.sink.deliver(&batch, Some(&last)).await?;
+        }
+        Ok(json!({}))
+    }
+}
+
+fn broker(batches: Vec<Vec<SourceMessage>>) -> Arc<Broker> {
+    Arc::new(Broker {
+        contract: contract(),
+        batches: Mutex::new(batches),
+        cursors: Mutex::default(),
+        down: Mutex::new(false),
+    })
+}
+
+fn source() -> StreamSource {
+    serde_json::from_value(json!({ "node": "t/listen@1" })).unwrap()
+}
+
+fn engine(node: Arc<dyn NodeHandler>) -> Arc<Engine> {
+    Arc::new(EngineBuilder::new().node(node).build().unwrap().0)
+}
+
+fn worker(node: Arc<dyn NodeHandler>, db: &Arc<SqlStore>, id: &str) -> SourceWorker {
+    let db = Arc::clone(db) as Arc<dyn SqlGateway>;
+    let groups = vec!["g".to_owned()];
+    SourceWorker::new(engine(node), db, ("inbox".into(), 1, source()), groups, id)
+}
+
+async fn values(db: &SqlStore) -> Vec<Value> {
+    let found = fetch(db, ("inbox", 0), 0, 100).await.unwrap();
+    found.into_iter().map(|r| r.value["n"].clone()).collect()
+}
+
+async fn delivers_once_and_resumes(db: Arc<SqlStore>) {
+    // The broker sends m2 again, as after a crash between the store and the acknowledgement.
+    let node = broker(vec![
+        vec![message(1), message(2)],
+        vec![message(2), message(3)],
+    ]);
+    let one = worker(Arc::clone(&node) as Arc<dyn NodeHandler>, &db, "one");
+    one.start().await.unwrap();
+    for _ in 0..2 {
+        let polled = one.poll().await.unwrap();
+        assert!(matches!(polled, SourcePoll::Ended { delivered: 2 }));
+    }
+    assert_eq!(values(&db).await, [json!(1), json!(2), json!(3)]);
+
+    // Another replica waits while the first holds the source, then goes on from its cursor.
+    let two = worker(Arc::clone(&node) as Arc<dyn NodeHandler>, &db, "two");
+    two.start().await.unwrap();
+    assert!(matches!(two.poll().await.unwrap(), SourcePoll::NotHeld));
+    one.release().await.unwrap();
+    two.poll().await.unwrap();
+    assert_eq!(
+        *node.cursors.lock().unwrap(),
+        [
+            Value::Null,
+            json!({ "after": "m2" }),
+            json!({ "after": "m3" })
+        ]
+    );
+
+    // A delivery by the replica that lost the source stores nothing and moves no cursor.
+    let late = [message(9)];
+    let lost = deliver(db.as_ref(), ("inbox", "one"), (&late, None), 1).await;
+    assert_eq!(lost.unwrap_err().code, "source_lost");
+    assert_eq!(values(&db).await.len(), 3);
+
+    counts_failures(&db, &node, &two).await;
+}
+
+/// Failures are counted and shown, and a call that ends well clears them.
+async fn counts_failures(db: &Arc<SqlStore>, node: &Broker, two: &SourceWorker) {
+    *node.down.lock().unwrap() = true;
+    for n in 1..=2 {
+        let polled = two.poll().await.unwrap();
+        assert!(matches!(polled, SourcePoll::Failed { attempts, .. } if attempts == n));
+    }
+    let shown = list(db.as_ref()).await.unwrap().remove(0).source.unwrap();
+    assert_eq!((shown.attempts, shown.delivered), (2, 4));
+    assert_eq!(shown.last_error.unwrap()["code"], "upstream_unavailable");
+    *node.down.lock().unwrap() = false;
+    two.poll().await.unwrap();
+    let shown = list(db.as_ref()).await.unwrap().remove(0).source.unwrap();
+    assert_eq!((shown.attempts, shown.last_error), (0, None));
+}
+
+#[tokio::test]
+async fn what_a_source_delivers_is_stored_once_with_its_cursor() {
+    delivers_once_and_resumes(Arc::new(SqlStore::in_memory_sqlite().await.unwrap())).await;
+}
+
+#[tokio::test]
+async fn what_a_source_delivers_is_stored_once_on_postgres() {
+    let Ok(admin) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let name = format!("stream_source_{}", std::process::id());
+    let scratch = blok_store_sql::ScratchDatabase::create(&admin, &name)
+        .await
+        .unwrap();
+    let db = Arc::new(SqlStore::connect(scratch.url()).await.unwrap());
+    delivers_once_and_resumes(db).await;
+    scratch.drop_database().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_source_waits_while_its_consumers_are_far_behind() {
+    let db = Arc::new(SqlStore::in_memory_sqlite().await.unwrap());
+    let node = broker(vec![vec![message(1), message(2)], vec![message(3)]]);
+    let one = worker(node, &db, "one").with_limits(20_000, 2);
+    one.start().await.unwrap();
+    join_group(db.as_ref(), ("inbox", "g"), 1, StreamStart::Earliest, 1)
+        .await
+        .unwrap();
+    one.poll().await.unwrap();
+    let held = tokio::time::timeout(Duration::from_millis(700), one.poll()).await;
+    assert!(held.is_err(), "two records are unread and two is the limit");
+    assert_eq!(values(&db).await.len(), 2);
+}
+
+#[tokio::test]
+async fn only_what_every_group_ran_is_swept() {
+    let db = Arc::new(SqlStore::in_memory_sqlite().await.unwrap());
+    let node = broker(vec![vec![message(1), message(2), message(3)]]);
+    let one = worker(node, &db, "one");
+    one.start().await.unwrap();
+    join_group(db.as_ref(), ("inbox", "g"), 1, StreamStart::Earliest, 1)
+        .await
+        .unwrap();
+    one.poll().await.unwrap();
+    let groups = ["g".to_owned()];
+    let all = u64::MAX / 4;
+    let swept = sweep_read(db.as_ref(), "inbox", &groups, all).await;
+    assert_eq!(swept.unwrap(), 0, "nothing has run yet");
+    let moved = "UPDATE blok_stream_offsets SET next_offset = 2";
+    let statement = serde_json::from_value(json!({ "sql": moved })).unwrap();
+    db.run(&[statement]).await.unwrap();
+    let swept = sweep_read(db.as_ref(), "inbox", &groups, all).await;
+    assert_eq!(swept.unwrap(), 2);
+    assert_eq!(values(&db).await, [json!(3)]);
+}
+
+/// JavaScript and Python handlers get `ctx.deliver` and `ctx.cursor`; a call that is not a
+/// source's is refused.
+#[tokio::test]
+async fn handlers_deliver_through_ctx() {
+    const JS: &str = r#"export default async (input, ctx) => ({ stored:
+        await ctx.deliver([{ id: "a", key: "k\u0000", value: { n: 1 } }, { id: "b", orderBy: "p0", value: { n: 2 } }], { at: (ctx.cursor?.at ?? 0) + 1 }) });"#;
+    const PY: &str = r#"
+def execute(input, ctx):
+    at = (ctx.get("cursor") or {}).get("at", 0)
+    return {"stored": ctx["deliver"]([{"id": "c", "value": {"n": 3}}], {"at": at + 1})}
+"#;
+    let dir = std::env::temp_dir().join(format!("blok-source-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = Arc::new(SqlStore::in_memory_sqlite().await.unwrap());
+    let pool = Arc::new(LocalWorkerPool::new());
+    for (kind, file, body) in [
+        (LocalWorkerKind::NodeJs, "a.mjs", JS),
+        (LocalWorkerKind::Bun, "b.mjs", JS),
+        (LocalWorkerKind::Python3, "c.py", PY),
+    ] {
+        let path = dir.join(file);
+        std::fs::write(&path, body).unwrap();
+        let launch = Arc::new(kind.launch());
+        let handler = LocalScriptNodeHandler::new(contract(), launch, path, Arc::clone(&pool));
+        let node = Arc::new(handler) as Arc<dyn NodeHandler>;
+        let refused = engine(Arc::clone(&node))
+            .call("t/listen@1", json!({}))
+            .await;
+        assert!(refused.unwrap_err().message.contains("source"));
+        let one = worker(node, &db, "one");
+        one.start().await.unwrap();
+        let polled = one.poll().await.unwrap();
+        assert!(matches!(polled, SourcePoll::Ended { .. }), "{polled:?}");
+    }
+    assert_eq!(values(&db).await, [json!(1), json!(2), json!(3)]);
+    let held = claim_source(db.as_ref(), ("inbox", "one"), 1, 1).await;
+    assert_eq!(held.unwrap().unwrap().cursor, json!({ "at": 3 }));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

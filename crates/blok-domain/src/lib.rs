@@ -37,7 +37,7 @@ pub use checker::{
 };
 pub use contract::{
     AuthMode, AuthPolicy, ConnectionRequirement, DB_READ, DB_TOUCH, KV_READ, NodeContract,
-    NodeProof, NodeUses, PROVERS, Principal, Span, UnitKind,
+    NodeProof, NodeUses, PROVERS, Principal, STREAM_SOURCE, Span, UnitKind,
 };
 pub use cron::{Schedule, ScheduleError, next_run, parse_schedule, parse_time_zone};
 pub use error::{
@@ -59,8 +59,8 @@ pub use ids::{ErrorCode, Sha256Digest, StepName, UnitId};
 pub use ir::{
     Branch, CronTrigger, Entry, FailEntry, HttpAlias, HttpMethod, HttpTrigger, McpTrigger,
     OrderedInputs, QueueTrigger, SignatureConfig, SignatureEncoding, SignatureScheme, Step,
-    StreamRetention, StreamStart, StreamTrigger, TransactionEntry, Trigger, WaitEntry, WaitSpec,
-    Workflow, parse_duration_ms, parse_rfc3339_ms, tool_name, workflow_id,
+    StreamRetention, StreamSource, StreamStart, StreamTrigger, TransactionEntry, Trigger,
+    WaitEntry, WaitSpec, Workflow, parse_duration_ms, parse_rfc3339_ms, tool_name, workflow_id,
 };
 pub use property::{
     Answer, ErrorPolicy, NodeProperty, PropExpr, PropScope, Verdict, eval_bool, eval_property,

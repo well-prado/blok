@@ -8,6 +8,7 @@ use blok_domain::{BlokError, JsonSchema, NodeContract, Principal};
 use crate::kv::KvStore;
 use crate::plan::RunPlan;
 use crate::ports::{Fence, Logger, SqlGateway};
+use crate::streams_source::SourceFeed;
 use crate::tx::{OneCommit, TxBlock};
 
 /// Resolved credentials map scoped strictly to one step execution (`handle -> { field -> secret }`).
@@ -36,6 +37,9 @@ pub struct NodeContext {
     /// The host's key-value store, only for nodes whose contract declares `effects: ["kv"]`
     /// (`["kv.read"]`: `get` only; ADR 0050).
     pub kv: Option<Arc<dyn KvStore>>,
+    /// Where a node that listens to a broker hands its messages (`stream.source`, ADR 0061): only
+    /// while the host runs it as a stream's source.
+    pub source: Option<Arc<SourceFeed>>,
     /// The W3C `traceparent` of the run's execution (ADR 0031): a call to another service sends
     /// it, so that service's run joins this trace as a child. None outside a run.
     pub traceparent: Option<String>,
@@ -70,6 +74,7 @@ impl NodeContext {
             step_starts: 1,
             sql: None,
             kv: None,
+            source: None,
             traceparent: None,
             now_ms: None,
         }
@@ -124,6 +129,8 @@ pub struct CallOptions {
     /// The run's key (ADR 0022): starting a run on a key an unfinished run holds fails with
     /// `run_key_busy`.
     pub run_key: Option<String>,
+    /// Set for a stream's source (`Engine::call_source`): where it delivers.
+    pub source: Option<Arc<SourceFeed>>,
     /// The `transaction` block the call runs in, set by the engine (ADR 0027).
     pub transaction: Option<TxBlock>,
     /// A call of a node on its own (`blokctl test`) whose `ctx.sql` writes commit or roll back

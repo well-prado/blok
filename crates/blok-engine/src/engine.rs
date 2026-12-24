@@ -687,6 +687,22 @@ impl Engine {
         self.dispatch(node, input, CallOptions::default()).await
     }
 
+    /// Runs a node as a stream's source (`trigger.stream.source`, ADR 0061): outside any run, with
+    /// `ctx.deliver` lent. It ends when the node returns.
+    pub async fn call_source(
+        &self,
+        source: &blok_domain::StreamSource,
+        feed: crate::streams_source::SourceFeed,
+    ) -> Result<Value, BlokError> {
+        let options = CallOptions {
+            connect: source.connect.clone(),
+            source: Some(Arc::new(feed)),
+            ..CallOptions::default()
+        };
+        self.dispatch(&source.node, source.inputs.clone(), options)
+            .await
+    }
+
     /// Calls a registered node or workflow with explicit call metadata (`parent`, `key`, `connect`, `auth`).
     pub fn call_with_options<'a>(
         &'a self,
