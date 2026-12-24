@@ -11,6 +11,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.25] — 2026-12-24
+
 A route that only reads, or writes once, runs without the machinery of a durable run, with no change to its workflow.
 No migration.
 
@@ -29,6 +31,12 @@ No migration.
   export still count every one. `BLOK_TRACE_RUNS_PER_SECOND` sets the number; `all` keeps every run.
 - **Every request costs less (BLOK-257)**: no round trip to Postgres when a connection goes back to the pool, no layers or
   copies for what a step does not use, host middleware applied once, and mimalloc as `blokctl`'s allocator.
+
+### Fixed
+
+- **A page app that loses one of its files while the app starts keeps its page** (BLOK-258): the notice asks
+  `/ready` first and loads the page once the app answers. It used to load it at once, and the browser showed
+  the platform's bare answer instead.
 
 ### Upgrade
 
@@ -2424,7 +2432,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.24...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.25...HEAD
+[3.0.0-beta.25]: https://github.com/well-prado/blok/compare/v3.0.0-beta.24...v3.0.0-beta.25
 [3.0.0-beta.24]: https://github.com/well-prado/blok/compare/v3.0.0-beta.23...v3.0.0-beta.24
 [3.0.0-beta.23]: https://github.com/well-prado/blok/compare/v3.0.0-beta.22...v3.0.0-beta.23
 [3.0.0-beta.22]: https://github.com/well-prado/blok/compare/v3.0.0-beta.21...v3.0.0-beta.22
