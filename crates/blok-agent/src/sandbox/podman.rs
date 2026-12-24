@@ -31,6 +31,9 @@ const FREE_DISK: (u64, u64) = (25, 15);
 /// How often a running sandbox's process is looked at: one read of `/proc`.
 const LOOK_EVERY: Duration = Duration::from_millis(100);
 
+/// How often the network of one sandbox is asked for while others come and go.
+const NETWORK_TRIES: u32 = 10;
+
 /// Podman with gVisor, and the folders of [`Store`].
 #[derive(Debug, Clone)]
 pub struct PodmanSandboxes {
@@ -184,9 +187,14 @@ impl PodmanSandboxes {
         remove_bridge(id, &interface).await?;
         let create = ["podman", "network", "create", "--disable-dns"];
         let named = ["--interface-name", &interface, "--subnet", &subnet, id];
-        run(&[&create[..], &["--opt", "isolate=true"], &named].concat())
-            .await
-            .map(drop)
+        let create = [&create[..], &["--opt", "isolate=true"], &named].concat();
+        let mut tries = 1;
+        loop {
+            match run(&create).await {
+                Err(e) if tries < NETWORK_TRIES && interfaces_moved(&e.to_string()) => tries += 1,
+                done => return done.map(drop),
+            }
+        }
     }
 
     async fn launch(&self, spec: &SandboxSpec, slot: u16, secrets: &SandboxSecrets) -> Result<()> {
@@ -246,6 +254,12 @@ async fn podman(home: &Path, args: &[&str]) -> Result<()> {
     let error = String::from_utf8_lossy(&out.stderr);
     let last = error.trim().lines().last().unwrap_or("no reason given");
     Err(AgentError::Runtime(last.chars().take(500).collect()))
+}
+
+/// Podman lists the host's interfaces and then their addresses, and gives up, having made nothing, when an
+/// interface of another sandbox appeared in between.
+fn interfaces_moved(error: &str) -> bool {
+    error.contains("no such network interface")
 }
 
 /// Deletes the bridge of a sandbox that is gone, with what is plugged into it, when it is still there.
@@ -501,6 +515,16 @@ mod tests {
         assert_eq!(parse_process("created|0|0"), Some(Process::Lost));
         assert_eq!(parse_process("running|0|0"), Some(Process::Lost));
         assert_eq!(parse_process(""), None);
+    }
+
+    #[test]
+    fn tells_when_other_sandboxes_were_in_the_way() {
+        assert!(interfaces_moved(
+            "podman network create sbx_1 exited with exit status: 125: Error: route ip+net: no such network interface"
+        ));
+        assert!(!interfaces_moved(
+            "Error: subnet 10.92.0.0/30 is already used on the host or by another config"
+        ));
     }
 
     #[test]
