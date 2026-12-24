@@ -11,6 +11,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.26] — 2026-12-24
+
+A send the service or the host refused is sent later, and one that may have gone out is never sent twice. No migration.
+
 ### Fixed
 
 - **A message refused with a 429 is sent on the retry (BLOK-259).** A node whose service takes no idempotency key sends
@@ -2460,7 +2464,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.25...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.26...HEAD
+[3.0.0-beta.26]: https://github.com/well-prado/blok/compare/v3.0.0-beta.25...v3.0.0-beta.26
 [3.0.0-beta.25]: https://github.com/well-prado/blok/compare/v3.0.0-beta.24...v3.0.0-beta.25
 [3.0.0-beta.24]: https://github.com/well-prado/blok/compare/v3.0.0-beta.23...v3.0.0-beta.24
 [3.0.0-beta.23]: https://github.com/well-prado/blok/compare/v3.0.0-beta.22...v3.0.0-beta.23
