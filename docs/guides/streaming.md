@@ -145,6 +145,11 @@ kill %1
 | 503 `lines_not_taken` | A batch failed with an error that passes by itself. Send the body again. |
 | the batch workflow's error | With the status the route's `errors` gives it. |
 
+## A body in gzip
+
+A body sent with `Content-Encoding: gzip` is expanded as it arrives, on every route: the workflow, `lines`, a signature and
+`maxBodyBytes` all see the body itself.
+
 ## A body that is not text
 
 `${request.rawBase64}` is the body's exact bytes in base64, up to `maxBodyBytes` (10 MiB at most). Give it to a node

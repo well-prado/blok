@@ -386,6 +386,15 @@ impl EngineBuilder {
         Arc::new(RunTraceSink::new(spans, Arc::clone(&self.clock)))
     }
 
+    /// Whether the journal is the store under the SQL gateway: the one under any decorator (the
+    /// `metrics` timer), not the gateway object itself.
+    fn journal_in_tx(&self) -> bool {
+        matches!(
+            (&self.journal, &self.sql),
+            (Some(j), Some(s)) if std::ptr::addr_eq(Arc::as_ptr(j), s.store_addr())
+        )
+    }
+
     pub fn build(mut self) -> Result<(Engine, BTreeMap<String, WorkflowShape>), Vec<String>> {
         let headers = credential_headers(&self.workflows);
         (self.redactor, self.never_store) = hiding(&self.redactor, &self.never_store, &headers);
@@ -407,11 +416,7 @@ impl EngineBuilder {
         }
 
         let spans = self.spans_per_run();
-        // The store under any decorator (the `metrics` timer), not the gateway object itself.
-        let journal_in_tx = matches!(
-            (&self.journal, &self.sql),
-            (Some(j), Some(s)) if std::ptr::addr_eq(Arc::as_ptr(j), s.store_addr())
-        );
+        let journal_in_tx = self.journal_in_tx();
         let patience = std::time::Duration::from_millis(self.run_lease_ms);
         let journal = self
             .journal

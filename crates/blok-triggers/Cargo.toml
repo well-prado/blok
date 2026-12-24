@@ -15,6 +15,8 @@ blok-engine.workspace = true
 blok-http.workspace = true
 async-trait.workspace = true
 axum.workspace = true
+# A request body sent with `Content-Encoding: gzip`, expanded as it arrives.
+async-compression = { version = "0.4", default-features = false, features = ["tokio", "gzip"] }
 bytes.workspace = true
 futures.workspace = true
 chrono.workspace = true
@@ -23,12 +25,14 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true
+tokio-util = { version = "0.7", features = ["io"] }
 tracing.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
 
 [dev-dependencies]
+flate2.workspace = true
 blok.workspace = true
 async-trait.workspace = true
 blok-store-memory.workspace = true

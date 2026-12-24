@@ -10,9 +10,8 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+blok-otlp.workspace = true
 chrono.workspace = true
-# OTLP/HTTP protobuf logs: the few messages of opentelemetry-proto's logs.proto, derived by hand.
-prost.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tantivy = { version = "0.27.0", default-features = false, features = ["mmap", "lz4-compression"] }

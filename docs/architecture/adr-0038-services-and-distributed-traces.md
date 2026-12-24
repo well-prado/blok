@@ -109,9 +109,8 @@ server between two BLOK services) now shows whole in Studio.
 
 - **Ingest.** `blokctl dev` and `serve` take `POST /v1/traces` and `POST /__blok/otlp/v1/traces`
   (so `OTEL_EXPORTER_OTLP_ENDPOINT=https://<app>/__blok/otlp` works even when the app binds a route
-  on `/v1/traces`, which then keeps it) in OTLP/HTTP **JSON**, gzip allowed. Protobuf gets
-  `415` with a message to set `OTEL_EXPORTER_OTLP_PROTOCOL=http/json`: no crate of the workspace
-  carries the OTLP protobuf types, and a collector in front converts. The routes are mounted with
+  on `/v1/traces`, which then keeps it) in OTLP/HTTP **JSON**, gzip allowed. (Protobuf, logs and
+  metrics: see the last addendum.) The routes are mounted with
   Studio and a trace store. In `dev` they are open, like Studio; under `serve` they sit behind the
   operator guard of `/metrics`: a bearer `BLOK_OTLP_INGEST_TOKEN` (kept out of handler workers'
   environment like `BLOK_METRICS_TOKEN`) or a token with the scope `blok:studio`, else 401/403.
@@ -138,3 +137,22 @@ server between two BLOK services) now shows whole in Studio.
   the spans endpoint of either run returns one connected tree of five spans.
 - **Open.** The outside spans live in the app's own database; BLOK Cloud's `blok-logs` (its
   ADR 0048) may later keep them instead behind the same `TraceStore` port.
+
+## Addendum (2026-12-24): protobuf, logs and metrics (BLOK-275)
+
+The exporters of several languages send protobuf unless told otherwise, and a service has logs and
+metrics too.
+
+- **One reader, `crates/blok-otlp`.** The messages of opentelemetry-proto are derived with prost by hand
+  (no `protoc` in the build) and serialize as OTLP's own JSON, so a protobuf request becomes the JSON one
+  and everything after reads one shape. It does no I/O. `blok-logs`, which had messages of its own, uses it.
+- **Two doors.** The host's ingest takes `/v1/traces`, `/v1/logs` and `/v1/metrics` for the app's operators, behind the same
+  guard and limits; lines go to `blok-logs` and points to `blok-tsdb` when the app keeps them (`--backend blok`). A signal with no
+  store is mounted under `/__blok/otlp` only and answers 501, which exporters do not retry. The node `otlp/decode@1` is for an app
+  that takes its users' telemetry on a route of its own and stores it in its own tables.
+- **Metrics become Prometheus series**, since that is what `blok-tsdb` holds: names, units and `job`/`instance` as Prometheus' own
+  OTLP receiver writes them. Deltas and exponential histograms have no series there and are reported as rejected, never dropped in silence.
+- **A small body cannot fill the memory.** Records carry a copy of their resource and a histogram point is a series per bucket, so
+  the copies of one request stop at 32 MiB and its samples at 20,000.
+- **Test.** `crates/blok-otlp/tests/fixtures` holds what the official JavaScript exporters (0.219.0) send for the same telemetry in
+  both encodings, with the script that writes them; both must read the same.

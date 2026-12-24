@@ -1,5 +1,5 @@
 //! Turns request bodies into [`LogLine`]s: NDJSON (BLOK's stderr lines and the BLOK Cloud `http`
-//! drain) and OTLP/HTTP JSON logs.
+//! drain) and OTLP logs.
 
 use chrono::DateTime;
 use serde_json::{Map, Value};
@@ -141,20 +141,19 @@ fn float_epoch(f: f64, ms: bool) -> i64 {
     (f * scale) as i64
 }
 
-/// Parses an OTLP/HTTP JSON logs body (`ExportLogsServiceRequest`).
-pub fn parse_otlp_json(body: &[u8], now_ns: i64) -> Result<Vec<LogLine>, Error> {
-    let root: Value =
-        serde_json::from_slice(body).map_err(|e| Error::InvalidBody(format!("OTLP JSON: {e}")))?;
+/// The lines of an OTLP logs request (`ExportLogsServiceRequest`) in its JSON shape, which
+/// `blok_otlp::decode` also gives a protobuf one.
+pub fn parse_otlp(request: &Value, now_ns: i64) -> Vec<LogLine> {
     let mut lines = Vec::new();
-    for resource_logs in array(&root, "resourceLogs") {
+    for resource_logs in array(request, "resourceLogs") {
         let resource = attributes(resource_logs.get("resource").unwrap_or(&Value::Null));
         for scope_logs in array(resource_logs, "scopeLogs") {
             for record in array(scope_logs, "logRecords") {
-                lines.push(otlp_json_record(record, &resource, now_ns));
+                lines.push(otlp_record(record, &resource, now_ns));
             }
         }
     }
-    Ok(lines)
+    lines
 }
 
 fn array<'a>(value: &'a Value, key: &str) -> &'a [Value] {
@@ -214,7 +213,7 @@ fn any_value_text(value: &Value) -> String {
     String::new()
 }
 
-fn otlp_json_record(record: &Value, resource: &[(String, String)], now_ns: i64) -> LogLine {
+fn otlp_record(record: &Value, resource: &[(String, String)], now_ns: i64) -> LogLine {
     let nanos = |key: &str| {
         record
             .get(key)
@@ -225,60 +224,24 @@ fn otlp_json_record(record: &Value, resource: &[(String, String)], now_ns: i64) 
             })
             .filter(|n| *n > 0)
     };
-    let severity_number = record
-        .get("severityNumber")
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
-    let fields = OtlpFields {
+    let text = |key: &str| record.get(key).and_then(Value::as_str).unwrap_or("");
+    let severity = record.get("severityNumber").and_then(Value::as_i64);
+    let mut line = LogLine {
         time_ns: nanos("timeUnixNano")
             .or_else(|| nanos("observedTimeUnixNano"))
             .unwrap_or(now_ns),
-        severity_text: record
-            .get("severityText")
-            .and_then(Value::as_str)
-            .unwrap_or(""),
-        severity_number,
-        body: record.get("body").map(any_value_text).unwrap_or_default(),
-        trace_id: record.get("traceId").and_then(Value::as_str).unwrap_or(""),
-        span_id: record.get("spanId").and_then(Value::as_str).unwrap_or(""),
-    };
-    let mut line = otlp_line(&fields, resource, &attributes(record));
-    line.raw = record.to_string();
-    line
-}
-
-/// The fields of one OTLP log record, whichever encoding it came in.
-#[derive(Debug)]
-pub(crate) struct OtlpFields<'a> {
-    pub time_ns: i64,
-    pub severity_text: &'a str,
-    pub severity_number: i64,
-    pub body: String,
-    /// Lowercase hex, empty when unset.
-    pub trace_id: &'a str,
-    pub span_id: &'a str,
-}
-
-/// Builds a line from an OTLP record, its resource's attributes and its own attributes.
-pub(crate) fn otlp_line(
-    fields: &OtlpFields<'_>,
-    resource: &[(String, String)],
-    record_attributes: &[(String, String)],
-) -> LogLine {
-    let level = if fields.severity_text.is_empty() {
-        level_of_severity(fields.severity_number).to_owned()
-    } else {
-        normalize_level(fields.severity_text)
-    };
-    let mut line = LogLine {
-        time_ns: fields.time_ns,
-        level,
-        message: fields.body.clone(),
-        trace_id: fields.trace_id.to_ascii_lowercase(),
-        span_id: fields.span_id.to_ascii_lowercase(),
+        level: if text("severityText").is_empty() {
+            level_of_severity(severity.unwrap_or(0)).to_owned()
+        } else {
+            normalize_level(text("severityText"))
+        },
+        message: record.get("body").map(any_value_text).unwrap_or_default(),
+        trace_id: text("traceId").to_ascii_lowercase(),
+        span_id: text("spanId").to_ascii_lowercase(),
+        raw: record.to_string(),
         ..LogLine::default()
     };
-    for (key, value) in resource.iter().chain(record_attributes) {
+    for (key, value) in resource.iter().chain(&attributes(record)) {
         match key.as_str() {
             "service.name" => set_once(&mut line.app, value),
             "deployment.environment" | "deployment.environment.name" => {

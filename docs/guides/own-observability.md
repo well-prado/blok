@@ -44,7 +44,61 @@ done
 jq -e '.data.result[0].value[1] == "1"' runs.json
 curl -fsS 'http://127.0.0.1:3000/__blok/api/logs/search?limit=5' | jq -e 'type == "object"'
 curl -fsS http://127.0.0.1:3000/__blok/api/alerts | jq -e '.alerts | type == "array"'
+```
+
+## Telemetry of your other services
+
+A service that is not BLOK sends its OpenTelemetry here too: point its exporter at the app.
+
+```sh
+OTEL_EXPORTER_OTLP_ENDPOINT=https://shop.example.com/__blok/otlp
+OTEL_EXPORTER_OTLP_HEADERS="authorization=Bearer <BLOK_OTLP_INGEST_TOKEN>"   # under `serve`; `dev` asks for none
+```
+
+`/v1/traces`, `/v1/logs` and `/v1/metrics` take OTLP/HTTP in JSON or protobuf, gzip or not, up to 4 MiB:
+
+```bash guide-test
+curl -fsS http://127.0.0.1:3000/__blok/otlp/v1/logs -H 'content-type: application/json' -d '{
+  "resourceLogs": [{
+    "resource": { "attributes": [{ "key": "service.name", "value": { "stringValue": "warehouse" } }] },
+    "scopeLogs": [{ "logRecords": [{ "severityText": "ERROR", "body": { "stringValue": "shelf 7 is empty" } }] }]
+  }]
+}'
+for i in $(seq 20); do
+  curl -fsS 'http://127.0.0.1:3000/__blok/api/logs/search?q=shelf&app=warehouse' > lines.json
+  if jq -e '.lines | length > 0' lines.json; then break; fi
+  sleep 1
+done
+jq -e '.lines[0].level == "error"' lines.json
 kill %1
+```
+
+- **Traces** are kept with Studio, beside the runs' own: a trace that leaves BLOK and comes back is one tree.
+- **Logs** need the `logging` backend. A line's `app` is its `service.name`; its attributes are labels.
+- **Metrics** need the `metrics` backend. They get Prometheus' names (`http.requests` counts as `http_requests_total`, a
+  histogram in `ms` as `.._milliseconds_bucket`), with the service in `job`. Send cumulative ones, the exporters' default: a
+  delta or an exponential histogram is reported back as rejected.
+- With no backend for a signal, `/__blok/otlp` answers `501` and says which command adds it. A `503` (the store is not open yet)
+  is retried by the exporter.
+
+The same paths without `/__blok/otlp` work too, unless the app has a route there.
+
+**An app that takes the telemetry of its own users** (a product that shows it to them) gives them a route of its own, and reads
+it with `otlp/decode@1`, which gives one flat record per span, log line or data point, whatever the encoding, and the answer
+the exporter expects:
+
+```json
+{
+  "trigger": { "http": { "method": "POST", "path": "/otel/v1/traces",
+    "auth": { "mode": "required", "verify": "keys/verify@1" },
+    "errors": { "unsupported_media_type": 415, "invalid_request": 400, "invalid_base64": 400, "too_large": 413 } } },
+  "steps": [
+    { "name": "read", "node": "otlp/decode@1", "inputs": { "signal": "traces",
+      "contentType": "${request.headers.content-type}", "contentBase64": "${request.rawBase64}" } },
+    { "name": "keep", "node": "telemetry/keep-spans@1", "inputs": { "owner": "${auth.subject}", "spans": "${read.spans}" } }
+  ],
+  "result": "${read.answer}"
+}
 ```
 
 ## What is kept

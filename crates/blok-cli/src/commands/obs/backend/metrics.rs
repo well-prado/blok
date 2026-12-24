@@ -11,8 +11,10 @@ use blok_alerting::{QueryEngine, Sample};
 use blok_domain::{BlokError, ErrorCategory};
 use blok_promql::{QueryResult, SeriesSource, error_json, instant_query, range_query};
 use blok_server::PrometheusMetricsRegistry;
+use blok_server::otlp_ingest::Taken;
 use blok_server::studio_api::observability::{Answer, MetricsBackend};
-use blok_tsdb::{Labels, Tsdb, TsdbOptions};
+use blok_tsdb::{APP_LABEL, Labels, TEAM_LABEL, Tsdb, TsdbOptions};
+use serde_json::Value;
 
 use super::{TEAM, instance, lock_dir, not_open, now_ms};
 
@@ -116,6 +118,21 @@ impl MetricStore {
         Ok(())
     }
 
+    /// The labels of a series another service sent: kept by this app, under the sender's own `job`.
+    /// Like a scrape, a label it already had by a reserved name becomes `exported_<name>`.
+    fn of_sender(&self, mut labels: Labels) -> Labels {
+        labels
+            .entry("job".to_owned())
+            .or_insert_with(|| "unknown_service".to_owned());
+        for reserved in [TEAM_LABEL, APP_LABEL] {
+            let own = self.target.get(reserved).cloned().unwrap_or_default();
+            if let Some(sent) = labels.insert(reserved.to_owned(), own) {
+                labels.insert(format!("exported_{reserved}"), sent);
+            }
+        }
+        labels
+    }
+
     /// `Ok(None)` while another process holds the folder.
     fn try_open(&self) -> Result<Option<Open>, String> {
         let Some((dir, lock)) = lock_dir(&self.root, "metrics").map_err(|e| e.to_string())? else {
@@ -176,6 +193,44 @@ impl MetricsBackend for MetricStore {
 
     fn query_range(&self, query: &str, start_ms: i64, end_ms: i64, step_ms: i64) -> Answer {
         self.answer(|source| range_query(source, query, start_ms, end_ms, step_ms))
+    }
+
+    fn ingest_otlp(&self, request: &Value) -> Result<Taken, String> {
+        let sent = blok_otlp::samples(request, now_ms());
+        let samples: Vec<_> = sent
+            .samples
+            .into_iter()
+            .map(|s| (self.of_sender(s.labels), s.time_ms, s.value))
+            .collect();
+        let mut open = self.open.write().unwrap_or_else(PoisonError::into_inner);
+        let Some(Open { db, .. }) = open.as_mut() else {
+            return Err(
+                "The metrics store is not open yet, or another process holds its folder."
+                    .to_owned(),
+            );
+        };
+        let report = db
+            .append_batch(samples.iter().map(|(labels, t, v)| (labels, *t, *v)))
+            .map_err(|e| e.to_string())?;
+        let mut taken = Taken {
+            rejected: sent.rejected,
+            why: sent.why,
+        };
+        let refused = [
+            (report.series_limited, "The series cap is reached."),
+            (report.out_of_bounds, "A point is too old."),
+            (
+                report.out_of_order,
+                "A point is not newer than its series' last one.",
+            ),
+        ];
+        for (count, why) in refused.into_iter().filter(|(count, _)| *count > 0) {
+            taken.rejected += u64::try_from(count).unwrap_or(u64::MAX);
+            if taken.why.is_empty() {
+                why.clone_into(&mut taken.why);
+            }
+        }
+        Ok(taken)
     }
 }
 
@@ -255,7 +310,7 @@ fn match_op(op: blok_promql::MatchOp) -> blok_tsdb::MatchOp {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::Value;
+    use serde_json::json;
 
     use super::*;
 
@@ -295,6 +350,38 @@ mod tests {
         let range = again.query_range("up", T0, at, 15_000);
         let values = body(&range)["data"]["result"][0]["values"].clone();
         assert_eq!(values.as_array().unwrap().len(), 5, "{}", range.body);
+    }
+
+    #[test]
+    fn metrics_sent_over_otlp_are_queried_beside_the_apps_own() {
+        let root = tempfile::tempdir().unwrap();
+        let store = MetricStore::new(root.path().to_owned(), "shop");
+        let request = json!({ "resourceMetrics": [{
+            "resource": { "attributes": [{ "key": "service.name", "value": { "stringValue": "worker" } }] },
+            "scopeMetrics": [{ "metrics": [{ "name": "jobs", "sum": {
+                "aggregationTemporality": 2, "isMonotonic": true, "dataPoints": [
+                    { "timeUnixNano": T0.saturating_mul(1_000_000).to_string(), "asInt": "7",
+                      "attributes": [{ "key": "app", "value": { "stringValue": "other" } }] }
+                ] } }] }]
+        }] });
+        assert!(
+            store.ingest_otlp(&request).is_err(),
+            "not open: send it again"
+        );
+        store.record("", T0, false).unwrap();
+        assert_eq!(store.ingest_otlp(&request), Ok(Taken::default()));
+        let found = store.query(
+            "jobs_total{job=\"worker\",app=\"shop\",exported_app=\"other\"}",
+            T0,
+        );
+        assert_eq!(
+            body(&found)["data"]["result"][0]["value"][1],
+            "7",
+            "{}",
+            found.body
+        );
+        // The same request again: its point is already there, so it says so and keeps one.
+        assert_eq!(store.ingest_otlp(&request).unwrap().rejected, 1);
     }
 
     #[test]

@@ -10,7 +10,6 @@
 mod index;
 mod limits;
 mod line;
-pub mod otlp_pb;
 mod parse;
 mod raw;
 mod search;
@@ -19,8 +18,7 @@ mod store;
 pub use index::{DayMeta, QUERY_FIELDS};
 pub use limits::{LimitEvent, LimitKind, Limits};
 pub use line::{Hit, LABEL_MAX_BYTES, LABELS_MAX, LogLine, level_of_severity, normalize_level};
-pub use otlp_pb::parse_otlp_protobuf;
-pub use parse::{parse_ndjson, parse_ndjson_line, parse_otlp_json};
+pub use parse::{parse_ndjson, parse_ndjson_line, parse_otlp};
 pub use search::{MAX_LIMIT, Query};
 pub use store::{
     Clock, Config, DayInfo, Format, IndexReport, IngestReceipt, LogStore, spawn_indexer,

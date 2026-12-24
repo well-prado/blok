@@ -23,6 +23,7 @@ members = [
     "crates/blok-tsdb",
     "crates/blok-promql",
     "crates/blok-logs",
+    "crates/blok-otlp",
     "crates/blok-alerting",
     "crates/blok",
     "crates/blok-cloud-core",
@@ -58,6 +59,7 @@ blok-lower = { path = "crates/blok-lower", version = "3.0.0-beta.28" }
 blok-tsdb = { path = "crates/blok-tsdb", version = "3.0.0-beta.28" }
 blok-promql = { path = "crates/blok-promql", version = "3.0.0-beta.28" }
 blok-logs = { path = "crates/blok-logs", version = "3.0.0-beta.28" }
+blok-otlp = { path = "crates/blok-otlp", version = "3.0.0-beta.28" }
 blok-alerting = { path = "crates/blok-alerting", version = "3.0.0-beta.28" }
 blok-router = { path = "crates/blok-router", version = "3.0.0-beta.28" }
 blok = { path = "crates/blok", version = "3.0.0-beta.28" }

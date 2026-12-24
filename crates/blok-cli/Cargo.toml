@@ -23,6 +23,7 @@ blok-domain.workspace = true
 blok-engine.workspace = true
 blok-http.workspace = true
 blok-logs.workspace = true
+blok-otlp.workspace = true
 blok-lower = { workspace = true, features = ["ts"] }
 blok-promql.workspace = true
 blok-registry.workspace = true

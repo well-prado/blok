@@ -449,6 +449,7 @@ dependencies = [
  "blok-logs",
  "blok-lower",
  "blok-objects",
+ "blok-otlp",
  "blok-promql",
  "blok-proto",
  "blok-registry",
@@ -517,6 +518,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "blok-domain",
+ "blok-otlp",
  "calamine",
  "chrono",
  "chrono-tz",
@@ -578,6 +580,7 @@ dependencies = [
 name = "blok-logs"
 version = "3.0.0-beta.28"
 dependencies = [
+ "blok-otlp",
  "chrono",
  "prost",
  "serde",
@@ -651,6 +654,17 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "blok-otlp"
+version = "3.0.0-beta.28"
+dependencies = [
+ "base64 0.22.1",
+ "prost",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -781,6 +795,7 @@ dependencies = [
  "blok-domain",
  "blok-engine",
  "blok-http",
+ "blok-otlp",
  "blok-store-memory",
  "blok-triggers",
  "flate2",
@@ -838,6 +853,7 @@ dependencies = [
 name = "blok-triggers"
 version = "3.0.0-beta.28"
 dependencies = [
+ "async-compression",
  "async-trait",
  "axum",
  "blok",
@@ -849,12 +865,14 @@ dependencies = [
  "bytes",
  "chrono",
  "chrono-tz",
+ "flate2",
  "futures",
  "libc",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tokio",
+ "tokio-util",
  "tower 0.4.13",
  "tracing",
 ]
