@@ -21,7 +21,7 @@ fn contract_errors() -> BTreeMap<String, BTreeSet<String>> {
         for adapter in &block.supported_adapters {
             let features: Vec<String> = block_features(&block.slug)
                 .iter()
-                .filter(|_| adapter != "memory")
+                .filter(|f| adapter != "memory" && f.name != "tenants")
                 .map(|f| f.name.to_owned())
                 .collect();
             let selected = with_features(&block, adapter, &features).unwrap();

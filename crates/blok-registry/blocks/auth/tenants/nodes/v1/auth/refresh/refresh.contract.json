@@ -1,0 +1,73 @@
+{
+  "id": "auth/refresh@1",
+  "description": "Exchanges a refresh token for a new access token and a new refresh token, in the project database ({{ADAPTER}} adapter). Each refresh token works once; presenting a spent one ends its whole session. A session lasts 30 days from sign-in.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "tenantId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9._:-]+$",
+        "description": "The tenant whose users the step works with (each tenant has its own: the same e-mail in two of them is two users). From the access rule `site` or `tenant`: ${access.rows.0.tenantId}. Never from the request's body."
+      },
+      "refreshToken": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "tenantId",
+      "refreshToken"
+    ]
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "userId": {
+        "type": "string"
+      },
+      "token": {
+        "type": "string"
+      },
+      "expiresIn": {
+        "type": "integer"
+      },
+      "refreshToken": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "userId",
+      "token",
+      "expiresIn",
+      "refreshToken"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "invalid_refresh_token"
+  ],
+  "keepsWrites": [
+    "invalid_refresh_token"
+  ],
+  "effects": [
+    "db"
+  ],
+  "connections": {
+    "jwt": {
+      "provider": "jwt",
+      "optional": true
+    }
+  },
+  "uses": {
+    "modules": [
+      "auth/lib@1"
+    ]
+  },
+  "properties": [
+    {
+      "name": "a refresh token works once: the next one is new",
+      "holds": "output.refreshToken != input.refreshToken && output.expiresIn == 900"
+    }
+  ]
+}

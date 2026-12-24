@@ -11,6 +11,14 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **Users per tenant (BLOK-317).** `blokctl add block @blok/auth --db sql --with tenants`: the same e-mail in two resellers, shops or
+  companies is two accounts, and a password, session, code, link, key or passkey of one opens nothing in the other. The tenant is the
+  site that was called (`blok_auth_tenant_hosts`), checked by three access rules the command writes to blok.json. An app that opts in
+  keeps its users, in the tenant `main`; one that does not changes nothing. Not together with `provider`.
+  Guide: [Users per tenant](docs/guides/auth-tenants.md).
+
 ## [3.0.0-beta.29] — 2026-12-24
 
 Traces, logs and metrics of outside services come in as OpenTelemetry sends them, an API key may have a header of its own, and the

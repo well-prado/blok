@@ -169,6 +169,9 @@ fn blok_files(dir: &Path, found: &mut Vec<(PathBuf, &'static str)>) {
         let kind = if name.ends_with(".contract.json") {
             "contract"
         } else if name.ends_with(".test.json") {
+            if in_workflows {
+                continue; // A route's own test (`request` cases): v1 has no schema for it.
+            }
             "node-test"
         } else if name == "blok.json" {
             "blok"

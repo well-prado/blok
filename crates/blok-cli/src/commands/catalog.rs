@@ -176,6 +176,7 @@ fn block_template(
             .collect(),
         files,
         adapter_files: BTreeMap::new(),
+        feature_files: BTreeMap::new(),
     }
 }
 

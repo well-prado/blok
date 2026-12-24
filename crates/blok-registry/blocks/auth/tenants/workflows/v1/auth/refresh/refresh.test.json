@@ -1,0 +1,73 @@
+{
+  "setup": [
+    {
+      "sql": "INSERT INTO blok_auth_tenant_hosts (host, tenant_id) VALUES ('shop-a.example', 'a'), ('shop-b.example', 'b')"
+    },
+    {
+      "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at, tenant_id) VALUES ('usr_a', 'ana@example.com', $1, '{{ADAPTER}}', '2026-01-01T00:00:00Z', 'a'), ('usr_b', 'ana@example.com', $2, '{{ADAPTER}}', '2026-01-01T00:00:00Z', 'b')",
+      "params": [
+        "scrypt$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa$d82469554b70e97a46eb8e4b959c76b3cf849cd115c8b68dc65502a78d9ef3d4",
+        "scrypt$bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb$d5c78a6fe054536bf4e41ebbd43d4752fe43c4b76e61b641e4d4b9d61b257815"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_refresh_tokens (token_hash, family_id, user_id, expires_at, created_at) VALUES ($1, 'fam_a', 'usr_a', 4102444800, 1)",
+      "params": [
+        "dae851dd40cdeca57ed6bde1f77e1aceec964f5aa9d4bb374a44006a984a6c9d"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "name": "a refresh token is refused at another tenant's site, and not spent",
+      "request": {
+        "body": {
+          "refreshToken": "rt_of_the_user_of_tenant_a"
+        },
+        "headers": {
+          "host": "shop-b.example"
+        }
+      },
+      "expect": {
+        "status": 401,
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS live FROM blok_auth_refresh_tokens WHERE family_id = 'fam_a' AND used_at IS NULL AND revoked_at IS NULL",
+            "rows": [
+              {
+                "live": 1
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "and renews the session at its own",
+      "request": {
+        "body": {
+          "refreshToken": "rt_of_the_user_of_tenant_a"
+        },
+        "headers": {
+          "host": "shop-a.example"
+        }
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "userId": "usr_a"
+        },
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS live FROM blok_auth_refresh_tokens WHERE family_id = 'fam_a' AND used_at IS NULL AND revoked_at IS NULL",
+            "rows": [
+              {
+                "live": 1
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

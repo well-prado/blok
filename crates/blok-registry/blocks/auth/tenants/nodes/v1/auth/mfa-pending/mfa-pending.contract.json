@@ -1,0 +1,100 @@
+{
+  "id": "auth/mfa-pending@1",
+  "description": "Holds a sign-in for the second factor: for a user with a confirmed TOTP, answers required and a pending token (five minutes, five tries, single use; only its SHA-256 is kept in blok_auth_mfa_pending) instead of a session; auth/mfa-verify@1 opens the session from the pending token and the user's authenticator or recovery code (POST /auth/mfa/verify). Any other user, or an e-mail no user has yet (the next step makes the user), answers required false: open the session at once (an auth/issue-session@1 step whose if reads required == false). Takes the userId, or the e-mail a sign-in code or magic link proved. For a first factor whose request carries no code (an OpenID Connect callback, a passkey, a sign-in code or link), so the first factor is not spent for nothing. Reads the time as ctx.now.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "tenantId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9._:-]+$",
+        "description": "The tenant whose users the step works with (each tenant has its own: the same e-mail in two of them is two users). From the access rule `site` or `tenant`: ${access.rows.0.tenantId}. Never from the request's body."
+      },
+      "userId": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "The user the step before verified; null or absent to find the user by email."
+      },
+      "email": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "Or the e-mail the step before verified, used when userId is null or absent."
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "tenantId"
+    ]
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "required": {
+        "type": "boolean",
+        "description": "true: the user has TOTP on, so no session until the pending token comes back with a code."
+      },
+      "pendingToken": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "With required: the token (mfa_...) to send back with the code; shown once. null otherwise."
+      },
+      "expiresIn": {
+        "type": "integer",
+        "description": "Seconds the pending token lives (0 without one)."
+      }
+    },
+    "required": [
+      "required",
+      "pendingToken",
+      "expiresIn"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "invalid_input"
+  ],
+  "errorMeanings": {
+    "invalid_input": "Neither a userId nor a valid email was given, or userId is empty; nothing was kept."
+  },
+  "effects": [
+    "db"
+  ],
+  "uses": {
+    "modules": [
+      "auth/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "auth/issue-session@1",
+      "auth/totp-challenge@1",
+      "crypto/random@1",
+      "once/claim@1",
+      "db/write@1"
+    ],
+    "why": "Owns the start of blok_auth_mfa_pending, the hold auth/mfa-verify@1 finishes: it reads whether the user's TOTP is confirmed and keeps a token's hash bound to that user in one step; auth/issue-session@1's totpCode needs the code in the same request, which an identity provider's redirect cannot carry and a sign-in code or link should not need (the code would be spent before a missing second factor fails the request)."
+  },
+  "properties": [
+    {
+      "name": "a token comes exactly when the second factor is required",
+      "holds": "(output.required && output.expiresIn == 300 && contains(output.pendingToken, \"mfa_\")) || (!output.required && output.pendingToken == null && output.expiresIn == 0)"
+    },
+    {
+      "name": "an e-mail no user has needs no second factor",
+      "when": "input.userId == null && input.email == \"new@example.com\"",
+      "holds": "!output.required && output.pendingToken == null"
+    },
+    {
+      "name": "by e-mail, a user with TOTP on is held as by id",
+      "when": "input.userId == null && input.email == \"Dani@Example.com\"",
+      "holds": "output.required && output.expiresIn == 300"
+    }
+  ]
+}

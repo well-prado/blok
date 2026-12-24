@@ -5,18 +5,19 @@
 // does. A user it makes has no password (password_hash "!", which no password verifies). A user
 // with a confirmed TOTP still gives `totpCode`: the second factor holds on every sign-in path.
 import {
-  NO_PASSWORD, createUser, fail, normalizeEmail, nowSeconds, requireSecondFactor, signIn, userByEmail, userById,
+  NO_PASSWORD, createUser, fail, normalizeEmail, nowSeconds, requireSecondFactor, scopeOf, signIn, userByEmail, userById,
 } from "../lib/lib.mjs";
 
 async function findOrCreate(input, ctx) {
+  const scope = scopeOf(input);
   const userId = input.userId == null ? null : String(input.userId);
   const email = input.email == null ? null : normalizeEmail(input.email);
   if (input.email != null && !email) fail("invalid_input", "email is not an e-mail address.");
   if (userId === "" || (userId === null && !email)) fail("invalid_input", "Give the userId or the email of the verified user.");
-  let user = userId !== null ? await userById(ctx, userId) : await userByEmail(ctx, email);
+  let user = userId !== null ? await userById(ctx, userId, scope) : await userByEmail(ctx, email, scope);
   if (user && userId !== null && email && user.email !== email) fail("unknown_user", "No user has this id and e-mail.");
   if (!user && userId === null && input.createIfMissing === true) {
-    ({ user } = await createUser(ctx, email, NO_PASSWORD, "{{ADAPTER}}"));
+    ({ user } = await createUser(ctx, email, NO_PASSWORD, "{{ADAPTER}}", scope));
   }
   if (!user) fail("unknown_user", "No such user.");
   return user;

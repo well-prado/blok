@@ -1,0 +1,62 @@
+{
+  "id": "auth/magic-link-verify@1",
+  "description": "Magic link, step two: spends the link's token (auth/magic-link@1); it works once and only before it expires. A wrong, expired or spent token answers invalid_link. Answers the verified e-mail: follow it with auth/issue-session@1.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "tenantId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9._:-]+$",
+        "description": "The tenant whose users the step works with (each tenant has its own: the same e-mail in two of them is two users). From the access rule `site` or `tenant`: ${access.rows.0.tenantId}. Never from the request's body."
+      },
+      "token": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "tenantId",
+      "token"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "email": {
+        "type": "string",
+        "description": "The verified e-mail."
+      }
+    },
+    "required": [
+      "email"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "invalid_link"
+  ],
+  "effects": [
+    "db"
+  ],
+  "uses": {
+    "modules": [
+      "auth/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "url/verify@1",
+      "once/claim@1",
+      "db/write@1"
+    ],
+    "why": "Owns blok_auth_magic_links: spends the hashed nonce with its expiry in one guarded update, so a link works once."
+  },
+  "properties": [
+    {
+      "name": "a link verifies an e-mail",
+      "holds": "contains(output.email, \"@\")"
+    }
+  ]
+}

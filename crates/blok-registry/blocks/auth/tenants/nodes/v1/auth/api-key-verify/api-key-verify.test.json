@@ -1,0 +1,133 @@
+{
+  "node": "auth/api-key-verify@1",
+  "generate": {
+    "description": "Property inputs: the live, revoked and expired seeded keys (bare and as a Bearer header), an unknown one and something that is not a key.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "tenantId",
+      "apiKey"
+    ],
+    "properties": {
+      "tenantId": {
+        "enum": [
+          "main"
+        ]
+      },
+      "apiKey": {
+        "enum": [
+          "bk_0123456789ab_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "Bearer bk_0123456789ab_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "bk_ba9876543210_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+          "bk_aaaaaaaaaaaa_CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+          "bk_0123456789ab_ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ",
+          "hello"
+        ]
+      }
+    }
+  },
+  "setup": [
+    {
+      "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at, tenant_id) VALUES ('usr_ana', 'ana@example.com', '!', '{{ADAPTER}}', '2026-01-01T00:00:00Z', 'main')"
+    },
+    {
+      "sql": "INSERT INTO blok_auth_api_keys (id, user_id, name, prefix, key_hash, scopes, created_at) VALUES ('key_live', 'usr_ana', 'key_live', 'bk_0123456789ab', '3b951a00b8ea5349a77dd1bfdedd12ccee093a72f2c4e62d8cfc337ab3b46dd7', '[\"deploy\"]', 1)"
+    },
+    {
+      "sql": "INSERT INTO blok_auth_api_keys (id, user_id, name, prefix, key_hash, scopes, created_at, revoked_at) VALUES ('key_rev', 'usr_ana', 'key_rev', 'bk_ba9876543210', '4c89b8ba697e00905316ddf2e8ca241b432414075f3e6d3d9a6ba58ec27a40be', '[\"deploy\"]', 1, 5)"
+    },
+    {
+      "sql": "INSERT INTO blok_auth_api_keys (id, user_id, name, prefix, key_hash, scopes, created_at, expires_at) VALUES ('key_exp', 'usr_ana', 'key_exp', 'bk_aaaaaaaaaaaa', '948b4b12709804dd095940019616462b5fcfaac04f372ad1d4b999fa151aa83a', '[\"deploy\"]', 1, 2)"
+    }
+  ],
+  "cases": [
+    {
+      "name": "a live key resolves to its owner and scopes, and its use is recorded",
+      "input": {
+        "tenantId": "main",
+        "apiKey": "bk_0123456789ab_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "expect": {
+        "output": {
+          "userId": "usr_ana",
+          "keyId": "key_live",
+          "scopes": [
+            "deploy"
+          ]
+        },
+        "sql": [
+          {
+            "sql": "SELECT CASE WHEN last_used_at IS NULL THEN 0 ELSE 1 END AS used FROM blok_auth_api_keys WHERE id = 'key_live'",
+            "rows": [
+              {
+                "used": 1
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a Bearer prefix is ignored",
+      "input": {
+        "tenantId": "main",
+        "apiKey": "Bearer bk_0123456789ab_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "expect": {
+        "output": {
+          "keyId": "key_live"
+        }
+      }
+    },
+    {
+      "name": "a revoked key answers invalid_api_key",
+      "input": {
+        "tenantId": "main",
+        "apiKey": "bk_ba9876543210_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+      },
+      "expect": {
+        "error": "invalid_api_key"
+      }
+    },
+    {
+      "name": "an expired key answers invalid_api_key",
+      "input": {
+        "tenantId": "main",
+        "apiKey": "bk_aaaaaaaaaaaa_CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"
+      },
+      "expect": {
+        "error": "invalid_api_key"
+      }
+    },
+    {
+      "name": "an unknown key answers invalid_api_key",
+      "input": {
+        "tenantId": "main",
+        "apiKey": "bk_0123456789ab_ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ"
+      },
+      "expect": {
+        "error": "invalid_api_key"
+      }
+    },
+    {
+      "name": "something that is not a key answers invalid_api_key",
+      "input": {
+        "tenantId": "main",
+        "apiKey": "hello"
+      },
+      "expect": {
+        "error": "invalid_api_key"
+      }
+    },
+    {
+      "name": "a key of one tenant's user answers invalid_api_key in another tenant",
+      "input": {
+        "tenantId": "other",
+        "apiKey": "bk_0123456789ab_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "expect": {
+        "error": "invalid_api_key"
+      }
+    }
+  ]
+}
