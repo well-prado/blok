@@ -24,7 +24,7 @@ pub(crate) fn http_trigger_props() -> Value {
             "description": "Other routes that run this same workflow, instead of a copy of it: [{ \"path\": \"/api/v1/orders\" }, { \"method\": \"PUT\" }]. They share the rest of the trigger, the count of its rateLimit and its idempotency keys included."
         },
         "query": user_schema("The query string's schema, or { \"$ref\": \"../../../schemas/<name>.json\" }: each value becomes the integer, number or boolean its property declares, its defaults fill what the request left out, and a query it refuses answers 400 invalid_request."),
-        "body": user_schema("The request body's schema, or { \"$ref\": \"../../../schemas/<name>.json\" }: a form's text becomes the integer, number or boolean its property declares (an empty input for a field that is not text counts as left out), its defaults fill what the body left out, and a body it refuses answers 422 invalid_request with an error per field (a page app's form goes back with them as errors.<field>)."),
+        "body": user_schema("The request body's schema, or { \"$ref\": \"../../../schemas/<name>.json\" }: the text of a form (a form post, an Inertia visit) becomes the integer, number or boolean its property declares, and an empty input for a field that is not text counts as left out (null when the field takes null); JSON from any other client is checked as it came, so \"\" or \"100\" for an integer is refused. Its defaults fill what the body left out, and a body it refuses answers 422 invalid_request with an error per field (a page app's form goes back with them as errors.<field>)."),
         "accept": string("Reserved: the content type the route expects. BLOK parses it and does not act on it yet."),
         "status": { "type": "integer", "minimum": 100, "maximum": 599, "description": "The status of a successful answer (200 when absent)." },
         "errors": map_of(status, "An error code (a node's declared error or a fail entry's) to the http status it answers with, over blok.json defaults.httpErrors."),
@@ -156,7 +156,8 @@ pub(crate) fn auth() -> Value {
             "verify": { "anyOf": [{ "type": "string" }, closed("The node, the connections it reads its secrets from and the headers it reads.", json!({
                 "node": string("The node's id."),
                 "connect": map_of(json!({ "type": "string" }), "The node's connection handles to the project's connections, as a step's connect."),
-                "headers": { "type": "array", "items": { "type": "string" }, "description": "Request headers the node gets beside the credential, as { credential, headers }, by lowercase name; one the request does not carry is absent." }
+                "headers": { "type": "array", "items": { "type": "string" }, "description": "Request headers the node gets beside the credential, as { credential, headers }, by lowercase name; one the request does not carry is absent." },
+                "ip": boolean("The node also gets the caller's address, as { credential, ip }: the one ${request.ip} reads. When the host cannot tell it, the call answers 503 instead of asking the node without it.")
             }), &["node"])], "description": "A node that checks the app's own credentials (API keys): called with { credential }, the request's Bearer token, when the host's sign-in does not know it. Its output { subject, tenantId?, roles?, scopes?, claims? } is ${auth}, and rateLimit and idempotency count by that subject; an error it declares answers 401 before any run. Its effects may only read (db.read, db.touch, kv.read, http.read, network.read). One that reads a secret is { \"node\": \"keys/verify@1\", \"connect\": { \"key\": \"signing\" } }. When the caller is known only with more of the request (the project it names in a header), add \"headers\": [\"x-project\"]. errorBody gives an error of the node a status of its own." },
             "header": string("The request header auth.verify's credential comes in (x-api-key), for clients that send no Authorization. A request that carries it signs in by it alone; one without it signs in as usual. No run, log or Studio page shows its value."),
             "access": string("The rule of blok.json access the caller must pass (ADR 0060). It runs as the workflow's first step, before anything else, and its output reads as ${access.<field>}. In a project with access rules every http route and MCP tool names one.")
@@ -201,7 +202,7 @@ pub(crate) fn response_props() -> Value {
         "page": { "type": "string", "pattern": "^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$", "description": "The Inertia page component this route renders (Orders/Show); result is its props." },
         "props": page_props(),
         "share": map_of(templates.clone(), "Props every page shares (${} templates); the result wins. blok.json inertia.share fills them in."),
-        "flash": map_of(templates.clone(), "One-shot messages for the next page (${} templates), in its page object's flash."),
+        "flash": map_of(json!({}), "One-shot values for the next page (${} templates, also inside an object or a list), in its page object's flash."),
         "redirect": string("A path on this site to send the browser to instead (/orders/${order.id}): 302, or 303 after PUT, PATCH or DELETE."),
         "location": string("A URL to load as a full page, off this site too (a payment page, an OAuth provider): an Inertia visit gets 409 with X-Inertia-Location, anything else 302 (303 after PUT, PATCH or DELETE). Never fill it from the request."),
         "encryptHistory": boolean("Inertia encrypts this page in the browser's history (over blok.json inertia.encryptHistory)."),
@@ -219,7 +220,7 @@ fn cookie() -> Value {
         "One Set-Cookie, safe by default: HttpOnly, Secure, SameSite=Lax, Path=/.",
         json!({
             "value": string("A ${} template; one that renders to nothing sets no cookie."),
-            "maxAge": { "type": "integer", "description": "Seconds; 0 deletes the cookie, none makes it last the browser session." },
+            "maxAge": { "anyOf": [{ "type": "integer" }, { "type": "string", "pattern": "\\$\\{" }], "description": "Seconds, or a ${} template of them (${org.sessionSeconds}); 0 deletes the cookie, none (or a template that renders to nothing) makes it last the browser session." },
             "path": string("The cookie's path (/ when absent)."),
             "domain": string("The cookie's domain."),
             "httpOnly": { "type": "boolean", "default": true, "description": "Scripts cannot read it." },

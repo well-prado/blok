@@ -11,7 +11,7 @@ use blok_domain::Workflow;
 use blok_engine::{EngineBuilder, TraceStore};
 use blok_server::otlp_ingest::Taken;
 use blok_server::studio_api::observability::{
-    Answer, Backends, LogSearch, LogsBackend, MetricsBackend,
+    Answer, Backends, LogCount, LogSearch, LogsBackend, MetricsBackend,
 };
 use blok_server::{BlokServerBuilder, ServerConfig};
 use blok_store_memory::MemoryStore;
@@ -47,6 +47,9 @@ fn none() -> Answer {
 
 impl LogsBackend for Kept {
     fn search(&self, _search: &LogSearch) -> Answer {
+        none()
+    }
+    fn count(&self, _count: &LogCount) -> Answer {
         none()
     }
     fn ingest_otlp(&self, request: &Value) -> Result<Taken, String> {

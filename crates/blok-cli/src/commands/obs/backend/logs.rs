@@ -2,6 +2,7 @@
 //! print go through a bounded queue to one thread, which stores them in `blok-logs` and indexes
 //! them. A request never waits for it: when the queue is full the line is only on stderr.
 
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -9,9 +10,9 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
-use blok_logs::{Config, Error, LogStore, Query, parse_ndjson_line, parse_otlp};
+use blok_logs::{Config, Count, Counted, Error, LogStore, Query, parse_ndjson_line, parse_otlp};
 use blok_server::otlp_ingest::Taken;
-use blok_server::studio_api::observability::{Answer, LogSearch, LogsBackend};
+use blok_server::studio_api::observability::{Answer, LogCount, LogSearch, LogsBackend};
 use serde_json::{Value, json};
 
 use super::{TEAM, instance, lock_dir, not_open, now_ms};
@@ -244,24 +245,91 @@ fn gather(lines: &Receiver<Raw>, wait: Duration) -> Vec<Raw> {
     batch
 }
 
+fn ns(ms: i64) -> i64 {
+    ms.saturating_mul(1_000_000)
+}
+
+fn query(search: &LogSearch) -> Query {
+    Query {
+        text: search.text.clone(),
+        levels: search.levels.clone(),
+        app: search.app.clone(),
+        trace_id: search.trace_id.clone(),
+        run_id: search.run_id.clone(),
+        start_ns: search.start_ms.map(ns),
+        end_ns: search.end_ms.map(ns),
+        limit: search.limit,
+        ..Query::default()
+    }
+}
+
+fn refused(err: &Error) -> Answer {
+    let (status, kind) = match err {
+        Error::InvalidQuery(_) => (400, "bad_data"),
+        _ => (500, "internal"),
+    };
+    let body = json!({ "status": "error", "errorType": kind, "error": err.to_string() });
+    Answer {
+        status,
+        body: body.to_string(),
+    }
+}
+
+/// A count in the Prometheus HTTP API's shapes, so whatever draws a metric draws it: a matrix
+/// with a step, else a vector at the end of the time asked for.
+fn series(counted: &Counted, count: &LogCount, now_ms: i64) -> Value {
+    let end_ms = count.search.end_ms.unwrap_or(now_ms);
+    let result: Vec<Value> = counted
+        .groups
+        .iter()
+        .map(|group| {
+            let metric: BTreeMap<_, _> = count.by.iter().zip(&group.value).collect();
+            if count.step_ms.is_none() {
+                return json!({ "metric": metric, "value": [end_ms / 1_000, group.total.to_string()] });
+            }
+            let values: Vec<Value> = group
+                .points
+                .iter()
+                .map(|(at, value)| json!([seconds(*at), value.to_string()]))
+                .collect();
+            json!({ "metric": metric, "values": values })
+        })
+        .collect();
+    let kind = if count.step_ms.is_some() {
+        "matrix"
+    } else {
+        "vector"
+    };
+    let mut body = json!({ "status": "success", "data": { "resultType": kind, "result": result } });
+    if counted.other_values > 0 {
+        body["warnings"] = json!([format!(
+            "{} more values of {}, in {} lines, are not shown",
+            counted.other_values,
+            count.by.as_deref().unwrap_or_default(),
+            counted.other_lines
+        )]);
+    }
+    body
+}
+
+/// Unix seconds, whole when they are.
+fn seconds(at_ns: i64) -> Value {
+    let ms = at_ns / 1_000_000;
+    if ms % 1_000 == 0 {
+        return json!(ms / 1_000);
+    }
+    // A date's milliseconds are far below 2^53.
+    #[allow(clippy::cast_precision_loss)]
+    let seconds = ms as f64 / 1_000.0;
+    json!(seconds)
+}
+
 impl LogsBackend for LogBackend {
     fn search(&self, search: &LogSearch) -> Answer {
         let Some(store) = self.opened() else {
             return not_open("log");
         };
-        let ns = |ms: i64| ms.saturating_mul(1_000_000);
-        let query = Query {
-            text: search.text.clone(),
-            levels: search.levels.clone(),
-            app: search.app.clone(),
-            trace_id: search.trace_id.clone(),
-            run_id: search.run_id.clone(),
-            start_ns: search.start_ms.map(ns),
-            end_ns: search.end_ms.map(ns),
-            limit: search.limit,
-            ..Query::default()
-        };
-        match store.search(TEAM, &query) {
+        match store.search(TEAM, &query(search)) {
             Ok(hits) => {
                 let lines: Vec<Value> = hits.into_iter().map(|hit| row(hit.line)).collect();
                 Answer {
@@ -269,18 +337,27 @@ impl LogsBackend for LogBackend {
                     body: json!({ "lines": lines }).to_string(),
                 }
             }
-            Err(err) => {
-                let (status, kind) = match err {
-                    Error::InvalidQuery(_) => (400, "bad_data"),
-                    _ => (500, "internal"),
-                };
-                let body =
-                    json!({ "status": "error", "errorType": kind, "error": err.to_string() });
-                Answer {
-                    status,
-                    body: body.to_string(),
-                }
-            }
+            Err(err) => refused(&err),
+        }
+    }
+
+    fn count(&self, count: &LogCount) -> Answer {
+        let Some(store) = self.opened() else {
+            return not_open("log");
+        };
+        let ask = Count {
+            filter: query(&count.search),
+            by: count.by.clone(),
+            sum: count.sum.clone(),
+            step_ns: count.step_ms.map(ns),
+            groups: count.search.limit,
+        };
+        match store.count(TEAM, &ask) {
+            Ok(counted) => Answer {
+                status: 200,
+                body: series(&counted, count, now_ms()).to_string(),
+            },
+            Err(err) => refused(&err),
         }
     }
 
@@ -420,6 +497,63 @@ mod tests {
         );
         assert_eq!(crashed[0]["labels"]["source"], "otlp");
         assert_eq!(found(&again, "nameless")[0]["app"], "unknown_service");
+        again.close();
+    }
+
+    #[test]
+    fn lines_are_counted_in_the_shapes_of_a_metrics_query() {
+        let root = tempfile::tempdir().unwrap();
+        let backend = Arc::new(LogBackend::new(root.path().to_owned(), "shop"));
+        assert_eq!(backend.count(&LogCount::default()).status, 503);
+        for (at, level, ms) in [
+            (1_766_275_200_000_i64, "error", 5),
+            (1_766_275_260_000, "info", 7),
+            (1_766_282_400_000, "error", 30),
+        ] {
+            let line = json!({ "tsMs": at, "level": level, "msg": "charged", "ms": ms });
+            backend.push(line.to_string(), None);
+        }
+        backend.start();
+        backend.close();
+
+        let again = Arc::new(LogBackend::new(root.path().to_owned(), "shop"));
+        again.start();
+        while again.opened().is_none() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let ask = |count: &LogCount| -> (u16, Value) {
+            let answer = again.count(count);
+            (answer.status, serde_json::from_str(&answer.body).unwrap())
+        };
+        let mut count = LogCount {
+            by: Some("level".to_owned()),
+            step_ms: Some(3_600_000),
+            ..LogCount::default()
+        };
+        let (_, hourly) = ask(&count);
+        let errors = json!({ "metric": { "level": "error" }, "values": [
+            [1_766_275_200, "1"], [1_766_278_800, "0"], [1_766_282_400, "1"]
+        ] });
+        assert_eq!(hourly["data"]["resultType"], "matrix");
+        assert_eq!(hourly["data"]["result"][0], errors);
+        assert_eq!(hourly.get("warnings"), None);
+
+        count.step_ms = None;
+        count.sum = Some("ms".to_owned());
+        count.search.limit = 1;
+        count.search.end_ms = Some(1_766_300_000_000);
+        let (_, summed) = ask(&count);
+        let one = json!([{ "metric": { "level": "error" }, "value": [1_766_300_000, "35"] }]);
+        assert_eq!(
+            summed["data"],
+            json!({ "resultType": "vector", "result": one })
+        );
+        assert_eq!(
+            summed["warnings"][0],
+            "1 more values of level, in 1 lines, are not shown"
+        );
+        count.step_ms = Some(1);
+        assert_eq!(ask(&count).0, 400);
         again.close();
     }
 

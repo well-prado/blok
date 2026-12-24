@@ -26,11 +26,12 @@ pub fn header_credential<'a>(policy: &AuthPolicy, request: &'a HttpRequest) -> O
 }
 
 /// The principal of the request's credential (`auth.header`, or its Bearer token) by the policy's
-/// `verify` node: `None` without `verify` or without a credential (an anonymous caller).
+/// `verify` node, which gets `remote_ip` (the address `${request.ip}` reads) when it asks for it: `None` without `verify` or without a credential (an anonymous caller).
 pub async fn verify_credential(
     policy: &AuthPolicy,
     engine: &Engine,
     request: &HttpRequest,
+    remote_ip: Option<&str>,
 ) -> Result<Option<Principal>, CredentialError> {
     let (Some(verifier), Some(credential)) = (
         &policy.verify,
@@ -42,10 +43,19 @@ pub async fn verify_credential(
     if credential.is_empty() {
         return Err(CredentialError::Refused(None));
     }
-    let output = match engine
-        .call_guard_with(node, asked(verifier, credential, request), connect)
-        .await
-    {
+    let mut input = asked(verifier, credential, request);
+    if verifier.ip {
+        // Never left out: a node that allows some addresses must not take "unknown" for "any".
+        let Some(ip) = remote_ip else {
+            let log = engine.logger();
+            log.error(&format!(
+                "auth.verify {node}: the caller's address is not known"
+            ));
+            return Err(CredentialError::Unavailable);
+        };
+        input["ip"] = json!(ip);
+    }
+    let output = match engine.call_guard_with(node, input, connect).await {
         Ok(output) => output,
         Err(err) if refuses(&err) => {
             return Err(CredentialError::Refused(Some(ErrorCause {

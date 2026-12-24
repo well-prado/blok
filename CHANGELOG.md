@@ -11,6 +11,45 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **Log lines counted and added up (BLOK-329).** `GET /__blok/api/logs/count?level=error&by=app&step=3600` answers errors per hour and app
+  from the app's own log store, with no other database: by any field or label, over time or in total, and `sum=durationMs` adds up a
+  number. A dashboard panel draws it with `"options": { "source": "logs", "by": "app", "every": "1h" }`. Lines by hour and level over 5
+  million lines take 30 ms on 4 cores, also on the days already stored.
+- **`"ip": true` in `auth.verify`** gives the node the caller's address beside the credential, for keys that work from some addresses
+  only (BLOK-335).
+- `${request.path}` is the path the request asked for, for a route with `aliases` or a `*` (BLOK-337).
+- A cookie's `maxAge` takes a template, `"${org.sessionSeconds}"` (BLOK-336), and a `flash` value may be an object or a list
+  (BLOK-338).
+- A `fail` with a `"field"` names it in the JSON answer too, `"fields": { "email": "Taken." }`, as a refused body does (BLOK-334).
+
+### Changed
+
+- **A JSON body is checked as it came (BLOK-332).** The `"body"` schema of a route read every body as a form: `{"amount": ""}` passed
+  as if the amount had not been sent, and `"100"`, `"0x64"` or `[100]` for an integer passed too. In a refund, where no amount
+  means all of it, an empty one gave the whole sale back. Now only a form is read that way (a form post, an Inertia visit,
+  a Precognition check), and JSON with such a value answers 422 `invalid_request`.
+
+### Fixed
+
+- `doctor --workflows` no longer asks for an alias between two routes whose path parameters differ, which an alias cannot serve
+  (BLOK-339).
+- **A trace write that failed is reported once.** When two in a row failed, Studio's list of runs still answered with the first error
+  after the database was back (BLOK-333).
+- **Two tests no longer fail because the machine was slow.** The fair queue's backlog test counts the rows a claim reads (593 of
+  200,000 waiting) instead of its milliseconds (BLOK-325), and the test of apps that sleep takes a wake again when the machine itself
+  paused during it, with the same limit of 1 s (BLOK-277). The test of `ctx.kv` writes made at once compares them with one write on
+  the same machine, not with a fixed 1.5 s (BLOK-340).
+
+### Upgrade
+
+- A client that sends JSON must send numbers and booleans as such: `{"amount": 100}`, not `{"amount": "100"}`, and leave an empty
+  field out instead of sending `""`. Forms of a page app (`useForm`, `<Form>`, `router.post`) need no change; a page's own `fetch` does.
+  A `<wf>.test.json` case that sends form text adds `"headers": { "x-inertia": "true" }`, or sends typed values.
+- In a form, an empty input for a number still counts as left out. Where that would mean "all of it", list the field in
+  `"required"`, or let it take null and refuse null in the workflow.
+
 ## [3.0.0-beta.31] — 2026-12-24
 
 A workflow starts when a channel speaks, a step uses the connection each customer gave, names in brackets and repeated form fields are read as they were sent, `ctx.kv`

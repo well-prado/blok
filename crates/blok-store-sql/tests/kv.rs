@@ -286,7 +286,8 @@ async fn a_write_nobody_told_of_is_read_within_seconds_when_dsn_configured() {
 }
 
 /// BLOK-302: writes made at once share the wait for the disk. Every commit here waits 100 ms before
-/// its flush, so 30 writes that go one at a time take 3 s.
+/// its flush, so 30 writes that go one at a time take 3 s, and longer where the disk is slow: the
+/// limit is half of what this machine takes for one, 30 times.
 #[tokio::test]
 async fn writes_at_once_do_not_wait_for_each_other_when_dsn_configured() {
     let Ok(dsn) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
@@ -301,6 +302,12 @@ async fn writes_at_once_do_not_wait_for_each_other_when_dsn_configured() {
     ));
     let p = unique("pg");
     let started = std::time::Instant::now();
+    for i in 0..5 {
+        let key = format!("{p}:alone:{i}");
+        kv.call(set(&key, json!(i), None)).await.unwrap();
+    }
+    let one = started.elapsed() / 5;
+    let started = std::time::Instant::now();
     let writes = (0..30).map(|i| {
         let (kv, key) = (Arc::clone(&kv), format!("{p}:{i}"));
         tokio::spawn(async move { kv.call(set(&key, json!(i), None)).await.unwrap() })
@@ -310,8 +317,8 @@ async fn writes_at_once_do_not_wait_for_each_other_when_dsn_configured() {
     }
     let took = started.elapsed();
     assert!(
-        took < Duration::from_millis(1500),
-        "30 writes took {took:?}"
+        took < one * 15,
+        "30 writes took {took:?}, and one takes {one:?}"
     );
 }
 

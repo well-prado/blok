@@ -176,6 +176,7 @@ fn server(store: &Arc<SqlStore>, with_db: bool, auth: &Value, limit: Option<&Val
         .node(keys())
         .node(signed())
         .node(Arc::new(Projects(projects())))
+        .node(Arc::new(Doors(doors())))
         .secrets(Arc::new(secrets))
         .node(Arc::clone(&echo) as Arc<dyn NodeHandler>)
         .workflow(WHO, wf.clone())
@@ -252,6 +253,31 @@ impl NodeHandler for Projects {
                 Ok(json!({ "subject": format!("{name}/{project}") }))
             }
             Some(_) => refuse("project_not_found"),
+        }
+    }
+}
+
+/// `doors/verify@1`: `hpk_<name>` is the caller `<name>@<address>`, from one address only.
+struct Doors(NodeContract);
+
+fn doors() -> NodeContract {
+    let mut raw = serde_json::to_value(&keys().0).unwrap();
+    raw["id"] = json!("doors/verify@1");
+    raw["input"]["required"] = json!(["credential", "ip"]);
+    raw["input"]["properties"]["ip"] = json!({ "type": "string" });
+    contract(raw)
+}
+
+#[async_trait]
+impl NodeHandler for Doors {
+    fn contract(&self) -> &NodeContract {
+        &self.0
+    }
+
+    async fn run(&self, input: Value, _ctx: &NodeContext) -> Result<Value, BlokError> {
+        match input["ip"].as_str() {
+            Some(ip) if ip == IP => Ok(json!({ "subject": format!("alice@{ip}") })),
+            _ => Err(BlokError::business("unknown_key", "No.", &self.0.id)),
         }
     }
 }
@@ -455,4 +481,27 @@ async fn a_check_reads_the_headers_the_trigger_names() {
     // An MCP tool's check gets them too.
     assert_eq!(app.tool(Some("hpk_alice"), IP).await, Err(-32001));
     assert_eq!(app.runs(), 1);
+}
+
+/// BLOK-335: a key that works from some addresses only: the node gets the one `request.ip` reads.
+#[tokio::test]
+async fn a_check_reads_the_callers_address() {
+    let store = memory().await;
+    let auth = json!({ "mode": "required",
+        "verify": { "node": "doors/verify@1", "ip": true } });
+    let app = server(&store, true, &auth, None);
+    let who = json!(format!("alice@{IP}"));
+    let (status, body) = app.get(Some("hpk_alice"), IP).await;
+    assert_eq!((status, &body["who"]), (StatusCode::OK, &who));
+    assert_eq!(app.tool(Some("hpk_alice"), IP).await.unwrap()["who"], who);
+    let elsewhere = "203.0.113.200";
+    let refused = app.get(Some("hpk_alice"), elsewhere).await;
+    assert_eq!(refused.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(app.tool(Some("hpk_alice"), elsewhere).await, Err(-32001));
+    // No address to give: the check is not asked, and nobody gets in.
+    assert_eq!(
+        app.get(Some("hpk_alice"), "not an address").await.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(app.runs(), 2);
 }

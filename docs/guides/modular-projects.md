@@ -117,7 +117,7 @@ blokctl test
 
 | Code | What it found |
 |---|---|
-| `copied_workflow` | Two workflows that differ only in route and name |
+| `copied_workflow` | Two workflows that differ only in route and name, with the same path parameters |
 | `name_path` | A `name` that is not the file's path |
 | `numbered_name` | A name that ends in a number |
 | `no_description` | No description, or the one `blokctl new workflow` writes |

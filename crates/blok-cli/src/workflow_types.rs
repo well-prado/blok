@@ -31,6 +31,8 @@ export interface Request<Body> {
   body: Body; params: Record<string, string>; query: Record<string, string>; headers: Record<string, string>;
   /** The caller's address on an http route: the peer, or the entry a private-network proxy added to X-Forwarded-For. */
   ip: string;
+  /** The path an http route was asked for, without its query. */
+  path: string;
   /** The body's exact bytes as text on an http route, for a step that checks a webhook signature. */
   rawBody: string;
   /** The body's exact bytes in base64 on an http route, for a body that is not text. */

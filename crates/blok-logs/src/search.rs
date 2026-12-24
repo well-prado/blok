@@ -215,7 +215,7 @@ pub(crate) fn run(
     Ok(hits.into_iter().map(|(_, hit)| hit).collect())
 }
 
-fn overlaps(meta: &crate::index::DayMeta, query: &Query) -> bool {
+pub(crate) fn overlaps(meta: &crate::index::DayMeta, query: &Query) -> bool {
     query.start_ns.is_none_or(|s| meta.max_ns >= s) && query.end_ns.is_none_or(|e| meta.min_ns < e)
 }
 

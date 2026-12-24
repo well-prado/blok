@@ -15,7 +15,7 @@
 
 use std::time::Instant;
 
-use blok_logs::{Config, Format, LogStore, Query};
+use blok_logs::{Config, Count, Counted, Format, LogStore, Query};
 
 const WORDS: [&str; 16] = [
     "order", "payment", "invoice", "user", "timeout", "retry", "cache", "queue", "webhook", "card",
@@ -27,7 +27,7 @@ const APPS: [&str; 4] = ["shop", "billing", "auth", "mailer"];
 fn line(i: u64, base_ms: u64) -> String {
     let w = |k: u64| WORDS[((i.wrapping_mul(2_654_435_761) >> k) % 16) as usize];
     format!(
-        "{{\"tsMs\":{},\"level\":\"{}\",\"service\":\"{}\",\"msg\":\"{} {} {} for request {i}\",\"trace_id\":\"{:032x}\",\"run_id\":\"run-{}\",\"user\":\"u{}\"}}\n",
+        "{{\"tsMs\":{},\"level\":\"{}\",\"service\":\"{}\",\"msg\":\"{} {} {} for request {i}\",\"trace_id\":\"{:032x}\",\"run_id\":\"run-{}\",\"user\":\"u{}\",\"ms\":{}}}\n",
         base_ms + i,
         LEVELS[(i % 4) as usize],
         APPS[((i / 4) % 4) as usize],
@@ -36,7 +36,8 @@ fn line(i: u64, base_ms: u64) -> String {
         w(11),
         i / 10,
         i / 10,
-        i % 1000
+        i % 1000,
+        i % 997
     )
 }
 
@@ -153,4 +154,76 @@ fn ingest_rate_and_query_p99() {
         pct(0.99),
         latencies[latencies.len() - 1]
     );
+}
+
+/// BLOK-329: lines by hour and level under 100 ms over 5 million lines (`BLOK_LOGS_BENCH_LINES`).
+#[test]
+#[ignore = "benchmark: run with --release -- --ignored --nocapture"]
+fn count_by_hour_and_level() {
+    const HOUR_NS: i64 = 3_600_000_000_000;
+    let total: u64 = std::env::var("BLOK_LOGS_BENCH_LINES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(5_000_000);
+    let dir = tempfile::tempdir().unwrap();
+    let store = LogStore::open(Config::new(dir.path())).unwrap();
+    // One day of lines, in the order they were written.
+    let day_ms = 86_400_000;
+    let base_ms = 1_766_275_200_000;
+    for b in 0..total / 5_000 {
+        let body: String = (b * 5_000..(b + 1) * 5_000)
+            .map(|i| line(i, base_ms + i * day_ms / total - i))
+            .collect();
+        store
+            .ingest_body("bench", Format::Ndjson, body.as_bytes())
+            .unwrap();
+        if b % 20 == 19 {
+            store.index_pending("bench").unwrap();
+        }
+    }
+    store.index_pending("bench").unwrap();
+    let count = |by: Option<&str>, sum: Option<&str>, text: &str| Count {
+        filter: Query {
+            text: text.into(),
+            ..Query::default()
+        },
+        by: by.map(Into::into),
+        sum: sum.map(Into::into),
+        step_ns: Some(HOUR_NS),
+        groups: 0,
+    };
+    for (what, ask) in [
+        ("by hour and level", count(Some("level"), None, "")),
+        ("errors by hour", count(None, None, "level:error")),
+        (
+            "errors by hour and app",
+            count(Some("app"), None, "level:error"),
+        ),
+        (
+            "a word by hour and level",
+            count(Some("level"), None, "payment"),
+        ),
+        (
+            "by hour and user (1,000 values)",
+            count(Some("user"), None, ""),
+        ),
+        (
+            "sum of ms by hour and app",
+            count(Some("app"), Some("ms"), ""),
+        ),
+    ] {
+        let mut times = Vec::new();
+        let mut counted = Counted::default();
+        for _ in 0..20 {
+            let t = Instant::now();
+            counted = store.count("bench", &ask).unwrap();
+            times.push(t.elapsed());
+        }
+        times.sort();
+        assert_eq!(counted.groups[0].points.len(), 24, "{what}");
+        println!(
+            "{total} lines, {what}: p50 {:?}, max {:?}",
+            times[10], times[19]
+        );
+    }
 }

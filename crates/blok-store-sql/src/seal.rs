@@ -227,7 +227,11 @@ mod tests {
         let old = JournalSeal::new(ONE, []).unwrap();
         let here = Place::of_step("run_1", "charge");
         let text = sealed(Some(&old), &here, r#"{"cpf":"1"}"#.to_owned()).unwrap();
-        assert!(text.starts_with(PREFIX) && !text.contains("cpf"), "{text}");
+        // With its quotes: base64 has the three letters by chance once in a few thousand runs.
+        assert!(
+            text.starts_with(PREFIX) && !text.contains(r#""cpf""#),
+            "{text}"
+        );
         assert_eq!(text.len(), text.trim().len());
         let open = |seal: Option<&JournalSeal>, place: &Place<'_>| {
             opened(seal, place, text.clone()).map_err(|e| e.code)

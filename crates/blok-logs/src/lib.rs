@@ -4,9 +4,10 @@
 //! log drain sends) or OTLP/HTTP logs (JSON or protobuf). [`LogStore::ingest`] appends a batch to
 //! the team's raw log and `fsync`s it before returning; [`LogStore::index_pending`] moves what
 //! was appended into one tantivy index per day and team; [`LogStore::search`] reads them by
-//! label, time range and text. [`LogStore::enforce_limits`] applies retention and the disk cap.
+//! label, time range and text, and [`LogStore::count`] counts and sums them by label and time. [`LogStore::enforce_limits`] applies retention and the disk cap.
 //! See the crate README for the on-disk format and the guarantees.
 
+mod count;
 mod index;
 mod limits;
 mod line;
@@ -15,6 +16,7 @@ mod raw;
 mod search;
 mod store;
 
+pub use count::{Count, Counted, Group, MAX_GROUPS, MAX_STEPS, MAX_VALUES};
 pub use index::{DayMeta, QUERY_FIELDS};
 pub use limits::{LimitEvent, LimitKind, Limits};
 pub use line::{Hit, LABEL_MAX_BYTES, LABELS_MAX, LogLine, level_of_severity, normalize_level};
