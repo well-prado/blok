@@ -26,6 +26,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   the budget sets it, `http/request@1` reads a 429's `Retry-After`, and a JavaScript or Python handler sets
   `err.retryAfterMs` (`err.retry_after_ms`) on the retryable error it throws. The run, the queue job or the stream
   record tries again only after it (up to a day).
+- **Every handler language can pass the service's wait on (BLOK-266).** Only JavaScript and Python could set
+  `retryAfterMs` on a retryable error. Go (`blok.NewRetryError(code, msg, ms)`), Rust
+  (`BlokError::new(code, msg).retry_after_ms(ms)`), Ruby (`retry_after_ms:`), PHP, Dart and Swift (`retryAfterMs:`),
+  Elixir (`retry_after_ms:`), Java, Kotlin and C# (`BlokError(code, msg, ms)`) now do too (ADR 0019). And
+  `http/request@1` reads a `Retry-After` that is a date, counted from the answer's own `Date`.
 - **`http/request@1` no longer takes two unsure answers for "nothing was done" (BLOK-263).** A 408 to a POST without
   `idempotencyHeader` is `http_lost` (some services answer it after starting the work), and so is a redirect whose
   next hop does not connect, or too many redirects: the first receiver had the request. Before, both let the POST
@@ -37,6 +42,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   errors that mean nothing was sent on every path that raises them, never one a second call of the same handler can raise.
 - A node of yours that gets a 429 can pass the service's wait on: `throw Object.assign(new Error(..), { code:
   "rate_limited", retryAfterMs })`. Without it the run retries on its own backoff, as before.
+- A Rust handler that builds `NodeError { code, message }` by its fields gets a third one, `retry_after_ms`: use
+  `NodeError::new(code, message)`.
 - A workflow that mapped `http_busy` for a 408 on a POST without `idempotencyHeader` now gets `http_lost` there.
 
 ## [3.0.0-beta.25] — 2026-12-24

@@ -208,7 +208,10 @@ public final class BlokWorker {
             return ok;
         } catch (InvocationTargetException e) {
             Throwable cause = e.getCause() == null ? e : e.getCause();
-            return failure(codeOf(cause), String.valueOf(cause.getMessage()));
+            Map<String, Object> frame = failure(codeOf(cause), String.valueOf(cause.getMessage()));
+            long wait = retryAfterOf(cause);
+            if (wait > 0) frame.put("retryAfterMs", wait);
+            return frame;
         } catch (ReflectiveOperationException | RuntimeException e) {
             return failure("node_runtime_error", String.valueOf(e.getMessage()));
         }
@@ -233,6 +236,25 @@ public final class BlokWorker {
             // no declared code
         }
         return "node_runtime_error";
+    }
+
+    /** The wait from `getRetryAfterMs()` or a `retryAfterMs` field (Kotlin `val retryAfterMs` included); 0 without one. */
+    private static long retryAfterOf(Throwable error) {
+        try {
+            Method getter = error.getClass().getMethod("getRetryAfterMs");
+            getter.setAccessible(true);
+            if (getter.invoke(error) instanceof Number n) return n.longValue();
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            // fall through to the field lookup
+        }
+        try {
+            Field field = error.getClass().getField("retryAfterMs");
+            field.setAccessible(true);
+            if (field.get(error) instanceof Number n) return n.longValue();
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            // no wait
+        }
+        return 0;
     }
 
     private static Map<String, Object> failure(String code, String message) {

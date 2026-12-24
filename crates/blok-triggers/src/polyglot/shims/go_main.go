@@ -137,6 +137,16 @@ func codeOf(err error) string {
 	return "node_runtime_error"
 }
 
+// failed is the error frame of a handler's error, with the wait a `RetryAfterMs() int64` gives.
+func failed(err error) map[string]any {
+	frame := failure(codeOf(err), err.Error())
+	var waits interface{ RetryAfterMs() int64 }
+	if errors.As(err, &waits) && waits.RetryAfterMs() > 0 {
+		frame["retryAfterMs"] = waits.RetryAfterMs()
+	}
+	return frame
+}
+
 func call(fn handlerFunc, req line) (out any, err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -168,7 +178,7 @@ func handle(req line) map[string]any {
 	req.Ctx["sql"] = sqlFor(req.ID)
 	out, err := call(fn, req)
 	if err != nil {
-		return failure(codeOf(err), err.Error())
+		return failed(err)
 	}
 	if out == nil {
 		out = map[string]any{}

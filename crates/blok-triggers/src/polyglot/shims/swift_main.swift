@@ -24,6 +24,15 @@ func codeOf(_ error: Error) -> String {
     return "node_runtime_error"
 }
 
+/// The wait a thrown error's `retryAfterMs: Int?` gives, when it is positive.
+func retryAfterOf(_ error: Error) -> Int? {
+    for child in Mirror(reflecting: error).children where child.label == "retryAfterMs" {
+        if let wait = child.value as? Int, wait > 0 { return wait }
+        if let wait = child.value as? Int?, let ms = wait, ms > 0 { return ms }
+    }
+    return nil
+}
+
 func messageOf(_ error: Error) -> String {
     for child in Mirror(reflecting: error).children where child.label == "message" {
         if let message = child.value as? String { return message }
@@ -85,7 +94,9 @@ func handle(_ line: String, _ handlers: [String: BlokHandler]) -> [String: Any] 
         if out is NSNull { return ["ok": true, "output": [String: Any]()] }
         return ["ok": true, "output": out]
     } catch {
-        return failure(codeOf(error), messageOf(error))
+        var frame = failure(codeOf(error), messageOf(error))
+        if let wait = retryAfterOf(error) { frame["retryAfterMs"] = wait }
+        return frame
     }
 }
 

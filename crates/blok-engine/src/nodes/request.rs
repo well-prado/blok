@@ -261,16 +261,28 @@ fn answer(reply: &HttpReply, repeatable: bool) -> Result<Value, BlokError> {
     }
 }
 
-/// The answer's `Retry-After` in ms, when it is a number of seconds (the form APIs send with a
-/// 429; a date is left to the run's own backoff).
+/// The answer's `Retry-After` in ms: a number of seconds (the form APIs send with a 429), or an
+/// HTTP date, counted from the answer's own `Date` so the two clocks never meet (without a
+/// `Date`, or with one already past it, the run's own backoff stands).
 fn retry_after_ms(headers: &Map<String, Value>) -> Option<u64> {
-    let seconds: f64 = headers.get("retry-after")?.as_str()?.trim().parse().ok()?;
+    let said = headers.get("retry-after")?.as_str()?.trim();
+    let Ok(seconds) = said.parse::<f64>() else {
+        let until = http_date_ms(said)?;
+        let sent = http_date_ms(headers.get("date")?.as_str()?.trim())?;
+        return u64::try_from(until - sent).ok().filter(|wait| *wait > 0);
+    };
     if !seconds.is_finite() || seconds < 0.0 {
         return None;
     }
     // Whole ms, rounded up: a retry a moment early would be refused again.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     Some((seconds * 1_000.0).ceil().min(9.0e15) as u64)
+}
+
+/// An HTTP date (`Wed, 21 Oct 2026 07:28:00 GMT`) in unix ms.
+fn http_date_ms(raw: &str) -> Option<i64> {
+    let date = chrono::DateTime::parse_from_rfc2822(raw).ok()?;
+    Some(date.timestamp_millis())
 }
 
 fn fail(code: &str, why: &str, retryable: bool) -> BlokError {
@@ -437,11 +449,16 @@ mod tests {
         for (said, wait) in [
             (Some("120"), Some(120_000)),
             (Some("0.5"), Some(500)),
-            (Some("Wed, 21 Oct 2026 07:28:00 GMT"), None),
+            // A date counts from the answer's own `Date`.
+            (Some("Wed, 21 Oct 2026 07:28:00 GMT"), Some(90_000)),
+            (Some("Wed, 21 Oct 2026 07:26:00 GMT"), None),
+            (Some("someday"), None),
             (Some("-3"), None),
             (None, None),
         ] {
             let mut answer = reply(429, "text/plain", "").unwrap();
+            let sent = "Wed, 21 Oct 2026 07:26:30 GMT".to_owned();
+            answer.headers.push(("date".to_owned(), sent));
             if let Some(said) = said {
                 let header = ("retry-after".to_owned(), said.to_owned());
                 answer.headers.push(header);
@@ -452,6 +469,12 @@ mod tests {
             let details = err.extra.unwrap().details.unwrap();
             assert_eq!(details["status"], json!(429), "the answer stays beside it");
         }
+        // A date with no `Date` beside it has nothing to count from.
+        let mut answer = reply(429, "text/plain", "").unwrap();
+        let until = "Wed, 21 Oct 2026 07:28:00 GMT".to_owned();
+        answer.headers.push(("retry-after".to_owned(), until));
+        let (out, _) = run(Ok(answer), post, 1).await;
+        assert_eq!(out.unwrap_err().retry_after_ms(), None);
     }
 
     #[tokio::test]
