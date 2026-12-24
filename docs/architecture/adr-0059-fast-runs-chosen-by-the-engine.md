@@ -66,14 +66,16 @@ And past **200 a second per process** the *plain* ones leave no history: a run t
 came with no `traceparent`. Failed runs, slow runs, durable runs and runs inside a caller's trace are always kept.
 
 `BLOK_TRACE_RUNS_PER_SECOND` changes the number, and `all` (or 0) keeps every run. `/metrics` counts every run whatever is
-kept, and `blok_trace_writer_runs_left_out_total` says how many were left out. OTLP export has its own sampler and
+kept, and `blok_trace_writer_runs_left_out_total` says how many were left out. The database counts them too (CLOUD-270), by workflow
+and by ten minutes: `total` of the rows of `blok_counters` whose `counter_key` is `blok.trace.left_out:<workflow id>`, kept 8 days.
+A process adds to them every 5 s, so a crash loses at most that. OTLP export has its own sampler and
 still sees them all.
 
 ## Consequences
 
 - A plain write costs one round trip, like in any other framework, with no change to any workflow.
 - `/__blok/runs` and the `blok_runs` table no longer list these runs; Studio shows them from the run history, up to the budget.
-- Anything that counts rows of `blok_trace_runs` as traffic counts low above the budget. Use `/metrics`.
+- Anything that counts rows of `blok_trace_runs` as traffic counts low above the budget. Add the counts above, or use `/metrics`.
 - `crates/vendor/sqlx-postgres` must follow sqlx's releases, as `sqlx-sqlite` does.
 
 ## Checked

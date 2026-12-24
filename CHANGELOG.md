@@ -35,6 +35,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   and blok.json `"env"`) when the process does not set it; `serve`, `check` and `test` never do.
 - **The page app's build gets the project's `VITE_*` variables (CLOUD-315).** `blokctl cloud deploy` sends the plain ones
   this deploy will have as `client/.env.production.local`, which Vite reads by itself. A secret never goes, and a line says so.
+- The runs whose history the budget leaves out (`BLOK_TRACE_RUNS_PER_SECOND`) are counted in the database, by workflow and by ten
+  minutes, so whoever counts an app's runs there counts them all (CLOUD-270, ADR 0059).
 
 ### Changed
 
@@ -53,6 +55,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   domains; an apex needs Always-on (BLOK-311).
 - The reference said that `onError` keeps the run from failing. It never did: its entries run, then the run fails with the step's error.
 - An uploaded file whose name has a semicolon keeps its whole name; it was cut there (BLOK-327).
+- `blokctl cloud deploy` tells the panel which streams a broker feeds, so it refuses Hibernate for such an app, as it does for one
+  linked to GitHub (CLOUD-299). The app would have slept and stopped listening.
+- `/` of an app with a `public/index.html` answers that page to a client that takes anything (`Accept: */*`, or none), as link
+  previews and crawlers do; it answered a JSON 404 (CLOUD-293). Every other path without a route still answers JSON to them.
 
 ### Upgrade
 

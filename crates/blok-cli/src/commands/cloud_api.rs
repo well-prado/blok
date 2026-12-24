@@ -1069,39 +1069,49 @@ pub fn detection(dir: &Path, base_image: &str) -> Value {
             .filter(|e| e.path().extension().is_some_and(|x| x == "sql"))
             .count()
     });
+    let (crons, stream_sources) = triggers(dir);
     json!({
         "extensions": extensions,
         "migrations": migrations,
-        "crons": crons(dir),
+        "crons": crons,
+        "stream_sources": stream_sources,
         "base_image": base_image,
         "source": "cli",
     })
 }
 
-/// Each cron workflow as the panel's own detection lists it: `{ id, schedule, timezone }`.
-fn crons(dir: &Path) -> Vec<Value> {
+/// What the panel must know of the app's triggers, as its own detection lists them: each cron
+/// workflow (`{ id, schedule, timezone }`), and the streams a broker feeds (CLOUD-299), which need a process
+/// that is always up: the panel refuses Hibernate for them.
+fn triggers(dir: &Path) -> (Vec<Value>, Vec<String>) {
     let project = match crate::project::load_project_units(dir) {
         Ok(project) => project,
         Err(err) => {
             eprintln!(
-                "blok cloud: the panel will not know this app's crons: {}",
+                "blok cloud: the panel will not know this app's crons and brokers: {}",
                 err.message
             );
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
     };
-    let mut found: Vec<(String, Value)> = project
-        .workflows
-        .iter()
-        .filter_map(|(id, wf)| {
-            let cron = wf.trigger.as_ref()?.cron.as_ref()?;
+    let mut crons: Vec<(String, Value)> = Vec::new();
+    let mut sources: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for (id, wf) in &project.workflows {
+        let Some(trigger) = wf.trigger.as_ref() else {
+            continue;
+        };
+        if let Some(cron) = &trigger.cron {
             let timezone = cron.timezone.as_deref().unwrap_or("UTC");
             let entry = json!({ "id": id, "schedule": cron.schedule, "timezone": timezone });
-            Some((id.clone(), entry))
-        })
-        .collect();
-    found.sort_by(|a, b| a.0.cmp(&b.0));
-    found.into_iter().map(|(_, entry)| entry).collect()
+            crons.push((id.clone(), entry));
+        }
+        if let Some(stream) = trigger.stream.as_ref().filter(|s| s.source.is_some()) {
+            sources.insert(stream.name.clone());
+        }
+    }
+    crons.sort_by(|a, b| a.0.cmp(&b.0));
+    let crons = crons.into_iter().map(|(_, entry)| entry).collect();
+    (crons, sources.into_iter().collect())
 }
 
 /// `owner/name` of a GitHub remote URL (https, ssh or scp-like), else None.
@@ -1281,7 +1291,7 @@ mod tests {
     }
 
     #[test]
-    fn detection_lists_the_crons_the_panel_wakes_the_app_for() {
+    fn detection_lists_the_crons_and_the_streams_a_broker_feeds() {
         let dir = std::env::temp_dir().join(format!("blokctl-crons-{}", std::process::id()));
         let trigger = |name: &str, trigger: Value| {
             let folder = dir.join(format!("workflows/v1/{name}"));
@@ -1298,9 +1308,16 @@ mod tests {
             "ping",
             json!({ "http": { "method": "GET", "path": "/ping" } }),
         );
+        trigger(
+            "orders",
+            json!({ "stream": { "name": "orders", "group": "g", "source": { "node": "rabbitmq/listen@1" } } }),
+        );
+        trigger("own", json!({ "stream": { "name": "own", "group": "g" } }));
         let _ = std::fs::write(dir.join("blok.json"), r#"{ "name": "x", "blok": "3.0.0" }"#);
+        let found = detection(&dir, "img:1");
+        assert_eq!(found["stream_sources"], json!(["orders"]));
         assert_eq!(
-            detection(&dir, "img:1")["crons"],
+            found["crons"],
             json!([
                 { "id": "workflows/hourly@1", "schedule": "5 * * * *", "timezone": "UTC" },
                 { "id": "workflows/nightly@1", "schedule": "0 3 * * *", "timezone": "America/Sao_Paulo" },

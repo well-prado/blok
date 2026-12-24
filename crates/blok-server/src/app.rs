@@ -1105,10 +1105,26 @@ mod tests {
                 .unwrap();
             assert_eq!(r.status(), StatusCode::OK);
         }
+        // A link preview or a crawler takes anything, and gets the front page (CLOUD-293).
+        for accept in ["*/*", "text/plain, */*;q=0.1", ""] {
+            let mut req = Request::get("/");
+            if !accept.is_empty() {
+                req = req.header("accept", accept);
+            }
+            let r = app
+                .clone()
+                .oneshot(req.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(r.status(), StatusCode::OK, "{accept}");
+            let body = axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap();
+            assert_eq!(body, "<html>plane-ui</html>".as_bytes(), "{accept}");
+        }
         // Only a browser navigation gets the page: an API call to an unknown route gets JSON.
         for (method, accept, uri) in [
             ("GET", nav, "/api/missing"),
             ("GET", "application/json", "/v1/nope"),
+            ("GET", "application/json", "/"),
             ("GET", "*/*", "/v1/projects/x/nope"),
             ("POST", nav, "/auth/nope"),
         ] {
