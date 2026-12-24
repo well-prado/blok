@@ -13,7 +13,8 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use blok_domain::{BlokError, NodeContract, Workflow};
 use blok_engine::{
-    EngineBuilder, NodeContext, NodeHandler, RunJournal, SqlGateway, TraceQuery, TraceStore,
+    EngineBuilder, MemorySecretStore, NodeContext, NodeHandler, RunJournal, SqlGateway, TraceQuery,
+    TraceStore,
 };
 use blok_http::{http_binding, validate_auth_bindings};
 use blok_store_sql::SqlStore;
@@ -73,6 +74,13 @@ fn keys() -> Arc<Keys> {
         "errors": ["unknown_key"],
         "effects": ["db.read"]
     }))))
+}
+
+fn signed() -> Arc<Signed> {
+    let mut raw = serde_json::to_value(&keys().0).unwrap();
+    raw["id"] = json!("keys/signed@1");
+    raw["connections"] = json!({ "key": { "provider": "jwt" } });
+    Arc::new(Signed(contract(raw)))
 }
 
 fn echo() -> Arc<Echo> {
@@ -159,8 +167,13 @@ fn server(store: &Arc<SqlStore>, with_db: bool, auth: &Value, limit: Option<&Val
     }))
     .unwrap();
     let echo = echo();
+    let mut secrets = MemorySecretStore::new();
+    let signing = BTreeMap::from([("secret".to_owned(), "s3".to_owned())]);
+    secrets.insert("signing", signing);
     let mut builder = EngineBuilder::new()
         .node(keys())
+        .node(signed())
+        .secrets(Arc::new(secrets))
         .node(Arc::clone(&echo) as Arc<dyn NodeHandler>)
         .workflow(WHO, wf.clone())
         .journal(Arc::clone(store) as Arc<dyn RunJournal>)
@@ -179,6 +192,29 @@ fn server(store: &Arc<SqlStore>, with_db: bool, auth: &Value, limit: Option<&Val
         http,
         mcp: mcp_axum_router(Arc::new(mcp)),
         echo,
+    }
+}
+
+/// `keys/signed@1`: takes the credential that is its connection's `secret`.
+struct Signed(NodeContract);
+
+#[async_trait]
+impl NodeHandler for Signed {
+    fn contract(&self) -> &NodeContract {
+        &self.0
+    }
+
+    async fn run(&self, input: Value, ctx: &NodeContext) -> Result<Value, BlokError> {
+        let secret = ctx.connections.get("key").and_then(|c| c.get("secret"));
+        if secret.map(String::as_str) == input["credential"].as_str() {
+            Ok(json!({ "subject": "signed" }))
+        } else {
+            Err(BlokError::business(
+                "unknown_key",
+                "No such key.",
+                &self.0.id,
+            ))
+        }
     }
 }
 
@@ -300,4 +336,19 @@ async fn without_a_database_each_replica_still_counts_alone() {
         app.get(Some("hpk_alice"), IP).await.0,
         StatusCode::TOO_MANY_REQUESTS
     );
+}
+
+/// BLOK-281: the check reads its secret from the connection the trigger binds, over HTTP and MCP.
+#[tokio::test]
+async fn a_check_reads_its_secret_from_a_bound_connection() {
+    let store = memory().await;
+    let auth = json!({ "mode": "required",
+        "verify": { "node": "keys/signed@1", "connect": { "key": "signing" } } });
+    let app = server(&store, true, &auth, None);
+    let (status, body) = app.get(Some("s3"), IP).await;
+    assert_eq!((status, &body["who"]), (StatusCode::OK, &json!("signed")));
+    assert_eq!(app.tool(Some("s3"), IP).await.unwrap()["who"], "signed");
+    assert_eq!(app.get(Some("other"), IP).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(app.tool(Some("other"), IP).await, Err(-32001));
+    assert_eq!(app.runs(), 2);
 }

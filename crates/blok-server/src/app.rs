@@ -521,6 +521,11 @@ impl BlokServerBuilder {
     fn resolve_http_bindings(&self) -> Result<Vec<HttpBinding>, BlokError> {
         let mut bindings = Vec::new();
         let mut seen = BTreeSet::new();
+        let by_id: BTreeMap<&str, &Workflow> = self
+            .workflows
+            .iter()
+            .map(|(id, wf)| (id.as_str(), wf))
+            .collect();
         for (wf_id, wf) in self.workflows.iter() {
             if let Some(binding) = http_binding(wf_id, wf, &self.env).map_err(|msg| {
                 BlokError::new(
@@ -556,7 +561,7 @@ impl BlokServerBuilder {
                         ErrorCategory::Configuration,
                     ));
                 }
-                bindings.push(binding);
+                bindings.push(binding.reading_for(&by_id));
             }
         }
         validate_auth_bindings(&bindings, self.authenticator.as_ref()).map_err(|msg| {

@@ -1,6 +1,6 @@
 //! HTTP request/response handling: signature check, declarative auth policy, status mapping.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
@@ -294,6 +294,31 @@ pub fn http_binding(
         max_body_bytes: http.max_body_bytes,
         error_body: http.error_body.clone(),
     }))
+}
+
+impl HttpBinding {
+    /// This binding, which hands the caller's address to its run when a workflow it calls reads
+    /// it, however deep, and not only its own steps (BLOK-278).
+    #[must_use]
+    pub fn reading_for(mut self, workflows: &BTreeMap<&str, &Workflow>) -> Self {
+        let mut todo = vec![self.workflow_id.clone()];
+        todo.extend(self.lines.as_ref().map(|lines| lines.run.clone()));
+        let mut seen = BTreeSet::new();
+        while let Some(id) = todo.pop() {
+            let Some((id, workflow)) = workflows.get_key_value(id.as_str()) else {
+                continue;
+            };
+            if !seen.insert(*id) {
+                continue;
+            }
+            if reads_request(workflow, "request.ip") {
+                self.reads_ip = true;
+                break;
+            }
+            todo.extend(blok_domain::referenced_units(&workflow.steps));
+        }
+        self
+    }
 }
 
 /// True when any template or condition of the workflow names `field` (`request.ip`).

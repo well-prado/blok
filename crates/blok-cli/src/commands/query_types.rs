@@ -89,7 +89,9 @@ pub(crate) fn row_schema(columns: &[DescribedColumn]) -> JsonSchema {
             (c.name.clone(), schema)
         })
         .collect();
-    JsonSchema::object(properties, Vec::new()).closed()
+    // Every row carries every column, a null one too, so a node that requires it is given it.
+    let required = columns.iter().map(|c| c.name.clone()).collect();
+    JsonSchema::object(properties, required).closed()
 }
 
 /// Gives each step that runs a described query by name, on the project's own database and with

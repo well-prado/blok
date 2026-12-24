@@ -86,6 +86,18 @@ pub fn check_budgets(
 ) -> Vec<String> {
     let mut bound = BTreeSet::new();
     for (_, workflow) in workflows {
+        let trigger = workflow.trigger.as_ref();
+        let policies = [
+            trigger.and_then(|t| t.http.as_ref()?.auth.as_ref()),
+            trigger.and_then(|t| t.mcp.as_ref()?.auth.as_ref()),
+        ];
+        let verifiers = policies
+            .into_iter()
+            .flatten()
+            .filter_map(|p| p.verify.as_ref());
+        for verifier in verifiers {
+            bound.extend(verifier.connect.values().map(|name| connection_key(name)));
+        }
         visit(&workflow.steps, &mut |step| {
             bound.extend(step.connect.values().map(|name| connection_key(name)));
         });

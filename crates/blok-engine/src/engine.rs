@@ -678,13 +678,27 @@ impl Engine {
     /// Calls a registered node outside any run, as a trigger's guard does: no trace row, no run
     /// id and no journal. Its contract, timeout and connections hold as in a step.
     pub async fn call_guard(&self, node: &str, input: Value) -> Result<Value, BlokError> {
+        self.call_guard_with(node, input, &BTreeMap::new()).await
+    }
+
+    /// [`Self::call_guard`] with the node's connections bound, as a step's `connect` binds them.
+    pub async fn call_guard_with(
+        &self,
+        node: &str,
+        input: Value,
+        connect: &BTreeMap<String, String>,
+    ) -> Result<Value, BlokError> {
         if !self.nodes.contains_key(node) {
             return Err(BlokError::workflow_node(
                 format!("Nothing is called \"{node}\"."),
                 node,
             ));
         }
-        self.dispatch(node, input, CallOptions::default()).await
+        let options = CallOptions {
+            connect: connect.clone(),
+            ..CallOptions::default()
+        };
+        self.dispatch(node, input, options).await
     }
 
     /// Calls a registered node or workflow with explicit call metadata (`parent`, `key`, `connect`, `auth`).
@@ -2232,9 +2246,7 @@ impl Engine {
 
         let is_subworkflow = self.is_workflow(&step.node, parent_options);
         let payload = if is_subworkflow {
-            let mut wrap = Map::new();
-            wrap.insert("body".to_owned(), rendered);
-            Value::Object(wrap)
+            called_request(rendered, scope)
         } else {
             rendered
         };
@@ -2483,6 +2495,16 @@ async fn write_block(
         journal.append_event(event).await?;
     }
     Ok(())
+}
+
+/// The request a workflow called as a step gets: the step's inputs as its body, and the address
+/// of the route's caller, which only the host can say.
+fn called_request(inputs: Value, scope: &Scope) -> Value {
+    let mut request = Map::from_iter([("body".to_owned(), inputs)]);
+    if let Some(ip) = scope.get_root("request").and_then(|r| r.get("ip")) {
+        request.insert("ip".to_owned(), ip.clone());
+    }
+    Value::Object(request)
 }
 
 /// A wait's journal key: its name, or its position among `options`' entries.

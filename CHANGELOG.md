@@ -30,6 +30,18 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   error an `auth.verify` node refused a credential with have their own code and message there. An answer the workflow
   itself gives is not touched.
 - **A workflow test sends NDJSON or exact bytes (BLOK-273).** `"lines"` or `"rawBase64"` in a case's `request`, in place of `"body"`.
+- **`auth.verify` reads its secret from a connection (BLOK-281).** `"verify": { "node": "keys/verify@1", "connect": { "key":
+  "signing" } }` on an http route or MCP tool binds the node's connections as a step's `connect` does. `check` names one left unbound.
+
+### Fixed
+
+- A null or a text goes to a Postgres column of any type (`integer`, `timestamptz`, `uuid`, ...) without a `CAST` in the query.
+  It was sent as `text` and Postgres refused it with `store_sql_error` (BLOK-279).
+- A workflow called as a step reads `${request.ip}`, the address of the route's caller, however deep the call. It failed
+  with 422 at run time while `check` passed; `check` now also names a called workflow that reads another part of the request (BLOK-278).
+- `${request.body.options.key}` reads as absent when `options` was left out or null, as when only `key` was. It answered
+  500 `workflow_ref` (BLOK-286).
+- `check` knows that a query's row always carries every column, so a node that requires them takes the row (BLOK-287).
 
 ### Changed
 

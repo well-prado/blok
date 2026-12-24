@@ -290,6 +290,53 @@ pub enum AuthMode {
     Public,
 }
 
+/// The node of `auth.verify`: its id, or `{ "node", "connect" }` when it reads a secret.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(from = "VerifierForm", into = "VerifierForm")]
+pub struct Verifier {
+    pub node: String,
+    /// The node's connections, bound as a step's `connect` binds them.
+    pub connect: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+enum VerifierForm {
+    Node(String),
+    Bound(BoundVerifier),
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BoundVerifier {
+    node: String,
+    #[serde(default)]
+    connect: BTreeMap<String, String>,
+}
+
+impl From<VerifierForm> for Verifier {
+    fn from(form: VerifierForm) -> Self {
+        match form {
+            VerifierForm::Node(node) => Self {
+                node,
+                connect: BTreeMap::new(),
+            },
+            VerifierForm::Bound(BoundVerifier { node, connect }) => Self { node, connect },
+        }
+    }
+}
+
+impl From<Verifier> for VerifierForm {
+    fn from(verifier: Verifier) -> Self {
+        let Verifier { node, connect } = verifier;
+        if connect.is_empty() {
+            Self::Node(node)
+        } else {
+            Self::Bound(BoundVerifier { node, connect })
+        }
+    }
+}
+
 /// Declarative authentication and authorization policy attached to an HTTP or MCP trigger.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -305,7 +352,7 @@ pub struct AuthPolicy {
     /// principal (`subject`, and `tenantId`, `roles`, `scopes`, `claims`), set before the run and
     /// before `rateLimit` and `idempotency`; an error it declares answers 401 with no run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub verify: Option<String>,
+    pub verify: Option<Verifier>,
     /// The rule of blok.json `access` the caller must pass (ADR 0060). Loading the project turns
     /// it into the workflow's first step and empties this; the checker refuses one still here.
     #[serde(default, skip_serializing_if = "Option::is_none")]

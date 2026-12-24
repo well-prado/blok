@@ -281,7 +281,7 @@ fn nodes_outside_steps(
             [http, mcp]
                 .into_iter()
                 .flatten()
-                .filter_map(|a| a.verify.clone()),
+                .filter_map(|a| a.verify.as_ref().map(|v| v.node.clone())),
         );
     }
     Ok(nodes)

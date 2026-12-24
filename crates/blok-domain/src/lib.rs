@@ -37,11 +37,12 @@ pub use capability::{
 };
 pub use checker::{
     CheckResult, MAX_NESTED_WORKFLOW_CALLS, NodeShape, Recheck, ShapeParts, WorkflowShape,
-    check_workflow, check_workflows, recheck_workflows, unfit_access_rule, unfit_channel_rule,
+    check_workflow, check_workflows, recheck_workflows, referenced_units, unfit_access_rule,
+    unfit_channel_rule,
 };
 pub use contract::{
     AuthMode, AuthPolicy, ConnectionRequirement, DB_READ, DB_TOUCH, KV_READ, NodeContract,
-    NodeProof, NodeUses, PROVERS, Principal, Span, UnitKind,
+    NodeProof, NodeUses, PROVERS, Principal, Span, UnitKind, Verifier,
 };
 pub use cron::{Schedule, ScheduleError, next_run, parse_schedule, parse_time_zone};
 pub use error::{
