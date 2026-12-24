@@ -41,6 +41,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **A worker outside the app takes jobs in batches (BLOK-270, ADR 0063).** `queue/claim@1` takes them for a while,
   `queue/renew@1` keeps one longer, `queue/complete@1` ends it, `queue/release@1` gives it back and `queue/remove@1` takes one out.
   A worker that dies loses its jobs to the next claim.
+- **Schedules people create while the app runs (BLOK-272).** `cron/next@1` says when a cron runs next in its time zone, and
+  refuses a wrong one; `cron/due@1` takes a table's due schedules and answers the times to fire and when each is due next. The
+  catalog recipe `schedules` puts them together, with no time fired twice or skipped when a server dies. A cron also takes `?`, `L`
+  (last day of the month), `5L` (last Friday) and `1#2` (second Monday), in cron triggers too.
 - **A workflow test sends NDJSON or exact bytes (BLOK-273).** `"lines"` or `"rawBase64"` in a case's `request`, in place of `"body"`.
 - **`auth.verify` reads its secret from a connection (BLOK-281).** `"verify": { "node": "keys/verify@1", "connect": { "key":
   "signing" } }` on an http route or MCP tool binds the node's connections as a step's `connect` does. `check` names one left unbound.

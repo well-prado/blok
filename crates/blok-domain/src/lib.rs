@@ -44,7 +44,10 @@ pub use contract::{
     AuthMode, AuthPolicy, ConnectionRequirement, DB_READ, DB_TOUCH, KV_READ, NodeContract,
     NodeProof, NodeUses, PROVERS, Principal, STREAM_SOURCE, Span, UnitKind, Verifier,
 };
-pub use cron::{Schedule, ScheduleError, next_run, parse_schedule, parse_time_zone};
+pub use cron::{
+    ClockChange, Schedule, ScheduleError, next_run, next_run_with, parse_schedule, parse_time_zone,
+    previous_run,
+};
 pub use error::{
     BlokError, CODE_LEASE_LOST, CODE_WORKFLOW_SUSPENDED, ErrorCategory, ErrorSeverity,
 };

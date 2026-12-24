@@ -1,0 +1,133 @@
+{
+  "node": "cron/next@1",
+  "cases": [
+    {
+      "name": "nine in the morning in São Paulo, on weekdays",
+      "input": {
+        "cron": "0 9 * * 1-5",
+        "timezone": "America/Sao_Paulo",
+        "after": "2026-12-24T12:00:00Z",
+        "count": 3
+      },
+      "expect": {
+        "output": {
+          "next": {
+            "iso": "2026-12-25T09:00:00.000-03:00",
+            "unixMs": 1798200000000
+          },
+          "previous": {
+            "iso": "2026-12-24T09:00:00.000-03:00"
+          },
+          "runs": [
+            {
+              "iso": "2026-12-25T09:00:00.000-03:00"
+            },
+            {
+              "iso": "2026-12-28T09:00:00.000-03:00"
+            },
+            {
+              "iso": "2026-12-29T09:00:00.000-03:00"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "from now, in UTC, when nothing else is said",
+      "now": "2026-12-24T12:00:00Z",
+      "input": {
+        "cron": "*/15 * * * *"
+      },
+      "expect": {
+        "output": {
+          "next": {
+            "iso": "2026-12-24T12:15:00.000Z"
+          }
+        }
+      }
+    },
+    {
+      "name": "the last day of the month",
+      "input": {
+        "cron": "0 0 L * *",
+        "after": "2027-02-01"
+      },
+      "expect": {
+        "output": {
+          "next": {
+            "iso": "2027-02-28T00:00:00.000Z"
+          }
+        }
+      }
+    },
+    {
+      "name": "an hour the clock skips runs an hour later",
+      "input": {
+        "cron": "30 2 * * *",
+        "timezone": "America/New_York",
+        "after": "2026-03-07T12:00:00Z"
+      },
+      "expect": {
+        "output": {
+          "next": {
+            "iso": "2026-03-08T03:30:00.000-04:00"
+          }
+        }
+      }
+    },
+    {
+      "name": "or not at all, on the wall's clock",
+      "input": {
+        "cron": "30 2 * * *",
+        "timezone": "America/New_York",
+        "after": "2026-03-07T12:00:00Z",
+        "clockChange": "wall"
+      },
+      "expect": {
+        "output": {
+          "next": {
+            "iso": "2026-03-09T02:30:00.000-04:00"
+          }
+        }
+      }
+    },
+    {
+      "name": "a wrong schedule",
+      "input": {
+        "cron": "61 * * * *"
+      },
+      "expect": {
+        "error": "invalid_schedule"
+      }
+    },
+    {
+      "name": "a wrong time zone",
+      "input": {
+        "cron": "* * * * *",
+        "timezone": "Mars/Base"
+      },
+      "expect": {
+        "error": "unknown_timezone"
+      }
+    },
+    {
+      "name": "30 February",
+      "input": {
+        "cron": "0 0 30 2 *"
+      },
+      "expect": {
+        "error": "never_happens"
+      }
+    },
+    {
+      "name": "a wrong date",
+      "input": {
+        "cron": "* * * * *",
+        "after": "tomorrow"
+      },
+      "expect": {
+        "error": "invalid_date"
+      }
+    }
+  ]
+}

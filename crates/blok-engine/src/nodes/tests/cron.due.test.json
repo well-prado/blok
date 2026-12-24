@@ -1,0 +1,180 @@
+{
+  "node": "cron/due@1",
+  "cases": [
+    {
+      "name": "each time that passed fires once",
+      "now": "2026-12-24T12:00:00Z",
+      "input": {
+        "schedules": [
+          {
+            "id": "s1",
+            "cron": "*/5 * * * *",
+            "dueMs": 1798113000000,
+            "data": {
+              "n": 1
+            }
+          }
+        ]
+      },
+      "expect": {
+        "output": {
+          "fires": [
+            {
+              "id": "s1",
+              "iso": "2026-12-24T11:50:00.000Z",
+              "unixMs": 1798113000000,
+              "data": {
+                "n": 1
+              }
+            },
+            {
+              "id": "s1",
+              "unixMs": 1798113300000
+            },
+            {
+              "id": "s1",
+              "unixMs": 1798113600000
+            }
+          ],
+          "schedules": [
+            {
+              "id": "s1",
+              "dueMs": 1798113900000,
+              "error": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "or only the latest",
+      "now": "2026-12-24T12:00:00Z",
+      "input": {
+        "schedules": [
+          {
+            "id": "s1",
+            "cron": "*/5 * * * *",
+            "dueMs": 1798113000000,
+            "missed": "latest"
+          }
+        ]
+      },
+      "expect": {
+        "output": {
+          "fires": [
+            {
+              "unixMs": 1798113600000
+            }
+          ],
+          "schedules": [
+            {
+              "dueMs": 1798113900000
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "past max it stays due",
+      "now": "2026-12-24T12:00:00Z",
+      "input": {
+        "max": 2,
+        "schedules": [
+          {
+            "id": "s1",
+            "cron": "*/5 * * * *",
+            "dueMs": 1798113000000
+          }
+        ]
+      },
+      "expect": {
+        "output": {
+          "fires": [
+            {
+              "unixMs": 1798113000000
+            },
+            {
+              "unixMs": 1798113300000
+            }
+          ],
+          "schedules": [
+            {
+              "dueMs": 1798113600000
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "a wrong schedule does not stop the others",
+      "now": "2026-12-24T12:00:00Z",
+      "input": {
+        "schedules": [
+          {
+            "id": "bad",
+            "cron": "often",
+            "dueMs": 1798113000000
+          },
+          {
+            "id": "zone",
+            "cron": "*/5 * * * *",
+            "dueMs": 1798113000000,
+            "timezone": "Mars/Base"
+          },
+          {
+            "id": "s1",
+            "cron": "*/5 * * * *",
+            "dueMs": 1798113600000
+          }
+        ]
+      },
+      "expect": {
+        "output": {
+          "fires": [
+            {
+              "id": "s1"
+            }
+          ],
+          "schedules": [
+            {
+              "id": "bad",
+              "dueMs": null
+            },
+            {
+              "id": "zone",
+              "dueMs": null,
+              "error": "\"Mars/Base\" is not an IANA time zone (like America/Sao_Paulo)."
+            },
+            {
+              "id": "s1",
+              "dueMs": 1798113900000
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "one that is not due waits",
+      "now": "2026-12-24T12:00:00Z",
+      "input": {
+        "schedules": [
+          {
+            "id": "s1",
+            "cron": "*/5 * * * *",
+            "dueMs": 1798113660000
+          }
+        ]
+      },
+      "expect": {
+        "output": {
+          "fires": [],
+          "schedules": [
+            {
+              "dueMs": 1798113660000
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

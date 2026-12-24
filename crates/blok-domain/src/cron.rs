@@ -36,6 +36,21 @@ pub struct Schedule {
     pub weekday: BTreeSet<u32>,
     pub any_day: bool,
     pub any_weekday: bool,
+    /// `L` in the day of the month: the month's last day.
+    pub last_day: bool,
+    /// `5#3` (the third Friday) as `(5, 3)`, and `5L` (the last Friday) as `(5, 0)`.
+    pub nth_weekday: BTreeSet<(u32, u32)>,
+}
+
+/// What a schedule does with the hour a clock change skips or repeats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ClockChange {
+    /// As the clock on the wall: a skipped time does not run, a repeated one runs twice.
+    #[default]
+    Wall,
+    /// Once a day: a skipped hour's runs come an hour later, a repeated hour's run the first time
+    /// only. A schedule for every hour goes on hour by hour.
+    Once,
 }
 
 /// Parses an IANA timezone name (e.g. `"UTC"`, `"America/New_York"`).
@@ -70,20 +85,65 @@ pub fn parse_schedule(text: &str) -> Result<Schedule, ScheduleError> {
             )));
         }
     };
-    let mut weekday = parse_field(fields[4], "day of the week", 0, 7, Some(WEEKDAYS))?;
-    if weekday.remove(&7) {
-        weekday.insert(0);
-    }
+    let (day, last_day) = parse_days(fields[2])?;
+    let (weekday, nth_weekday) = parse_weekdays(fields[4])?;
     Ok(Schedule {
         second,
         minute: parse_field(fields[0], "minute", 0, 59, None)?,
         hour: parse_field(fields[1], "hour", 0, 23, None)?,
-        day: parse_field(fields[2], "day of the month", 1, 31, None)?,
+        day,
         month: parse_field(fields[3], "month", 1, 12, Some(MONTHS))?,
         weekday,
-        any_day: fields[2].starts_with('*'),
-        any_weekday: fields[4].starts_with('*'),
+        any_day: fields[2].starts_with(['*', '?']),
+        any_weekday: fields[4].starts_with(['*', '?']),
+        last_day,
+        nth_weekday,
     })
+}
+
+/// `?` says "no particular day", which is what `*` does here.
+fn any(text: &str) -> &str {
+    if text == "?" { "*" } else { text }
+}
+
+/// The days of the month, and whether `L` (the last one) is among them.
+fn parse_days(text: &str) -> Result<(BTreeSet<u32>, bool), ScheduleError> {
+    let (mut days, mut last) = (BTreeSet::new(), false);
+    for part in any(text).split(',') {
+        if part.eq_ignore_ascii_case("l") {
+            last = true;
+        } else {
+            days.append(&mut parse_field(part, "day of the month", 1, 31, None)?);
+        }
+    }
+    Ok((days, last))
+}
+
+/// The days of the week (0 is Sunday, and so is 7), and the ones of one week of the month:
+/// `5#3`, `5L`.
+#[allow(clippy::type_complexity)] // the two sets of `Schedule`
+fn parse_weekdays(text: &str) -> Result<(BTreeSet<u32>, BTreeSet<(u32, u32)>), ScheduleError> {
+    let what = "day of the week";
+    let (mut days, mut nth) = (BTreeSet::new(), BTreeSet::new());
+    for part in any(text).split(',') {
+        let (day, week) = match (part.split_once('#'), part.strip_suffix(['L', 'l'])) {
+            (Some((day, week)), _) => (day, Some(parse_atom(week, "week", 1, 5, None)?)),
+            (None, Some(day)) if !day.is_empty() => (day, Some(0)),
+            _ => (part, None),
+        };
+        match week {
+            Some(week) => {
+                let day = parse_atom(day, what, 0, 7, Some(WEEKDAYS))?;
+                nth.insert((day % 7, week));
+            }
+            None => days.extend(
+                parse_field(day, what, 0, 7, Some(WEEKDAYS))?
+                    .iter()
+                    .map(|d| d % 7),
+            ),
+        }
+    }
+    Ok((days, nth))
 }
 
 fn parse_field(
@@ -194,6 +254,7 @@ fn parse_atom(
 struct Wall {
     month: u32,
     day: u32,
+    month_days: u32,
     weekday: u32,
     hour: u32,
     minute: u32,
@@ -205,6 +266,7 @@ fn wall_clock(epoch_secs: i64, tz: Tz) -> Option<Wall> {
     Some(Wall {
         month: dt.month(),
         day: dt.day(),
+        month_days: u32::from(dt.num_days_in_month()),
         weekday: dt.weekday().num_days_from_sunday(),
         hour: dt.hour(),
         minute: dt.minute(),
@@ -220,13 +282,34 @@ pub fn next_run(
     after: DateTime<Utc>,
     zone: &str,
 ) -> Result<DateTime<Utc>, ScheduleError> {
+    next_run_with(schedule, after, zone, ClockChange::Wall)
+}
+
+/// [`next_run`], saying what a clock change does.
+pub fn next_run_with(
+    schedule: &Schedule,
+    after: DateTime<Utc>,
+    zone: &str,
+    change: ClockChange,
+) -> Result<DateTime<Utc>, ScheduleError> {
     let tz = parse_time_zone(zone)?;
+    // Runs at every hour follow the hours that pass, whatever the clock calls them.
+    let once = change == ClockChange::Once && schedule.hour.len() < 24;
     let mut at = after.timestamp() + 1;
     let end = at + 5 * 366 * 24 * 60 * MINUTE_SECS;
 
     while at < end {
         let Some(now) = wall_clock(at, tz) else {
             return Err(ScheduleError::NeverHappens);
+        };
+        let shifted = once.then(|| shifted(schedule, at, now, tz)).flatten();
+        if let Some(Shift::Repeated(next)) = shifted {
+            at = next;
+            continue;
+        }
+        let now = match shifted {
+            Some(Shift::Skipped(hour)) => Wall { hour, ..now },
+            _ => now,
         };
         match advance(schedule, at, now, tz) {
             Some(next) => at = next,
@@ -238,18 +321,84 @@ pub fn next_run(
     Err(ScheduleError::NeverHappens)
 }
 
+/// The last moment strictly before `before` matching `schedule`, up to five years back.
+pub fn previous_run(
+    schedule: &Schedule,
+    before: DateTime<Utc>,
+    zone: &str,
+    change: ClockChange,
+) -> Result<DateTime<Utc>, ScheduleError> {
+    // The first run after `t` is before `before` for every `t` up to the answer, and for none
+    // from it on.
+    let runs_before = |t: i64| -> Result<bool, ScheduleError> {
+        let from = DateTime::<Utc>::from_timestamp(t, 0).ok_or(ScheduleError::NeverHappens)?;
+        match next_run_with(schedule, from, zone, change) {
+            Ok(next) => Ok(next < before),
+            Err(ScheduleError::NeverHappens) => Ok(false),
+            Err(e) => Err(e),
+        }
+    };
+    let end = before.timestamp() + 1;
+    let mut span = MINUTE_SECS;
+    while !runs_before(end - span)? {
+        if span > 5 * 366 * 24 * 60 * MINUTE_SECS {
+            return Err(ScheduleError::NeverHappens);
+        }
+        span *= 2;
+    }
+    let (mut low, mut high) = (end - span, end);
+    while high - low > 1 {
+        let middle = low + (high - low) / 2;
+        if runs_before(middle)? {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    DateTime::<Utc>::from_timestamp(low + 1, 0).ok_or(ScheduleError::NeverHappens)
+}
+
+/// How the hour at `at` stands beside a clock change.
+enum Shift {
+    /// The hour before it on the wall was skipped, and the schedule names that one and not this.
+    Skipped(u32),
+    /// The clock already showed this hour: look on from there.
+    Repeated(i64),
+}
+
+fn shifted(schedule: &Schedule, at: i64, now: Wall, tz: Tz) -> Option<Shift> {
+    let hour = 60 * MINUTE_SECS;
+    let before = wall_clock(at - hour, tz)?;
+    if before.day == now.day && before.hour == now.hour {
+        let into = i64::from(now.minute) * MINUTE_SECS + i64::from(now.second);
+        return Some(Shift::Repeated(at + hour - into));
+    }
+    let skipped = (now.hour + 23) % 24;
+    let jumped = before.hour != skipped && before.minute == now.minute;
+    let only_skipped = schedule.hour.contains(&skipped) && !schedule.hour.contains(&now.hour);
+    (jumped && only_skipped).then_some(Shift::Skipped(skipped))
+}
+
+/// Whether the schedule names the day `now` is in.
+fn on_day(schedule: &Schedule, now: Wall) -> bool {
+    let last_week = now.day + 7 > now.month_days;
+    let nth = &schedule.nth_weekday;
+    let day = schedule.day.contains(&now.day) || schedule.last_day && now.day == now.month_days;
+    let weekday = schedule.weekday.contains(&now.weekday)
+        || nth.contains(&(now.weekday, (now.day - 1) / 7 + 1))
+        || last_week && nth.contains(&(now.weekday, 0));
+    schedule.month.contains(&now.month)
+        && if schedule.any_day || schedule.any_weekday {
+            day && weekday
+        } else {
+            day || weekday
+        }
+}
+
 /// Where to look next from `at` (wall clock `now`), or `None` when `at` matches.
 fn advance(schedule: &Schedule, at: i64, now: Wall, tz: Tz) -> Option<i64> {
-    let day_ok = schedule.day.contains(&now.day);
-    let weekday_ok = schedule.weekday.contains(&now.weekday);
-    let date_ok = schedule.month.contains(&now.month)
-        && if schedule.any_day || schedule.any_weekday {
-            day_ok && weekday_ok
-        } else {
-            day_ok || weekday_ok
-        };
     let into_minute = i64::from(now.second);
-    if !date_ok {
+    if !on_day(schedule, now) {
         Some(jump_to_next_day_start(at, now, tz))
     } else if !schedule.hour.contains(&now.hour) {
         Some(at + i64::from(60 - now.minute) * MINUTE_SECS - into_minute)
@@ -358,6 +507,112 @@ mod seconds {
         let second = next_run(&schedule, first, "America/New_York");
         assert_eq!(first, utc("2026-11-01T05:30:30Z"));
         assert_eq!(second, Ok(utc("2026-11-01T06:30:30Z")));
+    }
+}
+
+#[cfg(test)]
+mod days_and_clock_changes {
+    use super::*;
+
+    fn utc(text: &str) -> DateTime<Utc> {
+        text.parse::<DateTime<Utc>>().unwrap_or_default()
+    }
+
+    /// The next `count` runs as `MM-DD HH:MM` in UTC, each checked backwards too.
+    fn runs(expr: &str, zone: &str, from: &str, count: usize, change: ClockChange) -> Vec<String> {
+        let schedule = parse_schedule(expr).unwrap_or_else(|e| unreachable!("{expr}: {e}"));
+        let mut at = utc(from);
+        let mut out = Vec::new();
+        for i in 0..count {
+            let next = next_run_with(&schedule, at, zone, change);
+            let next = next.unwrap_or_else(|e| unreachable!("{expr} after {at}: {e}"));
+            if i > 0 {
+                let back = previous_run(&schedule, next, zone, change);
+                assert_eq!(back, Ok(at), "{expr}: the run before {next}");
+            }
+            out.push(next.format("%m-%d %H:%M").to_string());
+            at = next;
+        }
+        out
+    }
+
+    #[test]
+    fn the_last_day_and_the_nth_weekday() {
+        let from = "2026-12-01T12:00:00Z";
+        let runs = |expr| runs(expr, "UTC", from, 3, ClockChange::Wall);
+        assert_eq!(
+            runs("0 0 L * *"),
+            ["12-31 00:00", "01-31 00:00", "02-28 00:00"]
+        );
+        assert_eq!(
+            runs("0 0 * * 1#1"),
+            ["12-07 00:00", "01-04 00:00", "02-01 00:00"]
+        );
+        assert_eq!(
+            runs("0 0 * * friL"),
+            ["12-25 00:00", "01-29 00:00", "02-26 00:00"]
+        );
+        assert_eq!(
+            runs("0 0 ? * 7"),
+            ["12-06 00:00", "12-13 00:00", "12-20 00:00"]
+        );
+        assert_eq!(
+            runs("0 0 15,L * ?"),
+            ["12-15 00:00", "12-31 00:00", "01-15 00:00"]
+        );
+        for expr in [
+            "0 0 L-1 * *",
+            "0 0 * * L",
+            "0 0 * * 1#6",
+            "0 0 * * 1-3#1",
+            "? * * * *",
+        ] {
+            assert!(parse_schedule(expr).is_err(), "{expr} parsed");
+        }
+    }
+
+    /// New York skips 02:00 on 8 March and repeats 01:00 on 1 November 2026.
+    #[test]
+    fn a_clock_change_runs_a_daily_schedule_once() {
+        let ny = |expr, from, count, change| runs(expr, "America/New_York", from, count, change);
+        let (spring, autumn) = ("2026-03-07T12:00:00Z", "2026-10-31T12:00:00Z");
+        let (wall, once) = (ClockChange::Wall, ClockChange::Once);
+        assert_eq!(
+            ny("30 2 * * *", spring, 2, wall),
+            ["03-09 06:30", "03-10 06:30"]
+        );
+        assert_eq!(
+            ny("30 2 * * *", spring, 2, once),
+            ["03-08 07:30", "03-09 06:30"]
+        );
+        assert_eq!(
+            ny("0 2,3 * * *", spring, 2, once),
+            ["03-08 07:00", "03-09 06:00"]
+        );
+        assert_eq!(
+            ny("30 1 * * *", autumn, 3, wall),
+            ["11-01 05:30", "11-01 06:30", "11-02 06:30"]
+        );
+        assert_eq!(
+            ny("30 1 * * *", autumn, 2, once),
+            ["11-01 05:30", "11-02 06:30"]
+        );
+        for change in [wall, once] {
+            let hourly = ny("0 * * * *", "2026-11-01T04:30:00Z", 3, change);
+            assert_eq!(hourly, ["11-01 05:00", "11-01 06:00", "11-01 07:00"]);
+        }
+    }
+
+    #[test]
+    fn nothing_before_a_schedule_that_never_happens() {
+        let never = parse_schedule("0 0 30 2 *").unwrap_or_else(|e| unreachable!("{e}"));
+        let back = previous_run(
+            &never,
+            utc("2026-12-24T00:00:00Z"),
+            "UTC",
+            ClockChange::Wall,
+        );
+        assert_eq!(back, Err(ScheduleError::NeverHappens));
     }
 }
 

@@ -63,6 +63,13 @@ fn connections(file: &Value, case: &Value) -> BTreeMap<String, BTreeMap<String, 
         .unwrap_or_default()
 }
 
+/// The case's `"now"`, or the file's.
+fn now(file: &Value, case: &Value) -> Option<u64> {
+    let now = case.get("now").or_else(|| file.get("now"))?.as_str()?;
+    let at = chrono::DateTime::parse_from_rfc3339(now).unwrap();
+    Some(u64::try_from(at.timestamp_millis()).unwrap())
+}
+
 async fn run_case(node: &str, file: &Value, case: &Value) -> Result<(), String> {
     let conns = connections(file, case);
     let mut secrets = MemorySecretStore::new();
@@ -75,6 +82,7 @@ async fn run_case(node: &str, file: &Value, case: &Value) -> Result<(), String> 
         .map_err(|p| format!("{p:?}"))?;
     let options = CallOptions {
         connect: conns.keys().map(|h| (h.clone(), h.clone())).collect(),
+        now_ms: now(file, case),
         ..CallOptions::default()
     };
     let input = case.get("input").cloned().unwrap_or(Value::Null);
@@ -185,8 +193,9 @@ fn every_stdlib_node_has_a_test_file_and_a_closed_contract() {
     }
     // Batch 1 (18) and batches 2 to 8 (13 data, 9 text, 6 money, 11 tokens, 6 concurrency,
     // 6 files, 4 Brazil), stream/append@1 (CLOUD-8) and stream/append-batch@1 (CLOUD-9)
-    // and jwt/revoke@1 (BLOK-222), and the nodes of a fair queue (BLOK-270, BLOK-271).
-    assert_eq!(checked, 18 + 13 + 9 + 6 + 11 + 6 + 6 + 4 + 2 + 1 + 7);
+    // and jwt/revoke@1 (BLOK-222), and the nodes of a fair queue (BLOK-270, BLOK-271)
+    // and of schedules kept in a table (BLOK-272).
+    assert_eq!(checked, 18 + 13 + 9 + 6 + 11 + 6 + 6 + 4 + 2 + 1 + 7 + 2);
 }
 
 /// The nodes compose in a workflow: the checker types each step's output from its contract, so

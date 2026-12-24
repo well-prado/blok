@@ -167,6 +167,25 @@ To claim rows and queue a job for each, put both in one `transaction` block:
 the jobs are queued only if the claim commits (see the
 [database guide](database.md#transactions-in-a-workflow)).
 
+## Schedules your users create
+
+A `cron` trigger is part of the app. When each user has schedules of their own, keep them in a table and let two built-in nodes do
+the calendar: `cron/next@1` gives the next time of a cron in a time zone (and refuses a wrong one with a message to show),
+and `cron/due@1` takes the due rows and answers which times to fire and when each is due next. The recipe has the
+table, the routes and the sweep:
+
+```bash
+blokctl add recipe schedules
+```
+
+Its sweep claims the due rows, moves them to their next time and queues one job per time in one `transaction` block, so
+a server that dies in the middle neither repeats nor skips a time. When clocks change, these nodes run a skipped time an
+hour later and a repeated one once; a `cron` trigger follows the wall's clock, as crontab does
+(`"clockChange": "wall"` for the same).
+
+A cron, here and in a trigger, has five fields, or six with the second first. Besides `*`, lists, ranges and steps it takes `?`,
+`L` for the last day of the month, `5L` for the last Friday and `1#2` for the second Monday.
+
 ## Fair queues: many customers on one queue
 
 By default a queue runs jobs in the order they came, so a customer who queues 100,000 jobs holds up everyone behind

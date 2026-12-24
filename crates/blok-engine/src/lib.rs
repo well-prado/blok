@@ -21,6 +21,7 @@ mod revocation;
 mod run_trace;
 pub mod runtime;
 mod stdlib;
+mod stdlib_cron;
 mod stdlib_data;
 mod stdlib_db;
 mod stdlib_files;
