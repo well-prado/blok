@@ -1096,6 +1096,7 @@ async fn run_http_server(
             ErrorCategory::Configuration,
         )
     })?;
+    let engine = Arc::clone(&app.engine);
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let (alerts_line, alert_handle) = start_alerts(&mut app, workers_enabled, &shutdown_rx)?;
     let stream_handle = workers_enabled.then(|| {
@@ -1137,6 +1138,7 @@ async fn run_http_server(
     )
     .with_graceful_shutdown(async move {
         shutdown_signal().await;
+        engine.stopping();
         let _ = shutdown_tx.send(true);
         app.realtime.close();
         wait_drained(app.front_drained).await;

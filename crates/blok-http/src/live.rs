@@ -26,7 +26,7 @@ const GAP: Duration = Duration::from_millis(50);
 const KEEP_ALIVE: Duration = Duration::from_secs(15);
 
 /// The most a silent stream stays open: no stream lasts longer.
-const LONGEST: Duration = Duration::from_secs(3_600);
+const LONGEST: Duration = Duration::from_hours(1);
 
 /// What a live route hears while it waits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

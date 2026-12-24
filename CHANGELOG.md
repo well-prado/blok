@@ -51,6 +51,9 @@ Many customers share one queue fairly, a route answers as things happen, and que
 
 ### Fixed
 
+- **Stopping a server no longer ends a run as failed (BLOK-308).** A step whose worker died because the process was told to
+  stop (SIGTERM, as in a deploy) goes to the next replica even when that was the run's last attempt, and its `onError` does not
+  run. The bound of `run_never_ended` still holds, and what allows one attempt only (`"retries": 0`) keeps it.
 - A null or a text goes to a Postgres column of any type (`integer`, `timestamptz`, `uuid`, ...) without a `CAST` in the query.
   It was sent as `text` and Postgres refused it with `store_sql_error` (BLOK-279).
 - A workflow called as a step reads `${request.ip}`, the address of the route's caller, however deep the call. It failed

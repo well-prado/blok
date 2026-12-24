@@ -435,6 +435,7 @@ impl EngineBuilder {
             stored_plans: std::sync::Mutex::default(),
             plans_stored_at: std::sync::Mutex::default(),
             holding: HeldRuns::default(),
+            stopping: tokio::sync::watch::Sender::new(false),
             env: self.env,
             spans,
             log: self.log,
@@ -455,6 +456,9 @@ impl EngineBuilder {
         Ok((engine, shapes))
     }
 }
+
+/// How long after a worker's death the stop signal that caused it may arrive.
+const STOP_FOLLOWS: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Immutable, thread-safe Blok execution engine.
 pub struct Engine {
@@ -484,6 +488,8 @@ pub struct Engine {
     run_lease_ms: u64,
     /// The runs under way here, whose leases a thaw renews before anything is claimed.
     holding: HeldRuns,
+    /// Turns true once this process is told to stop ([`Engine::stopping`]).
+    stopping: tokio::sync::watch::Sender<bool>,
     redactor: Arc<Redactor>,
     /// Request headers no run stores (`blok.json` `"neverStore"`).
     never_store: Arc<[String]>,
@@ -621,6 +627,7 @@ impl Engine {
             stored_plans: std::sync::Mutex::default(),
             plans_stored_at: std::sync::Mutex::default(),
             holding: HeldRuns::default(),
+            stopping: self.stopping.clone(),
             env: self.env.clone(),
             spans: Arc::clone(&self.spans),
             log: Arc::clone(&self.log),
@@ -1653,7 +1660,30 @@ impl Engine {
                 .map_or(RUN_MAX_ATTEMPTS, |retries| u64::from(retries) + 1),
         };
         let run = journal.get_run(&fence.run_id).await?;
-        Ok(run.is_some_and(|run| run.lease.attempt < max))
+        if run.is_some_and(|run| run.lease.attempt < max) {
+            return Ok(true);
+        }
+        // A node or queue that allows a single attempt keeps it, whatever ended it.
+        Ok(max > 1 && self.cut_by_stop(err).await)
+    }
+
+    /// Tells the engine this process is stopping: a run whose worker dies from now on is handed to
+    /// the next replica even on its last attempt (BLOK-308), as the step did nothing wrong. Starts
+    /// past the allowance are still bounded, by `next_attempt`.
+    pub fn stopping(&self) {
+        self.stopping.send_replace(true);
+    }
+
+    /// Whether this error is a worker that died because the process is stopping. A platform may
+    /// signal every process of a container at once, so the worker's death can come first.
+    async fn cut_by_stop(&self, err: &BlokError) -> bool {
+        if err.code != blok_domain::error::CODE_WORKER_LOST {
+            return false;
+        }
+        let mut stopping = self.stopping.subscribe();
+        tokio::time::timeout(STOP_FOLLOWS, stopping.wait_for(|stop| *stop))
+            .await
+            .is_ok_and(|seen| seen.is_ok())
     }
 
     /// Takes the run's fence and attempt from the lease `start_run` returns.
