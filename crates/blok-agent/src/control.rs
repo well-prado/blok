@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use blok_cloud_core::sandbox::{SandboxList, SandboxReport, SandboxSecrets};
 use blok_cloud_core::types::{EnrollReply, EnrollRequest, HeartbeatReply, Inventory};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -145,6 +146,42 @@ impl Control for HttpControl {
         let url = format!("{}/agent/v1/builds/{build}/git-auth", self.base);
         let reply: GitAuthReply = self.send(self.http.get(url)).await?;
         Ok(reply.header)
+    }
+}
+
+/// What a host of sandboxes asks of the control plane (BLOK Cloud ADR 0057).
+#[async_trait]
+pub trait SandboxControl: Send + Sync {
+    /// `GET /agent/v1/sandboxes?after=<revision>`: answered at once when the list changed since, else
+    /// after some seconds with the same revision.
+    async fn sandboxes(&self, after: Option<u64>) -> Result<SandboxList>;
+    /// `GET /agent/v1/sandboxes/:id/start`.
+    async fn sandbox_secrets(&self, id: &str) -> Result<SandboxSecrets>;
+    /// `POST /agent/v1/sandboxes/reports`.
+    async fn report_sandboxes(&self, reports: &[SandboxReport]) -> Result<()>;
+}
+
+#[async_trait]
+impl SandboxControl for HttpControl {
+    async fn sandboxes(&self, after: Option<u64>) -> Result<SandboxList> {
+        let mut request = self.http.get(format!("{}/agent/v1/sandboxes", self.base));
+        if let Some(after) = after {
+            request = request.query(&[("after", after)]);
+        }
+        self.send(request).await
+    }
+
+    async fn sandbox_secrets(&self, id: &str) -> Result<SandboxSecrets> {
+        check_id("sandbox", id)?;
+        let url = format!("{}/agent/v1/sandboxes/{id}/start", self.base);
+        self.send(self.http.get(url)).await
+    }
+
+    async fn report_sandboxes(&self, reports: &[SandboxReport]) -> Result<()> {
+        let url = format!("{}/agent/v1/sandboxes/reports", self.base);
+        let body = serde_json::json!({ "reports": reports });
+        let _: serde_json::Value = self.send(self.http.post(url).json(&body)).await?;
+        Ok(())
     }
 }
 

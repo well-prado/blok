@@ -134,6 +134,20 @@ jobs:
             | jq -r 'select(.target.name? == "resilience_sleep") | .executable // empty')
           sudo env PATH="$PATH" scripts/resilience/sleep-podman.sh target/debug/blokctl "$test"
 
+  sandboxes:
+    name: Sandboxes, on systemd, Podman and gVisor (CLOUD-273)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Close in, freeze and end someone else's image
+        run: |
+          test=$(cargo test -p blok-agent --test sandboxes_podman --no-run --message-format=json \
+            | jq -r 'select(.target.name? == "sandboxes_podman") | .executable // empty')
+          sudo scripts/resilience/sandboxes-podman.sh "$test"
+
   proved-nodes:
     # A job of its own: beside the workspace's test binaries, Lean did not fit on the runner's disk.
     name: Proved nodes with Lean 4 (ADR 0043)

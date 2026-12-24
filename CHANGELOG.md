@@ -17,6 +17,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   that only reads and fails when the caller may not go on (or whose answer an `allow` condition judges, else 403), and a route or MCP tool picks one in `auth.access`. The rule runs as the
   workflow's first step and reads as `${access.<field>}`. In a project with rules, a route that names none does not load; one that
   needs no check names an `open` rule, which says why. `doctor --reuse` counts a rule once, where it is written.
+- **A host of sandboxes (CLOUD-273, CLOUD-276).** `blokctl agent run --sandboxes` runs containers of any image for BLOK
+  Cloud, each under gVisor with its own network, users, memory, processor, disk and time limit, and nothing private in
+  reach. One can be frozen to disk and go on later with its memory. Its process starts at most once: a failed restore, a
+  lost host or a lost data folder ends it, with the reason. For machines that run nothing else.
 
 ## [3.0.0-beta.26] — 2026-12-24
 
