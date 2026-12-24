@@ -147,7 +147,7 @@ jobs:
           test=$(cargo test -p blok-agent --test sandboxes_podman --no-run --message-format=json \
             | jq -r 'select(.target.name? == "sandboxes_podman") | .executable // empty')
           (while sleep 0.2; do for c in $(find /sys/fs/cgroup -type d -name 'libpod-*' 2>/dev/null); do echo "$(date +%s.%N | cut -c6-14) $(basename $c | cut -c1-14) cur=$(cat $c/memory.current) max=$(cat $c/memory.max) $(grep -E '^(anon|file|shmem|file_mapped|file_dirty|file_writeback|kernel) ' $c/memory.stat | tr '\n' ' ') $(tr '\n' ' ' < $c/memory.events)"; done; done) > /tmp/mem.txt 2>/dev/null &
-          sudo scripts/resilience/sandboxes-podman.sh "$test" || { grep -v "max=max" /tmp/mem.txt | tail -60; sudo dmesg | tail -70; df -T / /var/lib/containers; cat /proc/sys/vm/dirty_ratio; exit 1; }
+          sudo scripts/resilience/sandboxes-podman.sh "$test" || true; { grep -v "max=max" /tmp/mem.txt | tail -400; sudo dmesg | grep -v audit | tail -150; df -T / /var/lib/containers; cat /proc/sys/vm/dirty_ratio; exit 1; }
 
   proved-nodes:
     # A job of its own: beside the workspace's test binaries, Lean did not fit on the runner's disk.

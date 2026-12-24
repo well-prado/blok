@@ -201,6 +201,12 @@ async fn ends(bed: &mut Bed) {
     assert!(who.contains("caps 0000000000000000"), "{who}");
     assert!(who.contains("no proxy"), "{who}");
 
+    for n in 0..12 {
+        let id = format!("fill{n}");
+        bed.want(node(&id, FILL, &[]));
+        let ended = bed.control.reported(&id, SandboxState::Exited).await;
+        println!("{id} {}", ended.is_ok());
+    }
     bed.want(node("fill", FILL, &[]));
     let fill = bed.until("fill", SandboxState::Exited).await;
     assert_eq!(fill.exit_code, Some(0), "{}", text(&fill));
