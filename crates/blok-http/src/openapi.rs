@@ -98,7 +98,16 @@ fn build_operation(
         op.insert("parameters".to_owned(), Value::Array(params));
     }
 
-    if let Some(body_schema) = request_body(http, shape) {
+    if http.lines.is_some() {
+        op.insert(
+            "requestBody".to_owned(),
+            json!({
+                "required": true,
+                "description": "One JSON value per line.",
+                "content": { "application/x-ndjson": { "schema": { "type": "string" } } }
+            }),
+        );
+    } else if let Some(body_schema) = request_body(http, shape) {
         op.insert(
             "requestBody".to_owned(),
             json!({

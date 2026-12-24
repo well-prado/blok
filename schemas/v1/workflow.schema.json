@@ -494,6 +494,37 @@
               },
               "type": "object"
             },
+            "lines": {
+              "additionalProperties": false,
+              "description": "Reads an NDJSON body (application/x-ndjson, one JSON value per line) while it arrives, never holding it whole (ADR 0062). Each batch of lines is one run of the workflow in run, one after the other; once the body ended, this workflow runs with ${request.body} = { lines, tooLarge, batches, totals }. A sender that breaks off, or sends again, leaves batches already taken: run must take the same line twice without harm.",
+              "properties": {
+                "batch": {
+                  "description": "Lines per run at most (100 when absent). A run also starts at 4 MiB, or when the sender is quiet for a second.",
+                  "maximum": 1000,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "maxLineBytes": {
+                  "description": "The longest line kept (1 MiB when absent).",
+                  "maximum": 8388608,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "run": {
+                  "description": "The workflow that takes the lines (workflows/batches/items@1). It gets this request (params, query, headers, auth) with ${request.body.lines}: [{ index, value }], or { index, error: line_too_large, bytes, head } for a line over maxLineBytes. The whole numbers it answers with add up in ${request.body.totals} of this workflow; if it fails, the request ends with that error.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "run"
+              ],
+              "type": "object"
+            },
+            "maxBodyBytes": {
+              "description": "A longer body answers 413 payload_too_large (10 MiB when absent, which is also the most a route without lines may take; no limit with lines).",
+              "minimum": 1,
+              "type": "integer"
+            },
             "method": {
               "description": "The http method.",
               "enum": [

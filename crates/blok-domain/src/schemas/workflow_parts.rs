@@ -40,7 +40,17 @@ pub(crate) fn http_trigger_props() -> Value {
             }),
             &[],
         ),
-        "rateLimit": rate_limit()
+        "rateLimit": rate_limit(),
+        "lines": closed(
+            "Reads an NDJSON body (application/x-ndjson, one JSON value per line) while it arrives, never holding it whole (ADR 0062). Each batch of lines is one run of the workflow in run, one after the other; once the body ended, this workflow runs with ${request.body} = { lines, tooLarge, batches, totals }. A sender that breaks off, or sends again, leaves batches already taken: run must take the same line twice without harm.",
+            json!({
+                "run": string("The workflow that takes the lines (workflows/batches/items@1). It gets this request (params, query, headers, auth) with ${request.body.lines}: [{ index, value }], or { index, value: null, error: line_too_large, bytes, head } for a line over maxLineBytes. The whole numbers it answers with add up in ${request.body.totals} of this workflow; if it fails, the request ends with that error."),
+                "batch": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "Lines per run at most (100 when absent). A run also starts at 4 MiB, or when the sender is quiet for a second." },
+                "maxLineBytes": { "type": "integer", "minimum": 1, "maximum": 8_388_608, "description": "The longest line kept (1 MiB when absent)." }
+            }),
+            &["run"],
+        ),
+        "maxBodyBytes": { "type": "integer", "minimum": 1, "description": "A longer body answers 413 payload_too_large (10 MiB when absent, which is also the most a route without lines may take; no limit with lines)." }
     })
 }
 

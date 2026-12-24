@@ -13,6 +13,7 @@ pub mod expr;
 pub mod family;
 mod guard;
 pub mod http_guard;
+mod http_lines;
 pub mod ids;
 pub mod ir;
 pub mod property;
@@ -55,6 +56,7 @@ pub use family::{
 pub use http_guard::{
     ConnectionBudget, HttpIdempotency, HttpRateLimit, IDEMPOTENCY_TTL_MS, RateLimitBy,
 };
+pub use http_lines::{HttpLines, MAX_BODY_BYTES};
 pub use ids::{ErrorCode, Sha256Digest, StepName, UnitId};
 pub use ir::{
     Branch, CronTrigger, Entry, FailEntry, HttpAlias, HttpMethod, HttpTrigger, McpTrigger,

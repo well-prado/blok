@@ -11,8 +11,8 @@ use blok_domain::error::{
     CODE_WORKER_LOST,
 };
 use blok_domain::{
-    AuthMode, AuthPolicy, BlokError, HttpMethod, HttpTrigger, JsonSchema, PageProps, Principal,
-    SignatureConfig, Workflow,
+    AuthMode, AuthPolicy, BlokError, HttpLines, HttpMethod, HttpTrigger, JsonSchema, PageProps,
+    Principal, SignatureConfig, Workflow,
 };
 use blok_engine::{CallOptions, Clock, Engine, Logger, NoopLogger, RunJournal, SystemClock};
 use serde::{Deserialize, Serialize};
@@ -21,6 +21,7 @@ use serde_json::{Map, Value, json};
 use crate::credential::{CredentialError, verify_credential};
 use crate::idempotency::{IdempotencyKeys, IdempotencyPolicy, answer_once};
 use crate::inertia::{self, Inertia};
+use crate::lines::{BodySource, Taker};
 use crate::rate_limit::{RateLimiter, limit};
 use crate::signature::{header_first, verify_signature};
 
@@ -110,6 +111,12 @@ pub struct HttpBinding {
     /// Whether the workflow reads `${request.rawBody}`: only then do the body's exact bytes go
     /// into the run's input, as text (a body that is not UTF-8 is refused with 400).
     pub reads_raw_body: bool,
+    /// Whether the workflow reads `${request.rawBase64}`: the body's bytes in base64, of any kind.
+    pub reads_raw_base64: bool,
+    /// Reads the body line by line (`"lines"` on the trigger, ADR 0062).
+    pub lines: Option<HttpLines>,
+    /// The longest body the route takes (`"maxBodyBytes"`), when the trigger says.
+    pub max_body_bytes: Option<u64>,
 }
 
 /// Host-provided authentication port (JWT, session cookie, `BetterAuth`, Clerk, etc.).
@@ -134,6 +141,8 @@ pub trait Authenticator: Send + Sync {
 /// Options supplied per request or per adapter mount.
 pub struct AnswerOptions {
     pub raw: Option<Vec<u8>>,
+    /// The body as it arrives, instead of `raw`, for a route with `lines`.
+    pub lines: Option<tokio::sync::Mutex<Box<dyn BodySource>>>,
     pub log: Arc<dyn Logger>,
     pub clock: Arc<dyn Clock>,
     pub authenticate: Option<Arc<dyn Authenticator>>,
@@ -168,6 +177,7 @@ impl Default for AnswerOptions {
     fn default() -> Self {
         Self {
             raw: None,
+            lines: None,
             log: Arc::new(NoopLogger),
             clock: Arc::new(SystemClock),
             authenticate: None,
@@ -261,6 +271,9 @@ pub fn http_binding(
             .and_then(|r| Some((r.page.clone()?, r.props.clone()))),
         reads_ip: reads_request(workflow, "request.ip"),
         reads_raw_body: reads_request(workflow, "request.rawBody"),
+        reads_raw_base64: reads_request(workflow, "request.rawBase64"),
+        lines: http.lines.clone(),
+        max_body_bytes: http.max_body_bytes,
     }))
 }
 
@@ -418,7 +431,22 @@ async fn answer_verified(
         Ok(checked) => checked,
         Err(refused) => return invalid_form(refused, request, options),
     };
-    let request = checked.as_ref().unwrap_or(request);
+    let mut request = checked.as_ref().unwrap_or(request);
+    let counted;
+    if let Some(lines) = &binding.lines {
+        let taker = Taker {
+            binding,
+            engine,
+            request,
+            options,
+            principal: principal.as_ref(),
+        };
+        match Box::pin(taker.take(lines)).await {
+            Ok(summary) => counted = summary,
+            Err(ended) => return ended,
+        }
+        request = &counted;
+    }
     if let Some(policy) = &binding.idempotency
         && let Some(ans) = Box::pin(answer_once(
             binding,
@@ -533,6 +561,9 @@ pub(crate) fn payload(
     if let (Some(raw), true) = (&options.raw, binding.reads_raw_body) {
         let text = String::from_utf8_lossy(raw).into_owned();
         map.insert("rawBody".to_owned(), Value::String(text));
+    }
+    if let (Some(raw), true) = (&options.raw, binding.reads_raw_base64) {
+        map.insert("rawBase64".to_owned(), Value::String(B64.encode(raw)));
     }
     if let (Some((component, props)), Value::Object(map)) = (&binding.page, &mut payload) {
         map.insert(
@@ -1116,6 +1147,9 @@ mod tests {
             page: None,
             reads_ip: false,
             reads_raw_body: false,
+            reads_raw_base64: false,
+            lines: None,
+            max_body_bytes: None,
         }
     }
 

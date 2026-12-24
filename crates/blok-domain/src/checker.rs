@@ -137,6 +137,7 @@ pub fn check_workflows(
     let (mut problems, shapes) = check_in_order(workflows, all, BTreeMap::new(), &node);
     check_nesting(workflows, &mut problems);
     check_duplicate_triggers(workflows, &mut problems);
+    crate::http_lines::check_targets(workflows, &shapes, &mut problems);
     (problems, shapes)
 }
 
@@ -172,6 +173,7 @@ pub fn recheck_workflows(
     let (mut problems, shapes) = check_in_order(workflows, todo, done, node);
     check_nesting(workflows, &mut problems);
     check_duplicate_triggers(workflows, &mut problems);
+    crate::http_lines::check_targets(workflows, &shapes, &mut problems);
     Recheck {
         problems,
         shapes,
@@ -1381,7 +1383,7 @@ impl<'a> WorkflowChecker<'a> {
 
     /// `${request.ip}` is the caller's address as text (an http route's peer, or the entry a
     /// private-network proxy added to `X-Forwarded-For`), and `${request.rawBody}` the exact
-    /// bytes of the body as text: neither has fields, and neither is a number.
+    /// bytes of the body as text (`${request.rawBase64}` in base64): none has fields or is a number.
     fn check_request_text(
         &mut self,
         target: &[String],
@@ -1392,6 +1394,7 @@ impl<'a> WorkflowChecker<'a> {
         let (name, what) = match target.get(1).map(String::as_str) {
             Some(name @ "ip") => (name, "the caller's address as text"),
             Some(name @ "rawBody") => (name, "the exact bytes of the body as text"),
+            Some(name @ "rawBase64") => (name, "the exact bytes of the body in base64"),
             _ => return,
         };
         let field = format!("${{request.{name}}}");
@@ -1584,6 +1587,7 @@ impl<'a> WorkflowChecker<'a> {
             ));
         }
         self.problems.extend(alias_problems(http));
+        self.problems.extend(crate::http_lines::problems(http));
         for (code, who) in &self.fails {
             if !http.errors.contains_key(code) {
                 self.problems.push(format!(

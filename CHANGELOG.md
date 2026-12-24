@@ -11,6 +11,20 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **A route takes an NDJSON body of any length while it arrives (BLOK-273, ADR 0062).** `"lines": { "run":
+  "workflows/batches/items@1", "batch": 100 }` on an `http` trigger hands the lines to that workflow, one batch after the
+  other, and runs the route's own workflow once the body came whole. The sender is held back while a batch runs, so
+  memory stays flat. Guide: [Long and binary bodies](docs/guides/streaming.md).
+- **A route reads a body that is not text (BLOK-273).** `${request.rawBase64}` is its exact bytes in base64.
+- **A route has its own body limit (BLOK-273).** `"maxBodyBytes"` on an `http` trigger answers 413 `payload_too_large` past it.
+- **A workflow test sends NDJSON or exact bytes (BLOK-273).** `"lines"` or `"rawBase64"` in a case's `request`, in place of `"body"`.
+
+### Changed
+
+- A body over 10 MiB is answered with JSON, `{ "error": "payload_too_large" }`, still with status 413. It was plain text.
+
 ## [3.0.0-beta.26] — 2026-12-24
 
 A send the service or the host refused is sent later, and one that may have gone out is never sent twice. No migration.
