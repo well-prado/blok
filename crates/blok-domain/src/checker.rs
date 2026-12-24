@@ -428,17 +428,10 @@ fn check_duplicate_triggers(workflows: &[(String, Workflow)], problems: &mut Vec
                 ),
             );
         }
-        if let Some(stream) = &trigger.stream
-            && !stream.name.is_empty()
-        {
-            claim(
-                format!("stream {} {}", stream.name, stream.group),
-                id,
-                format!(
-                    "both read the stream \"{}\" as the group \"{}\". A group belongs to one workflow; give the other its own group.",
-                    stream.name, stream.group
-                ),
-            );
+        if let Some(stream) = &trigger.stream {
+            for (key, why) in stream_claims(stream) {
+                claim(key, id, why);
+            }
         }
         if trigger.mcp.is_some() {
             let tool = tool_name(id, wf);
@@ -449,6 +442,30 @@ fn check_duplicate_triggers(workflows: &[(String, Workflow)], problems: &mut Vec
             );
         }
     }
+}
+
+/// What one stream trigger claims for its workflow alone: its group, and its stream's source.
+fn stream_claims(stream: &crate::ir::StreamTrigger) -> Vec<(String, String)> {
+    let mut claims = Vec::new();
+    if !stream.name.is_empty() {
+        claims.push((
+            format!("stream {} {}", stream.name, stream.group),
+            format!(
+                "both read the stream \"{}\" as the group \"{}\". A group belongs to one workflow; give the other its own group.",
+                stream.name, stream.group
+            ),
+        ));
+    }
+    if let Some(source) = &stream.source {
+        claims.push((
+            format!("source {}", stream.name),
+            format!(
+                "both give the stream \"{}\" a source ({}). One trigger names it, and the other groups read the same stream.",
+                stream.name, source.node
+            ),
+        ));
+    }
+    claims
 }
 
 /// The id of every node and workflow the entries call, nested ones included.
@@ -566,6 +583,53 @@ impl<'a> WorkflowChecker<'a> {
         self.check_http_trigger();
         self.check_non_http_triggers();
         self.check_verify(lookup);
+        self.check_stream_source(lookup);
+    }
+
+    /// `stream.source` names a node made to listen, with an input it takes and its connections.
+    fn check_stream_source<F: Fn(&str) -> Option<NodeShape>>(&mut self, lookup: &F) {
+        let stream = self
+            .workflow
+            .trigger
+            .as_ref()
+            .and_then(|t| t.stream.as_ref());
+        let Some(source) = stream.and_then(|s| s.source.as_ref()) else {
+            return;
+        };
+        let node = &source.node;
+        let Some(shape) = lookup(node) else {
+            self.problems
+                .push(format!("stream.source: \"{node}\" is not a known node."));
+            return;
+        };
+        if !shape.effects.iter().any(|e| e == crate::STREAM_SOURCE) {
+            self.problems.push(format!(
+                "stream.source: \"{node}\" does not listen to a broker: its contract does not declare the effect \"{}\". Use a node made for it (rabbitmq/listen@1, kafka/listen@1, mqtt/listen@1 in the catalog).",
+                crate::STREAM_SOURCE
+            ));
+        }
+        for (handle, req) in &shape.connections {
+            if !req.optional && !source.connect.contains_key(handle) {
+                self.problems.push(format!(
+                    "stream.source: \"{node}\" requires connection \"{handle}\" (provider \"{}\"). Bind it with `connect` or run: blokctl connection add {}",
+                    req.provider, req.provider
+                ));
+            }
+        }
+        if source.inputs.to_string().contains("${") {
+            self.problems.push(
+                "stream.source: its inputs are plain values; there is no request or step to read with ${}."
+                    .to_owned(),
+            );
+        } else if let Some(why) = misfit(
+            Some(&written_shape(&source.inputs)),
+            shape.input.as_ref(),
+            "",
+        ) {
+            self.problems.push(format!(
+                "stream.source: the inputs do not fit \"{node}\": {why}."
+            ));
+        }
     }
 
     /// No `auth.access` is left unresolved, and `auth.verify` names a node that takes a credential, only reads, and names the caller.
@@ -859,6 +923,12 @@ impl<'a> WorkflowChecker<'a> {
         }
         let shape = lookup(&step.node);
         if let Some(found) = &shape {
+            if found.effects.iter().any(|e| e == crate::STREAM_SOURCE) {
+                self.problems.push(format!(
+                    "{at}: \"{}\" listens to a broker without end, so it is no step. Name it in a `stream` trigger's \"source\".",
+                    step.node
+                ));
+            }
             if counts {
                 self.note_step_errors(&at, step, found);
             }

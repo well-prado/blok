@@ -13,7 +13,7 @@ use async_trait::async_trait;
 use axum::Router;
 use blok_domain::{
     BlokError, ErrorCategory, Principal, ProjectRuntimeConfig, RUNTIME_BUN, RUNTIME_NODEJS,
-    RUNTIME_PYTHON3, StreamTrigger, Workflow,
+    RUNTIME_PYTHON3, Workflow,
 };
 use blok_engine::{
     Clock, ConcurrencyLeaseStore, DispatchItem, DispatchStore, Engine, HostBinaryProbe, RunJournal,
@@ -1300,14 +1300,17 @@ fn parse_db_wait(raw: &str) -> Result<Option<Duration>, BlokError> {
 }
 
 /// How many of BLOK's own statements `--workers` may run at once: one per job a queue runs at a
-/// time and per stream partition, and one for the run claimer.
+/// time, per stream partition and per stream source, and one for the run claimer.
 fn worker_slots(workflows: &[(String, Workflow)]) -> u32 {
     let slots = workflows.iter().filter_map(|(_, wf)| wf.trigger.as_ref());
     slots.fold(1, |sum: u32, t| {
         let queue = t.queue.as_ref().map_or(0, |q| {
             u32::try_from(q.concurrency.unwrap_or(1).max(1)).unwrap_or(u32::MAX)
         });
-        let stream = t.stream.as_ref().map_or(0, StreamTrigger::partition_count);
+        let stream = t
+            .stream
+            .as_ref()
+            .map_or(0, |s| s.partition_count() + u32::from(s.source.is_some()));
         sum.saturating_add(queue).saturating_add(stream)
     })
 }

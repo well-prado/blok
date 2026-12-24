@@ -15,6 +15,7 @@ pub mod polyglot;
 pub mod probe;
 pub mod queue;
 pub mod stream;
+pub mod stream_source;
 pub mod syntax_check;
 
 pub use cron::{CronJob, CronScheduler, CronTickOutcome};
@@ -32,4 +33,5 @@ pub use polyglot::{
 pub use probe::{SystemBinaryProbe, route_tools, tool_binary};
 pub use queue::{Claimed, QueueJobOutcome, QueueWorker};
 pub use stream::{PartitionPoll, STREAM_LEASE_MS, StreamWorker, retry_after_ms};
+pub use stream_source::{SourcePoll, SourceWorker};
 pub use syntax_check::{check_handler_syntax, syntax_check_command};

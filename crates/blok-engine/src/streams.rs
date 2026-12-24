@@ -162,6 +162,19 @@ pub async fn append_batch(
     now_ms: u64,
 ) -> Result<u64, BlokError> {
     let partitions = ensure(db, stream, now_ms).await?;
+    let list = batch_statements(stream, partitions, batch, now_ms)?;
+    // Only the INSERTs answer rows: one per record written.
+    let done = db.run(&list).await?;
+    Ok(done.iter().map(|r| r.rows.len() as u64).sum())
+}
+
+/// The statements that append `batch`, to run as one list (one transaction).
+pub(crate) fn batch_statements(
+    stream: &str,
+    partitions: u32,
+    batch: &[Append<'_>],
+    now_ms: u64,
+) -> Result<Vec<SqlStatement>, BlokError> {
     let mut seen = BTreeSet::new();
     // In partition order, so two batches lock the heads they share in the same order.
     let mut by_part: BTreeMap<u32, Vec<&Append<'_>>> = BTreeMap::new();
@@ -180,9 +193,7 @@ pub async fn append_batch(
             list.push(insert_rows(stream, *part, rows, now_ms));
         }
     }
-    // Only the INSERTs answer rows: one per record written.
-    let done = db.run(&list).await?;
-    Ok(done.iter().map(|r| r.rows.len() as u64).sum())
+    Ok(list)
 }
 
 /// One INSERT of `rows` at the offsets the [`TAKE`] before it took, answering the offset of each

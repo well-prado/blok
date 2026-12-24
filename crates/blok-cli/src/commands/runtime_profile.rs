@@ -40,6 +40,9 @@ pub struct RuntimeProfile {
     pub queues: Vec<String>,
     /// The streams a `stream` trigger reads (CLOUD-8): their workers poll, like a queue's.
     pub streams: Vec<String>,
+    /// The streams whose records a node brings from a broker (ADR 0061): the app must be running
+    /// to hear one, so a platform must not let it sleep.
+    pub stream_sources: Vec<String>,
     /// Some workflow waits for a signal or a timer (durable `wait`).
     pub waits: bool,
     /// The app publishes or subscribes to realtime channels (`/__blok/realtime`).
@@ -78,6 +81,7 @@ pub fn profile(project_dir: &Path, loaded: &LoadedProject) -> RuntimeProfile {
     };
     let mut queues = BTreeSet::new();
     let mut streams = BTreeSet::new();
+    let mut sources = BTreeSet::new();
     for (id, wf) in &loaded.workflows {
         let mut nodes = BTreeSet::new();
         let waits = walk(&wf.steps, &mut nodes);
@@ -101,6 +105,9 @@ pub fn profile(project_dir: &Path, loaded: &LoadedProject) -> RuntimeProfile {
         if let Some(stream) = &trigger.stream {
             out.triggers.stream += 1;
             streams.insert(stream.name.clone());
+            if stream.source.is_some() {
+                sources.insert(stream.name.clone());
+            }
         }
         out.triggers.mcp += usize::from(trigger.mcp.is_some());
         if let Some(http) = &trigger.http {
@@ -118,6 +125,7 @@ pub fn profile(project_dir: &Path, loaded: &LoadedProject) -> RuntimeProfile {
     }
     out.queues = queues.into_iter().collect();
     out.streams = streams.into_iter().collect();
+    out.stream_sources = sources.into_iter().collect();
     let project = BlokProjectConfig::load(project_dir).ok();
     let has_channel_rules = project
         .as_ref()

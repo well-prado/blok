@@ -17,6 +17,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   that only reads and fails when the caller may not go on (or whose answer an `allow` condition judges, else 403), and a route or MCP tool picks one in `auth.access`. The rule runs as the
   workflow's first step and reads as `${access.<field>}`. In a project with rules, a route that names none does not load; one that
   needs no check names an `open` rule, which says why. `doctor --reuse` counts a rule once, where it is written.
+- **A workflow for each message of RabbitMQ, Kafka or MQTT (BLOK-264, ADR 0061).** A `stream` trigger takes a `source`: a
+  node that listens to a broker (`rabbitmq/listen@1`, `kafka/listen@1`, `mqtt/listen@1` in the catalog, or your own with
+  the effect `stream.source` and `ctx.deliver`). Each message is stored in the project database before the broker is
+  acknowledged and then runs like any record of the stream, so a `kill -9` in the middle loses and skips none. An app with
+  a source must stay running.
 - **A route takes an NDJSON body of any length while it arrives (BLOK-273, ADR 0062).** `"lines": { "run":
   "workflows/batches/items@1", "batch": 100 }` on an `http` trigger hands the lines to that workflow, one batch after the
   other, and runs the route's own workflow once the body came whole. The sender is held back while a batch runs, so
@@ -35,6 +40,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **`blokctl test --faults` sees the app's connections (BLOK-265).** It uses the `connections` and `setup` of the workflow's
+  `<name>.test.json`. A clean run that fails now fails the command with its reason and runs no fault plan, instead of
+  printing plans as `ok` that never reached the step.
 - A null or a text goes to a Postgres column of any type (`integer`, `timestamptz`, `uuid`, ...) without a `CAST` in the query.
   It was sent as `text` and Postgres refused it with `store_sql_error` (BLOK-279).
 - A workflow called as a step reads `${request.ip}`, the address of the route's caller, however deep the call. It failed
@@ -46,6 +54,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 ### Changed
 
 - A body over 10 MiB is answered with JSON, `{ "error": "payload_too_large" }`, still with status 413. It was plain text.
+
+### Upgrade
+
+- A CI job that runs `blokctl test --faults` with an input whose clean run fails now fails: give it a good `--input` and
+  `--auth`, and put the connections in the workflow's test file.
 
 ## [3.0.0-beta.26] — 2026-12-24
 

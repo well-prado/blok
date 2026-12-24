@@ -54,7 +54,13 @@ export interface Ctx<Connections = Record<string, Record<string, string>>> {
   connections: Connections;
   sql: Sql;
   kv: Kv;
+  /** Only for a node with `effects: ["stream.source"]` that a `stream` trigger names as its source: stores the messages in the stream, with the cursor past them, and answers how many were new. Acknowledge them to the broker only after it. */
+  deliver(messages: SourceMessage[], cursor?: unknown): Promise<number>;
+  /** The cursor of a source's last delivery; null before the first. */
+  cursor?: any;
 }
+/** A broker's message for `ctx.deliver`: `id` is the same each time the broker sends it; messages of one `key` (or one `orderBy`, without a key) keep their order. */
+export interface SourceMessage { id: string; key?: string | null; orderBy?: string | null; value: unknown }
 /** A business answer: an Error whose `code` the contract declares. */
 export type BlokError<Code extends string = string> = Error & { code: Code };
 export type NodeId = keyof Contracts;
