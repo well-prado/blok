@@ -1004,7 +1004,8 @@ fn build_queue_workers(
                 wf_id.clone(),
                 worker_id.to_owned(),
             )
-            .with_dead_letter(q.dead_letter);
+            .with_dead_letter(q.dead_letter)
+            .with_fair(q.fair);
             let worker = match q.max_attempts {
                 Some(max) => worker.with_max_attempts(max),
                 None => worker,

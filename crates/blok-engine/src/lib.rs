@@ -7,6 +7,7 @@ pub mod budget;
 pub mod context;
 mod deferred;
 pub mod engine;
+pub mod fair_queue;
 pub mod freeze;
 pub mod kv;
 pub mod layers;

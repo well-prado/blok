@@ -51,6 +51,7 @@ fn consumer() -> Workflow {
                 concurrency: Some(2),
                 max_attempts: Some(4),
                 dead_letter: true,
+                fair: false,
             }),
             mcp: None,
             stream: None,

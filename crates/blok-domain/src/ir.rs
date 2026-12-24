@@ -240,6 +240,10 @@ pub struct QueueTrigger {
     /// Queue model 2 (ADR 0051): priority, TTL, backoff and dead letters for this queue.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dead_letter: bool,
+    /// Fair claims (ADR 0063): turns between groups, lanes and keys, under the limits
+    /// `queue/limit@1` sets. It implies `deadLetter`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fair: bool,
 }
 
 /// `trigger.stream` (CLOUD-8): one run per record of a stream, in order per partition, for one

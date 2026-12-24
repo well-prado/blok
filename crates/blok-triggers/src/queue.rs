@@ -70,6 +70,8 @@ pub struct QueueWorker {
     max_attempts: u32,
     /// Queue model 2 (ADR 0051): priority, TTL, backoff and dead letters.
     dead_letter: bool,
+    /// Fair claims (ADR 0063), over queue model 2.
+    fair: bool,
     last_expire_ms: AtomicU64,
     /// The jobs under way here, whose claims a thaw renews before another is claimed.
     holding: Mutex<BTreeSet<String>>,
@@ -105,6 +107,7 @@ impl QueueWorker {
             lease_ms: 30_000,
             max_attempts: 3,
             dead_letter: false,
+            fair: false,
             last_expire_ms: AtomicU64::new(0),
             holding: Mutex::default(),
             renewed_at_thaw: AtomicU64::new(freeze().thaws()),
@@ -115,6 +118,14 @@ impl QueueWorker {
     /// retryable failure waits for its backoff, and a failure that ends moves to the dead letters.
     pub fn with_dead_letter(mut self, on: bool) -> Self {
         self.dead_letter = on;
+        self
+    }
+
+    /// Claims in turns between the queue's groups, lanes and keys, under their limits (ADR 0063),
+    /// with queue model 2 for retries and dead letters.
+    pub fn with_fair(mut self, on: bool) -> Self {
+        self.fair = on;
+        self.dead_letter |= on;
         self
     }
 
@@ -180,8 +191,18 @@ impl QueueWorker {
         if now.saturating_sub(last) >= EXPIRE_EVERY_MS || last > now {
             self.last_expire_ms.store(now, Ordering::Relaxed);
             self.dispatch.expire(queue, now).await?;
+            if self.fair {
+                self.dispatch.adopt_fair(queue).await?;
+            }
         }
         let max = batch_size(free);
+        if self.fair {
+            let (jobs, more) = self
+                .dispatch
+                .claim_fair(queue, worker_id, self.lease_ms, now, max)
+                .await?;
+            return Ok(Claimed { jobs, more });
+        }
         let jobs = self
             .dispatch
             .claim_ranked_many(queue, worker_id, self.lease_ms, now, max)

@@ -167,6 +167,58 @@ To claim rows and queue a job for each, put both in one `transaction` block:
 the jobs are queued only if the claim commits (see the
 [database guide](database.md#transactions-in-a-workflow)).
 
+## Fair queues: many customers on one queue
+
+By default a queue runs jobs in the order they came, so a customer who queues 100,000 jobs holds up everyone behind
+them. Say whose job it is and the queue takes turns:
+
+```json
+{
+  "name": "queued",
+  "node": "queue/enqueue@1",
+  "inputs": {
+    "queue": "runs",
+    "group": "${auth.tenantId}",
+    "lane": "emails",
+    "key": "${request.body.customerId}",
+    "payload": "${request.body}"
+  }
+}
+```
+
+`group` is whose job it is, `lane` one of that group's queues and `key` one of the lane's customers. Only `group` is
+needed for turns between customers. Jobs of one lane go by `orderAt`, the time they were queued unless you give another.
+
+Limits are set by a step, at any time, and hold from the next claim on over every replica:
+
+```json
+{ "name": "cap", "node": "queue/limit@1",
+  "inputs": { "queue": "runs", "group": "acme", "total": 50, "each": 10 } }
+```
+
+Here `acme` runs at most 50 jobs at once, and each of its lanes 10. Leave `group` out to limit the whole queue (`total`) and
+each group (`each`); add `lane`, and `key`, to limit those. `"total": 0` pauses, `null` removes the limit.
+`queue/stats@1` counts what waits and runs, `"by": "group"`, `"lane"` or `"key"`.
+
+A workflow of the app runs the jobs when its trigger says so:
+
+```json
+"trigger": { "queue": { "name": "runs", "concurrency": 8, "fair": true } }
+```
+
+A worker that is not a workflow takes them through routes of yours over these nodes:
+
+| Node | What it does |
+|---|---|
+| `queue/claim@1` | Takes up to `max` jobs for `worker`, for `leaseMs`. Claim again while `more` is true. |
+| `queue/renew@1` | Keeps a job longer. `renewed: false` says that the worker lost it. |
+| `queue/complete@1` | Ends the job. `completed: false` when another worker has it now. |
+| `queue/release@1` | Gives it back, for later with `delay`. |
+| `queue/remove@1` | Takes it out of the queue and names the worker that held it. |
+
+When a worker dies, its lease ends and the next claim hands the job out again with `attempt` one higher. Design and limits:
+[ADR 0063](../architecture/adr-0063-fair-queues.md).
+
 ## Pitfalls
 
 - **Nothing runs without `--workers`.** `blokctl dev` alone queues jobs but does
@@ -176,7 +228,8 @@ the jobs are queued only if the claim commits (see the
 - **Give jobs a stable `id`** built from what they are about (`charge:${item.id}`);
   a random one makes every retry of the queueing step a new job.
 - **`concurrency` is per replica.** Two replicas with `"concurrency": 4` run
-  up to eight jobs of that queue at once.
+  up to eight jobs of that queue at once. A limit over all replicas is
+  `queue/limit@1` on a [fair queue](#fair-queues-many-customers-on-one-queue).
 - **Each cron tick fires once across replicas** (a lease in the database), in the
   time zone you give. Ticks missed while every replica was down fire once when
   one comes back; a cron seen for the first time does not fire for the past.

@@ -97,7 +97,11 @@ async fn every_case_of_every_system_node_test_file_passes() {
     // `tests/db_node_cases.rs` (and in `blokctl test --builtin`): this engine has no database.
     let on_db: Vec<String> = system_contracts()
         .into_iter()
-        .filter(|c| c.effects.iter().any(|e| e == "db" || e == "kv"))
+        .filter(|c| {
+            c.effects
+                .iter()
+                .any(|e| matches!(e.as_str(), "db" | "db.read" | "kv"))
+        })
         .map(|c| c.id)
         .collect();
     for (name, file) in case_files() {
@@ -144,6 +148,7 @@ fn every_stdlib_node_has_a_test_file_and_a_closed_contract() {
         "once/",
         "counter/",
         "stream/",
+        "queue/",
     ];
     let mut checked = 0;
     for contract in system_contracts() {
@@ -160,6 +165,12 @@ fn every_stdlib_node_has_a_test_file_and_a_closed_contract() {
         );
         if id == "jwt/revoke@1" {
             assert_eq!(contract.effects, vec!["kv".to_owned()], "{id}'s effects");
+        } else if id == "queue/stats@1" {
+            assert_eq!(
+                contract.effects,
+                vec!["db.read".to_owned()],
+                "{id}'s effects"
+            );
         } else if db_nodes.iter().any(|p| id.starts_with(p)) {
             assert_eq!(contract.effects, vec!["db".to_owned()], "{id}'s effects");
         } else {
@@ -174,8 +185,8 @@ fn every_stdlib_node_has_a_test_file_and_a_closed_contract() {
     }
     // Batch 1 (18) and batches 2 to 8 (13 data, 9 text, 6 money, 11 tokens, 6 concurrency,
     // 6 files, 4 Brazil), stream/append@1 (CLOUD-8) and stream/append-batch@1 (CLOUD-9)
-    // and jwt/revoke@1 (BLOK-222).
-    assert_eq!(checked, 18 + 13 + 9 + 6 + 11 + 6 + 6 + 4 + 2 + 1);
+    // and jwt/revoke@1 (BLOK-222), and the nodes of a fair queue (BLOK-270, BLOK-271).
+    assert_eq!(checked, 18 + 13 + 9 + 6 + 11 + 6 + 6 + 4 + 2 + 1 + 7);
 }
 
 /// The nodes compose in a workflow: the checker types each step's output from its contract, so

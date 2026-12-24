@@ -882,6 +882,28 @@ pub trait DispatchStore: Send + Sync {
         }
         Ok(items)
     }
+    /// Up to `max` messages of a fair queue (ADR 0063), in turns between its groups, lanes and keys
+    /// and under their limits, and whether there may be more right now. A store without fair
+    /// queues claims by priority.
+    async fn claim_fair(
+        &self,
+        queue: &str,
+        worker_id: &str,
+        lease_ms: u64,
+        now_ms: u64,
+        max: usize,
+    ) -> Result<(Vec<DispatchItem>, bool), BlokError> {
+        let items = self
+            .claim_ranked_many(queue, worker_id, lease_ms, now_ms, max)
+            .await?;
+        let more = items.len() == max;
+        Ok((items, more))
+    }
+    /// Says that a workflow of this app runs the fair queue, and brings the messages queued
+    /// before it was fair under its limits.
+    async fn adopt_fair(&self, _queue: &str) -> Result<(), BlokError> {
+        Ok(())
+    }
     /// Gives a claimed message back, not to be claimed before `run_after_ms` (a retry's
     /// backoff), with the error its run ended with.
     async fn retry_later(

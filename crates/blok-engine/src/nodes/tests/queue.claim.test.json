@@ -1,0 +1,116 @@
+{
+  "node": "queue/claim@1",
+  "setup": [
+    {
+      "sql": "INSERT INTO blok_dispatch (id, queue, payload_json, status, claimed_by, lease_until_ms, attempts, created_at_ms, grp, slot, order_ms) VALUES ('a1', 'runs', '{\"n\":1}', 'pending', NULL, NULL, 0, 1, 'a', '', 1)"
+    },
+    {
+      "sql": "INSERT INTO blok_dispatch (id, queue, payload_json, status, claimed_by, lease_until_ms, attempts, created_at_ms, grp, slot, order_ms) VALUES ('a2', 'runs', '{}', 'pending', NULL, NULL, 0, 1, 'a', '', 2)"
+    },
+    {
+      "sql": "INSERT INTO blok_dispatch (id, queue, payload_json, status, claimed_by, lease_until_ms, attempts, created_at_ms, grp, slot, order_ms) VALUES ('b1', 'runs', '{}', 'pending', NULL, NULL, 0, 1, 'b', 'mail\u001fvip', 9)"
+    },
+    {
+      "sql": "INSERT INTO blok_dispatch (id, queue, payload_json, status, claimed_by, lease_until_ms, attempts, created_at_ms, grp, slot, order_ms) VALUES ('c1', 'runs', '{}', 'claimed', 'dead', 5, 1, 1, 'c', '', 1)"
+    }
+  ],
+  "cases": [
+    {
+      "name": "one group's jobs, oldest first",
+      "input": {
+        "queue": "runs",
+        "worker": "w1",
+        "group": "a",
+        "leaseMs": 30000
+      },
+      "now": "2026-12-24T12:00:00Z",
+      "expect": {
+        "output": {
+          "jobs": [
+            {
+              "id": "a1",
+              "group": "a",
+              "lane": "",
+              "key": null,
+              "payload": {
+                "n": 1
+              },
+              "attempt": 1,
+              "leaseUntil": "2026-12-24T12:00:30.000Z"
+            }
+          ],
+          "expired": [],
+          "more": true
+        }
+      }
+    },
+    {
+      "name": "a job whose worker died comes back, one attempt later",
+      "input": {
+        "queue": "runs",
+        "worker": "w1",
+        "group": "c"
+      },
+      "expect": {
+        "output": {
+          "jobs": [
+            {
+              "id": "c1",
+              "attempt": 2
+            }
+          ]
+        }
+      },
+      "now": "2026-12-24T12:00:00Z"
+    },
+    {
+      "name": "a job's lane and key come with it",
+      "input": {
+        "queue": "runs",
+        "worker": "w1",
+        "group": "b"
+      },
+      "expect": {
+        "output": {
+          "jobs": [
+            {
+              "id": "b1",
+              "lane": "mail",
+              "key": "vip"
+            }
+          ]
+        }
+      },
+      "now": "2026-12-24T12:00:00Z"
+    },
+    {
+      "name": "the rest, and then nothing",
+      "input": {
+        "queue": "runs",
+        "worker": "w1",
+        "max": 9
+      },
+      "expect": {
+        "output": {
+          "jobs": [
+            {
+              "id": "a2"
+            }
+          ],
+          "more": false
+        }
+      },
+      "now": "2026-12-24T12:00:00Z"
+    },
+    {
+      "name": "a blank worker is refused",
+      "input": {
+        "queue": "runs",
+        "worker": ""
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    }
+  ]
+}

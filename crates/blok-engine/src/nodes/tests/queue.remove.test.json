@@ -1,0 +1,64 @@
+{
+  "node": "queue/remove@1",
+  "setup": [
+    {
+      "sql": "INSERT INTO blok_dispatch (id, queue, payload_json, status, claimed_by, lease_until_ms, attempts, created_at_ms, grp, slot, order_ms) VALUES ('j1', 'runs', '{}', 'claimed', 'w1', 9000000000000, 1, 1, 'prod', 'mail', 1)"
+    },
+    {
+      "sql": "INSERT INTO blok_dispatch (id, queue, payload_json, status, claimed_by, lease_until_ms, attempts, created_at_ms, grp, slot, order_ms) VALUES ('j2', 'runs', '{}', 'pending', NULL, NULL, 0, 1, 'prod', 'mail', 1)"
+    }
+  ],
+  "cases": [
+    {
+      "name": "a claimed job leaves and names its worker",
+      "input": {
+        "id": "j1"
+      },
+      "expect": {
+        "output": {
+          "removed": true,
+          "worker": "w1"
+        }
+      }
+    },
+    {
+      "name": "so does one that waits",
+      "input": {
+        "id": "j2"
+      },
+      "expect": {
+        "output": {
+          "removed": true,
+          "worker": null
+        },
+        "sql": [
+          {
+            "sql": "SELECT id FROM blok_dispatch",
+            "rows": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "an id nobody queued answers false",
+      "input": {
+        "id": "j2"
+      },
+      "expect": {
+        "output": {
+          "removed": false,
+          "worker": null
+        }
+      }
+    },
+    {
+      "name": "a blank id is refused",
+      "input": {
+        "id": ""
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    }
+  ]
+}

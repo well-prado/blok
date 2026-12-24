@@ -43,6 +43,7 @@ unchanged (rule 5 below).
 - [ADR 0059: The engine chooses the fast path of a run](adr-0059-fast-runs-chosen-by-the-engine.md)
 - [ADR 0061: A stream trigger fed by a message broker](adr-0061-streams-fed-by-a-broker.md)
 - [ADR 0062: A body read line by line, and bodies that are not text](adr-0062-a-body-read-line-by-line.md)
+- [ADR 0063: Fair queues with limits that change while they run](adr-0063-fair-queues.md)
 - [Node isolation: `uses` and shared modules](node-isolation.md)
 - [blok-tsdb: BLOK's embedded metric store (CLOUD-10)](blok-tsdb.md)
 - [Streams on the host database (CLOUD-8)](streams.md)

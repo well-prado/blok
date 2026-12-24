@@ -34,6 +34,13 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   did; `"errorBody"` on one `http` trigger says only what differs there. A body that is not JSON (`invalid_json`) and the
   error an `auth.verify` node refused a credential with have their own code and message there. An answer the workflow
   itself gives is not touched.
+- **A queue shared by many customers takes turns between them (BLOK-271, ADR 0063).** `queue/enqueue@1` takes `group`,
+  `lane` and `key`; claims go round them, whatever each has waiting. `queue/limit@1` caps the queue, a group, a lane or a key
+  while jobs run, over every replica, with no restart. `"fair": true` on a `queue` trigger runs such a queue, and
+  `queue/stats@1` counts it. Guide: [Queues](docs/guides/queues.md#fair-queues-many-customers-on-one-queue). Host migration 22.
+- **A worker outside the app takes jobs in batches (BLOK-270, ADR 0063).** `queue/claim@1` takes them for a while,
+  `queue/renew@1` keeps one longer, `queue/complete@1` ends it, `queue/release@1` gives it back and `queue/remove@1` takes one out.
+  A worker that dies loses its jobs to the next claim.
 - **A workflow test sends NDJSON or exact bytes (BLOK-273).** `"lines"` or `"rawBase64"` in a case's `request`, in place of `"body"`.
 - **`auth.verify` reads its secret from a connection (BLOK-281).** `"verify": { "node": "keys/verify@1", "connect": { "key":
   "signing" } }` on an http route or MCP tool binds the node's connections as a step's `connect` does. `check` names one left unbound.

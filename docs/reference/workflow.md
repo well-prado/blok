@@ -210,6 +210,7 @@ What starts the workflow. A workflow without one runs only as a step of another 
 | `queue` | object |  | Runs once for every job queued on this queue (queue/enqueue@1 or @blok/queue). |
 | `queue.concurrency` | integer |  | Jobs run at once per replica (1 when unset). |
 | `queue.deadLetter` | boolean |  | Queue model 2 (ADR 0051, preview): jobs are claimed by priority and dropped past their ttl, a retryable failure waits for a backoff, and a job that fails for good moves to the dead letters (blokctl queue dead, retry) instead of counting as done. |
+| `queue.fair` | boolean |  | Fair queue (ADR 0063): jobs are claimed in turns between their group, lane and key (inputs of queue/enqueue@1), under limits queue/limit@1 changes while the app runs and that hold over every replica. It implies deadLetter; a job's place in the order is orderAt, not priority. |
 | `queue.maxAttempts` | integer |  | Runs a job gets before it fails for good (3 when unset); a job's own maxAttempts wins. |
 | `queue.name` | string | yes | The queue's name. |
 | `stream` | object |  | Runs once for every record appended to this stream (stream/append@1), in order per partition, for one consumer group; the group's offset moves past a record only once its run succeeded, so a failing record is retried (with backoff) before the next one, up to maxAttempts. |

@@ -7,7 +7,10 @@
 
 use std::sync::Arc;
 
-use blok_engine::{EngineBuilder, SqlGateway, SqlStatement, system_contracts, system_node_tests};
+use blok_engine::{
+    Clock, EngineBuilder, FixedClock, KvStore, SqlGateway, SqlStatement, SystemClock,
+    system_contracts, system_node_tests,
+};
 use blok_store_sql::{SqlKv, SqlStore};
 use serde_json::Value;
 
@@ -27,6 +30,16 @@ fn subset(expected: &Value, actual: &Value) -> bool {
 fn statements(list: Option<&Value>) -> Vec<SqlStatement> {
     list.map(|l| serde_json::from_value(l.clone()).unwrap())
         .unwrap_or_default()
+}
+
+/// The case's `"now"`, or the host's clock.
+fn clock(case: &Value) -> Arc<dyn Clock> {
+    let Some(now) = case.get("now").and_then(Value::as_str) else {
+        return Arc::new(SystemClock);
+    };
+    let at = chrono::DateTime::parse_from_rfc3339(now).unwrap();
+    let ms = u64::try_from(at.timestamp_millis()).unwrap();
+    Arc::new(FixedClock::new(ms))
 }
 
 async fn run_case(
@@ -79,7 +92,11 @@ async fn run_case(
 async fn every_case_of_the_database_nodes_passes_on_sqlite() {
     let on_db: Vec<String> = system_contracts()
         .into_iter()
-        .filter(|c| c.effects.iter().any(|e| e == "db" || e == "kv"))
+        .filter(|c| {
+            c.effects
+                .iter()
+                .any(|e| matches!(e.as_str(), "db" | "db.read" | "kv"))
+        })
         .map(|c| c.id)
         .collect();
     let (mut failures, mut count) = (Vec::new(), 0);
@@ -93,12 +110,14 @@ async fn every_case_of_the_database_nodes_passes_on_sqlite() {
         for statement in statements(file.get("setup")) {
             store.run(&[statement]).await.unwrap();
         }
-        let (engine, _) = EngineBuilder::new()
-            .sql(Arc::clone(&store) as Arc<dyn SqlGateway>)
-            .kv(Arc::new(SqlKv::new(Arc::clone(&store), None, 0)))
-            .build()
-            .unwrap();
+        let kv: Arc<dyn KvStore> = Arc::new(SqlKv::new(Arc::clone(&store), None, 0));
         for case in file["cases"].as_array().expect(name) {
+            let (engine, _) = EngineBuilder::new()
+                .sql(Arc::clone(&store) as Arc<dyn SqlGateway>)
+                .kv(Arc::clone(&kv))
+                .clock(clock(case))
+                .build()
+                .unwrap();
             count += 1;
             if let Err(why) = run_case(&engine, &store, node, case).await {
                 failures.push(format!("{name} / {}: {why}", case["name"]));
