@@ -1,0 +1,64 @@
+{
+  "setup": [
+    {
+      "sql": "INSERT INTO blok_auth_tenant_hosts (host, tenant_id) VALUES ('shop-a.example', 'a'), ('shop-b.example', 'b')"
+    },
+    {
+      "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at, tenant_id) VALUES ('usr_a', 'ana@example.com', $1, '{{ADAPTER}}', '2026-01-01T00:00:00Z', 'a'), ('usr_b', 'ana@example.com', $2, '{{ADAPTER}}', '2026-01-01T00:00:00Z', 'b')",
+      "params": [
+        "scrypt$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa$d82469554b70e97a46eb8e4b959c76b3cf849cd115c8b68dc65502a78d9ef3d4",
+        "scrypt$bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb$d5c78a6fe054536bf4e41ebbd43d4752fe43c4b76e61b641e4d4b9d61b257815"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_magic_links (token_hash, email, expires_at, created_at, tenant_id) VALUES ($1, $2, 4102444800, 1, 'a')",
+      "params": [
+        "dc1571dbbb52f599827fdc08615d9b70286e5cc67196cfe5a4f6922fb9c151dd",
+        "ana@example.com"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "name": "a link sent by one tenant opens nothing in another, and is not spent",
+      "request": {
+        "body": {
+          "token": "ml_sent_by_tenant_a"
+        },
+        "headers": {
+          "host": "shop-b.example"
+        }
+      },
+      "expect": {
+        "status": 401,
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS live FROM blok_auth_magic_links WHERE used_at IS NULL",
+            "rows": [
+              {
+                "live": 1
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "and signs in the user of its own tenant",
+      "request": {
+        "body": {
+          "token": "ml_sent_by_tenant_a"
+        },
+        "headers": {
+          "host": "shop-a.example"
+        }
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "userId": "usr_a"
+        }
+      }
+    }
+  ]
+}

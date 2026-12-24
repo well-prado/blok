@@ -55,15 +55,21 @@ impl Rooms {
         }
     }
 
-    pub(super) fn len(&self) -> usize {
-        self.open.len()
+    /// How many channels `namespace` listens to.
+    pub(super) fn count(&self, namespace: &str) -> usize {
+        self.open.keys().filter(|(of, _)| of == namespace).count()
+    }
+
+    pub(super) fn holds(&self, namespace: &str, channel: &str) -> bool {
+        let place = (namespace.to_owned(), channel.to_owned());
+        self.open.contains_key(&place)
     }
 
     pub(super) fn join(&mut self, namespace: &str, channel: &str) {
-        let place = (namespace.to_owned(), channel.to_owned());
-        if self.open.contains_key(&place) {
+        if self.holds(namespace, channel) {
             return;
         }
+        let place = (namespace.to_owned(), channel.to_owned());
         self.next_ear += 1;
         self.listen(Ear {
             id: self.next_ear,
@@ -141,7 +147,7 @@ mod tests {
         rooms.join("/w", "run:1");
         rooms.join("/w", "run:1");
         rooms.join("/x", "run:1");
-        assert_eq!(rooms.len(), 2);
+        assert_eq!((rooms.count("/w"), rooms.count("/x")), (1, 1));
         assert_eq!(hub.deliver_local("run:1", json!(1)), 2);
         let mut heard = [rooms.next().await.0, rooms.next().await.0];
         heard.sort();

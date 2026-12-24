@@ -12,7 +12,7 @@ use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::header::{
     CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, HeaderName, HeaderValue as AxumHeaderValue,
 };
-use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::http::{HeaderMap, Method, StatusCode, Uri, Version};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, delete, get, options, patch, post, put};
 use axum::{Json, Router};
@@ -20,9 +20,9 @@ use blok_domain::{HttpCors, HttpMethod, MAX_BODY_BYTES};
 use blok_engine::{Clock, Engine, Logger, NoopLogger, RunJournal, SystemClock};
 use blok_http::live::{LiveHost, LiveSlot, LiveStream};
 use blok_http::{
-    AnswerOptions, Authenticator, BodySource, HeaderValue, HttpAnswer, HttpBinding, HttpRequest,
-    IdempotencyKeys, Inertia, answer, client_addr, finish, join_forwarded_for,
-    parse_multipart_form_data, preflight, rate_limit_key, too_large,
+    AnswerOptions, Authenticator, BodySource, FrameSlot, FrameStream, HeaderValue, HttpAnswer,
+    HttpBinding, HttpRequest, IdempotencyKeys, Inertia, answer, client_addr, finish, framed,
+    join_forwarded_for, parse_multipart_form_data, preflight, rate_limit_key, too_large,
 };
 use bytes::BytesMut;
 use futures::{StreamExt, TryStreamExt};
@@ -192,6 +192,7 @@ pub fn openapi_router(doc: Value) -> Router {
 async fn handle_request(
     State(state): State<Arc<RouteState>>,
     method: Method,
+    version: Version,
     uri: Uri,
     peer: Option<ConnectInfo<SocketAddr>>,
     params: Option<Path<Vec<(String, String)>>>,
@@ -220,6 +221,8 @@ async fn handle_request(
     let mut options = AnswerOptions {
         raw: lines.is_none().then(|| raw_body.to_vec()),
         lines,
+        frames: framed(&state.binding, Some(content_type))
+            .map(|_| FrameSlot::new(state.config.live.clone())),
         live: state.binding.live.as_ref().and_then(|_| {
             let host = state.config.live.as_ref()?;
             Some(LiveSlot::new(Arc::clone(host)))
@@ -242,14 +245,42 @@ async fn handle_request(
         inertia: state.config.inertia.clone(),
     };
     let ans = answer(&state.binding, &state.engine, &request, &options).await;
+    if let Some(stream) = options.frames.as_ref().and_then(FrameSlot::take) {
+        return stream_response(ans, Rest::Frames(Box::new(stream)), state, options);
+    }
     if let Some(lines) = options.lines.take()
         && ans.status >= 400
+        // Over HTTP/2 the answer has its own way back, whatever becomes of the body.
+        && version < Version::HTTP_2
     {
         drain(lines.into_inner()).await;
     }
     match options.live.as_ref().and_then(LiveSlot::take) {
-        Some(stream) => stream_response(ans, stream, state, options),
+        Some(stream) => stream_response(ans, Rest::Live(Box::new(stream)), state, options),
         None => into_response(ans),
+    }
+}
+
+/// What is still to be sent of an answer that goes on.
+enum Rest {
+    Live(Box<LiveStream>),
+    Frames(Box<FrameStream>),
+}
+
+impl Rest {
+    async fn next(&mut self, state: &RouteState, options: &AnswerOptions) -> Option<Vec<u8>> {
+        let (binding, engine) = (&state.binding, &state.engine);
+        match self {
+            Self::Live(stream) => stream.next(binding, engine, options).await,
+            Self::Frames(stream) => stream.next(binding, engine, options).await,
+        }
+    }
+
+    fn cut(&self) -> bool {
+        match self {
+            Self::Live(stream) => stream.cut(),
+            Self::Frames(stream) => stream.cut(),
+        }
     }
 }
 
@@ -257,7 +288,7 @@ async fn handle_request(
 /// leaves drops the body, and with it the wait and any look under way.
 fn stream_response(
     mut ans: HttpAnswer,
-    stream: LiveStream,
+    stream: Rest,
     state: Arc<RouteState>,
     options: AnswerOptions,
 ) -> Response {
@@ -266,7 +297,7 @@ fn stream_response(
     let begun = futures::stream::iter(begun.map(Ok::<Bytes, std::io::Error>));
     let rest = futures::stream::unfold(Some((stream, state, options)), |going| async move {
         let (mut stream, state, options) = going?;
-        let next = stream.next(&state.binding, &state.engine, &options).await;
+        let next = stream.next(&state, &options).await;
         match next {
             Some(bytes) => Some((Ok(Bytes::from(bytes)), Some((stream, state, options)))),
             None if stream.cut() => Some((Err(std::io::ErrorKind::Interrupted.into()), None)),
@@ -305,7 +336,7 @@ fn into_response(ans: HttpAnswer) -> Response {
     }
 }
 
-/// The body as it arrives, for a route with `lines`.
+/// The body as it arrives, for a route with `lines` or a request made of `frames`.
 type Arriving = tokio::sync::Mutex<Box<dyn BodySource>>;
 
 /// The body, expanded as it is read when it came with `Content-Encoding: gzip`: everything after
@@ -325,14 +356,15 @@ fn expanded(headers: &mut HeaderMap, body: Body) -> Body {
     Body::from_stream(ReaderStream::new(plain))
 }
 
-/// The whole body, at most the route's limit; or, for a route with `lines`, the body still to be
-/// read.
+/// The whole body, at most the route's limit; or, for a route with `lines` and a request made of
+/// `frames`, the body still to be read.
 async fn take_body(
     binding: &HttpBinding,
     headers: &HeaderMap,
     body: Body,
 ) -> Result<(Bytes, Option<Arriving>), HttpAnswer> {
-    if binding.lines.is_some() {
+    let kind = headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok());
+    if binding.lines.is_some() || framed(binding, kind).is_some() {
         let source: Box<dyn BodySource> = Box::new(Chunks(body.into_data_stream()));
         return Ok((Bytes::new(), Some(Arriving::new(source))));
     }

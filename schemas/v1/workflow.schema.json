@@ -474,7 +474,7 @@
                     },
                     {
                       "additionalProperties": false,
-                      "description": "The node and the connections it reads its secrets from.",
+                      "description": "The node, the connections it reads its secrets from and the headers it reads.",
                       "properties": {
                         "connect": {
                           "additionalProperties": {
@@ -482,6 +482,13 @@
                           },
                           "description": "The node's connection handles to the project's connections, as a step's connect.",
                           "type": "object"
+                        },
+                        "headers": {
+                          "description": "Request headers the node gets beside the credential, as { credential, headers }, by lowercase name; one the request does not carry is absent.",
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
                         },
                         "node": {
                           "description": "The node's id.",
@@ -494,7 +501,7 @@
                       "type": "object"
                     }
                   ],
-                  "description": "A node that checks the app's own credentials (API keys): called with { credential }, the request's Bearer token, when the host's sign-in does not know it. Its output { subject, tenantId?, roles?, scopes?, claims? } is ${auth}, and rateLimit and idempotency count by that subject; an error it declares answers 401 before any run. Its effects may only read (db.read, db.touch, kv.read, http.read, network.read). One that reads a secret is { \"node\": \"keys/verify@1\", \"connect\": { \"key\": \"signing\" } }."
+                  "description": "A node that checks the app's own credentials (API keys): called with { credential }, the request's Bearer token, when the host's sign-in does not know it. Its output { subject, tenantId?, roles?, scopes?, claims? } is ${auth}, and rateLimit and idempotency count by that subject; an error it declares answers 401 before any run. Its effects may only read (db.read, db.touch, kv.read, http.read, network.read). One that reads a secret is { \"node\": \"keys/verify@1\", \"connect\": { \"key\": \"signing\" } }. When the caller is known only with more of the request (the project it names in a header), add \"headers\": [\"x-project\"]. errorBody gives an error of the node a status of its own."
                 }
               },
               "type": "object"
@@ -578,6 +585,66 @@
                 "type": "integer"
               },
               "description": "An error code (a node's declared error or a fail entry's) to the http status it answers with, over blok.json defaults.httpErrors.",
+              "type": "object"
+            },
+            "frames": {
+              "additionalProperties": false,
+              "description": "Talks both ways inside one request (ADR 0067): the client sends messages with their length in front (s2s, gRPC and Connect framing), and each one is answered while the body is still open. Each message is one run of the workflow in run, in order. A request of another content type is an ordinary run of this workflow. Needs HTTP/2 from most clients (blokctl serve and dev take h2c, blokctl edge h2). A client that loses an answer sends the message again: run must take it twice without harm.",
+              "properties": {
+                "contentType": {
+                  "description": "The content type of the answer (the request's own when absent).",
+                  "type": "string"
+                },
+                "contentTypes": {
+                  "description": "The content types of a request made of messages ([\"s2s/proto\"]).",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "idle": {
+                  "description": "A client that sends nothing for this long is given up on (1m when absent, 1s to 1h).",
+                  "pattern": "^\\s*[0-9]+\\s*(ms|s|m|h|d)\\s*$",
+                  "type": "string"
+                },
+                "maxFrameBytes": {
+                  "description": "The largest message taken (1 MiB when absent); a larger one ends the request with 413.",
+                  "maximum": 8388608,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "prefix": {
+                  "additionalProperties": false,
+                  "description": "Where a message says how long it is.",
+                  "properties": {
+                    "bytes": {
+                      "description": "Bytes of the length, big-endian, which counts what comes after it (s2s: 3; gRPC and Connect: 4).",
+                      "maximum": 4,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "skip": {
+                      "description": "Bytes before the length that are part of the message (0 when absent; gRPC and Connect: 1, the flags).",
+                      "maximum": 16,
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "bytes"
+                  ],
+                  "type": "object"
+                },
+                "run": {
+                  "description": "The workflow that takes each message (workflows/chats/take@1). It gets this request (params, query, headers, auth) with ${request.body.frame} (the message in base64, without its length) and ${request.body.index} (from 0). Its result is { frame?: the answer in base64, end?: true to close the response after it }. If the first one fails, the answer is that error; a later one cuts the connection.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "run",
+                "prefix",
+                "contentTypes"
+              ],
               "type": "object"
             },
             "idempotency": {
@@ -694,7 +761,7 @@
               "type": "object"
             },
             "maxBodyBytes": {
-              "description": "A longer body answers 413 payload_too_large (10 MiB when absent, which is also the most a route without lines may take; no limit with lines).",
+              "description": "A longer body answers 413 payload_too_large (10 MiB when absent, which is also the most a route without lines may take; no limit with lines; the messages of frames count one by one, by maxFrameBytes).",
               "minimum": 1,
               "type": "integer"
             },
@@ -848,7 +915,7 @@
                     },
                     {
                       "additionalProperties": false,
-                      "description": "The node and the connections it reads its secrets from.",
+                      "description": "The node, the connections it reads its secrets from and the headers it reads.",
                       "properties": {
                         "connect": {
                           "additionalProperties": {
@@ -856,6 +923,13 @@
                           },
                           "description": "The node's connection handles to the project's connections, as a step's connect.",
                           "type": "object"
+                        },
+                        "headers": {
+                          "description": "Request headers the node gets beside the credential, as { credential, headers }, by lowercase name; one the request does not carry is absent.",
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
                         },
                         "node": {
                           "description": "The node's id.",
@@ -868,7 +942,7 @@
                       "type": "object"
                     }
                   ],
-                  "description": "A node that checks the app's own credentials (API keys): called with { credential }, the request's Bearer token, when the host's sign-in does not know it. Its output { subject, tenantId?, roles?, scopes?, claims? } is ${auth}, and rateLimit and idempotency count by that subject; an error it declares answers 401 before any run. Its effects may only read (db.read, db.touch, kv.read, http.read, network.read). One that reads a secret is { \"node\": \"keys/verify@1\", \"connect\": { \"key\": \"signing\" } }."
+                  "description": "A node that checks the app's own credentials (API keys): called with { credential }, the request's Bearer token, when the host's sign-in does not know it. Its output { subject, tenantId?, roles?, scopes?, claims? } is ${auth}, and rateLimit and idempotency count by that subject; an error it declares answers 401 before any run. Its effects may only read (db.read, db.touch, kv.read, http.read, network.read). One that reads a secret is { \"node\": \"keys/verify@1\", \"connect\": { \"key\": \"signing\" } }. When the caller is known only with more of the request (the project it names in a header), add \"headers\": [\"x-project\"]. errorBody gives an error of the node a status of its own."
                 }
               },
               "type": "object"

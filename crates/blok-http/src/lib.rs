@@ -4,12 +4,13 @@
 
 mod cors;
 pub mod credential;
+pub mod frames;
 pub mod guard_metrics;
 pub mod handler;
 pub mod idempotency;
 pub mod inertia;
 pub mod jwt;
-pub mod lines;
+mod lines;
 pub mod live;
 pub mod multipart;
 pub mod openapi;
@@ -21,6 +22,7 @@ mod webhook_once;
 
 pub use cors::preflight;
 pub use credential::{CredentialError, header_credential, verify_credential};
+pub use frames::{FrameSlot, FrameStream, framed, join_frames, split_frames};
 pub use handler::{
     AnswerOptions, Authenticator, HeaderValue, HttpAnswer, HttpBinding, HttpRequest, answer,
     build_request_payload, cross_site, cross_site_cookie_use, cross_site_cookie_write, finish,

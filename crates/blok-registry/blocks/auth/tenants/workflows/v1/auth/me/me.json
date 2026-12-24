@@ -1,0 +1,16 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "auth/me",
+  "description": "Returns the currently authenticated principal ({{ADAPTER}}).",
+  "version": "1.0.0",
+  "trigger": {
+    "http": { "method": "GET", "path": "/auth/me", "auth": { "mode": "required", "access": "tenant" }, "errors": { "unknown_user": 401 } }
+  },
+  "steps": [
+    {
+      "name": "me",
+      "node": "auth/profile@1",
+      "inputs": { "subject": "${auth.subject}" }
+    }
+  ]
+}

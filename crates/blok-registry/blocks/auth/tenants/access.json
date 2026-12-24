@@ -1,0 +1,25 @@
+{
+  "public": {
+    "open": "Anyone may call it, on any site: it touches no tenant's rows, or finds the tenant by itself."
+  },
+  "site": {
+    "node": "db/query@1",
+    "inputs": {
+      "query": "auth/tenant",
+      "params": { "host": "${request.headers.host}", "forwardedHost": "${request.headers.x-forwarded-host}" }
+    },
+    "allow": "${access.rows.0.tenantId} != null"
+  },
+  "tenant": {
+    "node": "db/query@1",
+    "inputs": {
+      "query": "auth/tenant-user",
+      "params": {
+        "userId": "${auth.subject}",
+        "host": "${request.headers.host}",
+        "forwardedHost": "${request.headers.x-forwarded-host}"
+      }
+    },
+    "allow": "${access.rows.0.tenantId} != null"
+  }
+}

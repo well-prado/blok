@@ -1,0 +1,117 @@
+{
+  "id": "auth/request-code@1",
+  "description": "Login by code, step one: makes a one-time numeric code for an e-mail, stores only its hash with an expiry (ttlSeconds, 10 minutes) and an attempt budget (maxAttempts, 5), and spends the e-mail's older codes. Answers the code in `secret` for the workflow to deliver (mail, SMS); never return it to the caller. Says nothing about whether the e-mail has an account. Rate limit the route (limit/check@1 per e-mail and per IP).",
+  "input": {
+    "type": "object",
+    "properties": {
+      "tenantId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9._:-]+$",
+        "description": "The tenant whose users the step works with (each tenant has its own: the same e-mail in two of them is two users). From the access rule `site` or `tenant`: ${access.rows.0.tenantId}. Never from the request's body."
+      },
+      "email": {
+        "type": "string",
+        "format": "email"
+      },
+      "digits": {
+        "type": "integer",
+        "minimum": 6,
+        "maximum": 10,
+        "default": 6
+      },
+      "ttlSeconds": {
+        "type": "integer",
+        "minimum": 60,
+        "maximum": 3600,
+        "default": 600
+      },
+      "maxAttempts": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 10,
+        "default": 5
+      }
+    },
+    "required": [
+      "tenantId",
+      "email"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "challengeId": {
+        "type": "string"
+      },
+      "email": {
+        "type": "string",
+        "description": "The e-mail, lower-cased: where to deliver the code."
+      },
+      "secret": {
+        "type": "string",
+        "description": "The code to deliver. Never store it or answer it to the caller."
+      },
+      "expiresAt": {
+        "type": "integer",
+        "description": "Unix seconds."
+      },
+      "expiresIn": {
+        "type": "integer",
+        "description": "Seconds the code works."
+      }
+    },
+    "required": [
+      "challengeId",
+      "email",
+      "secret",
+      "expiresAt",
+      "expiresIn"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "invalid_input"
+  ],
+  "effects": [
+    "db"
+  ],
+  "uses": {
+    "modules": [
+      "auth/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "otp/code@1",
+      "crypto/hmac@1",
+      "db/write@1",
+      "once/claim@1"
+    ],
+    "why": "Owns blok_auth_codes: makes the code, stores its hash with expiry and attempt budget and spends older codes in one transaction, without a separate HMAC key connection (otp/code@1 needs one)."
+  },
+  "properties": [
+    {
+      "name": "the code has the digits asked for",
+      "holds": "len(output.secret) == 6",
+      "when": "input.digits == null"
+    },
+    {
+      "name": "the code has as many digits as asked",
+      "holds": "len(output.secret) == input.digits",
+      "when": "input.digits != null"
+    },
+    {
+      "name": "the code works for the time asked",
+      "holds": "output.expiresIn == input.ttlSeconds",
+      "when": "input.ttlSeconds != null"
+    },
+    {
+      "name": "ten minutes by default",
+      "holds": "output.expiresIn == 600",
+      "when": "input.ttlSeconds == null"
+    }
+  ]
+}

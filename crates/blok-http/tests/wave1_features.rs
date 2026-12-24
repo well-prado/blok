@@ -154,6 +154,7 @@ async fn declarative_auth_enforces_401_403_200_fail_closed_and_openapi() {
         trigger: Some(Trigger {
             http: Some(HttpTrigger {
                 lines: None,
+                frames: None,
                 max_body_bytes: None,
                 error_body: None,
                 live: None,
@@ -273,6 +274,7 @@ fn static_checker_rejects_auth_placeholder_on_public_route() {
         trigger: Some(Trigger {
             http: Some(HttpTrigger {
                 lines: None,
+                frames: None,
                 max_body_bytes: None,
                 error_body: None,
                 live: None,
@@ -588,6 +590,7 @@ async fn durable_wait_and_resume_preserves_authenticated_principal() {
         trigger: Some(Trigger {
             http: Some(HttpTrigger {
                 lines: None,
+                frames: None,
                 max_body_bytes: None,
                 error_body: None,
                 live: None,
@@ -694,6 +697,7 @@ async fn durable_run_header_never_persists_credential_headers_or_cookies() {
         trigger: Some(Trigger {
             http: Some(HttpTrigger {
                 lines: None,
+                frames: None,
                 max_body_bytes: None,
                 error_body: None,
                 live: None,

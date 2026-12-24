@@ -293,6 +293,7 @@ fn node_template(
         required_runtimes: runtimes(offer.entry, &files),
         files,
         adapter_files: std::collections::BTreeMap::new(),
+        feature_files: std::collections::BTreeMap::new(),
     })
 }
 

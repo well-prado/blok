@@ -526,7 +526,7 @@ struct WorkflowChecker<'a> {
     context: Vec<ConditionExpr>,
     /// Set while an object `result` is checked: its keys may read a skipped step.
     skip_ok: bool,
-    /// The sign-in of the route whose lines this workflow takes: it has no trigger of its own.
+    /// The sign-in of the route whose body this workflow takes: it has no trigger of its own.
     given_auth: AuthMode,
     /// The route that sign-in is of.
     given_by: Option<String>,
@@ -697,9 +697,10 @@ impl<'a> WorkflowChecker<'a> {
                 self.problems
                     .extend(header_problem(header, policy.verify.is_some()));
             }
-            let Some(Verifier { node, connect }) = &policy.verify else {
+            let Some(verifier) = &policy.verify else {
                 continue;
             };
+            let node = &verifier.node;
             if policy.mode == AuthMode::Public {
                 self.problems.push(format!(
                     "auth.verify \"{node}\" never runs: auth.mode is public. Set it to \"required\" or \"optional\"."
@@ -707,7 +708,7 @@ impl<'a> WorkflowChecker<'a> {
             }
             let why = lookup(node).map_or_else(
                 || Some("is not a known node".to_owned()),
-                |shape| unfit_verifier(&shape, connect),
+                |shape| unfit_verifier(&shape, verifier),
             );
             if let Some(why) = why {
                 self.problems
@@ -1468,7 +1469,7 @@ impl<'a> WorkflowChecker<'a> {
         } else if root == "auth" {
             let whose = self.given_by.as_ref().map_or_else(
                 || "the trigger".to_owned(),
-                |route| format!("the route of {route}, whose lines it takes,"),
+                |route| format!("the route of {route}, whose body it takes,"),
             );
             self.problems.push(format!(
                 "{at}: {shown} reads \"auth\", but {whose} does not require authentication. Set auth.mode to \"required\"."
@@ -1796,6 +1797,7 @@ impl<'a> WorkflowChecker<'a> {
         }
         self.problems.extend(alias_problems(http));
         self.problems.extend(crate::http_lines::problems(http));
+        self.problems.extend(crate::http_frames::problems(http));
         self.problems
             .extend(crate::http_live::problems(self.workflow, http));
         if let Some(shape) = &http.error_body {
@@ -2184,8 +2186,37 @@ pub fn unfit_channel_rule(shape: &NodeShape) -> Option<String> {
     unfit_guard(shape, &BTreeMap::new(), "a channel rule")
 }
 
+/// Why the input of an `auth.verify` node does not take what the host gives it: the credential
+/// and, when the trigger names some, the `headers` the request may carry.
+fn unfit_input(shape: &NodeShape, headers: &[String]) -> Option<String> {
+    if let Some(name) = headers.iter().find(|name| !crate::response::is_token(name)) {
+        return Some(format!("reads \"{name}\", which is not a header name"));
+    }
+    // A request may carry none of them, or all: the input must take both.
+    let all: Vec<String> = headers.iter().map(|h| h.to_ascii_lowercase()).collect();
+    [Vec::new(), all.clone()].into_iter().find_map(|carried| {
+        let texts = |names: &[String]| {
+            let text = |name: &String| (name.clone(), JsonSchema::kind("string"));
+            names.iter().map(text).collect::<BTreeMap<_, _>>()
+        };
+        let mut given = texts(&["credential".to_owned()]);
+        if !all.is_empty() {
+            let named = JsonSchema::object(texts(&all), carried).closed();
+            given.insert("headers".to_owned(), named);
+        }
+        let names: Vec<String> = given.keys().cloned().collect();
+        let listed = names.join(", ");
+        let given = JsonSchema::object(given, names).closed();
+        let why = misfit(Some(&given), shape.input.as_ref(), "")?;
+        Some(format!(
+            "is called with {{ {listed} }}, and its input does not take that: {why}"
+        ))
+    })
+}
+
 /// Why a node cannot be an `auth.verify`, if it cannot.
-fn unfit_verifier(shape: &NodeShape, connect: &BTreeMap<String, String>) -> Option<String> {
+fn unfit_verifier(shape: &NodeShape, verifier: &Verifier) -> Option<String> {
+    let connect = &verifier.connect;
     if let Some((handle, req)) = shape
         .connections
         .iter()
@@ -2204,16 +2235,8 @@ fn unfit_verifier(shape: &NodeShape, connect: &BTreeMap<String, String>) -> Opti
             "has no connection \"{handle}\" to bind; its contract names what it takes"
         ));
     }
-    let text = JsonSchema::kind("string");
-    let given = JsonSchema::object(
-        BTreeMap::from([("credential".to_owned(), text.clone())]),
-        vec!["credential".to_owned()],
-    )
-    .closed();
-    if let Some(why) = misfit(Some(&given), shape.input.as_ref(), "") {
-        return Some(format!(
-            "is called with {{ credential }}, and its input does not take that: {why}"
-        ));
+    if let Some(why) = unfit_input(shape, &verifier.headers) {
+        return Some(why);
     }
     let subject = shape.output.as_ref().is_some_and(|out| {
         out.required.iter().flatten().any(|key| key == "subject")

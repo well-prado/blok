@@ -11,8 +11,8 @@ use blok_domain::error::{
     CODE_WORKER_LOST,
 };
 use blok_domain::{
-    AuthMode, AuthPolicy, BlokError, ErrorBody, ErrorCause, HttpCors, HttpLines, HttpLive,
-    HttpMethod, HttpTrigger, JsonSchema, PageProps, Principal, SignatureConfig, Workflow,
+    AuthMode, AuthPolicy, BlokError, ErrorBody, ErrorCause, HttpCors, HttpFrames, HttpLines,
+    HttpLive, HttpMethod, HttpTrigger, JsonSchema, PageProps, Principal, SignatureConfig, Workflow,
 };
 use blok_engine::{CallOptions, Clock, Engine, Logger, NoopLogger, RunJournal, SystemClock};
 use serde::{Deserialize, Serialize};
@@ -20,6 +20,7 @@ use serde_json::{Map, Value, json};
 
 use crate::cors;
 use crate::credential::{CredentialError, header_credential, verify_credential};
+use crate::frames::{FrameSlot, answer_frames, framed};
 use crate::idempotency::{IdempotencyKeys, IdempotencyPolicy, answer_once};
 use crate::inertia::{self, Inertia};
 use crate::lines::{BodySource, Taker};
@@ -123,6 +124,8 @@ pub struct HttpBinding {
     pub reads_raw_base64: bool,
     /// Reads the body line by line (`"lines"` on the trigger, ADR 0062).
     pub lines: Option<HttpLines>,
+    /// Answers each message of a body while it is open (`"frames"` on the trigger, ADR 0067).
+    pub frames: Option<HttpFrames>,
     /// The longest body the route takes (`"maxBodyBytes"`), when the trigger says.
     pub max_body_bytes: Option<u64>,
     /// The shape of the route's errors on the wire (`"errorBody"`, BLOK-276).
@@ -155,8 +158,11 @@ pub trait Authenticator: Send + Sync {
 /// Options supplied per request or per adapter mount.
 pub struct AnswerOptions {
     pub raw: Option<Vec<u8>>,
-    /// The body as it arrives, instead of `raw`, for a route with `lines`.
+    /// The body as it arrives, instead of `raw`, for a route with `lines` or a request made of
+    /// `frames`.
     pub lines: Option<tokio::sync::Mutex<Box<dyn BodySource>>>,
+    /// Where a request made of `frames` goes on.
+    pub frames: Option<FrameSlot>,
     /// What a route with `live` listens to, and where its stream goes on.
     pub live: Option<LiveSlot>,
     pub log: Arc<dyn Logger>,
@@ -194,6 +200,7 @@ impl Default for AnswerOptions {
         Self {
             raw: None,
             lines: None,
+            frames: None,
             live: None,
             log: Arc::new(NoopLogger),
             clock: Arc::new(SystemClock),
@@ -300,6 +307,7 @@ pub fn http_binding(
         reads_raw_body: reads_request(workflow, "request.rawBody"),
         reads_raw_base64: reads_request(workflow, "request.rawBase64"),
         lines: http.lines.clone(),
+        frames: http.frames.clone(),
         max_body_bytes: http.max_body_bytes,
         error_body: http.error_body.clone(),
         live: http.live.clone(),
@@ -314,6 +322,7 @@ impl HttpBinding {
     pub fn reading_for(mut self, workflows: &BTreeMap<&str, &Workflow>) -> Self {
         let mut todo = vec![self.workflow_id.clone()];
         todo.extend(self.lines.as_ref().map(|lines| lines.run.clone()));
+        todo.extend(self.frames.as_ref().map(|frames| frames.run.clone()));
         let mut seen = BTreeSet::new();
         while let Some(id) = todo.pop() {
             let Some((id, workflow)) = workflows.get_key_value(id.as_str()) else {
@@ -521,6 +530,12 @@ async fn answer_verified(
     if header_first(&request.headers, "precognition") == Some("true") {
         return precognition(binding, request);
     }
+    if let Some(frames) = framed(binding, header_first(&request.headers, "content-type")) {
+        return Box::pin(answer_frames(
+            binding, frames, engine, request, options, principal,
+        ))
+        .await;
+    }
     let checked = match check_raw_body(binding, options).and_then(|()| {
         let q = check_query(binding, request)?;
         let body = check_body(binding, q.as_ref().unwrap_or(request))
@@ -721,7 +736,10 @@ pub(crate) fn respond(
     let flash = take_http_object(&mut out, "flash");
     let encrypt = take_http_bool(&mut out, "encryptHistory");
     let clear = take_http_bool(&mut out, "clearHistory") == Some(true);
-    let mut ans = unwrap_http_response(success, out);
+    let mut ans = match unwrap_http_response(success, out) {
+        Ok(ans) => ans,
+        Err(broken) => return broken,
+    };
     ans.from_app = true;
     let leaves = redirect.is_some() || location.is_some();
     let mut saved = Map::new();
@@ -794,7 +812,11 @@ fn take_http_field(out: &mut Value, key: &str) -> Option<String> {
 
 /// Unwraps optional `{ "$http": { "status"?, "headers"?, "body"? } }` response envelope so
 /// workflows can emit `Set-Cookie`, `Location` (`302`), `204 No Content`, or raw arrays cleanly.
-pub(crate) fn unwrap_http_response(default_status: u16, out: Value) -> HttpAnswer {
+/// The body is `body` (JSON), `rawText` or `rawBase64` (bytes); an error for one that is not base64.
+pub(crate) fn unwrap_http_response(
+    default_status: u16,
+    out: Value,
+) -> Result<HttpAnswer, HttpAnswer> {
     if let Value::Object(mut map) = out {
         if let Some(Value::Object(mut env)) = map.remove("$http") {
             let status = env
@@ -806,23 +828,30 @@ pub(crate) fn unwrap_http_response(default_status: u16, out: Value) -> HttpAnswe
             let raw_body = if let Some(Value::String(text)) = env.remove("rawText") {
                 Some(text.into_bytes())
             } else if let Some(Value::String(b64)) = env.remove("rawBase64") {
-                B64.decode(b64).ok()
+                let bytes = B64.decode(b64).map_err(|why| {
+                    let message = format!("The answer's \"rawBase64\" is not base64: {why}.");
+                    HttpAnswer::json(
+                        500,
+                        json!({ "error": "invalid_output", "message": message }),
+                    )
+                })?;
+                Some(bytes)
             } else {
                 None
             };
             let body = env.remove("body").unwrap_or(Value::Null);
-            return HttpAnswer {
+            return Ok(HttpAnswer {
                 status,
                 headers,
                 body,
                 from_app: false,
                 cause: None,
                 raw_body,
-            };
+            });
         }
-        return HttpAnswer::json(default_status, Value::Object(map));
+        return Ok(HttpAnswer::json(default_status, Value::Object(map)));
     }
-    HttpAnswer::json(default_status, out)
+    Ok(HttpAnswer::json(default_status, out))
 }
 
 fn extract_response_headers(raw: Option<Value>) -> Vec<(String, String)> {
@@ -976,7 +1005,7 @@ pub(crate) fn error_to_answer(
 /// The request with the query string its route's schema accepted (values typed as it declares,
 /// defaults filled), `None` when the route has no schema; a query it refuses answers 400
 /// `invalid_request`.
-fn check_query(
+pub(crate) fn check_query(
     binding: &HttpBinding,
     request: &HttpRequest,
 ) -> Result<Option<HttpRequest>, HttpAnswer> {
@@ -1308,6 +1337,7 @@ mod tests {
             reads_raw_body: false,
             reads_raw_base64: false,
             lines: None,
+            frames: None,
             max_body_bytes: None,
             error_body: None,
             cors: None,

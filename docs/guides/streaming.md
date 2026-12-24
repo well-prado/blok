@@ -145,6 +145,11 @@ kill %1
 | 503 `lines_not_taken` | A batch failed with an error that passes by itself. Send the body again. |
 | the batch workflow's error | With the status the route's `errors` gives it. |
 
+## An answer that is not text
+
+A route answers with bytes through `$http`: `"result": { "$http": { "status": 200, "headers": { "content-type": "application/protobuf" },
+"rawBase64": "${made.bytes}" } }`. Text that is not base64 answers 500 `invalid_output`. `rawText` does the same for a text.
+
 ## A body in gzip
 
 A body sent with `Content-Encoding: gzip` is expanded as it arrives, on every route: the workflow, `lines`, a signature and
@@ -158,5 +163,6 @@ that decodes it: an image, a protobuf message, a zip. For a file a user uploads,
 
 ## Reference
 
+- [Requests that talk both ways](two-way-requests.md), for a client that waits for the answer to each message
 - [Workflow reference](../reference/workflow.md), `trigger.http.lines`
 - [ADR 0062: a body read line by line](../architecture/adr-0062-a-body-read-line-by-line.md)

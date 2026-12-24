@@ -158,6 +158,8 @@ fn server(store: &Arc<SqlStore>, with_db: bool, auth: &Value, limit: Option<&Val
     let mut http = guards.clone();
     http["method"] = json!("GET");
     http["path"] = json!("/who");
+    http["errorBody"] = json!({ "codes": {
+        "project_required": { "status": 400 }, "project_not_found": { "status": 404 } } });
     let wf: Workflow = serde_json::from_value(json!({
         "name": "who",
         "description": "Says who is calling.",
@@ -173,6 +175,7 @@ fn server(store: &Arc<SqlStore>, with_db: bool, auth: &Value, limit: Option<&Val
     let mut builder = EngineBuilder::new()
         .node(keys())
         .node(signed())
+        .node(Arc::new(Projects(projects())))
         .secrets(Arc::new(secrets))
         .node(Arc::clone(&echo) as Arc<dyn NodeHandler>)
         .workflow(WHO, wf.clone())
@@ -214,6 +217,41 @@ impl NodeHandler for Signed {
                 "No such key.",
                 &self.0.id,
             ))
+        }
+    }
+}
+
+/// `projects/verify@1`: `hpk_<name>` is the caller `<name>/<project>` in their own project `p-<name>`.
+struct Projects(NodeContract);
+
+fn projects() -> NodeContract {
+    let mut raw = serde_json::to_value(&keys().0).unwrap();
+    raw["id"] = json!("projects/verify@1");
+    raw["input"]["required"] = json!(["credential", "headers"]);
+    raw["input"]["properties"]["headers"] = json!({ "type": "object", "additionalProperties": false,
+        "properties": { "x-project": { "type": "string" } } });
+    raw["errors"] = json!(["project_required", "project_not_found"]);
+    contract(raw)
+}
+
+#[async_trait]
+impl NodeHandler for Projects {
+    fn contract(&self) -> &NodeContract {
+        &self.0
+    }
+
+    async fn run(&self, input: Value, _ctx: &NodeContext) -> Result<Value, BlokError> {
+        let refuse = |code: &str| Err(BlokError::business(code, "No.", &self.0.id));
+        let name = input["credential"]
+            .as_str()
+            .unwrap()
+            .trim_start_matches("hpk_");
+        match input["headers"]["x-project"].as_str() {
+            None => refuse("project_required"),
+            Some(project) if project == format!("p-{name}") => {
+                Ok(json!({ "subject": format!("{name}/{project}") }))
+            }
+            Some(_) => refuse("project_not_found"),
         }
     }
 }
@@ -392,4 +430,29 @@ async fn a_key_in_its_own_header_is_the_caller() {
     assert_eq!(app.get(Some("hpk_bob"), IP).await.1["who"], "bob");
     assert_eq!(app.get(None, IP).await.0, StatusCode::UNAUTHORIZED);
     assert_eq!(app.runs(), 4);
+}
+
+/// BLOK-316: the key says who calls, a header for which project, and the node gets both.
+#[tokio::test]
+async fn a_check_reads_the_headers_the_trigger_names() {
+    let store = memory().await;
+    let auth = json!({ "mode": "required",
+        "verify": { "node": "projects/verify@1", "headers": ["X-Project"] } });
+    let app = server(&store, true, &auth, None);
+    let get = async |project: Option<&str>| {
+        // The node's closed input takes no other header.
+        let mut req = Request::builder().uri("/who").header("x-other", "1");
+        if let Some(project) = project {
+            req = req.header("x-project", project);
+        }
+        send(&app.http, req, Some("hpk_alice"), IP, Body::empty()).await
+    };
+    let (status, body) = get(Some("p-alice")).await;
+    let who = json!("alice/p-alice");
+    assert_eq!((status, &body["who"]), (StatusCode::OK, &who));
+    assert_eq!(get(None).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(get(Some("p-bob")).await.0, StatusCode::NOT_FOUND);
+    // An MCP tool's check gets them too.
+    assert_eq!(app.tool(Some("hpk_alice"), IP).await, Err(-32001));
+    assert_eq!(app.runs(), 1);
 }

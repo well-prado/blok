@@ -189,6 +189,10 @@ pub struct HttpTrigger {
     /// Reads an NDJSON body line by line while it arrives, never holding it whole (ADR 0062).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lines: Option<crate::http_lines::HttpLines>,
+    /// Takes messages with their length in front and answers each one while the body is still
+    /// open (ADR 0067).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frames: Option<crate::http_frames::HttpFrames>,
     /// A longer body answers 413 `payload_too_large` (10 MiB when absent, no limit with `lines`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_body_bytes: Option<u64>,
