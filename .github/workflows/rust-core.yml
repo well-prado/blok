@@ -30,6 +30,10 @@ jobs:
     name: Format, Clippy, Workspace Tests & Live E2E
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      # With full debug info the test binaries fill the runner's disk, and the linker dies with a bus
+      # error. A panic still names its file and line.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     services:
       postgres:
         image: postgres:16-alpine
@@ -247,8 +251,8 @@ jobs:
       - name: Worker faults (kill, hang, crash) on Node.js, Bun, Python, Go and Rust
         run: cargo test -p blok-triggers --lib worker_faults -- --nocapture
 
-      - name: Languages guide (docs/guides/languages.md, every language step for real)
-        run: cargo test -p blok-cli --test guides_e2e guide_languages -- --nocapture
+      - name: Languages and Socket.IO guides (every language step, and the official socket.io-client)
+        run: cargo test -p blok-cli --test guides_e2e -- --nocapture guide_languages guide_socketio
 
       # Saved only when every test passed: a branch's next run restores its own newest cache before
       # main's, so an incomplete one would hide the complete one (BLOK-226).
