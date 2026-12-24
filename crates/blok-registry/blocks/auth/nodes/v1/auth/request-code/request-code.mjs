@@ -4,11 +4,12 @@
 // guesser never has more than one live code to aim at. The code leaves in `secret` (a name the
 // logs and the Studio redact) for the workflow to deliver; it is never stored.
 import { randomInt } from "node:crypto";
-import { fail, newId, normalizeEmail, nowSeconds, sha256 } from "../lib/lib.mjs";
+import { fail, newId, normalizeEmail, nowSeconds, scopeOf, sha256 } from "../lib/lib.mjs";
 
 export const codeHash = (id, email, code) => sha256(`${id}:${email}:${code}`);
 
 export default async function execute(input, ctx) {
+  const scope = scopeOf(input);
   const email = normalizeEmail(input.email);
   if (!email) fail("invalid_input", "A valid e-mail address is required.");
   const digits = Number(input.digits ?? 6);
@@ -23,10 +24,13 @@ export default async function execute(input, ctx) {
   const id = newId("lc_");
   const now = nowSeconds(ctx);
   await ctx.sql([
-    { sql: "UPDATE blok_auth_codes SET used_at = $1 WHERE email = $2 AND used_at IS NULL", params: [now, email] },
     {
-      sql: "INSERT INTO blok_auth_codes (id, email, code_hash, attempts, max_attempts, expires_at, created_at) VALUES ($1, $2, $3, 0, $4, $5, $6)",
-      params: [id, email, codeHash(id, email, code), maxAttempts, now + ttl, now],
+      sql: `UPDATE blok_auth_codes SET used_at = $1 WHERE email = $2 AND used_at IS NULL${scope.and(3)}`,
+      params: [now, email, ...scope.params],
+    },
+    {
+      sql: `INSERT INTO blok_auth_codes (id, email, code_hash, attempts, max_attempts, expires_at, created_at${scope.column}) VALUES ($1, $2, $3, 0, $4, $5, $6${scope.value(7)})`,
+      params: [id, email, codeHash(id, email, code), maxAttempts, now + ttl, now, ...scope.params],
     },
   ]);
   return { challengeId: id, email, secret: code, expiresAt: now + ttl, expiresIn: ttl };

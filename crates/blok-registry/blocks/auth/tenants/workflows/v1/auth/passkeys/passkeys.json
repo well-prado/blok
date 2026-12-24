@@ -1,0 +1,34 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "auth/passkeys",
+  "description": "Lists the signed-in user's passkeys (id, name, algorithm, when made and last used), newest first; never the keys.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "GET",
+      "path": "/auth/passkeys",
+      "auth": {
+        "mode": "required", "access": "tenant"
+      },
+      "rateLimit": {
+        "limit": 60,
+        "per": "1m"
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "list",
+      "node": "db/query@1",
+      "inputs": {
+        "query": "auth/passkeys",
+        "params": {
+          "userId": "${auth.subject}"
+        }
+      }
+    }
+  ],
+  "result": {
+    "passkeys": "${list.rows}"
+  }
+}

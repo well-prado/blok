@@ -12,13 +12,14 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::Request;
 use base64::Engine as _;
-use blok_domain::BlokError;
+use blok_domain::{BlokError, HttpFrames};
 use blok_engine::{EngineBuilder, RunJournal};
+use blok_http::{join_frames, split_frames};
 use blok_server::{BlokServerBuilder, ServerConfig};
 use blok_store_memory::MemoryStore;
 use blok_store_sql::SqlStore;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
 use crate::commands::dev::{DevBearerAuthenticator, with_inertia};
@@ -80,6 +81,10 @@ pub struct TestRequest {
     /// Sent as NDJSON, one value per line, to a route with `lines`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lines: Option<Vec<Value>>,
+    /// Sent as messages in base64, each with its length in front, to a route with `frames`; the
+    /// answer's messages are then the `body`, in base64 too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frames: Option<Vec<String>>,
     /// Sent as these exact bytes, for a body that is not JSON; set its `content-type` header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw_base64: Option<String>,
@@ -175,7 +180,7 @@ pub(crate) async fn run_workflow_test(
 async fn run_cases(
     bench: &TestBench,
     router: &Router,
-    route: &(String, String),
+    route: &Route,
     file: &WorkflowTestFile,
 ) -> Vec<CaseReport> {
     let mut reports = Vec::new();
@@ -205,23 +210,30 @@ fn failed(started: Instant, err: &BlokError) -> CaseReport {
     }
 }
 
+/// The route of the workflow under test.
+struct Route {
+    method: String,
+    path: String,
+    /// What a request with `"frames"` is made of.
+    frames: Option<HttpFrames>,
+}
+
 /// The app's router around the bench's engine (dev tokens, no Studio), and the route of the
-/// workflow under test as `(method, path)`.
+/// workflow under test.
 fn http_bench(
     project_dir: &Path,
     bench: &TestBench,
     workflow_id: &str,
-) -> Result<(Router, (String, String)), BlokError> {
+) -> Result<(Router, Route), BlokError> {
     let route = bench
         .workflows
         .iter()
         .find(|(id, _)| id == workflow_id)
         .and_then(|(_, wf)| wf.trigger.as_ref()?.http.as_ref())
-        .map(|http| {
-            (
-                format!("{:?}", http.method).to_ascii_uppercase(),
-                http.path.clone(),
-            )
+        .map(|http| Route {
+            method: format!("{:?}", http.method).to_ascii_uppercase(),
+            path: http.path.clone(),
+            frames: http.frames.clone(),
         })
         .ok_or_else(|| {
             BlokError::invalid_input(
@@ -254,7 +266,7 @@ fn http_bench(
 async fn run_case(
     bench: &TestBench,
     router: &Router,
-    route: &(String, String),
+    route: &Route,
     case: &WorkflowTestCase,
 ) -> Result<(), String> {
     bench
@@ -278,13 +290,29 @@ async fn run_case(
         .map_err(|e| format!("reading the answer failed: {e}"))?;
     let text = String::from_utf8_lossy(&bytes).into_owned();
     let kind = headers.iter().find(|(name, _)| name == "content-type");
-    let body = answer_body(kind.map_or("", |(_, kind)| kind), &text);
+    let sent = route
+        .frames
+        .as_ref()
+        .filter(|_| case.request.frames.is_some());
+    let body = match sent {
+        Some(frames) if status < 300 => answered_frames(frames, &bytes)?,
+        _ => answer_body(kind.map_or("", |(_, kind)| kind), &text),
+    };
     check_answer(&case.expect, status, &headers, &body)
         .map_err(|why| format!("{why}\n  got {status}: {}", shorten(&text)))?;
     for check in &case.expect.sql {
         bench.expect_rows(check).await?;
     }
     Ok(())
+}
+
+/// The messages of the answer to a request made of messages.
+fn answered_frames(frames: &HttpFrames, bytes: &[u8]) -> Result<Value, String> {
+    let (answers, whole) = split_frames(frames.prefix, bytes);
+    if !whole {
+        return Err("the answer ends inside a message".to_owned());
+    }
+    Ok(json!(answers))
 }
 
 /// What a case compares: the JSON, or a live route's events (`[{ id?, event?, data }]`) or lines, or
@@ -301,17 +329,17 @@ fn answer_body(kind: &str, text: &str) -> Value {
     json(text)
 }
 
-fn build_request(route: &(String, String), req: &TestRequest) -> Result<Request<Body>, String> {
-    let method = req.method.clone().unwrap_or_else(|| route.0.clone());
+fn build_request(route: &Route, req: &TestRequest) -> Result<Request<Body>, String> {
+    let method = req.method.clone().unwrap_or_else(|| route.method.clone());
     let path = match &req.path {
         Some(path) => path.clone(),
-        None if route.1.contains(':') || route.1.contains('{') => {
+        None if route.path.contains(':') || route.path.contains('{') => {
             return Err(format!(
                 "the route {} has parameters: give the case a \"request\": {{ \"path\" }}",
-                route.1
+                route.path
             ));
         }
-        None => route.1.clone(),
+        None => route.path.clone(),
     };
     let mut uri = path;
     if !req.query.is_empty() {
@@ -330,7 +358,10 @@ fn build_request(route: &(String, String), req: &TestRequest) -> Result<Request<
         builder = builder.header("authorization", format!("Bearer dev:{subject}"));
     }
     let named = |name: &str| req.headers.keys().any(|k| k.eq_ignore_ascii_case(name));
-    let (kind, body) = test_body(req)?;
+    let (kind, body) = match &req.frames {
+        Some(messages) => framed_body(route, messages, req)?,
+        None => test_body(req)?,
+    };
     if let Some(kind) = kind.filter(|_| !named("content-type")) {
         builder = builder.header("content-type", kind);
     }
@@ -343,6 +374,25 @@ fn build_request(route: &(String, String), req: &TestRequest) -> Result<Request<
     builder = builder.extension(axum::extract::ConnectInfo(peer));
     builder.body(body).map_err(|e| format!("bad request: {e}"))
 }
+
+/// `messages` as the route takes them.
+fn framed_body<'a>(
+    route: &'a Route,
+    messages: &[String],
+    req: &TestRequest,
+) -> Result<(Option<&'a str>, Body), String> {
+    let Some(frames) = &route.frames else {
+        return Err("the case sends \"frames\", and the route's trigger has none".to_owned());
+    };
+    if req.body.is_some() || req.lines.is_some() || req.raw_base64.is_some() {
+        return Err(ONE_BODY.to_owned());
+    }
+    let body = join_frames(frames.prefix, messages)?;
+    let kind = frames.content_types.first().map(String::as_str);
+    Ok((kind, Body::from(body)))
+}
+
+const ONE_BODY: &str = "a request has one of \"body\", \"lines\", \"frames\" and \"rawBase64\"";
 
 /// The case's body and the content type it is sent as.
 fn test_body(req: &TestRequest) -> Result<(Option<&'static str>, Body), String> {
@@ -359,7 +409,7 @@ fn test_body(req: &TestRequest) -> Result<(Option<&'static str>, Body), String> 
                 .map_err(|e| format!("\"rawBase64\" is not base64: {e}"))?;
             Ok((Some("application/octet-stream"), Body::from(bytes)))
         }
-        _ => Err("a request has one of \"body\", \"lines\" and \"rawBase64\"".to_owned()),
+        _ => Err(ONE_BODY.to_owned()),
     }
 }
 
@@ -422,11 +472,15 @@ mod tests {
 
     use serde_json::json;
 
-    use super::{HttpExpectation, TestRequest, build_request, check_answer, encode};
+    use super::{HttpExpectation, Route, TestRequest, build_request, check_answer, encode};
 
     #[test]
     fn requests_default_to_the_route_and_sign_in_by_subject() {
-        let route = ("POST".to_owned(), "/orders".to_owned());
+        let route = Route {
+            method: "POST".to_owned(),
+            path: "/orders".to_owned(),
+            frames: None,
+        };
         let req = TestRequest {
             body: Some(json!({ "sku": "a" })),
             auth: Some("alice".to_owned()),
@@ -438,7 +492,11 @@ mod tests {
         assert_eq!(built.uri(), "/orders?q=a%20b%26c");
         assert_eq!(built.headers()["authorization"], "Bearer dev:alice");
         assert_eq!(built.headers()["content-type"], "application/json");
-        let params = ("GET".to_owned(), "/orders/:id".to_owned());
+        let params = Route {
+            method: "GET".to_owned(),
+            path: "/orders/:id".to_owned(),
+            frames: None,
+        };
         assert!(build_request(&params, &TestRequest::default()).is_err());
         assert_eq!(encode("é"), "%C3%A9");
     }

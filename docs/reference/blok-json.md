@@ -90,6 +90,7 @@ The project's manifest at its root: its name, the BLOK release it is on, its run
 | `realtime.socketio.namespaces.<key>.channels` | array of string | yes | How the channels its clients may listen to begin (["run:"]). /__blok/realtime closes them, as a live route's, unless realtime.authorize opens them. |
 | `realtime.socketio.namespaces.<key>.connect` | string | yes | The id of a node that lets a client in: called with { namespace, headers, auth } (auth: what the client gave in its auth option), it only reads, refuses with one of its errors and returns { session?, join?, expiresAt? }: session is what the event nodes get, join the channels to listen to from the start, expiresAt (unix ms) when the client is disconnected. |
 | `realtime.socketio.namespaces.<key>.headers` | array of string |  | The request headers the node gets, by name in lower case; default ["authorization"]. |
+| `realtime.socketio.namespaces.<key>.maxChannels` | integer |  | How many of them one connection may listen to; default 1000. |
 | `realtime.socketio.namespaces.<key>.on` | map of string |  | The events its clients send, by name: { "run:subscribe": "runs/subscribe@1" }. |
 | `realtime.socketio.path` | string |  | Where the client connects, its path option; default /socket.io/. |
 | `redact` | array of string |  | Key names the logs and the Studio run API hide, besides password, token, cardNumber and the other defaults (ADR 0030); matched at any depth, ignoring case, _ and -. |

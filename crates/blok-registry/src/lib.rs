@@ -20,7 +20,9 @@ pub mod layer2;
 pub mod lockfile;
 pub mod merge;
 
-pub use block_features::{BlockFeature, block_features, installed_features, with_features};
+pub use block_features::{
+    BlockFeature, block_features, feature_access, installed_features, with_features,
+};
 pub use blocks::{builtin_block_catalog, find_builtin_block};
 pub use http_client::{
     HttpRegistryClient, HttpRegistryConfig, PublishPackageRequest, PublishReport,

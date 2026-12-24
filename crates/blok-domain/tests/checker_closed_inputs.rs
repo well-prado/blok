@@ -156,6 +156,42 @@ fn a_verify_node_binds_the_connections_it_needs() {
     );
 }
 
+/// BLOK-316: a check that reads headers says which, and its input takes them.
+#[test]
+fn a_verify_node_takes_the_headers_the_trigger_names() {
+    let mut contracts = contracts();
+    let mut scoped = serde_json::to_value(&contracts["k/verify@1"]).unwrap();
+    scoped["id"] = json!("k/scoped@1");
+    scoped["input"]["properties"]["headers"] = json!({ "type": "object", "additionalProperties": false,
+        "properties": { "x-project": { "type": "string" } } });
+    contracts.insert("k/scoped@1".into(), serde_json::from_value(scoped).unwrap());
+    let verify = |node: &str, headers: Value| {
+        let verify = json!({ "node": node, "headers": headers });
+        let wf = workflow(json!({
+            "name": "route",
+            "trigger": { "http": { "method": "GET", "path": "/r",
+                "auth": { "mode": "optional", "verify": verify } } },
+            "steps": [{ "name": "s", "node": "a/exact@1", "inputs": {} }]
+        }));
+        let written = serde_json::to_value(&wf).unwrap();
+        assert_eq!(written["trigger"]["http"]["auth"]["verify"], verify);
+        check_workflows(&[("workflows/route@1".to_owned(), wf)], &contracts).0
+    };
+    let fits = verify("k/scoped@1", json!(["X-Project"]));
+    assert_eq!(fits, Vec::<String>::new());
+    for (node, header, why) in [
+        ("k/verify@1", "x-project", "{ credential, headers }"),
+        ("k/scoped@1", "x-other", "x-other"),
+        ("k/scoped@1", "x project", "is not a header name"),
+    ] {
+        let problems = verify(node, json!([header]));
+        assert!(
+            problems.len() == 1 && problems[0].contains(why),
+            "{node} {header}: {problems:?}"
+        );
+    }
+}
+
 /// BLOK-303: `auth.header` names a header of its own, whose credential a node checks.
 #[test]
 fn a_credential_header_is_checked_by_a_node_and_is_a_header_name() {

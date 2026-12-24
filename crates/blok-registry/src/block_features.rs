@@ -119,7 +119,20 @@ const AUTH_FEATURES: &[BlockFeature] = &[
             "workflows/v1/auth/oauth-",
         ],
     },
+    BlockFeature {
+        name: "tenants",
+        description: "each tenant (a reseller, a store, a company) has users of its own: the same e-mail in two of them is two accounts, and a session, code, link or key of one opens nothing in another; the tenant is the site that was called (table blok_auth_tenant_hosts), checked by the access rules it adds to blok.json, which every route of the app then names (docs/guides/auth-tenants.md); not together with provider",
+        paths: &["migrations/blok_auth_tenants", "queries/auth/tenant"],
+    },
 ];
+
+/// The access rules (blok.json `access`, ADR 0060) the routes of a feature name.
+const AUTH_TENANT_ACCESS: &str = include_str!("../blocks/auth/tenants/access.json");
+
+/// The blok.json `access` rules the features `with` of the block `slug` need, as a JSON object.
+pub fn feature_access(slug: &str, with: &[String]) -> Option<&'static str> {
+    (slug == "auth" && with.iter().any(|w| w == "tenants")).then_some(AUTH_TENANT_ACCESS)
+}
 
 const AUDIT_FEATURES: &[BlockFeature] = &[BlockFeature {
     name: "ship",
@@ -182,6 +195,7 @@ pub fn with_features(
             "registry.layer2",
         ));
     }
+    refuse_together(template, with)?;
     let keep = |file: &BlockFile| {
         let owners = features_of(features, &file.relative_path);
         owners.is_empty() || owners.iter().any(|f| with.iter().any(|w| w == f))
@@ -191,7 +205,29 @@ pub fn with_features(
     for files in selected.adapter_files.values_mut() {
         files.retain(keep);
     }
+    for own in with.iter().filter_map(|w| template.feature_files.get(w)) {
+        for file in own.iter().filter(|f| keep(f)) {
+            let path = &file.relative_path;
+            match selected.files.iter_mut().find(|f| f.relative_path == *path) {
+                Some(there) => there.content.clone_from(&file.content),
+                None => selected.files.push(file.clone()),
+            }
+        }
+    }
     Ok(selected)
+}
+
+/// `provider` signs users in to other apps, and nothing in its tokens says which tenant a user
+/// belongs to: an app that goes by the e-mail would take one tenant's user for another's.
+fn refuse_together(template: &BlockTemplate, with: &[String]) -> Result<(), BlokError> {
+    let has = |name: &str| with.iter().any(|w| w == name);
+    if template.slug == "auth" && has("provider") && has("tenants") {
+        return Err(BlokError::invalid_input(
+            "@blok/auth takes --with provider or --with tenants, not both: the tokens the provider gives other apps do not say the user's tenant.",
+            "registry.layer2",
+        ));
+    }
+    Ok(())
 }
 
 /// The features of `slug` a project has: those with a file of their own (one no other feature
@@ -330,6 +366,7 @@ mod tests {
         }
         let all: Vec<String> = block_features("auth")
             .iter()
+            .filter(|f| f.name != "tenants")
             .map(|f| f.name.to_owned())
             .collect();
         assert_eq!(

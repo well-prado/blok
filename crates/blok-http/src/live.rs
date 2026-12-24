@@ -339,7 +339,9 @@ impl LiveStream {
             }
             let found = self.look(binding, engine, options, false).await;
             let found = found.and_then(|out| {
-                let body = unwrap_http_response(binding.success, out).body;
+                let body = unwrap_http_response(binding.success, out)
+                    .unwrap_or_else(|broken| broken)
+                    .body;
                 self.take_events(&binding.workflow_id, &body)
             });
             match found {

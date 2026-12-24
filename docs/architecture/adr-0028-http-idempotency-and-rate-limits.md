@@ -210,6 +210,11 @@ SQLite file (WAL) and Postgres on localhost.
   503 (`auth_unavailable`, `-32004`); neither starts a run nor leaves a trace. `blokctl check` refuses a
   verifier that writes (`db.read`, `db.touch`, `kv.read`, `http.read` and `network.read` are allowed),
   returns no `subject` or needs a connection.
+- `"verify": { "node", "headers": ["x-project"] }` (BLOK-316) gives the node those request headers too, as
+  `{ credential, headers }`, for a client whose key says who it is and whose headers say for which project.
+  The caller is then known before the run, so `access`, `rateLimit` and `idempotency` count by the project
+  and not by the person. Only named headers are given. A node's error still answers 401 unless `errorBody`
+  gives its code another status (a project nobody named: 400; one that is not there: 404).
 - blok.json `"budgets": { "asaas": { "limit": 25000, "per": "12h" } }` limits the other direction (CORE-14):
   the calls all replicas together make with a connection, in a sliding window on `blok_limits`, counted by
   the innermost step layer, so each try of a step counts and a refused one is never sent. The step fails

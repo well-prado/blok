@@ -277,21 +277,10 @@ impl Taker<'_> {
         Ok(())
     }
 
-    /// A batch that failed ends the request. One that will still be retried has not been taken yet,
-    /// so the sender is told to send again rather than that its lines are in.
+    /// A batch that failed ends the request.
     fn failed(&self, err: &BlokError) -> HttpAnswer {
-        let ans = error_to_answer(self.binding, err, self.options);
-        if ans.status != 202 {
-            return ans;
-        }
-        let mut busy = refusal(
-            503,
-            "lines_not_taken",
-            "Some lines could not be taken yet. Send the body again.",
-        );
-        busy.headers
-            .push(("retry-after".to_owned(), "1".to_owned()));
-        busy
+        let busy = "Some lines could not be taken yet. Send the body again.";
+        not_taken(self.binding, err, self.options, "lines_not_taken", busy)
     }
 
     fn check_content_type(&self, lines: &HttpLines) -> Result<(), HttpAnswer> {
@@ -335,11 +324,30 @@ pub fn too_large(max: u64) -> HttpAnswer {
     )
 }
 
-fn invalid(why: &str) -> HttpAnswer {
+/// The answer to a run that failed with part of a body. One that will still be retried has not taken
+/// it yet, so the sender is told to send again (`code`, `busy`) rather than that it is in.
+pub(crate) fn not_taken(
+    binding: &HttpBinding,
+    err: &BlokError,
+    options: &AnswerOptions,
+    code: &str,
+    busy: &str,
+) -> HttpAnswer {
+    let ans = error_to_answer(binding, err, options);
+    if ans.status != 202 {
+        return ans;
+    }
+    let mut busy = refusal(503, code, busy);
+    busy.headers
+        .push(("retry-after".to_owned(), "1".to_owned()));
+    busy
+}
+
+pub(crate) fn invalid(why: &str) -> HttpAnswer {
     refusal(400, CODE_INVALID_REQUEST, why)
 }
 
-fn refusal(status: u16, code: &str, message: &str) -> HttpAnswer {
+pub(crate) fn refusal(status: u16, code: &str, message: &str) -> HttpAnswer {
     HttpAnswer::json(status, json!({ "error": code, "message": message }))
 }
 

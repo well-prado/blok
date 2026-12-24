@@ -101,6 +101,7 @@ fn workflow(name: &str, path: &str, steps: Vec<Entry>) -> Workflow {
         trigger: Some(Trigger {
             http: Some(HttpTrigger {
                 lines: None,
+                frames: None,
                 max_body_bytes: None,
                 error_body: None,
                 live: None,

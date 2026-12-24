@@ -4,7 +4,7 @@
 
 use blok_domain::{AuthPolicy, BlokError, ErrorCategory, ErrorCause, Principal, Verifier};
 use blok_engine::Engine;
-use serde_json::json;
+use serde_json::{Map, Value, json};
 
 use crate::handler::{HttpRequest, bearer_token};
 use crate::signature::header_first;
@@ -38,12 +38,12 @@ pub async fn verify_credential(
     ) else {
         return Ok(None);
     };
-    let Verifier { node, connect } = verifier;
+    let Verifier { node, connect, .. } = verifier;
     if credential.is_empty() {
         return Err(CredentialError::Refused(None));
     }
     let output = match engine
-        .call_guard_with(node, json!({ "credential": credential }), connect)
+        .call_guard_with(node, asked(verifier, credential, request), connect)
         .await
     {
         Ok(output) => output,
@@ -67,6 +67,21 @@ pub async fn verify_credential(
             Err(CredentialError::Unavailable)
         }
     }
+}
+
+/// What the node gets: the credential and, when the trigger names some, the request's `headers`
+/// by their lowercase names (one the request does not carry is absent).
+fn asked(verifier: &Verifier, credential: &str, request: &HttpRequest) -> Value {
+    let mut input = json!({ "credential": credential });
+    if !verifier.headers.is_empty() {
+        let named = |name: &String| {
+            let value = header_first(&request.headers, name)?;
+            Some((name.to_ascii_lowercase(), json!(value)))
+        };
+        let headers: Map<String, Value> = verifier.headers.iter().filter_map(named).collect();
+        input["headers"] = Value::Object(headers);
+    }
+    input
 }
 
 /// An error about the credential, not about the check itself.
