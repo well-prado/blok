@@ -1654,6 +1654,17 @@ impl Engine {
             None => None,
         };
         let now = self.clock.now_ms();
+        let mut held = self.new_lease(now, options.caller_retries.is_none());
+        // A run its caller starts again (a queue job, a stream record) is held under a name of
+        // this delivery alone: one that stopped without giving the run back (its job's claim
+        // lost, a release the journal refused) left the lease live, and under the engine's own
+        // name the next delivery here would go on in that generation, where a step that
+        // started reads `stepStarts` 1 again (BLOK-267). It is refused like a run another
+        // replica holds, and takes the run, as a new generation, once that lease runs out.
+        if options.caller_retries.is_some() {
+            held.owner = Some(next_worker_id());
+        }
+        let owner = held.owner.clone();
         let lease = journal
             .start_run(&RunRecord {
                 run_id: run_id.clone(),
@@ -1672,10 +1683,16 @@ impl Engine {
                 created_at_ms: now,
                 updated_at_ms: now,
                 // The caller holds the run: if it dies, a worker claims the run once this expires.
-                lease: self.new_lease(now, options.caller_retries.is_none()),
+                lease: held,
             })
             .await?;
-        options.fence = Some(self.fence_of(run_id, &lease)?);
+        if lease.owner != owner {
+            return Err(BlokError::lease_lost(run_id, "engine"));
+        }
+        options.fence = Some(Fence {
+            run_id: run_id.clone(),
+            generation: lease.generation,
+        });
         // A run started again (a queue job delivered again after a crash) is its next attempt.
         options.attempt = u32::try_from(lease.attempt).unwrap_or(u32::MAX);
         Ok(())
