@@ -259,6 +259,33 @@ event carries one.
 - The TLA+ model has the refused call, and its mutation `settle-any` (an error raised after acting settles
   its start) breaks `OneFirstStart`.
 
+*A start the host refused is not a start either (BLOK-261, 2026-12-24):* `nothingDone` covers what the handler
+raises. A refusal by the host itself, before it calls the handler, was still counted: a spent `budgets` entry
+(`rate_limited`, "Nothing was sent") on a step of `http/request@1`, whose `nothingDone` does not name that code,
+made the retry answer `http_lost` without sending. The journal layer now knows whether the handler was called
+(a flag the innermost call raises) and, when it was not, appends `not_run` after `failed`; `count_step_starts`
+leaves out a generation that has one, whatever the contract lists. Like `failed`, the event is fenced, and a
+`not_run` that was not written only leaves the start counted.
+
+*A retry waits what the refusal asked (BLOK-262, 2026-12-24):* a run's retries came 1, 2, 4 and 8 s apart, so
+five attempts were spent in half a minute while a 429 asked for a minute and a budget for hours, and the send
+was given up like before. An error can now carry `retryAfterMs` in its details (`BlokError::with_retry_after_ms`):
+the budget sets it, `http/request@1` reads a 429's `Retry-After` (seconds), and a JavaScript or Python handler
+sets `err.retryAfterMs` / `err.retry_after_ms` on a retryable error. `release_run` then moves the run's
+`next_at_ms` to that time when it is later than the backoff, up to a day. A queue job whose run was released
+with a wait goes back with `run_after_ms`, and a stream record waits at least as long.
+
+- Not done: compiled-language handlers (Go, Rust, Java...) cannot set the wait yet, and a `Retry-After` given
+  as a date is left to the backoff.
+- Residual, by design: a wait longer than a day is cut to a day; each try still counts toward the attempts.
+
+*`http/request@1` and "nothing was done" (BLOK-263, 2026-12-24):* since BLOK-259 `http_busy` and
+`http_unreachable` let a POST without `idempotencyHeader` go out again, so both must be certain. Two were not:
+a 408, which some services answer when their own processing ran out of time, is now `http_lost` for a request
+that is not safe to repeat; and a hop that could not connect after a redirect (or too many redirects) is
+`Lost`, not `NotSent`, since the first receiver answered the request (a POST answered 303 was taken). The host's
+client follows redirects itself, hop by hop, for every call, so it knows which hop failed.
+
 ## Not decided here
 
 - Whether `blok_run_events` replaces `blok_trace_spans` for Studio's timeline, or only feeds it.

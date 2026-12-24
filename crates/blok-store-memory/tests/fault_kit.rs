@@ -141,8 +141,14 @@ impl RunJournal for Forgetful {
     ) -> Result<Vec<RunRecord>, BlokError> {
         self.0.claim_runs(worker, now, lease, limit).await
     }
-    async fn release_run(&self, fence: &Fence, error: &str, at: u64) -> Result<(), BlokError> {
-        self.0.release_run(fence, error, at).await
+    async fn release_run(
+        &self,
+        fence: &Fence,
+        error: &str,
+        at: u64,
+        not_before: Option<u64>,
+    ) -> Result<(), BlokError> {
+        self.0.release_run(fence, error, at, not_before).await
     }
     async fn renew_lease(&self, fence: &Fence, until: u64) -> Result<bool, BlokError> {
         self.0.renew_lease(fence, until).await

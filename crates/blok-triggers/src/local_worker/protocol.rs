@@ -130,6 +130,10 @@ pub(super) struct WorkerResponse {
     pub output: Option<Value>,
     pub code: Option<String>,
     pub message: Option<String>,
+    /// With an error: how long the service asked to wait before the next try (BLOK-262). Any
+    /// JSON, so a handler's odd value never breaks the frame; only a positive number counts.
+    #[serde(default, rename = "retryAfterMs")]
+    pub retry_after_ms: Option<Value>,
     pub call: Option<String>,
     #[serde(default)]
     pub statements: Vec<SqlStatement>,
@@ -365,7 +369,17 @@ pub(super) fn outcome(frame: WorkerResponse, ctx: &NodeContext) -> Result<Value,
         let id = &ctx.contract.id;
         return Err(BlokError::new(code, message, id, ErrorCategory::Dependency));
     }
-    Err(ctx.fail(&code, message))
+    let error = ctx.fail(&code, message);
+    // Only with a retryable error: a wait says nothing about an error that is not tried again.
+    let wait = frame.retry_after_ms.as_ref().and_then(Value::as_f64);
+    match wait {
+        Some(ms) if error.retryable && ms.is_finite() && ms >= 1.0 => {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let ms = ms.ceil().min(9.0e15) as u64;
+            Err(error.with_retry_after_ms(ms))
+        }
+        _ => Err(error),
+    }
 }
 
 /// Answers request `id`'s call frame. `ctx.sql` reaches the database only when the engine lent it,

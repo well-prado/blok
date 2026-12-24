@@ -1,6 +1,7 @@
 //! `http/request@1`: one HTTP request. A 2xx returns `{status, headers, body}`; anything else
 //! fails with what the receiver did: `http_refused` (a 4xx: it answered and did nothing),
-//! `http_busy` (408 or 429: nothing was done, try later), `http_unreachable` (the request never
+//! `http_busy` (429, or 408 to a request that is safe to repeat: try later, after the answer's
+//! `Retry-After` when it has one), `http_unreachable` (the request never
 //! left) or `http_lost` (a timeout, a reset or a 5xx: it may have acted).
 //!
 //! A request that is not safe to repeat (POST or PATCH without `idempotencyHeader`) is sent only
@@ -243,12 +244,45 @@ fn answer(reply: &HttpReply, repeatable: bool) -> Result<Value, BlokError> {
     let details = json!({ "status": status, "body": body });
     match status {
         200..=299 => Ok(json!({ "status": status, "headers": headers, "body": body })),
-        408 | 429 => Err(fail(CODE_BUSY, &format!("HTTP {status}"), true).with_details(details)),
+        // A 408 may follow work the receiver began (some answer it when their own processing
+        // ran out of time), so only a request that is safe to repeat takes it for "try later".
+        429 | 408 if status == 429 || repeatable => {
+            let busy = fail(CODE_BUSY, &format!("HTTP {status}"), true).with_details(details);
+            Err(match retry_after_ms(&headers) {
+                Some(wait) => busy.with_retry_after_ms(wait),
+                None => busy,
+            })
+        }
+        408 => Err(fail(CODE_LOST, "HTTP 408", false).with_details(details)),
         300..=499 => {
             Err(fail(CODE_REFUSED, &format!("HTTP {status}"), false).with_details(details))
         }
         _ => Err(fail(CODE_LOST, &format!("HTTP {status}"), repeatable).with_details(details)),
     }
+}
+
+/// The answer's `Retry-After` in ms: a number of seconds (the form APIs send with a 429), or an
+/// HTTP date, counted from the answer's own `Date` so the two clocks never meet (without a
+/// `Date`, or with one already past it, the run's own backoff stands).
+fn retry_after_ms(headers: &Map<String, Value>) -> Option<u64> {
+    let said = headers.get("retry-after")?.as_str()?.trim();
+    let Ok(seconds) = said.parse::<f64>() else {
+        let until = http_date_ms(said)?;
+        let sent = http_date_ms(headers.get("date")?.as_str()?.trim())?;
+        return u64::try_from(until - sent).ok().filter(|wait| *wait > 0);
+    };
+    if !seconds.is_finite() || seconds < 0.0 {
+        return None;
+    }
+    // Whole ms, rounded up: a retry a moment early would be refused again.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    Some((seconds * 1_000.0).ceil().min(9.0e15) as u64)
+}
+
+/// An HTTP date (`Wed, 21 Oct 2026 07:28:00 GMT`) in unix ms.
+fn http_date_ms(raw: &str) -> Option<i64> {
+    let date = chrono::DateTime::parse_from_rfc2822(raw).ok()?;
+    Some(date.timestamp_millis())
 }
 
 fn fail(code: &str, why: &str, retryable: bool) -> BlokError {
@@ -361,6 +395,9 @@ mod tests {
         let cases = [
             (reply(404, "text/plain", "no"), &get, CODE_REFUSED, false),
             (reply(429, "text/plain", ""), &post, CODE_BUSY, true),
+            // A 408 may follow work the receiver began: only a repeatable request tries again.
+            (reply(408, "text/plain", ""), &get, CODE_BUSY, true),
+            (reply(408, "text/plain", ""), &post, CODE_LOST, false),
             (reply(503, "text/plain", ""), &get, CODE_LOST, true),
             (reply(503, "text/plain", ""), &post, CODE_LOST, false),
             (
@@ -404,6 +441,40 @@ mod tests {
             (out.map(|o| o["body"].clone()), calls.len()),
             (Ok(json!("ok")), 1)
         );
+    }
+
+    #[tokio::test]
+    async fn a_429_carries_the_wait_the_receiver_asked_for() {
+        let post = json!({ "method": "POST", "url": "https://x.test" });
+        for (said, wait) in [
+            (Some("120"), Some(120_000)),
+            (Some("0.5"), Some(500)),
+            // A date counts from the answer's own `Date`.
+            (Some("Wed, 21 Oct 2026 07:28:00 GMT"), Some(90_000)),
+            (Some("Wed, 21 Oct 2026 07:26:00 GMT"), None),
+            (Some("someday"), None),
+            (Some("-3"), None),
+            (None, None),
+        ] {
+            let mut answer = reply(429, "text/plain", "").unwrap();
+            let sent = "Wed, 21 Oct 2026 07:26:30 GMT".to_owned();
+            answer.headers.push(("date".to_owned(), sent));
+            if let Some(said) = said {
+                let header = ("retry-after".to_owned(), said.to_owned());
+                answer.headers.push(header);
+            }
+            let (out, _) = run(Ok(answer), post.clone(), 1).await;
+            let err = out.unwrap_err();
+            assert_eq!((err.code.as_str(), err.retry_after_ms()), (CODE_BUSY, wait));
+            let details = err.extra.unwrap().details.unwrap();
+            assert_eq!(details["status"], json!(429), "the answer stays beside it");
+        }
+        // A date with no `Date` beside it has nothing to count from.
+        let mut answer = reply(429, "text/plain", "").unwrap();
+        let until = "Wed, 21 Oct 2026 07:28:00 GMT".to_owned();
+        answer.headers.push(("retry-after".to_owned(), until));
+        let (out, _) = run(Ok(answer), post, 1).await;
+        assert_eq!(out.unwrap_err().retry_after_ms(), None);
     }
 
     #[tokio::test]

@@ -215,6 +215,48 @@ async fn a_string_holding_unicode_line_separators_reaches_a_node_handler_whole()
     assert_eq!(out.unwrap()["text"], text);
 }
 
+/// BLOK-262: the wait a handler puts on the error it throws (a 429's Retry-After) reaches the
+/// host with a retryable error, in JavaScript and in Python; any other value is left out.
+#[tokio::test]
+async fn a_handler_s_retry_after_reaches_the_host() {
+    let js = script(
+        "wait",
+        "busy.mjs",
+        "export default async function (input) {\n  throw Object.assign(new Error('busy'), { code: input.code, retryAfterMs: input.wait });\n}\n",
+    );
+    let py = script(
+        "wait",
+        "busy.py",
+        "def execute(input, ctx):\n    err = Exception('busy')\n    err.code = input['code']\n    err.retry_after_ms = input['wait']\n    raise err\n",
+    );
+    let mut ctx = ctx_with(None);
+    let mut contract = (*ctx.contract).clone();
+    contract.errors = vec!["rate_limited".to_owned(), "refused".to_owned()];
+    contract.retryable = vec!["rate_limited".to_owned()];
+    ctx.contract = Arc::new(contract);
+    for (kind, path) in [
+        (LocalWorkerKind::NodeJs, &js),
+        (LocalWorkerKind::Python3, &py),
+    ] {
+        let worker = PersistentLocalWorker::with_pool_size(Arc::new(kind.launch()), 1);
+        for (code, wait, expected) in [
+            ("rate_limited", json!(30_000), Some(30_000)),
+            ("rate_limited", json!(1500.2), Some(1_501)),
+            ("rate_limited", json!("soon"), None),
+            ("rate_limited", json!(-5), None),
+            ("refused", json!(30_000), None),
+        ] {
+            let input = json!({ "code": code, "wait": wait });
+            let err = call(&worker, path, input, &ctx).await.unwrap_err();
+            assert_eq!(
+                (err.code.as_str(), err.retry_after_ms()),
+                (code, expected),
+                "{path:?} {wait}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_worker_never_inherits_the_servers_secrets() {
     let launch = WorkerLaunch::new("runtime.nodejs", "node", ["worker.mjs"]);

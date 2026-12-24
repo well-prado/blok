@@ -42,7 +42,7 @@ A mutation that stops failing means the model lost its teeth: fix the model, nev
 - `Replay`: `JournalLayer::call` reads `get_step` first, then `earlier_starts` (0 in generation 1, else `count_step_starts`) (`crates/blok-engine/src/layers.rs`).
 - `StartAtomic` / `StartCheck`+`StartInsert`: `insert_event` (`journal.rs`). Atomic on SQLite, and on Postgres because of `FENCE_LOCK` (`FOR SHARE` on the run's row); split when the lock is missing.
 - `Effect`: the handler with `ctx.stepStarts = earlier + 1` (`RetryTimeoutLayer` adds in-generation tries on top; not modelled, they come after a reported failure, see `ctx.attempt`).
-- `Refused` / `Fail`: the handler fails before acting with a code in the contract's `nothingDone` (its fenced `failed` event settles the start, which `count_step_starts` leaves out), or after it may have acted.
+- `Refused` / `Fail`: the start ends before acting (the handler raises a code in the contract's `nothingDone`, or the host stops the step before calling the handler and `JournalLayer::failed` appends `not_run`; the fenced event settles the start, which `count_step_starts` leaves out), or the handler fails after it may have acted.
 - `Save`: `save_step` / `insert_steps`, fenced, `ON CONFLICT DO NOTHING`.
 
 Left out: several steps, `wait`/signals, `undo`, workflow versions, transaction blocks (their own

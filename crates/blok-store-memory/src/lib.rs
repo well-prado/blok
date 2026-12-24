@@ -529,6 +529,7 @@ impl RunJournal for MemoryStore {
         fence: &Fence,
         error: &str,
         updated_at_ms: u64,
+        not_before_ms: Option<u64>,
     ) -> Result<(), BlokError> {
         let mut st = self.write()?;
         let run = st.fenced(fence)?;
@@ -536,6 +537,9 @@ impl RunJournal for MemoryStore {
         run.updated_at_ms = updated_at_ms;
         run.lease.owner = None;
         run.lease.lease_until_ms = None;
+        if let (Some(next), Some(wait)) = (run.lease.next_at_ms, not_before_ms) {
+            run.lease.next_at_ms = Some(next.max(wait));
+        }
         Ok(())
     }
 
