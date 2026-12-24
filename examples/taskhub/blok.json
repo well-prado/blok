@@ -2,7 +2,7 @@
   "$schema": "https://raw.githubusercontent.com/well-prado/blok/main/schemas/v1/blok.schema.json",
   "name": "taskhub",
   "version": "0.1.0",
-  "blok": "3.0.0-beta.26",
+  "blok": "3.0.0-beta.27",
   "runtimes": {
     "enabled": {
       "runtime.nodejs": {}
