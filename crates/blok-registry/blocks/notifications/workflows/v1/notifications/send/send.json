@@ -1,9 +1,9 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "NotificationsSend",
+  "name": "notifications/send",
   "description": "Sends a notification ({{ADAPTER}}).",
   "version": "1.0.0",
-  "trigger": { "http": { "method": "POST", "path": "/notifications/send", "status": 202, "errors": { "invalid_input": 400 }, "auth": { "mode": "required", "roles": ["admin"] } } },
+  "trigger": { "http": { "method": "POST", "path": "/notifications/send", "body": { "type": "object", "properties": { "recipient": { "type": "string" }, "message": { "type": "string" } }, "required": ["recipient", "message"] }, "status": 202, "errors": { "invalid_input": 400 }, "auth": { "mode": "required", "roles": ["admin"] } } },
   "steps": [
     {
       "name": "send",

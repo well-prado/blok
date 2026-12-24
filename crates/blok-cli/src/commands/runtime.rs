@@ -54,14 +54,19 @@ const STARTER_TEST: &str = r#"{
 
 const STARTER_WORKFLOW: &str = r#"{
   "$schema": "../../../.blok/project-workflow.schema.json",
-  "name": "Hello",
-  "description": "Starter HTTP workflow.",
+  "name": "hello",
+  "description": "Greets the caller by the name in the body.",
   "version": "1.0.0",
   "trigger": {
     "http": {
       "method": "POST",
       "path": "/hello",
-      "status": 200
+      "status": 200,
+      "body": {
+        "type": "object",
+        "properties": { "name": { "type": "string" } },
+        "required": ["name"]
+      }
     }
   },
   "steps": [

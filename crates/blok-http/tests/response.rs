@@ -113,11 +113,44 @@ async fn the_http_answer_carries_the_runs_headers_and_cookies() {
     );
 }
 
+#[tokio::test]
+async fn a_route_may_answer_null_for_what_reads_nothing() {
+    for (response, want) in [
+        (json!({}), json!({ "note": {} })),
+        (
+            json!({ "absentAsNull": true }),
+            json!({ "token": null, "note": { "first": null } }),
+        ),
+    ] {
+        let mut wf = workflow(&response);
+        wf.result = Some(json!({
+            "token": "${request.body.items.0}",
+            "note": { "first": "${request.body.note}" }
+        }));
+        let (engine, _) = EngineBuilder::new()
+            .node(login())
+            .workflow("workflows/login@1", wf.clone())
+            .build()
+            .unwrap();
+        let binding = http_binding("workflows/login@1", &wf, &BTreeMap::new());
+        let post = HttpRequest {
+            method: "POST".to_owned(),
+            body: json!({ "token": "t", "items": [] }),
+            ..HttpRequest::default()
+        };
+        let binding = binding.unwrap().unwrap();
+        let ans = answer(&binding, &engine, &post, &AnswerOptions::default()).await;
+        assert_eq!((ans.status, ans.body), (201, want));
+    }
+}
+
 #[test]
 fn a_response_is_checked_before_any_run() {
     let mut bad = session();
     bad["headers"]["Set-Cookie"] = json!("a=b");
     bad["headers"]["Location"] = json!("/users/${signin.nobody}");
+    bad["page"] = json!("Users/Show");
+    bad["absentAsNull"] = json!(true);
     bad["cookies"]["bad name"] = json!({ "value": "x" });
     bad["cookies"]["cross"] = json!({ "value": "x", "sameSite": "None", "secure": false });
     let mut no_http = workflow(&json!({ "headers": { "X-A": "b" } }));
@@ -136,6 +169,7 @@ fn a_response_is_checked_before_any_run() {
         "response cookie \"bad name\": is not a cookie name",
         "response cookie \"cross\": sameSite \"None\" needs secure",
         "needs an http trigger",
+        "\"page\" and \"absentAsNull\"",
     ] {
         assert!(
             problems.contains(expected),

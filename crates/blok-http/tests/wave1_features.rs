@@ -175,6 +175,7 @@ async fn declarative_auth_enforces_401_403_200_fail_closed_and_openapi() {
                     scopes: vec!["orders:write".to_owned()],
                     verify: None,
                     access: None,
+                    header: None,
                 }),
             }),
             ..Trigger::default()
@@ -608,6 +609,7 @@ async fn durable_wait_and_resume_preserves_authenticated_principal() {
                     scopes: vec![],
                     verify: None,
                     access: None,
+                    header: None,
                 }),
             }),
             ..Trigger::default()
@@ -785,4 +787,34 @@ async fn durable_run_header_never_persists_credential_headers_or_cookies() {
     assert_eq!(record.input["cookies"]["sid"], REDACTED);
     assert_eq!(record.input["headers"]["x-tenant"], "org_acme");
     assert_eq!(record.input["body"]["subject"], "usr_1");
+}
+
+/// BLOK-303: the document says which header takes the key, beside the Bearer token.
+#[test]
+fn openapi_declares_the_header_a_key_comes_in() {
+    let wf: Workflow = serde_json::from_value(json!({
+        "name": "orders",
+        "trigger": { "http": { "method": "GET", "path": "/orders", "auth": {
+            "mode": "required", "verify": "keys/verify@1", "header": "X-Api-Key" } } },
+        "steps": [],
+        "result": {}
+    }))
+    .unwrap();
+    let doc = openapi_document(
+        "Test API",
+        "1.0.0",
+        &[("workflows/orders@1".to_owned(), wf)],
+        &BTreeMap::new(),
+    );
+    assert_eq!(
+        doc["components"]["securitySchemes"],
+        json!({
+            "bearerAuth": { "type": "http", "scheme": "bearer" },
+            "header-x-api-key": { "type": "apiKey", "in": "header", "name": "X-Api-Key" }
+        })
+    );
+    assert_eq!(
+        doc["paths"]["/orders"]["get"]["security"],
+        json!([{ "header-x-api-key": [] }, { "bearerAuth": [] }])
+    );
 }

@@ -378,11 +378,11 @@ impl BlokServerBuilder {
                 .assert_project_ready(&self.project_runtimes, self.binary_probe.as_ref())?;
         }
         let bindings = self.resolve_http_bindings()?;
-        // An app route on `/v1/traces` keeps it; ingest stays on `/__blok/otlp/v1/traces`.
-        let standard_ingest = !bindings.iter().any(|b| {
-            let mut paths = std::iter::once(&b.path).chain(b.aliases.iter().map(|(_, p)| p));
-            paths.any(|path| path == crate::otlp_ingest::INGEST_PATH)
-        });
+        let app_paths: Vec<String> = bindings
+            .iter()
+            .flat_map(|b| std::iter::once(&b.path).chain(b.aliases.iter().map(|(_, p)| p)))
+            .cloned()
+            .collect();
         let bindings_count = bindings.len();
         let live = bindings.iter().filter_map(|b| b.live.as_ref());
         let live = live.flat_map(|live| live.on.clone()).collect();
@@ -431,7 +431,7 @@ impl BlokServerBuilder {
                     ErrorCategory::Configuration,
                 ));
             }
-            if let Some(ingest) = self.ingest_router(standard_ingest) {
+            if let Some(ingest) = self.ingest_router(&app_paths) {
                 router = router.merge(ingest);
             }
             router = router.merge(studio_router(self.into_studio_state()));
@@ -504,12 +504,15 @@ impl BlokServerBuilder {
         ))
     }
 
-    /// OTLP trace ingest (CLOUD-15), with Studio and a trace store: open in dev like Studio, and
-    /// under the operator guard in production, where `BLOK_OTLP_INGEST_TOKEN` or a `blok:studio`
-    /// token is needed.
-    fn ingest_router(&self, standard: bool) -> Option<Router> {
+    /// OTLP ingest (CLOUD-15, BLOK-275), with Studio and a trace store: open in dev like Studio,
+    /// and under the operator guard in production, where `BLOK_OTLP_INGEST_TOKEN` or a
+    /// `blok:studio` token is needed. A route of the app on `/v1/traces`, `/v1/logs` or
+    /// `/v1/metrics` keeps it; ingest stays under `/__blok/otlp`.
+    fn ingest_router(&self, app_paths: &[String]) -> Option<Router> {
         let store = Arc::clone(self.trace_store.as_ref()?);
-        let router = crate::otlp_ingest::ingest_router(store, standard);
+        let sinks = crate::otlp_ingest::Sinks::new(store, &self.observability);
+        let free = |path: &str| !app_paths.iter().any(|route| takes(route, path));
+        let router = crate::otlp_ingest::ingest_router(&sinks, free);
         if !self.config.operator_endpoints_require_auth {
             return Some(router);
         }
@@ -678,6 +681,22 @@ impl BlokServerBuilder {
             require_auth: self.config.studio_require_auth,
             edge: self.edge,
             observability: self.observability,
+        }
+    }
+}
+
+/// Whether an app route's pattern takes `path`: each segment equal, or a parameter.
+fn takes(route: &str, path: &str) -> bool {
+    let (mut route, mut path) = (route.split('/'), path.split('/'));
+    loop {
+        match (route.next(), path.next()) {
+            (None, None) => return true,
+            (Some(rest), Some(_)) if rest.starts_with('*') || rest.starts_with("{*") => {
+                return true;
+            }
+            (Some(part), Some(_)) if part.starts_with([':', '{']) => {}
+            (Some(part), Some(segment)) if part == segment => {}
+            _ => return false,
         }
     }
 }

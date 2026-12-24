@@ -13,6 +13,7 @@ workspace = true
 blok-alerting.workspace = true
 blok-domain.workspace = true
 blok-engine.workspace = true
+blok-otlp.workspace = true
 blok-http.workspace = true
 blok-triggers.workspace = true
 async-trait.workspace = true

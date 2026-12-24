@@ -155,3 +155,33 @@ fn a_verify_node_binds_the_connections_it_needs() {
         "{unknown:?}"
     );
 }
+
+/// BLOK-303: `auth.header` names a header of its own, whose credential a node checks.
+#[test]
+fn a_credential_header_is_checked_by_a_node_and_is_a_header_name() {
+    let found = |auth: Value| {
+        let wf = workflow(json!({
+            "name": "route",
+            "trigger": { "http": { "method": "GET", "path": "/r", "auth": auth } },
+            "steps": [{ "name": "s", "node": "a/exact@1", "inputs": {} }]
+        }));
+        check_workflows(&[("workflows/route@1".to_owned(), wf)], &contracts()).0
+    };
+    let header =
+        |name: &str| found(json!({ "mode": "required", "verify": "k/verify@1", "header": name }));
+    assert_eq!(header("X-Api-Key"), Vec::<String>::new());
+    for (name, why) in [
+        ("", "is not a header name"),
+        ("x api key", "is not a header name"),
+        ("Authorization", "is read already"),
+        ("cookie", "is read already"),
+    ] {
+        let problems = header(name);
+        assert!(
+            problems.len() == 1 && problems[0].contains(why),
+            "{name}: {problems:?}"
+        );
+    }
+    let unchecked = found(json!({ "mode": "required", "header": "x-api-key" }));
+    assert!(unchecked[0].contains("auth.verify"), "{unchecked:?}");
+}

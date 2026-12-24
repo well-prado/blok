@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "AuthPasskeyDelete",
+  "name": "auth/passkey-delete",
   "description": "Removes one of the signed-in user's passkeys (404 for another user's or an unknown one).",
   "version": "1.0.0",
   "trigger": {

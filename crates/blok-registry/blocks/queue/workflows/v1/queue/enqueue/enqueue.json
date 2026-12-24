@@ -1,12 +1,13 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "QueueEnqueue",
+  "name": "queue/enqueue",
   "description": "Pushes a background job to a named queue ({{ADAPTER}}).",
   "version": "1.0.0",
   "trigger": {
     "http": {
       "method": "POST",
       "path": "/queues/:queue/jobs",
+      "body": { "description": "The payload of the job: any JSON." },
       "status": 202,
       "auth": { "mode": "required", "roles": ["admin"] },
       "idempotency": { "required": true },

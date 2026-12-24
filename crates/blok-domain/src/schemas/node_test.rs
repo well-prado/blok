@@ -70,6 +70,7 @@ fn statements(description: &str) -> Value {
         json!({
             "sql": string("The statement."),
             "params": { "type": "array", "description": "Its parameters, in order." },
+            "on": { "enum": ["sqlite", "postgres"], "description": "Runs only on that database, for a statement the other does not take (a trigger). `blokctl test` uses SQLite, `--db` Postgres." },
             "expect": closed(
                 "The rows the statement must touch, or the setup fails.",
                 json!({ "rows": { "type": "integer", "minimum": 0 } }),

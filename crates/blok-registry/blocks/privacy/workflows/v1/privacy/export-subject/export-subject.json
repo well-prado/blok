@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "PrivacyExportSubject",
+  "name": "privacy/export-subject",
   "description": "Exports every row the app's privacy map ties to a subject, for a data-protection officer answering a request on the subject's behalf (admins only), and records the export in the audit trail (@blok/privacy; needs @blok/audit).",
   "version": "1.0.0",
   "trigger": {

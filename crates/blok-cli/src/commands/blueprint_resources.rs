@@ -518,7 +518,7 @@ fn workflows(r: &str, fields: &[Field], blueprint: &str) -> Vec<(&'static str, S
         .map(|(name, what, trigger, steps, result)| {
             let file = WorkflowFile {
                 schema: SCHEMA_REF,
-                name: format!("{}{}", pascal(r), pascal(name)),
+                name: format!("{r}/{name}"),
                 description: format!("{what} {r} (blueprint {blueprint})."),
                 version: "1.0.0",
                 trigger,

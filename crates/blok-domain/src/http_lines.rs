@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::checker::WorkflowShape;
+use crate::contract::AuthMode;
 use crate::ir::{Entry, HttpMethod, HttpTrigger, Workflow, parse_duration_ms};
 
 /// The largest body an ordinary route takes: it is held in memory and in the run's input.
@@ -187,6 +188,35 @@ pub(crate) fn check_targets(
     }
 }
 
+/// The workflow that takes the lines of this one's route.
+pub(crate) fn taker_of(workflow: &Workflow) -> Option<&String> {
+    let http = workflow.trigger.as_ref()?.http.as_ref()?;
+    http.lines.as_ref().map(|lines| &lines.run)
+}
+
+/// What a workflow that takes lines may read of `${auth}`: the loosest sign-in among the routes
+/// that hand them over, since it runs with the caller of any of them (BLOK-304), and the workflow
+/// of the route that has it.
+pub(crate) fn caller_of(
+    workflows: &[(String, Workflow)],
+    taker: &str,
+) -> (AuthMode, Option<String>) {
+    let route = |(id, wf): &(String, Workflow)| {
+        taker_of(wf).filter(|run| *run == taker)?;
+        let auth = wf.trigger.as_ref()?.http.as_ref()?.auth.as_ref();
+        Some((auth.map_or(AuthMode::Public, |a| a.mode), Some(id.clone())))
+    };
+    let looseness = |mode: AuthMode| match mode {
+        AuthMode::Public => 0,
+        AuthMode::Optional => 1,
+        AuthMode::Required => 2,
+    };
+    let routes = workflows.iter().filter_map(route);
+    routes
+        .min_by_key(|(mode, _)| looseness(*mode))
+        .unwrap_or_default()
+}
+
 pub(crate) fn waits(entries: &[Entry]) -> bool {
     entries.iter().any(|entry| match entry {
         Entry::Wait(_) => true,
@@ -277,6 +307,19 @@ mod tests {
         assert_eq!(
             found(route(json!({ "errors": { "sealed": 422 } })), fails),
             ""
+        );
+    }
+
+    #[test]
+    fn the_taker_reads_the_caller_when_every_route_signs_in() {
+        let step =
+            json!({ "name": "who", "node": "test/n@1", "inputs": { "by": "${auth.subject}" } });
+        let signed = json!({ "auth": { "mode": "required" } });
+        assert_eq!(found(route(signed), json!([step])), "");
+        let said = found(route(json!({})), json!([step]));
+        assert!(
+            said.contains("the route of workflows/items@1, whose lines it takes, does not require"),
+            "{said}"
         );
     }
 

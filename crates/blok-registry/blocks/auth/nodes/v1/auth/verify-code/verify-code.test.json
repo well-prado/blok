@@ -93,7 +93,7 @@
         },
         "sql": [
           {
-            "sql": "SELECT attempts, used_at IS NOT NULL AS spent FROM blok_auth_codes WHERE id = 'lc_1'",
+            "sql": "SELECT attempts, CASE WHEN used_at IS NULL THEN 0 ELSE 1 END AS spent FROM blok_auth_codes WHERE id = 'lc_1'",
             "rows": [
               {
                 "attempts": 2,

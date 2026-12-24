@@ -1770,6 +1770,13 @@
                       ],
                       "type": "object"
                     },
+                    "on": {
+                      "description": "Runs only on that database, for a statement the other does not take (a trigger). `blokctl test` uses SQLite, `--db` Postgres.",
+                      "enum": [
+                        "sqlite",
+                        "postgres"
+                      ]
+                    },
                     "params": {
                       "description": "Its parameters, in order.",
                       "type": "array"
@@ -1867,6 +1874,13 @@
                   "rows"
                 ],
                 "type": "object"
+              },
+              "on": {
+                "description": "Runs only on that database, for a statement the other does not take (a trigger). `blokctl test` uses SQLite, `--db` Postgres.",
+                "enum": [
+                  "sqlite",
+                  "postgres"
+                ]
               },
               "params": {
                 "description": "Its parameters, in order.",
@@ -2019,6 +2033,10 @@
           "additionalProperties": false,
           "description": "What an http route answers besides result: headers and cookies, an Inertia page, or where to send the browser. Values are ${} templates.",
           "properties": {
+            "absentAsNull": {
+              "description": "A key of result that reads nothing (${found.rows.0} of an empty list, a field that is not there, a skipped step) is answered as null instead of left out. Not on a page.",
+              "type": "boolean"
+            },
             "clearHistory": {
               "description": "The client drops its encrypted history (a logout): on this page, or with redirect or location, on the next one.",
               "type": "boolean"
@@ -2328,6 +2346,10 @@
                   "properties": {
                     "access": {
                       "description": "The rule of blok.json access the caller must pass (ADR 0060). It runs as the workflow's first step, before anything else, and its output reads as ${access.<field>}. In a project with access rules every http route and MCP tool names one.",
+                      "type": "string"
+                    },
+                    "header": {
+                      "description": "The request header auth.verify's credential comes in (x-api-key), for clients that send no Authorization. A request that carries it signs in by it alone; one without it signs in as usual. No run, log or Studio page shows its value.",
                       "type": "string"
                     },
                     "mode": {
@@ -2698,6 +2720,10 @@
                   "properties": {
                     "access": {
                       "description": "The rule of blok.json access the caller must pass (ADR 0060). It runs as the workflow's first step, before anything else, and its output reads as ${access.<field>}. In a project with access rules every http route and MCP tool names one.",
+                      "type": "string"
+                    },
+                    "header": {
+                      "description": "The request header auth.verify's credential comes in (x-api-key), for clients that send no Authorization. A request that carries it signs in by it alone; one without it signs in as usual. No run, log or Studio page shows its value.",
                       "type": "string"
                     },
                     "mode": {

@@ -4,6 +4,7 @@
 #![allow(clippy::unwrap_used)]
 
 use std::collections::BTreeMap;
+use std::io::Write as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -16,6 +17,8 @@ use blok_domain::{BlokError, ErrorCategory, NodeContract, Workflow};
 use blok_engine::{Engine, EngineBuilder, NodeContext, NodeHandler};
 use blok_http::http_binding;
 use blok_triggers::{AxumHttpConfig, build_http_router};
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use futures::StreamExt;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -119,12 +122,23 @@ fn router(id: &str, wf: &Workflow, engine: Engine) -> Router {
 }
 
 async fn send(router: &Router, path: &str, kind: &str, body: Body) -> (u16, Value) {
-    let req = Request::builder()
-        .method("POST")
-        .uri(path)
+    let req = Request::post(path).header("content-type", kind);
+    receive(router, req.body(body).unwrap()).await
+}
+
+/// `body` as a sender that compresses it: in gzip, with the length of the compressed bytes.
+async fn send_gzip(router: &Router, path: &str, kind: &str, body: &[u8]) -> (u16, Value) {
+    let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
+    gzip.write_all(body).unwrap();
+    let body = gzip.finish().unwrap();
+    let req = Request::post(path)
         .header("content-type", kind)
-        .body(body)
-        .unwrap();
+        .header("content-encoding", "GZIP")
+        .header("content-length", body.len());
+    receive(router, req.body(body.into()).unwrap()).await
+}
+
+async fn receive(router: &Router, req: Request<Body>) -> (u16, Value) {
     let res = router.clone().oneshot(req).await.unwrap();
     let status = res.status().as_u16();
     let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
@@ -365,4 +379,35 @@ async fn a_route_takes_its_max_body_bytes_and_not_one_more() {
     let default = upload(&json!({}));
     let big = vec![0_u8; 10 * 1024 * 1024 + 1];
     assert_eq!(send(&default, "/v1/traces", "x/y", big.into()).await.0, 413);
+}
+
+/// BLOK-312: a body sent in gzip is the body it holds, for the run and for every limit.
+#[tokio::test]
+async fn a_gzip_body_is_expanded_before_the_route_sees_it() {
+    let route = upload(&json!({ "maxBodyBytes": 1000 }));
+    let (path, kind) = ("/v1/traces", "application/x-protobuf");
+    let (status, out) = send_gzip(&route, path, kind, &[0x0a, 0xff, 0x00, 0xfe, 0x80]).await;
+    assert_eq!((status, out), (200, json!({ "got": "Cv8A/oA=" })));
+    // A few KB that expand to 20 MB stop at the route's limit.
+    let (status, out) = send_gzip(&route, path, kind, &vec![0; 20 * 1024 * 1024]).await;
+    assert_eq!((status, &out["error"]), (413, &json!("payload_too_large")));
+    let broken = Request::post(path)
+        .header("content-type", kind)
+        .header("content-encoding", "gzip")
+        .body(Body::from("not gzip"))
+        .unwrap();
+    let (status, out) = receive(&route, broken).await;
+    assert_eq!((status, &out["error"]), (400, &json!("invalid_request")));
+
+    let app = app(&json!({}), Duration::ZERO);
+    let lines = "{\"n\":1}\n".repeat(25);
+    let sent = send_gzip(
+        &app.router,
+        "/batches/b1/items",
+        "application/x-ndjson",
+        lines.as_bytes(),
+    );
+    let (status, totals) = sent.await;
+    assert_eq!((status, &totals["lines"]), (200, &json!(25)));
+    assert_eq!(app.sizes(), [10, 10, 5]);
 }

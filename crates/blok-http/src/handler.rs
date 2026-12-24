@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::cors;
-use crate::credential::{CredentialError, verify_credential};
+use crate::credential::{CredentialError, header_credential, verify_credential};
 use crate::idempotency::{IdempotencyKeys, IdempotencyPolicy, answer_once};
 use crate::inertia::{self, Inertia};
 use crate::lines::{BodySource, Taker};
@@ -1224,12 +1224,13 @@ async fn check_auth(
     if policy.mode == AuthMode::Public {
         return Ok(None);
     }
+    let by_header = header_credential(policy, request).is_some();
     let mut principal = match &options.authenticate {
-        Some(authenticator) => authenticator
+        Some(authenticator) if !by_header => authenticator
             .try_authenticate(request)
             .await
             .map_err(|_| unverified(binding, CredentialError::Unavailable))?,
-        None => None,
+        _ => None,
     };
     if principal.is_none() {
         principal = verify_credential(policy, engine, request)

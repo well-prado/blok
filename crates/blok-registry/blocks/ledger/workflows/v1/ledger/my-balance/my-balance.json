@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "LedgerMyBalance",
+  "name": "ledger/my-balance",
   "description": "The signed-in user's wallet (account wallet:<subject>) in one currency: balance, held and available.",
   "version": "1.0.0",
   "trigger": {

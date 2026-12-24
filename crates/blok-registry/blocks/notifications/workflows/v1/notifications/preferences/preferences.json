@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "NotificationsPreferences",
+  "name": "notifications/preferences",
   "description": "The signed-in caller's notification preferences ({{ADAPTER}}): the choices they made and, for every type (\"*\" and each type they chose), what each channel resolves to and why (user, default, builtin). PUT /notifications/preferences with `types` answers other types too.",
   "version": "1.0.0",
   "trigger": {

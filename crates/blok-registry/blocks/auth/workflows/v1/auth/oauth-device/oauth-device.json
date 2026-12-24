@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "AuthOauthDevice",
+  "name": "auth/oauth-device",
   "description": "What a device code asks for, for the approval page (GET /oauth/device?user_code=XXXX-XXXX, signed in): the client's name, scope, and otherNetwork when it was asked for from another network than the person's.",
   "version": "1.0.0",
   "trigger": {

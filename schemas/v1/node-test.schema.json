@@ -127,6 +127,13 @@
                   ],
                   "type": "object"
                 },
+                "on": {
+                  "description": "Runs only on that database, for a statement the other does not take (a trigger). `blokctl test` uses SQLite, `--db` Postgres.",
+                  "enum": [
+                    "sqlite",
+                    "postgres"
+                  ]
+                },
                 "params": {
                   "description": "Its parameters, in order.",
                   "type": "array"
@@ -224,6 +231,13 @@
               "rows"
             ],
             "type": "object"
+          },
+          "on": {
+            "description": "Runs only on that database, for a statement the other does not take (a trigger). `blokctl test` uses SQLite, `--db` Postgres.",
+            "enum": [
+              "sqlite",
+              "postgres"
+            ]
           },
           "params": {
             "description": "Its parameters, in order.",

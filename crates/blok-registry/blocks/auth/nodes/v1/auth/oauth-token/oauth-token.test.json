@@ -1,5 +1,19 @@
 {
   "node": "auth/oauth-token@1",
+  "generate": {
+    "description": "Property inputs: the codes, refresh tokens and clients of the setup, good and bad.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["grantType", "clientId", "redirectUri", "codeVerifier"],
+    "properties": {
+      "grantType": { "enum": ["authorization_code", "refresh_token"] },
+      "code": { "enum": ["ac_good", "ac_bad_verifier", "ac_other", "ac_old"] },
+      "refreshToken": { "enum": ["ort_live", "ort_sibling", "ort_spent", null] },
+      "redirectUri": { "enum": ["https://app.example/cb"] },
+      "codeVerifier": { "enum": ["vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv"] },
+      "clientId": { "enum": ["web", "conf"] }
+    }
+  },
   "now": "2026-01-01T00:00:00Z",
   "connections": {
     "oauth": {

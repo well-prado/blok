@@ -35,6 +35,7 @@ pub use db::{Tsdb, TsdbOptions};
 pub use error::TsdbError;
 pub use exposition::{ExpositionSample, parse_exposition};
 pub use maintenance::{MaintenanceReport, downsample_samples};
+pub use model::{APP_LABEL, TEAM_LABEL};
 pub use model::{
     IngestReport, Labels, MatchOp, Matcher, Sample, Series, Stats, is_stale, stale_nan,
 };

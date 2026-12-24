@@ -13,7 +13,7 @@ use axum::body::Body;
 use axum::http::Request;
 use base64::Engine as _;
 use blok_domain::BlokError;
-use blok_engine::{EngineBuilder, RunJournal, SqlStatement};
+use blok_engine::{EngineBuilder, RunJournal};
 use blok_server::{BlokServerBuilder, ServerConfig};
 use blok_store_memory::MemoryStore;
 use blok_store_sql::SqlStore;
@@ -23,7 +23,8 @@ use tower::ServiceExt as _;
 
 use crate::commands::dev::{DevBearerAuthenticator, with_inertia};
 use crate::commands::node_test::{
-    BenchSite, CaseReport, FileReport, NodeTestFile, SqlCheck, TestBench, subset_mismatch,
+    BenchSite, CaseReport, FileReport, NodeTestFile, SetupStatement, SqlCheck, TestBench,
+    subset_mismatch,
 };
 use crate::project::{LoadedProject, cli_io};
 
@@ -41,7 +42,7 @@ pub struct WorkflowTestFile {
     pub connections: BTreeMap<String, BTreeMap<String, String>>,
     /// Statements run once on the file's fresh database, after the migrations.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub setup: Vec<SqlStatement>,
+    pub setup: Vec<SetupStatement>,
     #[serde(default)]
     pub cases: Vec<WorkflowTestCase>,
 }
@@ -55,7 +56,7 @@ pub struct WorkflowTestCase {
     pub request: TestRequest,
     /// Statements run just before this case.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub setup: Vec<SqlStatement>,
+    pub setup: Vec<SetupStatement>,
     #[serde(default)]
     pub expect: HttpExpectation,
 }

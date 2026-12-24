@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "LedgerExpireHolds",
+  "name": "ledger/expire-holds",
   "description": "Every 5 minutes, releases the open holds whose ttlSeconds ran out (runs under serve --workers / dev --workers). Balances already ignore an expired hold; the sweep settles its row so open holds are only the live ones.",
   "version": "1.0.0",
   "trigger": { "cron": { "schedule": "*/5 * * * *" } },

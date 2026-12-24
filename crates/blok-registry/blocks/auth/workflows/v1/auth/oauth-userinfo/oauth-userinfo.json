@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "AuthOauthUserinfo",
+  "name": "auth/oauth-userinfo",
   "description": "OpenID Connect userinfo: Authorization: Bearer <access token from /oauth/token>; answers sub, and email with the email scope.",
   "version": "1.0.0",
   "trigger": {

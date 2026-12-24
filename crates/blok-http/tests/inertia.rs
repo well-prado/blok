@@ -63,11 +63,20 @@ fn request(method: &str, headers: &[(&str, &str)], note: &str) -> HttpRequest {
 }
 
 async fn call(route: &Route, req: &HttpRequest, setup: Option<Inertia>) -> HttpAnswer {
+    Box::pin(call_at(route, req, setup, "/orders/7?tab=items")).await
+}
+
+async fn call_at(
+    route: &Route,
+    req: &HttpRequest,
+    setup: Option<Inertia>,
+    url: &str,
+) -> HttpAnswer {
     let binding = http_binding("workflows/orders-show@1", &route.wf, &BTreeMap::new())
         .unwrap()
         .unwrap();
     let options = AnswerOptions {
-        url: Some("/orders/7?tab=items".to_owned()),
+        url: Some(url.to_owned()),
         inertia: setup.map(Arc::new),
         ..AnswerOptions::default()
     };
@@ -925,9 +934,24 @@ async fn a_page_route_sends_a_visitor_who_is_not_signed_in_to_the_login_page() {
         .await;
         assert_eq!(
             (ans.status, header(&ans, "location")),
-            (302, Some("/login")),
+            (302, Some("/login?returnTo=/orders/7%3Ftab%3Ditems")),
             "{headers:?}"
         );
+    }
+    // The sign-in page learns which page was asked for (BLOK-282): one of this site, with a GET.
+    for (method, url, to) in [
+        (
+            "GET",
+            "/orders/7?tab=a b&x=1#top",
+            "/login?returnTo=/orders/7%3Ftab%3Da%20b%26x%3D1%23top",
+        ),
+        ("GET", "//evil.example/x", "/login"),
+        ("GET", "/\\evil.example", "/login"),
+        ("POST", "/orders", "/login"),
+    ] {
+        let req = request(method, &[], "");
+        let ans = call_at(&private_page(), &req, Some(login()), url).await;
+        assert_eq!(header(&ans, "location"), Some(to), "{method} {url}");
     }
     // No login page: the error page, else plain HTML for a browser, never raw JSON.
     let ans = call(

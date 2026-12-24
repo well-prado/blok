@@ -363,6 +363,11 @@ pub struct AuthPolicy {
     /// before `rateLimit` and `idempotency`; an error it declares answers 401 with no run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify: Option<Verifier>,
+    /// The request header the credential of `verify` comes in (`x-api-key`), for clients that do
+    /// not send `Authorization`. A request that carries it is signed in by it alone; one without
+    /// it signs in as if this were not set. No run stores its value (BLOK-303).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
     /// The rule of blok.json `access` the caller must pass (ADR 0060). Loading the project turns
     /// it into the workflow's first step and empties this; the checker refuses one still here.
     #[serde(default, skip_serializing_if = "Option::is_none")]

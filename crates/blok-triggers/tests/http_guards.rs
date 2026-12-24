@@ -25,7 +25,8 @@ use blok_domain::{
     Workflow,
 };
 use blok_engine::{
-    Clock, Engine, EngineBuilder, NodeContext, NodeHandler, RunJournal, SystemClock, TraceStore,
+    Clock, Engine, EngineBuilder, NodeContext, NodeHandler, RunJournal, SqlGateway, SqlStatement,
+    SystemClock, TraceStore,
 };
 use blok_http::{
     Authenticator, HttpRequest, IdempotencyKeys, KeySlot, REPLAYED_HEADER, RateLimiter,
@@ -429,6 +430,69 @@ async fn a_request_that_died_after_its_run_is_answered_from_the_journal() {
         assert_eq!(headers[REPLAYED_HEADER], "true");
     }
     assert_eq!(charge.calls(), 2, "the journal answered; nothing ran twice");
+}
+
+/// Answers a token, or refuses a negative amount.
+struct Login(NodeContract);
+
+#[async_trait]
+impl NodeHandler for Login {
+    fn contract(&self) -> &NodeContract {
+        &self.0
+    }
+
+    async fn run(&self, input: Value, ctx: &NodeContext) -> Result<Value, BlokError> {
+        if input["amount"].as_i64() < Some(0) {
+            return Err(ctx.fail("card_declined", "no"));
+        }
+        Ok(json!({ "token": "plain-blok-310" }))
+    }
+}
+
+/// BLOK-310: once the key holds the answer, its run forgets the token; until then a request that
+/// died still gets it from the journal.
+#[tokio::test]
+async fn a_run_keeps_its_token_only_until_its_key_holds_the_answer() {
+    let store = Arc::new(SqlStore::in_memory_sqlite().await.unwrap());
+    let mut contract = NodeContract::new(CHARGE, JsonSchema::any(), JsonSchema::any());
+    contract.errors = vec!["card_declined".to_owned()];
+    contract.effects = vec!["network".to_owned()];
+    let app = |keys: Arc<dyn IdempotencyKeys>| {
+        let node = Arc::new(Login(contract.clone())) as Arc<dyn NodeHandler>;
+        served(&store, keys, node, &required(), Arc::new(SystemClock)).0
+    };
+    let healthy = app(Arc::clone(&store) as Arc<dyn IdempotencyKeys>);
+    let dying = app(Arc::new(LosesAnswers(Arc::clone(&store))));
+    let outputs = || async {
+        let runs = json!({ "sql": "SELECT run_id FROM blok_runs ORDER BY created_at_ms" });
+        let runs: SqlStatement = serde_json::from_value(runs).unwrap();
+        let mut all = Vec::new();
+        for row in &store.run(&[runs]).await.unwrap()[0].rows {
+            let id = row["run_id"].as_str().unwrap();
+            let run = store.get_run(id).await.unwrap().unwrap();
+            let steps = store.stored_values(id).await.unwrap().steps;
+            assert!(!format!("{steps:?}").contains("plain-blok-310"));
+            all.push(run.output.unwrap()["token"].clone());
+        }
+        all
+    };
+    let body = json!({ "amount": 1 });
+    let want = json!({ "token": "plain-blok-310" });
+
+    let (_, _, first) = send(&healthy, &key_as("k1", "Bearer a"), &body).await;
+    assert_eq!(first, want);
+    assert_eq!(outputs().await, [json!("[REDACTED]")]);
+    let (_, headers, again) = send(&healthy, &key_as("k1", "Bearer a"), &body).await;
+    assert_eq!(
+        (again, &headers[REPLAYED_HEADER]),
+        (want.clone(), &"true".parse().unwrap())
+    );
+
+    send(&dying, &key_as("k2", "Bearer a"), &body).await;
+    assert!(outputs().await.contains(&json!("plain-blok-310")));
+    let (_, _, late) = send(&healthy, &key_as("k2", "Bearer a"), &body).await;
+    assert_eq!(late, want);
+    assert_eq!(outputs().await, [json!("[REDACTED]"), json!("[REDACTED]")]);
 }
 
 /// Keys whose first claim is stored and then reported lost: the claimant answers 503 and its run

@@ -128,6 +128,8 @@ struct ServerStores {
     sql: Arc<SqlStore>,
     /// The project database's URL when it is Postgres (the realtime backplane listens on it).
     postgres_dsn: Option<String>,
+    /// The project database's URL; `None` when it is in memory.
+    dsn: Option<String>,
     label: String,
 }
 
@@ -1242,6 +1244,7 @@ async fn memory_stores(project_dir: &Path) -> Result<ServerStores, BlokError> {
         leases: mem as Arc<dyn ConcurrencyLeaseStore>,
         sql,
         postgres_dsn: None,
+        dsn: None,
         label: "memory (ephemeral)".to_owned(),
     })
 }
@@ -1351,7 +1354,8 @@ async fn open_stores(
         metadata: Arc::clone(&sql) as Arc<dyn StudioMetadataStore>,
         dispatch: Arc::clone(&sql) as Arc<dyn DispatchStore>,
         leases: Arc::clone(&sql) as Arc<dyn ConcurrencyLeaseStore>,
-        postgres_dsn: sql.is_postgres().then_some(dsn),
+        postgres_dsn: sql.is_postgres().then(|| dsn.clone()),
+        dsn: Some(dsn),
         sql,
         label,
     })
@@ -1496,7 +1500,7 @@ pub(crate) async fn assemble_server(
         reader: assembled.workflow_reader,
         settings,
     };
-    serve_generation(parts, &project, generation, assembled.polyglot)
+    serve_generation(parts, &project, generation, assembled.polyglot).await
 }
 
 /// Whether a workflow revokes tokens (`jwt/revoke@1`): only then does each signed-in request look
@@ -1513,7 +1517,7 @@ fn revokes_tokens(workflows: &[(String, Workflow)]) -> bool {
 
 /// The HTTP surface around `generation`'s engine. `blokctl dev` also builds it around a
 /// generation whose edited workflows alone were reloaded.
-pub(crate) fn serve_generation(
+pub(crate) async fn serve_generation(
     parts: &ServerParts,
     project: &BlokProjectConfig,
     generation: Generation,
@@ -1521,11 +1525,12 @@ pub(crate) fn serve_generation(
 ) -> Result<BuiltServerBundle, BlokError> {
     if parts.surface.enable_studio {
         // dev: the page components' props follow each edit of a workflow.
-        let _ = crate::workflow_types::write_page_types(
+        super::query_types::write_dev_page_types(
             &parts.project_dir,
-            &generation.workflows,
-            &generation.shapes,
-        );
+            parts.stores.dsn.as_deref(),
+            &generation,
+        )
+        .await;
     }
     let builder = BlokServerBuilder::new(
         Arc::clone(&generation.engine),

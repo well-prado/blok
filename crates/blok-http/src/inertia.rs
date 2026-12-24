@@ -875,7 +875,7 @@ pub(crate) fn refused(
     if ans.status == 401
         && let Some(login) = setup.login.as_deref().filter(|l| *l != path)
     {
-        match crate::sign_in::to_login(request, (setup, login, path), refusal, log) {
+        match crate::sign_in::to_login(request, (setup, login, url), refusal, log) {
             Ok(redirected) => return redirected,
             Err(stopped) => ans = stopped,
         }

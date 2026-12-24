@@ -1,10 +1,10 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "AuthLogin",
+  "name": "auth/login",
   "description": "Signs in a user with e-mail and password using the {{ADAPTER}} auth block; a user with two-factor sign-in on also sends totpCode.",
   "version": "1.0.0",
   "trigger": {
-    "http": { "method": "POST", "path": "/auth/login", "status": 200, "rateLimit": { "limit": 10, "per": "1m", "by": "ip" }, "errors": { "invalid_credentials": 401, "totp_required": 401, "invalid_totp": 401 } }
+    "http": { "method": "POST", "path": "/auth/login", "body": { "type": "object", "properties": { "email": { "type": "string", "format": "email" }, "password": { "type": "string" }, "totpCode": { "type": ["string", "null"] } }, "required": ["email", "password"] }, "status": 200, "rateLimit": { "limit": 10, "per": "1m", "by": "ip" }, "errors": { "invalid_credentials": 401, "totp_required": 401, "invalid_totp": 401 } }
   },
   "steps": [
     {

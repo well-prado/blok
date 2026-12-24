@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "LedgerCapture",
+  "name": "ledger/capture",
   "description": "Captures an open hold: posts the held amount (or part of it) to destination (admin).",
   "version": "1.0.0",
   "trigger": {

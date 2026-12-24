@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "NotificationsRead",
+  "name": "notifications/read",
   "description": "Marks the signed-in caller's notifications read: the ids in `ids`, or every one with `all: true` ({{ADAPTER}}). Another user's ids are ignored. Answers how many were marked and how many are still unread.",
   "version": "1.0.0",
   "trigger": {

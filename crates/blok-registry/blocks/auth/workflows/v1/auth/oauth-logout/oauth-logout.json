@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "AuthOauthLogout",
+  "name": "auth/oauth-logout",
   "description": "RP-initiated logout: ends this app's session (clears blok_session), revokes the client's refresh tokens for the user and returns to a post_logout_redirect_uri the client registered.",
   "version": "1.0.0",
   "trigger": {

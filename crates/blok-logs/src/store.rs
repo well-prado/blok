@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant};
 
+use blok_otlp::{Encoding, Signal};
 use serde::{Deserialize, Serialize};
 
 use crate::Error;
@@ -220,6 +221,12 @@ fn dir_size(path: &Path) -> Result<u64, Error> {
     Ok(total)
 }
 
+fn otlp(encoding: Encoding, body: &[u8], now: i64) -> Result<Vec<LogLine>, Error> {
+    let request = blok_otlp::decode(Signal::Logs, encoding, body)
+        .map_err(|e| Error::InvalidBody(e.to_string()))?;
+    Ok(crate::parse::parse_otlp(&request, now))
+}
+
 /// The log store: one directory per team under [`Config::root`].
 #[derive(Debug)]
 pub struct LogStore {
@@ -321,8 +328,8 @@ impl LogStore {
         let now = self.now();
         let lines = match format {
             Format::Ndjson => crate::parse::parse_ndjson(body, now)?,
-            Format::OtlpJson => crate::parse::parse_otlp_json(body, now)?,
-            Format::OtlpProtobuf => crate::otlp_pb::parse_otlp_protobuf(body, now)?,
+            Format::OtlpJson => otlp(Encoding::Json, body, now)?,
+            Format::OtlpProtobuf => otlp(Encoding::Protobuf, body, now)?,
         };
         self.ingest(team, &lines)
     }

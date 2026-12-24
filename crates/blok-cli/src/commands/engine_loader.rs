@@ -119,7 +119,8 @@ pub(crate) async fn build_project_engine(
         std::env::var("BLOK_RUN_LEASE_MS").ok().as_deref(),
     )?);
     if let Some(j) = journal {
-        builder = builder.journal(j);
+        let unsealed = workers.mode == Some("serve") && !crate::journal_key::is_set();
+        builder = builder.journal(j).journal_unsealed(unsealed);
     }
     if let Some(t) = trace_store {
         builder = builder.trace_store(t);

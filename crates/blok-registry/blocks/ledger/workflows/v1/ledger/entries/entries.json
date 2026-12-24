@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "LedgerEntries",
+  "name": "ledger/entries",
   "description": "Pages any account's statement, newest first (admin).",
   "version": "1.0.0",
   "trigger": {

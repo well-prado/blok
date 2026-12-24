@@ -56,7 +56,7 @@ pub use error::{
 pub use expr::{
     Condition, ConditionExpr, ConditionOp, ConditionRhs, Lookup, Scope, TemplatePart,
     eval_condition, parse_condition, parse_path, parse_template, read_path, render_json,
-    render_string,
+    render_string, render_with_nulls,
 };
 pub use family::{
     COMMON_ERRORS, Interface, builtin_interfaces, implements_problems, resolve_providers,

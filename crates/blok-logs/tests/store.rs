@@ -12,11 +12,10 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
-use blok_logs::otlp_pb::{
-    AnyValue, ExportLogsServiceRequest, KeyValue, LogRecord, Resource, ResourceLogs, ScopeLogs,
-    any_value,
-};
 use blok_logs::{Config, Error, Format, LimitKind, Limits, LogStore, Query};
+use blok_otlp::pb::{
+    Any, AnyValue, KeyValue, LogRecord, LogsRequest, Resource, ResourceLogs, ScopeLogs,
+};
 use prost::Message;
 
 const DAY: i64 = 86_400_000_000_000;
@@ -337,7 +336,7 @@ fn kv(key: &str, value: &str) -> KeyValue {
     KeyValue {
         key: key.into(),
         value: Some(AnyValue {
-            value: Some(any_value::Value::StringValue(value.into())),
+            value: Some(Any::StringValue(value.into())),
         }),
     }
 }
@@ -346,23 +345,26 @@ fn kv(key: &str, value: &str) -> KeyValue {
 fn otlp_protobuf_logs_are_ingested() {
     let fx = Fixture::new();
     let store = fx.store();
-    let request = ExportLogsServiceRequest {
+    let request = LogsRequest {
         resource_logs: vec![ResourceLogs {
             resource: Some(Resource {
                 attributes: vec![kv("service.name", "worker")],
+                ..Resource::default()
             }),
             scope_logs: vec![ScopeLogs {
                 log_records: vec![LogRecord {
                     time_unix_nano: 1_766_278_800_000_000_000,
                     severity_number: 17,
                     body: Some(AnyValue {
-                        value: Some(any_value::Value::StringValue("job crashed".into())),
+                        value: Some(Any::StringValue("job crashed".into())),
                     }),
                     attributes: vec![kv("queue", "emails")],
                     trace_id: vec![0xab; 16],
                     ..LogRecord::default()
                 }],
+                ..ScopeLogs::default()
             }],
+            ..ResourceLogs::default()
         }],
     };
     store

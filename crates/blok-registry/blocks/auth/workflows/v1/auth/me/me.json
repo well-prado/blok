@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "AuthMe",
+  "name": "auth/me",
   "description": "Returns the currently authenticated principal ({{ADAPTER}}).",
   "version": "1.0.0",
   "trigger": {

@@ -497,7 +497,7 @@ impl DevReloader {
         let started = Instant::now();
         let project = BlokProjectConfig::load(&self.parts.project_dir)?;
         let next = current.edited(edits)?;
-        let bundle = serve_generation(&self.parts, &project, next, None)?;
+        let bundle = serve_generation(&self.parts, &project, next, None).await?;
         self.generation = Some(bundle.generation);
         self.router.replace(bundle.server.into_router());
         eprintln!(

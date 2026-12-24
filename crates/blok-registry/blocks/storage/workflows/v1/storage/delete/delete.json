@@ -1,12 +1,13 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "StorageDeleteObject",
+  "name": "storage/delete",
   "description": "Deletes one stored object ({{ADAPTER}}).",
   "version": "1.0.0",
   "trigger": {
     "http": {
       "method": "POST",
       "path": "/storage/delete",
+      "body": { "type": "object", "properties": { "key": { "type": "string" } }, "required": ["key"] },
       "status": 200,
       "auth": { "mode": "required" },
       "errors": { "invalid_input": 400, "forbidden": 502, "provider_rejected": 502, "rate_limited": 503, "upstream_unavailable": 503, "timeout": 504 }

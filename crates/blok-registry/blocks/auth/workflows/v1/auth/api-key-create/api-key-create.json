@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "AuthApiKeyCreate",
+  "name": "auth/api-key-create",
   "description": "Makes an API key for the signed-in user. The answer carries the whole key once (apiKey); only its hash is kept. Check keys in your own routes with auth/api-key-verify@1.",
   "version": "1.0.0",
   "trigger": {

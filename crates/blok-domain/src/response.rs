@@ -58,6 +58,14 @@ pub struct HttpResponse {
     /// leaves the trigger's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+    /// A key of the `result` that reads nothing is answered as null, not left out: for a client
+    /// whose schema wants every key (BLOK-283).
+    #[serde(
+        default,
+        rename = "absentAsNull",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub absent_as_null: bool,
     /// A condition of a live route with `as: "answer"`: true while there is nothing to answer yet
     /// (ADR 0064).
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -555,10 +555,20 @@ pub trait RunJournal: Send + Sync {
     ) -> Result<(), BlokError> {
         Ok(())
     }
-    /// Replaces the stored input of a run that has ended (completed, failed or compensated) with
+    /// Replaces the stored input of a run that has ended (completed, failed, compensated or
+    /// abandoned) with
     /// `input`, its sensitive values hidden (ADR 0030, addendum); an open run keeps its input,
     /// which a resume reads. Stores that keep nothing at rest may ignore it.
     async fn redact_finished_input(&self, _run_id: &str, _input: &Value) -> Result<(), BlokError> {
+        Ok(())
+    }
+    /// What the run stored besides its input, for `redact_finished`.
+    async fn stored_values(&self, _run_id: &str) -> Result<RunValues, BlokError> {
+        Ok(RunValues::default())
+    }
+    /// Replaces the values named in `values` of a run that has ended, and its children's outputs
+    /// (BLOK-310). An open run, or an open child, keeps what its replay reads.
+    async fn redact_finished(&self, _run_id: &str, _values: &RunValues) -> Result<(), BlokError> {
         Ok(())
     }
     /// Extends the lease of a running run the fence still holds; `false` when it holds none.
@@ -1119,6 +1129,28 @@ pub struct SqlExpect {
 /// (a claim of the run, or its caller's retry), so its caller must not start it again. The details
 /// carry `runId` and the `cause` code (ADR 0027).
 pub const CODE_RUN_RETRYING: &str = "run_retrying";
+
+/// What a run stored besides its input, by step key (a signal by its dedupe key, a child by its
+/// run id). To redact, only the values that change.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RunValues {
+    pub output: Option<Value>,
+    pub steps: Vec<(String, Value)>,
+    pub undos: Vec<(String, Value)>,
+    pub signals: Vec<(String, Value)>,
+    /// The outputs of the completed runs this run's steps started (`run/start@1`).
+    pub children: Vec<(String, Value)>,
+}
+
+impl RunValues {
+    /// These values with the output alone.
+    pub(crate) fn output(output: Option<Value>) -> Self {
+        Self {
+            output,
+            ..Self::default()
+        }
+    }
+}
 
 /// The journal writes of a `transaction` block, or of a lone step that writes the database, which
 /// commit with its database writes (ADR 0027). `marker` (key, value) is written first and only
