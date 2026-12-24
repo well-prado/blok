@@ -8,6 +8,7 @@ pub mod handler;
 pub mod idempotency;
 pub mod inertia;
 pub mod jwt;
+pub mod lines;
 pub mod multipart;
 pub mod openapi;
 pub mod rate_limit;
@@ -20,13 +21,14 @@ pub use credential::{CredentialError, verify_credential};
 pub use handler::{
     AnswerOptions, Authenticator, HeaderValue, HttpAnswer, HttpBinding, HttpRequest, answer,
     build_request_payload, cross_site_cookie_use, cross_site_cookie_write, http_binding,
-    parse_cookie_header, validate_auth_bindings,
+    parse_cookie_header, shape_error, validate_auth_bindings,
 };
 pub use idempotency::{
     IdempotencyKeys, IdempotencyPolicy, KeySlot, REPLAYED_HEADER, validate_idempotency_bindings,
 };
 pub use inertia::{Inertia, PageRenderer, Rendered};
 pub use jwt::{JwtHs256Authenticator, sign_jwt_hs256};
+pub use lines::{BodySource, CODE_PAYLOAD_TOO_LARGE, too_large};
 pub use multipart::parse_multipart_form_data;
 pub use openapi::openapi_document;
 pub use rate_limit::{RateLimiter, client_addr, client_ip, join_forwarded_for, rate_limit_key};

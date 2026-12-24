@@ -25,6 +25,7 @@ the others can be read in any order.
 | [13 languages](languages.md) | Node handlers in Node.js, Bun, Python, Ruby, PHP, Elixir, Go, Rust, Swift, Java, Kotlin, C# and Dart. |
 | [MCP and agents](mcp.md) | The `mcp` trigger: workflows as tools for AI agents on `POST /mcp`. |
 | [Realtime](realtime.md) | WebSocket and SSE channels, presence, and a node that decides who may use each channel. |
+| [Long and binary bodies](streaming.md) | `lines` on an http trigger: an NDJSON body of any length, taken while it arrives; `${request.rawBase64}`. |
 | [Edge](edge.md) | HTTPS in front of your apps: `blok.json` `"edge"`, `blokctl edge`, certificates, ACME, upgrades without downtime. |
 | [OpenID Connect provider](oidc-provider.md) | One sign-in for all your apps: `@blok/auth --with provider` and `--with oidc`. |
 | [Query builders](query-builders.md) | A builder such as Kysely that renders SQL for `ctx.sql`, when a fixed query is not enough. |

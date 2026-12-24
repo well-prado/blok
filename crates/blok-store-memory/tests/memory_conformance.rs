@@ -13,9 +13,9 @@ async fn memory_store_passes_all_six_isp_traits_conformance() {
 #[tokio::test]
 async fn memory_store_passes_durable_crash_replay_wait_and_lifo_undo() {
     let shared = MemoryStore::new();
-    assert_durable_crash_replay_wait_and_undo(|| {
+    Box::pin(assert_durable_crash_replay_wait_and_undo(|| {
         let cloned = shared.clone();
         async move { cloned }
-    })
+    }))
     .await;
 }

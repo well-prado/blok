@@ -100,6 +100,8 @@ struct StoredAnswer {
     body: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     raw: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    from_app: bool,
 }
 
 /// Fail-closed boot check: a route that keeps answers needs somewhere to keep them.
@@ -438,6 +440,7 @@ impl StoredAnswer {
             headers: ans.headers.clone(),
             body: ans.body.clone(),
             raw: ans.raw_body.as_ref().map(|raw| B64.encode(raw)),
+            from_app: ans.from_app,
         }
     }
 
@@ -447,6 +450,8 @@ impl StoredAnswer {
             headers: self.headers,
             body: self.body,
             raw_body: self.raw.and_then(|b64| B64.decode(b64).ok()),
+            from_app: self.from_app,
+            cause: None,
         }
     }
 }
@@ -493,6 +498,8 @@ fn in_flight(run_id: &str) -> HttpAnswer {
             "runId": run_id,
         }),
         raw_body: None,
+        from_app: false,
+        cause: None,
     }
 }
 
@@ -505,6 +512,8 @@ fn unavailable() -> HttpAnswer {
             "message": "The server could not check the Idempotency-Key. Nothing ran; retry later.",
         }),
         raw_body: None,
+        from_app: false,
+        cause: None,
     }
 }
 

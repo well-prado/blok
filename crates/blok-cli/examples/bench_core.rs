@@ -88,6 +88,9 @@ async fn main() {
         trigger: Some(Trigger {
             http: Some(HttpTrigger {
                 aliases: vec![],
+                lines: None,
+                max_body_bytes: None,
+                error_body: None,
                 query: None,
                 body: None,
                 idempotency: None,

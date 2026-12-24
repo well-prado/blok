@@ -22,25 +22,39 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   the effect `stream.source` and `ctx.deliver`). Each message is stored in the project database before the broker is
   acknowledged and then runs like any record of the stream, so a `kill -9` in the middle loses and skips none. An app with
   a source must stay running.
+- **A route takes an NDJSON body of any length while it arrives (BLOK-273, ADR 0062).** `"lines": { "run":
+  "workflows/batches/items@1", "batch": 100 }` on an `http` trigger hands the lines to that workflow, one batch after the
+  other, and runs the route's own workflow once the body came whole. The sender is held back while a batch runs, so
+  memory stays flat. Guide: [Long and binary bodies](docs/guides/streaming.md).
+- **A route reads a body that is not text (BLOK-273).** `${request.rawBase64}` is its exact bytes in base64.
+- **A route has its own body limit (BLOK-273).** `"maxBodyBytes"` on an `http` trigger answers 413 `payload_too_large` past it.
+- **An app chooses the shape of its errors (BLOK-276).** blok.json `"defaults": { "errorBody": [{ "prefix": "/api/", "body": {
+  "error": "${message}" }, "codes": { "invalid_request": { "status": 400 } } }] }`
+  writes every error BLOK answers with, a step's, the body schema's, auth's and the rate limit's, as another server's API
+  did; `"errorBody"` on one `http` trigger says only what differs there. A body that is not JSON (`invalid_json`) and the
+  error an `auth.verify` node refused a credential with have their own code and message there. An answer the workflow
+  itself gives is not touched.
+- **A workflow test sends NDJSON or exact bytes (BLOK-273).** `"lines"` or `"rawBase64"` in a case's `request`, in place of `"body"`.
+
+### Changed
+
+- A body over 10 MiB is answered with JSON, `{ "error": "payload_too_large" }`, still with status 413. It was plain text.
 
 ### Fixed
 
 - **`blokctl test --faults` sees the app's connections (BLOK-265).** It uses the `connections` and `setup` of the workflow's
   `<name>.test.json`. A clean run that fails now fails the command with its reason and runs no fault plan, instead of
   printing plans as `ok` that never reached the step.
-
-### Upgrade
-
-- A CI job that runs `blokctl test --faults` with an input whose clean run fails now fails: give it a good `--input` and
-  `--auth`, and put the connections in the workflow's test file.
-
-### Fixed
-
 - **A job or record delivered again never goes on in its old attempt (BLOK-267).** When a queue job's or stream
   record's run stopped without being given back (its claim was lost mid-step, or the database refused the
   release), the same process could take the delivery again under the lease it still held: the step ran again and
   read `ctx.stepStarts` 1, so a send that had gone out went out twice. That delivery is now refused like one on
   another replica and runs as a new attempt once the run's lease is over (30 s), with the start counted.
+
+### Upgrade
+
+- A CI job that runs `blokctl test --faults` with an input whose clean run fails now fails: give it a good `--input` and
+  `--auth`, and put the connections in the workflow's test file.
 
 ## [3.0.0-beta.26] — 2026-12-24
 
