@@ -127,10 +127,11 @@ Options every command takes:
     - [`blokctl cloud env ls`](#blokctl-cloud-env-ls): List the environments, production first
     - [`blokctl cloud env add`](#blokctl-cloud-env-add): Create an environment (its own app, database and URL); a GitHub project deploys its branch
     - [`blokctl cloud env rm`](#blokctl-cloud-env-rm): Delete an environment with its app, domains and database
-  - [`blokctl cloud vars`](#blokctl-cloud-vars): The project's environment variables: `ls` (the default), `set KEY=VALUE..`, `unset KEY..`. Changes are staged and reach the app on its next deploy (`--apply` redeploys now)
+  - [`blokctl cloud vars`](#blokctl-cloud-vars): The project's environment variables: `ls` (the default), `set KEY=VALUE..`, `unset KEY..`, `pull` (into `.env.local`, for `blokctl dev`). Changes are staged and reach the app on its next deploy (`--apply` redeploys now)
     - [`blokctl cloud vars ls`](#blokctl-cloud-vars-ls): List the live variables (secrets show as set) and the staged changes
     - [`blokctl cloud vars set`](#blokctl-cloud-vars-set): Stage variables: `KEY=VALUE` (repeatable)
     - [`blokctl cloud vars unset`](#blokctl-cloud-vars-unset): Stage the removal of variables
+    - [`blokctl cloud vars pull`](#blokctl-cloud-vars-pull): Write the variables, staged changes included, into `.env.local`, which `blokctl dev` reads. Secrets are never downloaded; lines of yours in the file stay
   - [`blokctl cloud backups`](#blokctl-cloud-backups): The project's database backups: `ls` (the default), `create`, `restore <backup>`, `switch <restore>`
     - [`blokctl cloud backups ls`](#blokctl-cloud-backups-ls): List the backups and the restores
     - [`blokctl cloud backups create`](#blokctl-cloud-backups-create): Back the database up now
@@ -1598,7 +1599,7 @@ blokctl cloud env rm [OPTIONS] <ENV>
 
 ## blokctl cloud vars
 
-The project's environment variables: `ls` (the default), `set KEY=VALUE..`, `unset KEY..`. Changes are staged and reach the app on its next deploy (`--apply` redeploys now)
+The project's environment variables: `ls` (the default), `set KEY=VALUE..`, `unset KEY..`, `pull` (into `.env.local`, for `blokctl dev`). Changes are staged and reach the app on its next deploy (`--apply` redeploys now)
 
 ```text
 blokctl cloud vars [OPTIONS] [COMMAND]
@@ -1639,6 +1640,19 @@ blokctl cloud vars unset [OPTIONS] <KEYS>...
 | --- | --- |
 | `<KEYS>` |  |
 | `--apply` |  |
+
+## blokctl cloud vars pull
+
+Write the variables, staged changes included, into `.env.local`, which `blokctl dev` reads. Secrets are never downloaded; lines of yours in the file stay
+
+```text
+blokctl cloud vars pull [OPTIONS]
+```
+
+| Argument | Description |
+| --- | --- |
+| `--env <ENVIRONMENT>` | Another environment's variables (`staging`, ...) |
+| `--file <FILE>` | Default: `.env.local`. |
 
 ## blokctl cloud backups
 

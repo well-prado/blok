@@ -460,6 +460,7 @@ pub async fn cmd_dev(
     probe: &dyn HostBinaryProbe,
 ) -> Result<String, BlokError> {
     let project = BlokProjectConfig::load(project_dir)?;
+    super::local_env::load(project_dir);
     // The edit loop: a contract whose packages changed relocks its language (ADR 0042).
     blok_triggers::polyglot::deps::set_auto_lock(true);
     let (vm, probed) = dev_runtimes(project_dir, &project, opts.vm).await?;
@@ -1643,7 +1644,7 @@ pub(crate) fn with_inertia(
     let project = BlokProjectConfig::load(project_dir).ok();
     let env: serde_json::Map<String, serde_json::Value> = project
         .as_ref()
-        .map(|p| p.workflow_env(std::env::vars()))
+        .map(|p| p.workflow_env(super::local_env::vars()))
         .unwrap_or_default()
         .into_iter()
         .map(|(k, v)| (k, serde_json::Value::String(v)))

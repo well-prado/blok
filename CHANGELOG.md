@@ -11,6 +11,13 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **`blokctl cloud vars pull` brings a project's variables to your machine (CLOUD-314).** It writes them into `.env.local`,
+  staged changes included, keeps the lines you wrote there and adds the file to `.gitignore`; `--env staging` takes another
+  environment's. Secrets are named, never downloaded. `blokctl dev` reads the file for what `${env.*}` may use (`BLOK_PUBLIC_*`
+  and blok.json `"env"`) when the process does not set it; `serve`, `check` and `test` never do.
+
 ## [3.0.0-beta.29] — 2026-12-24
 
 Traces, logs and metrics of outside services come in as OpenTelemetry sends them, an API key may have a header of its own, and the

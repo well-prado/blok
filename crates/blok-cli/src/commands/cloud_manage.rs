@@ -7,8 +7,9 @@
 //! and reach the app on its next deploy (`--apply` redeploys at once); a secret value is sealed for
 //! the panel's CLI key (`e2.` envelope, as `cloud deploy --connections` does) before it leaves.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use blok_domain::BlokError;
 use clap::Subcommand;
@@ -66,8 +67,8 @@ pub enum ManageAction {
         #[arg(long, global = true)]
         json: bool,
     },
-    /// The project's environment variables: `ls` (the default), `set KEY=VALUE..`, `unset KEY..`.
-    /// Changes are staged and reach the app on its next deploy (`--apply` redeploys now).
+    /// The project's environment variables: `ls` (the default), `set KEY=VALUE..`, `unset KEY..`,
+    /// `pull` (into `.env.local`, for `blokctl dev`). Changes are staged and reach the app on its next deploy (`--apply` redeploys now).
     Vars {
         #[command(subcommand)]
         action: Option<VarsAction>,
@@ -151,6 +152,15 @@ pub enum VarsAction {
         #[arg(long)]
         apply: bool,
     },
+    /// Write the variables, staged changes included, into `.env.local`, which `blokctl dev` reads.
+    /// Secrets are never downloaded; lines of yours in the file stay.
+    Pull {
+        /// Another environment's variables (`staging`, ...).
+        #[arg(long = "env")]
+        environment: Option<String>,
+        #[arg(long, default_value = super::local_env::FILE)]
+        file: PathBuf,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -191,7 +201,14 @@ async fn run(api: &mut Api, dir: &Path, action: ManageAction) -> Result<String, 
             env(api, &app(name)?, action.unwrap_or(EnvAction::Ls), json).await
         }
         ManageAction::Vars { action, name, json } => {
-            vars(api, &app(name)?, action.unwrap_or(VarsAction::Ls), json).await
+            vars(
+                api,
+                dir,
+                &app(name)?,
+                action.unwrap_or(VarsAction::Ls),
+                json,
+            )
+            .await
         }
         ManageAction::Backups { action, name, json } => {
             backups(api, &app(name)?, action.unwrap_or(BackupsAction::Ls), json).await
@@ -302,26 +319,36 @@ async fn promote(
     }))
 }
 
+/// The project's id, or the one of its environment `name`.
+async fn environment_id(
+    api: &mut Api,
+    app: &str,
+    environment: Option<&str>,
+) -> Result<String, BlokError> {
+    let id = project_id(api, app).await?;
+    let Some(name) = environment else {
+        return Ok(id);
+    };
+    let list = api
+        .get(
+            &format!("/v1/projects/{id}/environments"),
+            "list the environments",
+        )
+        .await?;
+    items(&list, "environments")
+        .iter()
+        .find(|e| e["name"].as_str() == Some(name))
+        .map(|e| text(e, "project_id"))
+        .ok_or_else(|| cloud_error(format!("{app} has no {name} environment")))
+}
+
 async fn open(
     api: &mut Api,
     app: &str,
     environment: Option<&str>,
     json: bool,
 ) -> Result<String, BlokError> {
-    let mut id = project_id(api, app).await?;
-    if let Some(name) = environment {
-        let list = api
-            .get(
-                &format!("/v1/projects/{id}/environments"),
-                "list the environments",
-            )
-            .await?;
-        let found = items(&list, "environments")
-            .iter()
-            .find(|e| e["name"].as_str() == Some(name));
-        let found = found.ok_or_else(|| cloud_error(format!("{app} has no {name} environment")))?;
-        id = text(found, "project_id");
-    }
+    let id = environment_id(api, app, environment).await?;
     let project = api
         .get(&format!("/v1/projects/{id}"), "read the project")
         .await?;
@@ -405,13 +432,18 @@ async fn remove_env(
 
 async fn vars(
     api: &mut Api,
+    dir: &Path,
     app: &str,
     action: VarsAction,
     json: bool,
 ) -> Result<String, BlokError> {
+    if let VarsAction::Pull { environment, file } = action {
+        let id = environment_id(api, app, environment.as_deref()).await?;
+        return pull(api, dir, &id, &file, json).await;
+    }
     let id = project_id(api, app).await?;
     match action {
-        VarsAction::Ls => {
+        VarsAction::Pull { .. } | VarsAction::Ls => {
             let settings = api
                 .get(&format!("/v1/projects/{id}/settings"), "read the settings")
                 .await?;
@@ -441,6 +473,82 @@ async fn vars(
             stage(api, app, &id, &env, apply, json).await
         }
     }
+}
+
+/// Writes what the next deploy would run with into `file`, secrets left out and named.
+async fn pull(
+    api: &mut Api,
+    dir: &Path,
+    id: &str,
+    file: &Path,
+    json: bool,
+) -> Result<String, BlokError> {
+    let settings = api
+        .get(&format!("/v1/projects/{id}/settings"), "read the settings")
+        .await?;
+    let mut all: BTreeMap<String, &Value> = BTreeMap::new();
+    let staged = items(&settings["pending"], "env");
+    for e in items(&settings, "env").iter().chain(staged) {
+        if e["remove"] == true {
+            all.remove(&text(e, "key"));
+        } else {
+            all.insert(text(e, "key"), e);
+        }
+    }
+    let (secrets, plain): (Vec<_>, Vec<_>) = all.iter().partition(|(_, e)| e["kind"] == "secret");
+    let secrets: Vec<&String> = secrets.into_iter().map(|(k, _)| k).collect();
+    let values: BTreeMap<String, String> = plain
+        .into_iter()
+        .map(|(k, e)| {
+            (
+                k.clone(),
+                e["value"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect();
+    super::local_env::write(dir, file, &values)?;
+    let done =
+        json!({ "file": file, "written": values.keys().collect::<Vec<_>>(), "secrets": secrets });
+    Ok(render(json, &done, || {
+        describe_pull(dir, file, &values, &secrets)
+    }))
+}
+
+fn describe_pull(
+    dir: &Path,
+    file: &Path,
+    values: &BTreeMap<String, String>,
+    secrets: &[&String],
+) -> String {
+    let mut out = format!(
+        "Wrote {} variable(s) to {}.\n",
+        values.len(),
+        file.display()
+    );
+    if !secrets.is_empty() {
+        let names: Vec<&str> = secrets.iter().map(|s| s.as_str()).collect();
+        let _ = writeln!(
+            out,
+            "Secrets are not downloaded: {}. Give them a value of your own if the app needs one here.",
+            names.join(", ")
+        );
+    }
+    if let Ok(project) = crate::project::BlokProjectConfig::load(dir) {
+        let read = project.workflow_env(values.clone());
+        let unread: Vec<&str> = values
+            .keys()
+            .filter(|k| !read.contains_key(*k))
+            .map(String::as_str)
+            .collect();
+        if !unread.is_empty() {
+            let _ = writeln!(
+                out,
+                "Workflows cannot read these until blok.json \"env\" lists them: {}.",
+                unread.join(", ")
+            );
+        }
+    }
+    out
 }
 
 /// `KEY=VALUE` pairs as the panel stages them; a secret's value sealed for its CLI key.
