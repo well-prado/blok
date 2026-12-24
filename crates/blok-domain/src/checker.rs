@@ -1016,6 +1016,7 @@ impl<'a> WorkflowChecker<'a> {
         self.assume(step.condition.as_deref());
         let inside = self.resolve_each_scope(step, visible, certain, &at);
         let given = self.check_step_inputs(step, shape.as_ref(), &inside, certain, &at);
+        self.check_sealed_reads(step, &inside, certain, &at);
 
         if let Some(on_error) = &step.on_error {
             let mut err_scope = visible.clone();
@@ -1147,8 +1148,21 @@ impl<'a> WorkflowChecker<'a> {
         step: &Step,
         required: &BTreeMap<String, ConnectionRequirement>,
     ) {
+        for (handle, sealed) in &step.sealed {
+            let why = match required.get(handle) {
+                Some(req) => sealed.problem(&req.provider),
+                None => Some("is no connection of its contract"),
+            };
+            if let Some(why) = why {
+                self.problems.push(format!(
+                    "{at}: \"{}\", sealed \"{handle}\" {why}.",
+                    step.node
+                ));
+            }
+        }
         for (handle, req) in required {
-            if !req.optional && !step.connect.contains_key(handle) {
+            let bound = step.connect.contains_key(handle) || step.sealed.contains_key(handle);
+            if !req.optional && !bound {
                 self.problems.push(format!(
                     "{at}: \"{}\" requires connection \"{handle}\" (provider \"{}\"). Bind it with `connect` or run: blokctl connection add {}",
                     step.node, req.provider, req.provider
@@ -1190,6 +1204,32 @@ impl<'a> WorkflowChecker<'a> {
         let mut inside = visible.clone();
         inside.insert("item".to_owned(), list_shape.items.map(|b| *b));
         inside
+    }
+
+    /// Checks what a step's `sealed` reads: each template is a text.
+    fn check_sealed_reads(&mut self, step: &Step, inside: &Visible, certain: bool, at: &str) {
+        for (handle, sealed) in &step.sealed {
+            let read = [
+                ("value", Some(&sealed.value), &["string"][..]),
+                ("aad", sealed.aad.as_ref(), &["string", "integer"][..]),
+            ];
+            for (name, template, kinds) in read {
+                let Some(template) = template else { continue };
+                let mut expected = JsonSchema::any();
+                let kinds = kinds.iter().map(|k| (*k).to_owned()).collect();
+                expected.schema_type = Some(SchemaType::Multiple(kinds));
+                self.check_value(
+                    &Value::String(template.clone()),
+                    Some(&expected),
+                    inside,
+                    &format!("{at}, sealed \"{handle}\" {name}"),
+                    UseContext {
+                        certain: certain && step.condition.is_none() && step.each.is_none(),
+                        required: true,
+                    },
+                );
+            }
+        }
     }
 
     /// Checks a step's inputs against its node's; returns the type of what they render to.
@@ -2009,6 +2049,10 @@ fn error_shape() -> JsonSchema {
     props.insert("code".to_owned(), JsonSchema::kind("string"));
     props.insert("message".to_owned(), JsonSchema::kind("string"));
     props.insert("node".to_owned(), JsonSchema::kind("string"));
+    let mut wait = JsonSchema::kind("integer");
+    crate::guard::add_null(&mut wait);
+    props.insert(crate::error::RETRY_AFTER_MS.to_owned(), wait);
+    props.insert("details".to_owned(), JsonSchema::any());
     JsonSchema::object(props, Vec::new()).closed()
 }
 

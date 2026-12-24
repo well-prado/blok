@@ -951,6 +951,12 @@ fn collect_bound_aliases(doc: &Value, out: &mut BTreeSet<String>) {
                 {
                     out.extend(bound.values().filter_map(Value::as_str).map(connection_key));
                 }
+                if key == "sealed"
+                    && let Some(bound) = value.as_object()
+                {
+                    let keys = bound.values().filter_map(|sealed| sealed["key"].as_str());
+                    out.extend(keys.map(connection_key));
+                }
                 collect_bound_aliases(value, out);
             }
         }

@@ -708,6 +708,7 @@ async fn production_s10_env_secrets_and_background_queue_workers_work_end_to_end
             node: "jobs/count@1".to_owned(),
             inputs: OrderedInputs::new(),
             connect: BTreeMap::new(),
+            sealed: BTreeMap::new(),
             condition: None,
             each: None,
             concurrency: None,

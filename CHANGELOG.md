@@ -23,12 +23,21 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - `blokctl run <node>` gives each handle the connection of its own name, or the one `--connect handle=name` says. A node with a
   connection always failed with `missing_connection` (BLOK-309).
 - The reference and the authoring guides show how a route answers 204 or a text with `$http` (BLOK-295).
+- **A connection for each customer (BLOK-323, ADR 0068).** `"sealed": { "slack": { "value": "${team.rows.0.token}", "key": "token-key",
+  "field": "botToken", "aad": "${team.rows.0.id}" } }` on a step fills a node's connection from a row that `crypto/encrypt@1`
+  encrypted. The host opens it right before the call, so any catalog connector works with customers' own accounts, and the journal
+  never holds a token. Guide: [A connection for each customer](docs/guides/customer-connections.md).
+- `${error.retryAfterMs}` and `${error.details}` in a step's `onError` and `undo`: how long the service asked to wait, and what the
+  node said besides (`http/request@1`: the `{ status, body }` it was answered). Both are null when the error has none (BLOK-324).
 
 ### Changed
 
 - **`ctx.kv` writes no longer wait for each other on Postgres (BLOK-302).** The other replicas are told right after the commit, not
   inside it. If a replica dies between the two, the others may serve the old value for 5 seconds at most: a cached value is read
   again after that long.
+- **A form field sent more than once is a list (BLOK-322).** `types=A&types=B` in an `application/x-www-form-urlencoded` body reads as
+  `["A", "B"]`, as it does in a query and in `multipart/form-data`; only the last value was kept. A form that sends a hidden field before a
+  checkbox of the same name now gets both.
 
 ### Fixed
 
@@ -36,6 +45,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   reaches the node as text. It was dropped without a word, or its value was printed in the error (BLOK-306).
 - `blokctl cloud domains` and the guides say that a subdomain also works on Hibernate where the panel's edge serves customer
   domains; an apex needs Always-on (BLOK-311).
+- The reference said that `onError` keeps the run from failing. It never did: its entries run, then the run fails with the step's error.
+- An uploaded file whose name has a semicolon keeps its whole name; it was cut there (BLOK-327).
 
 ### Upgrade
 

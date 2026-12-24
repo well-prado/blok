@@ -119,17 +119,26 @@ fn split_headers_body(part: &[u8]) -> Option<(&[u8], &[u8])> {
 }
 
 fn extract_quoted_param(header: &str, key: &str) -> Option<String> {
-    for seg in header.split(';').skip(1) {
-        if let Some((k, v)) = seg.trim().split_once('=')
-            && k.trim().eq_ignore_ascii_case(key)
-        {
-            return Some(v.trim().trim_matches('"').to_owned());
-        }
-    }
-    None
+    split_params(header).skip(1).find_map(|seg| {
+        let (k, v) = seg.trim().split_once('=')?;
+        k.trim()
+            .eq_ignore_ascii_case(key)
+            .then(|| v.trim().trim_matches('"').to_owned())
+    })
 }
 
-fn insert_or_append(map: &mut Map<String, Value>, key: String, val: Value) {
+/// The parts of a header between semicolons, but not the ones inside quotes: a file may be
+/// called `a;b.txt`.
+fn split_params(header: &str) -> impl Iterator<Item = &str> {
+    let mut quoted = false;
+    header.split(move |c| {
+        quoted ^= c == '"';
+        c == ';' && !quoted
+    })
+}
+
+/// Adds a field to a form or a query: a name that comes again makes a list of its values.
+pub fn insert_or_append(map: &mut Map<String, Value>, key: String, val: Value) {
     match map.get_mut(&key) {
         None => {
             map.insert(key, val);
@@ -163,5 +172,15 @@ hello blok\r\n\
         assert_eq!(parsed["asset"]["contentType"], "text/plain");
         assert_eq!(parsed["asset"]["size"], 10);
         assert_eq!(parsed["asset"]["base64"], B64.encode(b"hello blok"));
+    }
+
+    #[test]
+    fn a_file_name_keeps_its_semicolons() {
+        let header = "form-data; name=\"asset\"; filename=\"notes; name=x.txt\"";
+        let read = |key| extract_quoted_param(header, key);
+        assert_eq!(read("name").as_deref(), Some("asset"));
+        assert_eq!(read("filename").as_deref(), Some("notes; name=x.txt"));
+        let bare = extract_quoted_param("form-data; name=a; filename=b.txt", "filename");
+        assert_eq!(bare.as_deref(), Some("b.txt"));
     }
 }

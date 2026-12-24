@@ -34,7 +34,7 @@ pub use idempotency::{
 pub use inertia::{Inertia, PageRenderer, Rendered};
 pub use jwt::{JwtHs256Authenticator, sign_jwt_hs256};
 pub use lines::{BodySource, CODE_PAYLOAD_TOO_LARGE, too_large};
-pub use multipart::parse_multipart_form_data;
+pub use multipart::{insert_or_append, parse_multipart_form_data};
 pub use openapi::openapi_document;
 pub use rate_limit::{RateLimiter, client_addr, client_ip, join_forwarded_for, rate_limit_key};
 pub use revocation::RevocationCheck;

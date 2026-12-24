@@ -432,6 +432,9 @@ pub struct Step {
     pub inputs: OrderedInputs,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub connect: BTreeMap<String, String>,
+    /// Contract handle to fields a row holds encrypted, laid over those `connect` binds (ADR 0068).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sealed: BTreeMap<String, crate::Sealed>,
     #[serde(rename = "if", skip_serializing_if = "Option::is_none")]
     pub condition: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

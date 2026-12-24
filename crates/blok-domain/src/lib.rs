@@ -29,6 +29,7 @@ pub mod runtime;
 pub mod schema;
 pub mod schema_format;
 pub mod schemas;
+mod sealed;
 pub mod shape;
 pub mod verify;
 
@@ -99,6 +100,7 @@ pub use schema::{
     unchecked_keywords, validate_and_apply_defaults, validate_fields,
 };
 pub use schemas::http_trigger_schema;
+pub use sealed::Sealed;
 pub use shape::{ConnectionShape, FieldShape, NodeTypes, ObjectShape, Shape};
 pub use verify::{
     Finding, RULE_BLOCKED_STREAM, RULE_KEPT_WRITES, RULE_MONEY_GUARD, RULE_NO_UNDO,

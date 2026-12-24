@@ -84,12 +84,18 @@ fn step() -> Value {
             "node": string("The node to call (domain/name@1), or a workflow of this project (workflows/<name>@1): its steps run in this run, keyed under this step, and its result is the step's output."),
             "inputs": { "type": "object", "description": "The node's input, field by field; values are JSON whose strings are ${} templates." },
             "connect": map_of(json!({ "type": "string" }), "The node's connection handle to the name of a managed connection (blokctl connection add), when the two differ."),
+            "sealed": map_of(closed("Fields of one connection that a row holds encrypted.", json!({
+                "value": string("The encrypted text, a crypto/encrypt@1 ciphertext the run read (${team.rows.0.slack_token})."),
+                "key": string("The connection that holds the key, the one crypto/encrypt@1 used (fields secret, kid and previous)."),
+                "field": string("The connection's field the text is (botToken; for http/request@1's auth, the header). Without it the text is a JSON object of fields."),
+                "aad": string("The aad the text was encrypted with: the id of the row it belongs to, so one customer's text never opens for another.")
+            }), &["value", "key"]), "The node's connection handle to a secret kept in a row, one per customer (ADR 0068). The host opens it right before the call, over the fields connect binds, and the run never holds it."),
             "if": string("Runs the step only when this condition holds (${a.b} == 1, &&, ||, !); otherwise it is skipped."),
             "each": string("Runs the step once for every item of this list (${request.body.items}), each reading ${item}; the output is the list of outputs."),
             "concurrency": { "type": "integer", "minimum": 0, "description": "With each: how many items run at once." },
             "deadline": string("How long after the run reaches this step it should have finished (\"15m\", \"2h\", \"1d\"). A durable run past it records deadline_missed once (a log line and a run event), and the step's late end deadline_resolved."),
             "retries": { "type": "integer", "minimum": 0, "description": "How many times a durable run retries this step's retryable error, at most (its node's contract allows retries + 1 attempts, else 5). 0 fails the run on the first error: an http route answers it at once instead of 202 retrying." },
-            "onError": { "$ref": "#/$defs/entries", "description": "Entries that run when the step fails, instead of failing the run." },
+            "onError": { "$ref": "#/$defs/entries", "description": "Entries that run once the step failed for good (after its last retry), before the run fails with the same error. They read ${error.code}, ${error.message}, ${error.node}, ${error.retryAfterMs} (how long the service asked to wait, else null) and ${error.details} (what the node said besides, else null: http/request@1 gives the { status, body } it was answered)." },
             "undo": { "$ref": "#/$defs/entries", "description": "Entries that undo the step's effect when a later step fails the run for good, last done first undone." },
             "output": user_schema("What the node returns at this step, narrower than its contract (a query's rows): later steps are checked against it, and the output is validated against it.")
         }),

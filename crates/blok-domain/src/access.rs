@@ -45,6 +45,7 @@ impl AccessRule {
                 node: node.clone(),
                 inputs: self.inputs.clone(),
                 connect: BTreeMap::new(),
+                sealed: BTreeMap::new(),
                 condition: None,
                 each: None,
                 concurrency: None,
