@@ -1,5 +1,7 @@
 //! Static workflow and project checker (`PATTERN.md` + Wave 1 Auth, Connections, and Transaction gates).
 
+mod socket;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock};
 
@@ -20,6 +22,7 @@ use crate::ir::{
     parse_rfc3339_ms, tool_name,
 };
 use crate::schema::{JsonSchema, SchemaType, dig_json, json_kind_name, required_paths};
+pub use socket::{unfit_socket_connect, unfit_socket_event};
 
 static ROUTE_PARAM_RE: LazyLock<Regex> = LazyLock::new(|| {
     #[allow(clippy::expect_used)]

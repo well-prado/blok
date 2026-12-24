@@ -686,6 +686,62 @@
                 "local",
                 "postgres"
               ]
+            },
+            "socketio": {
+              "additionalProperties": false,
+              "description": "A Socket.IO endpoint for clients that speak nothing else (ADR 0066), over WebSocket only. A message { \"event\": \"run:notify\", \"args\": [..] } that realtime/publish@1 or ctx.kv.publish sends to a channel reaches its listeners as that event; any other as message.",
+              "properties": {
+                "namespaces": {
+                  "additionalProperties": {
+                    "additionalProperties": false,
+                    "description": "One namespace.",
+                    "properties": {
+                      "channels": {
+                        "description": "How the channels its clients may listen to begin ([\"run:\"]). /__blok/realtime closes them, as a live route's, unless realtime.authorize opens them.",
+                        "items": {
+                          "type": "string"
+                        },
+                        "minItems": 1,
+                        "type": "array"
+                      },
+                      "connect": {
+                        "description": "The id of a node that lets a client in: called with { namespace, headers, auth } (auth: what the client gave in its auth option), it only reads, refuses with one of its errors and returns { session?, join?, expiresAt? }: session is what the event nodes get, join the channels to listen to from the start, expiresAt (unix ms) when the client is disconnected.",
+                        "type": "string"
+                      },
+                      "headers": {
+                        "description": "The request headers the node gets, by name in lower case; default [\"authorization\"].",
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "on": {
+                        "additionalProperties": {
+                          "description": "The id of a node called with { namespace, event, args, session } that only reads and returns { join?, leave?, ack? }: the channels to listen to and to leave, and the answer to a client that waits for one.",
+                          "type": "string"
+                        },
+                        "description": "The events its clients send, by name: { \"run:subscribe\": \"runs/subscribe@1\" }.",
+                        "type": "object"
+                      }
+                    },
+                    "required": [
+                      "connect",
+                      "channels"
+                    ],
+                    "type": "object"
+                  },
+                  "description": "The namespaces by name: { \"/dev-worker\": { .. } }; \"/\" is the one of a client that names none.",
+                  "type": "object"
+                },
+                "path": {
+                  "description": "Where the client connects, its path option; default /socket.io/.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "namespaces"
+              ],
+              "type": "object"
             }
           },
           "type": "object"

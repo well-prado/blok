@@ -1580,6 +1580,7 @@ fn server_config(project: &BlokProjectConfig, surface: &Surface) -> ServerConfig
         enable_realtime: !realtime_auth || surface.authenticator.is_some(),
         realtime_require_auth: realtime_auth,
         realtime_authorize: project.realtime.authorize.clone(),
+        realtime_socketio: project.realtime.socketio.clone(),
         enforce_runtime_readiness: false,
         // Production (`serve`): the operator endpoints and security headers follow Studio's auth.
         operator_endpoints_require_auth: surface.studio_require_auth,

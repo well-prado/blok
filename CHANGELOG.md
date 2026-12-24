@@ -28,6 +28,10 @@ official blocks pass every check BLOK has.
   usual. No run, log or Studio page shows its value, and OpenAPI declares it.
 - The sign-in page of a page app (`inertia.login`) gets the path the visitor asked for as `?returnTo=`, and the blueprints'
   sign-in goes back to it (BLOK-282). Guide: [Sign-in](docs/guides/auth.md#back-to-the-page-they-asked-for).
+- **Socket.IO clients (BLOK-274, ADR 0066).** blok.json `"realtime": { "socketio": { "namespaces": { "/workers": { "connect":
+  "workers/connect@1", "channels": ["job:"], "on": { "job:follow": "jobs/follow@1" } } } } }`: a node lets a client in, a node per
+  event says which channels it joins, and what `realtime/publish@1` sends there reaches it as an event, on every replica. For clients
+  that speak nothing else, over WebSocket only. Guide: [Answer Socket.IO clients](docs/guides/socketio.md).
 - `"response": { "absentAsNull": true }` answers null for a key of `result` that reads nothing, for a client that wants every key (BLOK-283).
 - A test file's `setup` statement takes `"on": "sqlite"` or `"postgres"`, for one the other database refuses, like a trigger (BLOK-284).
 

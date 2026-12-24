@@ -267,13 +267,18 @@ fn access_steps(project_dir: &Path) -> Result<Vec<Entry>, BlokError> {
     Ok(steps.map(Entry::Step).collect())
 }
 
-/// Nodes the host calls outside a step: a trigger's `auth.verify` and blok.json `realtime.authorize`.
+/// Nodes the host calls outside a step: a trigger's `auth.verify` and blok.json `realtime`.
 fn nodes_outside_steps(
     project_dir: &Path,
     workflows: &[(String, Workflow)],
 ) -> Result<BTreeSet<String>, BlokError> {
-    let rules = BlokProjectConfig::load(project_dir)?.realtime.authorize;
-    let mut nodes: BTreeSet<String> = rules.into_values().collect();
+    let realtime = BlokProjectConfig::load(project_dir)?.realtime;
+    let mut nodes: BTreeSet<String> = realtime.authorize.into_values().collect();
+    let sockets = realtime.socketio.map(|io| io.namespaces);
+    for namespace in sockets.into_iter().flat_map(BTreeMap::into_values) {
+        nodes.insert(namespace.connect);
+        nodes.extend(namespace.on.into_values());
+    }
     for trigger in workflows.iter().filter_map(|(_, wf)| wf.trigger.as_ref()) {
         let http = trigger.http.as_ref().and_then(|t| t.auth.as_ref());
         let mcp = trigger.mcp.as_ref().and_then(|t| t.auth.as_ref());

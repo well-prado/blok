@@ -129,7 +129,7 @@ pub fn profile(project_dir: &Path, loaded: &LoadedProject) -> RuntimeProfile {
     let project = BlokProjectConfig::load(project_dir).ok();
     let has_channel_rules = project
         .as_ref()
-        .is_some_and(|p| !p.realtime.authorize.is_empty());
+        .is_some_and(|p| !p.realtime.authorize.is_empty() || p.realtime.socketio.is_some());
     out.runtimes = project
         .map(|p| p.runtimes.enabled.into_keys().collect())
         .unwrap_or_default();
