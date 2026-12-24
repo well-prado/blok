@@ -16,11 +16,16 @@ pub const AGENT_UNIT_PATH: &str = "/etc/systemd/system/blok-agent.service";
 pub const AGENT_UNIT: &str = "blok-agent.service";
 /// Where [`Template::InstallBlokctl`] installs the binary.
 pub const BLOKCTL_PATH: &str = "/usr/local/bin/blokctl";
-/// What [`Template::InstallPackages`] installs.
-pub const PACKAGES: [&str; 6] = [
+/// What [`Template::InstallPackages`] installs. Without `netavark` in the list, Ubuntu's Podman takes
+/// the old CNI plugins, four times slower with 40 sandboxes at once (CLOUD-385). `netavark` runs
+/// `iptables` and does not bring it.
+pub const PACKAGES: [&str; 9] = [
     "podman",
+    "netavark",
+    "iptables",
     "wireguard-tools",
     "nftables",
+    "iproute2",
     "curl",
     "git",
     "zstd",
@@ -425,7 +430,7 @@ mod tests {
         for distro in [Distro::Debian, Distro::Ubuntu] {
             let r = render(&Template::InstallPackages { distro });
             assert!(r.argv_script.contains(
-                "apt-get install -y -q --no-install-recommends podman wireguard-tools nftables curl git"
+                "apt-get install -y -q --no-install-recommends podman netavark iptables wireguard-tools nftables iproute2 curl git"
             ));
         }
     }
