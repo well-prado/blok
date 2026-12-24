@@ -22,7 +22,7 @@ use crate::{AgentError, Result, check_id, note};
 
 pub use host::{Hold, Process, SandboxHost, StartError};
 pub use metadata::Metadata;
-pub use podman::{PodmanSandboxes, load_firewall};
+pub use podman::{PodmanSandboxes, load_firewall, write_back_early};
 pub use store::{Phase, Record, Store};
 
 /// The first wait after a request that failed; it doubles up to [`RETRY_MAX`].

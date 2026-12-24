@@ -8,7 +8,9 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use blok_agent::sandbox::{Metadata, PodmanSandboxes, Sandboxes, Store, load_firewall};
+use blok_agent::sandbox::{
+    Metadata, PodmanSandboxes, Sandboxes, Store, load_firewall, write_back_early,
+};
 use blok_cloud_core::sandbox::{SandboxReason, SandboxReport, SandboxSpec, SandboxState};
 use blok_cloud_core::sandbox::{SandboxTarget, sandbox_address, sandbox_gateway};
 
@@ -90,6 +92,7 @@ impl Bed {
         let folder = tempfile::tempdir().unwrap();
         let store = Store::new(folder.path().join("sandboxes")).unwrap();
         load_firewall(&store, allow).await.unwrap();
+        write_back_early();
         let host = PodmanSandboxes::new(store.clone(), folder.path().join("run"));
         let host = Arc::new(host.await.unwrap().keep_images());
         let (control, metadata) = (Arc::new(FakeControl::default()), Metadata::default());
@@ -201,16 +204,16 @@ async fn ends(bed: &mut Bed) {
     assert!(who.contains("caps 0000000000000000"), "{who}");
     assert!(who.contains("no proxy"), "{who}");
 
+    // Four times as much as its memory, and again: what is not yet on the disk must not end it.
     for n in 0..12 {
         let id = format!("fill{n}");
-        bed.want(node(&id, FILL, &[]));
-        let ended = bed.control.reported(&id, SandboxState::Exited).await;
-        println!("{id} {}", ended.is_ok());
+        let mut fill = node(&id, FILL, &[]);
+        fill.mem_mb = 256;
+        bed.want(fill);
+        let fill = bed.until(&id, SandboxState::Exited).await;
+        assert_eq!(fill.exit_code, Some(0), "{}", text(&fill));
+        assert!(text(&fill).contains("ENOSPC"), "{}", text(&fill));
     }
-    bed.want(node("fill", FILL, &[]));
-    let fill = bed.until("fill", SandboxState::Exited).await;
-    assert_eq!(fill.exit_code, Some(0), "{}", text(&fill));
-    assert!(text(&fill).contains("ENOSPC"), "{}", text(&fill));
 
     bed.want(node("eat", EAT, &[]));
     let eat = bed.until("eat", SandboxState::Failed).await;

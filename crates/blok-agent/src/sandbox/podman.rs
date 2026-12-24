@@ -431,6 +431,24 @@ fn remove_dir(dir: &Path) -> Result<()> {
     }
 }
 
+/// Keeps little of what sandboxes write in memory before it goes to the disk. The disk of one is a file
+/// that belongs to no memory limit's share of unwritten pages, so with the kernel's own setting (a fifth
+/// of the machine) it could fill its whole limit with them and be killed for its memory. For the whole
+/// machine, which runs nothing else.
+pub fn write_back_early() {
+    for (name, bytes) in [
+        ("dirty_background_bytes", 16 << 20),
+        ("dirty_bytes", 48 << 20),
+    ] {
+        let file = format!("/proc/sys/vm/{name}");
+        if let Err(e) = std::fs::write(&file, i32::to_string(&bytes)) {
+            note(&format!(
+                "{file}: {e}: a sandbox that writes a lot at once may run out of memory"
+            ));
+        }
+    }
+}
+
 /// Loads the firewall around the sandboxes (`nft -f`).
 pub async fn load_firewall(store: &Store, allow: &[String]) -> Result<()> {
     let rules = blok_cloud_core::sandbox::sandbox_nftables(allow).map_err(render_err)?;

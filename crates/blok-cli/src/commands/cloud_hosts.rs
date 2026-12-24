@@ -16,8 +16,10 @@ use serde_json::{Value, json};
 use super::cloud_api::{Api, cloud_error};
 use crate::project::cli_io;
 
-/// The roles a host can have.
-pub const ROLES: [&str; 3] = ["edge", "worker", "builder"];
+/// The roles a host can have. `sandbox` goes with no other: the control plane refuses it otherwise.
+pub const ROLES: [&str; 4] = ["edge", "worker", "builder", "sandbox"];
+/// What a host does unless told otherwise.
+const DEFAULT_ROLES: [&str; 3] = ["edge", "worker", "builder"];
 
 /// `blokctl cloud hosts add`.
 #[derive(Debug, Clone)]
@@ -58,16 +60,16 @@ fn ssh_key_text(explicit: Option<&Path>) -> Result<Option<String>, BlokError> {
     }
 }
 
-/// The roles, checked; none means every role.
+/// The roles, checked; none means the usual three.
 pub fn roles(list: &[String]) -> Result<Vec<String>, BlokError> {
     if list.is_empty() {
-        return Ok(ROLES.iter().map(|r| (*r).to_owned()).collect());
+        return Ok(DEFAULT_ROLES.iter().map(|r| (*r).to_owned()).collect());
     }
     let mut out: Vec<String> = Vec::new();
     for role in list.iter().map(|r| r.trim().to_ascii_lowercase()) {
         if !ROLES.contains(&role.as_str()) {
             return Err(cloud_error(format!("unknown host role {role:?}"))
-                .with_remediation("roles are edge, worker and builder (comma separated)"));
+                .with_remediation("roles are edge, worker and builder (comma separated), or sandbox alone"));
         }
         if !out.contains(&role) {
             out.push(role);

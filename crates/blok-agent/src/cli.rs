@@ -19,7 +19,9 @@ use crate::mesh::{Mesh, NoopMesh, WgMesh};
 use crate::peer::{PEER_PORT, PeerImages, PeerState, server_config};
 use crate::reconcile::{Reconciler, ReconcilerOptions};
 use crate::runtime::{PodmanRuntime, ProcessRuntime, Runtime};
-use crate::sandbox::{Metadata, PodmanSandboxes, Sandboxes, Store, load_firewall};
+use crate::sandbox::{
+    Metadata, PodmanSandboxes, Sandboxes, Store, load_firewall, write_back_early,
+};
 use crate::saved::{Saved, SystemdCreds};
 use crate::{Result, note};
 
@@ -263,6 +265,7 @@ async fn start_sandboxes(
 ) -> Result<Arc<Sandboxes>> {
     let store = Store::new(dir.root().join("sandboxes"))?;
     load_firewall(&store, &args.sandbox_allow).await?;
+    write_back_early();
     let host = PodmanSandboxes::new(store.clone(), args.run_dir.join("sandboxes")).await?;
     let metadata = Metadata::default();
     metadata.clone().serve().await?;
