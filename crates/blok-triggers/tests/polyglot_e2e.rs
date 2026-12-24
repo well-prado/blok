@@ -94,6 +94,8 @@ fn contract(id: &str) -> NodeContract {
     );
     contract.errors.push("forbidden_name".to_owned());
     contract.errors.push("sql_error".to_owned());
+    contract.errors.push("rate_limited".to_owned());
+    contract.retryable.push("rate_limited".to_owned());
     contract.errors.push(CODE_SQL_EXPECT_FAILED.to_owned());
     contract.effects.push("db".to_owned());
     contract
@@ -107,6 +109,29 @@ async fn exercise(
     source: &str,
     probes: &[(&str, &str)],
     compiled: bool,
+) {
+    exercise_node(lang, file, source, probes, compiled, false).await;
+}
+
+/// `exercise`, for a handler written with the language's `blok` API: name `wait` raises
+/// `rate_limited` saying the service asked for 7 s, which must reach the host (BLOK-266).
+async fn exercise_api(
+    lang: PolyLang,
+    file: &str,
+    source: &str,
+    probes: &[(&str, &str)],
+    compiled: bool,
+) {
+    exercise_node(lang, file, source, probes, compiled, true).await;
+}
+
+async fn exercise_node(
+    lang: PolyLang,
+    file: &str,
+    source: &str,
+    probes: &[(&str, &str)],
+    compiled: bool,
+    waits: bool,
 ) {
     if compiled && !compiled_on() {
         skip(lang.slug(), COMPILED_OFF);
@@ -171,6 +196,9 @@ async fn exercise(
         .build()
         .unwrap();
     prove_calls(&engine, lang).await;
+    if waits {
+        prove_wait(&engine, lang).await;
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -239,19 +267,34 @@ async fn prove_calls(engine: &Engine, lang: PolyLang) {
     );
 }
 
+/// A retryable error carries the wait the handler gave it; an error without one carries none.
+async fn prove_wait(engine: &Engine, lang: PolyLang) {
+    let err = step(engine, "wait").await.unwrap_err();
+    assert_eq!(err.code, "rate_limited", "{} wait: {err}", lang.slug());
+    assert_eq!(
+        err.retry_after_ms(),
+        Some(7000),
+        "{} must hand the host the wait its error carries",
+        lang.slug()
+    );
+    let err = step(engine, "bad").await.unwrap_err();
+    assert_eq!(err.retry_after_ms(), None, "{} no wait", lang.slug());
+}
+
 #[tokio::test]
 async fn ruby_handler_runs_on_persistent_worker() {
     let src = r#"
 def execute(input, ctx)
   puts "ruby debug log must go to stderr"
   raise BlokError.new("forbidden_name", "forbidden name") if input["name"] == "bad"
+  raise BlokError.new("rate_limited", "busy", retry_after_ms: 7000) if input["name"] == "wait"
   ctx["sql"].call([{ "sql" => "SELECT 1" }, { "sql" => "SELECT nope FROM missing_table" }]) if input["name"] == "sql"
   ctx["sql"].call([{ "sql" => "SELECT 1", "expect" => { "rows" => 2 } }]) if input["name"] == "expect"
   greeting = ctx["sql"].call("SELECT 'Hello, ' || $1 || '!' AS greeting", [input["name"]])["rows"][0]["greeting"]
   { "greeting" => greeting, "node" => ctx["nodeId"], "pid" => Process.pid, "stepKey" => ctx["stepKey"], "attempt" => ctx["attempt"], "now" => ctx["now"] }
 end
 "#;
-    exercise(
+    exercise_api(
         PolyLang::Ruby,
         "greet.rb",
         src,
@@ -269,6 +312,9 @@ return function (array $input, array $ctx) {
     if (($input['name'] ?? '') === 'bad') {
         throw new BlokError('forbidden_name', 'forbidden name');
     }
+    if ($input['name'] === 'wait') {
+        throw new BlokError('rate_limited', 'busy', retryAfterMs: 7000);
+    }
     if ($input['name'] === 'sql') {
         $ctx['sql']([['sql' => 'SELECT 1'], ['sql' => 'SELECT nope FROM missing_table']]);
     }
@@ -279,7 +325,7 @@ return function (array $input, array $ctx) {
     return ['greeting' => $greeting, 'node' => $ctx['nodeId'], 'pid' => getmypid(), 'stepKey' => $ctx['stepKey'], 'attempt' => $ctx['attempt'], 'now' => $ctx['now']];
 };
 "#;
-    exercise(
+    exercise_api(
         PolyLang::Php,
         "greet.php",
         src,
@@ -946,6 +992,8 @@ func Execute(input map[string]any, ctx map[string]any) (any, error) {
 	switch name {
 	case "bad":
 		return nil, blok.NewError("forbidden_name", "forbidden name")
+	case "wait":
+		return nil, blok.NewRetryError("rate_limited", "busy", 7000)
 	case "sql":
 		_, err := blok.SqlBatch(ctx, []blok.Statement{{Sql: "SELECT 1"}, {Sql: "SELECT nope FROM missing_table"}})
 		return nil, err
@@ -961,7 +1009,7 @@ func Execute(input map[string]any, ctx map[string]any) (any, error) {
 	return map[string]any{"greeting": res.Rows[0]["greeting"], "node": c.NodeID, "pid": res.Rows[0]["pid"], "stepKey": c.StepKey, "attempt": c.Attempt, "now": c.Now}, nil
 }
 "#;
-    exercise(PolyLang::Go, "greet.go", src, &[("go", "version")], true).await;
+    exercise_api(PolyLang::Go, "greet.go", src, &[("go", "version")], true).await;
 }
 
 #[tokio::test]
@@ -970,6 +1018,9 @@ async fn rust_handler_uses_the_blok_api() {
     let name = input["name"].as_str().unwrap_or_default();
     if name == "bad" {
         return Err(BlokError::new("forbidden_name", "forbidden name"));
+    }
+    if name == "wait" {
+        return Err(BlokError::new("rate_limited", "busy").retry_after_ms(7000));
     }
     if name == "sql" {
         sql(json!([{ "sql": "SELECT 1" }, { "sql": "SELECT nope FROM missing_table" }]), Value::Null)?;
@@ -981,7 +1032,7 @@ async fn rust_handler_uses_the_blok_api() {
     Ok(json!({ "greeting": res["rows"][0]["greeting"], "node": ctx.node_id, "pid": std::process::id(), "stepKey": ctx.step_key, "attempt": ctx.attempt, "now": ctx.now }))
 }
 "#;
-    exercise(
+    exercise_api(
         PolyLang::Rust,
         "greet.rs",
         src,
@@ -1002,6 +1053,7 @@ public final class Greet {
     public static Object execute(Map<String, Object> input, Map<String, Object> ctx) {
         String name = String.valueOf(input.get("name"));
         if (name.equals("bad")) throw new BlokError("forbidden_name", "forbidden name");
+        if (name.equals("wait")) throw new BlokError("rate_limited", "busy", 7000);
         if (name.equals("sql")) Blok.sqlBatch(ctx, List.of(Blok.statement("SELECT 1"), Blok.statement("SELECT nope FROM missing_table")));
         if (name.equals("expect")) Blok.sqlBatch(ctx, List.of(Map.of("sql", "SELECT 1", "expect", Map.of("rows", 2))));
         Object greeting = Blok.sql(ctx, "SELECT 'Hello, ' || $1 || '!' AS greeting", name).rows().get(0).get("greeting");
@@ -1011,7 +1063,7 @@ public final class Greet {
 }
 "#;
     let probes = [("java", "-version"), ("javac", "-version")];
-    exercise(PolyLang::Java, "greet.java", src, &probes, true).await;
+    exercise_api(PolyLang::Java, "greet.java", src, &probes, true).await;
 }
 
 #[tokio::test]
@@ -1022,6 +1074,7 @@ import blok.BlokError
 fun execute(input: Map<String, Any?>, ctx: Map<String, Any?>): Any? {
     val name = input["name"] as? String ?: ""
     if (name == "bad") throw BlokError("forbidden_name", "forbidden name")
+    if (name == "wait") throw BlokError("rate_limited", "busy", 7000)
     if (name == "sql") Blok.sqlBatch(ctx, listOf(Blok.statement("SELECT 1"), Blok.statement("SELECT nope FROM missing_table")))
     if (name == "expect") Blok.sqlBatch(ctx, listOf(mapOf("sql" to "SELECT 1", "expect" to mapOf("rows" to 2))))
     val greeting = Blok.sql(ctx, "SELECT 'Hello, ' || \$1 || '!' AS greeting", name).rows()[0]["greeting"]
@@ -1034,7 +1087,7 @@ fun execute(input: Map<String, Any?>, ctx: Map<String, Any?>): Any? {
         ("java", "-version"),
         ("javac", "-version"),
     ];
-    exercise(PolyLang::Kotlin, "greet.kt", src, &probes, true).await;
+    exercise_api(PolyLang::Kotlin, "greet.kt", src, &probes, true).await;
 }
 
 #[tokio::test]
@@ -1047,6 +1100,7 @@ public static class Greet
     {
         var name = input["name"]?.GetValue<string>() ?? "";
         if (name == "bad") throw new BlokError("forbidden_name", "forbidden name");
+        if (name == "wait") throw new BlokError("rate_limited", "busy", 7000);
         if (name == "sql") Blok.Sql(new JsonArray(new JsonObject { ["sql"] = "SELECT 1" }, new JsonObject { ["sql"] = "SELECT nope FROM missing_table" }));
         if (name == "expect") Blok.Sql(new JsonArray(new JsonObject { ["sql"] = "SELECT 1", ["expect"] = new JsonObject { ["rows"] = 2 } }));
         var greeting = Blok.Sql("SELECT 'Hello, ' || $1 || '!' AS greeting", name)["rows"]![0]!["greeting"]!.GetValue<string>();
@@ -1063,7 +1117,7 @@ public static class Greet
     }
 }
 "#;
-    exercise(
+    exercise_api(
         PolyLang::CSharp,
         "greet.cs",
         src,
@@ -1081,6 +1135,7 @@ import Foundation
 func execute(_ input: [String: Any], _ ctx: [String: Any]) throws -> Any {
     let name = input["name"] as? String ?? ""
     if name == "bad" { throw BlokError("forbidden_name", "forbidden name") }
+    if name == "wait" { throw BlokError("rate_limited", "busy", retryAfterMs: 7000) }
     if name == "sql" { _ = try sqlBatch(ctx, [["sql": "SELECT 1"], ["sql": "SELECT nope FROM missing_table"]]) }
     if name == "expect" { _ = try sqlBatch(ctx, [["sql": "SELECT 1", "expect": ["rows": 2]]]) }
     let res = try sql(ctx, "SELECT 'Hello, ' || $1 || '!' AS greeting", [name])
@@ -1088,7 +1143,7 @@ func execute(_ input: [String: Any], _ ctx: [String: Any]) throws -> Any {
     return ["greeting": res.rows[0]["greeting"] as? String ?? "", "node": c.nodeId, "pid": Int(ProcessInfo.processInfo.processIdentifier), "stepKey": c.stepKey ?? "", "attempt": c.attempt, "now": c.now]
 }
 "#;
-    exercise(
+    exercise_api(
         PolyLang::Swift,
         "greet.swift",
         src,
@@ -1107,6 +1162,7 @@ import 'package:blok/blok.dart';
 Future<Map<String, Object?>> execute(Map<String, dynamic> input, Map<String, dynamic> ctx) async {
   final name = input['name'] as String? ?? '';
   if (name == 'bad') throw BlokError('forbidden_name', 'forbidden name');
+  if (name == 'wait') throw BlokError('rate_limited', 'busy', retryAfterMs: 7000);
   if (name == 'sql') await sqlBatch(ctx, [{'sql': 'SELECT 1'}, {'sql': 'SELECT nope FROM missing_table'}]);
   if (name == 'expect') await sqlBatch(ctx, [{'sql': 'SELECT 1', 'expect': {'rows': 2}}]);
   final res = await sql(ctx, "SELECT 'Hello, ' || \$1 || '!' AS greeting", [name]);
@@ -1114,7 +1170,7 @@ Future<Map<String, Object?>> execute(Map<String, dynamic> input, Map<String, dyn
   return {'greeting': res.rows.first['greeting'], 'node': c.nodeId, 'pid': pid, 'stepKey': c.stepKey, 'attempt': c.attempt, 'now': c.now};
 }
 "#;
-    exercise(
+    exercise_api(
         PolyLang::Dart,
         "greet.dart",
         src,
@@ -1130,6 +1186,7 @@ async fn elixir_handler_uses_the_blok_api() {
 defmodule GreetApi do
   def execute(input, ctx) do
     if input["name"] == "bad", do: raise(Blok.Error, code: "forbidden_name", message: "forbidden name")
+    if input["name"] == "wait", do: raise(Blok.Error, code: "rate_limited", message: "busy", retry_after_ms: 7000)
     if input["name"] == "sql", do: Blok.sql(ctx, [%{"sql" => "SELECT 1"}, %{"sql" => "SELECT nope FROM missing_table"}])
     if input["name"] == "expect", do: Blok.sql(ctx, [%{"sql" => "SELECT 1", "expect" => %{"rows" => 2}}])
     [row] = Blok.sql(ctx, "SELECT 'Hello, ' || $1 || '!' AS greeting", [input["name"]])["rows"]
@@ -1137,7 +1194,7 @@ defmodule GreetApi do
   end
 end
 "#;
-    exercise(
+    exercise_api(
         PolyLang::Elixir,
         "greet.ex",
         src,

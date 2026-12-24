@@ -14,10 +14,14 @@ import Foundation
 public struct BlokError: Error, CustomStringConvertible {
     public let code: String
     public let message: String
+    /// How long the service asked to wait, in ms (a 429's Retry-After): on a retryable error the run,
+    /// queue job or stream record tries again only after it.
+    public let retryAfterMs: Int?
 
-    public init(_ code: String, _ message: String) {
+    public init(_ code: String, _ message: String, retryAfterMs: Int? = nil) {
         self.code = code
         self.message = message
+        self.retryAfterMs = retryAfterMs
     }
 
     public var description: String { "\(code): \(message)" }

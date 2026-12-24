@@ -10,12 +10,14 @@ $stdout = STDERR
 # and only those, on the load path, so no Bundler is needed at run time.
 require ARGV[0] if ARGV[0] && !ARGV[0].empty?
 
-# Business errors: raise BlokError.new("declared_code", "message").
+# Business errors: raise BlokError.new("declared_code", "message"). A retryable one can say how long
+# the service asked to wait (a 429's Retry-After): BlokError.new("rate_limited", "busy", retry_after_ms: 7000).
 class BlokError < StandardError
-  attr_reader :code
+  attr_reader :code, :retry_after_ms
 
-  def initialize(code, message = nil)
+  def initialize(code, message = nil, retry_after_ms: nil)
     @code = code.to_s
+    @retry_after_ms = retry_after_ms
     super(message || @code)
   end
 end
@@ -59,6 +61,9 @@ STDIN.each_line do |line|
   rescue StandardError, ScriptError => e
     code = e.respond_to?(:code) ? e.code : nil
     code = "node_runtime_error" unless code.is_a?(String) && !code.empty?
-    write_frame.call({ "ok" => false, "code" => code, "message" => e.message })
+    frame = { "ok" => false, "code" => code, "message" => e.message }
+    wait = e.respond_to?(:retry_after_ms) ? e.retry_after_ms : nil
+    frame["retryAfterMs"] = wait if wait.is_a?(Numeric) && wait.positive? && wait.to_f.finite?
+    write_frame.call(frame)
   end
 end
