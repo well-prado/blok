@@ -164,10 +164,10 @@ async fn a_sealed_journal_passes_the_store_conformance() {
     let store = open("sqlite::memory:", &[ONE]).await.unwrap();
     assert_all_store_traits_conformance(&store).await;
     let (path, url) = file("chaos");
-    assert_durable_crash_replay_wait_and_undo(|| {
+    Box::pin(assert_durable_crash_replay_wait_and_undo(|| {
         let url = url.clone();
         async move { open(&url, &[ONE]).await.unwrap() }
-    })
+    }))
     .await;
     let _ = std::fs::remove_file(path);
 }
