@@ -69,10 +69,10 @@ fn layer2_modular_block_eject_three_way_merge_and_safe_remove() {
     let auth = find_builtin_block("@blok/auth").unwrap();
     let v1 = with_features(&auth, "sql", &[]).unwrap();
 
-    // 1. Eject @blok/auth with --db sql: 6 migrations, the auth/lib@1 module (2 files), 5 nodes
+    // 1. Eject @blok/auth with --db sql: 6 migrations, the auth/lib@1 module (3 files), 5 nodes
     // (contract + handler + test; verify-credentials @1 and @2) and 3 workflows.
     let add_report = add_block(&dir, &v1, "sql", false).unwrap();
-    assert_eq!(add_report.written_files.len(), 26);
+    assert_eq!(add_report.written_files.len(), 27);
     assert!(dir.join("migrations/0001_blok_auth.sql").exists());
     assert!(dir.join("migrations/0002_blok_auth_3.sql").exists());
     assert!(dir.join("blocks/auth.block.json").exists());
@@ -205,6 +205,7 @@ fn layer2_block_migrations_are_numbered_kept_and_never_rewritten() {
         required_runtimes: Vec::new(),
         files,
         adapter_files: std::collections::BTreeMap::new(),
+        feature_files: std::collections::BTreeMap::new(),
     };
     let v1 = template(
         "1.0.0",
@@ -294,7 +295,7 @@ fn auth_upgrade_from_2_4_adds_migrations_and_issue_session_but_no_new_route() {
     .unwrap();
     assert_eq!(
         (report.from_version.as_str(), report.to_version.as_str()),
-        ("2.4.0", "3.4.2")
+        ("2.4.0", "3.5.0")
     );
     assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
     for added in [

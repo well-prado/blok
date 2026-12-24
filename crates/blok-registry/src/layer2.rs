@@ -36,6 +36,9 @@ pub struct BlockTemplate {
     /// Per adapter, files that replace the entry of `files` with the same path; an empty one
     /// leaves that file out (the `memory` adapter ejects no migration: it keeps its own files).
     pub adapter_files: BTreeMap<String, Vec<BlockFile>>,
+    /// Per optional feature, files that replace the entry of `files` with the same path, or join
+    /// it when they belong to a part the project has (`block_features::with_features`).
+    pub feature_files: BTreeMap<String, Vec<BlockFile>>,
 }
 
 impl BlockTemplate {

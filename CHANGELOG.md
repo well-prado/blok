@@ -20,6 +20,38 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **The page app's build gets the project's `VITE_*` variables (CLOUD-315).** `blokctl cloud deploy` sends the plain ones
   this deploy will have as `client/.env.production.local`, which Vite reads by itself. A secret never goes, and a line says so.
 
+## [3.0.0-beta.30] — 2026-12-24
+
+A client can keep one request open and talk both ways over it, a sign-in node reads the headers it needs, `@blok/auth` keeps
+each tenant's users apart, and an app that wakes from a freeze keeps the runs it had under way. No host migration.
+
+### Added
+
+- **Requests that talk both ways (BLOK-319, ADR 0067).** `"frames": { "run": "workflows/chats/take@1", "prefix": { "bytes": 3 },
+  "contentTypes": ["application/x-chat"] }` on an http trigger: the client keeps its request open and sends messages with their length
+  in front (s2s, gRPC and Connect framing), and each one is a run whose answer goes back at once. A request of another content type is
+  an ordinary one. A workflow test sends them with `"frames"`. Guide: [Requests that talk both ways](docs/guides/two-way-requests.md).
+- `blokctl serve` and `dev` take HTTP/2 without TLS (h2c, prior knowledge) beside HTTP/1.1, on the same port.
+- **An `auth.verify` node reads the headers its trigger names (BLOK-316).** `"verify": { "node": "keys/verify@1", "headers":
+  ["x-project"] }` on an http route or MCP tool gives it `{ credential, headers }`, when the key says who calls and a header for
+  which project. The caller it returns is then the project's, for `access`, `rateLimit` and `idempotency` too. `errorBody.codes`
+  gives one of its errors another status than 401. Guide: [Sign-in](docs/guides/auth.md#callers-with-an-api-key).
+- blok.json `realtime.socketio.namespaces.<name>.maxChannels`: how many channels one Socket.IO connection may join there, 1,000
+  unless set (BLOK-315). It is counted per namespace; it was one count for the whole connection.
+- **Users per tenant (BLOK-317).** `blokctl add block @blok/auth --db sql --with tenants`: the same e-mail in two resellers, shops or
+  companies is two accounts, and a password, session, code, link, key or passkey of one opens nothing in the other. The tenant is the
+  site that was called (`blok_auth_tenant_hosts`), checked by three access rules the command writes to blok.json. An app that opts in
+  keeps its users, in the tenant `main`; one that does not changes nothing. Not together with `provider`.
+  Guide: [Users per tenant](docs/guides/auth-tenants.md).
+
+### Fixed
+
+- An answer whose `"$http": { "rawBase64" }` is not base64 is a 500 `invalid_output`; it was an empty JSON answer with the route's
+  status (BLOK-319).
+- **An app that wakes from a freeze keeps the runs it had under way** (BLOK-320): in the instant a thaw was noticed, another
+  thread could read that there had been none, so now and then a run gave up its lease (its caller got `202 retrying` instead
+  of the answer) or was claimed again by its own process.
+
 ## [3.0.0-beta.29] — 2026-12-24
 
 Traces, logs and metrics of outside services come in as OpenTelemetry sends them, an API key may have a header of its own, and the
@@ -2649,7 +2681,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.29...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.30...HEAD
+[3.0.0-beta.30]: https://github.com/well-prado/blok/compare/v3.0.0-beta.29...v3.0.0-beta.30
 [3.0.0-beta.29]: https://github.com/well-prado/blok/compare/v3.0.0-beta.28...v3.0.0-beta.29
 [3.0.0-beta.28]: https://github.com/well-prado/blok/compare/v3.0.0-beta.27...v3.0.0-beta.28
 [3.0.0-beta.27]: https://github.com/well-prado/blok/compare/v3.0.0-beta.26...v3.0.0-beta.27

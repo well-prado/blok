@@ -285,8 +285,8 @@ async fn nothing_ran_twice(db: &Db, label: &str, app: &Replica) {
 }
 
 /// A run and a job under way when the process is frozen for longer than their leases: the answer
-/// of the run's caller, and how many times a run was taken at most.
-async fn frozen_mid_run(label: &str, other: bool) -> (Answer, i64) {
+/// of the run's caller, how many times a run was taken at most, and what the process logged.
+async fn frozen_mid_run(label: &str, other: bool) -> (Answer, i64, String) {
     let pg = Pg::init(label);
     let db = Db::connect(&pg.url).await;
     db.create_charges().await;
@@ -312,20 +312,20 @@ async fn frozen_mid_run(label: &str, other: bool) -> (Answer, i64) {
     both_charged(&db, 20, &app).await;
     nothing_ran_twice(&db, label, &app).await;
     let taken = "SELECT MAX(generation) AS n FROM blok_runs";
-    (answer, db.count(taken, vec![]).await)
+    (answer, db.count(taken, vec![]).await, app.log())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "about 1 minute: scripts/resilience/run.sh freeze"]
 async fn a_run_frozen_past_its_lease_goes_on_where_it_was() {
-    let (answer, taken) = frozen_mid_run("freeze-alone", false).await;
-    assert_eq!(answer.status, 200, "{answer:?}");
-    assert_eq!(taken, 1, "it claimed its own run");
+    let (answer, taken, log) = frozen_mid_run("freeze-alone", false).await;
+    assert_eq!(answer.status, 200, "{answer:?}\n{log}");
+    assert_eq!(taken, 1, "it claimed its own run\n{log}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "about 1 minute: scripts/resilience/run.sh freeze"]
 async fn a_run_another_replica_took_meanwhile_is_left_to_it() {
-    let (_, taken) = frozen_mid_run("freeze-taken", true).await;
+    let (_, taken, _) = frozen_mid_run("freeze-taken", true).await;
     assert_eq!(taken, 2);
 }

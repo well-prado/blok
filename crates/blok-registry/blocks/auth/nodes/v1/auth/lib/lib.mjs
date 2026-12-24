@@ -2,6 +2,9 @@
 // (password, code, magic link, API-key owners, and later OAuth and passkeys), plus TOTP.
 // Rows live in the project database (`ctx.sql`); the tables come from migrations/blok_auth*.sql.
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
+import { UNSCOPED, scopeOf, tenantClaim } from "./tenancy.mjs";
+
+export { TENANT_COLUMN, scopeOf, tenantOf } from "./tenancy.mjs";
 
 // The access token expires soon; the refresh token renews it until the session ends (ADR 0030).
 export const ACCESS_TTL_SECONDS = 15 * 60;
@@ -49,7 +52,7 @@ function signHs256Jwt(secret, payload) {
 export function accessToken(ctx, user, now) {
   const jwt = ctx?.connections?.jwt;
   if (!jwt?.secret) return `dev:${user.id}`;
-  const claims = { sub: user.id, email: user.email, iat: now, exp: now + ACCESS_TTL_SECONDS };
+  const claims = { sub: user.id, email: user.email, iat: now, exp: now + ACCESS_TTL_SECONDS, ...tenantClaim(user) };
   if (jwt.issuer) claims.iss = jwt.issuer;
   if (jwt.audience) claims.aud = jwt.audience;
   return signHs256Jwt(jwt.secret, claims);
@@ -74,24 +77,29 @@ export function signIn(ctx, user, now) {
   return openSession(ctx, user, randomUUID(), now + SESSION_TTL_SECONDS, now);
 }
 
-export async function userById(ctx, id) {
-  return (await ctx.sql("SELECT id, email, password_hash FROM blok_auth_users WHERE id = $1", [id])).rows[0];
+// `scope` (scopeOf of the step's input) is the tenant of an app that has tenants, else nothing.
+export async function userById(ctx, id, scope = UNSCOPED) {
+  return (
+    await ctx.sql(`SELECT id, email, password_hash${scope.column} FROM blok_auth_users WHERE id = $1${scope.and(2)}`, [id, ...scope.params])
+  ).rows[0];
 }
 
-export async function userByEmail(ctx, email) {
-  return (await ctx.sql("SELECT id, email, password_hash FROM blok_auth_users WHERE email = $1", [email])).rows[0];
+export async function userByEmail(ctx, email, scope) {
+  return (
+    await ctx.sql(`SELECT id, email, password_hash${scope.column} FROM blok_auth_users WHERE email = $1${scope.and(2)}`, [email, ...scope.params])
+  ).rows[0];
 }
 
 /**
  * Makes the user of `email` with `passwordHash` unless one exists; answers the row and whether it
  * is new. Another replica may make the same e-mail at the same moment: both read the one row back.
  */
-export async function createUser(ctx, email, passwordHash, adapter) {
+export async function createUser(ctx, email, passwordHash, adapter, scope) {
   const { rowsAffected } = await ctx.sql(
-    "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (email) DO NOTHING",
-    [newId("usr_"), email, passwordHash, adapter, new Date().toISOString()],
+    `INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at${scope.column}) VALUES ($1, $2, $3, $4, $5${scope.value(6)}) ON CONFLICT (${scope.unique("email")}) DO NOTHING`,
+    [newId("usr_"), email, passwordHash, adapter, new Date().toISOString(), ...scope.params],
   );
-  return { user: await userByEmail(ctx, email), created: rowsAffected === 1 };
+  return { user: await userByEmail(ctx, email, scope), created: rowsAffected === 1 };
 }
 
 // ---- Passwords (auth/verify-credentials@1 and @2): salted scrypt, compared in constant time ----
@@ -119,15 +127,16 @@ function verifyPassword(password, stored) {
  * becomes a new user only when `input.allowSignup` is true.
  */
 export async function checkCredentials(ctx, input, adapter) {
+  const scope = scopeOf(input);
   const email = normalizeEmail(input.email);
   const password = String(input.password || "");
   if (!email || password.length < 8) {
     fail("invalid_credentials", "Valid email and password (min 8 chars) required.");
   }
-  let row = await userByEmail(ctx, email);
+  let row = await userByEmail(ctx, email, scope);
   let created = false;
   if (!row && input.allowSignup === true) {
-    ({ user: row, created } = await createUser(ctx, email, hashPassword(password), adapter));
+    ({ user: row, created } = await createUser(ctx, email, hashPassword(password), adapter, scope));
   }
   if (!created && !verifyPassword(password, row?.password_hash)) {
     fail("invalid_credentials", "Invalid email or password.");

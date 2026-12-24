@@ -285,3 +285,25 @@ workflows mapped them, but an app's own workflows call block nodes too (a bluepr
   `POST /auth/login` and a blueprint's sign-in page use `@2`; a blueprint's sign-up keeps `@1`
   (a new user has no second factor). The `memory` adapter has no TOTP and keeps `@1`.
 - `blokctl upgrade` checks the result too (ADR 0033, BLOK-208 addendum).
+
+## Addendum: users per tenant (BLOK-317)
+
+An app that serves many resellers, each on its own site, needs the same e-mail to be a different account in
+each. `@blok/auth` had one account per e-mail in the whole app.
+
+- **It is a feature, `--with tenants`, not a new default.** An app that does not ask for it gets no migration
+  and no change to a contract or a route. The handlers are shared: what differs is one module,
+  `nodes/v1/auth/lib/tenancy.mjs`, which adds the tenant to each query or adds nothing.
+- **A feature may now replace files, not only add them** (`BlockTemplate.feature_files`): the contracts and
+  workflows of `blocks/auth/tenants/` are the block's own with the tenant added, and the `auth_tenants` test
+  fails when one changes without the other.
+- **Forgetting the tenant fails.** `tenantId` is a required input of every node that looks a user up by
+  something the caller sent, so `blokctl check` refuses a workflow without it. The block's routes read it from
+  the site called, through the access rules of ADR 0060, and never from the caller's input.
+- **Everyone the app had goes to the tenant `main`.** SQLite cannot drop a `UNIQUE`, so there the two tables are
+  made again; the migration stops, with nothing changed, when the app added something to them it would lose.
+- **Not with `provider`:** its tokens do not say the tenant, so an app that goes by the e-mail would take one
+  tenant's user for another's.
+
+Turned down: the tenant inside the e-mail (`shop-a/ana@example.com`), which works with no change to the block but puts the
+prefix in tokens, templates and searches; and one database per tenant, which costs a connection pool each.

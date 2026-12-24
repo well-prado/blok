@@ -136,14 +136,12 @@ impl Freeze {
         if last == 0 || now_ms.saturating_sub(last) < GAP_MS {
             return;
         }
-        // One caller of those that see this gap thaws; the others wait for it on `held`.
+        // One caller of those that see this gap thaws; the others wait for it on `held`. The beat
+        // moves last: who finds no gap any more must find the thaw counted (BLOK-320).
         let held = self.held();
-        if self
-            .beat_ms
-            .compare_exchange(last, now_ms, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-        {
+        if self.beat_ms.load(Ordering::Acquire) == last {
             self.thaw_held(&held);
+            self.beat_ms.store(now_ms, Ordering::Release);
         }
     }
 
@@ -285,6 +283,27 @@ mod tests {
         assert!(f.is_stale(Duration::from_secs(5)), "opened before it");
         std::thread::sleep(Duration::from_millis(5));
         assert!(!f.is_stale(Duration::ZERO), "opened after it");
+    }
+
+    #[test]
+    fn whoever_asks_after_a_gap_finds_its_thaw() {
+        let f = Freeze::default();
+        let ready = std::sync::Barrier::new(4);
+        let asks = || {
+            let missed = (1..=2_000).filter(|round| {
+                if ready.wait().is_leader() {
+                    f.beat_ms.store(wall_ms() - 60_000, Ordering::Release);
+                }
+                ready.wait();
+                f.thaws() != *round
+            });
+            missed.count()
+        };
+        let missed: usize = std::thread::scope(|threads| {
+            let asking: Vec<_> = (0..4).map(|_| threads.spawn(asks)).collect();
+            asking.into_iter().map(|one| one.join().unwrap()).sum()
+        });
+        assert_eq!(missed, 0);
     }
 
     #[test]

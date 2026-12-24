@@ -4,7 +4,7 @@
 // (client_secret_basic with a clientSecret, else a public client), then spends the state (a
 // guarded update: one callback wins) and answers the id_token with the provider's JWKS, for
 // jwt/verify@1 to check and auth/oidc-link@1 to map to a user.
-import { discover, fail, nowSeconds, oidcConfig, oidcJson, sha256 } from "../lib/lib.mjs";
+import { TENANT_COLUMN, discover, fail, nowSeconds, oidcConfig, oidcJson, sha256, tenantOf } from "../lib/lib.mjs";
 
 async function tokens(cfg, meta, code, verifier) {
   const form = new URLSearchParams({
@@ -28,7 +28,7 @@ export default async function execute(input, ctx) {
   const now = nowSeconds(ctx);
   const row = (
     await ctx.sql(
-      "SELECT issuer, provider, code_verifier, nonce, return_to FROM blok_auth_oidc_states WHERE state_hash = $1 AND used_at IS NULL AND expires_at > $2",
+      `SELECT issuer, provider, code_verifier, nonce, return_to${TENANT_COLUMN} FROM blok_auth_oidc_states WHERE state_hash = $1 AND used_at IS NULL AND expires_at > $2`,
       [stateHash, now],
     )
   ).rows[0];
@@ -47,6 +47,6 @@ export default async function execute(input, ctx) {
   if (rowsAffected !== 1) fail("invalid_state", "This sign-in was already used; start again.");
   return {
     idToken: answer.id_token, jwks, issuer: cfg.issuer, clientId: cfg.clientId, provider: cfg.provider, nonce: row.nonce,
-    returnTo: row.return_to ?? null,
+    returnTo: row.return_to ?? null, ...tenantOf(row),
   };
 }

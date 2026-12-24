@@ -9,6 +9,7 @@ the others can be read in any order.
 | Guide | What it covers |
 |---|---|
 | [Auth](auth.md) | `@blok/auth`: sign-up, login, tokens, protecting routes with `auth`, dev vs production tokens. |
+| [Users per tenant](auth-tenants.md) | `@blok/auth --with tenants`: the same e-mail in two shops, resellers or companies is two accounts. |
 | [The project database](database.md) | Migrations, `queries/` with `db/query@1` and `db/write@1`, `ctx.sql` in a node, `transaction` blocks. |
 | [A modular project](modular-projects.md) | The rules an example app follows, the commands that check them, and how to compare a port with its original. |
 | [Queues and crons](queues.md) | `queue/enqueue@1`, queue and cron triggers, `@blok/queue`, `--workers`, retries. |
@@ -28,6 +29,7 @@ the others can be read in any order.
 | [Routes that answer as things happen](live-routes.md) | `live` on an http trigger: a stream or a long poll that moves when a channel speaks; `realtime/publish@1`. |
 | [Socket.IO clients](socketio.md) | `realtime.socketio`: a node lets a Socket.IO client in, others answer its events, channels reach it as events. |
 | [Long and binary bodies](streaming.md) | `lines` on an http trigger: an NDJSON body of any length, taken while it arrives; `${request.rawBase64}`. |
+| [Requests that talk both ways](two-way-requests.md) | `frames` on an http trigger: a client that keeps its request open and waits for the answer to each message. |
 | [Edge](edge.md) | HTTPS in front of your apps: `blok.json` `"edge"`, `blokctl edge`, certificates, ACME, upgrades without downtime. |
 | [OpenID Connect provider](oidc-provider.md) | One sign-in for all your apps: `@blok/auth --with provider` and `--with oidc`. |
 | [Query builders](query-builders.md) | A builder such as Kysely that renders SQL for `ctx.sql`, when a fixed query is not enough. |

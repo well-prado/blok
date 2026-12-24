@@ -22,6 +22,7 @@ const GUIDE_TIMEOUT: Duration = Duration::from_mins(6);
 /// Every guide, by file stem. `guides_are_all_tested` fails when a guide is missing here.
 const GUIDES: &[&str] = &[
     "auth",
+    "auth-tenants",
     "database",
     "queues",
     "mail",
@@ -34,6 +35,7 @@ const GUIDES: &[&str] = &[
     "own-observability",
     "languages",
     "streaming",
+    "two-way-requests",
     "live-routes",
     "mcp",
     "modular-projects",
@@ -309,6 +311,7 @@ macro_rules! guide_tests {
 
 guide_tests! {
     guide_auth => "auth",
+    guide_auth_tenants => "auth-tenants",
     guide_database => "database",
     guide_queues => "queues",
     guide_mail => "mail",
@@ -321,6 +324,7 @@ guide_tests! {
     guide_own_observability => "own-observability",
     guide_languages => "languages",
     guide_streaming => "streaming",
+    guide_two_way_requests => "two-way-requests",
     guide_live_routes => "live-routes",
     guide_mcp => "mcp",
     guide_modular_projects => "modular-projects",

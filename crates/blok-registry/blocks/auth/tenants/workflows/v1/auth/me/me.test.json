@@ -1,0 +1,54 @@
+{
+  "setup": [
+    {
+      "sql": "INSERT INTO blok_auth_tenant_hosts (host, tenant_id) VALUES ('shop-a.example', 'a'), ('shop-b.example', 'b')"
+    },
+    {
+      "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at, tenant_id) VALUES ('usr_a', 'ana@example.com', $1, '{{ADAPTER}}', '2026-01-01T00:00:00Z', 'a'), ('usr_b', 'ana@example.com', $2, '{{ADAPTER}}', '2026-01-01T00:00:00Z', 'b')",
+      "params": [
+        "scrypt$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa$d82469554b70e97a46eb8e4b959c76b3cf849cd115c8b68dc65502a78d9ef3d4",
+        "scrypt$bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb$d5c78a6fe054536bf4e41ebbd43d4752fe43c4b76e61b641e4d4b9d61b257815"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "name": "a user sees themselves at their own site",
+      "request": {
+        "auth": "usr_a",
+        "headers": {
+          "host": "shop-a.example"
+        }
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "subject": "usr_a"
+        }
+      }
+    },
+    {
+      "name": "the session of one tenant is refused at the other's site",
+      "request": {
+        "auth": "usr_a",
+        "headers": {
+          "host": "shop-b.example"
+        }
+      },
+      "expect": {
+        "status": 403
+      }
+    },
+    {
+      "name": "no session answers 401",
+      "request": {
+        "headers": {
+          "host": "shop-a.example"
+        }
+      },
+      "expect": {
+        "status": 401
+      }
+    }
+  ]
+}

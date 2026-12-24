@@ -33,7 +33,7 @@ blok.json `"realtime": { "socketio": { "path"?, "namespaces": { "/dev-worker": {
 
 - WebSocket only. Long polling needs every request of a client to reach the replica that holds it, which BLOK does not promise.
 - No binary packets, no connection state recovery, no request from the server that waits for the client's answer.
-- 64 KiB per message from a client and 1,000 channels per connection.
+- 64 KiB per message from a client and 1,000 channels per connection, unless the namespace sets `maxChannels` (BLOK-315).
 - No presence: a Socket.IO client is not listed in a channel, and nobody hears it come or go.
 
 ## Alternatives

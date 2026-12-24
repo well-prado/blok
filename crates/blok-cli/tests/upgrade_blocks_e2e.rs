@@ -12,7 +12,10 @@ use std::path::{Path, PathBuf};
 use blok_cli::{Cli, execute_cli};
 use blok_domain::{BlokError, HostOs};
 use blok_engine::FakeBinaryProbe;
-use blok_registry::{BlockTemplate, add_block, builtin_block_catalog};
+use blok_registry::{
+    BlockTemplate, add_block, block_features, builtin_block_catalog, find_builtin_block,
+    with_features,
+};
 use clap::Parser;
 
 /// The line an older release had at the end of each changed file; this release dropped it.
@@ -54,6 +57,16 @@ fn older(template: &BlockTemplate) -> BlockTemplate {
         }
     }
     old
+}
+
+/// `template` with every feature an app may have at once (`tenants` and `provider` exclude each other).
+fn with_every_feature(template: &BlockTemplate) -> BlockTemplate {
+    let with: Vec<String> = block_features(&template.slug)
+        .iter()
+        .filter(|f| f.name != "tenants")
+        .map(|f| f.name.to_owned())
+        .collect();
+    with_features(template, adapter(template), &with).unwrap()
 }
 
 /// What the developer did to the ejected files, and what each file must hold afterwards.
@@ -143,7 +156,13 @@ fn first<'a>(files: &'a [String], suffix: &str) -> &'a str {
 fn eject_and_edit(dir: &Path) -> Edits {
     let mut edits = Edits::default();
     for template in builtin_block_catalog() {
-        let report = add_block(dir, &older(&template), adapter(&template), false).unwrap();
+        let report = add_block(
+            dir,
+            &older(&with_every_feature(&template)),
+            adapter(&template),
+            false,
+        )
+        .unwrap();
         let files = report.written_files;
         for rel in &files {
             edits.everyday(dir, &template.slug, rel);
@@ -315,4 +334,35 @@ async fn an_edited_block_without_its_eject_copy_conflicts_instead_of_losing_the_
 
 fn is_handler(rel: &str) -> bool {
     Path::new(rel).extension().is_some_and(|e| e == "mjs")
+}
+
+/// An app with `--with tenants` stays one: the upgrade brings the tenant files of the new release,
+/// never the block's plain ones, which would let one tenant's e-mail reach another's user.
+#[tokio::test]
+async fn upgrading_an_app_with_tenants_keeps_its_users_apart() {
+    let dir = project("tenants");
+    run(&dir, &["init", ".", "--runtimes", "runtime.nodejs"])
+        .await
+        .unwrap();
+    std::fs::remove_dir_all(dir.join("workflows/v1/hello")).unwrap();
+    let tenants = ["code", "tenants"].map(str::to_owned);
+    let auth = with_features(&find_builtin_block("auth").unwrap(), "sql", &tenants).unwrap();
+    add_block(&dir, &older(&auth), "sql", false).unwrap();
+    let rules = blok_registry::feature_access("auth", &tenants).unwrap();
+    let mut project: serde_json::Value = serde_json::from_str(&read(&dir, "blok.json")).unwrap();
+    project["access"] = serde_json::from_str(rules).unwrap();
+    write(&dir, "blok.json", &project.to_string());
+
+    let report = run(&dir, &["upgrade", "--no-self", "--skip-connectors"])
+        .await
+        .unwrap_or_else(|e| panic!("{}", e.message));
+    assert!(report.contains("Upgraded @blok/auth (1.0.0 ->"), "{report}");
+    for file in auth.files_for("sql") {
+        let path = &file.relative_path;
+        if path.starts_with("nodes/") || path.starts_with("workflows/") {
+            let ejected = file.content.replace("{{ADAPTER}}", "sql");
+            assert_eq!(read(&dir, path), ejected, "{path}");
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }

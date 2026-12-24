@@ -506,6 +506,12 @@
                     },
                     "type": "array"
                   },
+                  "maxChannels": {
+                    "description": "How many of them one connection may listen to; default 1000.",
+                    "maximum": 100000,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
                   "on": {
                     "additionalProperties": {
                       "description": "The id of a node called with { namespace, event, args, session } that only reads and returns { join?, leave?, ack? }: the channels to listen to and to leave, and the answer to a client that waits for one.",

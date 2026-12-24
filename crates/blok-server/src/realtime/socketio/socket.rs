@@ -21,8 +21,6 @@ use crate::realtime::live::closed;
 use crate::realtime::routes::{MAX_WS_MESSAGE_BYTES, valid_channel};
 use crate::realtime::{RealtimeEvent, now_ms};
 
-/// Channels one connection may listen to.
-const MAX_CHANNELS: usize = 1000;
 /// Events of one connection answered at a time; the next is read once one of them is.
 const MAX_ASKED: usize = 32;
 
@@ -348,18 +346,24 @@ impl Line {
 
     fn join(&mut self, namespace: &str, channels: Vec<String>) {
         let config = self.io.config.namespaces.get(namespace);
+        let most = config.map_or(0, |c| c.max_channels);
         let allowed = |channel: &str| config.is_some_and(|c| may_join(c, channel));
+        let mut left = most.saturating_sub(self.rooms.count(namespace));
         let mut refused = 0_usize;
         for channel in channels {
-            if self.rooms.len() < MAX_CHANNELS && allowed(&channel) {
+            if self.rooms.holds(namespace, &channel) {
+                continue;
+            }
+            if left > 0 && allowed(&channel) {
                 self.rooms.join(namespace, &channel);
+                left -= 1;
             } else {
                 refused += 1;
             }
         }
         if refused > 0 {
             let why = format!(
-                "{refused} channels not joined: a name must begin with one of \"channels\", and a connection listens to {MAX_CHANNELS}"
+                "{refused} channels not joined: a name must begin with one of \"channels\", and a connection listens to {most} (\"maxChannels\")"
             );
             self.log(namespace, &why);
         }

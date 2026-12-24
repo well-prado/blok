@@ -1,0 +1,137 @@
+{
+  "node": "auth/refresh@1",
+  "generate": {
+    "description": "Property inputs: the seeded live refresh tokens (each works once), the expired one, an unknown one and something that is not a refresh token.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "tenantId",
+      "refreshToken"
+    ],
+    "properties": {
+      "tenantId": {
+        "enum": [
+          "main"
+        ]
+      },
+      "refreshToken": {
+        "enum": [
+          "rt_known",
+          "rt_prop1",
+          "rt_prop2",
+          "rt_prop3",
+          "rt_prop4",
+          "rt_prop5",
+          "rt_prop6",
+          "rt_expired",
+          "rt_unknown",
+          "abc"
+        ]
+      }
+    }
+  },
+  "setup": [
+    {
+      "sql": "INSERT INTO blok_auth_refresh_tokens (token_hash, family_id, user_id, expires_at, created_at) VALUES ('dcb95eb2a939fde993ba4f2d1b7de1a56abfe360108bee96222a66003ecf2607', 'fam_prop1', 'usr_1', 4102444800, 0), ('eea1cf6ccee849097cf9eead6faced19f735147d66c7b8288b0aed95aa5596df', 'fam_prop2', 'usr_1', 4102444800, 0), ('ffeb1aaf0f2f8eb2b69f3eaba9bc53b3025ab441a68a9ac0e4c25260f161d93b', 'fam_prop3', 'usr_1', 4102444800, 0), ('ed6dcf2e75106683e65112b80b38af039184bc238bbf6562c082dda2102f12db', 'fam_prop4', 'usr_1', 4102444800, 0), ('9766c65429ff0d99eb854949b01b154061043d990f206dd4c9ba82530b870781', 'fam_prop5', 'usr_1', 4102444800, 0), ('eff1235ca311296474089fda8725f6c104d0ab36278888027fa2dacd08dd8b6d', 'fam_prop6', 'usr_1', 4102444800, 0)"
+    },
+    {
+      "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ('usr_1', 'ana@example.com', 'scrypt$x$y', '{{ADAPTER}}', '2026-01-01T00:00:00Z')"
+    },
+    {
+      "sql": "INSERT INTO blok_auth_refresh_tokens (token_hash, family_id, user_id, expires_at, created_at) VALUES ('95a3c92cc66c460fb35f9d8e84577d1f536cff9e7b8e65613ed55692abce490f', 'fam_1', 'usr_1', 4102444800, 0)"
+    },
+    {
+      "sql": "INSERT INTO blok_auth_refresh_tokens (token_hash, family_id, user_id, expires_at, created_at) VALUES ('7093887e4b653b6915f97d0a27bc41112c2582622fbbf3b98ba864e59c09a1ec', 'fam_2', 'usr_1', 1, 0)"
+    }
+  ],
+  "cases": [
+    {
+      "name": "a token that is not a refresh token answers invalid_refresh_token",
+      "input": {
+        "tenantId": "main",
+        "refreshToken": "abc"
+      },
+      "expect": {
+        "error": "invalid_refresh_token"
+      }
+    },
+    {
+      "name": "an unknown refresh token answers invalid_refresh_token",
+      "input": {
+        "tenantId": "main",
+        "refreshToken": "rt_unknown"
+      },
+      "expect": {
+        "error": "invalid_refresh_token"
+      }
+    },
+    {
+      "name": "a live refresh token gives a new session in the same family",
+      "input": {
+        "tenantId": "main",
+        "refreshToken": "rt_known"
+      },
+      "expect": {
+        "output": {
+          "userId": "usr_1",
+          "expiresIn": 900
+        },
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_auth_refresh_tokens WHERE family_id = 'fam_1'",
+            "rows": [
+              {
+                "n": 2
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "the same refresh token again is refused",
+      "input": {
+        "tenantId": "main",
+        "refreshToken": "rt_known"
+      },
+      "expect": {
+        "error": "invalid_refresh_token"
+      }
+    },
+    {
+      "name": "an expired refresh token is refused",
+      "input": {
+        "tenantId": "main",
+        "refreshToken": "rt_expired"
+      },
+      "expect": {
+        "error": "invalid_refresh_token"
+      }
+    },
+    {
+      "name": "a refresh token replayed long after its use ends its whole session",
+      "input": {
+        "tenantId": "main",
+        "refreshToken": "rt_stolen"
+      },
+      "setup": [
+        {
+          "sql": "INSERT INTO blok_auth_refresh_tokens (token_hash, family_id, user_id, expires_at, used_at, created_at) VALUES ('6fd13cc37d34cd673b332f23b37db3adf16503311e373669226dafd98645322d', 'fam_3', 'usr_1', 4102444800, 1, 0), ('a308fd98d12bfb033264c8dc0e175a55b5144611b3adcec2f926fdb01b14f0b7', 'fam_3', 'usr_1', 4102444800, NULL, 0)"
+        }
+      ],
+      "expect": {
+        "error": "invalid_refresh_token",
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS live FROM blok_auth_refresh_tokens WHERE family_id = 'fam_3' AND revoked_at IS NULL",
+            "rows": [
+              {
+                "live": 0
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

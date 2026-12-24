@@ -70,18 +70,38 @@ impl HttpLines {
     }
 }
 
-fn millis(raw: Option<&str>) -> Option<u64> {
+pub(crate) fn millis(raw: Option<&str>) -> Option<u64> {
     raw.and_then(|raw| parse_duration_ms(raw).ok())
 }
 
-/// What is wrong with a duration of `lines`.
-fn duration_problem(field: &str, raw: Option<&str>, least: u64, most: u64) -> Option<String> {
+/// What is wrong with a duration of the trigger, such as `lines.idle`.
+pub(crate) fn duration_problem(
+    field: &str,
+    raw: Option<&str>,
+    least: u64,
+    most: u64,
+) -> Option<String> {
     match parse_duration_ms(raw?) {
-        Err(why) => Some(format!("The trigger's lines.{field}: {why}")),
-        Ok(ms) => (!(least..=most).contains(&ms)).then(|| {
-            format!("The trigger's lines.{field} must be from {least} to {most} milliseconds.")
-        }),
+        Err(why) => Some(format!("The trigger's {field}: {why}")),
+        Ok(ms) => (!(least..=most).contains(&ms))
+            .then(|| format!("The trigger's {field} must be from {least} to {most} milliseconds.")),
     }
+}
+
+/// What is wrong with the content types of the trigger's `field`.
+pub(crate) fn content_type_problems<'a>(
+    field: &str,
+    kinds: impl IntoIterator<Item = &'a String>,
+) -> Vec<String> {
+    let bad = |kind: &&String| {
+        kind.split('/').filter(|part| !part.is_empty()).count() != 2 || kind.contains([';', '*'])
+    };
+    let told = |kind| {
+        format!(
+            "The trigger's {field} has \"{kind}\". Name a content type alone, like application/json."
+        )
+    };
+    kinds.into_iter().filter(bad).map(told).collect()
 }
 
 /// What is wrong with a trigger's `lines` and `maxBodyBytes`, taken alone.
@@ -118,25 +138,21 @@ pub(crate) fn problems(http: &HttpTrigger) -> Vec<String> {
         );
     }
     out.extend(duration_problem(
-        "linger",
+        "lines.linger",
         lines.linger.as_deref(),
         10,
         60_000,
     ));
     out.extend(duration_problem(
-        "idle",
+        "lines.idle",
         lines.idle.as_deref(),
         1_000,
         3_600_000,
     ));
-    for kind in &lines.content_types {
-        if kind.split('/').filter(|part| !part.is_empty()).count() != 2 || kind.contains([';', '*'])
-        {
-            out.push(format!(
-                "The trigger's lines.contentTypes has \"{kind}\". Name a content type alone, like application/json."
-            ));
-        }
-    }
+    out.extend(content_type_problems(
+        "lines.contentTypes",
+        &lines.content_types,
+    ));
     // Each of these needs the whole body before the first run.
     for (field, set) in [
         ("signature", http.signature.is_some()),
@@ -152,7 +168,7 @@ pub(crate) fn problems(http: &HttpTrigger) -> Vec<String> {
     out
 }
 
-/// Whether each trigger's `lines.run` names a workflow that can take the lines: it exists, does
+/// Whether each trigger's `lines.run` or `frames.run` names a workflow that can take the body: it exists, does
 /// not wait, and fails only with codes the route gives a status.
 pub(crate) fn check_targets(
     workflows: &[(String, Workflow)],
@@ -163,38 +179,43 @@ pub(crate) fn check_targets(
         workflows.iter().map(|(id, wf)| (id.as_str(), wf)).collect();
     for (id, wf) in workflows {
         let http = wf.trigger.as_ref().and_then(|t| t.http.as_ref());
-        let Some((http, lines)) = http.and_then(|h| Some((h, h.lines.as_ref()?))) else {
+        let Some((http, run)) = http.and_then(|h| Some((h, taker_of(wf)?))) else {
             continue;
         };
-        let run = &lines.run;
+        let field = if http.lines.is_some() {
+            "lines"
+        } else {
+            "frames"
+        };
         let Some(target) = by_id.get(run.as_str()).filter(|_| run != id) else {
             problems.push(format!(
-                "{id}: the trigger's lines.run is \"{run}\", which is not another workflow of this app."
+                "{id}: the trigger's {field}.run is \"{run}\", which is not another workflow of this app."
             ));
             continue;
         };
         if waits(&target.steps) {
             problems.push(format!(
-                "{id}: the trigger's lines.run is {run}, which has a wait. The sender holds the request open meanwhile; take the lines without waiting."
+                "{id}: the trigger's {field}.run is {run}, which has a wait. The sender holds the request open meanwhile; take its {field} without waiting."
             ));
         }
         for code in shapes.get(run).iter().flat_map(|shape| &shape.errors) {
             if !http.errors.contains_key(code) {
                 problems.push(format!(
-                    "{id}: {run} takes its lines and can fail with \"{code}\", and the trigger gives that no status, so a caller would get a 500. Give \"{code}\" a status in the trigger's errors."
+                    "{id}: {run} takes its {field} and can fail with \"{code}\", and the trigger gives that no status, so a caller would get a 500. Give \"{code}\" a status in the trigger's errors."
                 ));
             }
         }
     }
 }
 
-/// The workflow that takes the lines of this one's route.
+/// The workflow that takes the lines or the messages of this one's route.
 pub(crate) fn taker_of(workflow: &Workflow) -> Option<&String> {
     let http = workflow.trigger.as_ref()?.http.as_ref()?;
-    http.lines.as_ref().map(|lines| &lines.run)
+    let frames = http.frames.as_ref().map(|frames| &frames.run);
+    http.lines.as_ref().map(|lines| &lines.run).or(frames)
 }
 
-/// What a workflow that takes lines may read of `${auth}`: the loosest sign-in among the routes
+/// What a workflow that takes lines or messages may read of `${auth}`: the loosest sign-in among the routes
 /// that hand them over, since it runs with the caller of any of them (BLOK-304), and the workflow
 /// of the route that has it.
 pub(crate) fn caller_of(
@@ -318,7 +339,7 @@ mod tests {
         assert_eq!(found(route(signed), json!([step])), "");
         let said = found(route(json!({})), json!([step]));
         assert!(
-            said.contains("the route of workflows/items@1, whose lines it takes, does not require"),
+            said.contains("the route of workflows/items@1, whose body it takes, does not require"),
             "{said}"
         );
     }
@@ -335,5 +356,39 @@ mod tests {
         assert_eq!(found(plain(131_072), Value::Null), "");
         assert!(found(plain(MAX_BODY_BYTES + 1), Value::Null).contains("\"lines\""));
         assert!(found(plain(0), Value::Null).contains("at least 1"));
+    }
+
+    fn framed(more: Value) -> Value {
+        let mut http = json!({ "method": "POST", "path": "/chat", "frames": {
+            "run": "workflows/take@1", "prefix": { "bytes": 3 }, "contentTypes": ["s2s/proto"] } });
+        if let (Value::Object(http), Value::Object(more)) = (&mut http, more) {
+            http.extend(more);
+        }
+        http
+    }
+
+    #[test]
+    fn a_route_may_take_messages_and_ordinary_requests() {
+        let body = json!({ "body": { "type": "object" } });
+        assert_eq!(found(framed(body), json!([])), "");
+        assert!(found(framed(json!({})), Value::Null).contains("frames.run"));
+        let fails = json!([{ "fail": "sealed", "message": "Sealed." }]);
+        let said = found(framed(json!({})), fails);
+        assert!(said.contains("takes its frames and can fail"), "{said}");
+        for (more, why) in [
+            (json!({ "method": "GET" }), "GET or DELETE"),
+            (json!({ "idempotency": {} }), "\"idempotency\""),
+            (
+                json!({ "lines": { "run": "workflows/take@1" } }),
+                "\"lines\"",
+            ),
+            (
+                json!({ "frames": { "run": "workflows/take@1", "prefix": { "bytes": 5 }, "contentTypes": [] } }),
+                "1 to 4 length bytes",
+            ),
+        ] {
+            let said = found(framed(more.clone()), json!([]));
+            assert!(said.contains(why), "{more}: {said}");
+        }
     }
 }
