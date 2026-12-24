@@ -526,7 +526,7 @@ struct WorkflowChecker<'a> {
     context: Vec<ConditionExpr>,
     /// Set while an object `result` is checked: its keys may read a skipped step.
     skip_ok: bool,
-    /// The sign-in of the route whose lines this workflow takes: it has no trigger of its own.
+    /// The sign-in of the route whose body this workflow takes: it has no trigger of its own.
     given_auth: AuthMode,
     /// The route that sign-in is of.
     given_by: Option<String>,
@@ -1469,7 +1469,7 @@ impl<'a> WorkflowChecker<'a> {
         } else if root == "auth" {
             let whose = self.given_by.as_ref().map_or_else(
                 || "the trigger".to_owned(),
-                |route| format!("the route of {route}, whose lines it takes,"),
+                |route| format!("the route of {route}, whose body it takes,"),
             );
             self.problems.push(format!(
                 "{at}: {shown} reads \"auth\", but {whose} does not require authentication. Set auth.mode to \"required\"."
@@ -1797,6 +1797,7 @@ impl<'a> WorkflowChecker<'a> {
         }
         self.problems.extend(alias_problems(http));
         self.problems.extend(crate::http_lines::problems(http));
+        self.problems.extend(crate::http_frames::problems(http));
         self.problems
             .extend(crate::http_live::problems(self.workflow, http));
         if let Some(shape) = &http.error_body {

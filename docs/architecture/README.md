@@ -48,6 +48,7 @@ unchanged (rule 5 below).
 - [ADR 0064: Routes that answer as things happen](adr-0064-live-routes.md)
 - [ADR 0065: Calls from another site's page (CORS)](adr-0065-cors-on-the-route.md)
 - [ADR 0066: Socket.IO for clients that speak nothing else](adr-0066-socketio-clients.md)
+- [ADR 0067: Requests that talk both ways](adr-0067-requests-that-talk-both-ways.md)
 - [Node isolation: `uses` and shared modules](node-isolation.md)
 - [blok-tsdb: BLOK's embedded metric store (CLOUD-10)](blok-tsdb.md)
 - [Streams on the host database (CLOUD-8)](streams.md)

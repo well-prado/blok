@@ -48,6 +48,7 @@ fn ping_workflow() -> Workflow {
             http: Some(HttpTrigger {
                 aliases: vec![],
                 lines: None,
+                frames: None,
                 max_body_bytes: None,
                 error_body: None,
                 live: None,

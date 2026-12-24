@@ -13,12 +13,22 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **Requests that talk both ways (BLOK-319, ADR 0067).** `"frames": { "run": "workflows/chats/take@1", "prefix": { "bytes": 3 },
+  "contentTypes": ["application/x-chat"] }` on an http trigger: the client keeps its request open and sends messages with their length
+  in front (s2s, gRPC and Connect framing), and each one is a run whose answer goes back at once. A request of another content type is
+  an ordinary one. A workflow test sends them with `"frames"`. Guide: [Requests that talk both ways](docs/guides/two-way-requests.md).
+- `blokctl serve` and `dev` take HTTP/2 without TLS (h2c, prior knowledge) beside HTTP/1.1, on the same port.
 - **An `auth.verify` node reads the headers its trigger names (BLOK-316).** `"verify": { "node": "keys/verify@1", "headers":
   ["x-project"] }` on an http route or MCP tool gives it `{ credential, headers }`, when the key says who calls and a header for
   which project. The caller it returns is then the project's, for `access`, `rateLimit` and `idempotency` too. `errorBody.codes`
   gives one of its errors another status than 401. Guide: [Sign-in](docs/guides/auth.md#callers-with-an-api-key).
 - blok.json `realtime.socketio.namespaces.<name>.maxChannels`: how many channels one Socket.IO connection may join there, 1,000
   unless set (BLOK-315). It is counted per namespace; it was one count for the whole connection.
+
+### Fixed
+
+- An answer whose `"$http": { "rawBase64" }` is not base64 is a 500 `invalid_output`; it was an empty JSON answer with the route's
+  status (BLOK-319).
 
 ## [3.0.0-beta.29] — 2026-12-24
 

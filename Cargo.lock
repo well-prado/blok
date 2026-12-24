@@ -856,6 +856,7 @@ dependencies = [
  "async-compression",
  "async-trait",
  "axum",
+ "base64 0.22.1",
  "blok",
  "blok-domain",
  "blok-engine",

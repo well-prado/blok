@@ -42,7 +42,8 @@ pub(crate) fn http_trigger_props() -> Value {
         ),
         "rateLimit": rate_limit(),
         "lines": lines(),
-        "maxBodyBytes": { "type": "integer", "minimum": 1, "description": "A longer body answers 413 payload_too_large (10 MiB when absent, which is also the most a route without lines may take; no limit with lines)." },
+        "frames": frames(),
+        "maxBodyBytes": { "type": "integer", "minimum": 1, "description": "A longer body answers 413 payload_too_large (10 MiB when absent, which is also the most a route without lines may take; no limit with lines; the messages of frames count one by one, by maxFrameBytes)." },
         "live": live(),
         "errorBody": closed(
             "The shape of this route's errors on the wire, for an app that keeps another server's API (over blok.json defaults.errorBody). It covers every error BLOK writes: a step's, the body schema's, auth's, the rate limit's. An answer the workflow itself gives keeps its own.",
@@ -69,6 +70,24 @@ fn lines() -> Value {
             "idle": duration("A sender that sends nothing for this long gets 408 (1m when absent, 1s to 1h).")
         }),
         &["run"],
+    )
+}
+
+fn frames() -> Value {
+    closed(
+        "Talks both ways inside one request (ADR 0067): the client sends messages with their length in front (s2s, gRPC and Connect framing), and each one is answered while the body is still open. Each message is one run of the workflow in run, in order. A request of another content type is an ordinary run of this workflow. Needs HTTP/2 from most clients (blokctl serve and dev take h2c, blokctl edge h2). A client that loses an answer sends the message again: run must take it twice without harm.",
+        json!({
+            "run": string("The workflow that takes each message (workflows/chats/take@1). It gets this request (params, query, headers, auth) with ${request.body.frame} (the message in base64, without its length) and ${request.body.index} (from 0). Its result is { frame?: the answer in base64, end?: true to close the response after it }. If the first one fails, the answer is that error; a later one cuts the connection."),
+            "prefix": closed("Where a message says how long it is.", json!({
+                "skip": { "type": "integer", "minimum": 0, "maximum": 16, "description": "Bytes before the length that are part of the message (0 when absent; gRPC and Connect: 1, the flags)." },
+                "bytes": { "type": "integer", "minimum": 1, "maximum": 4, "description": "Bytes of the length, big-endian, which counts what comes after it (s2s: 3; gRPC and Connect: 4)." }
+            }), &["bytes"]),
+            "contentTypes": strings("The content types of a request made of messages ([\"s2s/proto\"])."),
+            "contentType": string("The content type of the answer (the request's own when absent)."),
+            "maxFrameBytes": { "type": "integer", "minimum": 1, "maximum": 8_388_608, "description": "The largest message taken (1 MiB when absent); a larger one ends the request with 413." },
+            "idle": duration("A client that sends nothing for this long is given up on (1m when absent, 1s to 1h).")
+        }),
+        &["run", "prefix", "contentTypes"],
     )
 }
 
