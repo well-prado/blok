@@ -1,0 +1,316 @@
+//! `errorBody`: the shape an http route's errors have on the wire (BLOK-276), for an app that keeps
+//! the API of another server, whose clients read `{ "error": "Not found" }` and nothing else.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+/// The names a template may read.
+const NAMES: [&str; 5] = ["code", "message", "status", "fields", "retryAfter"];
+
+/// What an error the host writes looks like: `{ "error": "${message}" }`, and what is different
+/// for some codes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ErrorBody {
+    /// Absent, an error keeps the shape it has (under blok.json, or BLOK's own).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<Value>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub codes: BTreeMap<String, ErrorOfCode>,
+}
+
+/// One code's own body and status; what it leaves out is as for any other error.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ErrorOfCode {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+}
+
+/// What an error is really about, when the host answers it with a more general code: the body that
+/// is not JSON behind an `invalid_request`, the error of the app's own `auth.verify` node behind an
+/// `unauthenticated`. Only `errorBody` shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorCause {
+    pub code: String,
+    pub message: String,
+}
+
+/// blok.json `defaults.errorBody`: the shape of every route whose path starts with `prefix`; the
+/// longest prefix wins, and a route's own `errorBody` wins over all.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ErrorBodyOfPrefix {
+    pub prefix: String,
+    pub body: Value,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub codes: BTreeMap<String, ErrorOfCode>,
+}
+
+/// The shape `shapes` give a route at `path`.
+#[must_use]
+pub fn error_body_for(shapes: &[ErrorBodyOfPrefix], path: &str) -> Option<ErrorBody> {
+    shapes
+        .iter()
+        .filter(|shape| path.starts_with(&shape.prefix))
+        .max_by_key(|shape| shape.prefix.len())
+        .map(|shape| ErrorBody {
+            body: Some(shape.body.clone()),
+            codes: shape.codes.clone(),
+        })
+}
+
+impl ErrorBody {
+    /// This shape, with what it leaves out taken from `base` (blok.json's under a route's own).
+    #[must_use]
+    pub fn over(mut self, base: Self) -> Self {
+        self.body = self.body.or(base.body);
+        for (code, under) in base.codes {
+            let own = self.codes.entry(code).or_default();
+            own.body = own.body.take().or(under.body);
+            own.status = own.status.or(under.status);
+        }
+        self
+    }
+
+    /// The status and body on the wire of the host's error `was` (`{ error, message, fields? }`).
+    /// `codes` are looked up by its `cause` first.
+    #[must_use]
+    pub fn render(
+        &self,
+        status: u16,
+        was: &Value,
+        cause: Option<&ErrorCause>,
+        retry_after: Option<&str>,
+    ) -> (u16, Value) {
+        let general = was["error"].as_str().unwrap_or("unexpected");
+        let code = cause.map_or(general, |c| c.code.as_str());
+        let of = |code: &str| self.codes.get(code);
+        let status = of(code)
+            .and_then(|o| o.status)
+            .or_else(|| of(general)?.status)
+            .unwrap_or(status);
+        let body = of(code)
+            .and_then(|o| o.body.as_ref())
+            .or_else(|| of(general)?.body.as_ref())
+            .or(self.body.as_ref());
+        let Some(body) = body else {
+            return (status, was.clone());
+        };
+        let values = json!({
+            "code": code,
+            "message": cause.map_or_else(|| was["message"].clone(), |c| json!(c.message)),
+            "status": status,
+            "fields": was["fields"],
+            "retryAfter": retry_after.and_then(|s| s.parse::<u64>().ok()),
+        });
+        (status, fill(body, &values))
+    }
+
+    /// What is wrong with the templates and statuses.
+    #[must_use]
+    pub fn problems(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(body) = &self.body {
+            unknown_names(body, &mut out);
+        }
+        for (code, own) in &self.codes {
+            if let Some(body) = &own.body {
+                unknown_names(body, &mut out);
+            }
+            if own.status.is_some_and(|s| !(400..=599).contains(&s)) {
+                out.push(format!(
+                    "errorBody gives \"{code}\" a status that is not from 400 to 599."
+                ));
+            }
+        }
+        out
+    }
+}
+
+/// `template` with each `${name}` replaced: alone in its text it keeps the value's type, and a
+/// field whose value is absent is left out.
+fn fill(template: &Value, values: &Value) -> Value {
+    match template {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(key, item)| (key, item, fill(item, values)))
+                .filter(|(_, item, filled)| item.is_null() || !filled.is_null())
+                .map(|(key, _, filled)| (key.clone(), filled))
+                .collect::<Map<_, _>>(),
+        ),
+        Value::Array(items) => items.iter().map(|item| fill(item, values)).collect(),
+        Value::String(text) => fill_text(text, values),
+        other => other.clone(),
+    }
+}
+
+fn fill_text(text: &str, values: &Value) -> Value {
+    if let Some(name) = text.strip_prefix("${").and_then(|t| t.strip_suffix('}'))
+        && NAMES.contains(&name)
+    {
+        return values[name].clone();
+    }
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((before, name, after)) = next_name(rest) {
+        out.push_str(before);
+        match &values[name] {
+            Value::Null => {}
+            Value::String(s) => out.push_str(s),
+            other => out.push_str(&other.to_string()),
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    Value::String(out)
+}
+
+/// The text before the first `${name}`, the name, and the text after it.
+fn next_name(text: &str) -> Option<(&str, &str, &str)> {
+    let (before, tail) = text.split_once("${")?;
+    let (name, after) = tail.split_once('}')?;
+    Some((before, name, after))
+}
+
+fn unknown_names(template: &Value, out: &mut Vec<String>) {
+    match template {
+        Value::Object(map) => map.values().for_each(|item| unknown_names(item, out)),
+        Value::Array(items) => items.iter().for_each(|item| unknown_names(item, out)),
+        Value::String(text) => {
+            let mut rest = text.as_str();
+            while let Some((_, name, after)) = next_name(rest) {
+                if !NAMES.contains(&name) {
+                    out.push(format!(
+                        "errorBody reads \"${{{name}}}\"; it may read {}.",
+                        NAMES.map(|n| format!("${{{n}}}")).join(", ")
+                    ));
+                }
+                rest = after;
+            }
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn shape(raw: Value) -> ErrorBody {
+        serde_json::from_value(raw).unwrap()
+    }
+
+    #[test]
+    fn a_name_alone_keeps_its_type_and_an_absent_one_drops_its_field() {
+        let to = shape(json!({ "body": {
+            "error": "${message}", "details": "${fields}", "s": "${status}", "note": "${code}: ${message}", "none": null
+        } }));
+        let was =
+            json!({ "error": "not_found", "message": "No such ${code}.", "node": "db/query@1" });
+        assert_eq!(
+            to.render(404, &was, None, None),
+            (
+                404,
+                json!({ "error": "No such ${code}.", "s": 404, "note": "not_found: No such ${code}.", "none": null })
+            )
+        );
+        let fields = json!({ "error": "invalid_request", "message": "m", "fields": { "a": "b" } });
+        assert_eq!(
+            to.render(422, &fields, None, None).1["details"],
+            json!({ "a": "b" })
+        );
+    }
+
+    #[test]
+    fn a_code_has_its_own_status_and_body() {
+        let to = shape(json!({
+            "body": { "error": "${message}" },
+            "codes": {
+                "invalid_request": { "status": 400 },
+                "rate_limited": { "body": { "title": "Slow down", "secondsUntilReset": "${retryAfter}" } }
+            }
+        }));
+        let of = |code: &str| json!({ "error": code, "message": "m" });
+        assert_eq!(
+            to.render(422, &of("invalid_request"), None, None),
+            (400, json!({ "error": "m" }))
+        );
+        assert_eq!(
+            to.render(429, &of("rate_limited"), None, Some("7")).1,
+            json!({ "title": "Slow down", "secondsUntilReset": 7 })
+        );
+    }
+
+    #[test]
+    fn a_cause_has_its_own_code_and_falls_back_to_the_general_one() {
+        let to = shape(json!({
+            "body": { "error": "${message}", "code": "${code}" },
+            "codes": { "unauthenticated": { "status": 403 }, "invalid_json": { "status": 400 } }
+        }));
+        let render = |general: &str, code: &str| {
+            let cause = ErrorCause {
+                code: code.to_owned(),
+                message: "Why".to_owned(),
+            };
+            let was = json!({ "error": general, "message": "In general" });
+            to.render(422, &was, Some(&cause), None)
+        };
+        assert_eq!(
+            render("invalid_request", "invalid_json"),
+            (400, json!({ "error": "Why", "code": "invalid_json" }))
+        );
+        assert_eq!(render("unauthenticated", "revoked").0, 403);
+    }
+
+    #[test]
+    fn a_route_says_only_what_differs_from_blok_json() {
+        let base = shape(json!({
+            "body": { "error": "${message}" },
+            "codes": { "invalid_request": { "status": 422, "body": { "bad": "${message}" } }, "rate_limited": { "status": 503 } }
+        }));
+        let own = shape(json!({ "codes": { "invalid_request": { "status": 400 } } }));
+        let of = |code: &str| json!({ "error": code, "message": "m" });
+        // Alone, it changes the status and leaves the body as BLOK writes it.
+        assert_eq!(
+            own.render(422, &of("invalid_request"), None, None),
+            (400, of("invalid_request"))
+        );
+        let both = own.over(base);
+        assert_eq!(
+            both.render(422, &of("invalid_request"), None, None),
+            (400, json!({ "bad": "m" }))
+        );
+        assert_eq!(both.render(429, &of("rate_limited"), None, None).0, 503);
+    }
+
+    #[test]
+    fn the_longest_prefix_wins() {
+        let shapes: Vec<ErrorBodyOfPrefix> = serde_json::from_value(json!([
+            { "prefix": "/api/", "body": { "a": 1 } },
+            { "prefix": "/api/v3/", "body": { "b": 1 } }
+        ]))
+        .unwrap();
+        let at = |path: &str| error_body_for(&shapes, path).and_then(|s| s.body);
+        assert_eq!(at("/api/v3/runs"), Some(json!({ "b": 1 })));
+        assert_eq!(at("/api/v1/runs"), Some(json!({ "a": 1 })));
+        assert_eq!(at("/login"), None);
+    }
+
+    #[test]
+    fn a_misspelled_name_or_a_success_status_is_a_problem() {
+        let bad = shape(
+            json!({ "body": { "error": ["${mesage}"] }, "codes": { "x": { "status": 200 } } }),
+        );
+        let said = bad.problems().join(" ");
+        assert!(
+            said.contains("${mesage}") && said.contains("400 to 599"),
+            "{said}"
+        );
+    }
+}

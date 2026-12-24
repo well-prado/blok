@@ -33,6 +33,8 @@ export interface Request<Body> {
   ip: string;
   /** The body's exact bytes as text on an http route, for a step that checks a webhook signature. */
   rawBody: string;
+  /** The body's exact bytes in base64 on an http route, for a body that is not text. */
+  rawBase64: string;
 }
 export interface Auth { subject: string; roles: string[]; scopes: string[] }
 export interface Signal<T> { payload: T; at: number }

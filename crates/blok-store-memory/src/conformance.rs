@@ -1169,6 +1169,7 @@ where
         assert_resume_replays_the_stored_plan,
         assert_orphaned_run_is_claimed_after_its_lease,
         assert_a_job_delivered_again_runs_its_next_attempt,
+        assert_a_job_delivered_again_under_its_own_lease_waits,
         assert_a_live_run_keeps_its_lease,
         assert_two_engines_never_claim_the_same_run,
         assert_claimed_runs_execute_concurrently,
@@ -2304,6 +2305,68 @@ where
         (pay.0, pay.2),
         (2, 1),
         "pay, first reached on attempt 2, starts for the first time: {seen:?}"
+    );
+}
+
+/// BLOK-267: a delivery that stopped without giving its run back (its job's claim was lost, or
+/// the journal refused the release) leaves the run's lease live under this very engine. The same
+/// engine delivering the job again must not go on in that generation: the step that started
+/// would read `stepStarts` 1 a second time. It is refused like any held run, and once the lease
+/// runs out the next delivery is a new attempt that counts the start.
+async fn assert_a_job_delivered_again_under_its_own_lease_waits<F, Fut, S>(open_store: &F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+    S: RunJournal + 'static,
+{
+    let seen: Seen = Arc::default();
+    let clock = Arc::new(FixedClock::new(700_000));
+    let (engine, _) = EngineBuilder::new()
+        .node(Arc::new(AttemptNode {
+            contract: effect_contract("job/send@1", vec![]),
+            seen: Arc::clone(&seen),
+        }))
+        .workflow(
+            "workflows/job-send@1",
+            workflow_of(&json!([{ "name": "send", "node": "job/send@1" }])),
+        )
+        .clock(Arc::clone(&clock) as Arc<dyn Clock>)
+        .journal(Arc::new(open_store().await))
+        .build()
+        .unwrap();
+    let delivery = || CallOptions {
+        caller_retries: Some(3),
+        ..run_opts("job:send_again")
+    };
+    let call = engine.call_with_options("workflows/job-send@1", json!({}), delivery());
+    tokio::select! {
+        out = call => panic!("the stalled run ended: {out:?}"),
+        () = wait_until(|| seen.lock().unwrap().len() == 1) => {}
+    }
+
+    clock.advance_ms(1);
+    let held = engine
+        .call_with_options("workflows/job-send@1", json!({}), delivery())
+        .await;
+    let code = held.as_ref().map_err(|err| err.code.clone());
+    assert_eq!(code, Err(CODE_LEASE_LOST.to_owned()), "{held:?}");
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        1,
+        "nothing ran under the old lease"
+    );
+
+    clock.advance_ms(RUN_LEASE_MS + 1);
+    let out = engine
+        .call_with_options("workflows/job-send@1", json!({}), delivery())
+        .await;
+    assert!(out.is_ok(), "{out:?}");
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert_eq!(
+        (seen[1].0, seen[1].2),
+        (2, 2),
+        "attempt 2 of a step that started before: {seen:?}"
     );
 }
 

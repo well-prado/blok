@@ -26,10 +26,10 @@ async fn sqlite_disk_backed_passes_sigkill_crash_replay_durable_wait_and_lifo_un
 
     // Every simulated crash completely drops the previous Engine + SqlStore connection pool
     // and opens a brand-new SqlStore against the same SQLite file on disk!
-    assert_durable_crash_replay_wait_and_undo(|| {
+    Box::pin(assert_durable_crash_replay_wait_and_undo(|| {
         let dsn = url.clone();
         async move { SqlStore::connect(&dsn).await.unwrap() }
-    })
+    }))
     .await;
 
     let _ = std::fs::remove_file(&db_path);
@@ -45,10 +45,10 @@ async fn postgres_passes_conformance_and_crash_replay_when_dsn_configured() {
     exercise_sql_gateway(&store).await;
     store.close().await;
 
-    assert_durable_crash_replay_wait_and_undo(|| {
+    Box::pin(assert_durable_crash_replay_wait_and_undo(|| {
         let url = dsn.clone();
         async move { SqlStore::connect(&url).await.unwrap() }
-    })
+    }))
     .await;
 }
 

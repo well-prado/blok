@@ -36,6 +36,7 @@ pub const DEFAULT_REDACT_KEYS: &[&str] = &[
     "cvc",
     // `${request.rawBody}` holds the body's fields as text, `password` included.
     "rawBody",
+    "rawBase64",
 ];
 
 /// Names of five letters or more also match as a suffix (`clientSecret`, `x-api-key`); shorter

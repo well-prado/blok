@@ -11,6 +11,7 @@ use std::time::Instant;
 use axum::Router;
 use axum::body::Body;
 use axum::http::Request;
+use base64::Engine as _;
 use blok_domain::BlokError;
 use blok_engine::{EngineBuilder, RunJournal, SqlStatement};
 use blok_server::{BlokServerBuilder, ServerConfig};
@@ -62,7 +63,7 @@ pub struct WorkflowTestCase {
 /// The request a case sends. The method and path default to the route's own (a path with
 /// `:params` must be given).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TestRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub method: Option<String>,
@@ -75,6 +76,12 @@ pub struct TestRequest {
     /// Sent as JSON.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<Value>,
+    /// Sent as NDJSON, one value per line, to a route with `lines`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<Vec<Value>>,
+    /// Sent as these exact bytes, for a body that is not JSON; set its `content-type` header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_base64: Option<String>,
     /// Signs in as this subject (the `dev:<subject>` token `blokctl dev` takes).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<String>,
@@ -304,8 +311,9 @@ fn build_request(route: &(String, String), req: &TestRequest) -> Result<Request<
         builder = builder.header("authorization", format!("Bearer dev:{subject}"));
     }
     let named = |name: &str| req.headers.keys().any(|k| k.eq_ignore_ascii_case(name));
-    if req.body.is_some() && !named("content-type") {
-        builder = builder.header("content-type", "application/json");
+    let (kind, body) = test_body(req)?;
+    if let Some(kind) = kind.filter(|_| !named("content-type")) {
+        builder = builder.header("content-type", kind);
     }
     for (name, value) in &req.headers {
         builder = builder.header(name.as_str(), value.as_str());
@@ -314,11 +322,26 @@ fn build_request(route: &(String, String), req: &TestRequest) -> Result<Request<
     // `${request.ip}`, and a case's `x-forwarded-for` names another address.
     let peer = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
     builder = builder.extension(axum::extract::ConnectInfo(peer));
-    let body = req
-        .body
-        .as_ref()
-        .map_or_else(Body::empty, |b| Body::from(b.to_string()));
     builder.body(body).map_err(|e| format!("bad request: {e}"))
+}
+
+/// The case's body and the content type it is sent as.
+fn test_body(req: &TestRequest) -> Result<(Option<&'static str>, Body), String> {
+    match (&req.body, &req.lines, &req.raw_base64) {
+        (None, None, None) => Ok((None, Body::empty())),
+        (Some(json), None, None) => Ok((Some("application/json"), Body::from(json.to_string()))),
+        (None, Some(lines), None) => {
+            let text: Vec<String> = lines.iter().map(|line| format!("{line}\n")).collect();
+            Ok((Some("application/x-ndjson"), Body::from(text.concat())))
+        }
+        (None, None, Some(raw)) => {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(raw)
+                .map_err(|e| format!("\"rawBase64\" is not base64: {e}"))?;
+            Ok((Some("application/octet-stream"), Body::from(bytes)))
+        }
+        _ => Err("a request has one of \"body\", \"lines\" and \"rawBase64\"".to_owned()),
+    }
 }
 
 /// Percent-encodes a query key or value.

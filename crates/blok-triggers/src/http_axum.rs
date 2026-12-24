@@ -3,21 +3,28 @@
 use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use std::time::Duration;
 
-use axum::body::Bytes;
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, State};
-use axum::http::header::{CONTENT_TYPE, HeaderName, HeaderValue as AxumHeaderValue};
+use async_trait::async_trait;
+use axum::body::{Body, BodyDataStream, Bytes};
+use axum::extract::{ConnectInfo, Path, Query, State};
+use axum::http::header::{
+    CONTENT_LENGTH, CONTENT_TYPE, HeaderName, HeaderValue as AxumHeaderValue,
+};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, delete, get, patch, post, put};
 use axum::{Json, Router};
-use blok_domain::HttpMethod;
+use blok_domain::{HttpMethod, MAX_BODY_BYTES};
 use blok_engine::{Clock, Engine, Logger, NoopLogger, RunJournal, SystemClock};
 use blok_http::{
-    AnswerOptions, Authenticator, HeaderValue, HttpBinding, HttpRequest, IdempotencyKeys, Inertia,
-    answer, client_addr, join_forwarded_for, parse_multipart_form_data, rate_limit_key,
+    AnswerOptions, Authenticator, BodySource, HeaderValue, HttpAnswer, HttpBinding, HttpRequest,
+    IdempotencyKeys, Inertia, answer, client_addr, join_forwarded_for, parse_multipart_form_data,
+    rate_limit_key, shape_error, too_large,
 };
-use serde_json::{Map, Value};
+use bytes::BytesMut;
+use futures::StreamExt;
+use serde_json::{Map, Value, json};
 
 /// Configuration injected into the Axum HTTP adapter (DIP — zero globals).
 #[derive(Clone)]
@@ -118,7 +125,7 @@ pub fn build_http_router(
             router = mount(router, &clean_path, method, state);
         }
     }
-    router.layer(DefaultBodyLimit::max(10 * 1024 * 1024))
+    router
 }
 
 /// Adds one route, with and without a trailing slash.
@@ -160,8 +167,12 @@ async fn handle_request(
     params: Option<Path<Vec<(String, String)>>>,
     Query(query_pairs): Query<Vec<(String, String)>>,
     headers: HeaderMap,
-    raw_body: Bytes,
+    body: Body,
 ) -> Response {
+    let (raw_body, lines) = match take_body(&state.binding, &headers, body).await {
+        Ok(taken) => taken,
+        Err(refused) => return into_response(shape_error(&state.binding, refused)),
+    };
     let req_headers = build_headers_map(&headers);
     let content_type = headers
         .get(axum::http::header::CONTENT_TYPE)
@@ -176,7 +187,8 @@ async fn handle_request(
     };
     let caller = caller_addr(peer.as_ref(), &headers);
     let options = AnswerOptions {
-        raw: Some(raw_body.to_vec()),
+        raw: lines.is_none().then(|| raw_body.to_vec()),
+        lines,
         clock: Arc::clone(&state.config.clock),
         log: Arc::clone(&state.config.log),
         log_refusals: state.config.log_refusals,
@@ -195,6 +207,15 @@ async fn handle_request(
         inertia: state.config.inertia.clone(),
     };
     let ans = answer(&state.binding, &state.engine, &request, &options).await;
+    if let Some(lines) = options.lines
+        && ans.status >= 400
+    {
+        drain(lines.into_inner()).await;
+    }
+    into_response(ans)
+}
+
+fn into_response(ans: HttpAnswer) -> Response {
     let status = StatusCode::from_u16(ans.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let mut out_headers = HeaderMap::new();
     for (k, v) in ans.headers {
@@ -219,6 +240,74 @@ async fn handle_request(
         }
         Err(_) => (status, out_headers, Json(ans.body)).into_response(),
     }
+}
+
+/// The body as it arrives, for a route with `lines`.
+type Arriving = tokio::sync::Mutex<Box<dyn BodySource>>;
+
+/// The whole body, at most the route's limit; or, for a route with `lines`, the body still to be
+/// read.
+async fn take_body(
+    binding: &HttpBinding,
+    headers: &HeaderMap,
+    body: Body,
+) -> Result<(Bytes, Option<Arriving>), HttpAnswer> {
+    if binding.lines.is_some() {
+        let source: Box<dyn BodySource> = Box::new(Chunks(body.into_data_stream()));
+        return Ok((Bytes::new(), Some(Arriving::new(source))));
+    }
+    let max = binding.max_body_bytes.unwrap_or(MAX_BODY_BYTES);
+    let declared = headers
+        .get(CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+    let mut source = Chunks(body.into_data_stream());
+    let mut whole = BytesMut::new();
+    let mut fits = declared.is_none_or(|bytes| bytes <= max);
+    while fits && let Some(next) = StreamExt::next(&mut source.0).await {
+        let bytes = next.map_err(|err| broken_off(&err))?;
+        fits = (whole.len() + bytes.len()) as u64 <= max;
+        whole.extend_from_slice(&bytes);
+    }
+    if fits {
+        return Ok((whole.freeze(), None));
+    }
+    drop(whole);
+    drain(Box::new(source)).await;
+    Err(too_large(max))
+}
+
+fn broken_off(err: &axum::Error) -> HttpAnswer {
+    let message = format!("The body broke off before its end: {err}.");
+    HttpAnswer::json(
+        400,
+        json!({ "error": "invalid_request", "message": message }),
+    )
+}
+
+struct Chunks(BodyDataStream);
+
+#[async_trait]
+impl BodySource for Chunks {
+    async fn next(&mut self) -> Option<Result<Vec<u8>, String>> {
+        let chunk = StreamExt::next(&mut self.0).await?;
+        Some(chunk.map(|b| b.to_vec()).map_err(|e| e.to_string()))
+    }
+}
+
+/// Reads on a little after an early refusal: a connection closed on bytes nobody read is reset, and
+/// the sender would see that instead of the answer.
+async fn drain(mut source: Box<dyn BodySource>) {
+    const MOST: usize = 16 * 1024 * 1024;
+    let _ = tokio::time::timeout(Duration::from_secs(1), async {
+        let mut read = 0;
+        while let Some(Ok(bytes)) = source.next().await {
+            read += bytes.len();
+            if read > MOST {
+                break;
+            }
+        }
+    })
+    .await;
 }
 
 fn parse_body(content_type: &str, raw: &[u8]) -> Value {

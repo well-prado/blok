@@ -197,6 +197,8 @@ pub(crate) async fn limit(
             "message": format!("Too many requests. Try again in {seconds} s."),
         }),
         raw_body: None,
+        from_app: false,
+        cause: None,
     })
 }
 

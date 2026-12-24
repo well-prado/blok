@@ -275,9 +275,19 @@ sets `err.retryAfterMs` / `err.retry_after_ms` on a retryable error. `release_ru
 `next_at_ms` to that time when it is later than the backoff, up to a day. A queue job whose run was released
 with a wait goes back with `run_after_ms`, and a stream record waits at least as long.
 
-- Not done: compiled-language handlers (Go, Rust, Java...) cannot set the wait yet, and a `Retry-After` given
-  as a date is left to the backoff.
+- Done since (BLOK-266): every handler language sets the wait (ADR 0019), and a `Retry-After` given as a date
+  counts from the answer's own `Date`.
 - Residual, by design: a wait longer than a day is cut to a day; each try still counts toward the attempts.
+
+*One generation, one pass (BLOK-267, 2026-12-24):* everything above counts by generation, and `start_run` moves
+the generation only when the lease is free. A run its caller starts again (a queue job, a stream record) was held
+under the engine's name, so a delivery that stopped without giving the run back (its job's claim was lost, which
+drops the call mid-step, or the journal refused `release_run`) left a live lease the same engine's next delivery
+walked into: same generation, whose second `started` is not written (the events' key) and which reads
+`stepStarts` 1 in generation 1. A send that went out was repeated. Such a run is now held under a name of its
+delivery alone, so that next delivery gets `lease_lost` like one on another replica, keeps its claim, and takes
+the run as a new generation once the lease runs out (30 s by default). A claimed run is untouched: the claim
+moves its generation before it runs. The TLA+ model always assumed a new pass is a new generation.
 
 *`http/request@1` and "nothing was done" (BLOK-263, 2026-12-24):* since BLOK-259 `http_busy` and
 `http_unreachable` let a POST without `idempotencyHeader` go out again, so both must be certain. Two were not:
