@@ -10,7 +10,7 @@ use blok_domain::{
     ErrorCategory, Lookup, NodeContract, NodeShape, Principal, Scope, Span, Step, UnitKind,
     WaitEntry, Workflow, WorkflowShape, check_workflows, coerce_request, dig_json, eval_condition,
     normalize_json_in_place, parse_duration_ms, parse_rfc3339_ms, recheck_workflows, render_json,
-    render_string, required_paths, validate_and_apply_defaults,
+    render_string, render_with_nulls, required_paths, validate_and_apply_defaults,
 };
 use futures::future::join_all;
 use serde_json::{Map, Value, json};
@@ -387,6 +387,8 @@ impl EngineBuilder {
     }
 
     pub fn build(mut self) -> Result<(Engine, BTreeMap<String, WorkflowShape>), Vec<String>> {
+        let headers = credential_headers(&self.workflows);
+        (self.redactor, self.never_store) = hiding(&self.redactor, &self.never_store, &headers);
         self.log = Arc::new(RedactingLogger::new(self.log, Arc::clone(&self.redactor)));
         let (queries, templates, mut problems) =
             parse_named_files(&self.workflows, &self.queries, &self.templates);
@@ -459,6 +461,28 @@ impl EngineBuilder {
 
 /// How long after a worker's death the stop signal that caused it may arrive.
 const STOP_FOLLOWS: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// The request headers the workflows take a credential in (`auth.header`).
+fn credential_headers(workflows: &[(String, Workflow)]) -> BTreeSet<String> {
+    let headers = workflows.iter().flat_map(|(_, wf)| wf.credential_headers());
+    headers.cloned().collect()
+}
+
+/// What observers never see and what no run stores, with `headers` in both.
+fn hiding(
+    redactor: &Arc<Redactor>,
+    never_store: &Arc<[String]>,
+    headers: &BTreeSet<String>,
+) -> (Arc<Redactor>, Arc<[String]>) {
+    if headers.is_empty() {
+        return (Arc::clone(redactor), Arc::clone(never_store));
+    }
+    let stored: BTreeSet<&String> = never_store.iter().chain(headers).collect();
+    (
+        Arc::new(redactor.also(headers)),
+        stored.into_iter().cloned().collect(),
+    )
+}
 
 /// Immutable, thread-safe Blok execution engine.
 pub struct Engine {
@@ -618,6 +642,8 @@ impl Engine {
         if !problems.is_empty() {
             return Err(problems);
         }
+        let headers = credential_headers(&workflows);
+        let (redactor, never_store) = hiding(&self.redactor, &self.never_store, &headers);
         let plans = self.plans_after(workflows, &recheck.rechecked, &recheck.shapes);
         let engine = Self {
             nodes: self.nodes.clone(),
@@ -639,8 +665,8 @@ impl Engine {
             layers: self.layers.clone(),
             worker: next_worker_id(),
             run_lease_ms: self.run_lease_ms,
-            redactor: Arc::clone(&self.redactor),
-            never_store: Arc::clone(&self.never_store),
+            redactor,
+            never_store,
             queries: Arc::clone(&self.queries),
             templates: Arc::clone(&self.templates),
             built_requests: Arc::clone(&self.built_requests),
@@ -1495,7 +1521,14 @@ impl Engine {
             _ => None,
         };
         let output = if let Some(result_tpl) = &wf.workflow.result {
-            match render_json(result_tpl, &scope, &wf.id)? {
+            let nulls = wf.workflow.response.as_ref();
+            let nulls = http.is_some() && nulls.is_some_and(|r| r.absent_as_null);
+            let render = if nulls {
+                render_with_nulls
+            } else {
+                render_json
+            };
+            match render(result_tpl, &scope, &wf.id)? {
                 Lookup::Present(mut v) => {
                     normalize_json_in_place(&mut v);
                     v

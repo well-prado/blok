@@ -6,7 +6,7 @@
 //!   instead of `202 {"status": "retrying"}`.
 #![allow(clippy::unwrap_used)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -66,6 +66,33 @@ fn seen(id: &str, effects: &str, fail_first: u32) -> Arc<Recorder> {
         fail_first,
         seen: Mutex::new(Vec::new()),
     })
+}
+
+/// `keys/verify@1`: every credential is `worker`.
+struct Keys(NodeContract);
+
+impl Keys {
+    fn new() -> Self {
+        let contract = json!({
+            "id": "keys/verify@1",
+            "input": { "type": "object", "additionalProperties": false, "required": ["credential"],
+                "properties": { "credential": { "type": "string" } } },
+            "output": { "type": "object", "additionalProperties": false, "required": ["subject"],
+                "properties": { "subject": { "type": "string" } } }
+        });
+        Self(serde_json::from_value(contract).unwrap())
+    }
+}
+
+#[async_trait]
+impl NodeHandler for Keys {
+    fn contract(&self) -> &NodeContract {
+        &self.0
+    }
+
+    async fn run(&self, _input: Value, _ctx: &NodeContext) -> Result<Value, BlokError> {
+        Ok(json!({ "subject": "worker" }))
+    }
 }
 
 fn callback(token_step: &Value) -> Workflow {
@@ -181,6 +208,51 @@ async fn a_header_never_stored_is_not_in_an_open_run() {
     // The first attempt had the card; the retry reads the placeholder, never the card.
     let seen = token.seen.lock().unwrap().clone();
     assert_eq!(seen, vec![json!(CARD), json!(REDACTED)]);
+}
+
+/// BLOK-303: a key in the header `auth.header` names is in no stored run, open or ended, with
+/// nothing about it in the project.
+#[tokio::test]
+async fn the_key_of_auth_header_is_not_in_an_open_run() {
+    const KEY: &str = "worker-main-7f3a";
+    let store = Arc::new(MemoryStore::new());
+    let id = "workflows/callback@1";
+    let open = callback(&json!({ "name": "token", "node": "oidc/token@1",
+                              "inputs": { "state": "${request.headers.x-worker}" } }));
+    let mut wf = serde_json::to_value(&open).unwrap();
+    wf["trigger"]["http"]["auth"] =
+        json!({ "mode": "required", "verify": "keys/verify@1", "header": "X-Worker" });
+    let wf: Workflow = serde_json::from_value(wf).unwrap();
+    let built = |wf: &Workflow| {
+        EngineBuilder::new()
+            .node(seen("oidc/check-state@1", "db", 0))
+            .node(seen("oidc/token@1", "http", 1))
+            .node(Arc::new(Keys::new()))
+            .workflow(id, wf.clone())
+            .journal(Arc::clone(&store) as Arc<dyn RunJournal>)
+            .build()
+            .unwrap()
+    };
+    let (engine, _) = built(&wf);
+    // `dev` reloads a workflow that just got its header.
+    let (before, shapes) = built(&open);
+    let changed = BTreeSet::from([id.to_owned()]);
+    let (reloaded, _) = before
+        .with_workflows(vec![(id.to_owned(), wf.clone())], &changed, &shapes)
+        .unwrap();
+    let binding = http_binding(id, &wf, &BTreeMap::new()).unwrap().unwrap();
+    let mut request = request();
+    let value = HeaderValue::Single(KEY.to_owned());
+    request.headers.insert("x-worker".to_owned(), value);
+
+    for engine in [Arc::new(engine), Arc::new(reloaded)] {
+        let first = answer(&binding, &engine, &request, &AnswerOptions::default()).await;
+        assert_eq!(first.status, 202, "{}", first.body);
+        let run_id = first.body["runId"].as_str().unwrap().to_owned();
+        let stored = store.get_run(&run_id).await.unwrap().unwrap().input;
+        assert!(!stored.to_string().contains(KEY), "{stored}");
+        assert_eq!(stored["headers"]["x-worker"], REDACTED);
+    }
 }
 
 #[tokio::test]

@@ -581,6 +581,39 @@ pub fn render_json(value: &Value, scope: &Scope, workflow_id: &str) -> Result<Lo
     }
 }
 
+/// `render_json` for the `result` of a route with `response.absentAsNull`: a key whose placeholder
+/// reads nothing is null instead of left out (BLOK-283).
+pub fn render_with_nulls(
+    value: &Value,
+    scope: &Scope,
+    workflow_id: &str,
+) -> Result<Lookup, BlokError> {
+    match value {
+        Value::Object(map) => {
+            let mut out = Map::new();
+            for (key, entry) in map {
+                let val = match render_with_nulls(entry, scope, workflow_id)? {
+                    Lookup::Present(val) => val,
+                    Lookup::Absent => Value::Null,
+                };
+                out.insert(key.clone(), val);
+            }
+            Ok(Lookup::Present(Value::Object(out)))
+        }
+        Value::Array(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                match render_with_nulls(item, scope, workflow_id)? {
+                    Lookup::Present(val) => out.push(val),
+                    Lookup::Absent => out.push(Value::Null),
+                }
+            }
+            Ok(Lookup::Present(Value::Array(out)))
+        }
+        other => render_json(other, scope, workflow_id),
+    }
+}
+
 /// Evaluates a condition string against `scope` following `PATTERN.md` rules.
 pub fn eval_condition(text: &str, scope: &Scope, workflow_id: &str) -> Result<bool, BlokError> {
     let parsed = parse_condition(text).map_err(|msg| BlokError::workflow_if(msg, workflow_id))?;
@@ -812,6 +845,25 @@ mod tests {
         }
         // Only `auth`: a field of another null value is still a wrong reference.
         assert!(read_path(&path("order.id"), &scope, "wf").is_err());
+    }
+
+    #[test]
+    fn a_key_that_reads_nothing_is_left_out_or_null_as_asked() {
+        let mut scope = Scope::new();
+        scope.set("made", json!({ "rows": [], "note": null }));
+        scope.skip("later");
+        let result = json!({ "token": "${made.rows.0}", "in": { "a": "${made.rows.1}" },
+            "gone": "${made.name}", "later": "${later.rows.0}", "all": "${made.rows}" });
+        let want =
+            json!({ "token": null, "in": { "a": null }, "gone": null, "later": null, "all": [] });
+        let got = render_with_nulls(&result, &scope, "wf");
+        assert_eq!(got.unwrap(), Lookup::Present(want));
+        // A step's input still leaves it out, so the node's default applies.
+        let input = render_json(&result, &scope, "wf");
+        assert_eq!(
+            input.unwrap(),
+            Lookup::Present(json!({ "in": {}, "all": [] }))
+        );
     }
 
     #[test]

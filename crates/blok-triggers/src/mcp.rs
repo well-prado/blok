@@ -19,7 +19,7 @@ use blok_domain::{
 use blok_engine::{CODE_RUN_KEY_BUSY, CODE_RUN_RETRYING, CallOptions, Clock, Engine, SystemClock};
 use blok_http::{
     Authenticator, CredentialError, HeaderValue, HttpRequest, RateLimiter, build_request_payload,
-    verify_credential,
+    header_credential, verify_credential,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -305,8 +305,8 @@ impl McpServer {
             return Ok(None);
         }
         let mut principal = match &self.config.authenticator {
-            Some(auth) => auth.authenticate(req).await,
-            None => None,
+            Some(auth) if header_credential(policy, req).is_none() => auth.authenticate(req).await,
+            _ => None,
         };
         if principal.is_none() {
             principal = verify_credential(policy, &self.engine, req)

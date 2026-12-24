@@ -352,3 +352,44 @@ async fn a_check_reads_its_secret_from_a_bound_connection() {
     assert_eq!(app.tool(Some("other"), IP).await, Err(-32001));
     assert_eq!(app.runs(), 2);
 }
+
+/// BLOK-303: the key comes in a header of the client's own, which signs the request in alone; a
+/// request without it still goes by its Bearer token.
+#[tokio::test]
+async fn a_key_in_its_own_header_is_the_caller() {
+    let store = memory().await;
+    let auth = json!({ "mode": "required", "verify": "keys/verify@1", "header": "X-Api-Key" });
+    let app = server(&store, true, &auth, None);
+    let get = async |bearer: Option<&str>, key: &str| {
+        let req = Request::builder()
+            .method("GET")
+            .uri("/who")
+            .header("x-api-key", key);
+        send(&app.http, req, bearer, IP, Body::empty()).await
+    };
+    let tool = async |key: &str| {
+        let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "who", "arguments": {} } });
+        let req = Request::builder()
+            .method("POST")
+            .uri("/mcp")
+            .header("content-type", "application/json")
+            .header("x-api-key", key);
+        let body = Body::from(body.to_string());
+        send(&app.mcp, req, None, IP, body).await.1.to_string()
+    };
+
+    let (status, body) = get(None, "hpk_alice").await;
+    assert_eq!((status, &body["who"]), (StatusCode::OK, &json!("alice")));
+    assert!(tool("hpk_alice").await.contains("alice"));
+    // Both: the header is the caller, right or wrong.
+    assert_eq!(get(Some("hpk_bob"), "hpk_alice").await.1["who"], "alice");
+    let refused = get(Some("hpk_bob"), "stolen").await;
+    assert_eq!(refused.0, StatusCode::UNAUTHORIZED);
+    assert!(!refused.1.to_string().contains("stolen"), "{}", refused.1);
+    assert!(tool("stolen").await.contains("-32001"));
+    // Without the header, the Bearer token, or nobody.
+    assert_eq!(app.get(Some("hpk_bob"), IP).await.1["who"], "bob");
+    assert_eq!(app.get(None, IP).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(app.runs(), 4);
+}

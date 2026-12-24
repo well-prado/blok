@@ -251,3 +251,38 @@ async fn a_null_and_a_text_take_the_columns_type_when_dsn_configured() {
     let drop = st(&format!("DROP TABLE {t}"), json!([]));
     store.run(&[drop]).await.unwrap();
 }
+
+#[tokio::test]
+async fn a_with_that_writes_returns_the_columns_the_driver_refuses_when_dsn_configured() {
+    let Ok(dsn) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let store = SqlStore::connect(&dsn).await.unwrap();
+    let t = format!("pg_with_{}", std::process::id());
+    let ddl = format!("CREATE TABLE {t} (id integer PRIMARY KEY, doc jsonb, at timestamptz)");
+    store.run(&[st(&ddl, json!([]))]).await.unwrap();
+    // The write is in the WITH and the statement reads what it returned.
+    let sql = format!(
+        "-- adds one\nWITH added AS (INSERT INTO {t} VALUES ($1, '{{\"n\": 1}}', '2026-12-24 10:00Z') \
+         RETURNING *) -- the new row\nSELECT id, doc, at FROM added"
+    );
+    let want = json!({ "id": 1, "doc": { "n": 1 }, "at": "2026-12-24T10:00:00+00:00" });
+    let out = store.run(&[st(&sql, json!([1]))]).await.unwrap();
+    assert_eq!(json!(out[0].rows), json!([want]));
+    // A write in the WITH, a recursive one, and a write after it.
+    let sql = format!(
+        "WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i + 1 FROM n WHERE i < 4), \
+         gone AS (DELETE FROM {t} RETURNING doc) \
+         INSERT INTO {t} (id, doc) SELECT i, (SELECT doc FROM gone) FROM n RETURNING id, doc;"
+    );
+    let out = store.run(&[st(&sql, json!([]))]).await.unwrap();
+    let want: Vec<Value> = (2..5)
+        .map(|id| json!({ "id": id, "doc": { "n": 1 } }))
+        .collect();
+    assert_eq!(json!(out[0].rows), json!(want));
+    let left = format!("SELECT count(*) AS n FROM {t}");
+    let out = store.run(&[st(&left, json!([]))]).await.unwrap();
+    assert_eq!(json!(out[0].rows), json!([{ "n": 3 }]));
+    let drop = format!("DROP TABLE {t}");
+    store.run(&[st(&drop, json!([]))]).await.unwrap();
+}

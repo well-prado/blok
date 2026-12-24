@@ -160,6 +160,22 @@ and name it on the route:
 - A route that needs no check names an `open` rule, and its text says why. Reading `blok.json` then
   shows every reason a route of the app is not checked.
 
+### Callers with an API key
+
+A program that calls your app has a key, not a session. Write a node that looks the key up, and name it in the route's
+`auth`:
+
+```json
+"auth": { "mode": "required", "verify": "keys/verify@1", "header": "x-api-key" }
+```
+
+- The node gets `{ "credential": "<the key>" }`, may only read, and returns `{ "subject": ".." }`, which is `${auth}` in the
+  workflow. An error it declares answers 401, and nothing runs.
+- `header` is the header the key comes in. A request that carries it signs in by it alone, even beside a session. Without
+  `header`, and on a request that does not carry it, the key is the Bearer token.
+- BLOK hides that header's value from logs, Studio and stored runs. A step that reads it after a retry or a `wait` gets
+  `"[REDACTED]"`.
+
 ## Tokens in development and production
 
 - **`blokctl dev`** accepts `Bearer dev:<user id>` for any user, with the roles
@@ -188,6 +204,37 @@ On a page app, a visitor who is not signed in goes to blok.json `inertia.login`.
 send a session, the sign-in page reads why it was refused in `flash.session`: `expired`, or
 `refused` when it can never work (signed with another key, another issuer). Renew by yourself
 only on `expired`; on `refused` show the form.
+
+### Back to the page they asked for
+
+The sign-in page gets the path the visitor asked for in its query, as `returnTo`
+(`/login?returnTo=/orders/7%3Ftab%3Ditems`). It is always a path of this site. It is missing for `/`, and for anything but a GET.
+Carry it through the form and end there:
+
+```json
+{
+  "trigger": { "http": { "method": "GET", "path": "/login" } },
+  "steps": [{ "name": "props", "node": "data/map@1", "inputs": { "returnTo": "${request.query.returnTo}" } }],
+  "result": "${props}",
+  "response": { "page": "Auth/Login" }
+}
+```
+
+```json
+"body": {
+  "type": "object",
+  "properties": { "returnTo": { "type": "string", "default": "/app", "pattern": "^/([^/\\\\].*)?$" } }
+},
+"response": { "redirect": "${request.body.returnTo}" }
+```
+
+- The page puts `returnTo` in a hidden field of the form, and in its link to the sign-up page. The apps of
+  `blokctl new --blueprint saas` and `internal-tool` come this way.
+- `default` is where a visitor who asked for nothing goes. A `redirect` to another site is refused with 400,
+  so a forged `returnTo` leads nowhere.
+- **Signing in by e-mail link:** the visitor comes back in a new page, maybe in another browser. Put the path in the link
+  you send (`https://app.example/login/verify?code=${code.value}&returnTo=...`, built with `url/build@1`, which escapes it). The route behind it
+  opens the session and ends with `"redirect": "${request.query.returnTo}"`, with the same `default` in its trigger's `"query"` schema.
 
 A sign-in page that renews and goes back anyway cannot go on for ever: after 5 trips, each within
 10 seconds of the last, the page answers 401 `sign_in_loop` with a link to the sign-in page (your

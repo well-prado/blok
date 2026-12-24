@@ -142,6 +142,9 @@ fn title_of(page: &str) -> &'static str {
     }
 }
 
+/// The page a visitor asked for before signing in (`returnTo`): a path on this site.
+const LOCAL_PATH: &str = r"^/([^/\\].*)?$";
+
 fn session_cookie(value: &str, max_age: i64) -> Value {
     json!({ SESSION_COOKIE: { "value": value, "maxAge": max_age } })
 }
@@ -155,7 +158,9 @@ fn auth_files(home: &str, blueprint: &str) -> Vec<(String, String)> {
             format!("PageAuth{page}"),
             format!("Shows the {slug} page (blueprint {blueprint})."),
             http(page_http("GET", path, false, json!({}))),
-            vec![props_step(json!({ "title": title_of(page) }))],
+            vec![props_step(
+                json!({ "title": title_of(page), "returnTo": "${request.query.returnTo}" }),
+            )],
             Some(json!("${props}")),
             json!({ "page": format!("Auth/{page}") }),
         );
@@ -193,7 +198,8 @@ fn credentials_post(path: &str, signup: bool, home: &str, page: &str, blueprint:
         "properties": {
             "email": { "type": "string", "format": "email" },
             "password": { "type": "string", "minLength": min },
-            "totpCode": { "type": ["string", "null"] }
+            "totpCode": { "type": ["string", "null"] },
+            "returnTo": { "type": "string", "default": home, "pattern": LOCAL_PATH }
         }
     });
     trigger["rateLimit"] = json!({ "limit": 10, "per": "1m", "by": "ip" });
@@ -208,7 +214,7 @@ fn credentials_post(path: &str, signup: bool, home: &str, page: &str, blueprint:
         http(trigger),
         vec![credentials_step(signup)],
         None,
-        json!({ "redirect": home, "cookies": session_cookie("${session.token}", SESSION_SECONDS) }),
+        json!({ "redirect": "${request.body.returnTo}", "cookies": session_cookie("${session.token}", SESSION_SECONDS) }),
     )
 }
 
@@ -472,8 +478,9 @@ fn credentials_tsx(path: &str, signup: bool) -> String {
 // Made by the blueprint: posts to {path} (workflows/v1/auth/page-{slug}-post), which sets the
 // blok_session cookie and goes on; a failed form comes back with `errors.<field>`. A user with
 // two-factor sign-in on (@blok/auth POST /auth/totp/enroll, then /auth/totp/confirm) comes back
-// with `errors.totpCode`, and the form then asks for the authenticator code too.
-export default function {page}({{ title, errors }}: BlokPages["Auth/{page}"]) {{
+// with `errors.totpCode`, and the form then asks for the authenticator code too. `returnTo` is the
+// page the visitor asked for before the server sent them here to sign in.
+export default function {page}({{ title, returnTo, errors }}: BlokPages["Auth/{page}"]) {{
   // Why the server turned away the session this browser had: "expired" or "refused".
   const {{ flash }} = usePage() as unknown as {{ flash?: {{ session?: string }} }};
   return (
@@ -483,6 +490,7 @@ export default function {page}({{ title, errors }}: BlokPages["Auth/{page}"]) {{
       <Form action="{path}" method="post">
         {{({{ processing }}) => (
           <>
+            {{returnTo && <input type="hidden" name="returnTo" value={{returnTo}} />}}
             <label>
               Email
               <input id="email" name="email" type="email" autoComplete="email" required />
@@ -506,7 +514,7 @@ export default function {page}({{ title, errors }}: BlokPages["Auth/{page}"]) {{
           </>
         )}}
       </Form>
-      <Link href="{other}">{other_label}</Link>
+      <Link href={{returnTo ? `{other}?returnTo=${{encodeURIComponent(returnTo)}}` : "{other}"}}>{other_label}</Link>
     </main>
   );
 }}
@@ -734,7 +742,12 @@ mod tests {
             serde_json::from_str(text).expect("json")
         };
         let login = find("page-login-post.json");
-        assert_eq!(login["response"]["redirect"], json!("/app/records"));
+        assert_eq!(
+            login["response"]["redirect"],
+            json!("${request.body.returnTo}")
+        );
+        let back = &login["trigger"]["http"]["body"]["properties"]["returnTo"];
+        assert_eq!(back["default"], json!("/app/records"));
         assert_eq!(
             login["response"]["cookies"]["blok_session"]["value"],
             json!("${session.token}")

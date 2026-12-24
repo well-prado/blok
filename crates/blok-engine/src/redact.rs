@@ -64,13 +64,21 @@ impl Redactor {
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
+        let names = DEFAULT_REDACT_KEYS.iter().map(|name| normalize(name));
+        let names = names.collect();
+        Self { names }.also(extra)
+    }
+
+    /// This redactor, which hides `extra` too.
+    #[must_use]
+    pub fn also<I, S>(&self, extra: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
         let extra = extra.into_iter().map(|name| normalize(name.as_ref()));
-        let mut names: Vec<String> = DEFAULT_REDACT_KEYS
-            .iter()
-            .map(|name| normalize(name))
-            .chain(extra)
-            .filter(|name| !name.is_empty())
-            .collect();
+        let mut names = self.names.clone();
+        names.extend(extra.filter(|name| !name.is_empty()));
         names.sort_unstable();
         names.dedup();
         Self { names }

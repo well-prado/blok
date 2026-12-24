@@ -138,6 +138,7 @@ pub(crate) fn auth() -> Value {
                 "node": string("The node's id."),
                 "connect": map_of(json!({ "type": "string" }), "The node's connection handles to the project's connections, as a step's connect.")
             }), &["node"])], "description": "A node that checks the app's own credentials (API keys): called with { credential }, the request's Bearer token, when the host's sign-in does not know it. Its output { subject, tenantId?, roles?, scopes?, claims? } is ${auth}, and rateLimit and idempotency count by that subject; an error it declares answers 401 before any run. Its effects may only read (db.read, db.touch, kv.read, http.read, network.read). One that reads a secret is { \"node\": \"keys/verify@1\", \"connect\": { \"key\": \"signing\" } }." },
+            "header": string("The request header auth.verify's credential comes in (x-api-key), for clients that send no Authorization. A request that carries it signs in by it alone; one without it signs in as usual. No run, log or Studio page shows its value."),
             "access": string("The rule of blok.json access the caller must pass (ADR 0060). It runs as the workflow's first step, before anything else, and its output reads as ${access.<field>}. In a project with access rules every http route and MCP tool names one.")
         }),
         &[],
@@ -186,6 +187,7 @@ pub(crate) fn response_props() -> Value {
         "encryptHistory": boolean("Inertia encrypts this page in the browser's history (over blok.json inertia.encryptHistory)."),
         "status": string("A template of the answer's status (${found.status}), 200 to 599, over the trigger's status; one that renders to nothing leaves the trigger's."),
         "wait": string("On a route with live.as answer: a condition, as a step's if, that is true while there is nothing to answer yet (${found.rows.0} == null). The workflow then looks again when a channel speaks; once the timeout is up its answer is sent as it is."),
+        "absentAsNull": boolean("A key of result that reads nothing (${found.rows.0} of an empty list, a field that is not there, a skipped step) is answered as null instead of left out. Not on a page."),
         "clearHistory": boolean("The client drops its encrypted history (a logout): on this page, or with redirect or location, on the next one."),
         "headers": map_of(templates, "Header name to a ${} template; one that renders to nothing sends no header. blok.json defaults.response.headers adds the names a route does not set."),
         "cookies": map_of(cookie(), "Cookie name to the cookie to set.")

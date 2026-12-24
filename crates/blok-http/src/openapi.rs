@@ -13,7 +13,7 @@ pub fn openapi_document(
     shapes: &BTreeMap<String, WorkflowShape>,
 ) -> Value {
     let mut paths = Map::new();
-    let mut has_auth = false;
+    let mut schemes = Map::new();
 
     for (id, wf) in workflows {
         let Some(http) = wf.trigger.as_ref().and_then(|t| t.http.as_ref()) else {
@@ -25,7 +25,14 @@ pub fn openapi_document(
             .as_ref()
             .is_some_and(|a| a.mode == AuthMode::Required);
         if requires_auth {
-            has_auth = true;
+            schemes.insert(
+                "bearerAuth".to_owned(),
+                json!({ "type": "http", "scheme": "bearer" }),
+            );
+            if let Some(header) = http.auth.as_ref().and_then(|a| a.header.as_ref()) {
+                let scheme = json!({ "type": "apiKey", "in": "header", "name": header });
+                schemes.insert(header_scheme(header), scheme);
+            }
         }
 
         let op = build_operation(id, wf, http, shape, requires_auth);
@@ -49,17 +56,28 @@ pub fn openapi_document(
         "info": { "title": title, "version": version },
         "paths": paths,
     });
-    if has_auth && let Value::Object(root) = &mut doc {
+    if !schemes.is_empty()
+        && let Value::Object(root) = &mut doc
+    {
         root.insert(
             "components".to_owned(),
-            json!({
-                "securitySchemes": {
-                    "bearerAuth": { "type": "http", "scheme": "bearer" }
-                }
-            }),
+            json!({ "securitySchemes": schemes }),
         );
     }
     doc
+}
+
+/// The name in `securitySchemes` of the credential that comes in `header`: a component's name takes
+/// fewer characters than a header's.
+fn header_scheme(header: &str) -> String {
+    let plain = |c: char| {
+        if c.is_ascii_alphanumeric() || c == '-' {
+            c.to_ascii_lowercase()
+        } else {
+            '_'
+        }
+    };
+    format!("header-{}", header.chars().map(plain).collect::<String>())
 }
 
 /// What the route's body is: lines of JSON, or the trigger's own `body` schema, else the shape the
@@ -153,7 +171,13 @@ fn build_operation(
         }
     }
     if requires_auth {
-        op.insert("security".to_owned(), json!([{ "bearerAuth": [] }]));
+        let header = http.auth.as_ref().and_then(|a| a.header.as_ref());
+        let by_header = header.map(|header| json!({ (header_scheme(header)): [] }));
+        let ways: Vec<Value> = by_header
+            .into_iter()
+            .chain([json!({ "bearerAuth": [] })])
+            .collect();
+        op.insert("security".to_owned(), Value::Array(ways));
         responses
             .entry("401".to_owned())
             .or_insert_with(|| json!({ "description": "Unauthenticated" }));

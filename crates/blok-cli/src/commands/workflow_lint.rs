@@ -127,6 +127,8 @@ fn takes_any_body(wf: &Workflow) -> bool {
     );
     writes
         && http.body.is_none()
+        // Its body is lines of JSON, which no `body` schema may describe.
+        && http.lines.is_none()
         && serde_json::to_string(&(&wf.steps, &wf.result, &wf.response))
             .is_ok_and(|text| text.contains("request.body"))
 }
@@ -230,11 +232,19 @@ mod tests {
             "result": "${request.body.id}"
         });
         let open = wf("orders/add", "/d", &open);
+        // A body of lines takes no schema, so there is none to ask for.
+        let lines = json!({
+            "trigger": { "http": { "method": "POST", "path": "/e",
+                "lines": { "run": "workflows/orders/items@1" } } },
+            "result": "${request.body.lines}"
+        });
+        let lines = wf("orders/import", "/e", &lines);
         let found = codes(&[
             ("workflows/orders/list@1".to_owned(), renamed),
             numbered,
             filler,
             open,
+            lines,
         ]);
         let found: Vec<&str> = found.iter().map(|(_, code)| *code).collect();
         assert_eq!(

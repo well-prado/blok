@@ -9,8 +9,10 @@
 //! row the visitor gets an error page with a link to the sign-in page, and the log says why.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::sync::{LazyLock, Mutex, PoisonError};
 
+use blok_domain::response::is_local_path;
 use blok_engine::Logger;
 use serde_json::{Value, json};
 
@@ -22,6 +24,9 @@ pub const CODE_SIGN_IN_LOOP: &str = "sign_in_loop";
 /// Why [`crate::Authenticator::refusal`] refuses a session that is only over: the one reason
 /// that is no sign of a fault.
 pub const REFUSED_EXPIRED: &str = "expired";
+
+/// The query parameter that tells the sign-in page which page was asked for.
+const RETURN_TO: &str = "returnTo";
 
 const TRIPS_COOKIE: &str = "blok_sign_in_trips";
 const TRIPS_ATTRS: &str = "Path=/; HttpOnly; Secure; SameSite=Lax";
@@ -38,10 +43,11 @@ const LOG_EVERY_MS: u64 = 60_000;
 /// `flash.session` (`expired` or `refused`).
 pub(crate) fn to_login(
     request: &HttpRequest,
-    (setup, login, path): (&Inertia, &str, &str),
+    (setup, login, url): (&Inertia, &str, &str),
     refusal: Option<&str>,
     log: &dyn Logger,
 ) -> Result<HttpAnswer, HttpAnswer> {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
     let trips = trips(request);
     if trips >= MAX_TRIPS {
         let why = refusal.unwrap_or("the request carried no session");
@@ -70,7 +76,32 @@ pub(crate) fn to_login(
                 .map(|line| ("Set-Cookie".to_owned(), line)),
         );
     }
-    Ok(redirect(headers, login, request))
+    Ok(redirect(
+        headers,
+        &with_return(login, url, request),
+        request,
+    ))
+}
+
+/// `login` with the page the visitor asked for as `returnTo`, for the sign-in form to send them
+/// back to (BLOK-282). Only a page opened with a GET, on this site: a path like `//host` would
+/// read as another site in the redirect that follows.
+fn with_return(login: &str, url: &str, request: &HttpRequest) -> String {
+    if !request.method.eq_ignore_ascii_case("GET") || url == "/" || !is_local_path(url) {
+        return login.to_owned();
+    }
+    let mut to = login.to_owned();
+    to.push(if login.contains('?') { '&' } else { '?' });
+    to.push_str(RETURN_TO);
+    to.push('=');
+    for byte in url.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~/".contains(&byte) {
+            to.push(char::from(byte));
+        } else {
+            let _ = write!(to, "%{byte:02X}");
+        }
+    }
+    to
 }
 
 /// The 401 that ends a loop. Its count is cleared, so signing in again starts from zero.

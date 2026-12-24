@@ -430,8 +430,7 @@ fn read_as(ty: &PgTypeInfo) -> ReadAs {
 
 /// `sql` as a CTE whose columns are renamed by position (so duplicate and unnamed ones stay
 /// apart), selected back under their own names; `None` when the driver reads every column.
-/// shortcut: a statement whose own `WITH` holds a write cannot be nested and fails in Postgres;
-/// merge it into this `WITH` if one ever needs it.
+/// Its own `WITH` joins that one: Postgres takes a write in a `WITH` at the top level only.
 fn wrap(sql: &str, columns: &[(String, PgTypeInfo)]) -> Option<Wrapped> {
     let read: Vec<ReadAs> = columns.iter().map(|(_, ty)| read_as(ty)).collect();
     if read.iter().all(|r| matches!(r, ReadAs::Native)) {
@@ -455,9 +454,13 @@ fn wrap(sql: &str, columns: &[(String, PgTypeInfo)]) -> Option<Wrapped> {
     }
     let renamed: Vec<String> = (0..columns.len()).map(|at| format!("c{at}")).collect();
     let body = sql.trim_end().trim_end_matches(';').trim_end();
+    let (own, body) = match statement_after_with(body) {
+        Some(at) => (format!("{}\n, ", &body[..at]), &body[at..]),
+        None => ("WITH ".to_owned(), body),
+    };
     Some(Wrapped {
         sql: format!(
-            "WITH blok_wrapped ({}) AS (\n{body}\n) SELECT {} FROM blok_wrapped",
+            "{own}blok_wrapped ({}) AS (\n{body}\n) SELECT {} FROM blok_wrapped",
             renamed.join(", "),
             select.join(", ")
         ),
@@ -465,9 +468,81 @@ fn wrap(sql: &str, columns: &[(String, PgTypeInfo)]) -> Option<Wrapped> {
     })
 }
 
+/// Where the statement after the `WITH` that `sql` starts with begins; `None` when it starts with
+/// none. That is the first verb outside parentheses that is not the name of a query of the `WITH`,
+/// or a parenthesis right after one that closed.
+fn statement_after_with(sql: &str) -> Option<usize> {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let (mut at, mut depth, mut before) = (0, 0_usize, "");
+    let mut inside = false;
+    while let Some(c) = sql[at..].chars().next() {
+        let rest = &sql[at..];
+        let len = if is_word(c) {
+            rest.find(|c| !is_word(c)).unwrap_or(rest.len())
+        } else {
+            quoted_len(rest, before.eq_ignore_ascii_case("e")).max(c.len_utf8())
+        };
+        let token = &rest[..len];
+        if c.is_whitespace() || token.starts_with("--") || token.starts_with("/*") {
+            at += len;
+            continue;
+        }
+        if !inside {
+            if !token.eq_ignore_ascii_case("with") {
+                return None;
+            }
+            inside = true;
+        } else if depth == 0 {
+            let leads = [",", "with", "recursive"];
+            let named = leads.iter().any(|w| before.eq_ignore_ascii_case(w));
+            let verbs = [
+                "select", "insert", "update", "delete", "merge", "values", "table",
+            ];
+            let verb = verbs.iter().any(|w| token.eq_ignore_ascii_case(w));
+            if (verb && !named) || (token == "(" && before == ")") {
+                return Some(at);
+            }
+        }
+        match token {
+            "(" => depth += 1,
+            ")" => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        before = token;
+        at += len;
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
-    use super::cast_params;
+    use super::{cast_params, statement_after_with};
+
+    #[test]
+    fn the_statement_after_a_with_is_found() {
+        for (with, statement) in [
+            ("WITH a AS (SELECT ')' x) ", "SELECT * FROM a"),
+            (
+                "-- select\nwith recursive update (n) as (values (1)), \"select\" AS NOT MATERIALIZED (\n SELECT 1) /* insert */ ",
+                "INSERT INTO t SELECT * FROM a RETURNING *",
+            ),
+            ("with a as (select $$)$$) ", "(select * from a) order by 1"),
+            (
+                "with recursive a as (select 1 n) cycle n set again using path ",
+                "table a",
+            ),
+        ] {
+            let sql = format!("{with}{statement}");
+            assert_eq!(statement_after_with(&sql), Some(with.len()), "{sql}");
+        }
+        for none in [
+            "SELECT 1",
+            "",
+            "INSERT INTO t WITH a AS (SELECT 1) SELECT 2",
+        ] {
+            assert_eq!(statement_after_with(none), None, "{none}");
+        }
+    }
 
     #[test]
     fn a_cast_goes_on_parameters_and_nowhere_else() {
