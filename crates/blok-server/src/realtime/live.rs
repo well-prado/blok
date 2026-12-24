@@ -76,7 +76,7 @@ pub(super) async fn closed(closing: &mut watch::Receiver<bool>) {
 
 impl RealtimeHub {
     /// Hears `channel` without joining it.
-    fn listen(&self, channel: &str) -> Receiver<RealtimeEvent> {
+    pub(super) fn listen(&self, channel: &str) -> Receiver<RealtimeEvent> {
         self.write_rooms()
             .entry(channel.to_owned())
             .or_insert_with(RoomState::new)
@@ -85,7 +85,7 @@ impl RealtimeHub {
     }
 
     /// Forgets those of `channels` nobody is in or listens to.
-    fn prune(&self, channels: &[String]) {
+    pub(super) fn prune(&self, channels: &[String]) {
         let mut rooms = self.write_rooms();
         for channel in channels {
             let empty = |room: &RoomState| room.members.is_empty() && room.tx.receiver_count() == 0;

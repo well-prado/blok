@@ -482,3 +482,56 @@ async fn a_channel_rule_sees_an_anonymous_caller_as_null() {
     let url = format!("http://{addr}/__blok/realtime/presence/page:p1?name=ana");
     assert_eq!(reqwest::get(url).await.unwrap().status(), 403);
 }
+
+fn socketio_config(namespaces: &Value) -> ServerConfig {
+    ServerConfig {
+        enable_studio: false,
+        enable_mcp: false,
+        enforce_runtime_readiness: false,
+        realtime_socketio: serde_json::from_value(json!({ "namespaces": namespaces })).unwrap(),
+        ..ServerConfig::default()
+    }
+}
+
+#[tokio::test]
+async fn a_socketio_namespace_keeps_its_channels_for_the_app() {
+    let config =
+        socketio_config(&json!({ "/w": { "connect": "w/connect@1", "channels": ["run:"] } }));
+    let addr = spawn_server(config, None).await;
+    for (channel, status) in [("run:1", 403), ("lobby", 200)] {
+        let url = format!("http://{addr}/__blok/realtime/presence/{channel}");
+        assert_eq!(
+            reqwest::get(url).await.unwrap().status(),
+            status,
+            "{channel}"
+        );
+    }
+    // Served at its path, with and without the last slash.
+    for path in ["socket.io", "socket.io/"] {
+        let url = format!("http://{addr}/{path}?EIO=4&transport=polling");
+        assert_eq!(reqwest::get(url).await.unwrap().status(), 400, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn a_socketio_path_that_is_a_route_or_no_path_is_refused_at_start() {
+    let route = json!({ "name": "sockets", "version": "1", "steps": [], "result": {},
+        "trigger": { "http": { "method": "GET", "path": "/socket.io" } } });
+    let route = serde_json::from_value(route).unwrap();
+    let build = |config: ServerConfig, workflows| {
+        let (engine, _) = EngineBuilder::new().build().unwrap();
+        let builder = BlokServerBuilder::new(Arc::new(engine), workflows, BTreeMap::new());
+        builder.config(config).build().unwrap_err()
+    };
+    let twice = build(
+        socketio_config(&json!({})),
+        vec![("workflows/sockets@1".to_owned(), route)],
+    );
+    assert_eq!(twice.code.as_str(), "duplicate_route");
+    for path in ["/a/:id", "//", "", "a", "/health/", "/__blok/realtime"] {
+        let mut config = socketio_config(&json!({}));
+        config.realtime_socketio.as_mut().unwrap().path = path.to_owned();
+        let refused = build(config, vec![]);
+        assert_eq!(refused.code.as_str(), "invalid_socketio", "{path}");
+    }
+}

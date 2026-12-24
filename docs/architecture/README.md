@@ -47,6 +47,7 @@ unchanged (rule 5 below).
 - [ADR 0063: Fair queues with limits that change while they run](adr-0063-fair-queues.md)
 - [ADR 0064: Routes that answer as things happen](adr-0064-live-routes.md)
 - [ADR 0065: Calls from another site's page (CORS)](adr-0065-cors-on-the-route.md)
+- [ADR 0066: Socket.IO for clients that speak nothing else](adr-0066-socketio-clients.md)
 - [Node isolation: `uses` and shared modules](node-isolation.md)
 - [blok-tsdb: BLOK's embedded metric store (CLOUD-10)](blok-tsdb.md)
 - [Streams on the host database (CLOUD-8)](streams.md)

@@ -41,7 +41,7 @@ pub use otlp::OtlpTraceStore;
 pub use outbound::OutboundGuard;
 pub use realtime::{
     ChannelRules, ChannelSummary, PresenceGuard, PresenceMember, RealtimeBackplane, RealtimeEvent,
-    RealtimeHub, RealtimeRouterConfig, realtime_router,
+    RealtimeHub, RealtimeRouterConfig, SocketIoConfig, SocketNamespace, realtime_router,
 };
 pub use telemetry::{JsonLogger, LineSink, OtlpSpanSink, build_otlp_payload, observe_request};
 pub use trace_context::TraceContext;

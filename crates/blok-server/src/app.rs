@@ -30,7 +30,8 @@ use serde_json::json;
 use crate::metrics::{PrometheusMetricsRegistry, metrics_router};
 use crate::operator::{self, OperatorGuard, Secret};
 use crate::realtime::{
-    ChannelRules, LiveRooms, RealtimeHub, RealtimeRouterConfig, realtime_router,
+    Beat, ChannelRules, LiveRooms, RealtimeHub, RealtimeRouterConfig, SocketIo, SocketIoConfig,
+    realtime_router, socketio_router,
 };
 use crate::studio_api::static_ui::{page_errors, serve_public_spa};
 use crate::studio_api::{StudioState, studio_router};
@@ -48,6 +49,9 @@ pub struct ServerConfig {
     pub realtime_require_auth: bool,
     /// The node that decides who may use the channels of a prefix (blok.json `realtime.authorize`).
     pub realtime_authorize: BTreeMap<String, String>,
+    /// The Socket.IO endpoint (blok.json `realtime.socketio`); its nodes let clients in, so it is
+    /// served even where `enable_realtime` is off.
+    pub realtime_socketio: Option<SocketIoConfig>,
     pub enforce_runtime_readiness: bool,
     /// Production: `/metrics` and `/openapi.json` answer only an operator (see `operator.rs`).
     pub operator_endpoints_require_auth: bool,
@@ -86,6 +90,7 @@ impl Default for ServerConfig {
             enable_realtime: true,
             realtime_require_auth: false,
             realtime_authorize: BTreeMap::new(),
+            realtime_socketio: None,
             enforce_runtime_readiness: true,
             operator_endpoints_require_auth: false,
             public_openapi: false,
@@ -384,8 +389,7 @@ impl BlokServerBuilder {
             .cloned()
             .collect();
         let bindings_count = bindings.len();
-        let live = bindings.iter().filter_map(|b| b.live.as_ref());
-        let live = live.flat_map(|live| live.on.clone()).collect();
+        let own_channels = self.own_channels(&bindings);
         let edge = self.edge();
         let wf_count = self.workflows.len();
 
@@ -418,8 +422,10 @@ impl BlokServerBuilder {
         let cors_origins = self.cors_origins.clone();
         let realtime_hub = Arc::clone(&self.realtime_hub);
 
-        if let Some(rt_router) = self.build_realtime_router(live)? {
-            router = router.merge(rt_router);
+        let rooms = self.build_realtime_router(own_channels)?;
+        let sockets = self.build_socketio_router(&app_paths)?;
+        for realtime in rooms.into_iter().chain(sockets) {
+            router = router.merge(realtime);
         }
 
         if self.config.enable_studio {
@@ -593,6 +599,15 @@ impl BlokServerBuilder {
         Ok(bindings)
     }
 
+    /// The channels of live routes and Socket.IO namespaces, which the app keeps for itself.
+    fn own_channels(&self, bindings: &[HttpBinding]) -> Vec<String> {
+        let live = bindings.iter().filter_map(|b| b.live.as_ref());
+        let sockets = self.config.realtime_socketio.iter();
+        live.flat_map(|live| live.on.clone())
+            .chain(sockets.flat_map(SocketIoConfig::channels))
+            .collect()
+    }
+
     fn build_realtime_router(&self, live: Vec<String>) -> Result<Option<Router>, BlokError> {
         if !self.config.enable_realtime {
             return Ok(None);
@@ -615,6 +630,27 @@ impl BlokServerBuilder {
             )
             .keeping(live),
         })))
+    }
+
+    fn build_socketio_router(&self, app_paths: &[String]) -> Result<Option<Router>, BlokError> {
+        let Some(config) = self.config.realtime_socketio.clone() else {
+            return Ok(None);
+        };
+        if let Some(route) = app_paths.iter().find(|route| config.takes_route(route)) {
+            return Err(BlokError::new(
+                "duplicate_route",
+                format!("The route {route} and blok.json realtime.socketio have the same path."),
+                "server",
+                ErrorCategory::Configuration,
+            ));
+        }
+        socketio_router(SocketIo {
+            config,
+            hub: Arc::clone(&self.realtime_hub),
+            engine: Arc::clone(&self.engine),
+            beat: Beat::default(),
+        })
+        .map(Some)
     }
 
     fn build_mcp_router(&self) -> Result<(Router, usize), BlokError> {

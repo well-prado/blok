@@ -337,11 +337,14 @@ pub struct ProjectRealtimeConfig {
     /// Channel prefix to the id of the node that decides who may use those channels (BLOK-233).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub authorize: BTreeMap<String, String>,
+    /// The Socket.IO endpoint for clients that speak nothing else (ADR 0066).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub socketio: Option<blok_server::SocketIoConfig>,
 }
 
 impl ProjectRealtimeConfig {
     pub fn is_empty(&self) -> bool {
-        self.backplane.is_none() && self.authorize.is_empty()
+        self.backplane.is_none() && self.authorize.is_empty() && self.socketio.is_none()
     }
 }
 
