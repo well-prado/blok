@@ -11,6 +11,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.27] — 2026-12-24
+
+Who may use a route is written once, a workflow runs per broker message, and a route reads long and binary bodies. Host migration 21.
+
 ### Added
 
 - **Who may use a route is written once (BLOK-268, ADR 0060).** blok.json `"access"` names the app's rules, each a node
@@ -2516,7 +2520,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.26...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.27...HEAD
+[3.0.0-beta.27]: https://github.com/well-prado/blok/compare/v3.0.0-beta.26...v3.0.0-beta.27
 [3.0.0-beta.26]: https://github.com/well-prado/blok/compare/v3.0.0-beta.25...v3.0.0-beta.26
 [3.0.0-beta.25]: https://github.com/well-prado/blok/compare/v3.0.0-beta.24...v3.0.0-beta.25
 [3.0.0-beta.24]: https://github.com/well-prado/blok/compare/v3.0.0-beta.23...v3.0.0-beta.24
