@@ -68,8 +68,11 @@ pub fn roles(list: &[String]) -> Result<Vec<String>, BlokError> {
     let mut out: Vec<String> = Vec::new();
     for role in list.iter().map(|r| r.trim().to_ascii_lowercase()) {
         if !ROLES.contains(&role.as_str()) {
-            return Err(cloud_error(format!("unknown host role {role:?}"))
-                .with_remediation("roles are edge, worker and builder (comma separated), or sandbox alone"));
+            return Err(
+                cloud_error(format!("unknown host role {role:?}")).with_remediation(
+                    "roles are edge, worker and builder (comma separated), or sandbox alone",
+                ),
+            );
         }
         if !out.contains(&role) {
             out.push(role);
