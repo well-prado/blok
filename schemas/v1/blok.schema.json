@@ -69,6 +69,54 @@
       "additionalProperties": false,
       "description": "Project-wide defaults for every http workflow.",
       "properties": {
+        "cors": {
+          "description": "cors by route prefix; the longest prefix wins, and a route's own cors wins over it.",
+          "items": {
+            "additionalProperties": false,
+            "description": "Which other sites' pages may call every route under a prefix.",
+            "properties": {
+              "expose": {
+                "description": "The answer's headers a page may read (x-total), or [\"*\"] for all; without it, only the few a browser always shows.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "headers": {
+                "description": "The request headers a page may send (authorization, content-type); whatever it asks for when absent.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "maxAge": {
+                "description": "Seconds a browser remembers the answer to OPTIONS (300 when absent).",
+                "maximum": 86400,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "origins": {
+                "description": "The sites whose pages may call (https://app.example.com: a scheme and a host, no path), or [\"*\"] for any.",
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              "prefix": {
+                "description": "The start of the routes' paths (/api/).",
+                "pattern": "^/",
+                "type": "string"
+              }
+            },
+            "required": [
+              "prefix",
+              "origins"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
         "errorBody": {
           "description": "The shape of errors on the wire by route prefix; the longest prefix wins, and a route's own errorBody wins over it.",
           "items": {

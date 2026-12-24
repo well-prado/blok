@@ -13,14 +13,15 @@ use axum::http::header::{
 };
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{MethodRouter, delete, get, patch, post, put};
+use axum::routing::{MethodRouter, delete, get, options, patch, post, put};
 use axum::{Json, Router};
-use blok_domain::{HttpMethod, MAX_BODY_BYTES};
+use blok_domain::{HttpCors, HttpMethod, MAX_BODY_BYTES};
 use blok_engine::{Clock, Engine, Logger, NoopLogger, RunJournal, SystemClock};
+use blok_http::live::{LiveHost, LiveSlot, LiveStream};
 use blok_http::{
     AnswerOptions, Authenticator, BodySource, HeaderValue, HttpAnswer, HttpBinding, HttpRequest,
-    IdempotencyKeys, Inertia, answer, client_addr, join_forwarded_for, parse_multipart_form_data,
-    rate_limit_key, shape_error, too_large,
+    IdempotencyKeys, Inertia, answer, client_addr, finish, join_forwarded_for,
+    parse_multipart_form_data, preflight, rate_limit_key, too_large,
 };
 use bytes::BytesMut;
 use futures::StreamExt;
@@ -40,6 +41,8 @@ pub struct AxumHttpConfig {
     pub inertia: Option<Arc<Inertia>>,
     /// Write one `log` line for each request answered with 4xx or 5xx.
     pub log_refusals: bool,
+    /// The realtime hub, for routes with `live`; without it they answer what their first look finds.
+    pub live: Option<Arc<dyn LiveHost>>,
 }
 
 impl std::fmt::Debug for AxumHttpConfig {
@@ -61,6 +64,7 @@ impl Default for AxumHttpConfig {
             runs: None,
             inertia: None,
             log_refusals: false,
+            live: None,
         }
     }
 }
@@ -104,6 +108,7 @@ pub fn build_http_router(
 ) -> Router {
     let mut router = Router::new();
     let mut registered: HashMap<String, String> = HashMap::new();
+    let mut asked: BTreeMap<String, Vec<(HttpMethod, Option<HttpCors>)>> = BTreeMap::new();
     for binding in bindings {
         let binding = Arc::new(binding);
         let own = std::iter::once((binding.method, binding.path.as_str()));
@@ -122,22 +127,45 @@ pub fn build_http_router(
                 engine: Arc::clone(engine),
                 config: config.clone(),
             });
-            router = mount(router, &clean_path, method, state);
+            let cors = binding.cors.clone();
+            asked
+                .entry(clean_path.clone())
+                .or_default()
+                .push((method, cors));
+            router = mount(router, &clean_path, handler(method).with_state(state));
+        }
+    }
+    for (path, routes) in asked {
+        if routes.iter().any(|(_, cors)| cors.is_some()) {
+            router = mount(
+                router,
+                &path,
+                options(answer_preflight).with_state(routes.into()),
+            );
         }
     }
     router
 }
 
-/// Adds one route, with and without a trailing slash.
-fn mount(router: Router, path: &str, method: HttpMethod, state: Arc<RouteState>) -> Router {
-    let handler: MethodRouter = match method {
+type PathRoutes = Arc<[(HttpMethod, Option<HttpCors>)]>;
+
+/// `OPTIONS` on a path some route of which has `cors`: no run, no sign-in.
+async fn answer_preflight(State(routes): State<PathRoutes>, headers: HeaderMap) -> Response {
+    into_response(preflight(&routes, &build_headers_map(&headers)))
+}
+
+fn handler(method: HttpMethod) -> MethodRouter<Arc<RouteState>> {
+    match method {
         HttpMethod::Get => get(handle_request),
         HttpMethod::Post => post(handle_request),
         HttpMethod::Put => put(handle_request),
         HttpMethod::Patch => patch(handle_request),
         HttpMethod::Delete => delete(handle_request),
     }
-    .with_state(state);
+}
+
+/// Adds one route, with and without a trailing slash.
+fn mount(router: Router, path: &str, handler: MethodRouter) -> Router {
     if path == "/" {
         return router.route("/", handler);
     }
@@ -169,11 +197,11 @@ async fn handle_request(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
+    let req_headers = build_headers_map(&headers);
     let (raw_body, lines) = match take_body(&state.binding, &headers, body).await {
         Ok(taken) => taken,
-        Err(refused) => return into_response(shape_error(&state.binding, refused)),
+        Err(refused) => return into_response(finish(&state.binding, &req_headers, refused)),
     };
-    let req_headers = build_headers_map(&headers);
     let content_type = headers
         .get(axum::http::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -186,9 +214,13 @@ async fn handle_request(
         headers: req_headers,
     };
     let caller = caller_addr(peer.as_ref(), &headers);
-    let options = AnswerOptions {
+    let mut options = AnswerOptions {
         raw: lines.is_none().then(|| raw_body.to_vec()),
         lines,
+        live: state.binding.live.as_ref().and_then(|_| {
+            let host = state.config.live.as_ref()?;
+            Some(LiveSlot::new(Arc::clone(host)))
+        }),
         clock: Arc::clone(&state.config.clock),
         log: Arc::clone(&state.config.log),
         log_refusals: state.config.log_refusals,
@@ -207,12 +239,40 @@ async fn handle_request(
         inertia: state.config.inertia.clone(),
     };
     let ans = answer(&state.binding, &state.engine, &request, &options).await;
-    if let Some(lines) = options.lines
+    if let Some(lines) = options.lines.take()
         && ans.status >= 400
     {
         drain(lines.into_inner()).await;
     }
-    into_response(ans)
+    match options.live.as_ref().and_then(LiveSlot::take) {
+        Some(stream) => stream_response(ans, stream, state, options),
+        None => into_response(ans),
+    }
+}
+
+/// `ans`, whose body is the beginning of `stream`, with the rest sent as it comes. A client that
+/// leaves drops the body, and with it the wait and any look under way.
+fn stream_response(
+    mut ans: HttpAnswer,
+    stream: LiveStream,
+    state: Arc<RouteState>,
+    options: AnswerOptions,
+) -> Response {
+    let begun = ans.raw_body.replace(Vec::new()).unwrap_or_default();
+    let begun = (!begun.is_empty()).then(|| Bytes::from(begun));
+    let begun = futures::stream::iter(begun.map(Ok::<Bytes, std::io::Error>));
+    let rest = futures::stream::unfold(Some((stream, state, options)), |going| async move {
+        let (mut stream, state, options) = going?;
+        let next = stream.next(&state.binding, &state.engine, &options).await;
+        match next {
+            Some(bytes) => Some((Ok(Bytes::from(bytes)), Some((stream, state, options)))),
+            None if stream.cut() => Some((Err(std::io::ErrorKind::Interrupted.into()), None)),
+            None => None,
+        }
+    });
+    let (mut parts, _) = into_response(ans).into_parts();
+    parts.headers.remove(CONTENT_LENGTH);
+    Response::from_parts(parts, Body::from_stream(begun.chain(rest)))
 }
 
 fn into_response(ans: HttpAnswer) -> Response {

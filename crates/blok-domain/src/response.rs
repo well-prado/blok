@@ -54,6 +54,14 @@ pub struct HttpResponse {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub clear_history: bool,
+    /// A template of the answer's status, over the trigger's `status`; one that renders to nothing
+    /// leaves the trigger's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    /// A condition of a live route with `as: "answer"`: true while there is nothing to answer yet
+    /// (ADR 0064).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait: Option<String>,
 }
 
 /// How an Inertia page's props load, named as the protocol's page object names them. `deferred`

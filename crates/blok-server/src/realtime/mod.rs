@@ -12,6 +12,7 @@
 //! `presence.*` events reach everyone (BLOK-137).
 
 mod access;
+mod live;
 mod routes;
 
 use std::collections::BTreeMap;
@@ -21,9 +22,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 
 pub use access::ChannelRules;
+pub(crate) use live::LiveRooms;
 pub use routes::{RealtimeRouterConfig, realtime_router};
 
 const ROOM_BROADCAST_CAPACITY: usize = 256;
@@ -103,6 +105,8 @@ pub struct RealtimeHub {
     rooms: RwLock<BTreeMap<String, RoomState>>,
     seq: AtomicU64,
     backplane: OnceLock<Backplane>,
+    /// True once the server is stopping ([`Self::close`]).
+    closing: watch::Sender<bool>,
 }
 
 /// RAII guard that automatically leaves a channel and broadcasts `presence.leave` on drop.

@@ -158,11 +158,14 @@ pub(crate) struct ServeApp {
     pub alerting: Option<Alerting>,
     /// Turns true once the edge in front has drained: the app takes its requests until then.
     pub front_drained: Option<tokio::sync::watch::Receiver<bool>>,
+    /// The realtime rooms, closed when the server stops: it would wait for their streams.
+    pub realtime: Arc<RealtimeHub>,
 }
 
 impl From<BuiltServerBundle> for ServeApp {
     fn from(bundle: BuiltServerBundle) -> Self {
         Self {
+            realtime: Arc::clone(bundle.server.realtime_hub()),
             router: bundle.server.into_router(),
             engine: bundle.generation.engine,
             workflows: bundle.generation.workflows,
@@ -1116,11 +1119,8 @@ async fn run_http_server(
         )
     });
 
-    let studio_line = if studio_enabled {
-        format!("\n  Studio:  http://{addr}/__blok")
-    } else {
-        String::new()
-    };
+    let studio_line = studio_enabled.then(|| format!("\n  Studio:  http://{addr}/__blok"));
+    let studio_line = studio_line.unwrap_or_default();
     let workers_line = if workers_enabled {
         format!("\n  Workers: enabled (poll every {poll_ms}ms, up to {max_runs} runs at once)")
     } else {
@@ -1138,6 +1138,7 @@ async fn run_http_server(
     .with_graceful_shutdown(async move {
         shutdown_signal().await;
         let _ = shutdown_tx.send(true);
+        app.realtime.close();
         wait_drained(app.front_drained).await;
     })
     .await

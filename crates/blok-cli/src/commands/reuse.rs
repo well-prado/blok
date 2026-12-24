@@ -624,18 +624,7 @@ fn lint_builtins(node: &CustomNode, builtins: &BTreeSet<String>) -> Vec<ReuseFin
             "a step (inside the same `transaction` block as the rows it claims) with `delay`/`runAt` and an id that queues once",
         );
     } else if node.has(&SQL_SIGNS) && !http && services.is_empty() && only_db(&node.contract) {
-        let read = node.contract.effects.iter().all(|e| e == "db.read");
-        let (id, how) = if read {
-            (
-                "db/query@1",
-                "a `queries/<name>.sql` file with `:name` parameters, the rows typed by the step's `output`",
-            )
-        } else {
-            (
-                "db/write@1",
-                "a `queries/<name>.sql` file with `:name` parameters and `expect` on the row count; several writes go in one `transaction` block",
-            )
-        };
+        let (id, how) = sql_builtin(&node.contract);
         hint(
             id,
             "builtin_sql",
@@ -668,6 +657,27 @@ fn lint_builtins(node: &CustomNode, builtins: &BTreeSet<String>) -> Vec<ReuseFin
         );
     }
     out
+}
+
+/// The built-in node that runs the SQL of a node with these effects, and how.
+fn sql_builtin(contract: &NodeContract) -> (&'static str, &'static str) {
+    let has = |effect: &str| contract.effects.iter().any(|e| e == effect);
+    if has("db") {
+        (
+            "db/write@1",
+            "a `queries/<name>.sql` file with `:name` parameters and `expect` on the row count; several writes go in one `transaction` block",
+        )
+    } else if has(DB_TOUCH) {
+        (
+            "db/touch@1",
+            "a `queries/<name>.sql` file with `:name` parameters, for a write that may be lost or repeated",
+        )
+    } else {
+        (
+            "db/query@1",
+            "a `queries/<name>.sql` file with `:name` parameters, the rows typed by the step's `output`",
+        )
+    }
 }
 
 /// Effects the project database alone covers.

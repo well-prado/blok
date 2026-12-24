@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::checker::WorkflowShape;
-use crate::ir::{Entry, HttpMethod, HttpTrigger, Workflow};
+use crate::ir::{Entry, HttpMethod, HttpTrigger, Workflow, parse_duration_ms};
 
 /// The largest body an ordinary route takes: it is held in memory and in the run's input.
 pub const MAX_BODY_BYTES: u64 = 10 * 1024 * 1024;
@@ -15,6 +15,9 @@ const LINE_BYTES: u64 = 1024 * 1024;
 
 /// The longest line a trigger may allow: a batch still fits the 16 MiB line of a worker.
 const MAX_LINE_BYTES: u64 = 8 * 1024 * 1024;
+
+const LINGER_MS: u64 = 1_000;
+const IDLE_MS: u64 = 60_000;
 
 const LINES_PER_RUN: u32 = 100;
 const MAX_LINES_PER_RUN: u32 = 1_000;
@@ -32,6 +35,15 @@ pub struct HttpLines {
     /// A longer line is not kept: `run` gets its number, size and first bytes instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_line_bytes: Option<u64>,
+    /// Content types taken besides NDJSON's own, for a client that names its body otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub content_types: Vec<String>,
+    /// A batch runs this long after its first line came, full or not (1 second when absent).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linger: Option<String>,
+    /// A sender that sends nothing for this long is given up on (1 minute when absent).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle: Option<String>,
 }
 
 impl HttpLines {
@@ -42,8 +54,32 @@ impl HttpLines {
     }
 
     #[must_use]
+    pub fn linger_ms(&self) -> u64 {
+        millis(self.linger.as_deref()).unwrap_or(LINGER_MS)
+    }
+
+    #[must_use]
+    pub fn idle_ms(&self) -> u64 {
+        millis(self.idle.as_deref()).unwrap_or(IDLE_MS)
+    }
+
+    #[must_use]
     pub fn max_line_bytes(&self) -> usize {
         usize::try_from(self.max_line_bytes.unwrap_or(LINE_BYTES)).unwrap_or(usize::MAX)
+    }
+}
+
+fn millis(raw: Option<&str>) -> Option<u64> {
+    raw.and_then(|raw| parse_duration_ms(raw).ok())
+}
+
+/// What is wrong with a duration of `lines`.
+fn duration_problem(field: &str, raw: Option<&str>, least: u64, most: u64) -> Option<String> {
+    match parse_duration_ms(raw?) {
+        Err(why) => Some(format!("The trigger's lines.{field}: {why}")),
+        Ok(ms) => (!(least..=most).contains(&ms)).then(|| {
+            format!("The trigger's lines.{field} must be from {least} to {most} milliseconds.")
+        }),
     }
 }
 
@@ -79,6 +115,26 @@ pub(crate) fn problems(http: &HttpTrigger) -> Vec<String> {
             "The trigger reads its body line by line, and a GET or DELETE has none. Make it a POST, PUT or PATCH."
                 .to_owned(),
         );
+    }
+    out.extend(duration_problem(
+        "linger",
+        lines.linger.as_deref(),
+        10,
+        60_000,
+    ));
+    out.extend(duration_problem(
+        "idle",
+        lines.idle.as_deref(),
+        1_000,
+        3_600_000,
+    ));
+    for kind in &lines.content_types {
+        if kind.split('/').filter(|part| !part.is_empty()).count() != 2 || kind.contains([';', '*'])
+        {
+            out.push(format!(
+                "The trigger's lines.contentTypes has \"{kind}\". Name a content type alone, like application/json."
+            ));
+        }
     }
     // Each of these needs the whole body before the first run.
     for (field, set) in [
@@ -131,7 +187,7 @@ pub(crate) fn check_targets(
     }
 }
 
-fn waits(entries: &[Entry]) -> bool {
+pub(crate) fn waits(entries: &[Entry]) -> bool {
     entries.iter().any(|entry| match entry {
         Entry::Wait(_) => true,
         Entry::Conditions { conditions } => conditions.iter().any(|branch| match branch {

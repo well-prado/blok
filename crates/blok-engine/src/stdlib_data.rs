@@ -232,10 +232,19 @@ pub(crate) fn paths(value: Option<&Value>) -> Vec<String> {
 
 /// The schema of an input that names one field path or several.
 pub(crate) fn paths_schema(description: &str) -> Value {
+    paths_from(1, description)
+}
+
+/// [`paths_schema`] that also takes an empty list, as a query's rows may give.
+pub(crate) fn any_paths_schema(description: &str) -> Value {
+    paths_from(0, description)
+}
+
+fn paths_from(least: u8, description: &str) -> Value {
     serde_json::json!({
         "anyOf": [
             { "type": "string", "minLength": 1 },
-            { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1 }
+            { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": least }
         ],
         "description": description
     })

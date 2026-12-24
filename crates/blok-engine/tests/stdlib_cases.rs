@@ -141,6 +141,7 @@ fn every_stdlib_node_has_a_test_file_and_a_closed_contract() {
     let core = [
         "db/query@1",
         "db/write@1",
+        "db/touch@1",
         "data/map@1",
         "render/template@1",
         "http/request@1",
@@ -157,6 +158,7 @@ fn every_stdlib_node_has_a_test_file_and_a_closed_contract() {
         "counter/",
         "stream/",
         "queue/",
+        "realtime/",
     ];
     let mut checked = 0;
     for contract in system_contracts() {
@@ -173,7 +175,7 @@ fn every_stdlib_node_has_a_test_file_and_a_closed_contract() {
         );
         if id == "jwt/revoke@1" {
             assert_eq!(contract.effects, vec!["kv".to_owned()], "{id}'s effects");
-        } else if id == "queue/stats@1" {
+        } else if id == "queue/stats@1" || id == "stream/read@1" {
             assert_eq!(
                 contract.effects,
                 vec!["db.read".to_owned()],
@@ -194,8 +196,11 @@ fn every_stdlib_node_has_a_test_file_and_a_closed_contract() {
     // Batch 1 (18) and batches 2 to 8 (13 data, 9 text, 6 money, 11 tokens, 6 concurrency,
     // 6 files, 4 Brazil), stream/append@1 (CLOUD-8) and stream/append-batch@1 (CLOUD-9)
     // and jwt/revoke@1 (BLOK-222), and the nodes of a fair queue (BLOK-270, BLOK-271)
-    // and of schedules kept in a table (BLOK-272).
-    assert_eq!(checked, 18 + 13 + 9 + 6 + 11 + 6 + 6 + 4 + 2 + 1 + 7 + 2);
+    // and of schedules kept in a table (BLOK-272), and what a live route reads and hears (BLOK-269).
+    assert_eq!(
+        checked,
+        18 + 13 + 9 + 6 + 11 + 6 + 6 + 4 + 2 + 1 + 7 + 2 + 2
+    );
 }
 
 /// The nodes compose in a workflow: the checker types each step's output from its contract, so

@@ -88,6 +88,18 @@ fn request_body(http: &blok_domain::HttpTrigger, shape: Option<&WorkflowShape>) 
     }))
 }
 
+/// The answer: JSON, or the stream of a live route.
+fn success_content(http: &blok_domain::HttpTrigger, out: &JsonSchema) -> Value {
+    let text = json!({ "schema": { "type": "string" } });
+    match http.live.as_ref().map(|live| live.format) {
+        Some(blok_domain::LiveAs::Sse) => json!({ "text/event-stream": text }),
+        Some(blok_domain::LiveAs::Ndjson) => json!({ "application/x-ndjson": text }),
+        Some(blok_domain::LiveAs::Answer) | None => {
+            json!({ "application/json": { "schema": out } })
+        }
+    }
+}
+
 fn build_operation(
     id: &str,
     wf: &Workflow,
@@ -119,7 +131,7 @@ fn build_operation(
         .unwrap_or_else(JsonSchema::any);
     let ok = json!({
         "description": "Success",
-        "content": { "application/json": { "schema": out_schema } },
+        "content": success_content(http, &out_schema),
         "headers": wf.response.as_ref().map_or_else(|| json!({}), response_headers)
     });
     responses.insert(success, ok);

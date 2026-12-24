@@ -295,7 +295,7 @@ pub(crate) fn outside_writes_note(workflows: &[(String, Workflow)]) -> String {
     let mut note = String::new();
     for (id, workflow) in workflows {
         blok_engine::queries::visit(&workflow.steps, &mut |step| {
-            if step.node != "db/write@1" {
+            if !["db/write@1", "db/touch@1"].contains(&step.node.as_str()) {
                 return;
             }
             if let Some(db) = step.connect.get("db") {

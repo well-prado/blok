@@ -11,17 +11,19 @@ use blok_domain::error::{
     CODE_WORKER_LOST,
 };
 use blok_domain::{
-    AuthMode, AuthPolicy, BlokError, ErrorBody, ErrorCause, HttpLines, HttpMethod, HttpTrigger,
-    JsonSchema, PageProps, Principal, SignatureConfig, Workflow,
+    AuthMode, AuthPolicy, BlokError, ErrorBody, ErrorCause, HttpCors, HttpLines, HttpLive,
+    HttpMethod, HttpTrigger, JsonSchema, PageProps, Principal, SignatureConfig, Workflow,
 };
 use blok_engine::{CallOptions, Clock, Engine, Logger, NoopLogger, RunJournal, SystemClock};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::cors;
 use crate::credential::{CredentialError, verify_credential};
 use crate::idempotency::{IdempotencyKeys, IdempotencyPolicy, answer_once};
 use crate::inertia::{self, Inertia};
 use crate::lines::{BodySource, Taker};
+use crate::live::{LiveSlot, answer_live};
 use crate::rate_limit::{RateLimiter, limit};
 use crate::signature::{header_first, verify_signature};
 
@@ -125,6 +127,10 @@ pub struct HttpBinding {
     pub max_body_bytes: Option<u64>,
     /// The shape of the route's errors on the wire (`"errorBody"`, BLOK-276).
     pub error_body: Option<ErrorBody>,
+    /// Answers as its channels speak (`"live"` on the trigger, ADR 0064).
+    pub live: Option<HttpLive>,
+    /// Which other sites' pages may call (`"cors"` on the trigger, ADR 0065).
+    pub cors: Option<HttpCors>,
 }
 
 /// Host-provided authentication port (JWT, session cookie, `BetterAuth`, Clerk, etc.).
@@ -151,6 +157,8 @@ pub struct AnswerOptions {
     pub raw: Option<Vec<u8>>,
     /// The body as it arrives, instead of `raw`, for a route with `lines`.
     pub lines: Option<tokio::sync::Mutex<Box<dyn BodySource>>>,
+    /// What a route with `live` listens to, and where its stream goes on.
+    pub live: Option<LiveSlot>,
     pub log: Arc<dyn Logger>,
     pub clock: Arc<dyn Clock>,
     pub authenticate: Option<Arc<dyn Authenticator>>,
@@ -186,6 +194,7 @@ impl Default for AnswerOptions {
         Self {
             raw: None,
             lines: None,
+            live: None,
             log: Arc::new(NoopLogger),
             clock: Arc::new(SystemClock),
             authenticate: None,
@@ -293,6 +302,8 @@ pub fn http_binding(
         lines: http.lines.clone(),
         max_body_bytes: http.max_body_bytes,
         error_body: http.error_body.clone(),
+        live: http.live.clone(),
+        cors: http.cors.clone(),
     }))
 }
 
@@ -396,13 +407,28 @@ pub async fn answer(
     if options.log_refusals && ans.status >= 400 {
         log_refusal(binding, &ans, caller.get(), options.log.as_ref());
     }
-    shape_error(binding, ans)
+    finish(binding, &request.headers, ans)
+}
+
+/// `ans` as it leaves the route: an error in the route's own shape, readable by the pages `cors`
+/// lets in. An adapter that refuses a request before [`answer`] sends its refusal through here.
+#[must_use]
+pub fn finish(
+    binding: &HttpBinding,
+    headers: &BTreeMap<String, HeaderValue>,
+    ans: HttpAnswer,
+) -> HttpAnswer {
+    let mut ans = shape_error(binding, ans);
+    if let Some(cors) = &binding.cors {
+        cors::stamp(cors, headers, &mut ans);
+    }
+    ans
 }
 
 /// `ans` as the route's `errorBody` writes it, when it is an error of the host's; the workflow's own
 /// answer, a page and a redirect stay as they are.
 #[must_use]
-pub fn shape_error(binding: &HttpBinding, mut ans: HttpAnswer) -> HttpAnswer {
+pub(crate) fn shape_error(binding: &HttpBinding, mut ans: HttpAnswer) -> HttpAnswer {
     let Some(shape) = &binding.error_body else {
         return ans;
     };
@@ -447,7 +473,10 @@ async fn answer_checked(
     options: &AnswerOptions,
     caller: &OnceLock<String>,
 ) -> HttpAnswer {
-    if (options.inertia.is_some() || signs_in_by_cookie(request))
+    // A page app takes writes from its own pages, and from the sites the route names.
+    let lets_in = |cors| cors::lets_in(cors, &request.headers);
+    let own_pages = options.inertia.is_some() && !binding.cors.as_ref().is_some_and(lets_in);
+    if (own_pages || signs_in_by_cookie(request))
         && let Some(refused) = inertia::cross_origin(request)
     {
         return refused;
@@ -503,6 +532,13 @@ async fn answer_verified(
             Ok(counted) => run_route(binding, engine, &counted, options, principal).await,
             Err(ended) => ended,
         };
+    }
+    if let Some(live) = &binding.live {
+        // Boxed: a plain request does not carry the room of a wait.
+        return Box::pin(answer_live(
+            binding, live, engine, request, options, principal,
+        ))
+        .await;
     }
     run_route(binding, engine, request, options, principal).await
 }
@@ -576,7 +612,7 @@ async fn take_lines(
 
 /// A failed run's answer; on a page app, a form goes back with its errors and a page renders
 /// the error page.
-fn failed(
+pub(crate) fn failed(
     binding: &HttpBinding,
     err: &BlokError,
     request: &HttpRequest,
@@ -736,7 +772,7 @@ pub(crate) fn request_cookies(request: &HttpRequest) -> Map<String, Value> {
     parse_cookies_map(&request.headers)
 }
 
-fn take_http_bool(out: &mut Value, key: &str) -> Option<bool> {
+pub(crate) fn take_http_bool(out: &mut Value, key: &str) -> Option<bool> {
     out.get_mut("$http")?
         .as_object_mut()?
         .remove(key)?
@@ -1268,6 +1304,8 @@ mod tests {
             lines: None,
             max_body_bytes: None,
             error_body: None,
+            cors: None,
+            live: None,
         }
     }
 

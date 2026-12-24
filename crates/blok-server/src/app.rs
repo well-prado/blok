@@ -29,7 +29,9 @@ use serde_json::json;
 
 use crate::metrics::{PrometheusMetricsRegistry, metrics_router};
 use crate::operator::{self, OperatorGuard, Secret};
-use crate::realtime::{ChannelRules, RealtimeHub, RealtimeRouterConfig, realtime_router};
+use crate::realtime::{
+    ChannelRules, LiveRooms, RealtimeHub, RealtimeRouterConfig, realtime_router,
+};
 use crate::studio_api::static_ui::{page_errors, serve_public_spa};
 use crate::studio_api::{StudioState, studio_router};
 
@@ -366,6 +368,7 @@ impl BlokServerBuilder {
             idempotency: self.http_idempotency.clone(),
             runs: self.journal.clone(),
             inertia: self.inertia.clone(),
+            live: Some(Arc::new(LiveRooms(Arc::clone(&self.realtime_hub)))),
         }
     }
 
@@ -381,6 +384,8 @@ impl BlokServerBuilder {
             paths.any(|path| path == crate::otlp_ingest::INGEST_PATH)
         });
         let bindings_count = bindings.len();
+        let live = bindings.iter().filter_map(|b| b.live.as_ref());
+        let live = live.flat_map(|live| live.on.clone()).collect();
         let edge = self.edge();
         let wf_count = self.workflows.len();
 
@@ -413,7 +418,7 @@ impl BlokServerBuilder {
         let cors_origins = self.cors_origins.clone();
         let realtime_hub = Arc::clone(&self.realtime_hub);
 
-        if let Some(rt_router) = self.build_realtime_router()? {
+        if let Some(rt_router) = self.build_realtime_router(live)? {
             router = router.merge(rt_router);
         }
 
@@ -585,7 +590,7 @@ impl BlokServerBuilder {
         Ok(bindings)
     }
 
-    fn build_realtime_router(&self) -> Result<Option<Router>, BlokError> {
+    fn build_realtime_router(&self, live: Vec<String>) -> Result<Option<Router>, BlokError> {
         if !self.config.enable_realtime {
             return Ok(None);
         }
@@ -604,7 +609,8 @@ impl BlokServerBuilder {
             rules: ChannelRules::new(
                 Arc::clone(&self.engine),
                 self.config.realtime_authorize.clone(),
-            ),
+            )
+            .keeping(live),
         })))
     }
 
@@ -814,7 +820,8 @@ async fn cors_middleware(
             None
         }
     });
-    let mut res = if req.method() == Method::OPTIONS {
+    // A site this list does not name may still be one a route's own `cors` does.
+    let mut res = if req.method() == Method::OPTIONS && allow_val.is_some() {
         StatusCode::NO_CONTENT.into_response()
     } else {
         next.run(req).await

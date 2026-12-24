@@ -267,9 +267,10 @@ pub struct Principal {
     pub subject: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tenant_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Always there in `${auth}`, empty or not, so a step may require it.
+    #[serde(default)]
     pub roles: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub scopes: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub claims: BTreeMap<String, Value>,
@@ -396,6 +397,15 @@ pub struct Span {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+
+    /// BLOK-299: a step that requires the list gets it, though nobody granted anything.
+    #[test]
+    fn auth_always_has_its_roles_and_scopes() {
+        let ana = serde_json::json!({ "subject": "ana" });
+        let ana: super::Principal = serde_json::from_value(ana).unwrap();
+        let want = serde_json::json!({ "subject": "ana", "roles": [], "scopes": [] });
+        assert_eq!(ana.to_json(), want);
+    }
 
     use super::{DB_READ, DB_TOUCH, JsonSchema, KV_READ, NodeContract};
 

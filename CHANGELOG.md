@@ -26,6 +26,19 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   (last day of the month), `5L` (last Friday) and `1#2` (second Monday), in cron triggers too.
 - **`auth.verify` reads its secret from a connection (BLOK-281).** `"verify": { "node": "keys/verify@1", "connect": { "key":
   "signing" } }` on an http route or MCP tool binds the node's connections as a step's `connect` does. `check` names one left unbound.
+- **A route that answers as things happen (BLOK-269, ADR 0064).** `"live": { "on": ["run:${request.params.id}"] }` on an http
+  trigger runs its workflow again each time a channel speaks, and streams what it finds (`text/event-stream`, or NDJSON) from the client's
+  `Last-Event-ID`. `"as": "answer"` holds one answer back while `response.wait` is true (a long poll). Waiting holds no
+  database connection and no worker, and it ends when the client leaves and at SIGTERM. `cutUnlessDone` serves a client that takes a clean end as the last of the stream (BLOK-300). Guide:
+  [Routes that answer as things happen](docs/guides/live-routes.md).
+- **`realtime/publish@1`** tells channels from a workflow, at the commit when it is in a `transaction`; **`stream/read@1`** reads a stream after a
+  cursor, with no consumer group; `response.status` picks the status from what the steps found (BLOK-269).
+- **`cors` on a route, or by prefix in blok.json `defaults.cors` (BLOK-297, ADR 0065).** BLOK answers the browser's `OPTIONS`
+  with no run and no sign-in, and every answer of the route, a 401 or a 429 too, lets the page of another site read it. Never with cookies.
+- **`db/touch@1`** is `db/write@1` for a write that may be lost or repeated, like a sweep every second: its run writes no journal (BLOK-293).
+- `"lines": { "contentTypes": ["application/json"] }` takes an NDJSON body a client sends under another name.
+  `"linger": "50ms"` runs a batch that soon after its first line, and `"idle": "15m"` waits that long for a quiet sender (BLOK-301).
+- `jwt/sign@1` takes the header's `typ` and `kid`, and `jwt/verify@1` can require a `typ` (BLOK-292).
 
 ### Fixed
 
@@ -36,6 +49,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - `${request.body.options.key}` reads as absent when `options` was left out or null, as when only `key` was. It answered
   500 `workflow_ref` (BLOK-286).
 - `check` knows that a query's row always carries every column, so a node that requires them takes the row (BLOK-287).
+- `${auth.roles}` and `${auth.scopes}` are always lists for a signed-in caller. An empty one read as absent (BLOK-299).
+- `blokctl test` applies the migrations for a node whose only effect is `db.touch` (BLOK-291).
+- `data/omit@1` and `data/pick@1` take an empty list of fields (BLOK-296).
 
 ## [3.0.0-beta.27] — 2026-12-24
 

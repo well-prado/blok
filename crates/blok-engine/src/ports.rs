@@ -1150,6 +1150,12 @@ pub trait SqlTransaction: Send + Sync {
 
     /// Undoes everything the block wrote.
     async fn rollback(&self) -> Result<(), BlokError>;
+
+    /// Sends `payload` to a realtime channel when the transaction commits (ADR 0064).
+    async fn publish(&self, channel: &str, payload: &Value) -> Result<(), BlokError> {
+        let _ = (channel, payload);
+        Err(publish_unavailable())
+    }
 }
 
 /// Rows (column name → JSON value) and affected row count of one `SqlStatement`.
@@ -1180,12 +1186,27 @@ pub trait SqlGateway: Send + Sync {
         ))
     }
 
+    /// Sends `payload` to a realtime channel, on every replica (ADR 0064).
+    async fn publish(&self, channel: &str, payload: &Value) -> Result<(), BlokError> {
+        let _ = (channel, payload);
+        Err(publish_unavailable())
+    }
+
     /// The address of the store this gateway runs on. A decorator (timing, tracing) returns its
     /// inner gateway's: the engine compares it with the journal's to commit a step's writes with
     /// its journal row (ADR 0027 §4), and one that doesn't silently loses that.
     fn store_addr(&self) -> *const () {
         std::ptr::from_ref(self).cast()
     }
+}
+
+fn publish_unavailable() -> BlokError {
+    BlokError::new(
+        "realtime_unavailable",
+        "This database cannot publish to realtime channels.",
+        "sql",
+        blok_domain::ErrorCategory::Configuration,
+    )
 }
 
 /// One outbound request of `http/request@1`; the adapter (reqwest, in `blok-server`) encodes

@@ -29,6 +29,20 @@
       }
     },
     {
+      "name": "a typ and a kid of the caller's",
+      "input": {
+        "typ": "at+jwt",
+        "kid": "k-2",
+        "expiresIn": 60,
+        "now": 1700000000
+      },
+      "expect": {
+        "output": {
+          "token": "eyJhbGciOiJIUzI1NiIsImtpZCI6ImstMiIsInR5cCI6ImF0K2p3dCJ9.eyJleHAiOjE3MDAwMDAwNjAsImlhdCI6MTcwMDAwMDAwMH0.H_c2sPY1V_eeDlQfVPOqLPCvspInxxnzyrCXWSAjI6M"
+        }
+      }
+    },
+    {
       "name": "no key",
       "input": {
         "expiresIn": 60

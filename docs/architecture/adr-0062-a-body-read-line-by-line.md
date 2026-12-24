@@ -34,8 +34,8 @@ workflow runs, with what was taken as its body: `{ lines, tooLarge, batches, tot
   must take a line twice without harm: a unique key and `ON CONFLICT DO NOTHING`.
 - **A line that is too long is told, not fatal.** `run` gets its number, size and first 512 bytes in place of
   its value, so one bad item fails alone.
-- **A quiet sender does not hold its lines.** After a second with no bytes the pending lines run. After a
-  minute the request ends with 408.
+- **A quiet sender does not hold its lines.** A second after the first of them came (`linger`), the pending lines run,
+  whether or not more keep coming. After a minute with no bytes (`idle`) the request ends with 408.
 
 Who may call is decided before the first byte is read: `auth`, `rateLimit` and `query` work as on any route.
 `signature`, `idempotency` and a `body` schema need the whole body, so `blokctl check` refuses them beside `lines`.

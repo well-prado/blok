@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 use super::SystemDeps;
 use crate::ports::NodeHandler;
 use crate::stdlib::{Call, contract as parse, node};
-use crate::stdlib_data::{each_object, get_in, paths, paths_schema, set_field};
+use crate::stdlib_data::{any_paths_schema, each_object, get_in, paths, set_field};
 
 pub const ID: &str = "data/pick@1";
 
@@ -23,7 +23,7 @@ pub fn contract() -> NodeContract {
             "input": { "type": "object", "additionalProperties": false, "required": ["value", "fields"],
                 "properties": {
                     "value": { "type": ["object", "array"], "description": "An object, or a list of up to 10000 objects." },
-                    "fields": paths_schema("The field paths to keep.")
+                    "fields": any_paths_schema("The field paths to keep.")
                 } },
             "output": { "type": "object", "additionalProperties": false, "required": ["value"],
                 "properties": { "value": { "type": ["object", "array"] } } },

@@ -118,7 +118,7 @@ fn step_rows(
 ) -> Option<JsonSchema> {
     let write = match step.node.as_str() {
         "db/query@1" => false,
-        "db/write@1" => true,
+        "db/write@1" | "db/touch@1" => true,
         _ => return None,
     };
     if step.output.is_some() || !step.connect.is_empty() {
@@ -142,7 +142,10 @@ fn step_rows(
 }
 
 fn step_query_name(step: &Step) -> Option<&str> {
-    if !matches!(step.node.as_str(), "db/query@1" | "db/write@1") {
+    if !matches!(
+        step.node.as_str(),
+        "db/query@1" | "db/write@1" | "db/touch@1"
+    ) {
         return None;
     }
     step.inputs

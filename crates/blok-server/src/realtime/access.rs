@@ -1,5 +1,6 @@
 //! Who may use a channel (BLOK-233): `user:` and `tenant:` channels are their owner's, and blok.json
 //! `"realtime": { "authorize": { "<prefix>": "<node id>" } }` lets a node of the app decide the rest.
+//! What a live route listens to is the app's own until such a rule opens it (ADR 0064).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -47,11 +48,14 @@ impl Access {
 pub(super) struct Unavailable;
 
 /// The app's channel rules: a node per channel prefix, the longest prefix that fits deciding. Any
-/// other channel is open to every caller the realtime routes let in.
+/// other channel is open to every caller the realtime routes let in, except one a live route
+/// listens to: the route decides who sees what changed, so its channels are the app's own.
 #[derive(Clone)]
 pub struct ChannelRules {
     engine: Arc<Engine>,
     nodes: BTreeMap<String, String>,
+    /// The channels of the app's live routes (`run:${request.params.id}`).
+    live: Vec<String>,
 }
 
 impl std::fmt::Debug for ChannelRules {
@@ -65,7 +69,28 @@ impl std::fmt::Debug for ChannelRules {
 impl ChannelRules {
     /// `nodes` maps a channel prefix to the id of the node that decides.
     pub const fn new(engine: Arc<Engine>, nodes: BTreeMap<String, String>) -> Self {
-        Self { engine, nodes }
+        Self {
+            engine,
+            nodes,
+            live: Vec::new(),
+        }
+    }
+
+    /// Keeps the channels `live` routes listen to (their `live.on` templates) for the app itself,
+    /// where no rule says otherwise.
+    #[must_use]
+    pub fn keeping(mut self, live: Vec<String>) -> Self {
+        self.live = live;
+        self
+    }
+
+    /// Whether a live route listens to `channel`: the text before its template's first `${`
+    /// begins the name.
+    fn is_live(&self, channel: &str) -> bool {
+        self.live.iter().any(|name| match name.split_once("${") {
+            Some((prefix, _)) => channel.starts_with(prefix),
+            None => channel == name,
+        })
     }
 
     fn node_for(&self, channel: &str) -> Option<&str> {
@@ -90,7 +115,8 @@ impl ChannelRules {
             return Ok(Access::NONE);
         }
         let Some(node) = self.node_for(channel) else {
-            return Ok(Access::ALL);
+            let kept = !has_owner(channel) && self.is_live(channel);
+            return Ok(if kept { Access::NONE } else { Access::ALL });
         };
         let input = json!({ "channel": channel, "caller": caller_json(caller) });
         let why = match self.engine.call_guard(node, input).await {
@@ -124,6 +150,11 @@ impl ChannelRules {
         }
         Ok(kept)
     }
+}
+
+/// Whether the name alone says whose the channel is.
+fn has_owner(channel: &str) -> bool {
+    channel.starts_with("user:") || channel.starts_with("tenant:")
 }
 
 /// `user:<subject>[:...]` is that user's alone and `tenant:<id>[:...]` that tenant's members'
@@ -168,4 +199,40 @@ const fn refuses(err: &BlokError) -> bool {
                 | ErrorCategory::NotFound
                 | ErrorCategory::Conflict
         )
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use blok_engine::EngineBuilder;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_live_routes_channels_are_the_apps_own() {
+        let (engine, _) = EngineBuilder::new().build().unwrap();
+        let live = ["run:${request.params.id}", "orders", "user:${auth.subject}"];
+        let rules = ChannelRules::new(Arc::new(engine), BTreeMap::new())
+            .keeping(live.map(ToOwned::to_owned).to_vec());
+        let ana = Caller {
+            subject: "ana".to_owned(),
+            principal: serde_json::from_value(json!({ "subject": "ana" })).ok(),
+            operator: false,
+        };
+        for (channel, access) in [
+            ("run:1", Access::NONE),
+            ("orders", Access::NONE),
+            ("orders:1", Access::ALL),
+            ("runs:1", Access::ALL),
+            ("user:ana", Access::ALL),
+            ("user:bob", Access::NONE),
+        ] {
+            assert_eq!(rules.access(&ana, channel).await, Ok(access), "{channel}");
+        }
+        let operator = Caller {
+            operator: true,
+            ..ana
+        };
+        assert_eq!(rules.access(&operator, "run:1").await, Ok(Access::ALL));
+    }
 }

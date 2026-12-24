@@ -229,6 +229,52 @@ async fn another_content_type_and_a_body_over_the_limit_are_refused() {
     assert_eq!(post(&app, "1\n".repeat(50).into()).await.0, 200);
 }
 
+/// BLOK-301: a client that names its NDJSON otherwise, as the Trigger.dev SDK does.
+#[tokio::test]
+async fn a_content_type_the_route_names_is_taken() {
+    let lines = json!({ "run": TAKE, "contentTypes": ["application/json"] });
+    let app = app(&json!({ "lines": lines }), Duration::ZERO);
+    let kinds = [
+        ("application/json; charset=utf-8", 200),
+        ("application/x-ndjson", 200),
+        ("text/plain", 415),
+    ];
+    for (kind, want) in kinds {
+        let body = "1\n{\"n\":2}\n".into();
+        let (status, out) = send(&app.router, "/batches/b1/items", kind, body).await;
+        assert_eq!(status, want, "{kind}: {out}");
+    }
+    assert_eq!(app.sizes(), [2, 2]);
+}
+
+/// BLOK-301: a model's answer, a word every 30 ms and then a long thought. Its words go on soon
+/// after they came though the sender never pauses, and the thought does not end the request.
+#[tokio::test(start_paused = true)]
+async fn words_go_on_after_linger_and_a_quiet_sender_lasts_idle() {
+    let words = |more: Value| {
+        let mut lines = json!({ "run": TAKE, "batch": 1_000 });
+        let own = lines.as_object_mut().unwrap();
+        own.extend(more.as_object().unwrap().clone());
+        let app = app(&json!({ "lines": lines }), Duration::ZERO);
+        let body = futures::stream::unfold(0_u64, |n| async move {
+            let pause = if n == 10 { 300_000 } else { 30 };
+            tokio::time::sleep(Duration::from_millis(pause)).await;
+            (n < 11).then(|| (Ok::<_, std::io::Error>(format!("{n}\n")), n + 1))
+        });
+        (app, Body::from_stream(body))
+    };
+    let (patient, body) = words(json!({ "linger": "50ms", "idle": "15m" }));
+    let (status, out) = post(&patient, body).await;
+    assert_eq!((status, &out["lines"]), (200, &json!(11)), "{out}");
+    let sizes = patient.sizes();
+    assert!(sizes.iter().all(|size| *size <= 3), "{sizes:?}");
+    // Each batch says where it begins, for an upload that resumes.
+    let seen = patient.seen.lock().unwrap().clone();
+    assert_eq!(seen[1]["lines"][0]["index"], json!(sizes[0]));
+    let (hasty, body) = words(json!({}));
+    assert_eq!(post(&hasty, body).await.0, 408);
+}
+
 /// Over a real connection: the sender dies in the middle of the body, and the route's own workflow
 /// (which would seal the batch) never runs, though the lines before it were taken.
 #[tokio::test]

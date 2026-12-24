@@ -23,13 +23,28 @@ pub fn blok_json_v1() -> Value {
     Value::Object(doc)
 }
 
-fn manifest_basics() -> Value {
+fn defaults() -> Value {
     let mut error_body = super::workflow_parts::error_body_props();
     error_body["prefix"] = json!({ "type": "string", "pattern": "^/", "description": "The start of the routes' paths (/api/)." });
+    let mut cors = super::workflow_parts::cors_props();
+    cors["prefix"] = json!({ "type": "string", "pattern": "^/", "description": "The start of the routes' paths (/api/)." });
     let headers = map_of(
         json!({ "type": "string" }),
         "Header name to a ${} template.",
     );
+    closed(
+        "Project-wide defaults for every http workflow.",
+        json!({
+            "httpErrors": map_of(json!({ "type": "integer", "minimum": 100, "maximum": 599 }), "An error code to the http status it answers with, unless the workflow's trigger.http.errors maps it."),
+            "response": closed("What every http route answers with.", json!({ "headers": headers }), &[]),
+            "cors": { "type": "array", "items": closed("Which other sites' pages may call every route under a prefix.", cors, &["prefix", "origins"]), "description": "cors by route prefix; the longest prefix wins, and a route's own cors wins over it." },
+            "errorBody": { "type": "array", "items": closed("The shape of the errors of every route under a prefix.", error_body, &["prefix", "body"]), "description": "The shape of errors on the wire by route prefix; the longest prefix wins, and a route's own errorBody wins over it." }
+        }),
+        &[],
+    )
+}
+
+fn manifest_basics() -> Value {
     json!({
         "$schema": schema_key(),
         "name": string("The app's name (BLOK Cloud names the app after it)."),
@@ -61,15 +76,7 @@ fn manifest_basics() -> Value {
             }),
             &[],
         ),
-        "defaults": closed(
-            "Project-wide defaults for every http workflow.",
-            json!({
-                "httpErrors": map_of(json!({ "type": "integer", "minimum": 100, "maximum": 599 }), "An error code to the http status it answers with, unless the workflow's trigger.http.errors maps it."),
-                "response": closed("What every http route answers with.", json!({ "headers": headers }), &[]),
-                "errorBody": { "type": "array", "items": closed("The shape of the errors of every route under a prefix.", error_body, &["prefix", "body"]), "description": "The shape of errors on the wire by route prefix; the longest prefix wins, and a route's own errorBody wins over it." }
-            }),
-            &[],
-        ),
+        "defaults": defaults(),
         "inertia": closed(
             "The page app's settings (blokctl add spa).",
             json!({

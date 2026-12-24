@@ -275,6 +275,14 @@
           },
           "description": "Props every page shares (${} templates); the result wins. blok.json inertia.share fills them in.",
           "type": "object"
+        },
+        "status": {
+          "description": "A template of the answer's status (${found.status}), 200 to 599, over the trigger's status; one that renders to nothing leaves the trigger's.",
+          "type": "string"
+        },
+        "wait": {
+          "description": "On a route with live.as answer: a condition, as a step's if, that is true while there is nothing to answer yet (${found.rows.0} == null). The workflow then looks again when a channel speaks; once the timeout is up its answer is sent as it is.",
+          "type": "string"
         }
       },
       "type": "object"
@@ -487,6 +495,44 @@
               "description": "The request body's schema, or { \"$ref\": \"../../../schemas/<name>.json\" }: a form's text becomes the integer, number or boolean its property declares (an empty input for a field that is not text counts as left out), its defaults fill what the body left out, and a body it refuses answers 422 invalid_request with an error per field (a page app's form goes back with them as errors.<field>). A JSON Schema: BLOK reads type, properties, required, items, enum, additionalProperties, anyOf, oneOf, allOf, description, default, format, pattern, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems and maxItems, and a $ref to a file under the project's schemas/ folder.",
               "type": "object"
             },
+            "cors": {
+              "additionalProperties": false,
+              "description": "Lets pages of other sites call this route from the browser, over blok.json defaults.cors (ADR 0065). BLOK answers the browser's OPTIONS with no run and no sign-in, and every answer of the route, a refusal too, carries the headers that let the page read it. Cookies are never part of it: the page sends a token.",
+              "properties": {
+                "expose": {
+                  "description": "The answer's headers a page may read (x-total), or [\"*\"] for all; without it, only the few a browser always shows.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "headers": {
+                  "description": "The request headers a page may send (authorization, content-type); whatever it asks for when absent.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "maxAge": {
+                  "description": "Seconds a browser remembers the answer to OPTIONS (300 when absent).",
+                  "maximum": 86400,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "origins": {
+                  "description": "The sites whose pages may call (https://app.example.com: a scheme and a host, no path), or [\"*\"] for any.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "origins"
+              ],
+              "type": "object"
+            },
             "errorBody": {
               "additionalProperties": false,
               "description": "The shape of this route's errors on the wire, for an app that keeps another server's API (over blok.json defaults.errorBody). It covers every error BLOK writes: a step's, the body schema's, auth's, the rate limit's. An answer the workflow itself gives keeps its own.",
@@ -558,10 +604,27 @@
               "description": "Reads an NDJSON body (application/x-ndjson, one JSON value per line) while it arrives, never holding it whole (ADR 0062). Each batch of lines is one run of the workflow in run, one after the other; once the body ended, this workflow runs with ${request.body} = { lines, tooLarge, batches, totals }. A sender that breaks off, or sends again, leaves batches already taken: run must take the same line twice without harm.",
               "properties": {
                 "batch": {
-                  "description": "Lines per run at most (100 when absent). A run also starts at 4 MiB, or when the sender is quiet for a second.",
+                  "description": "Lines per run at most (100 when absent). A run also starts at 4 MiB, or when linger has passed.",
                   "maximum": 1000,
                   "minimum": 1,
                   "type": "integer"
+                },
+                "contentTypes": {
+                  "description": "Content types taken besides application/x-ndjson, application/ndjson and application/jsonl, for a client that names its NDJSON otherwise ([\"application/json\"]).",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "idle": {
+                  "description": "A sender that sends nothing for this long gets 408 (1m when absent, 1s to 1h).",
+                  "pattern": "^\\s*[0-9]+\\s*(ms|s|m|h|d)\\s*$",
+                  "type": "string"
+                },
+                "linger": {
+                  "description": "A batch runs this long after its first line came, full or not (1s when absent, 10ms to 1m). A model's answer sent word by word wants 50ms.",
+                  "pattern": "^\\s*[0-9]+\\s*(ms|s|m|h|d)\\s*$",
+                  "type": "string"
                 },
                 "maxLineBytes": {
                   "description": "The longest line kept (1 MiB when absent).",
@@ -576,6 +639,49 @@
               },
               "required": [
                 "run"
+              ],
+              "type": "object"
+            },
+            "live": {
+              "additionalProperties": false,
+              "description": "Runs this workflow, which only reads (db.read, kv.read, db.touch), again each time a channel speaks, and sends what it finds (ADR 0064). It reads ${request.live}: { cursor (null at first; then the last answer's, or the client's Last-Event-ID), look (from 1), last }.",
+              "properties": {
+                "as": {
+                  "description": "sse (when absent) and ndjson stream events until done or timeout: result is { events: [{ data, id?, event? }], cursor?, done? }, and no events means nothing new. answer sends one ordinary answer, held back while response.wait is true (a long poll).",
+                  "enum": [
+                    "sse",
+                    "ndjson",
+                    "answer"
+                  ]
+                },
+                "cursor": {
+                  "description": "Where a client that sends no Last-Event-ID starts: a template, ${request.query.after}.",
+                  "type": "string"
+                },
+                "cutUnlessDone": {
+                  "description": "Cuts a stream that ends before the result said done (its timeout, a server that stops, an error) instead of closing it, for a client that takes a clean end as the last of it and only comes back after a broken one.",
+                  "type": "boolean"
+                },
+                "every": {
+                  "description": "Looks again after this long with no channel speaking, since a notice can be lost (15s when absent, 1s to 1h).",
+                  "pattern": "^\\s*[0-9]+\\s*(ms|s|m|h|d)\\s*$",
+                  "type": "string"
+                },
+                "on": {
+                  "description": "The channels that make it look again, templates over request and auth: [\"run:${request.params.id}\"]. realtime/publish@1, ctx.kv.publish and the realtime API speak on them; what they send is not passed on, only that something happened.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "timeout": {
+                  "description": "How long one request lasts (5m when absent, 25s for answer, at most 1h). The client then asks again from its cursor.",
+                  "pattern": "^\\s*[0-9]+\\s*(ms|s|m|h|d)\\s*$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "on"
               ],
               "type": "object"
             },

@@ -25,3 +25,5 @@ ring = "0.17"
 [dev-dependencies]
 chrono.workspace = true
 blok-store-memory.workspace = true
+# A paused clock, for what a live route does over minutes.
+tokio = { workspace = true, features = ["test-util"] }

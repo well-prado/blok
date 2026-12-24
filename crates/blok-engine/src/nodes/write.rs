@@ -31,11 +31,16 @@ pub fn contract() -> NodeContract {
 
 /// Registered when the engine lends the project database or reaches others.
 pub(crate) fn handler(deps: &SystemDeps) -> Option<Arc<dyn NodeHandler>> {
+    node(contract(), deps)
+}
+
+/// The writer under `contract`: this node, or `db/touch@1`.
+pub(super) fn node(contract: NodeContract, deps: &SystemDeps) -> Option<Arc<dyn NodeHandler>> {
     if deps.sql.is_none() && deps.external_sql.is_none() {
         return None;
     }
     Some(Arc::new(WriteNode {
-        contract: contract(),
+        contract,
         queries: Arc::clone(&deps.queries),
         external: deps.external_sql.clone(),
     }))
@@ -58,8 +63,8 @@ impl NodeHandler for WriteNode {
             .get("expect")
             .and_then(Value::as_u64)
             .map(|rows| SqlExpect { rows });
-        let statement = statement(&self.queries, &input, expect, ID)?;
-        let (db, _) = database(ctx, self.external.as_ref(), ID).await?;
+        let statement = statement(&self.queries, &input, expect, &self.contract.id)?;
+        let (db, _) = database(ctx, self.external.as_ref(), &self.contract.id).await?;
         let done = db.run(std::slice::from_ref(&statement)).await?;
         let (rows, affected) = done
             .into_iter()

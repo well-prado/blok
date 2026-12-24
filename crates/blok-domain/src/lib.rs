@@ -13,9 +13,11 @@ pub mod error;
 pub mod expr;
 pub mod family;
 mod guard;
+pub mod http_cors;
 pub mod http_error_body;
 pub mod http_guard;
 mod http_lines;
+mod http_live;
 pub mod ids;
 pub mod ir;
 pub mod property;
@@ -60,11 +62,13 @@ pub use family::{
     COMMON_ERRORS, Interface, builtin_interfaces, implements_problems, resolve_providers,
     standard_findings,
 };
+pub use http_cors::{CorsOfPrefix, HttpCors, cors_for};
 pub use http_error_body::{ErrorBody, ErrorBodyOfPrefix, ErrorCause, error_body_for};
 pub use http_guard::{
     ConnectionBudget, HttpIdempotency, HttpRateLimit, IDEMPOTENCY_TTL_MS, RateLimitBy,
 };
 pub use http_lines::{HttpLines, MAX_BODY_BYTES};
+pub use http_live::{HttpLive, LiveAs};
 pub use ids::{ErrorCode, Sha256Digest, StepName, UnitId};
 pub use ir::{
     Branch, CronTrigger, Entry, FailEntry, HttpAlias, HttpMethod, HttpTrigger, McpTrigger,

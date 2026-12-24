@@ -192,9 +192,16 @@ pub struct HttpTrigger {
     /// A longer body answers 413 `payload_too_large` (10 MiB when absent, no limit with `lines`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_body_bytes: Option<u64>,
+    /// Runs the workflow again each time a channel speaks, and streams what it finds or answers
+    /// once there is something (ADR 0064).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live: Option<crate::http_live::HttpLive>,
     /// The shape of this route's errors on the wire (`{ error, message }` when absent).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_body: Option<crate::http_error_body::ErrorBody>,
+    /// Which other sites' pages may call the route from the browser (ADR 0065).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cors: Option<crate::http_cors::HttpCors>,
 }
 
 impl HttpTrigger {

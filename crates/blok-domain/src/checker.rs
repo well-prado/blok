@@ -138,6 +138,7 @@ pub fn check_workflows(
     check_nesting(workflows, &mut problems);
     check_duplicate_triggers(workflows, &mut problems);
     crate::http_lines::check_targets(workflows, &shapes, &mut problems);
+    crate::http_live::check_reads(workflows, &node, &mut problems);
     check_called_requests(workflows, &shapes, &mut problems);
     (problems, shapes)
 }
@@ -175,6 +176,7 @@ pub fn recheck_workflows(
     check_nesting(workflows, &mut problems);
     check_duplicate_triggers(workflows, &mut problems);
     crate::http_lines::check_targets(workflows, &shapes, &mut problems);
+    crate::http_live::check_reads(workflows, node, &mut problems);
     check_called_requests(workflows, &shapes, &mut problems);
     Recheck {
         problems,
@@ -560,6 +562,7 @@ impl<'a> WorkflowChecker<'a> {
         let mut visible = Visible::new();
         visible.insert("request".to_owned(), request_visible_schema(self.workflow));
         visible.insert("env".to_owned(), None);
+        self.check_live_templates(&visible);
         if self.auth_mode() != AuthMode::Public {
             visible.insert("auth".to_owned(), Some(auth_principal_schema()));
         }
@@ -584,6 +587,22 @@ impl<'a> WorkflowChecker<'a> {
         self.check_non_http_triggers();
         self.check_verify(lookup);
         self.check_stream_source(lookup);
+    }
+
+    /// What a live route's channels and first cursor read of the request.
+    fn check_live_templates(&mut self, request: &Visible) {
+        let http = self.workflow.trigger.as_ref().and_then(|t| t.http.as_ref());
+        let Some(live) = http.and_then(|h| h.live.as_ref()) else {
+            return;
+        };
+        let mut visible = request.clone();
+        if self.auth_mode() != AuthMode::Public {
+            visible.insert("auth".to_owned(), Some(auth_principal_schema()));
+        }
+        for text in live.on.iter().chain(&live.cursor) {
+            let text = Value::String(text.clone());
+            self.check_value(&text, None, &visible, "live", LOOSE);
+        }
     }
 
     /// `stream.source` names a node made to listen, with an input it takes and its connections.
@@ -1454,6 +1473,15 @@ impl<'a> WorkflowChecker<'a> {
             ));
         }
 
+        let http = self.workflow.trigger.as_ref().and_then(|t| t.http.as_ref());
+        if target.get(1).map(String::as_str) == Some("live")
+            && http.is_none_or(|h| h.live.is_none())
+        {
+            self.problems.push(format!(
+                "{at}: {shown} reads request.live, which only a route with \"live\" has."
+            ));
+        }
+
         let mut cursor = &mut self.request;
         for field in target.iter().skip(1) {
             if cursor.schema_type.is_none() {
@@ -1644,9 +1672,13 @@ impl<'a> WorkflowChecker<'a> {
             );
         }
         self.check_page(response, visible);
+        if let Some(wait) = &response.wait {
+            self.check_if(wait, visible, "response wait");
+        }
         for (to, at) in [
             (&response.redirect, "response redirect"),
             (&response.location, "response location"),
+            (&response.status, "response status"),
         ] {
             if let Some(to) = to {
                 self.check_value(&Value::String(to.clone()), None, visible, at, LOOSE);
@@ -1721,8 +1753,13 @@ impl<'a> WorkflowChecker<'a> {
         }
         self.problems.extend(alias_problems(http));
         self.problems.extend(crate::http_lines::problems(http));
+        self.problems
+            .extend(crate::http_live::problems(self.workflow, http));
         if let Some(shape) = &http.error_body {
             self.problems.extend(shape.problems());
+        }
+        if let Some(cors) = &http.cors {
+            self.problems.extend(cors.problems());
         }
         for (code, who) in &self.fails {
             if !http.errors.contains_key(code) {
@@ -1922,7 +1959,26 @@ fn request_visible_schema(workflow: &Workflow) -> Option<JsonSchema> {
     if let Some(body) = &http.body {
         props.insert("body".to_owned(), body.clone());
     }
+    if http.live.is_some() {
+        props.insert("live".to_owned(), live_schema());
+    }
     (!props.is_empty()).then(|| JsonSchema::object(props, Vec::new()))
+}
+
+/// `${request.live}`: where the client is, which look this is, and whether it is the last.
+fn live_schema() -> JsonSchema {
+    let mut cursor = JsonSchema::kind("string");
+    cursor.schema_type = Some(SchemaType::Multiple(vec![
+        "string".to_owned(),
+        "null".to_owned(),
+    ]));
+    let props = BTreeMap::from([
+        ("cursor".to_owned(), cursor),
+        ("look".to_owned(), JsonSchema::kind("integer")),
+        ("last".to_owned(), JsonSchema::kind("boolean")),
+    ]);
+    let all = props.keys().cloned().collect();
+    JsonSchema::object(props, all).closed()
 }
 
 /// Narrows `base` (the node's contract output) with `declared` (the step's `output` override).

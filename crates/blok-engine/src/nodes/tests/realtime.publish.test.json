@@ -1,0 +1,10 @@
+{
+  "node": "realtime/publish@1",
+  "cases": [
+    { "name": "one channel", "input": { "channel": "run:1", "payload": { "status": "done" } }, "expect": { "output": { "published": 1 } } },
+    { "name": "several channels, each once, with no payload", "input": { "channel": "run:1", "channels": ["run:1", "env:7"] }, "expect": { "output": { "published": 2 } } },
+    { "name": "an empty list tells nobody", "input": { "channels": [] }, "expect": { "output": { "published": 0 } } },
+    { "name": "no channel is refused", "input": { "payload": 1 }, "expect": { "error": "invalid_input" } },
+    { "name": "a channel with no name is refused", "input": { "channels": ["run:1", ""] }, "expect": { "error": "invalid_input" } }
+  ]
+}

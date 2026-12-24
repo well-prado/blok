@@ -1,0 +1,18 @@
+{
+  "node": "stream/read@1",
+  "setup": [
+    { "sql": "INSERT INTO blok_streams (name, partitions, created_at_ms) VALUES ('log', 1, 1)" },
+    { "sql": "INSERT INTO blok_stream_records (stream, part, record_offset, record_id, record_key, value_json, size_bytes, appended_at_ms) VALUES ('log', 0, 0, 'a', NULL, '{\"n\":1}', 7, 10), ('log', 0, 1, 'b', 'k', '\"two\"', 5, 20), ('log', 0, 2, 'c', NULL, '3', 1, 30)" }
+  ],
+  "cases": [
+    { "name": "from the first record", "input": { "stream": "log", "limit": 2 }, "expect": { "output": { "cursor": "1", "records": [
+      { "id": "0", "data": { "n": 1 }, "partition": 0, "offset": 0, "recordId": "a", "key": null, "appendedAtMs": 10 },
+      { "id": "1", "data": "two", "key": "k", "recordId": "b" }
+    ] } } },
+    { "name": "after a cursor", "input": { "stream": "log", "after": "1" }, "expect": { "output": { "cursor": "2", "records": [{ "id": "2", "data": 3 }] } } },
+    { "name": "nothing new keeps the cursor", "input": { "stream": "log", "after": 2 }, "expect": { "output": { "cursor": "2", "records": [] } } },
+    { "name": "a stream nobody wrote to is empty", "input": { "stream": "none", "after": "" }, "expect": { "output": { "cursor": null, "records": [] } } },
+    { "name": "a cursor that is no offset is refused", "input": { "stream": "log", "after": "-1" }, "expect": { "error": "invalid_input" } },
+    { "name": "a stream name with a space is refused", "input": { "stream": "a b" }, "expect": { "error": "invalid_input" } }
+  ]
+}

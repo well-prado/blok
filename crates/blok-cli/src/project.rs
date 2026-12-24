@@ -156,11 +156,17 @@ pub struct ProjectDefaultsConfig {
     /// The shape of errors on the wire, by route prefix (a route's own `errorBody` wins).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub error_body: Vec<blok_domain::ErrorBodyOfPrefix>,
+    /// Which other sites' pages may call, by route prefix (a route's own `cors` wins).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cors: Vec<blok_domain::CorsOfPrefix>,
 }
 
 impl ProjectDefaultsConfig {
     pub fn is_empty(&self) -> bool {
-        self.http_errors.is_empty() && self.response.is_empty() && self.error_body.is_empty()
+        self.http_errors.is_empty()
+            && self.response.is_empty()
+            && self.error_body.is_empty()
+            && self.cors.is_empty()
     }
 }
 
@@ -945,6 +951,10 @@ impl WorkflowReader {
                 (Some(own), Some(base)) => Some(own.over(base)),
                 (own, base) => own.or(base),
             };
+            http.cors = http
+                .cors
+                .take()
+                .or_else(|| blok_domain::cors_for(&self.defaults.cors, &http.path));
             if !self.defaults.response.is_empty() {
                 let own = &mut wf.response.get_or_insert_default().headers;
                 for (name, value) in &self.defaults.response.headers {
@@ -1512,7 +1522,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("workflows")).unwrap();
         std::fs::write(
             dir.join("blok.json"),
-            r#"{"name":"demo","version":"0.1.0","defaults":{"httpErrors":{"not_found":404,"forbidden":403},"errorBody":[{"prefix":"/it","body":{"error":"${message}"}}]}}"#,
+            r#"{"name":"demo","version":"0.1.0","defaults":{"httpErrors":{"not_found":404,"forbidden":403},"cors":[{"prefix":"/","origins":["https://a.io"]},{"prefix":"/item","origins":["*"],"maxAge":5}],"errorBody":[{"prefix":"/it","body":{"error":"${message}"}}]}}"#,
         )
         .unwrap();
         std::fs::write(
@@ -1535,6 +1545,8 @@ mod tests {
         let shape = http.error_body.as_ref().unwrap();
         assert_eq!(shape.body.as_ref().unwrap()["error"], "${message}");
         assert_eq!(shape.codes["not_found"].status, Some(410));
+        let cors = http.cors.as_ref().unwrap();
+        assert_eq!((cors.origins[0].as_str(), cors.max_age), ("*", Some(5)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
