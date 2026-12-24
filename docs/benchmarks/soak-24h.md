@@ -3,9 +3,13 @@
 Two `blokctl serve --workers` replicas on one Postgres, 40 requests a second for 24 hours (BLOK-57). The question: do
 memory, connections and latency stay flat, and does every order end exactly once?
 
+**Second round, 2026-12-23 15:23 to 2026-12-24 15:23 UTC, v3.0.0-beta.22: no wrong answer in 3,456,001 requests, every order
+ended once, and six of the seven limits held. One did not:** replica 2's host process went from 43.4 to 57.5 MiB, over its
+limit of 52.7, so by its own rule the test failed. The memory rose in steps, in minutes when commits stalled, and stayed
+flat after the last one. A shorter test with forced stalls (below) did not add up, which points to a peak and not to a leak.
+
 **First round, 2026-12-22 06:35 to 2026-12-23 06:35 UTC, v3.0.0-beta.14: no order was lost, doubled or left open, but the
-test did not pass.** Memory, connections and p99 ended above their limits, and the round was disturbed (see below), so it
-neither shows a leak nor rules one out.
+test did not pass** and was disturbed: see [First round](#first-round).
 
 ## Setup
 
@@ -16,7 +20,45 @@ neither shows a leak nor rules one out.
 - `scripts/soak/soak.mjs` sends the load and samples every minute. It compares the last tenth of the run with the second
   one and fails when memory or connections grew more than 10 % plus a small slack, or p99 more than 50 % plus 5 ms.
 
-## Results
+## Second round
+
+The database was empty, Ubuntu's automatic upgrades were off, and nothing restarted: not Postgres, not a replica, no process
+killed for memory.
+
+| | |
+|---|---|
+| Requests | 3,456,001 |
+| Orders paid, each with one receipt | 1,313,338 |
+| Orders declined and released | 69,123 |
+| Orders left open, receipts left in the queue | 0 |
+| Cron runs | 1,440 in 1,440 minutes |
+| Wrong answers | 0 |
+| Minutes with p99 above 1 s | 64 of 1,440, the worst 17.7 s |
+| Database at the end | 11.8 GB, over half of it traces |
+
+| Sampled every minute | Second tenth | Last tenth | Limit | |
+|---|---|---|---|---|
+| Replica 1, host process (MiB) | 43.8 | 50.6 | 53.2 | passed |
+| Replica 1 with its workers (MiB) | 203.0 | 202.0 | 233.3 | passed |
+| Replica 2, host process (MiB) | 43.4 | 57.5 | 52.7 | **failed** |
+| Replica 2 with its workers (MiB) | 212.4 | 212.8 | 243.6 | passed |
+| Postgres connections | 34.8 | 37.0 | 39.3 | passed |
+| p50 (ms) | 1.6 | 1.6 | 3.4 | passed |
+| p99 (ms) | 182.0 | 188.5 | 278.0 | passed |
+
+- **Memory.** The big steps in replica 2 were in minutes 633, 786, 1191 and 1192, whose p99 was 7 to 17.7 s. After minute 1192 (60.1 MiB)
+  it stayed near 57.5 MiB for the last four hours.
+- **Do stalls add up?** The same test ran for 9 minutes on a 4-core x86 container with v3.0.0-beta.26, and all of Postgres was
+  stopped for 8 s nine times. Each stall lifted the host processes by 5 to 15 MiB, which came back within a minute; they ended at 58.8 and
+  63.3 MiB, against 62.1 and 67.3 before the first stall. The workers' memory rose once, with the first stall (119 to 376 MiB for replica 1), as
+  the pools grew, and stayed there. This is another machine, allocator page size and version, so it supports the reading and does not prove it.
+- **Slow minutes.** Of 2,373 statements over 500 ms, 2,332 were `COMMIT`. There were 812 waits of over 1 s for the lock Postgres takes at the commit of any
+  transaction with a `NOTIFY`, and holds until the disk confirms: BLOK's queue and run triggers send one, so on a slow disk
+  those commits wait for one another (BLOK-298).
+- **Disk.** The database grew by about 500 MiB an hour, and nothing was due for removal: the default retention is 30 days. A small
+  disk needs a shorter one, at least for traces (`"retention": { "traces": "3d" }`).
+
+## First round
 
 | | |
 |---|---|
