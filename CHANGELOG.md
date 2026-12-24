@@ -11,6 +11,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A process no longer claims a run it cannot open (BLOK-331).** While an app gained or changed its `BLOK_JOURNAL_KEY`, the old
+  process claimed runs the new one had sealed: the whole batch failed with `journal_sealed`, each of its runs lost an attempt and
+  waited for the lease to end. It now leaves them to the process that has the key.
+
 ## [3.0.0-beta.31] — 2026-12-24
 
 A workflow starts when a channel speaks, a step uses the connection each customer gave, names in brackets and repeated form fields are read as they were sent, `ctx.kv`
