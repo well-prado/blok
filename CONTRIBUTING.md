@@ -14,7 +14,8 @@ Everyone follows the [Code of Conduct](CODE_OF_CONDUCT.md). Contributions are un
 
 ## Set up
 
-You need stable Rust (`rustup update stable`; CI uses the newest one), and Node.js 24, Bun and Python
+You need stable Rust (`rustup update stable`; CI pins one version, in
+`.github/workflows/rust-core.yml`), and Node.js 24, Bun and Python
 3.12 for the conformance suite. PostgreSQL's `initdb` and `pg_ctl` on the path turn the Postgres
 tests on. The other handler languages are optional: a test for a language whose toolchain is missing
 is skipped.
