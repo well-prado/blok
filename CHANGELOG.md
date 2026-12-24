@@ -34,6 +34,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 - An answer whose `"$http": { "rawBase64" }` is not base64 is a 500 `invalid_output`; it was an empty JSON answer with the route's
   status (BLOK-319).
+- **An app that wakes from a freeze keeps the runs it had under way** (BLOK-320): in the instant a thaw was noticed, another
+  thread could read that there had been none, so now and then a run gave up its lease (its caller got `202 retrying` instead
+  of the answer) or was claimed again by its own process.
 
 ## [3.0.0-beta.29] — 2026-12-24
 
