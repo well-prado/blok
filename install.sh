@@ -3,7 +3,7 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/well-prado/blok/main/install.sh | sh
 #
-# BLOK_VERSION=v3.0.0-beta.30 pins a release; BLOK_INSTALL_DIR sets the folder (default ~/.local/bin).
+# BLOK_VERSION=v3.0.0-beta.31 pins a release; BLOK_INSTALL_DIR sets the folder (default ~/.local/bin).
 set -eu
 
 REPO="well-prado/blok"
@@ -51,7 +51,7 @@ url_for() { # url_for <asset>
     return
   fi
   fetch "https://api.github.com/repos/$REPO/releases?per_page=30" "$tmp/releases.json" ||
-    fail "could not list the releases (GitHub API rate limit?); set BLOK_VERSION, e.g. BLOK_VERSION=v3.0.0-beta.30"
+    fail "could not list the releases (GitHub API rate limit?); set BLOK_VERSION, e.g. BLOK_VERSION=v3.0.0-beta.31"
   # shortcut: the newest release that ships this binary wins, betas included; prefer stable releases once 3.0.0 ships.
   grep -o "\"browser_download_url\": *\"[^\"]*/$1\"" "$tmp/releases.json" | head -n 1 | sed 's/.*"\(https[^"]*\)"$/\1/'
 }

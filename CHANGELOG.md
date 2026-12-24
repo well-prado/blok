@@ -11,6 +11,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.31] — 2026-12-24
+
+A step uses the connection each customer gave, names in brackets and repeated form fields are read as they were sent, `ctx.kv`
+writes no longer wait for each other, and BLOK Cloud's variables come to your machine with one command. No host migration.
+
 ### Added
 
 - **A step made in every branch is read after the block (BLOK-313).** When every branch of a `conditions` block with an `else` makes
@@ -98,6 +103,8 @@ each tenant's users apart, and an app that wakes from a freeze keeps the runs it
   of the answer) or was claimed again by its own process.
 
 ## [3.0.0-beta.29] — 2026-12-24
+
+Never published on its own: 3.0.0-beta.30 carries it.
 
 Traces, logs and metrics of outside services come in as OpenTelemetry sends them, an API key may have a header of its own, and the
 official blocks pass every check BLOK has.
@@ -2726,9 +2733,10 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.30...HEAD
-[3.0.0-beta.30]: https://github.com/well-prado/blok/compare/v3.0.0-beta.29...v3.0.0-beta.30
-[3.0.0-beta.29]: https://github.com/well-prado/blok/compare/v3.0.0-beta.28...v3.0.0-beta.29
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.31...HEAD
+[3.0.0-beta.31]: https://github.com/well-prado/blok/compare/v3.0.0-beta.30...v3.0.0-beta.31
+[3.0.0-beta.30]: https://github.com/well-prado/blok/compare/v3.0.0-beta.28...v3.0.0-beta.30
+[3.0.0-beta.29]: https://github.com/well-prado/blok/compare/v3.0.0-beta.28...29dbfe77a61d63aaac09a4b122b5da06b554a496
 [3.0.0-beta.28]: https://github.com/well-prado/blok/compare/v3.0.0-beta.27...v3.0.0-beta.28
 [3.0.0-beta.27]: https://github.com/well-prado/blok/compare/v3.0.0-beta.26...v3.0.0-beta.27
 [3.0.0-beta.26]: https://github.com/well-prado/blok/compare/v3.0.0-beta.25...v3.0.0-beta.26
