@@ -41,6 +41,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   200,000 waiting) instead of its milliseconds (BLOK-325), and the test of apps that sleep takes a wake again when the machine itself
   paused during it, with the same limit of 1 s (BLOK-277). The test of `ctx.kv` writes made at once compares them with one write on
   the same machine, not with a fixed 1.5 s (BLOK-340).
+- **A process no longer claims a run it cannot open (BLOK-331).** While an app gained or changed its `BLOK_JOURNAL_KEY`, the old
+  process claimed runs the new one had sealed: the whole batch failed with `journal_sealed`, each of its runs lost an attempt and
+  waited for the lease to end. It now leaves them to the process that has the key.
 
 ### Upgrade
 
