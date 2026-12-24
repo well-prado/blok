@@ -19,6 +19,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   never holds a token. Guide: [A connection for each customer](docs/guides/customer-connections.md).
 - `${error.retryAfterMs}` and `${error.details}` in a step's `onError` and `undo`: how long the service asked to wait, and what the
   node said besides (`http/request@1`: the `{ status, body }` it was answered). Both are null when the error has none (BLOK-324).
+- **A workflow that starts when a channel speaks (BLOK-328, ADR 0069).** `"trigger": { "channel": { "on": ["jobs"], "every": "15s" } }` runs a
+  background workflow a few milliseconds after a commit tells its channel, where a cron waits up to a second. One run at a time over
+  every replica, messages gather while it runs, and `every` makes up for a lost one. `BLOK_CRONS=off` turns it off with
+  the crons. Guide: [Background work that starts at once](docs/guides/channel-triggers.md).
 
 ### Changed
 

@@ -6,6 +6,7 @@ pub mod blueprint_pages;
 pub mod blueprint_resources;
 pub mod build;
 pub mod catalog;
+mod channel_workers;
 pub mod client;
 pub mod cloud;
 pub mod cloud_api;

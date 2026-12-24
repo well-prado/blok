@@ -30,7 +30,7 @@ use serde_json::json;
 use crate::metrics::{PrometheusMetricsRegistry, metrics_router};
 use crate::operator::{self, OperatorGuard, Secret};
 use crate::realtime::{
-    Beat, ChannelRules, LiveRooms, RealtimeHub, RealtimeRouterConfig, SocketIo, SocketIoConfig,
+    Beat, ChannelRules, RealtimeHub, RealtimeRouterConfig, SocketIo, SocketIoConfig,
     realtime_router, socketio_router,
 };
 use crate::studio_api::static_ui::{page_errors, serve_public_spa};
@@ -373,7 +373,7 @@ impl BlokServerBuilder {
             idempotency: self.http_idempotency.clone(),
             runs: self.journal.clone(),
             inertia: self.inertia.clone(),
-            live: Some(Arc::new(LiveRooms(Arc::clone(&self.realtime_hub)))),
+            live: Some(self.realtime_hub.live_host()),
         }
     }
 
@@ -599,11 +599,17 @@ impl BlokServerBuilder {
         Ok(bindings)
     }
 
-    /// The channels of live routes and Socket.IO namespaces, which the app keeps for itself.
+    /// The channels of live routes, channel triggers and Socket.IO namespaces, which the app keeps for itself.
     fn own_channels(&self, bindings: &[HttpBinding]) -> Vec<String> {
         let live = bindings.iter().filter_map(|b| b.live.as_ref());
         let sockets = self.config.realtime_socketio.iter();
+        let triggers = self
+            .workflows
+            .iter()
+            .filter_map(|(_, wf)| wf.trigger.as_ref());
+        let started = triggers.filter_map(|t| t.channel.as_ref());
         live.flat_map(|live| live.on.clone())
+            .chain(started.flat_map(|channel| channel.on.clone()))
             .chain(sockets.flat_map(SocketIoConfig::channels))
             .collect()
     }

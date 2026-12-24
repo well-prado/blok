@@ -184,6 +184,15 @@ fn trigger() -> Value {
                 &["name"],
             ),
             "stream": stream_trigger(),
+            "channel": closed(
+                "Runs in the background when one of these channels speaks (realtime/publish@1, ctx.kv.publish), under serve --workers: one run at a time over every replica. What is said during a run starts one more run after it.",
+                json!({
+                    "on": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1, "maxLength": 512 }, "description": "The channels that start the workflow: plain names, no ${}." },
+                    "every": duration("Also runs after this long with no channel speaking (15s when unset; 1s to 1h): a notice may be lost."),
+                    "body": { "description": "The request.body of every run." }
+                }),
+                &["on"],
+            ),
             "mcp": mcp_trigger()
         }),
         &[],

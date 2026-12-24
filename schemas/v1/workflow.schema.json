@@ -409,6 +409,34 @@
       "additionalProperties": false,
       "description": "What starts the workflow. A workflow without one runs only as a step of another or with blokctl run.",
       "properties": {
+        "channel": {
+          "additionalProperties": false,
+          "description": "Runs in the background when one of these channels speaks (realtime/publish@1, ctx.kv.publish), under serve --workers: one run at a time over every replica. What is said during a run starts one more run after it.",
+          "properties": {
+            "body": {
+              "description": "The request.body of every run."
+            },
+            "every": {
+              "description": "Also runs after this long with no channel speaking (15s when unset; 1s to 1h): a notice may be lost.",
+              "pattern": "^\\s*[0-9]+\\s*(ms|s|m|h|d)\\s*$",
+              "type": "string"
+            },
+            "on": {
+              "description": "The channels that start the workflow: plain names, no ${}.",
+              "items": {
+                "maxLength": 512,
+                "minLength": 1,
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "on"
+          ],
+          "type": "object"
+        },
         "cron": {
           "additionalProperties": false,
           "description": "Runs on a schedule.",
