@@ -83,7 +83,7 @@ fn run_driver(adapter: &str, dir: &Path, driver_source: &str) -> Value {
     let auth = find_builtin_block("@blok/auth").unwrap();
     let all: Vec<String> = block_features("auth")
         .iter()
-        .filter(|_| adapter != "memory")
+        .filter(|f| adapter != "memory" && f.name != "tenants")
         .map(|f| f.name.to_owned())
         .collect();
     let auth = with_features(&auth, adapter, &all).unwrap();

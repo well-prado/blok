@@ -69,7 +69,7 @@ async fn accept(code: &str, user: Option<&str>, log_refusals: bool) -> (u16, Vec
         let value = serde_json::from_value(Value::from(user)).unwrap();
         request.headers.insert("x-user".to_owned(), value);
     }
-    let ans = answer(&binding, &engine, &request, &options).await;
+    let ans = Box::pin(answer(&binding, &engine, &request, &options)).await;
     let said = lines.0.lock().unwrap().clone();
     (ans.status, said)
 }

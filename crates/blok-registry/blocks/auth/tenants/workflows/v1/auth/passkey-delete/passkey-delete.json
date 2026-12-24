@@ -1,0 +1,41 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "auth/passkey-delete",
+  "description": "Removes one of the signed-in user's passkeys (404 for another user's or an unknown one).",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "DELETE",
+      "path": "/auth/passkeys/:credentialId",
+      "status": 200,
+      "auth": {
+        "mode": "required", "access": "tenant"
+      },
+      "rateLimit": {
+        "limit": 30,
+        "per": "1m"
+      },
+      "errors": {
+        "sql_expect_failed": 404
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "removed",
+      "node": "db/write@1",
+      "inputs": {
+        "query": "auth/passkey-delete",
+        "params": {
+          "userId": "${auth.subject}",
+          "credentialId": "${request.params.credentialId}"
+        },
+        "expect": 1
+      }
+    }
+  ],
+  "result": {
+    "removed": true,
+    "credentialId": "${request.params.credentialId}"
+  }
+}

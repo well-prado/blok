@@ -411,3 +411,33 @@ async fn a_gzip_body_is_expanded_before_the_route_sees_it() {
     assert_eq!((status, &totals["lines"]), (200, &json!(25)));
     assert_eq!(app.sizes(), [10, 10, 5]);
 }
+
+#[tokio::test]
+async fn a_route_answers_with_any_bytes_and_never_with_some_of_them() {
+    let wf: Workflow = serde_json::from_value(json!({
+        "name": "echo", "trigger": { "http": { "method": "POST", "path": "/echo" } },
+        "steps": [{ "name": "s", "node": "data/map@1", "inputs": { "got": "${request.rawBase64}", "bytes": "${request.query.bytes}" } }],
+        "result": { "$http": { "status": 201, "headers": { "content-type": "application/protobuf" },
+            "rawBase64": "${s.got}${s.bytes}" } }
+    }))
+    .unwrap();
+    let (engine, _) = EngineBuilder::new()
+        .workflow("workflows/echo@1", wf.clone())
+        .build()
+        .unwrap();
+    let app = router("workflows/echo@1", &wf, engine);
+    let every: Vec<u8> = (0..=255).collect();
+    let ask = |uri: &str| {
+        let req = Request::post(uri).body(Body::from(every.clone())).unwrap();
+        app.clone().oneshot(req)
+    };
+    let res = ask("/echo?bytes=").await.unwrap();
+    assert_eq!(res.status(), 201);
+    assert_eq!(res.headers()["content-type"], "application/protobuf");
+    assert_eq!(to_bytes(res.into_body(), 999).await.unwrap(), every);
+    let res = ask("/echo?bytes=!").await.unwrap();
+    assert_eq!(res.status(), 500);
+    let body: Value =
+        serde_json::from_slice(&to_bytes(res.into_body(), 999).await.unwrap()).unwrap();
+    assert_eq!(body["error"], "invalid_output");
+}

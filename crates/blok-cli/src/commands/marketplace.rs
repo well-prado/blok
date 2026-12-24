@@ -1,5 +1,6 @@
 //! Layer 1 & Layer 2 Marketplace commands (`install`, `publish`, `blocks list`, `add/upgrade/remove block`).
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -7,7 +8,7 @@ use blok_domain::{BlokError, ErrorCategory};
 use blok_registry::{
     BlockInstallManifest, BlockTemplate, BuiltinCatalogFetcher, HttpRegistryClient,
     HttpRegistryConfig, LocalDirFetcher, PackageFetcher, PackageRef, add_block, block_features,
-    builtin_block_catalog, find_builtin_block, install_package, installed_features,
+    builtin_block_catalog, feature_access, find_builtin_block, install_package, installed_features,
     load_publishable_dir, remove_block, upgrade_block, with_features,
 };
 
@@ -135,7 +136,8 @@ pub fn cmd_add_block_with(
     }
     let template = with_features(&all, adapter, with)?;
     let report = add_block(project_dir, &template, adapter, force)?;
-    let loaded = load_project_units(project_dir)?;
+    let mut access_note = add_feature_access(project_dir, &all.slug, with)?;
+    let loaded = load_after_rules(project_dir, &mut access_note)?;
     let _ = write_dynamic_workflow_schema(project_dir, &loaded.contracts);
     let mut out = format!(
         "Ejected {}@{} (adapter: {adapter}) -> {} file(s) written, manifest at {}.\n",
@@ -145,6 +147,7 @@ pub fn cmd_add_block_with(
         report.manifest_path.display()
     );
     out.push_str(&migrations_note(&report.written_files));
+    out.push_str(&access_note);
     out.push_str(&needed_blocks_note(&template, adapter, &loaded.contracts));
     let left: Vec<&str> = block_features(&all.slug)
         .iter()
@@ -204,7 +207,8 @@ fn add_features(
     features.extend(new.iter().cloned());
     let template = with_features(all, &installed.adapter, &features)?;
     let report = upgrade_block(project_dir, &all.slug, &template)?;
-    let loaded = load_project_units(project_dir)?;
+    let mut access_note = add_feature_access(project_dir, &all.slug, &new)?;
+    let loaded = load_after_rules(project_dir, &mut access_note)?;
     let _ = write_dynamic_workflow_schema(project_dir, &loaded.contracts);
     let mut out = format!(
         "Added --with {} to {}@{}: {} file(s) written.\n",
@@ -224,12 +228,71 @@ fn add_features(
         );
     }
     out.push_str(&migrations_note(&report.added));
+    out.push_str(&access_note);
     out.push_str(&needed_blocks_note(
         &template,
         &installed.adapter,
         &loaded.contracts,
     ));
     Ok(out)
+}
+
+/// Writes the access rules the new features' routes name into blok.json (ADR 0060), keeping a rule
+/// the app already has under that name; says what was added and what every other route needs now.
+fn add_feature_access(
+    project_dir: &Path,
+    slug: &str,
+    with: &[String],
+) -> Result<String, BlokError> {
+    let Some(text) = feature_access(slug, with) else {
+        return Ok(String::new());
+    };
+    let rules: BTreeMap<String, blok_domain::AccessRule> = serde_json::from_str(text)
+        .map_err(|e| BlokError::unexpected(format!("The rules of {slug}: {e}"), "cli.block"))?;
+    let mut project = BlokProjectConfig::load(project_dir)?;
+    let (mut added, mut kept) = (Vec::new(), Vec::new());
+    for (name, rule) in rules {
+        match project.access.get(&name) {
+            Some(own) if *own != rule => kept.push(name),
+            Some(_) => {}
+            None => {
+                added.push(name.clone());
+                project.access.insert(name, rule);
+            }
+        }
+    }
+    let mut out = String::new();
+    if !added.is_empty() {
+        project.save(project_dir)?;
+        let _ = writeln!(
+            out,
+            "Access rules in blok.json: {}. Every http route and MCP tool now names one in its trigger's \"auth\": {{ \"access\": .. }}; `blokctl check` lists those that do not.",
+            added.join(", ")
+        );
+    }
+    if !kept.is_empty() {
+        let _ = writeln!(
+            out,
+            "WARNING: blok.json already has its own access rule {}, and it was kept. The block's routes use that name: see docs/guides/auth-tenants.md for what each must check.",
+            kept.join(", ")
+        );
+    }
+    Ok(out)
+}
+
+/// The project after `add block`. New access rules (`note`) stop it from loading until the app's own
+/// routes name one: the block is there, so what is left to do goes in the note.
+fn load_after_rules(
+    project_dir: &Path,
+    note: &mut String,
+) -> Result<crate::project::LoadedProject, BlokError> {
+    match load_project_units(project_dir) {
+        Err(e) if !note.is_empty() => {
+            let _ = writeln!(note, "Left to do: {}", e.message);
+            Ok(crate::project::LoadedProject::default())
+        }
+        loaded => loaded,
+    }
 }
 
 /// The official blocks whose nodes the block's workflows call (`@blok/privacy` appends to

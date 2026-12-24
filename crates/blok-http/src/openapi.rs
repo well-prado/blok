@@ -83,6 +83,18 @@ fn header_scheme(header: &str) -> String {
 /// What the route's body is: lines of JSON, or the trigger's own `body` schema, else the shape the
 /// steps' reads give the body; none without fields.
 fn request_body(http: &blok_domain::HttpTrigger, shape: Option<&WorkflowShape>) -> Option<Value> {
+    let mut body = plain_body(http, shape);
+    if let Some(frames) = &http.frames {
+        let messages = json!({ "schema": { "type": "string", "format": "binary" } });
+        let body = body.get_or_insert_with(|| json!({ "required": true, "content": {} }));
+        for kind in &frames.content_types {
+            body["content"][kind.as_str()] = messages.clone();
+        }
+    }
+    body
+}
+
+fn plain_body(http: &blok_domain::HttpTrigger, shape: Option<&WorkflowShape>) -> Option<Value> {
     if http.lines.is_some() {
         return Some(json!({
             "required": true,

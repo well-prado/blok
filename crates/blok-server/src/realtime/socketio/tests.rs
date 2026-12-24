@@ -99,7 +99,7 @@ async fn serve(beat: Beat) -> Server {
         .build()
         .unwrap();
     let config = serde_json::from_value(json!({ "namespaces": { "/dev-worker": {
-        "connect": "dev/connect@1", "channels": ["run:"],
+        "connect": "dev/connect@1", "channels": ["run:"], "maxChannels": 3,
         "on": { "run:subscribe": "dev/runs@1", "run:unsubscribe": "dev/runs@1" }
     } } }))
     .unwrap();
@@ -303,4 +303,39 @@ async fn a_session_ends_when_it_expires_and_a_silent_client_is_let_go() {
     let mut c = Client::worker(&server, "c", "").await;
     server.hub.close();
     assert_eq!(c.next().await, None);
+}
+
+#[tokio::test]
+async fn a_connection_joins_as_many_channels_as_its_namespace_allows() {
+    let server = serve(Beat::default()).await;
+    let mut a = Client::worker(&server, "a", "").await;
+    // With "run:hello", three: r1 asked for twice counts once, and r3 waits until one is left.
+    for (event, id) in [
+        ("subscribe", "r1"),
+        ("subscribe", "r1"),
+        ("subscribe", "r2"),
+        ("subscribe", "r3"),
+    ] {
+        a.say(&format!(
+            r#"42/dev-worker,1["run:{event}",{{"id":"{id}"}}]"#
+        ))
+        .await;
+        a.next().await.unwrap();
+    }
+    let heard = |id: &str| {
+        server
+            .hub
+            .deliver_local(&format!("run:a:{id}"), Value::Null)
+    };
+    assert_eq!([heard("r1"), heard("r2"), heard("r3")], [1, 1, 0]);
+    a.next().await.unwrap();
+    a.next().await.unwrap();
+    for (event, id) in [("unsubscribe", "r1"), ("subscribe", "r3")] {
+        a.say(&format!(
+            r#"42/dev-worker,1["run:{event}",{{"id":"{id}"}}]"#
+        ))
+        .await;
+        a.next().await.unwrap();
+    }
+    assert_eq!([heard("r1"), heard("r2"), heard("r3")], [0, 1, 1]);
 }

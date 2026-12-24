@@ -1,0 +1,111 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "auth/passkey-login",
+  "description": "Passkey sign-in, step two: posts what navigator.credentials.get() answered (credential.toJSON()). Caps tries (30 per IP in 10 minutes; 429 after), checks the signature, challenge, site, origin and sign count with auth/passkey-verify@1 (401 for anything that does not hold) and opens a session like every other sign-in. A passkey is one factor here (user presence is enough, as most security keys without a PIN give no more), so a user with two-factor on gets no session: the answer is totpRequired true and a pendingToken (five minutes, five tries, single use) that POST /auth/mfa/verify trades, with the authenticator or a recovery code, for the session, as after an OpenID Connect sign-in. Answers {userId, token, expiresIn, refreshToken, totpRequired, pendingToken}.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/auth/passkeys/login", "auth": { "mode": "public", "access": "site" },
+      "status": 200,
+      "rateLimit": {
+        "limit": 10,
+        "per": "1m",
+        "by": "ip"
+      },
+      "body": {
+        "type": "object",
+        "properties": {
+          "credential": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "maxLength": 1400
+              },
+              "type": {
+                "type": "string"
+              },
+              "response": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "id",
+              "type",
+              "response"
+            ]
+          }
+        },
+        "required": [
+          "credential"
+        ],
+        "additionalProperties": false
+      },
+      "errors": {
+        "too_many_requests": 429,
+        "not_configured": 500,
+        "invalid_credential": 401,
+        "invalid_challenge": 401,
+        "unknown_credential": 401,
+        "possible_clone": 401,
+        "unknown_user": 401,
+        "invalid_input": 400,
+        "totp_required": 401,
+        "invalid_totp": 401
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "perIp",
+      "node": "limit/check@1",
+      "inputs": {
+        "key": "auth-passkey:login-ip:${request.ip}",
+        "limit": 30,
+        "windowMs": 600000
+      }
+    },
+    {
+      "fail": "too_many_requests",
+      "message": "Too many sign-ins; wait a few minutes.",
+      "if": "${perIp.allowed} == false"
+    },
+    {
+      "name": "verified",
+      "node": "auth/passkey-verify@1",
+      "inputs": {
+        "rpId": "${env.BLOK_PUBLIC_WEBAUTHN_RP_ID}",
+        "origins": "${env.BLOK_PUBLIC_WEBAUTHN_ORIGINS}",
+        "credential": "${request.body.credential}"
+      }
+    },
+    {
+      "name": "mfa",
+      "node": "auth/mfa-pending@1",
+      "inputs": { "tenantId": "${access.rows.0.tenantId}",
+        "userId": "${verified.userId}"
+      }
+    },
+    {
+      "name": "session",
+      "node": "auth/issue-session@1",
+      "if": "${mfa.required} == false",
+      "inputs": { "tenantId": "${access.rows.0.tenantId}",
+        "userId": "${verified.userId}"
+      },
+      "connect": {
+        "jwt": "jwt",
+        "totp-key": "totp-key"
+      }
+    }
+  ],
+  "result": {
+    "userId": "${verified.userId}",
+    "token": "${session.token}",
+    "expiresIn": "${session.expiresIn}",
+    "refreshToken": "${session.refreshToken}",
+    "totpRequired": "${mfa.required}",
+    "pendingToken": "${mfa.pendingToken}"
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "auth/api-key-revoke",
+  "description": "Revokes one of the signed-in user's API keys (404 for another user's key or an unknown id).",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "DELETE",
+      "path": "/auth/api-keys/:keyId",
+      "status": 200,
+      "auth": { "mode": "required", "access": "tenant" },
+      "rateLimit": { "limit": 30, "per": "1m" },
+      "errors": { "not_found": 404 }
+    }
+  },
+  "steps": [
+    {
+      "name": "revoked",
+      "node": "auth/api-key-revoke@1",
+      "inputs": { "userId": "${auth.subject}", "keyId": "${request.params.keyId}" }
+    }
+  ],
+  "result": "${revoked}"
+}

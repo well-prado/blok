@@ -162,6 +162,7 @@ fn socketio() -> Value {
             "connect": string("The id of a node that lets a client in: called with { namespace, headers, auth } (auth: what the client gave in its auth option), it only reads, refuses with one of its errors and returns { session?, join?, expiresAt? }: session is what the event nodes get, join the channels to listen to from the start, expiresAt (unix ms) when the client is disconnected."),
             "headers": { "type": "array", "items": { "type": "string" }, "description": "The request headers the node gets, by name in lower case; default [\"authorization\"]." },
             "channels": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "How the channels its clients may listen to begin ([\"run:\"]). /__blok/realtime closes them, as a live route's, unless realtime.authorize opens them." },
+            "maxChannels": { "type": "integer", "minimum": 1, "maximum": 100_000, "description": "How many of them one connection may listen to; default 1000." },
             "on": map_of(
                 string("The id of a node called with { namespace, event, args, session } that only reads and returns { join?, leave?, ack? }: the channels to listen to and to leave, and the answer to a client that waits for one."),
                 "The events its clients send, by name: { \"run:subscribe\": \"runs/subscribe@1\" }.",

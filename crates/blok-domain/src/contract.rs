@@ -300,13 +300,16 @@ pub enum AuthMode {
     Public,
 }
 
-/// The node of `auth.verify`: its id, or `{ "node", "connect" }` when it reads a secret.
+/// The node of `auth.verify`: its id, or `{ "node", "connect", "headers" }` when it reads a secret
+/// or more of the request than the credential.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(from = "VerifierForm", into = "VerifierForm")]
 pub struct Verifier {
     pub node: String,
     /// The node's connections, bound as a step's `connect` binds them.
     pub connect: BTreeMap<String, String>,
+    /// The request headers it gets beside the credential, as `headers`.
+    pub headers: Vec<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -320,8 +323,10 @@ enum VerifierForm {
 #[serde(deny_unknown_fields)]
 struct BoundVerifier {
     node: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     connect: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    headers: Vec<String>,
 }
 
 impl From<VerifierForm> for Verifier {
@@ -329,20 +334,36 @@ impl From<VerifierForm> for Verifier {
         match form {
             VerifierForm::Node(node) => Self {
                 node,
-                connect: BTreeMap::new(),
+                ..Self::default()
             },
-            VerifierForm::Bound(BoundVerifier { node, connect }) => Self { node, connect },
+            VerifierForm::Bound(BoundVerifier {
+                node,
+                connect,
+                headers,
+            }) => Self {
+                node,
+                connect,
+                headers,
+            },
         }
     }
 }
 
 impl From<Verifier> for VerifierForm {
     fn from(verifier: Verifier) -> Self {
-        let Verifier { node, connect } = verifier;
-        if connect.is_empty() {
+        let Verifier {
+            node,
+            connect,
+            headers,
+        } = verifier;
+        if connect.is_empty() && headers.is_empty() {
             Self::Node(node)
         } else {
-            Self::Bound(BoundVerifier { node, connect })
+            Self::Bound(BoundVerifier {
+                node,
+                connect,
+                headers,
+            })
         }
     }
 }

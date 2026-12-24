@@ -48,6 +48,9 @@ pub struct SocketNamespace {
     pub headers: Vec<String>,
     /// How the channels its clients may listen to begin; the app keeps those for itself.
     pub channels: Vec<String>,
+    /// How many channels one connection may listen to here.
+    #[serde(default = "default_max_channels")]
+    pub max_channels: usize,
     /// The node that answers each event: `{ namespace, event, args, session }` to
     /// `{ join?, leave?, ack? }`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -59,6 +62,10 @@ const HOST_PATHS: [&str; 5] = ["/health", "/ready", "/mcp", "/metrics", "/openap
 
 fn default_path() -> String {
     "/socket.io/".to_owned()
+}
+
+const fn default_max_channels() -> usize {
+    1000
 }
 
 fn default_headers() -> Vec<String> {
