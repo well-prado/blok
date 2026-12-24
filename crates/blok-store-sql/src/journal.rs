@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use blok_domain::BlokError;
 use blok_engine::{
     Fence, OverdueDeadline, RunAbandon, RunEvent, RunEventKind, RunJournal, RunLease, RunRecord,
-    RunStatus, Signal, SignalTarget, UndoEntry, jitter_permille, run_key_busy,
+    RunStatus, RunValues, Signal, SignalTarget, UndoEntry, jitter_permille, run_key_busy,
 };
 use serde_json::Value;
 use sqlx::AssertSqlSafe;
@@ -524,7 +524,7 @@ impl RunJournal for SqlStore {
         let input_json = sealed_json(self.seal(), &Place::of_run(run_id, INPUT), input)?;
         sqlx::query(
             "UPDATE blok_runs SET input_json = $1
-             WHERE run_id = $2 AND status IN ('completed', 'failed', 'compensated')",
+             WHERE run_id = $2 AND status IN ('completed', 'failed', 'compensated', 'abandoned')",
         )
         .bind(input_json)
         .bind(run_id)
@@ -532,6 +532,22 @@ impl RunJournal for SqlStore {
         .await
         .map_err(|e| map_sql_err("redact_finished_input", &e))?;
         Ok(())
+    }
+
+    async fn stored_values(&self, run_id: &str) -> Result<RunValues, BlokError> {
+        crate::forget::stored(&mut *self.conn().await?, self.seal(), run_id).await
+    }
+
+    async fn redact_finished(&self, run_id: &str, values: &RunValues) -> Result<(), BlokError> {
+        let mut conn = self.conn().await?;
+        let mut tx = conn
+            .begin()
+            .await
+            .map_err(|e| map_sql_err("redact_finished.begin", &e))?;
+        crate::forget::replace(&mut tx, self.seal(), run_id, values).await?;
+        tx.commit()
+            .await
+            .map_err(|e| map_sql_err("redact_finished.commit", &e))
     }
 
     async fn append_event(&self, event: &RunEvent) -> Result<(), BlokError> {
@@ -904,9 +920,9 @@ async fn signaled_run(
 /// The columns of a run that hold data, as their seal names them.
 const INPUT: &str = "input";
 const AUTH: &str = "auth";
-const OUTPUT: &str = "output";
+pub(crate) const OUTPUT: &str = "output";
 
-const fn undo_place<'a>(run_id: &'a str, step_key: &'a str) -> Place<'a> {
+pub(crate) const fn undo_place<'a>(run_id: &'a str, step_key: &'a str) -> Place<'a> {
     Place {
         run_id,
         column: "undo",
@@ -914,7 +930,7 @@ const fn undo_place<'a>(run_id: &'a str, step_key: &'a str) -> Place<'a> {
     }
 }
 
-const fn signal_place<'a>(run_id: &'a str, name: &'a str) -> Place<'a> {
+pub(crate) const fn signal_place<'a>(run_id: &'a str, name: &'a str) -> Place<'a> {
     Place {
         run_id,
         column: "signal",
@@ -923,7 +939,7 @@ const fn signal_place<'a>(run_id: &'a str, name: &'a str) -> Place<'a> {
 }
 
 /// `value` as its column stores it.
-fn sealed_json(
+pub(crate) fn sealed_json(
     seal: Option<&JournalSeal>,
     place: &Place<'_>,
     value: &Value,

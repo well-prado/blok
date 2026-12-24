@@ -473,6 +473,7 @@ async fn commit_alone(
     fence: &Fence,
     held: &BlockJournal,
 ) -> Result<(), BlokError> {
+    journal.note_held(&fence.run_id, held);
     let Err(err) = tx.commit(Some((fence, held))).await else {
         return Ok(());
     };

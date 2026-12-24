@@ -31,6 +31,15 @@ official blocks pass every check BLOK has.
 - `"response": { "absentAsNull": true }` answers null for a key of `result` that reads nothing, for a client that wants every key (BLOK-283).
 - A test file's `setup` statement takes `"on": "sqlite"` or `"postgres"`, for one the other database refuses, like a trigger (BLOK-284).
 
+### Security
+
+- **An ended run no longer keeps its secrets in the database (BLOK-310).** Its output, step outputs, undos and signals lose the values
+  under hidden names (`password`, `token`, ..., blok.json `"redact"`), as its input already did. They stayed until retention, 30 days
+  later. Runs that ended before the upgrade keep theirs until then. `serve` without `BLOK_JOURNAL_KEY` says once when a run stores
+  one in clear while it is open.
+- The session cookie a route sets (`Set-Cookie` in its run's stored answer) is hidden from Studio and logs, and leaves the database with
+  the rest (BLOK-310).
+
 ### Fixed
 
 - The official blocks, the blueprints and the starter pass BLOK's own checks: `doctor --workflows`, and `test --properties` on SQLite and
@@ -47,6 +56,10 @@ official blocks pass every check BLOK has.
 
 ### Upgrade
 
+- A node that reads another run's stored output or steps from BLOK's tables gets `"[REDACTED]"` under hidden names once that run has
+  ended. A failed run whose steps held one cannot be replayed by hand (`run_input_redacted`): send the request again. A dead
+  letter can be put back as before.
+- Set `BLOK_JOURNAL_KEY` (`openssl rand -base64 32`) if `serve` logs `journal_unsealed`.
 - A page app whose sign-in route (`inertia.login`) has a closed `"query"` schema (`"additionalProperties": false`) must add
   `returnTo` to it, or the redirect there answers 400.
 - After `blokctl upgrade`, the blocks' routes that take a body (`/auth/login`, `/auth/refresh`, `/teams`, `/billing/checkout`, `/mail/send`, ...) refuse one with a

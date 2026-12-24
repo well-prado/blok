@@ -8,6 +8,7 @@ pub mod context;
 mod deferred;
 pub mod engine;
 pub mod fair_queue;
+mod forget;
 pub mod freeze;
 pub mod kv;
 pub mod layers;
@@ -62,10 +63,11 @@ pub use ports::{
     HttpReply, IdempotencyStore, Logger, MemorySecretStore, MetadataRecord, NextAttempt,
     NodeHandler, NoopLogger, NoopSpanSink, OverdueDeadline, QueueStats, RUN_LEASE_MS,
     RUN_MAX_ATTEMPTS, RunAbandon, RunEvent, RunEventKind, RunJournal, RunLease, RunRecord,
-    RunStatus, SecretStore, Signal, SignalTarget, SpanSink, SqlExpect, SqlGateway, SqlResult,
-    SqlStatement, SqlTransaction, StudioMetadataStore, SystemClock, TraceQuery, TraceRun,
-    TraceSpan, TraceStore, UndoEntry, connection_key, jitter_permille, lost_answer, next_attempt,
-    outcome_unknown, run_backoff_base_ms, run_backoff_ms, run_key_busy, run_never_ended,
+    RunStatus, RunValues, SecretStore, Signal, SignalTarget, SpanSink, SqlExpect, SqlGateway,
+    SqlResult, SqlStatement, SqlTransaction, StudioMetadataStore, SystemClock, TraceQuery,
+    TraceRun, TraceSpan, TraceStore, UndoEntry, connection_key, jitter_permille, lost_answer,
+    next_attempt, outcome_unknown, run_backoff_base_ms, run_backoff_ms, run_key_busy,
+    run_never_ended,
 };
 pub use redact::{
     DEFAULT_REDACT_KEYS, REDACTED, Redactor, input_lost_secrets, is_sensitive_header,

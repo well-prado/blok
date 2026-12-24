@@ -10,6 +10,14 @@
     clippy::cognitive_complexity
 )]
 
+mod forget;
+
+use forget::{
+    assert_a_child_keeps_its_output_for_its_parent,
+    assert_a_failed_run_forgets_unless_it_is_started_again, assert_a_keyed_run_keeps_its_answer,
+    assert_a_resumed_run_forgets_what_came_before, assert_an_ended_run_forgets_what_it_answered,
+};
+
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -1187,6 +1195,11 @@ where
         assert_a_late_step_alerts_once_and_resolves,
         assert_a_crash_mid_unwind_resumes_the_undos,
         assert_a_failed_undo_leaves_the_run_stuck_until_abandoned,
+        assert_an_ended_run_forgets_what_it_answered,
+        assert_a_resumed_run_forgets_what_came_before,
+        assert_a_child_keeps_its_output_for_its_parent,
+        assert_a_keyed_run_keeps_its_answer,
+        assert_a_failed_run_forgets_unless_it_is_started_again,
     );
 }
 
