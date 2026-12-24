@@ -27,7 +27,9 @@ pub async fn cmd_domains_list(app: &str) -> Result<String, BlokError> {
     if items.is_empty() {
         let mut out = format!("{app} has no custom domains.\n");
         if list["plan"].as_str() != Some("always_on") {
-            out.push_str("Custom domains need the Always-on plan (`blokctl cloud deploy --tier always-on`).\n");
+            out.push_str(
+                "An apex (example.com) needs the Always-on plan (`blokctl cloud deploy --tier always-on`); a subdomain (app.example.com) works on Hibernate too where the panel's edge serves customer domains.\n",
+            );
         }
         out.push_str("Add one: blokctl cloud domains add <host>\n");
         return Ok(out);

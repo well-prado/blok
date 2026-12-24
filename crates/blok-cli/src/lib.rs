@@ -293,6 +293,10 @@ pub enum Command {
         /// `.blok/dev.sqlite` and not journaled.
         #[arg(long)]
         db: Option<String>,
+        /// The connection a node's handle uses, `handle=name` (repeatable). Each handle takes the
+        /// connection of its own name by itself; an optional `sql` one only from here.
+        #[arg(long, value_name = "HANDLE=NAME")]
+        connect: Vec<String>,
     },
     /// Start the local Blok 3 development server (HTTP triggers, `OpenAPI`, MCP, Studio UI, SQLite persistence).
     Dev {
@@ -766,7 +770,8 @@ pub enum CloudAction {
     },
     /// The project's own domains, like `vercel domains`: `add` prints the DNS records to create
     /// (CNAME, or A for an apex such as example.com, and a TXT), the panel checks them every few
-    /// minutes and issues the HTTPS certificate by itself. Needs Always-on and `blokctl cloud login`.
+    /// minutes and issues the HTTPS certificate by itself. An apex needs Always-on; a subdomain works
+    /// on Hibernate too where the panel's edge serves customer domains. Needs `blokctl cloud login`.
     Domains {
         #[command(subcommand)]
         action: Option<DomainsAction>,
@@ -1818,7 +1823,8 @@ async fn dispatch_run(
             input,
             run_id,
             db,
-        } => cmd_run(dir, &id, &input, run_id, db.as_deref(), probe).await,
+            connect,
+        } => cmd_run(dir, &id, &input, run_id, db.as_deref(), &connect, probe).await,
         Command::Prove {
             filters,
             update,

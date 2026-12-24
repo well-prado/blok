@@ -1,5 +1,6 @@
 //! Static workflow and project checker (`PATTERN.md` + Wave 1 Auth, Connections, and Transaction gates).
 
+mod join;
 mod socket;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,7 +14,7 @@ use crate::contract::{AuthMode, ConnectionRequirement, NodeContract, Verifier};
 use crate::cron::{ScheduleError, next_run, parse_schedule, parse_time_zone};
 use crate::expr::{
     Condition, ConditionExpr, ConditionOp, ConditionRhs, TemplatePart, parse_condition,
-    parse_template, whole_placeholder,
+    parse_template, path_text, whole_placeholder,
 };
 use crate::guard::{add_null, implies, proven_present, strip_null};
 use crate::ids::{ErrorCode, StepName};
@@ -524,6 +525,8 @@ struct WorkflowChecker<'a> {
     /// The conditions known to hold where the checker is: the `if` of the step it checks, the
     /// branch it is in, the earlier parts of an `&&` (BLOK-141, 145, 151).
     context: Vec<ConditionExpr>,
+    /// Steps every branch of a `conditions` block makes, with outputs that have nothing in common.
+    mixed: BTreeSet<String>,
     /// Set while an object `result` is checked: its keys may read a skipped step.
     skip_ok: bool,
     /// The sign-in of the route whose lines this workflow takes: it has no trigger of its own.
@@ -569,6 +572,7 @@ impl<'a> WorkflowChecker<'a> {
             route,
             route_params,
             names: BTreeSet::new(),
+            mixed: BTreeSet::new(),
             fails: BTreeMap::new(),
             returns: None,
             guards: BTreeMap::new(),
@@ -914,6 +918,8 @@ impl<'a> WorkflowChecker<'a> {
         let had_prev = visible.contains_key("prev");
         let mut ends = Vec::with_capacity(branches.len());
         let mut exhaustive = false;
+        let mut going_on = Vec::new();
+        let mut skippable = BTreeSet::new();
         // The first branch whose condition holds runs: a later one, `else` included, also knows
         // that every earlier condition failed (BLOK-180).
         let mut failed: Vec<ConditionExpr> = Vec::new();
@@ -935,7 +941,12 @@ impl<'a> WorkflowChecker<'a> {
             // A branch's steps are read only inside it, so are their guards: another branch may
             // use the same names.
             let guards = self.guards.clone();
-            ends.push(self.walk(steps, visible.clone(), false, counts, in_tx, lookup));
+            let end = self.walk(steps, visible.clone(), false, counts, in_tx, lookup);
+            if join::goes_on(branch) {
+                going_on.push(end.clone());
+                skippable.extend(self.guards.keys().cloned());
+            }
+            ends.push(end);
             self.guards = guards;
             self.context.truncate(depth);
             if let Some(parsed) = guard.and_then(|c| parse_condition(c).ok()) {
@@ -950,6 +961,11 @@ impl<'a> WorkflowChecker<'a> {
                 .all(|end| end.get("prev").and_then(Option::as_ref) == first_prev.as_ref());
         if covered || had_prev {
             visible.insert("prev".to_owned(), if same { first_prev } else { None });
+        }
+        if exhaustive {
+            let joined = join::join_ends(&going_on, visible, |step| skippable.contains(step));
+            visible.extend(joined.steps);
+            self.mixed.extend(joined.mixed);
         }
     }
 
@@ -1392,7 +1408,7 @@ impl<'a> WorkflowChecker<'a> {
         presence: bool,
     ) -> Option<JsonSchema> {
         let (root, rest) = target.split_first()?;
-        let shown = format!("${{{}}}", target.join("."));
+        let shown = format!("${{{}}}", path_text(target));
         if visible.contains_key(root) && !presence && !self.skip_ok {
             self.check_ran(root, &shown, at);
         }
@@ -1450,8 +1466,7 @@ impl<'a> WorkflowChecker<'a> {
                 return None;
             }
             narrow(depth + 1, &mut current);
-            walked.push('.');
-            walked.push_str(field);
+            walked = path_text(&target[..=depth + 1]);
         }
         if through_null && let Some(shape) = current.as_mut() {
             add_null(shape);
@@ -1477,6 +1492,10 @@ impl<'a> WorkflowChecker<'a> {
             self.problems.push(format!(
                 "{at}: {shown} has no single previous step here. Use the step's name."
             ));
+        } else if self.mixed.contains(root) {
+            self.problems.push(format!(
+                "{at}: {shown} reads step \"{root}\", whose outputs have different kinds (a list in one branch, an object in another). Give them one kind to read it after the block."
+            ));
         } else if self.names.contains(root) {
             self.problems.push(format!(
                 "{at}: {shown} reads step \"{root}\", which may not have run at this point."
@@ -1498,7 +1517,7 @@ impl<'a> WorkflowChecker<'a> {
         if target.first().map(String::as_str) != Some("request") {
             return;
         }
-        let shown = format!("${{{}}}", target.join("."));
+        let shown = format!("${{{}}}", path_text(target));
         self.check_request_text(target, expected, &shown, at);
         if target.get(1).map(String::as_str) == Some("params")
             && let Some(param) = target.get(2)

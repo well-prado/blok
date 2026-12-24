@@ -26,6 +26,26 @@ Three layers hold the app, and each has one job:
 5. **A route never pretends.** When something is not implemented, it answers an error that says so.
    It does not answer `queued` and queue nothing.
 6. **A flow repeated in several workflows is a workflow of its own**, called as a step.
+7. **What depends on a condition is made under one name.** When every branch of a `conditions` block
+   with an `else` makes the step `customer`, what comes after reads `${customer.id}` once.
+
+#### Keeping the shape of another server's API
+
+A port often has to answer what the original answers. A name with other characters than letters,
+digits, `-` and `_` goes in brackets, `${request.query['page[size]']}`, and the trigger's `query`
+schema types it like any other. `$http` in `result` says the whole answer: no body,
+
+```json
+"result": { "$http": { "status": 204 } }
+```
+
+or a text (`rawBase64` instead of `rawText` for bytes, `body` for JSON):
+
+```json
+"result": { "$http": { "rawText": "run ${run.id}\n", "headers": { "Content-Type": "text/plain; charset=utf-8" } } }
+```
+
+For JSON with a header or a cookie, use `"response"` next to `result` instead.
 
 ### Errors
 

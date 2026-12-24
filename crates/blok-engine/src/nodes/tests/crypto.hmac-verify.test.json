@@ -55,6 +55,33 @@
       "expect": {
         "error": "key_missing"
       }
+    },
+    {
+      "name": "a secret of its own, no connection",
+      "input": {
+        "value": "{\"id\":\"evt_1\"}",
+        "secret": "key-key-key-key",
+        "signature": "5105c03bed27c086d1a3e1f68bf46ebaa0224fb9ebb1f346daca9dd943a0de1f"
+      },
+      "connections": {},
+      "expect": {
+        "output": {
+          "valid": true
+        }
+      }
+    },
+    {
+      "name": "a secret of its own goes before the connection's",
+      "input": {
+        "value": "{\"id\":\"evt_1\"}",
+        "secret": "another",
+        "signature": "5105c03bed27c086d1a3e1f68bf46ebaa0224fb9ebb1f346daca9dd943a0de1f"
+      },
+      "expect": {
+        "output": {
+          "valid": false
+        }
+      }
     }
   ]
 }

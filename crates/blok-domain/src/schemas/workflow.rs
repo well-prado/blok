@@ -15,7 +15,8 @@ pub fn workflow_v1() -> Value {
         "workflow",
         "BLOK workflow, schema v1",
         "A workflow: a trigger that starts it, the steps that run, and what it answers. Every \
-         string value may hold ${} templates over the request, auth, env and earlier steps.",
+         string value may hold ${} templates over the request, auth, env and earlier steps; a name with \
+         other characters than letters, digits, - and _ goes in brackets: ${request.query['page[size]']}.",
     );
     doc.insert("type".to_owned(), json!("object"));
     doc.insert("required".to_owned(), json!(["name"]));
@@ -33,7 +34,7 @@ fn workflow_properties() -> Value {
         "version": string("Its version (\"1.0.0\"); the major is the @<major> of its id (workflows/<file>@1) and defaults to 1."),
         "trigger": { "$ref": "#/$defs/trigger" },
         "steps": { "$ref": "#/$defs/entries", "description": "What runs, in order: steps, conditions, parallel groups, fails, waits and transactions." },
-        "result": { "description": "What the run answers (the http body, the MCP result, a sub-workflow step's output): any JSON, its strings ${} templates. Without it the run answers the last step's output." },
+        "result": { "description": "What the run answers (the http body, the MCP result, a sub-workflow step's output): any JSON, its strings ${} templates. An http route may answer { \"$http\": { \"status\": 204 } } for no body, or { \"$http\": { \"rawText\": \"..\", \"headers\": { \"Content-Type\": \"text/plain\" } } } for a text (rawBase64 for bytes, body for JSON). Without a result the run answers the last step's output." },
         "response": { "$ref": "#/$defs/response" }
     })
 }

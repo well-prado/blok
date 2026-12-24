@@ -1082,7 +1082,7 @@
   "$id": "https://raw.githubusercontent.com/well-prado/blok/main/schemas/v1/workflow.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "A workflow: a trigger that starts it, the steps that run, and what it answers. Every string value may hold ${} templates over the request, auth, env and earlier steps.",
+  "description": "A workflow: a trigger that starts it, the steps that run, and what it answers. Every string value may hold ${} templates over the request, auth, env and earlier steps; a name with other characters than letters, digits, - and _ goes in brackets: ${request.query['page[size]']}.",
   "properties": {
     "$schema": {
       "description": "The schema this file follows, for editors: the published URL of this schema or a path to a copy (a workflow uses .blok/project-workflow.schema.json, which blokctl writes). BLOK ignores the value.",
@@ -1100,7 +1100,7 @@
       "$ref": "#/$defs/response"
     },
     "result": {
-      "description": "What the run answers (the http body, the MCP result, a sub-workflow step's output): any JSON, its strings ${} templates. Without it the run answers the last step's output."
+      "description": "What the run answers (the http body, the MCP result, a sub-workflow step's output): any JSON, its strings ${} templates. An http route may answer { \"$http\": { \"status\": 204 } } for no body, or { \"$http\": { \"rawText\": \"..\", \"headers\": { \"Content-Type\": \"text/plain\" } } } for a text (rawBase64 for bytes, body for JSON). Without a result the run answers the last step's output."
     },
     "steps": {
       "$ref": "#/$defs/entries",

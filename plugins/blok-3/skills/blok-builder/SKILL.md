@@ -285,7 +285,7 @@ blokctl new workflow orders/create --method POST --path /orders --node orders/cr
 ### Workflow Rules (Enforced Statically by `blokctl check`)
 
 1. **Schema binding:** Always keep `"$schema": "../.blok/project-workflow.schema.json"`.
-2. **Interpolation syntax:** Use `${request.body.*}`, `${request.params.*}`, `${request.query.*}`, `${request.headers.*}`, `${auth.subject}`, `${auth.tenantId}`, `${<stepName>.<field>}`. Never use legacy `"js/ctx..."` or `${ctx...}` strings.
+2. **Interpolation syntax:** Use `${request.body.*}`, `${request.params.*}`, `${request.query.*}`, `${request.headers.*}`, `${auth.subject}`, `${auth.tenantId}`, `${<stepName>.<field>}`; a name with other characters goes in brackets and quotes (`${request.query['page[size]']}`); a step every branch of a `conditions` block with an `else` makes under one name is read after the block, a field only one of them gives as nullable. `"result": { "$http": { "status": 204 } }` answers no body and `{ "$http": { "rawText": "..", "headers": { "Content-Type": "text/plain" } } }` a text (`rawBase64`: bytes). Never use legacy `"js/ctx..."` or `${ctx...}` strings.
 3. **Auth safety:** Any reference to `${auth.*}` REQUIRES `"auth": { "mode": "required" }` on the trigger — public routes referencing `${auth.*}` fail `blokctl check`.
 4. **S10 connection binding:** If a node declares a required connection handle (`payments`), the step MUST bind it in `"connect": { "payments": "<saved-alias>" }`.
 5. **Transactions & side effects:** Never place a node with external effects (`network`, `email`) inside a `transaction` block — use `undo` compensation steps or enqueue async work via `@blok/queue`.
@@ -306,7 +306,7 @@ blokctl upgrade --check    # Newer BLOK release? What it changes here; `blokctl 
 blokctl doctor --reuse     # Reuse lint: fails while a custom node duplicates a built-in, block or catalog node, or has no "reuse"."why"
 blokctl doctor --workflows # Workflow lint: a workflow copied for one more route (use trigger "aliases"), a name that is not its path, no description, a write with no "body" schema
 blokctl openapi            # Confirms OpenAPI 3.1 contract matches expected routes & errors
-blokctl run <id> --input '{}'   # Fast direct execution test of a node or workflow
+blokctl run <id> --input '{}'   # Fast direct execution test of a node or workflow (`--connect handle=name` picks a node's connection)
 blokctl dev --port 3000    # Live server: HTTP + OpenAPI (/openapi.json) + MCP (/mcp) + Studio (/__blok) + SQLite (.blok/dev.sqlite)
 ```
 

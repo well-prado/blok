@@ -52,6 +52,22 @@ milliseconds.
 | `set` | 0.25 to 0.28 / 0.70 to 0.82 | 0.04 / 0.07 |
 | `incr` | 0.28 to 0.32 / 0.76 to 0.87 | 0.05 / 0.08 |
 
+### Many writers at once on Postgres (BLOK-302), 2026-12-24
+
+`SqlKv` `set` in the host process, 5 seconds a cell, on a 4-vCPU cloud container with Postgres 16. "5 ms commit" sets
+`commit_delay` to 5 ms, as a disk whose flush takes that long.
+
+| Clients | Note inside the write (before) | Note after the commit |
+|---|---|---|
+| 1 | 1,028/s | 1,410/s |
+| 32 | 3,898/s | 9,506/s |
+| 1, 5 ms commit | 142/s | 146/s |
+| 32, 5 ms commit | 172/s | 4,749/s |
+
+A `NOTIFY` inside the write held a lock of the whole server until its commit was on disk, so writes went one at a time. The
+price of telling later: if a replica dies between the two, the others may serve the value before it for 5 seconds at most, since on
+Postgres a cached value is read from the table again after that long.
+
 ## Reading
 
 - **`get` passes the bar on both databases**, from the cache (p99 under 0.2 ms) and from the table
@@ -68,5 +84,5 @@ milliseconds.
 - Redis is 2 to 15 times faster at every percentile here. The KV keeps what Redis as a cache does
   not: every acknowledged write survives a restart of the app and of Postgres, and counters are
   exact across replicas.
-- Not measured: several clients at once, Postgres on another machine (`aca`), Redis with AOF
+- Not measured: Postgres on another machine (`aca`), Redis with AOF
   `everysec` or `always`, and the other eleven languages (they do not have `ctx.kv` yet).

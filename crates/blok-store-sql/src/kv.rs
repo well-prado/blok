@@ -4,8 +4,9 @@
 //! - Every write goes to the table first and is answered after its commit; `incr` is one upsert,
 //!   so counters stay exact across replicas, and is never served from the cache.
 //! - The cache holds what `get` read. A write drops its key here at once; on Postgres it also
-//!   sends `NOTIFY blok_kv` in its own statement, and every other replica, which `LISTEN`s, drops
-//!   it too. A replica without its `LISTEN` connection reads the table until it is back, then
+//!   sends `NOTIFY blok_kv` right after its commit (`kv_notes`), and every other replica, which
+//!   `LISTEN`s, drops it too. A process that dies in between sends none, so on Postgres a value
+//!   is served for [`CACHE_MAX_AGE`] at most. A replica without its `LISTEN` connection reads the table until it is back, then
 //!   starts with an empty cache. A read that raced a write is not cached (see [`Cache::fill`]).
 //! - On SQLite the cache trusts this process: one server process per SQLite file.
 //! - `publish` reaches this replica's realtime subscribers at once and, on Postgres, every other
@@ -14,7 +15,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use blok_domain::{BlokError, ErrorCategory};
@@ -32,6 +33,9 @@ use crate::store::{SqlStore, now_ms, to_i64};
 pub const KV_CHANNEL: &str = "blok_kv";
 /// How many values a process keeps (`BLOK_KV_CACHE_ENTRIES`, 0 turns the cache off).
 pub const KV_CACHE_ENTRIES: usize = 10_000;
+/// How long after it was read a value is served from the cache on Postgres: how long a replica can
+/// miss another's write (a revoked token) when that one dies before it tells (BLOK-302).
+pub(crate) const CACHE_MAX_AGE: Duration = Duration::from_secs(5);
 /// How often expired rows are deleted.
 const SWEEP_EVERY: Duration = Duration::from_mins(1);
 /// The most expired rows one sweep statement deletes.
@@ -72,6 +76,8 @@ const SWEEP: &str = "DELETE FROM blok_kv WHERE kv_key IN
 struct Cached {
     value: Option<Value>,
     expires_at_ms: Option<i64>,
+    /// When its read began.
+    read_at: Instant,
 }
 
 /// The values `get` read, bounded, with random eviction when full.
@@ -79,6 +85,8 @@ struct Cached {
 struct Cache {
     entries: RwLock<HashMap<String, Cached>>,
     capacity: usize,
+    /// How old a value it serves may be; `None`: only this process writes, so any age.
+    max_age: Option<Duration>,
     /// Grows on every drop: a read that began before a drop is not cached.
     epoch: AtomicU64,
     /// Whether the cache may serve and fill: on Postgres only while `LISTEN` holds.
@@ -89,10 +97,11 @@ struct Cache {
 }
 
 impl Cache {
-    fn new(capacity: usize, live: bool) -> Self {
+    fn new(capacity: usize, live: bool, max_age: Option<Duration>) -> Self {
         Self {
             entries: RwLock::new(HashMap::new()),
             capacity,
+            max_age,
             epoch: AtomicU64::new(0),
             live: AtomicBool::new(live && capacity > 0),
             thaws: AtomicU64::new(freeze().thaws()),
@@ -108,7 +117,10 @@ impl Cache {
         if !self.usable() {
             return None;
         }
-        self.entries.read().ok()?.get(key).cloned()
+        let entries = self.entries.read().ok()?;
+        let entry = entries.get(key)?;
+        let young = |max| entry.read_at.elapsed() < max;
+        self.max_age.is_none_or(young).then(|| entry.clone())
     }
 
     fn epoch(&self) -> u64 {
@@ -192,7 +204,7 @@ impl SqlKv {
             let _ = store.channels.0.set(Arc::clone(hub));
         }
         Self {
-            cache: Cache::new(cache_entries, live),
+            cache: Cache::new(cache_entries, live, (!live).then_some(CACHE_MAX_AGE)),
             store,
             origin: origin(),
             deliver,
@@ -243,6 +255,7 @@ impl SqlKv {
             return Ok(alive(hit, now));
         }
         let epoch = self.cache.epoch();
+        let read_at = Instant::now();
         let row: Option<(String, Option<i64>)> = sqlx::query_as(GET)
             .bind(key)
             .fetch_optional(&mut *self.store.app_conn().await?)
@@ -252,10 +265,12 @@ impl SqlKv {
             Some((text, expires_at_ms)) => Cached {
                 value: Some(serde_json::from_str(&text).unwrap_or(Value::String(text))),
                 expires_at_ms,
+                read_at,
             },
             None => Cached {
                 value: None,
                 expires_at_ms: None,
+                read_at,
             },
         };
         self.cache.fill(epoch, key, entry.clone());
@@ -266,28 +281,23 @@ impl SqlKv {
         let now = now_ms();
         let expires = ttl_ms.map(|ttl| to_i64(now.saturating_add(ttl)));
         let text = value.to_string();
-        let sql = self.notifying(UPSERT, 5);
-        let mut query = sqlx::query(AssertSqlSafe(sql))
+        let result = sqlx::query(UPSERT)
             .bind(key)
             .bind(text)
             .bind(expires)
-            .bind(to_i64(now));
-        if self.store.is_postgres {
-            query = query.bind(self.drop_note(key));
-        }
-        let result = query.execute(&mut *self.store.app_conn().await?).await;
-        self.cache.drop_key(key);
+            .bind(to_i64(now))
+            .execute(&mut *self.store.app_conn().await?)
+            .await;
+        self.written(key);
         result.map_err(|e| unavailable("set", &e)).map(drop)
     }
 
     async fn del(&self, key: &str) -> Result<(), BlokError> {
-        let sql = self.notifying(DELETE, 2);
-        let mut query = sqlx::query(AssertSqlSafe(sql)).bind(key);
-        if self.store.is_postgres {
-            query = query.bind(self.drop_note(key));
-        }
-        let result = query.execute(&mut *self.store.app_conn().await?).await;
-        self.cache.drop_key(key);
+        let result = sqlx::query(DELETE)
+            .bind(key)
+            .execute(&mut *self.store.app_conn().await?)
+            .await;
+        self.written(key);
         result.map_err(|e| unavailable("del", &e)).map(drop)
     }
 
@@ -299,21 +309,17 @@ impl SqlKv {
         } else {
             INCR_INTEGER_SQLITE
         };
-        let upsert = format!("{INCR_HEAD}{integer} RETURNING value_json");
-        let sql = self.notifying(&upsert, 6);
-        let mut query = sqlx::query_scalar::<_, String>(AssertSqlSafe(sql))
+        // Built from this file's constants only.
+        let sql = format!("{INCR_HEAD}{integer} RETURNING value_json");
+        let result = sqlx::query_scalar::<_, String>(AssertSqlSafe(sql))
             .bind(key)
             .bind(by.to_string())
             .bind(expires)
             .bind(to_i64(now))
-            .bind(by);
-        if self.store.is_postgres {
-            query = query.bind(self.drop_note(key));
-        }
-        let result = query
+            .bind(by)
             .fetch_optional(&mut *self.store.app_conn().await?)
             .await;
-        self.cache.drop_key(key);
+        self.written(key);
         let total = result.map_err(|e| incr_failed(key, &e))?;
         let total = total.and_then(|text| text.parse::<i64>().ok());
         total.map(Value::from).ok_or_else(|| not_a_number(key))
@@ -336,24 +342,14 @@ impl SqlKv {
         Ok(Value::from(here))
     }
 
-    /// Built from this file's constants only. On Postgres, `sql` (whose last parameter is `$<note>`) wrapped so the same statement
-    /// sends the note of its write: `NOTIFY` is sent at commit, with the write.
-    fn notifying(&self, sql: &str, note: usize) -> String {
-        if !self.store.is_postgres {
-            return sql.to_owned();
+    /// After a write, one that failed included (its commit may have landed): drops `key` from the
+    /// cache here and in every other replica.
+    fn written(&self, key: &str) {
+        self.cache.drop_key(key);
+        if self.store.is_postgres {
+            let note = format!("k {} {key}", self.origin);
+            self.store.kv_notes.send(&self.store.db, note);
         }
-        let returns = sql.contains("RETURNING");
-        if returns {
-            format!(
-                "WITH w AS ({sql}) SELECT w.value_json FROM w, pg_notify('{KV_CHANNEL}', ${note}) n"
-            )
-        } else {
-            format!("WITH w AS ({sql}) SELECT 1 FROM pg_notify('{KV_CHANNEL}', ${note}) n")
-        }
-    }
-
-    fn drop_note(&self, key: &str) -> String {
-        format!("k {} {key}", self.origin)
     }
 
     /// One note from [`KV_CHANNEL`]; this process's own are already applied.

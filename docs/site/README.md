@@ -42,4 +42,4 @@ blokctl check && blokctl dev                   # http://127.0.0.1:3000
 Live at https://blok-docs.tetrix.pro, the BLOK Cloud project `blok-docs`: a project on this repository with `docs/site` as its folder and `main` as its branch.
 Every push to `main` then builds this folder's `Dockerfile` (written by `blokctl deploy init`) and
 releases it. `blokctl cloud verify` says whether the folder can be deployed. The app keeps no data, so
-it can hibernate; a domain of its own (`blokctl cloud domains add`) needs the always-on tier.
+it can hibernate; an apex domain of its own (`blokctl cloud domains add`) needs the always-on tier.

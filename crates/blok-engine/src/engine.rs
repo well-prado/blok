@@ -2204,22 +2204,15 @@ impl Engine {
                         .await
                     }
                 };
-                (one, branch_scope, branch_undos, res)
+                (branch_scope, branch_undos, res)
             }
         });
 
         let outcomes = join_all(futures).await;
         let mut first_error: Option<BlokError> = None;
-        for (one, mut branch_scope, branch_undos, res) in outcomes {
+        for (branch_scope, branch_undos, res) in outcomes {
             undos.extend(branch_undos);
-            let name = match one {
-                Entry::Step(step) => Some(&step.name),
-                Entry::Wait(wait) => wait.name.as_ref(),
-                _ => None,
-            };
-            if let Some(name) = name {
-                scope.adopt(name, &mut branch_scope);
-            }
+            scope.adopt_new(branch_scope);
             if let Err(err) = res {
                 first_error = Some(reported(first_error, err));
             }

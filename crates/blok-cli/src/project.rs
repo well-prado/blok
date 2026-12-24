@@ -1176,6 +1176,44 @@ fn secrets_key(project_dir: &Path) -> Result<Option<[u8; 32]>, BlokError> {
     crate::sealed::find_key(project_dir, &env, home_dir().as_deref())
 }
 
+/// A connection's field as text, which is all a node reads (BLOK-306): a number or a boolean as
+/// JSON writes it, none for null. A list or an object is refused by name, without its value.
+pub(crate) fn connection_field(
+    source: &str,
+    alias: &str,
+    field: &str,
+    value: &Value,
+) -> Result<Option<String>, BlokError> {
+    match value {
+        Value::String(text) => Ok(Some(text.clone())),
+        Value::Number(_) | Value::Bool(_) => Ok(Some(value.to_string())),
+        Value::Null => Ok(None),
+        Value::Array(_) | Value::Object(_) => Err(BlokError::new(
+            "invalid_connection_field",
+            format!(
+                "{source}: field \"{field}\" of connection \"{alias}\" is a list or an object. A connection's fields are text: write it as a JSON string."
+            ),
+            "cli.conn",
+            blok_domain::ErrorCategory::Configuration,
+        )),
+    }
+}
+
+/// Turns every field of a connections file into the text [`connection_field`] says.
+fn texts_only(file: &mut Value) -> Result<(), BlokError> {
+    let connections = file.get_mut("connections").and_then(Value::as_object_mut);
+    for (alias, connection) in connections.into_iter().flatten() {
+        let Some(fields) = connection.get_mut("fields").and_then(Value::as_object_mut) else {
+            continue;
+        };
+        for (field, value) in std::mem::take(fields) {
+            let text = connection_field("connections.secret.json", alias, &field, &value)?;
+            fields.extend(text.map(|text| (field, Value::String(text))));
+        }
+    }
+    Ok(())
+}
+
 impl ConnectionSecretsFile {
     pub fn load_or_default(project_dir: &Path) -> Result<Self, BlokError> {
         Ok(Self::load_sealed(project_dir)?.0)
@@ -1191,15 +1229,15 @@ impl ConnectionSecretsFile {
             BlokError::invalid_input(format!("Invalid connections.secret.json: {e}"), "cli.conn")
         };
         let raw = std::fs::read_to_string(&path).map_err(|e| cli_io("read connections", &e))?;
-        let value: serde_json::Value = serde_json::from_str(&raw).map_err(invalid)?;
-        if !crate::sealed::is_sealed(&value) {
-            return serde_json::from_value(value)
-                .map(|f| (f, false))
-                .map_err(invalid);
+        let mut value: Value = serde_json::from_str(&raw).map_err(invalid)?;
+        let sealed = crate::sealed::is_sealed(&value);
+        if sealed {
+            let plain = crate::sealed::open(&value, secrets_key(project_dir)?.as_ref())?;
+            value = serde_json::from_str(&plain).map_err(invalid)?;
         }
-        let plain = crate::sealed::open(&value, secrets_key(project_dir)?.as_ref())?;
-        serde_json::from_str(&plain)
-            .map(|f| (f, true))
+        texts_only(&mut value)?;
+        serde_json::from_value(value)
+            .map(|f| (f, sealed))
             .map_err(invalid)
     }
 

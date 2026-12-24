@@ -11,6 +11,37 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **A step made in every branch is read after the block (BLOK-313).** When every branch of a `conditions` block with an `else` makes
+  a step of the same name, later steps and `result` read it. A field only one branch gives may be null; a branch that ends in a
+  `fail` does not count. `check` refused it. The same holds inside a `parallel` block, whose engine lost the name.
+- **Names with other characters (BLOK-305).** `${request.query['page[size]']}` reads a query, header or body field whose name is not
+  only letters, digits, `-` and `_`, in templates, conditions and TypeScript workflows (`request.query["page[size]"]`), typed by the route's schema.
+- **`crypto/hmac@1` and `crypto/hmac-verify@1` take a `secret`** instead of the `key` connection, for an app that keeps one per
+  customer (BLOK-318).
+- `blokctl run <node>` gives each handle the connection of its own name, or the one `--connect handle=name` says. A node with a
+  connection always failed with `missing_connection` (BLOK-309).
+- The reference and the authoring guides show how a route answers 204 or a text with `$http` (BLOK-295).
+
+### Changed
+
+- **`ctx.kv` writes no longer wait for each other on Postgres (BLOK-302).** The other replicas are told right after the commit, not
+  inside it. If a replica dies between the two, the others may serve the old value for 5 seconds at most: a cached value is read
+  again after that long.
+
+### Fixed
+
+- A number or a boolean in a connection (`BLOK_CONNECTIONS_JSON`, `.blok/connections.secret.json`, `cloud deploy --connections`)
+  reaches the node as text. It was dropped without a word, or its value was printed in the error (BLOK-306).
+- `blokctl cloud domains` and the guides say that a subdomain also works on Hibernate where the panel's edge serves customer
+  domains; an apex needs Always-on (BLOK-311).
+
+### Upgrade
+
+- A connection field that is a list or an object, or a connection that is not an object, now stops the boot and names the
+  connection and the field. It was ignored: write the value as text, or remove it (BLOK-306).
+
 ## [3.0.0-beta.29] — 2026-12-24
 
 Traces, logs and metrics of outside services come in as OpenTelemetry sends them, an API key may have a header of its own, and the

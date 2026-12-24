@@ -13,6 +13,7 @@ use sqlx::pool::PoolConnection;
 use sqlx::postgres::PgConnection;
 use sqlx::{Any, AnyConnection, AnyPool, Connection};
 
+use crate::kv_notes::KvNotes;
 use crate::schema::{HOST_MIGRATIONS, HOST_SCOPE, MIGRATIONS_TABLE, Migration};
 use crate::seal::JournalSeal;
 use crate::shape::Shapes;
@@ -184,6 +185,8 @@ pub struct SqlStore {
     pub(crate) channels: Arc<Channels>,
     /// Announces committed work to the other replicas of a Postgres project database.
     pub(crate) wakes: Option<Arc<WakeSender>>,
+    /// What [`crate::SqlKv`] has yet to tell the other replicas.
+    pub(crate) kv_notes: Arc<KvNotes>,
 }
 
 impl SqlStore {
@@ -340,6 +343,7 @@ impl SqlStore {
             dispatch_analyzed: Arc::default(),
             channels: Arc::default(),
             wakes: (is_postgres && host_max.is_some()).then(Arc::default),
+            kv_notes: Arc::default(),
         };
         Ok(store)
     }
@@ -362,6 +366,7 @@ impl SqlStore {
             dispatch_analyzed: Arc::default(),
             channels: Arc::default(),
             wakes: None,
+            kv_notes: Arc::default(),
         }
     }
 
@@ -518,6 +523,7 @@ impl SqlStore {
         if let Some(wakes) = &self.wakes {
             wakes.finish().await;
         }
+        self.kv_notes.finish().await;
         if let Some(Db::Pool(app)) = &self.app {
             app.close().await;
         }

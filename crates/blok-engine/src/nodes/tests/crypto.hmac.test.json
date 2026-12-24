@@ -42,6 +42,19 @@
       "expect": {
         "error": "key_missing"
       }
+    },
+    {
+      "name": "a secret of its own, no connection",
+      "input": {
+        "value": "{\"id\":\"evt_1\"}",
+        "secret": "key-key-key-key"
+      },
+      "connections": {},
+      "expect": {
+        "output": {
+          "signature": "5105c03bed27c086d1a3e1f68bf46ebaa0224fb9ebb1f346daca9dd943a0de1f"
+        }
+      }
     }
   ]
 }
