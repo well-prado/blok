@@ -40,7 +40,37 @@ pub(crate) fn http_trigger_props() -> Value {
             }),
             &[],
         ),
-        "rateLimit": rate_limit()
+        "rateLimit": rate_limit(),
+        "lines": closed(
+            "Reads an NDJSON body (application/x-ndjson, one JSON value per line) while it arrives, never holding it whole (ADR 0062). Each batch of lines is one run of the workflow in run, one after the other; once the body ended, this workflow runs with ${request.body} = { lines, tooLarge, batches, totals }. A sender that breaks off, or sends again, leaves batches already taken: run must take the same line twice without harm.",
+            json!({
+                "run": string("The workflow that takes the lines (workflows/batches/items@1). It gets this request (params, query, headers, auth) with ${request.body.lines}: [{ index, value }], or { index, value: null, error: line_too_large, bytes, head } for a line over maxLineBytes. The whole numbers it answers with add up in ${request.body.totals} of this workflow; if it fails, the request ends with that error."),
+                "batch": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "Lines per run at most (100 when absent). A run also starts at 4 MiB, or when the sender is quiet for a second." },
+                "maxLineBytes": { "type": "integer", "minimum": 1, "maximum": 8_388_608, "description": "The longest line kept (1 MiB when absent)." }
+            }),
+            &["run"],
+        ),
+        "maxBodyBytes": { "type": "integer", "minimum": 1, "description": "A longer body answers 413 payload_too_large (10 MiB when absent, which is also the most a route without lines may take; no limit with lines)." },
+        "errorBody": closed(
+            "The shape of this route's errors on the wire, for an app that keeps another server's API (over blok.json defaults.errorBody). It covers every error BLOK writes: a step's, the body schema's, auth's, the rate limit's. An answer the workflow itself gives keeps its own.",
+            error_body_props(),
+            &[],
+        )
+    })
+}
+
+/// The properties of an `errorBody`, on a route or under a prefix in blok.json.
+pub(crate) fn error_body_props() -> Value {
+    let body = "Any JSON, with ${code}, ${message}, ${status}, ${fields} (the body schema's problems by field) and ${retryAfter} (seconds); a field whose name has no value is left out. { \"error\": \"${message}\" }";
+    json!({
+        "body": { "description": body },
+        "codes": map_of(
+            closed("What is different for this error code.", json!({
+                "body": { "description": body },
+                "status": { "type": "integer", "minimum": 400, "maximum": 599, "description": "The status it answers with." }
+            }), &[]),
+            "An error code (invalid_request, unauthenticated, rate_limited, one of your own) to its own body or status. Two more precise ones come first: invalid_json (a body that is not JSON, else invalid_request) and the code of the error your auth.verify node refused the credential with (else unauthenticated), whose message ${message} then is.",
+        )
     })
 }
 

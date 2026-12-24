@@ -16,6 +16,7 @@ blok-http.workspace = true
 async-trait.workspace = true
 axum.workspace = true
 bytes.workspace = true
+futures.workspace = true
 chrono.workspace = true
 chrono-tz.workspace = true
 serde.workspace = true
