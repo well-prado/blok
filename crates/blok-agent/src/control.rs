@@ -103,7 +103,9 @@ async fn decode<T: DeserializeOwned>(resp: reqwest::Response) -> Result<T> {
         let text = String::from_utf8_lossy(&body);
         let text: String = text.chars().take(300).collect();
         let why = format!("{url} answered {status}: {text}");
-        return Err(if status.is_server_error() {
+        // Asked too often is no answer about what was asked: it is asked again later (CLOUD-273).
+        let later = status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS;
+        return Err(if later {
             AgentError::Unreachable(why)
         } else {
             AgentError::Control(why)

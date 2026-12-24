@@ -3,6 +3,8 @@
 //! after each step with effects, a step delivered twice, a lost lease, a step failing for good,
 //! an undo delivered twice — on the project's real nodes, a fresh test database and a memory
 //! journal, and fails when a run did not end once, ran a step with effects twice or failed an undo.
+//! The workflow's own test file lends its connections and setup, as it does to `blokctl test`; a
+//! clean run that fails fails the command, with no plan run.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -16,7 +18,8 @@ use blok_store_memory::MemoryStore;
 use serde_json::{Value, json};
 
 use crate::commands::node_test::{BenchSite, NodeTestFile, TestBench, test_workers};
-use crate::project::BlokProjectConfig;
+use crate::commands::workflow_test::{read_workflow_test, workflow_tests};
+use crate::project::{BlokProjectConfig, load_project_units};
 
 /// The code `blokctl test --faults` fails with when a plan broke a promise.
 pub const CODE_FAULT_TESTS_FAILED: &str = "fault_tests_failed";
@@ -61,7 +64,8 @@ pub async fn cmd_test_faults(
             .outer_layer(kit.outer())
             .layer(kit.ledger())
     };
-    let bench = TestBench::start_with(&site, &NodeTestFile::default(), true, &configure).await?;
+    let file = lent_by_test_file(project_dir, workflow)?;
+    let bench = TestBench::start_with(&site, &file, true, &configure).await?;
     let (engine, _) = bench.parts();
     let report = run_with_faults(&kit, &engine, workflow, &input, "faults").await;
     drop(engine);
@@ -83,6 +87,22 @@ pub async fn cmd_test_faults(
     ))
 }
 
+/// The connections and setup of the workflow's `<name>.test.json`, or none without one.
+fn lent_by_test_file(project_dir: &Path, workflow: &str) -> Result<NodeTestFile, BlokError> {
+    let loaded = load_project_units(project_dir)?;
+    for (id, path) in workflow_tests(&loaded) {
+        let file = read_workflow_test(&path)?;
+        if file.workflow.as_ref().unwrap_or(&id) == workflow {
+            return Ok(NodeTestFile {
+                connections: file.connections,
+                setup: file.setup,
+                ..NodeTestFile::default()
+            });
+        }
+    }
+    Ok(NodeTestFile::default())
+}
+
 fn render(report: &FaultReport) -> String {
     let broken = report
         .outcomes
@@ -100,6 +120,14 @@ fn render(report: &FaultReport) -> String {
     );
     if let Some(error) = &report.clean_error {
         let _ = writeln!(out, "  clean run error: {error}");
+    }
+    if !report.clean_ok() {
+        out.push_str(
+            "  FAIL the clean run must end well before a fault means anything: no plan ran. Fix the \
+             input (--input, --auth), or put the connections and setup it needs in the workflow's \
+             <name>.test.json (saved connections are never used in a test)\n",
+        );
+        return out;
     }
     for outcome in &report.outcomes {
         let mark = if outcome.problems.is_empty() {

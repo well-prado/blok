@@ -129,10 +129,86 @@ async fn faults_run_a_route_under_every_fault_of_the_kit() {
     assert_eq!(report["steps"], 1);
     assert_eq!(report["outcomes"].as_array().unwrap().len(), 5);
 
-    // Without a caller the route's own step fails, and the report says why.
-    let anonymous = cli(&app, &args[..5]).await.unwrap();
+    // Without a caller the route's own step fails: the command fails, says why and runs no plan.
+    let refused = cli(&app, &args[..5]).await.unwrap_err();
+    assert_eq!(refused.code, "fault_tests_failed");
+    let anonymous = refused.message;
     assert!(anonymous.contains("clean run failed"), "{anonymous}");
     assert!(anonymous.contains("clean run error:"), "{anonymous}");
+    assert!(anonymous.contains("no plan ran"), "{anonymous}");
+    assert!(!anonymous.contains("ok   "), "{anonymous}");
+}
+
+/// BLOK-265: `--faults` lends the workflow the connections and setup of its own test file; without
+/// them the clean run fails, and so does the command.
+#[tokio::test]
+async fn faults_use_the_connections_and_setup_of_the_workflow_test() {
+    let root = fresh_dir("faults-connections");
+    cli(&root, &["init", "app"]).await.unwrap();
+    let app = root.join("app");
+    let write = |path: &str, text: &str| {
+        let file = app.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    };
+    write(
+        "migrations/0001_sent.sql",
+        "CREATE TABLE sent (id TEXT PRIMARY KEY, region TEXT NOT NULL);\nCREATE TABLE places (region TEXT NOT NULL);\n",
+    );
+    write(
+        "nodes/v1/send/send.contract.json",
+        r#"{
+  "id": "mail/send@1",
+  "description": "Writes a line with the region of its connection.",
+  "input": { "type": "object", "properties": {}, "additionalProperties": false },
+  "output": { "type": "object", "properties": { "region": { "type": "string" } }, "required": ["region"], "additionalProperties": false },
+  "errors": [],
+  "effects": ["db"],
+  "connections": { "mailer": { "provider": "mailer" } }
+}"#,
+    );
+    write(
+        "nodes/v1/send/send.mjs",
+        r#"export default async function execute(_input, ctx) {
+  const { region } = ctx.connections.mailer;
+  const { rows } = await ctx.sql("SELECT region FROM places WHERE region = $1", [region]);
+  await ctx.sql("INSERT INTO sent (id, region) VALUES ($1, $2)", [ctx.stepKey, rows[0].region]);
+  return { region: rows[0].region };
+}
+"#,
+    );
+    write(
+        "workflows/v1/send/send.json",
+        r#"{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "Send",
+  "description": "Sends one message.",
+  "version": "1.0.0",
+  "trigger": { "http": { "method": "POST", "path": "/send" } },
+  "steps": [
+    { "name": "sent", "node": "mail/send@1", "connect": { "mailer": "mailer" }, "inputs": {} },
+    { "name": "again", "node": "mail/send@1", "connect": { "mailer": "mailer" }, "inputs": {} }
+  ],
+  "result": "${sent}"
+}"#,
+    );
+    let args = ["test", "--faults", "workflows/send@1"];
+    let without = cli(&app, &args).await.unwrap_err();
+    assert_eq!(without.code, "fault_tests_failed", "{without}");
+    assert!(without.message.contains("missing_connection"), "{without}");
+    assert!(without.message.contains("no plan ran"), "{without}");
+
+    write(
+        "workflows/v1/send/send.test.json",
+        r#"{
+  "connections": { "mailer": { "region": "south" } },
+  "setup": [{ "sql": "INSERT INTO places (region) VALUES ('south')" }],
+  "cases": [{ "name": "sends", "expect": { "status": 200, "body": { "region": "south" } } }]
+}"#,
+    );
+    let with = cli(&app, &args).await.unwrap();
+    assert!(with.contains("clean run completed, 2 steps"), "{with}");
+    assert!(with.contains("0 broken"), "{with}");
 }
 
 /// BLOK-236: through the route, a wrong sign-in code spends a try, so the right one is refused

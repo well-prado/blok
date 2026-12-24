@@ -842,7 +842,7 @@
           "type": "string"
         },
         "effects": {
-          "description": "What the node changes outside its output: db (the project database), db.read (reads it only), db.touch (writes that may be lost or repeated without harm, like last_used_at), http, http.read, network, network.read, email, payment, money, ... A node with no effect may run again when a crashed run is replayed; a step whose node has an effect other than db.read, kv.read and db.touch makes its run durable.",
+          "description": "What the node changes outside its output: db (the project database), db.read (reads it only), db.touch (writes that may be lost or repeated without harm, like last_used_at), http, http.read, network, network.read, stream.source (listens to a broker for a stream trigger, through ctx.deliver), email, payment, money, ... A node with no effect may run again when a crashed run is replayed; a step whose node has an effect other than db.read, kv.read and db.touch makes its run durable.",
           "items": {
             "type": "string"
           },
@@ -1600,10 +1600,17 @@
                 "description": "Replaces the file's connection of the same handle for this case.",
                 "type": "object"
               },
+              "cursor": {
+                "description": "The ctx.cursor a stream's source starts from (null when absent)."
+              },
               "expect": {
                 "additionalProperties": false,
                 "description": "What the case expects: an output or a declared error, and the rows queries read afterwards.",
                 "properties": {
+                  "delivered": {
+                    "description": "What a stream's source handed to ctx.deliver, in order, each message matched as a subset.",
+                    "type": "array"
+                  },
                   "error": {
                     "description": "A code the contract declares: the call must fail with it.",
                     "type": "string"
@@ -2563,6 +2570,31 @@
                       "type": "integer"
                     }
                   },
+                  "type": "object"
+                },
+                "source": {
+                  "additionalProperties": false,
+                  "description": "Where the records come from when a message broker holds them (ADR 0061): serve --workers keeps this node listening, one per stream over every replica, and stores each message in the stream before the broker hears that it arrived. The trigger then runs as for any stream.",
+                  "properties": {
+                    "connect": {
+                      "additionalProperties": {
+                        "type": "string"
+                      },
+                      "description": "The node's connection handles, each bound to a saved connection.",
+                      "type": "object"
+                    },
+                    "inputs": {
+                      "description": "The node's input: plain values, no ${}.",
+                      "type": "object"
+                    },
+                    "node": {
+                      "description": "A node whose contract declares the effect stream.source (rabbitmq/listen@1, kafka/listen@1, mqtt/listen@1 in the catalog).",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "node"
+                  ],
                   "type": "object"
                 }
               },

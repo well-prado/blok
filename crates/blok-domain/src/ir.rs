@@ -258,6 +258,33 @@ pub struct StreamTrigger {
     /// ever more slowly, and the records after it wait.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_attempts: Option<u32>,
+    /// Where the stream's records come from, when a broker holds them (ADR 0061).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<StreamSource>,
+}
+
+/// `trigger.stream.source` (ADR 0061): a node that listens to a broker (`RabbitMQ`, Kafka, MQTT)
+/// and hands each message to the stream; `serve --workers` keeps one running per stream, over
+/// every replica.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StreamSource {
+    /// A node whose contract declares the effect `stream.source`.
+    pub node: String,
+    /// Its input: plain values, since no request exists to read.
+    #[serde(default = "no_inputs", skip_serializing_if = "is_no_inputs")]
+    pub inputs: Value,
+    /// Contract handle to saved connection, as in a step's `connect`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub connect: BTreeMap<String, String>,
+}
+
+fn no_inputs() -> Value {
+    Value::Object(serde_json::Map::new())
+}
+
+fn is_no_inputs(inputs: &Value) -> bool {
+    inputs.as_object().is_some_and(serde_json::Map::is_empty)
 }
 
 /// The most partitions a stream may have.

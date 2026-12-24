@@ -1,0 +1,16 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "consume",
+  "version": "1.0.0",
+  "description": "Runs the slow node once per message of the broker folder.",
+  "trigger": {
+    "stream": {
+      "name": "inbox", "group": "counter",
+      "source": { "node": "folder/listen@1", "inputs": { "folder": "broker" } }
+    }
+  },
+  "steps": [
+    { "name": "slow", "node": "stream/slow@1", "inputs": { "offset": "${request.body.n}", "n": "${request.body.n}" } }
+  ],
+  "result": { "ok": "${slow.ok}" }
+}

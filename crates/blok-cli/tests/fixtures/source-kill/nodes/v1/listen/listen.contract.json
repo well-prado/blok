@@ -1,0 +1,14 @@
+{
+  "id": "folder/listen@1",
+  "description": "A broker made of files: hands each message of a folder to its stream in name order and deletes it (its acknowledgement) only after that.",
+  "effects": ["stream.source"],
+  "errors": [],
+  "reuse": { "checked": ["http/request@1"], "why": "A test fixture that stands for a message broker." },
+  "input": {
+    "type": "object",
+    "properties": { "folder": { "type": "string" } },
+    "required": ["folder"],
+    "additionalProperties": false
+  },
+  "output": { "type": "object", "properties": {}, "additionalProperties": false }
+}

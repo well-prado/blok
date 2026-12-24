@@ -2,6 +2,9 @@
 //! task per partition of each stream and group, which holds the partition while it can and runs
 //! its records in order, and one task that sweeps the streams' retention every minute.
 //!
+//! A stream with a `source` (ADR 0061) has one more task, which keeps its node listening to the
+//! broker while this replica holds the source.
+//!
 //! With `BLOK_STREAM_SEGMENTS_DIR` set, the file-segment tier (CLOUD-9) is on: one more task
 //! moves each partition's older records from the database into segment files there every few
 //! seconds, the consumers read both, and retention deletes whole segments. See
@@ -13,12 +16,13 @@ use std::hash::{BuildHasher, Hasher};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use blok_domain::Workflow;
+use blok_domain::{StreamTrigger, Workflow};
 use blok_engine::streams::Retention;
+use blok_engine::streams_source::sweep_read;
 use blok_engine::streams_tier::{SegmentTier, TierPolicy, partitions, sweep_spanning, tier_out};
 use blok_engine::{Clock, Engine, SqlGateway, freeze};
 use blok_store_sql::{FsyncPolicy, SegmentConfig, SegmentStore};
-use blok_triggers::{PartitionPoll, StreamWorker, retry_after_ms};
+use blok_triggers::{PartitionPoll, SourcePoll, SourceWorker, StreamWorker, retry_after_ms};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
@@ -28,6 +32,33 @@ const SWEEP_EVERY: Duration = Duration::from_mins(1);
 const TIER_EVERY: Duration = Duration::from_secs(5);
 /// How long to wait for a record whose run another worker still holds.
 const BUSY_WAIT: Duration = Duration::from_secs(1);
+/// The longest wait before a source whose broker does not answer listens again.
+const SOURCE_BACKOFF_CAP: Duration = Duration::from_mins(1);
+/// How long a source's stream keeps the records every group has run, when its triggers set no
+/// `retention`: the broker's queue empties, so the copy must not grow without end.
+const KEEP_READ: Duration = Duration::from_hours(7 * 24);
+
+/// A consumer for each workflow with a `stream` trigger.
+fn consumers(
+    (engine, db): (&Arc<Engine>, &Arc<dyn SqlGateway>),
+    workflows: &[(String, Workflow)],
+    worker_id: &str,
+    tier: Option<&Arc<dyn SegmentTier>>,
+) -> Vec<StreamWorker> {
+    let consumer = |(id, wf): &(String, Workflow)| {
+        let trigger = wf.trigger.as_ref()?.stream.clone()?;
+        let worker = StreamWorker::new(
+            Arc::clone(engine),
+            Arc::clone(db),
+            Arc::clone(engine.clock()),
+            trigger,
+            id.clone(),
+            worker_id.to_owned(),
+        );
+        Some(worker.with_tier(tier.cloned()))
+    };
+    workflows.iter().filter_map(consumer).collect()
+}
 
 /// Starts every stream consumer of `workflows` and the retention sweep; the handle ends once
 /// all of them stopped after `shutdown`, each partition let go for another replica.
@@ -59,23 +90,8 @@ pub fn spawn_stream_workers(
     let shared: Option<Arc<dyn SegmentTier>> = tier
         .as_ref()
         .map(|(store, _)| Arc::clone(store) as Arc<dyn SegmentTier>);
-    let workers: Vec<StreamWorker> = workflows
-        .iter()
-        .filter_map(|(id, wf)| {
-            let trigger = wf.trigger.as_ref()?.stream.clone()?;
-            Some(
-                StreamWorker::new(
-                    Arc::clone(engine),
-                    Arc::clone(&db),
-                    Arc::clone(&clock),
-                    trigger,
-                    id.clone(),
-                    worker_id.clone(),
-                )
-                .with_tier(shared.clone()),
-            )
-        })
-        .collect();
+    let workers = consumers((engine, &db), workflows, &worker_id, shared.as_ref());
+    let sources = source_workers(engine, &db, &workers, &worker_id);
     let retention = retention_by_stream(&workers);
     let names: Vec<String> = workers
         .iter()
@@ -87,6 +103,18 @@ pub fn spawn_stream_workers(
         let mut tasks = Vec::new();
         for worker in workers {
             tasks.extend(start(worker, period, &shutdown).await);
+        }
+        // After the groups have their offsets, so the first message finds them.
+        for (source, sweeps) in sources {
+            if sweeps {
+                let parts = (Arc::clone(&db), Arc::clone(&clock));
+                tasks.push(spawn_read_sweeper(
+                    parts,
+                    (source.stream().to_owned(), source.groups().to_vec()),
+                    shutdown.clone(),
+                ));
+            }
+            tasks.push(tokio::spawn(listen(source, period, shutdown.clone())));
         }
         if let Some((store, policy)) = tier {
             let mover = (Arc::clone(&db), Arc::clone(&clock), store, policy);
@@ -124,6 +152,115 @@ fn retention_by_stream(workers: &[StreamWorker]) -> BTreeMap<String, Retention> 
     }
     by.retain(|_, r| r.sweeps());
     by
+}
+
+/// A listener per stream with a `source`, and whether what its groups have run is swept by
+/// default (no trigger of the stream sets a retention).
+fn source_workers(
+    engine: &Arc<Engine>,
+    db: &Arc<dyn SqlGateway>,
+    workers: &[StreamWorker],
+    worker_id: &str,
+) -> Vec<(SourceWorker, bool)> {
+    let readers = |name: &str| -> Vec<&StreamTrigger> {
+        let all = workers.iter().map(StreamWorker::trigger);
+        all.filter(|t| t.name == name).collect()
+    };
+    workers
+        .iter()
+        .filter_map(|w| {
+            let trigger = w.trigger();
+            let source = trigger.source.clone()?;
+            let readers = readers(&trigger.name);
+            let groups = readers.iter().map(|t| t.group.clone()).collect();
+            let partitions = readers.iter().map(|t| t.partition_count()).max();
+            let stream = (trigger.name.clone(), partitions.unwrap_or(1), source);
+            let (engine, db) = (Arc::clone(engine), Arc::clone(db));
+            let sweeps = readers.iter().all(|t| t.retention.is_none() && !t.compact);
+            Some((
+                SourceWorker::new(engine, db, stream, groups, worker_id),
+                sweeps,
+            ))
+        })
+        .collect()
+}
+
+/// Keeps a source's node listening until shutdown: at once again after messages, after `period`
+/// when it brought none or another replica listens, after a growing wait when it failed.
+async fn listen(source: SourceWorker, period: Duration, mut shutdown: watch::Receiver<bool>) {
+    let mut started = false;
+    let mut failures = 0;
+    while !*shutdown.borrow() {
+        let turn = async {
+            if !started {
+                source.start().await?;
+            }
+            let _work = freeze().background().await;
+            source.poll().await
+        };
+        let polled = tokio::select! {
+            polled = turn => polled,
+            _ = shutdown.changed() => break,
+        };
+        started = started || polled.is_ok();
+        let pause = match polled {
+            Ok(SourcePoll::Ended { delivered }) if delivered > 0 => Duration::ZERO,
+            Ok(SourcePoll::Failed { attempts, error }) => {
+                let wait = Duration::from_millis(retry_after_ms(attempts)).min(SOURCE_BACKOFF_CAP);
+                eprintln!(
+                    "[blok-worker] stream {} source {} failed (attempt {attempts}) with \"{}\": {}; it listens again in {:.1} s, and the broker keeps its messages",
+                    source.stream(),
+                    source.node(),
+                    error.code,
+                    error.message,
+                    wait.as_secs_f64()
+                );
+                wait
+            }
+            Ok(_) => period,
+            Err(err) => {
+                failures += 1;
+                eprintln!(
+                    "[blok-worker] stream {} source error: {}",
+                    source.stream(),
+                    err.message
+                );
+                Duration::from_millis(retry_after_ms(failures)).min(SOURCE_BACKOFF_CAP)
+            }
+        };
+        tokio::select! {
+            () = tokio::time::sleep(pause) => {},
+            _ = shutdown.changed() => {},
+        }
+    }
+    if let Err(err) = source.release().await {
+        eprintln!("[blok-worker] stream source release error: {}", err.message);
+    }
+}
+
+/// Deletes, every [`SWEEP_EVERY`], what every group of a source's stream ran over [`KEEP_READ`]
+/// ago.
+fn spawn_read_sweeper(
+    (db, clock): (Arc<dyn SqlGateway>, Arc<dyn Clock>),
+    (stream, groups): (String, Vec<String>),
+    mut shutdown: watch::Receiver<bool>,
+) -> JoinHandle<()> {
+    let keep_ms = u64::try_from(KEEP_READ.as_millis()).unwrap_or(u64::MAX);
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                () = tokio::time::sleep(SWEEP_EVERY) => {},
+                _ = shutdown.changed() => break,
+            }
+            let before = clock.now_ms().saturating_sub(keep_ms);
+            if let Err(err) = sweep_read(db.as_ref(), &stream, &groups, before).await {
+                eprintln!(
+                    "[blok-worker] stream {stream} retention error: {}",
+                    err.message
+                );
+            }
+        }
+    })
 }
 
 /// Declares the worker's stream and group, then one task per partition.

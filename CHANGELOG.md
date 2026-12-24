@@ -21,6 +21,22 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   Cloud, each under gVisor with its own network, users, memory, processor, disk and time limit, and nothing private in
   reach. One can be frozen to disk and go on later with its memory. Its process starts at most once: a failed restore, a
   lost host or a lost data folder ends it, with the reason. For machines that run nothing else.
+- **A workflow for each message of RabbitMQ, Kafka or MQTT (BLOK-264, ADR 0061).** A `stream` trigger takes a `source`: a
+  node that listens to a broker (`rabbitmq/listen@1`, `kafka/listen@1`, `mqtt/listen@1` in the catalog, or your own with
+  the effect `stream.source` and `ctx.deliver`). Each message is stored in the project database before the broker is
+  acknowledged and then runs like any record of the stream, so a `kill -9` in the middle loses and skips none. An app with
+  a source must stay running.
+
+### Fixed
+
+- **`blokctl test --faults` sees the app's connections (BLOK-265).** It uses the `connections` and `setup` of the workflow's
+  `<name>.test.json`. A clean run that fails now fails the command with its reason and runs no fault plan, instead of
+  printing plans as `ok` that never reached the step.
+
+### Upgrade
+
+- A CI job that runs `blokctl test --faults` with an input whose clean run fails now fails: give it a good `--input` and
+  `--auth`, and put the connections in the workflow's test file.
 
 ## [3.0.0-beta.26] — 2026-12-24
 

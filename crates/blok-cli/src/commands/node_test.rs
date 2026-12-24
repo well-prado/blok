@@ -25,11 +25,13 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, PoisonError};
 use std::time::Instant;
 
+use async_trait::async_trait;
 use blok_domain::{BlokError, ErrorCategory, NodeContract};
+use blok_engine::streams_source::{MessageSink, SourceFeed, SourceMessage};
 use blok_engine::{CallOptions, EngineBuilder, MemorySecretStore, SqlGateway, SqlStatement};
 use blok_store_sql::{ScratchDatabase, SqlStore};
 use serde::{Deserialize, Serialize};
@@ -99,6 +101,9 @@ pub struct NodeTestCase {
     /// Replaces the file's connection of the same handle for this case.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub connections: Connections,
+    /// The `ctx.cursor` a stream's source starts from (ADR 0061); null when absent.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub cursor: Value,
     /// Statements run just before this case, after the cases above it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub setup: Vec<SqlStatement>,
@@ -120,6 +125,9 @@ pub struct Expectation {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sql: Vec<SqlCheck>,
+    /// What a stream's source handed to `ctx.deliver`, in order, each matched as a subset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered: Option<Vec<Value>>,
 }
 
 /// A query run after the case, and the rows it must return (each row matched as a subset).
@@ -130,6 +138,30 @@ pub struct SqlCheck {
     #[serde(default)]
     pub params: Vec<Value>,
     pub rows: Vec<Value>,
+}
+
+/// Keeps what a stream's source delivers in a test.
+#[derive(Debug, Default)]
+struct TestInbox(std::sync::Mutex<Vec<Value>>);
+
+impl TestInbox {
+    fn take(&self) -> Value {
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        Value::Array(std::mem::take(&mut *held))
+    }
+}
+
+#[async_trait]
+impl MessageSink for TestInbox {
+    async fn deliver(
+        &self,
+        messages: &[SourceMessage],
+        _: Option<&Value>,
+    ) -> Result<u64, BlokError> {
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        held.extend(messages.iter().map(|m| json!(m)));
+        Ok(messages.len() as u64)
+    }
 }
 
 /// The result of one case.
@@ -716,9 +748,14 @@ impl TestBench {
         run_setup(self.database.as_ref(), &case.setup)
             .await
             .map_err(|e| format!("setup failed: [{}] {}", e.code, e.message))?;
+        let inbox = Arc::new(TestInbox::default());
         let options = CallOptions {
             connect: case_bindings(file, index, case),
             now_ms: fixed_now(file, Some(case)),
+            source: Some(Arc::new(SourceFeed {
+                sink: Arc::clone(&inbox) as Arc<dyn MessageSink>,
+                cursor: case.cursor.clone(),
+            })),
             as_step: true,
             ..CallOptions::default()
         };
@@ -727,6 +764,12 @@ impl TestBench {
             .call_with_options(node, case.input.clone(), options)
             .await;
         check_answer(&case.expect, answer)?;
+        if let Some(want) = &case.expect.delivered {
+            let got = inbox.take();
+            if let Some(why) = subset_mismatch(&json!(want), &got, "delivered") {
+                return Err(format!("{why}\n  delivered: {got}"));
+            }
+        }
         for check in &case.expect.sql {
             self.check_rows(check).await?;
         }

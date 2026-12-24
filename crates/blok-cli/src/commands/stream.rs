@@ -108,6 +108,23 @@ fn render_streams(label: &str, streams: &[StreamState]) -> String {
             "  {}  {} partition(s)  {} record(s)  {} byte(s)",
             s.name, s.partitions, s.records, s.bytes
         );
+        if let Some(src) = &s.source {
+            let error = src
+                .last_error
+                .as_ref()
+                .and_then(|e| e.get("message"))
+                .and_then(|m| m.as_str())
+                .map_or_else(String::new, |why| {
+                    format!("  failing ({} attempt(s)): {why}", src.attempts)
+                });
+            let _ = writeln!(
+                out,
+                "    source {:<19} delivered {:>8}  {}{error}",
+                src.node,
+                src.delivered,
+                src.owner.as_deref().unwrap_or("-"),
+            );
+        }
         for g in &s.groups {
             let error = g
                 .last_error
