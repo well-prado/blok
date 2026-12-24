@@ -173,6 +173,14 @@ child runs exist (CLOUD-33). `BLOK_PUSH_WAKE=0` turns it off. Signal to resume, 
 replicas: p50 118 ms / p99 920 ms polling only, p50 8 ms / p99 14 ms with wake-ups
 ([docs/benchmarks/engine-durable.md](../benchmarks/engine-durable.md)).
 
+*Changed (BLOK-298, 2026-12-24):* a `NOTIFY` in a transaction holds a lock of the whole Postgres
+server until that commit is on disk, so with a slow disk every commit that queued work waited for
+the one before it. The process now sends the wake-up after its commit, in a transaction that writes
+nothing, one at a time, folding what arrives meanwhile. Its connections set `blok.wakes = 'host'`,
+and the triggers (host migration 23) notify only for other writers: an older replica, `psql`, a
+program of yours. A process killed between the commit and the wake-up leaves the job to the poll.
+With commits of 5 ms, 32 writers queue 2,061 to 2,154 jobs a second instead of 173.
+
 ### Schema changes are migrations
 
 - `blok_schema_migrations (scope, version, name, applied_at_ms)` records ordered migrations.

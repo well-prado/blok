@@ -274,6 +274,34 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
             )"],
         postgres: &[],
     },
+    Migration {
+        version: 23,
+        name: "wake_after_commit",
+        statements: &[],
+        postgres: WAKE_AFTER_COMMIT,
+    },
+];
+
+/// Version 23 (BLOK-298), on Postgres: a connection of this process (`blok.wakes` is `host`) queues
+/// work without a `NOTIFY` in its transaction, which would hold every other notifying commit back
+/// until its own is on disk; the process sends it after the commit (`wake_send.rs`). For any other
+/// writer the triggers of versions 9 and 14 notify as before.
+const WAKE_AFTER_COMMIT: &[&str] = &[
+    "DROP TRIGGER IF EXISTS blok_runs_wake ON blok_runs",
+    "CREATE TRIGGER blok_runs_wake AFTER INSERT OR UPDATE OF next_at_ms ON blok_runs
+     FOR EACH ROW WHEN (NEW.owner IS NULL AND NEW.next_at_ms IS NOT NULL
+         AND NEW.status IN ('running', 'waiting')
+         AND NEW.next_at_ms <= (EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT + 1000
+         AND current_setting('blok.wakes', true) IS DISTINCT FROM 'host')
+     EXECUTE FUNCTION blok_wake_runs()",
+    "DROP TRIGGER IF EXISTS blok_dispatch_wake ON blok_dispatch",
+    "CREATE TRIGGER blok_dispatch_wake AFTER INSERT ON blok_dispatch
+     FOR EACH STATEMENT WHEN (current_setting('blok.wakes', true) IS DISTINCT FROM 'host')
+     EXECUTE FUNCTION blok_wake_queue()",
+    "DROP TRIGGER IF EXISTS blok_stream_records_wake ON blok_stream_records",
+    "CREATE TRIGGER blok_stream_records_wake AFTER INSERT ON blok_stream_records
+     FOR EACH STATEMENT WHEN (current_setting('blok.wakes', true) IS DISTINCT FROM 'host')
+     EXECUTE FUNCTION blok_wake_streams()",
 ];
 
 /// Version 19 (BLOK-242), on Postgres: two index entries a run wrote for nothing. What looks for

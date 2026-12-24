@@ -11,6 +11,7 @@ use sqlx::any::AnyRow;
 use sqlx::{AssertSqlSafe, Connection, Row};
 
 use crate::store::{SqlStore, from_i64, map_json_err, map_sql_err, to_i64, u32_from_i64};
+use crate::wake_send::QUEUE;
 
 /// The next free job of a queue, oldest first (`$1` the queue, `$2` now). `status <> 'completed'`
 /// repeats the predicate of `blok_dispatch_live`, which SQLite asks for word for word: the claim
@@ -65,6 +66,7 @@ impl DispatchStore for SqlStore {
         .await
         .map_err(|e| map_sql_err("dispatch.enqueue", &e))?;
         blok_engine::wakeups().wake_queues();
+        self.announce(QUEUE);
         Ok(())
     }
 

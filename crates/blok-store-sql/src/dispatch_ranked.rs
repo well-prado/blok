@@ -376,6 +376,7 @@ pub(crate) async fn redrive(store: &SqlStore, id: &str, now_ms: u64) -> Result<b
     tx.commit()
         .await
         .map_err(|e| map_sql_err("dispatch.redrive.commit", &e))?;
+    store.announce(crate::wake_send::QUEUE);
     Ok(true)
 }
 
