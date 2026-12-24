@@ -628,15 +628,7 @@ pub async fn deploy_via_api(project_dir: &Path, opts: &ApiDeploy<'_>) -> Result<
     let status = done["status"].as_str().unwrap_or("unknown");
     let url = done["url"].as_str().unwrap_or_default();
     if status != "live" {
-        return Err(cloud_error(format!(
-            "deploy #{} {status}{}",
-            done["n"],
-            done["failed_step"]
-                .as_str()
-                .map(|s| format!(" at {s}"))
-                .unwrap_or_default()
-        ))
-        .with_remediation(format!(
+        return Err(cloud_error(deploy_failure(&done)).with_remediation(format!(
             "read it in the panel: {}/deploys/{deploy_id}",
             api.session.url
         )));
@@ -647,6 +639,22 @@ pub async fn deploy_via_api(project_dir: &Path, opts: &ApiDeploy<'_>) -> Result<
         started.elapsed().as_secs(),
         api.session.url
     ))
+}
+
+/// Why a deploy did not go live, in the panel's own words: the step it stopped at and that
+/// phase's message ("Connect a database first: ..."), so the terminal says what to do next.
+fn deploy_failure(done: &Value) -> String {
+    let status = done["status"].as_str().unwrap_or("unknown");
+    let step = done["failed_step"]
+        .as_str()
+        .map(|s| format!(" at {s}"))
+        .unwrap_or_default();
+    let why = done["phases"]
+        .as_array()
+        .and_then(|phases| phases.iter().find_map(|p| p["error"].as_str()))
+        .map(|e| format!(": {e}"))
+        .unwrap_or_default();
+    format!("deploy #{} {status}{step}{why}", done["n"])
 }
 
 /// What links (or adopts) the folder's project in the panel.
@@ -1180,6 +1188,20 @@ pub fn git_head(dir: &Path) -> (Option<String>, Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn says_why_a_deploy_stopped() {
+        let done = json!({ "n": 1, "status": "failed", "failed_step": "database", "phases": [
+            { "name": "build", "error": null },
+            { "name": "database", "error": "Connect a database first." },
+        ] });
+        assert_eq!(
+            deploy_failure(&done),
+            "deploy #1 failed at database: Connect a database first."
+        );
+        let old = json!({ "n": 2, "status": "canceled" });
+        assert_eq!(deploy_failure(&old), "deploy #2 canceled");
+    }
 
     #[test]
     fn reads_github_remotes() {

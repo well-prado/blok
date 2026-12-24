@@ -11,6 +11,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- `blokctl cloud deploy` says why a deploy stopped, in the panel's own words ("failed at database: Connect a database first: ..."),
+  not only the step it stopped at (BLOK-330).
+
 ## [3.0.0-beta.31] — 2026-12-24
 
 A workflow starts when a channel speaks, a step uses the connection each customer gave, names in brackets and repeated form fields are read as they were sent, `ctx.kv`
