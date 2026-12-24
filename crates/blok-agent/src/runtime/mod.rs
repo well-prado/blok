@@ -13,8 +13,9 @@ use async_trait::async_trait;
 use blok_cloud_core::types::{InstanceSpec, JobSpec};
 use tokio::io::AsyncRead;
 
+pub(crate) use gvisor::{RUNSC, parse_log};
 pub use podman::PodmanRuntime;
-pub(crate) use podman::run as podman_run;
+pub(crate) use podman::{ensure_id_ranges, run as podman_run};
 pub use process::ProcessRuntime;
 
 use crate::Result;

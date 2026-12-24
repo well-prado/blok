@@ -19,6 +19,9 @@ use crate::mesh::{Mesh, NoopMesh, WgMesh};
 use crate::peer::{PEER_PORT, PeerImages, PeerState, server_config};
 use crate::reconcile::{Reconciler, ReconcilerOptions};
 use crate::runtime::{PodmanRuntime, ProcessRuntime, Runtime};
+use crate::sandbox::{
+    Metadata, PodmanSandboxes, Sandboxes, Store, load_firewall, write_back_early,
+};
 use crate::saved::{Saved, SystemdCreds};
 use crate::{Result, note};
 
@@ -104,6 +107,13 @@ pub struct RunArgs {
     /// Do not serve the mTLS peer API.
     #[arg(long)]
     pub no_peer: bool,
+    /// Run sandboxes: containers of anyone's image under gVisor. For a host that runs nothing else.
+    #[arg(long)]
+    pub sandboxes: bool,
+    /// A private address every sandbox may reach, `<address>[/<prefix>]:<port>`: for tests, never where
+    /// people who do not trust each other run code.
+    #[arg(long, requires = "sandboxes")]
+    pub sandbox_allow: Vec<String>,
 }
 
 /// Runs one `blokctl agent` action; answers what to print.
@@ -190,6 +200,7 @@ async fn run(args: RunArgs) -> Result<String> {
         .clone()
         .unwrap_or_else(|| identity.control_url.clone());
     let control = Arc::new(HttpControl::new(&control_url, &dir.load_token()?)?);
+    let sandbox_control = control.clone();
     let ledger = Arc::new(Ledger::open(&dir.ledger())?);
     let runtime = build_runtime(&args, &dir, &ledger)?;
     let bind = args
@@ -227,7 +238,11 @@ async fn run(args: RunArgs) -> Result<String> {
         Some(builder),
         control,
     );
-    let agent = Arc::new(agent.with_jobs(jobs));
+    let mut agent = agent.with_jobs(jobs);
+    if args.sandboxes {
+        agent = agent.with_sandboxes(start_sandboxes(&args, &dir, sandbox_control).await?);
+    }
+    let agent = Arc::new(agent);
     let every = Duration::from_secs(args.reconcile_seconds.max(1));
     tokio::spawn(Arc::clone(&reconciler).run(agent.subscribe(), every));
     if !args.no_peer {
@@ -240,6 +255,24 @@ async fn run(args: RunArgs) -> Result<String> {
     ));
     wait_for_shutdown().await;
     Ok("agent stopped\n".to_owned())
+}
+
+/// The firewall and the metadata are there before the first sandbox is.
+async fn start_sandboxes(
+    args: &RunArgs,
+    dir: &DataDir,
+    control: Arc<HttpControl>,
+) -> Result<Arc<Sandboxes>> {
+    let store = Store::new(dir.root().join("sandboxes"))?;
+    load_firewall(&store, &args.sandbox_allow).await?;
+    write_back_early();
+    let host = PodmanSandboxes::new(store.clone(), args.run_dir.join("sandboxes")).await?;
+    let metadata = Metadata::default();
+    metadata.clone().serve().await?;
+    let sandboxes = Sandboxes::new(Arc::new(host), store, control, metadata);
+    sandboxes.resume()?;
+    tokio::spawn(Arc::clone(&sandboxes).run());
+    Ok(sandboxes)
 }
 
 /// Serves the peer API once `bind` exists: on a host's first start the mesh interface comes up only

@@ -11,6 +11,13 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **A host of sandboxes (CLOUD-273, CLOUD-276).** `blokctl agent run --sandboxes` runs containers of any image for BLOK
+  Cloud, each under gVisor with its own network, users, memory, processor, disk and time limit, and nothing private in
+  reach. One can be frozen to disk and go on later with its memory. Its process starts at most once: a failed restore, a
+  lost host or a lost data folder ends it, with the reason. For machines that run nothing else.
+
 ## [3.0.0-beta.27] — 2026-12-24
 
 Who may use a route is written once, a workflow runs per broker message, and a route reads long and binary bodies. Host migration 21.

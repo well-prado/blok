@@ -12,8 +12,9 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use blok_agent::AgentError;
 use blok_agent::agent::Agent;
-use blok_agent::control::HttpControl;
+use blok_agent::control::{Control, HttpControl};
 use blok_agent::ledger::Ledger;
 use blok_agent::mesh::NoopMesh;
 use blok_agent::reconcile::{Reconciler, ReconcilerOptions};
@@ -194,6 +195,22 @@ async fn a_wrong_token_fails_the_heartbeat() {
     );
     let err = agent.heartbeat_once().await.unwrap_err().to_string();
     assert!(err.contains("401"), "{err}");
+}
+
+/// A host that starts many sandboxes at once may ask too often: that is no answer about a sandbox, so its
+/// agent asks again instead of ending it (CLOUD-273).
+#[tokio::test]
+async fn asked_too_often_is_asked_again_and_a_refusal_is_not() {
+    for (status, again) in [(429, true), (503, true), (404, false)] {
+        let status = StatusCode::from_u16(status).unwrap();
+        let app = Router::new().fallback(move || async move { status });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let control = HttpControl::with_client(&url, TOKEN, client());
+        let err = control.instance_env("ins_a").await.unwrap_err();
+        assert_eq!(matches!(err, AgentError::Unreachable(_)), again, "{err}");
+    }
 }
 
 #[tokio::test]

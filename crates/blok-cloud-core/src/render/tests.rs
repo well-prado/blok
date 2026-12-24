@@ -59,7 +59,8 @@ fn nftables_golden() -> Result<(), RenderError> {
          \x20   meta l4proto { icmp, ipv6-icmp } accept\n\
          \x20   tcp dport { 22, 80, 443 } accept\n\
          \x20   udp dport { 51820 } accept\n\
-         \x20   ip saddr 10.90.0.0/16 accept\n  }\n\
+         \x20   ip saddr 10.90.0.0/16 accept\n\
+         \x20   iifname \"blksb*\" tcp dport 9180 accept\n  }\n\
          \x20 chain forward {\n    type filter hook forward priority 0; policy accept;\n\
          \x20   ct state established,related accept\n\
          \x20   ip daddr { 169.254.0.0/16, 168.63.129.16 } meta l4proto { tcp, udp } th dport 53 accept\n\

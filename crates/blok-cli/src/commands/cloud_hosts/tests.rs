@@ -133,6 +133,10 @@ fn the_host_body_has_the_api_shape() -> Result<(), BlokError> {
         host_body(&add(None, &[]), None)?["roles"],
         json!(["edge", "worker", "builder"])
     );
+    assert_eq!(
+        host_body(&add(None, &["sandbox"]), None)?["roles"],
+        json!(["sandbox"])
+    );
     assert!(host_body(&add(None, &["router"]), None).is_err());
     Ok(())
 }

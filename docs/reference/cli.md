@@ -1258,6 +1258,8 @@ blokctl agent run [OPTIONS]
 | `--reconcile-seconds <RECONCILE_SECONDS>` | Seconds between reconciler passes. Default: `5`. |
 | `--bind <BIND>` | The address instances listen on (default: the mesh address) |
 | `--no-peer` | Do not serve the mTLS peer API. |
+| `--sandboxes` | Run sandboxes: containers of anyone's image under gVisor. For a host that runs nothing else. |
+| `--sandbox-allow <SANDBOX_ALLOW>` | A private address every sandbox may reach, `<address>[/<prefix>]:<port>`: for tests, never where people who do not trust each other run code. |
 
 ## blokctl cloud
 

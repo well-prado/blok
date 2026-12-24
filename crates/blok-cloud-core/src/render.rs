@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
+use crate::sandbox::METADATA_PORT;
 use crate::types::{
     Challenge, EdgeConfig, FirewallConfig, InstanceSpec, JobSpec, Route, WireguardConfig,
 };
@@ -40,7 +41,7 @@ pub struct RenderError {
     pub value: String,
 }
 
-fn check<'a>(
+pub(crate) fn check<'a>(
     what: &'static str,
     value: &'a str,
     allowed: impl Fn(char) -> bool,
@@ -54,7 +55,7 @@ fn check<'a>(
     })
 }
 
-fn ident(c: char) -> bool {
+pub(crate) fn ident(c: char) -> bool {
     c.is_ascii_alphanumeric() || "_.-".contains(c)
 }
 
@@ -71,7 +72,7 @@ fn upstream(c: char) -> bool {
 }
 
 /// Any printable non-space character but the ones systemd, Caddy and shells give a meaning to.
-fn path_or_ref(c: char) -> bool {
+pub(crate) fn path_or_ref(c: char) -> bool {
     c.is_ascii_graphic() && !"%${}\"'\\`;".contains(c)
 }
 
@@ -115,7 +116,8 @@ fn peer_section(peer: &crate::types::WireguardPeer) -> Result<String, RenderErro
 /// Apps and image builds sit on bridges, so what they send is forwarded. They reach the internet,
 /// and neither another app, the mesh, nor the cloud's metadata service, which would hand out the
 /// host's own identity. DNS passes, since some clouds serve it on the metadata address. New
-/// connections to an app come from the mesh (another host's edge) or from the host itself.
+/// connections to an app come from the mesh (another host's edge) or from the host itself. A sandbox
+/// reads its metadata from the host; the rest around it is [`crate::sandbox::sandbox_nftables`]'s.
 pub fn nftables(fw: &FirewallConfig) -> Result<String, RenderError> {
     let mesh = check("firewall meshCidr", &fw.mesh_cidr, address)?;
     let family = if mesh.contains(':') { "ip6" } else { "ip" };
@@ -137,7 +139,8 @@ pub fn nftables(fw: &FirewallConfig) -> Result<String, RenderError> {
          table inet {NFT_TABLE} {{\n  chain input {{\n    type filter hook input priority 0; policy drop;\n\
          \x20   iif \"lo\" accept\n    ct state established,related accept\n    ct state invalid drop\n\
          \x20   meta l4proto {{ icmp, ipv6-icmp }} accept\n{rules}\
-         \x20   {family} saddr {mesh} accept\n  }}\n\
+         \x20   {family} saddr {mesh} accept\n\
+         \x20   iifname \"blksb*\" tcp dport {METADATA_PORT} accept\n  }}\n\
          \x20 chain forward {{\n    type filter hook forward priority 0; policy accept;\n\
          \x20   ct state established,related accept\n\
          \x20   ip daddr {{ {METADATA_V4} }} meta l4proto {{ tcp, udp }} th dport 53 accept\n\
