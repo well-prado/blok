@@ -11,6 +11,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.29] — 2026-12-24
+
 Traces, logs and metrics of outside services come in as OpenTelemetry sends them, an API key may have a header of its own, and the
 official blocks pass every check BLOK has.
 
@@ -42,6 +44,7 @@ official blocks pass every check BLOK has.
 
 ### Fixed
 
+- A host of sandboxes goes on when Podman left a sandbox's network behind (CLOUD-339).
 - The official blocks, the blueprints and the starter pass BLOK's own checks: `doctor --workflows`, and `test --properties` on SQLite and
   on Postgres (BLOK-284). Their workflows are named after their path, and every write declares its `body`. CI checks all of them.
 - On Postgres, a query with a write inside its `WITH` returns `jsonb`, `timestamptz` and the other columns the driver
@@ -2632,7 +2635,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.28...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.29...HEAD
+[3.0.0-beta.29]: https://github.com/well-prado/blok/compare/v3.0.0-beta.28...v3.0.0-beta.29
 [3.0.0-beta.28]: https://github.com/well-prado/blok/compare/v3.0.0-beta.27...v3.0.0-beta.28
 [3.0.0-beta.27]: https://github.com/well-prado/blok/compare/v3.0.0-beta.26...v3.0.0-beta.27
 [3.0.0-beta.26]: https://github.com/well-prado/blok/compare/v3.0.0-beta.25...v3.0.0-beta.26
