@@ -396,7 +396,7 @@ pub(crate) fn parse(
         |why: &str| MoneyError::Invalid(format!("\"{text}\" is not an amount of {code}: {why}"));
     let (negative, number) =
         strip_sign_and_name(text, code).ok_or_else(|| bad("unexpected characters"))?;
-    let (decimal, group) = marks(number, loc).map_err(&bad)?;
+    let (decimal, group) = marks(number, loc).map_err(bad)?;
     let (whole, frac) = match decimal {
         Some(mark) => number.split_once(mark).unwrap_or((number, "")),
         None => (number, ""),
