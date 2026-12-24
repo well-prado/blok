@@ -41,6 +41,7 @@ unchanged (rule 5 below).
 - [ADR 0057: `serve` survives being frozen and restored](adr-0057-frozen-and-restored.md)
 - [ADR 0058: Apps that sleep on your own hosts](adr-0058-apps-that-sleep-on-hosts.md)
 - [ADR 0059: The engine chooses the fast path of a run](adr-0059-fast-runs-chosen-by-the-engine.md)
+- [ADR 0060: Access rules named on the route](adr-0060-access-rules-on-the-route.md)
 - [ADR 0061: A stream trigger fed by a message broker](adr-0061-streams-fed-by-a-broker.md)
 - [ADR 0062: A body read line by line, and bodies that are not text](adr-0062-a-body-read-line-by-line.md)
 - [ADR 0063: Fair queues with limits that change while they run](adr-0063-fair-queues.md)

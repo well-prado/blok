@@ -13,6 +13,36 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **A queue shared by many customers takes turns between them (BLOK-271, ADR 0063).** `queue/enqueue@1` takes `group`,
+  `lane` and `key`; claims go round them, whatever each has waiting. `queue/limit@1` caps the queue, a group, a lane or a key
+  while jobs run, over every replica, with no restart. `"fair": true` on a `queue` trigger runs such a queue, and
+  `queue/stats@1` counts it. Guide: [Queues](docs/guides/queues.md#fair-queues-many-customers-on-one-queue). Host migration 22.
+- **A worker outside the app takes jobs in batches (BLOK-270, ADR 0063).** `queue/claim@1` takes them for a while,
+  `queue/renew@1` keeps one longer, `queue/complete@1` ends it, `queue/release@1` gives it back and `queue/remove@1` takes one out.
+  A worker that dies loses its jobs to the next claim.
+- **Schedules people create while the app runs (BLOK-272).** `cron/next@1` says when a cron runs next in its time zone, and
+  refuses a wrong one; `cron/due@1` takes a table's due schedules and answers the times to fire and when each is due next. The
+  catalog recipe `schedules` puts them together, with no time fired twice or skipped when a server dies. A cron also takes `?`, `L`
+  (last day of the month), `5L` (last Friday) and `1#2` (second Monday), in cron triggers too.
+- **`auth.verify` reads its secret from a connection (BLOK-281).** `"verify": { "node": "keys/verify@1", "connect": { "key":
+  "signing" } }` on an http route or MCP tool binds the node's connections as a step's `connect` does. `check` names one left unbound.
+
+### Fixed
+
+- A null or a text goes to a Postgres column of any type (`integer`, `timestamptz`, `uuid`, ...) without a `CAST` in the query.
+  It was sent as `text` and Postgres refused it with `store_sql_error` (BLOK-279).
+- A workflow called as a step reads `${request.ip}`, the address of the route's caller, however deep the call. It failed
+  with 422 at run time while `check` passed; `check` now also names a called workflow that reads another part of the request (BLOK-278).
+- `${request.body.options.key}` reads as absent when `options` was left out or null, as when only `key` was. It answered
+  500 `workflow_ref` (BLOK-286).
+- `check` knows that a query's row always carries every column, so a node that requires them takes the row (BLOK-287).
+
+## [3.0.0-beta.27] — 2026-12-24
+
+Who may use a route is written once, a workflow runs per broker message, and a route reads long and binary bodies. Host migration 21.
+
+### Added
+
 - **Who may use a route is written once (BLOK-268, ADR 0060).** blok.json `"access"` names the app's rules, each a node
   that only reads and fails when the caller may not go on (or whose answer an `allow` condition judges, else 403), and a route or MCP tool picks one in `auth.access`. The rule runs as the
   workflow's first step and reads as `${access.<field>}`. In a project with rules, a route that names none does not load; one that
@@ -34,37 +64,22 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   did; `"errorBody"` on one `http` trigger says only what differs there. A body that is not JSON (`invalid_json`) and the
   error an `auth.verify` node refused a credential with have their own code and message there. An answer the workflow
   itself gives is not touched.
-- **A queue shared by many customers takes turns between them (BLOK-271, ADR 0063).** `queue/enqueue@1` takes `group`,
-  `lane` and `key`; claims go round them, whatever each has waiting. `queue/limit@1` caps the queue, a group, a lane or a key
-  while jobs run, over every replica, with no restart. `"fair": true` on a `queue` trigger runs such a queue, and
-  `queue/stats@1` counts it. Guide: [Queues](docs/guides/queues.md#fair-queues-many-customers-on-one-queue). Host migration 22.
-- **A worker outside the app takes jobs in batches (BLOK-270, ADR 0063).** `queue/claim@1` takes them for a while,
-  `queue/renew@1` keeps one longer, `queue/complete@1` ends it, `queue/release@1` gives it back and `queue/remove@1` takes one out.
-  A worker that dies loses its jobs to the next claim.
-- **Schedules people create while the app runs (BLOK-272).** `cron/next@1` says when a cron runs next in its time zone, and
-  refuses a wrong one; `cron/due@1` takes a table's due schedules and answers the times to fire and when each is due next. The
-  catalog recipe `schedules` puts them together, with no time fired twice or skipped when a server dies. A cron also takes `?`, `L`
-  (last day of the month), `5L` (last Friday) and `1#2` (second Monday), in cron triggers too.
 - **A workflow test sends NDJSON or exact bytes (BLOK-273).** `"lines"` or `"rawBase64"` in a case's `request`, in place of `"body"`.
-- **`auth.verify` reads its secret from a connection (BLOK-281).** `"verify": { "node": "keys/verify@1", "connect": { "key":
-  "signing" } }` on an http route or MCP tool binds the node's connections as a step's `connect` does. `check` names one left unbound.
+
+### Changed
+
+- A body over 10 MiB is answered with JSON, `{ "error": "payload_too_large" }`, still with status 413. It was plain text.
 
 ### Fixed
 
 - **`blokctl test --faults` sees the app's connections (BLOK-265).** It uses the `connections` and `setup` of the workflow's
   `<name>.test.json`. A clean run that fails now fails the command with its reason and runs no fault plan, instead of
   printing plans as `ok` that never reached the step.
-- A null or a text goes to a Postgres column of any type (`integer`, `timestamptz`, `uuid`, ...) without a `CAST` in the query.
-  It was sent as `text` and Postgres refused it with `store_sql_error` (BLOK-279).
-- A workflow called as a step reads `${request.ip}`, the address of the route's caller, however deep the call. It failed
-  with 422 at run time while `check` passed; `check` now also names a called workflow that reads another part of the request (BLOK-278).
-- `${request.body.options.key}` reads as absent when `options` was left out or null, as when only `key` was. It answered
-  500 `workflow_ref` (BLOK-286).
-- `check` knows that a query's row always carries every column, so a node that requires them takes the row (BLOK-287).
-
-### Changed
-
-- A body over 10 MiB is answered with JSON, `{ "error": "payload_too_large" }`, still with status 413. It was plain text.
+- **A job or record delivered again never goes on in its old attempt (BLOK-267).** When a queue job's or stream
+  record's run stopped without being given back (its claim was lost mid-step, or the database refused the
+  release), the same process could take the delivery again under the lease it still held: the step ran again and
+  read `ctx.stepStarts` 1, so a send that had gone out went out twice. That delivery is now refused like one on
+  another replica and runs as a new attempt once the run's lease is over (30 s), with the start counted.
 
 ### Upgrade
 
@@ -2531,7 +2546,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.26...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.27...HEAD
+[3.0.0-beta.27]: https://github.com/well-prado/blok/compare/v3.0.0-beta.26...v3.0.0-beta.27
 [3.0.0-beta.26]: https://github.com/well-prado/blok/compare/v3.0.0-beta.25...v3.0.0-beta.26
 [3.0.0-beta.25]: https://github.com/well-prado/blok/compare/v3.0.0-beta.24...v3.0.0-beta.25
 [3.0.0-beta.24]: https://github.com/well-prado/blok/compare/v3.0.0-beta.23...v3.0.0-beta.24
