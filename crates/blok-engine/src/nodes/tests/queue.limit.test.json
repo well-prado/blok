@@ -1,0 +1,134 @@
+{
+  "node": "queue/limit@1",
+  "setup": [],
+  "cases": [
+    {
+      "name": "a lane gets a total and a limit for each key",
+      "input": {
+        "queue": "runs",
+        "group": "prod",
+        "lane": "mail",
+        "total": 10,
+        "each": 2
+      },
+      "expect": {
+        "output": {
+          "total": 10,
+          "each": 2
+        },
+        "sql": [
+          {
+            "sql": "SELECT level, grp, slot, total, each FROM blok_queue_limits",
+            "rows": [
+              {
+                "level": 2,
+                "grp": "prod",
+                "slot": "mail",
+                "total": 10,
+                "each": 2
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "what is left out stays as it is",
+      "input": {
+        "queue": "runs",
+        "group": "prod",
+        "lane": "mail",
+        "total": 0
+      },
+      "expect": {
+        "output": {
+          "total": 0,
+          "each": 2
+        }
+      }
+    },
+    {
+      "name": "null removes a limit",
+      "input": {
+        "queue": "runs",
+        "group": "prod",
+        "lane": "mail",
+        "total": null
+      },
+      "expect": {
+        "output": {
+          "total": null,
+          "each": 2
+        }
+      }
+    },
+    {
+      "name": "a level with no limit left keeps no row",
+      "input": {
+        "queue": "runs",
+        "group": "prod",
+        "lane": "mail",
+        "each": null
+      },
+      "expect": {
+        "output": {
+          "total": null,
+          "each": null
+        },
+        "sql": [
+          {
+            "sql": "SELECT level FROM blok_queue_limits",
+            "rows": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "a limit for a while",
+      "input": {
+        "queue": "runs",
+        "total": 5,
+        "ttlMs": 60000
+      },
+      "now": "2026-12-24T12:00:00Z",
+      "expect": {
+        "output": {
+          "total": 5,
+          "each": null
+        },
+        "sql": [
+          {
+            "sql": "SELECT level, expires_at_ms FROM blok_queue_limits",
+            "rows": [
+              {
+                "level": 0,
+                "expires_at_ms": 1798113660000
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a key has nothing below it",
+      "input": {
+        "queue": "runs",
+        "lane": "mail",
+        "key": "vip",
+        "each": 2
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    },
+    {
+      "name": "a blank queue is refused",
+      "input": {
+        "queue": " "
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    }
+  ]
+}

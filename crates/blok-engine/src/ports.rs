@@ -882,6 +882,28 @@ pub trait DispatchStore: Send + Sync {
         }
         Ok(items)
     }
+    /// Up to `max` messages of a fair queue (ADR 0063), in turns between its groups, lanes and keys
+    /// and under their limits, and whether there may be more right now. A store without fair
+    /// queues claims by priority.
+    async fn claim_fair(
+        &self,
+        queue: &str,
+        worker_id: &str,
+        lease_ms: u64,
+        now_ms: u64,
+        max: usize,
+    ) -> Result<(Vec<DispatchItem>, bool), BlokError> {
+        let items = self
+            .claim_ranked_many(queue, worker_id, lease_ms, now_ms, max)
+            .await?;
+        let more = items.len() == max;
+        Ok((items, more))
+    }
+    /// Says that a workflow of this app runs the fair queue, and brings the messages queued
+    /// before it was fair under its limits.
+    async fn adopt_fair(&self, _queue: &str) -> Result<(), BlokError> {
+        Ok(())
+    }
     /// Gives a claimed message back, not to be claimed before `run_after_ms` (a retry's
     /// backoff), with the error its run ended with.
     async fn retry_later(
@@ -1128,6 +1150,12 @@ pub trait SqlTransaction: Send + Sync {
 
     /// Undoes everything the block wrote.
     async fn rollback(&self) -> Result<(), BlokError>;
+
+    /// Sends `payload` to a realtime channel when the transaction commits (ADR 0064).
+    async fn publish(&self, channel: &str, payload: &Value) -> Result<(), BlokError> {
+        let _ = (channel, payload);
+        Err(publish_unavailable())
+    }
 }
 
 /// Rows (column name → JSON value) and affected row count of one `SqlStatement`.
@@ -1158,12 +1186,27 @@ pub trait SqlGateway: Send + Sync {
         ))
     }
 
+    /// Sends `payload` to a realtime channel, on every replica (ADR 0064).
+    async fn publish(&self, channel: &str, payload: &Value) -> Result<(), BlokError> {
+        let _ = (channel, payload);
+        Err(publish_unavailable())
+    }
+
     /// The address of the store this gateway runs on. A decorator (timing, tracing) returns its
     /// inner gateway's: the engine compares it with the journal's to commit a step's writes with
     /// its journal row (ADR 0027 §4), and one that doesn't silently loses that.
     fn store_addr(&self) -> *const () {
         std::ptr::from_ref(self).cast()
     }
+}
+
+fn publish_unavailable() -> BlokError {
+    BlokError::new(
+        "realtime_unavailable",
+        "This database cannot publish to realtime channels.",
+        "sql",
+        blok_domain::ErrorCategory::Configuration,
+    )
 }
 
 /// One outbound request of `http/request@1`; the adapter (reqwest, in `blok-server`) encodes

@@ -18,7 +18,7 @@ use crate::stdlib_tokens::{b64url, field, hmac_b64url, missing, now_s, now_schem
 
 pub const ID: &str = "jwt/sign@1";
 
-/// Input `{claims?, subject?, issuer?, audience?, expiresIn, notBefore?, jwtId?, now?}` and
+/// Input `{claims?, subject?, issuer?, audience?, expiresIn, notBefore?, jwtId?, typ?, kid?, now?}` and
 /// connection `key`; output `{token, algorithm, issuedAt, expiresAt}`.
 pub fn contract() -> NodeContract {
     parse(
@@ -34,6 +34,8 @@ pub fn contract() -> NodeContract {
                     "expiresIn": { "type": "integer", "minimum": 1, "maximum": 31_536_000, "description": "Seconds until exp." },
                     "notBefore": { "type": "integer", "minimum": 0, "description": "Seconds from now until nbf." },
                     "jwtId": { "type": "string", "description": "jti (from crypto/random@1, to revoke it later)." },
+                    "typ": { "type": "string", "minLength": 1, "maxLength": 100, "default": "JWT", "description": "The header's typ, which says what kind of token it is (at+jwt)." },
+                    "kid": { "type": "string", "minLength": 1, "maxLength": 200, "description": "The header's kid; without it, the connection's." },
                     "now": now_schema()
                 } },
             "output": { "type": "object", "additionalProperties": false, "required": ["token", "algorithm", "issuedAt", "expiresAt"],
@@ -72,8 +74,8 @@ fn run(input: &Value, call: &Call<'_>) -> Result<Value, BlokError> {
         Signer::Rsa(_) => "RS256",
         Signer::Ec(_) => "ES256",
     };
-    let mut header = json!({ "alg": algorithm, "typ": "JWT" });
-    if let Some(kid) = field(call, "kid") {
+    let mut header = json!({ "alg": algorithm, "typ": opt_text(input, "typ").unwrap_or("JWT") });
+    if let Some(kid) = opt_text(input, "kid").or_else(|| field(call, "kid")) {
         header["kid"] = json!(kid);
     }
     let now = now_s(input, call);

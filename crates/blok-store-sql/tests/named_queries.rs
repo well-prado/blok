@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use blok_domain::Workflow;
-use blok_engine::{Engine, EngineBuilder, RunJournal, SqlGateway, SqlStatement};
+use blok_engine::{CallOptions, Engine, EngineBuilder, RunJournal, SqlGateway, SqlStatement};
 use blok_store_sql::SqlStore;
 use serde_json::{Value, json};
 
@@ -92,6 +92,39 @@ async fn scenarios(store: Arc<SqlStore>, table: &str) {
         json!([{ "id": "a", "name": "pen", "cents": 150 }])
     );
     guards(&store, table).await;
+    a_touch_keeps_no_journal(&store, table).await;
+}
+
+/// Two writes are a durable run, whose row says how it ended; two touches are not (BLOK-293).
+async fn a_touch_keeps_no_journal(store: &Arc<SqlStore>, table: &str) {
+    for (node, journaled) in [("db/touch@1", false), ("db/write@1", true)] {
+        let rename = |step_name: &str, to: &str| {
+            step(
+                step_name,
+                node,
+                "shop/rename",
+                &json!({ "id": "a", "name": to }),
+            )
+        };
+        let mut wf = workflow(&json!([rename("one", "x"), rename("two", node)]));
+        wf.result = Some(json!("${two.rowsAffected}"));
+        let options = CallOptions {
+            run_id: Some(format!("{table}-{node}")),
+            ..CallOptions::default()
+        };
+        let engine = engine(store, table, wf).unwrap();
+        let out = engine
+            .call_with_options("workflows/shop@1", json!({}), options)
+            .await;
+        assert_eq!(out.unwrap(), json!(1));
+        let row = SqlStatement {
+            sql: "SELECT status FROM blok_runs WHERE run_id = $1".to_owned(),
+            params: vec![json!(format!("{table}-{node}"))],
+            expect: None,
+        };
+        let rows = store.run(&[row]).await.unwrap()[0].rows.len();
+        assert_eq!(rows == 1, journaled, "{node}");
+    }
 }
 
 async fn guards(store: &Arc<SqlStore>, table: &str) {

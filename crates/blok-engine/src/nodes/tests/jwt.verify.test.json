@@ -186,6 +186,49 @@
           "reason": "wrong_audience"
         }
       }
+    },
+    {
+      "name": "the typ asked for",
+      "input": {
+        "token": "eyJhbGciOiAiSFMyNTYiLCAidHlwIjogImF0K2p3dCJ9.eyJzdWIiOiAidSIsICJleHAiOiAxNzAwMDAzNjAwfQ.ddKZNxneSiQUDG2zRk_M5dA6CidlPFwqyOkBYjyj-os",
+        "typ": "application/AT+JWT",
+        "now": 1700000000
+      },
+      "expect": {
+        "output": {
+          "valid": true,
+          "subject": "u"
+        }
+      }
+    },
+    {
+      "name": "a token of another typ",
+      "input": {
+        "token": "eyJhbGciOiAiSFMyNTYiLCAidHlwIjogImF0K2p3dCJ9.eyJzdWIiOiAidSIsICJleHAiOiAxNzAwMDAzNjAwfQ.ddKZNxneSiQUDG2zRk_M5dA6CidlPFwqyOkBYjyj-os",
+        "typ": "pat+jwt",
+        "now": 1700000000
+      },
+      "expect": {
+        "output": {
+          "valid": false,
+          "reason": "wrong_type",
+          "claims": null
+        }
+      }
+    },
+    {
+      "name": "no typ where one is asked for",
+      "input": {
+        "token": "eyJhbGciOiAiSFMyNTYifQ.eyJzdWIiOiAidSIsICJleHAiOiAxNzAwMDAzNjAwfQ.XIEontQNbSe31VUr6NA54hjEdTnuBuOPG0aEmn4MAzg",
+        "typ": "at+jwt",
+        "now": 1700000000
+      },
+      "expect": {
+        "output": {
+          "valid": false,
+          "reason": "wrong_type"
+        }
+      }
     }
   ]
 }

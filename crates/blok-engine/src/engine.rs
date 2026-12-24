@@ -435,6 +435,7 @@ impl EngineBuilder {
             stored_plans: std::sync::Mutex::default(),
             plans_stored_at: std::sync::Mutex::default(),
             holding: HeldRuns::default(),
+            stopping: tokio::sync::watch::Sender::new(false),
             env: self.env,
             spans,
             log: self.log,
@@ -455,6 +456,9 @@ impl EngineBuilder {
         Ok((engine, shapes))
     }
 }
+
+/// How long after a worker's death the stop signal that caused it may arrive.
+const STOP_FOLLOWS: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Immutable, thread-safe Blok execution engine.
 pub struct Engine {
@@ -484,6 +488,8 @@ pub struct Engine {
     run_lease_ms: u64,
     /// The runs under way here, whose leases a thaw renews before anything is claimed.
     holding: HeldRuns,
+    /// Turns true once this process is told to stop ([`Engine::stopping`]).
+    stopping: tokio::sync::watch::Sender<bool>,
     redactor: Arc<Redactor>,
     /// Request headers no run stores (`blok.json` `"neverStore"`).
     never_store: Arc<[String]>,
@@ -621,6 +627,7 @@ impl Engine {
             stored_plans: std::sync::Mutex::default(),
             plans_stored_at: std::sync::Mutex::default(),
             holding: HeldRuns::default(),
+            stopping: self.stopping.clone(),
             env: self.env.clone(),
             spans: Arc::clone(&self.spans),
             log: Arc::clone(&self.log),
@@ -678,13 +685,27 @@ impl Engine {
     /// Calls a registered node outside any run, as a trigger's guard does: no trace row, no run
     /// id and no journal. Its contract, timeout and connections hold as in a step.
     pub async fn call_guard(&self, node: &str, input: Value) -> Result<Value, BlokError> {
+        self.call_guard_with(node, input, &BTreeMap::new()).await
+    }
+
+    /// [`Self::call_guard`] with the node's connections bound, as a step's `connect` binds them.
+    pub async fn call_guard_with(
+        &self,
+        node: &str,
+        input: Value,
+        connect: &BTreeMap<String, String>,
+    ) -> Result<Value, BlokError> {
         if !self.nodes.contains_key(node) {
             return Err(BlokError::workflow_node(
                 format!("Nothing is called \"{node}\"."),
                 node,
             ));
         }
-        self.dispatch(node, input, CallOptions::default()).await
+        let options = CallOptions {
+            connect: connect.clone(),
+            ..CallOptions::default()
+        };
+        self.dispatch(node, input, options).await
     }
 
     /// Runs a node as a stream's source (`trigger.stream.source`, ADR 0061): outside any run, with
@@ -1639,7 +1660,30 @@ impl Engine {
                 .map_or(RUN_MAX_ATTEMPTS, |retries| u64::from(retries) + 1),
         };
         let run = journal.get_run(&fence.run_id).await?;
-        Ok(run.is_some_and(|run| run.lease.attempt < max))
+        if run.is_some_and(|run| run.lease.attempt < max) {
+            return Ok(true);
+        }
+        // A node or queue that allows a single attempt keeps it, whatever ended it.
+        Ok(max > 1 && self.cut_by_stop(err).await)
+    }
+
+    /// Tells the engine this process is stopping: a run whose worker dies from now on is handed to
+    /// the next replica even on its last attempt (BLOK-308), as the step did nothing wrong. Starts
+    /// past the allowance are still bounded, by `next_attempt`.
+    pub fn stopping(&self) {
+        self.stopping.send_replace(true);
+    }
+
+    /// Whether this error is a worker that died because the process is stopping. A platform may
+    /// signal every process of a container at once, so the worker's death can come first.
+    async fn cut_by_stop(&self, err: &BlokError) -> bool {
+        if err.code != blok_domain::error::CODE_WORKER_LOST {
+            return false;
+        }
+        let mut stopping = self.stopping.subscribe();
+        tokio::time::timeout(STOP_FOLLOWS, stopping.wait_for(|stop| *stop))
+            .await
+            .is_ok_and(|seen| seen.is_ok())
     }
 
     /// Takes the run's fence and attempt from the lease `start_run` returns.
@@ -2265,9 +2309,7 @@ impl Engine {
 
         let is_subworkflow = self.is_workflow(&step.node, parent_options);
         let payload = if is_subworkflow {
-            let mut wrap = Map::new();
-            wrap.insert("body".to_owned(), rendered);
-            Value::Object(wrap)
+            called_request(rendered, scope)
         } else {
             rendered
         };
@@ -2516,6 +2558,16 @@ async fn write_block(
         journal.append_event(event).await?;
     }
     Ok(())
+}
+
+/// The request a workflow called as a step gets: the step's inputs as its body, and the address
+/// of the route's caller, which only the host can say.
+fn called_request(inputs: Value, scope: &Scope) -> Value {
+    let mut request = Map::from_iter([("body".to_owned(), inputs)]);
+    if let Some(ip) = scope.get_root("request").and_then(|r| r.get("ip")) {
+        request.insert("ip".to_owned(), ip.clone());
+    }
+    Value::Object(request)
 }
 
 /// A wait's journal key: its name, or its position among `options`' entries.

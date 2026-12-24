@@ -152,3 +152,37 @@ async fn new_node_ships_a_test_and_blokctl_test_runs_it_with_db_and_connections(
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// BLOK-291: a node that only marks rows (`db.touch`) finds the tables the migrations made.
+#[tokio::test]
+async fn a_node_that_only_touches_sees_the_migrations() {
+    let root = fresh_dir("touch");
+    cli(&root, &["init", ".", "--runtimes", "runtime.nodejs"])
+        .await
+        .unwrap();
+    let write = |path: &str, text: &str| {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(
+        "migrations/0001_keys.sql",
+        "CREATE TABLE keys (id TEXT PRIMARY KEY, used INTEGER);",
+    );
+    write(
+        "nodes/v1/used/used.contract.json",
+        r#"{"id":"keys/used@1","input":{"type":"object"},"effects":["db.touch"],
+            "output":{"type":"object","additionalProperties":false}}"#,
+    );
+    write(
+        "nodes/v1/used/used.mjs",
+        "export default async function execute(_, ctx) { await ctx.sql('UPDATE keys SET used = 1', []); return {}; }",
+    );
+    write(
+        "nodes/v1/used/used.test.json",
+        r#"{"node":"keys/used@1","cases":[{"name":"marks","input":{},"expect":{"output":{}}}]}"#,
+    );
+    let out = cli(&root, &["test", "keys/used"]).await.unwrap();
+    assert!(out.contains("1 passed, 0 failed"), "{out}");
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -15,6 +15,7 @@ use sqlx::{AnyConnection, Connection, Row};
 
 use crate::seal::{JournalSeal, Place, opened, sealed};
 use crate::store::{SqlStore, from_i64, map_json_err, map_sql_err, to_i64};
+use crate::wake_send::RUNS;
 
 #[async_trait]
 impl RunJournal for SqlStore {
@@ -274,6 +275,7 @@ impl RunJournal for SqlStore {
         .await
         .map_err(|e| map_sql_err("schedule_wakeup", &e))?;
         fenced(done.rows_affected(), fence)?;
+        self.announce_run(wakeup_at_ms);
         if events.is_empty() {
             return Ok(());
         }
@@ -294,10 +296,13 @@ impl RunJournal for SqlStore {
         for event in events {
             query = query.bind(event);
         }
-        query
+        let signalled = query
             .execute(&mut *conn)
             .await
             .map_err(|e| map_sql_err("schedule_wakeup.signals", &e))?;
+        if signalled.rows_affected() > 0 {
+            self.announce(RUNS);
+        }
         Ok(())
     }
 
@@ -359,7 +364,8 @@ impl RunJournal for SqlStore {
         .await
         .map_err(|e| map_sql_err("signal.insert", &e))?
         .rows_affected();
-        if landed > 0 && status == "waiting" {
+        let wakes = landed > 0 && status == "waiting";
+        if wakes {
             sqlx::query("UPDATE blok_runs SET next_at_ms = $1 WHERE run_id = $2")
                 .bind(to_i64(at_ms))
                 .bind(&run_id)
@@ -370,6 +376,9 @@ impl RunJournal for SqlStore {
         tx.commit()
             .await
             .map_err(|e| map_sql_err("signal.commit", &e))?;
+        if wakes {
+            self.announce(RUNS);
+        }
         Ok(run_id)
     }
 
@@ -495,17 +504,20 @@ impl RunJournal for SqlStore {
             "UPDATE blok_runs SET owner = NULL, lease_until_ms = NULL, error_text = $1,
                  updated_at_ms = $2,
                  next_at_ms = CASE WHEN next_at_ms < $5 THEN $5 ELSE next_at_ms END
-             WHERE run_id = $3 AND generation = $4",
+             WHERE run_id = $3 AND generation = $4 RETURNING next_at_ms",
         )
         .bind(error)
         .bind(to_i64(updated_at_ms))
         .bind(&fence.run_id)
         .bind(to_i64(fence.generation))
         .bind(not_before_ms.map(to_i64))
-        .execute(&mut *self.conn().await?)
+        .fetch_optional(&mut *self.conn().await?)
         .await
         .map_err(|e| map_sql_err("release_run", &e))?;
-        fenced(done.rows_affected(), fence)
+        fenced(u64::from(done.is_some()), fence)?;
+        let next: Option<i64> = done.and_then(|row| row.try_get("next_at_ms").ok().flatten());
+        self.announce_run(next.map(from_i64));
+        Ok(())
     }
 
     async fn redact_finished_input(&self, run_id: &str, input: &Value) -> Result<(), BlokError> {
@@ -765,6 +777,11 @@ impl SqlStore {
             .fetch_optional(&mut *self.conn().await?)
             .await
             .map_err(|e| start_run_error(record, &e))
+            .inspect(|_| {
+                if lease.owner.is_none() && record.status == RunStatus::Running {
+                    self.announce_run(lease.next_at_ms);
+                }
+            })
     }
 
     /// Makes the oldest queued run of each key no open run holds `running` and due now
@@ -786,7 +803,12 @@ impl SqlStore {
         .execute(&mut *self.conn().await?)
         .await;
         match done {
-            Ok(_) => Ok(()),
+            Ok(promoted) => {
+                if promoted.rows_affected() > 0 {
+                    self.announce(RUNS);
+                }
+                Ok(())
+            }
             Err(sqlx::Error::Database(db)) if db.is_unique_violation() => Ok(()),
             Err(e) => Err(map_sql_err("promote_queued", &e)),
         }

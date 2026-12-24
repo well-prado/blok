@@ -324,6 +324,9 @@ impl ForeignKernelBuilder {
         })?;
 
         let mut http_bindings = BTreeMap::new();
+        let by_id: BTreeMap<_, _> = (self.workflows.iter())
+            .map(|(id, wf)| (id.as_str(), wf))
+            .collect();
         for (id, wf) in &self.workflows {
             if let Some(binding) = http_binding(id, wf, &self.env).map_err(|msg| {
                 BlokError::new(
@@ -333,7 +336,7 @@ impl ForeignKernelBuilder {
                     ErrorCategory::Configuration,
                 )
             })? {
-                http_bindings.insert(id.clone(), binding);
+                http_bindings.insert(id.clone(), binding.reading_for(&by_id));
             }
         }
 

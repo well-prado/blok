@@ -82,6 +82,22 @@ pub(crate) fn answer(
     if response.clear_history {
         http.insert("clearHistory".to_owned(), Value::Bool(true));
     }
+    if let Some(template) = &response.status
+        && let Some(text) = rendered(template, scope, wf_id, "status")?
+    {
+        let status = text.parse::<u16>().ok();
+        let Some(status) = status.filter(|s| (200..=599).contains(s)) else {
+            let msg =
+                format!("\"status\" rendered \"{text}\", which is no status from 200 to 599.");
+            return Err(BlokError::invalid_output(msg, wf_id));
+        };
+        http.insert("status".to_owned(), Value::from(status));
+    }
+    if let Some(wait) = &response.wait
+        && blok_domain::eval_condition(wait, scope, wf_id)?
+    {
+        http.insert("wait".to_owned(), Value::Bool(true));
+    }
     let location = match &response.location {
         Some(template) => rendered(template, scope, wf_id, "location")?,
         None => None,

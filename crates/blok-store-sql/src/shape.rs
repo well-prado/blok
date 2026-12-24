@@ -3,6 +3,10 @@
 //! on a connection of its own; one that returns such a column runs wrapped, so Postgres sends those
 //! columns as text: ISO 8601 times, exact `numeric`, `uuid` and enum text, and JSON text parsed back
 //! into values. A statement whose columns the driver reads runs as written (ADR 0020).
+//!
+//! The driver also binds every null and every string as `text`, which Postgres refuses for an
+//! `integer`, a `timestamptz` or a `uuid`. A statement refused so is described once more with those
+//! types left to Postgres, and runs with each one cast to the type it answered (BLOK-279).
 
 use std::collections::HashMap;
 use std::sync::{Arc, PoisonError, RwLock};
@@ -11,10 +15,10 @@ use blok_domain::BlokError;
 use blok_engine::freeze;
 use serde_json::{Map, Value};
 use sqlx::any::AnyTypeInfo;
-use sqlx::postgres::{PgConnection, PgTypeInfo, PgTypeKind};
+use sqlx::postgres::{PgConnection, PgTypeInfo, PgTypeKind, types::Oid};
 use sqlx::{
-    AnyConnection, AssertSqlSafe, Column, Connection, Executor, Postgres, SqlSafeStr, Statement,
-    Type, TypeInfo,
+    AnyConnection, AssertSqlSafe, Column, Connection, Either, Executor, Postgres, SqlSafeStr,
+    Statement, Type, TypeInfo,
 };
 use sqlx_core::transaction::TransactionManager;
 use tokio::sync::Mutex;
@@ -68,8 +72,13 @@ pub(crate) struct Shapes {
     known: RwLock<HashMap<String, Option<Arc<Wrapped>>>>,
 }
 
+/// The columns a statement returns.
+type Columns = Vec<(String, PgTypeInfo)>;
+
 enum Described {
-    Columns(Vec<(String, PgTypeInfo)>),
+    Columns(Columns),
+    /// Refused with its text parameters bound as text, and taken as this one, which casts them.
+    Cast(String, Columns),
     /// The database refused it: it runs as written and fails there with its own error.
     Refused,
     /// A transaction holds a lock on one of its tables.
@@ -120,6 +129,12 @@ impl Shapes {
         };
         let found = match described {
             Described::Columns(columns) => wrap(sql, &columns).map(Arc::new),
+            Described::Cast(sql, columns) => {
+                let json = Vec::new();
+                Some(Arc::new(
+                    wrap(&sql, &columns).unwrap_or(Wrapped { sql, json }),
+                ))
+            }
             Described::Refused => None,
             Described::Locked | Described::Lost => return Ok(None),
         };
@@ -161,15 +176,16 @@ impl Shapes {
             return Described::Lost;
         };
         let types: Vec<PgTypeInfo> = kinds.chars().map(bound_type).collect();
-        let sql = AssertSqlSafe(sql.to_owned()).into_sql_str();
-        match conn.prepare_with(sql, &types).await {
-            Ok(statement) => Described::Columns(
-                statement
-                    .columns()
-                    .iter()
-                    .map(|c| (c.name().to_owned(), c.type_info().clone()))
-                    .collect(),
-            ),
+        let described = match prepare(conn, sql, &types).await {
+            Err(sqlx::Error::Database(e))
+                if kinds.contains('t') && e.code().as_deref() != Some(LOCK_TIMED_OUT) =>
+            {
+                cast(conn, sql, kinds).await
+            }
+            prepared => prepared.map(|p| Described::Columns(p.columns)),
+        };
+        match described {
+            Ok(described) => described,
             Err(sqlx::Error::Database(e)) if e.code().as_deref() == Some(LOCK_TIMED_OUT) => {
                 Described::Locked
             }
@@ -182,6 +198,139 @@ impl Shapes {
     }
 }
 
+struct Prepared {
+    params: Vec<PgTypeInfo>,
+    columns: Columns,
+}
+
+async fn prepare(
+    conn: &mut PgConnection,
+    sql: &str,
+    types: &[PgTypeInfo],
+) -> Result<Prepared, sqlx::Error> {
+    // sqlx keeps a statement by its text alone, so the types it was prepared with lead the text.
+    let named: Vec<&str> = types
+        .iter()
+        .map(|ty| match ty.oid() {
+            Some(Oid(0)) => "?",
+            _ => ty.name(),
+        })
+        .collect();
+    let sql = AssertSqlSafe(format!("/* {} */ {sql}", named.join(","))).into_sql_str();
+    let statement = conn.prepare_with(sql, types).await?;
+    let params = match statement.parameters() {
+        Some(Either::Left(params)) => params.to_vec(),
+        _ => Vec::new(),
+    };
+    let columns = statement.columns().iter();
+    Ok(Prepared {
+        params,
+        columns: columns
+            .map(|c| (c.name().to_owned(), c.type_info().clone()))
+            .collect(),
+    })
+}
+
+/// `sql` with each text parameter cast to the type Postgres gives it when nobody says one.
+async fn cast(conn: &mut PgConnection, sql: &str, kinds: &str) -> Result<Described, sqlx::Error> {
+    let unsaid = PgTypeInfo::with_oid(Oid(0));
+    let types: Vec<PgTypeInfo> = kinds
+        .chars()
+        .map(|kind| match kind {
+            't' => unsaid.clone(),
+            kind => bound_type(kind),
+        })
+        .collect();
+    let given = prepare(conn, sql, &types).await?.params;
+    let casts: Vec<Option<&str>> = kinds
+        .chars()
+        .zip(&given)
+        .map(|(kind, ty)| (kind == 't').then(|| ty.name()))
+        .collect();
+    let sql = cast_params(sql, &casts);
+    // Described again as it will run: the casts must hold, and its columns are the ones sent.
+    let types: Vec<PgTypeInfo> = kinds.chars().map(bound_type).collect();
+    let columns = prepare(conn, &sql, &types).await?.columns;
+    Ok(Described::Cast(sql, columns))
+}
+
+/// `sql` with `$n` written `CAST($n AS <type>)` for each parameter `casts` names a type for,
+/// outside strings, quoted names, dollar-quoted text and comments.
+fn cast_params(sql: &str, casts: &[Option<&str>]) -> String {
+    let mut out = String::with_capacity(sql.len() + 32);
+    let mut rest = sql;
+    while let Some(at) = rest.find(['$', '\'', '"', '-', '/']) {
+        let (before, tail) = rest.split_at(at);
+        out.push_str(before);
+        if let Some((n, after)) = parameter(tail, before) {
+            let number = &tail[..tail.len() - after.len()];
+            match n.checked_sub(1).and_then(|n| *casts.get(n)?) {
+                Some(ty) => {
+                    out.push_str("CAST(");
+                    out.push_str(number);
+                    out.push_str(" AS ");
+                    out.push_str(ty);
+                    out.push(')');
+                }
+                None => out.push_str(number),
+            }
+            rest = after;
+            continue;
+        }
+        let escapes = before.ends_with(['e', 'E']);
+        let (kept, after) = tail.split_at(quoted_len(tail, escapes));
+        out.push_str(kept);
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The number of the parameter `text` starts with, and what follows it; a `$1` inside a name
+/// (`tag$1`) is part of the name.
+fn parameter<'a>(text: &'a str, before: &str) -> Option<(usize, &'a str)> {
+    let digits = text.strip_prefix('$')?;
+    let end = digits
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(digits.len());
+    let in_name = before.ends_with(|c: char| c.is_alphanumeric() || c == '_');
+    let number = digits[..end].parse().ok().filter(|_| !in_name)?;
+    Some((number, &digits[end..]))
+}
+
+/// How many bytes the string, quoted name, comment or dollar-quoted text `text` starts with takes;
+/// one character when it starts none.
+fn quoted_len(text: &str, escapes: bool) -> usize {
+    let up_to = |from: usize, end: &str| {
+        text.get(from..)
+            .and_then(|rest| rest.find(end))
+            .map_or(text.len(), |at| from + at + end.len())
+    };
+    if text.starts_with("--") {
+        return up_to(2, "\n");
+    }
+    if text.starts_with("/*") {
+        return up_to(2, "*/");
+    }
+    if text.starts_with('\'') && escapes {
+        let mut skip = false;
+        let end = text.char_indices().skip(1).find(|(_, c)| {
+            let closes = *c == '\'' && !skip;
+            skip = *c == '\\' && !skip;
+            closes
+        });
+        return end.map_or(text.len(), |(at, _)| at + 1);
+    }
+    if text.starts_with(['\'', '"']) {
+        return up_to(1, &text[..1]);
+    }
+    let tag = text.strip_prefix('$').and_then(|rest| {
+        let end = rest.find(|c: char| !(c.is_alphanumeric() || c == '_'))?;
+        rest[end..].starts_with('$').then_some(end + 2)
+    });
+    tag.map_or(1, |len| up_to(len, &text[..len]))
+}
+
 /// Waits on the caller's own connection for the locks `sql` takes: planning it there meets the
 /// caller's own locks and timeouts, and Postgres sees a deadlock if there is one. An error is the
 /// one the statement itself would have met.
@@ -190,7 +339,14 @@ async fn wait_for_tables(
     sql: &str,
     kinds: &str,
 ) -> Result<(), sqlx::Error> {
-    let types: Vec<&str> = kinds.chars().map(bound_name).collect();
+    // What is bound as text may be cast later: only the locks count here.
+    let types: Vec<&str> = kinds
+        .chars()
+        .map(|kind| match kind {
+            't' => "unknown",
+            kind => bound_name(kind),
+        })
+        .collect();
     let types = if types.is_empty() {
         String::new()
     } else {
@@ -307,4 +463,26 @@ fn wrap(sql: &str, columns: &[(String, PgTypeInfo)]) -> Option<Wrapped> {
         ),
         json,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cast_params;
+
+    #[test]
+    fn a_cast_goes_on_parameters_and_nowhere_else() {
+        let casts = [Some("INT4"), None, Some("UUID")];
+        let cast = |sql: &str| cast_params(sql, &casts);
+        assert_eq!(
+            cast("SELECT $1, $2, $3::uuid WHERE a = $1"),
+            "SELECT CAST($1 AS INT4), $2, CAST($3 AS UUID)::uuid WHERE a = CAST($1 AS INT4)"
+        );
+        for kept in [
+            "SELECT '$1', \"$1\", 'it''s $1' -- $1\n",
+            "SELECT /* $1 */ E'\\'$1', $tag$ $1 $tag$, $$ $1 $$, a$1",
+            "SELECT 1 - 2 / 3, $11, $2",
+        ] {
+            assert_eq!(cast(kept), kept);
+        }
+    }
 }

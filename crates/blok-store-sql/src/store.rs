@@ -3,11 +3,11 @@
 use std::borrow::Cow;
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Once};
+use std::sync::{Arc, Once, OnceLock};
 use std::time::Duration;
 
 use blok_domain::{BlokError, ErrorCategory};
-use blok_engine::{TraceStore, freeze};
+use blok_engine::{KvDeliver, TraceStore, freeze};
 use sqlx::any::AnyPoolOptions;
 use sqlx::pool::PoolConnection;
 use sqlx::postgres::PgConnection;
@@ -17,6 +17,7 @@ use crate::schema::{HOST_MIGRATIONS, HOST_SCOPE, MIGRATIONS_TABLE, Migration};
 use crate::seal::JournalSeal;
 use crate::shape::Shapes;
 use crate::trace::TraceQueue;
+use crate::wake_send::{HOST_SENDS, WakeSender};
 
 static INSTALL_DRIVERS: Once = Once::new();
 
@@ -86,6 +87,14 @@ pub(crate) fn host_pool_size(max: u32, workers: u32) -> u32 {
     (max / 2).max(workers.min(max)).max(1)
 }
 
+/// [`pool_options`] of the project database, where this process announces the work it commits
+/// itself (BLOK-298) instead of the triggers.
+fn project_pool_options(max_connections: u32) -> AnyPoolOptions {
+    pool_options(max_connections).after_connect(|conn, _| {
+        Box::pin(async move { sqlx::query(HOST_SENDS).execute(conn).await.map(drop) })
+    })
+}
+
 /// A lazy Postgres pool whose every transaction is read-only unless a statement turns that off:
 /// a guard against a `db.read` node writing by mistake, at no extra round trip per statement.
 fn read_only_pool(database_url: &str, max_connections: u32) -> Result<AnyPool, BlokError> {
@@ -138,6 +147,18 @@ impl DerefMut for Conn<'_> {
     }
 }
 
+/// This replica's realtime subscribers, once there are any to tell.
+#[derive(Default)]
+pub(crate) struct Channels(pub(crate) OnceLock<Arc<dyn KvDeliver>>);
+
+impl std::fmt::Debug for Channels {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Channels")
+            .field(&self.0.get().is_some())
+            .finish()
+    }
+}
+
 /// Unified SQLite + PostgreSQL persistence store backed by `sqlx` (`Any` driver).
 #[derive(Debug, Clone)]
 pub struct SqlStore {
@@ -159,9 +180,20 @@ pub struct SqlStore {
     pub(crate) seal: Option<Arc<JournalSeal>>,
     /// `blok_dispatch` is known to have statistics ([`crate::dispatch_ranked::expire`]).
     pub(crate) dispatch_analyzed: Arc<AtomicBool>,
+    /// This replica's realtime subscribers, once [`crate::SqlKv`] runs on this store.
+    pub(crate) channels: Arc<Channels>,
+    /// Announces committed work to the other replicas of a Postgres project database.
+    pub(crate) wakes: Option<Arc<WakeSender>>,
 }
 
 impl SqlStore {
+    /// Hands a message to this replica's realtime subscribers.
+    pub(crate) fn deliver(&self, channel: &str, payload: serde_json::Value) {
+        if let Some(hub) = self.channels.0.get() {
+            hub.deliver(channel, payload);
+        }
+    }
+
     /// Connects to a SQLite (`sqlite://...`, `sqlite::memory:`) or PostgreSQL (`postgres://...`) URL
     /// and ensures the Blok schema is initialized idempotently.
     pub async fn connect(database_url: &str) -> Result<Self, BlokError> {
@@ -271,13 +303,17 @@ impl SqlStore {
         ensure_drivers();
         let is_postgres = database_url.starts_with("postgres");
         let (db, app, read_pool) = if is_postgres {
-            let pool = pool_options(host_max.unwrap_or(max_connections))
+            let options = match host_max {
+                Some(max) => project_pool_options(max),
+                None => pool_options(max_connections),
+            };
+            let pool = options
                 .connect(database_url)
                 .await
                 .map_err(|err| map_sql_err("connect", &err))?;
             let app = match host_max {
                 Some(_) => Some(Db::Pool(
-                    pool_options(max_connections)
+                    project_pool_options(max_connections)
                         .connect_lazy(database_url)
                         .map_err(|err| map_sql_err("connect", &err))?,
                 )),
@@ -302,6 +338,8 @@ impl SqlStore {
             shapes: is_postgres.then(|| Arc::new(Shapes::new(database_url))),
             seal: None,
             dispatch_analyzed: Arc::default(),
+            channels: Arc::default(),
+            wakes: (is_postgres && host_max.is_some()).then(Arc::default),
         };
         Ok(store)
     }
@@ -322,6 +360,8 @@ impl SqlStore {
             shapes: None,
             seal: None,
             dispatch_analyzed: Arc::default(),
+            channels: Arc::default(),
+            wakes: None,
         }
     }
 
@@ -345,7 +385,7 @@ impl SqlStore {
         self.app.as_ref().unwrap_or(&self.db)
     }
 
-    async fn conn_of(db: &Db) -> Result<Conn<'_>, BlokError> {
+    pub(crate) async fn conn_of(db: &Db) -> Result<Conn<'_>, BlokError> {
         freeze().open().await;
         match db {
             Db::Pool(pool) => pool
@@ -475,6 +515,9 @@ impl SqlStore {
     /// Writes the queued traces, then closes the connection(s) gracefully.
     pub async fn close(self) {
         let _ = TraceStore::flush(&self).await;
+        if let Some(wakes) = &self.wakes {
+            wakes.finish().await;
+        }
         if let Some(Db::Pool(app)) = &self.app {
             app.close().await;
         }

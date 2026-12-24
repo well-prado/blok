@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use blok_domain::{BlokError, HttpLines, Principal};
 use blok_engine::{CallOptions, Engine};
 use serde_json::{Map, Value, json};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::handler::{
     AnswerOptions, CODE_INVALID_REQUEST, HttpAnswer, HttpBinding, HttpRequest, error_to_answer,
@@ -21,12 +21,6 @@ pub const CODE_PAYLOAD_TOO_LARGE: &str = "payload_too_large";
 
 /// A batch runs once it holds this many bytes, whatever its number of lines.
 const BATCH_BYTES: usize = 4 * 1024 * 1024;
-
-/// Lines a slow sender already sent run after this long without another one.
-const LINGER: Duration = Duration::from_secs(1);
-
-/// A sender that sends nothing for this long is given up on.
-const IDLE: Duration = Duration::from_mins(1);
 
 /// How much of a line over the limit the workflow gets, to tell which one it was.
 const HEAD_BYTES: usize = 512;
@@ -126,6 +120,8 @@ impl Splitter {
 #[derive(Default)]
 struct Intake {
     pending: Vec<Value>,
+    /// When the first pending line came.
+    since: Option<Instant>,
     bytes: usize,
     lines: u64,
     too_large: u64,
@@ -137,6 +133,7 @@ struct Intake {
 impl Intake {
     fn push(&mut self, line: Line) {
         self.lines += 1;
+        self.since.get_or_insert_with(Instant::now);
         self.too_large += u64::from(line.too_large);
         self.bytes += line.bytes;
         self.pending.push(line.value);
@@ -144,6 +141,11 @@ impl Intake {
 
     const fn is_full(&self, batch: usize) -> bool {
         self.pending.len() >= batch || self.bytes >= BATCH_BYTES
+    }
+
+    /// When the pending lines run, full batch or not.
+    fn due(&self, lines: &HttpLines) -> Option<Instant> {
+        Some(self.since? + Duration::from_millis(lines.linger_ms()))
     }
 
     fn add(&mut self, out: &Value) {
@@ -179,7 +181,7 @@ impl Taker<'_> {
     /// Runs every line of the body through `lines.run`; the request for the route's own workflow,
     /// whose body counts them, or the answer that ended the request early.
     pub(crate) async fn take(&self, lines: &HttpLines) -> Result<HttpRequest, HttpAnswer> {
-        self.check_content_type()?;
+        self.check_content_type(lines)?;
         let mut intake = Intake::default();
         let mut splitter = Splitter::new(lines.max_line_bytes());
         if let Some(source) = &self.options.lines {
@@ -190,6 +192,10 @@ impl Taker<'_> {
                 self.check_size(taken)?;
                 self.split(lines, &mut splitter, &mut intake, &bytes)
                     .await?;
+                // A sender that never stops would otherwise hold its first lines back.
+                if intake.due(lines).is_some_and(|due| due <= Instant::now()) {
+                    self.run(lines, &mut intake).await?;
+                }
             }
         } else if let Some(raw) = &self.options.raw {
             // An adapter that hands the body over whole (Node, Python).
@@ -206,7 +212,7 @@ impl Taker<'_> {
         })
     }
 
-    /// The next bytes. While the sender is quiet, the lines it already sent run.
+    /// The next bytes. While the sender is quiet, the lines it already sent run once they are due.
     async fn read(
         &self,
         source: &mut dyn BodySource,
@@ -214,12 +220,16 @@ impl Taker<'_> {
         intake: &mut Intake,
     ) -> Result<Option<Vec<u8>>, HttpAnswer> {
         let mut next = source.next();
-        let chunk = if let Ok(chunk) = timeout(LINGER, &mut next).await {
+        let soon = match intake.due(lines) {
+            Some(due) => timeout_at(due, &mut next).await.ok(),
+            None => None,
+        };
+        let chunk = if let Some(chunk) = soon {
             chunk
         } else {
             self.run(lines, intake).await?;
             let why = "The body stopped arriving before its end.";
-            timeout(IDLE, next)
+            timeout(Duration::from_millis(lines.idle_ms()), next)
                 .await
                 .map_err(|_| refusal(408, "request_timeout", why))?
         };
@@ -254,6 +264,7 @@ impl Taker<'_> {
             return Ok(());
         }
         intake.bytes = 0;
+        intake.since = None;
         let mut input = payload(self.binding, self.request, self.options);
         input["body"] = json!({ "lines": std::mem::take(&mut intake.pending) });
         let call = CallOptions {
@@ -283,7 +294,7 @@ impl Taker<'_> {
         busy
     }
 
-    fn check_content_type(&self) -> Result<(), HttpAnswer> {
+    fn check_content_type(&self, lines: &HttpLines) -> Result<(), HttpAnswer> {
         let sent = header_first(&self.request.headers, "content-type").unwrap_or("");
         let kind = sent.split(';').next().unwrap_or("").trim();
         let known = [
@@ -291,7 +302,12 @@ impl Taker<'_> {
             "application/ndjson",
             "application/jsonl",
         ];
-        if known.iter().any(|k| kind.eq_ignore_ascii_case(k)) {
+        let own = lines.content_types.iter().map(String::as_str);
+        if known
+            .into_iter()
+            .chain(own)
+            .any(|k| kind.eq_ignore_ascii_case(k))
+        {
             return Ok(());
         }
         Err(refusal(

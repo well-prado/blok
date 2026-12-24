@@ -7,7 +7,7 @@ use chrono::DateTime;
 use regex::Regex;
 use serde_json::Value;
 
-use crate::contract::{AuthMode, ConnectionRequirement, NodeContract};
+use crate::contract::{AuthMode, ConnectionRequirement, NodeContract, Verifier};
 use crate::cron::{ScheduleError, next_run, parse_schedule, parse_time_zone};
 use crate::expr::{
     Condition, ConditionExpr, ConditionOp, ConditionRhs, TemplatePart, parse_condition,
@@ -138,6 +138,8 @@ pub fn check_workflows(
     check_nesting(workflows, &mut problems);
     check_duplicate_triggers(workflows, &mut problems);
     crate::http_lines::check_targets(workflows, &shapes, &mut problems);
+    crate::http_live::check_reads(workflows, &node, &mut problems);
+    check_called_requests(workflows, &shapes, &mut problems);
     (problems, shapes)
 }
 
@@ -174,11 +176,68 @@ pub fn recheck_workflows(
     check_nesting(workflows, &mut problems);
     check_duplicate_triggers(workflows, &mut problems);
     crate::http_lines::check_targets(workflows, &shapes, &mut problems);
+    crate::http_live::check_reads(workflows, node, &mut problems);
+    check_called_requests(workflows, &shapes, &mut problems);
     Recheck {
         problems,
         shapes,
         rechecked,
     }
+}
+
+/// A called workflow gets its step's inputs as `request.body` and the caller's address: one that
+/// needs anything else of a request would fail every run of its caller (BLOK-278).
+fn check_called_requests(
+    workflows: &[(String, Workflow)],
+    shapes: &BTreeMap<String, WorkflowShape>,
+    problems: &mut Vec<String>,
+) {
+    let calls: BTreeMap<&str, BTreeSet<String>> = workflows
+        .iter()
+        .map(|(id, wf)| {
+            (
+                id.as_str(),
+                referenced_units(&wf.steps).into_iter().collect(),
+            )
+        })
+        .collect();
+    let needs = |id: &str| {
+        let required = shapes.get(id).and_then(|s| s.request.required.as_deref());
+        required.unwrap_or_default()
+    };
+    for (id, wf) in workflows {
+        for callee in &calls[id.as_str()] {
+            for part in needs(callee).iter().filter(|p| *p != "body" && *p != "ip") {
+                problems.push(format!(
+                    "{id}: \"{callee}\" reads ${{request.{part}}}, which a workflow called as a step does not get. Pass it in the step's \"inputs\" and read it from ${{request.body}}."
+                ));
+            }
+        }
+        if wf.trigger.as_ref().is_none_or(only_http) {
+            continue;
+        }
+        let mut todo: Vec<&String> = calls[id.as_str()].iter().collect();
+        let mut seen = BTreeSet::new();
+        while let Some(callee) = todo.pop() {
+            if !seen.insert(callee) {
+                continue;
+            }
+            if needs(callee).iter().any(|part| part == "ip") {
+                problems.push(format!(
+                    "{id}: \"{callee}\" reads ${{request.ip}}, and only an http route has a caller's address to hand it."
+                ));
+            }
+            todo.extend(calls.get(callee.as_str()).into_iter().flatten());
+        }
+    }
+}
+
+/// Whether every run this trigger starts has a caller's address.
+fn only_http(trigger: &crate::ir::Trigger) -> bool {
+    trigger.mcp.is_none()
+        && trigger.cron.is_none()
+        && trigger.queue.is_none()
+        && trigger.stream.is_none()
 }
 
 /// The ids in `changed` that are workflows, and every workflow that calls one, transitively.
@@ -411,7 +470,8 @@ fn stream_claims(stream: &crate::ir::StreamTrigger) -> Vec<(String, String)> {
     claims
 }
 
-fn referenced_units(entries: &[Entry]) -> Vec<String> {
+/// The id of every node and workflow the entries call, nested ones included.
+pub fn referenced_units(entries: &[Entry]) -> Vec<String> {
     let mut out = Vec::new();
     for entry in entries {
         match entry {
@@ -502,6 +562,7 @@ impl<'a> WorkflowChecker<'a> {
         let mut visible = Visible::new();
         visible.insert("request".to_owned(), request_visible_schema(self.workflow));
         visible.insert("env".to_owned(), None);
+        self.check_live_templates(&visible);
         if self.auth_mode() != AuthMode::Public {
             visible.insert("auth".to_owned(), Some(auth_principal_schema()));
         }
@@ -526,6 +587,22 @@ impl<'a> WorkflowChecker<'a> {
         self.check_non_http_triggers();
         self.check_verify(lookup);
         self.check_stream_source(lookup);
+    }
+
+    /// What a live route's channels and first cursor read of the request.
+    fn check_live_templates(&mut self, request: &Visible) {
+        let http = self.workflow.trigger.as_ref().and_then(|t| t.http.as_ref());
+        let Some(live) = http.and_then(|h| h.live.as_ref()) else {
+            return;
+        };
+        let mut visible = request.clone();
+        if self.auth_mode() != AuthMode::Public {
+            visible.insert("auth".to_owned(), Some(auth_principal_schema()));
+        }
+        for text in live.on.iter().chain(&live.cursor) {
+            let text = Value::String(text.clone());
+            self.check_value(&text, None, &visible, "live", LOOSE);
+        }
     }
 
     /// `stream.source` names a node made to listen, with an input it takes and its connections.
@@ -587,7 +664,7 @@ impl<'a> WorkflowChecker<'a> {
                     "auth.access \"{rule}\" was not resolved, so nothing would check it. Load the project with blokctl, or apply its rules first (blok_domain::apply_access)."
                 ));
             }
-            let Some(node) = &policy.verify else {
+            let Some(Verifier { node, connect }) = &policy.verify else {
                 continue;
             };
             if policy.mode == AuthMode::Public {
@@ -597,7 +674,7 @@ impl<'a> WorkflowChecker<'a> {
             }
             let why = lookup(node).map_or_else(
                 || Some("is not a known node".to_owned()),
-                |shape| unfit_verifier(&shape),
+                |shape| unfit_verifier(&shape, connect),
             );
             if let Some(why) = why {
                 self.problems
@@ -1396,6 +1473,15 @@ impl<'a> WorkflowChecker<'a> {
             ));
         }
 
+        let http = self.workflow.trigger.as_ref().and_then(|t| t.http.as_ref());
+        if target.get(1).map(String::as_str) == Some("live")
+            && http.is_none_or(|h| h.live.is_none())
+        {
+            self.problems.push(format!(
+                "{at}: {shown} reads request.live, which only a route with \"live\" has."
+            ));
+        }
+
         let mut cursor = &mut self.request;
         for field in target.iter().skip(1) {
             if cursor.schema_type.is_none() {
@@ -1586,9 +1672,13 @@ impl<'a> WorkflowChecker<'a> {
             );
         }
         self.check_page(response, visible);
+        if let Some(wait) = &response.wait {
+            self.check_if(wait, visible, "response wait");
+        }
         for (to, at) in [
             (&response.redirect, "response redirect"),
             (&response.location, "response location"),
+            (&response.status, "response status"),
         ] {
             if let Some(to) = to {
                 self.check_value(&Value::String(to.clone()), None, visible, at, LOOSE);
@@ -1663,8 +1753,13 @@ impl<'a> WorkflowChecker<'a> {
         }
         self.problems.extend(alias_problems(http));
         self.problems.extend(crate::http_lines::problems(http));
+        self.problems
+            .extend(crate::http_live::problems(self.workflow, http));
         if let Some(shape) = &http.error_body {
             self.problems.extend(shape.problems());
+        }
+        if let Some(cors) = &http.cors {
+            self.problems.extend(cors.problems());
         }
         for (code, who) in &self.fails {
             if !http.errors.contains_key(code) {
@@ -1864,7 +1959,26 @@ fn request_visible_schema(workflow: &Workflow) -> Option<JsonSchema> {
     if let Some(body) = &http.body {
         props.insert("body".to_owned(), body.clone());
     }
+    if http.live.is_some() {
+        props.insert("live".to_owned(), live_schema());
+    }
     (!props.is_empty()).then(|| JsonSchema::object(props, Vec::new()))
+}
+
+/// `${request.live}`: where the client is, which look this is, and whether it is the last.
+fn live_schema() -> JsonSchema {
+    let mut cursor = JsonSchema::kind("string");
+    cursor.schema_type = Some(SchemaType::Multiple(vec![
+        "string".to_owned(),
+        "null".to_owned(),
+    ]));
+    let props = BTreeMap::from([
+        ("cursor".to_owned(), cursor),
+        ("look".to_owned(), JsonSchema::kind("integer")),
+        ("last".to_owned(), JsonSchema::kind("boolean")),
+    ]);
+    let all = props.keys().cloned().collect();
+    JsonSchema::object(props, all).closed()
 }
 
 /// Narrows `base` (the node's contract output) with `declared` (the step's `output` override).
@@ -1990,7 +2104,7 @@ const VERIFY_EFFECTS: [&str; 5] = [
 /// Why a node cannot be an access rule (blok.json `access`), if it cannot: it only reads. What it
 /// takes and returns is checked at each route, where it is a step.
 pub fn unfit_access_rule(shape: &NodeShape) -> Option<String> {
-    unfit_guard(shape, "an access rule")
+    unfit_guard(shape, &BTreeMap::new(), "an access rule")
 }
 
 /// Why a node cannot decide who uses a realtime channel (blok.json `realtime.authorize`), if it
@@ -2024,11 +2138,29 @@ pub fn unfit_channel_rule(shape: &NodeShape) -> Option<String> {
     if !(answers("read") && answers("write")) {
         return Some("must return a required \"read\" and \"write\" (boolean)".to_owned());
     }
-    unfit_guard(shape, "a channel rule")
+    unfit_guard(shape, &BTreeMap::new(), "a channel rule")
 }
 
 /// Why a node cannot be an `auth.verify`, if it cannot.
-fn unfit_verifier(shape: &NodeShape) -> Option<String> {
+fn unfit_verifier(shape: &NodeShape, connect: &BTreeMap<String, String>) -> Option<String> {
+    if let Some((handle, req)) = shape
+        .connections
+        .iter()
+        .find(|(handle, req)| !req.optional && !connect.contains_key(*handle))
+    {
+        let provider = &req.provider;
+        return Some(format!(
+            "needs the connection \"{handle}\" (provider \"{provider}\"). Bind it with \"verify\": {{ \"node\": \"..\", \"connect\": {{ \"{handle}\": \"<name>\" }} }}"
+        ));
+    }
+    if let Some(handle) = connect
+        .keys()
+        .find(|handle| !shape.connections.contains_key(*handle))
+    {
+        return Some(format!(
+            "has no connection \"{handle}\" to bind; its contract names what it takes"
+        ));
+    }
     let text = JsonSchema::kind("string");
     let given = JsonSchema::object(
         BTreeMap::from([("credential".to_owned(), text.clone())]),
@@ -2052,12 +2184,16 @@ fn unfit_verifier(shape: &NodeShape) -> Option<String> {
     if !subject {
         return Some("must return a required \"subject\" (string), the caller it found".to_owned());
     }
-    unfit_guard(shape, "a credential check")
+    unfit_guard(shape, connect, "a credential check")
 }
 
 /// Why a node cannot run before any run, whatever it answers, if it cannot.
-fn unfit_guard(shape: &NodeShape, what: &str) -> Option<String> {
-    if let Some(handle) = shape.connections.iter().find(|(_, c)| !c.optional) {
+fn unfit_guard(shape: &NodeShape, bound: &BTreeMap<String, String>, what: &str) -> Option<String> {
+    if let Some(handle) = shape
+        .connections
+        .iter()
+        .find(|(handle, c)| !c.optional && !bound.contains_key(*handle))
+    {
         return Some(format!(
             "needs the connection \"{}\", which {what} cannot bind",
             handle.0

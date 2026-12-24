@@ -582,6 +582,43 @@ async fn a_manual_resume_after_a_worker_death_is_the_next_attempt() {
     assert_eq!(keys, "run_pay_2:charge 1\nrun_pay_2:charge 2\n");
 }
 
+/// BLOK-308: a worker lost because the process is stopping hands the run on, even on its last
+/// attempt; lost for another reason, or with a single attempt allowed, the run ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_lost_to_the_stop_of_its_process_does_not_end_the_run() {
+    let last_attempt = async |name: &str, attempts: u32, stop: bool| {
+        let (engine, _, log) = charge_engine(name);
+        let run = || CallOptions {
+            run_id: Some("job:1".to_owned()),
+            caller_retries: Some(attempts),
+            ..CallOptions::default()
+        };
+        for _ in 1..attempts {
+            let call = engine.call_with_options("workflows/pay@1", json!({}), run());
+            let err = call.await.unwrap_err();
+            assert_eq!(err.code, blok_engine::CODE_RUN_RETRYING, "{err}");
+            // Its worker dies on every attempt.
+            std::fs::write(&log, "").unwrap();
+        }
+        // The signal reaches the worker first, then the host.
+        let call = engine.call_with_options("workflows/pay@1", json!({}), run());
+        let signal = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if stop {
+                engine.stopping();
+            }
+        };
+        tokio::join!(call, signal).0.unwrap_err().code
+    };
+    let handed_on = last_attempt("charge-stop", 2, true).await;
+    assert_eq!(handed_on, blok_engine::CODE_RUN_RETRYING);
+    assert_eq!(
+        last_attempt("charge-crash", 2, false).await,
+        CODE_WORKER_LOST
+    );
+    assert_eq!(last_attempt("charge-once", 1, true).await, CODE_WORKER_LOST);
+}
+
 /// The `pay` workflow's engine, its clock, and the log its charge writes each attempt to.
 fn charge_engine(name: &str) -> (Engine, Arc<blok_engine::FixedClock>, PathBuf) {
     let path = source(name, "charge.mjs", CHARGE);

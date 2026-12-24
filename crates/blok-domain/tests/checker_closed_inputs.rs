@@ -122,3 +122,36 @@ fn a_verify_node_exists_only_reads_and_names_the_caller() {
     let public = found(json!({ "verify": "k/verify@1" }));
     assert!(public[0].contains("never runs"), "{public:?}");
 }
+
+/// BLOK-281: a check that reads a secret names its connection, as a step does.
+#[test]
+fn a_verify_node_binds_the_connections_it_needs() {
+    let mut contracts = contracts();
+    let mut bound = serde_json::to_value(&contracts["k/verify@1"]).unwrap();
+    bound["id"] = json!("k/signed@1");
+    bound["connections"] = json!({ "key": { "provider": "jwt" } });
+    contracts.insert("k/signed@1".into(), serde_json::from_value(bound).unwrap());
+    let verify = |verify: Value| {
+        let wf = workflow(json!({
+            "name": "route",
+            "trigger": { "http": { "method": "GET", "path": "/r",
+                "auth": { "mode": "optional", "verify": verify } } },
+            "steps": [{ "name": "s", "node": "a/exact@1", "inputs": {} }]
+        }));
+        let written = serde_json::to_value(&wf).unwrap();
+        assert_eq!(written["trigger"]["http"]["auth"]["verify"], verify);
+        check_workflows(&[("workflows/route@1".to_owned(), wf)], &contracts).0
+    };
+    let with = |connect: Value| verify(json!({ "node": "k/signed@1", "connect": connect }));
+    assert_eq!(with(json!({ "key": "signing" })), Vec::<String>::new());
+    let unbound = verify(json!("k/signed@1"));
+    assert!(
+        unbound[0].contains("needs the connection \"key\""),
+        "{unbound:?}"
+    );
+    let unknown = with(json!({ "key": "signing", "other": "x" }));
+    assert!(
+        unknown[0].contains("no connection \"other\""),
+        "{unknown:?}"
+    );
+}

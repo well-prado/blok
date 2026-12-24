@@ -244,7 +244,10 @@ fn http_bench(
         .trace_store(memory as Arc<dyn blok_engine::TraceStore>)
         .http_idempotency(database as Arc<dyn blok_http::IdempotencyKeys>);
     let builder = with_inertia(builder, project_dir, &bench.workflows, None)?;
-    Ok((builder.build()?.into_router(), route))
+    let server = builder.build()?;
+    // A live route answers with what is there now: nothing speaks on its channels during a case.
+    server.realtime_hub().close();
+    Ok((server.into_router(), route))
 }
 
 async fn run_case(
@@ -273,13 +276,28 @@ async fn run_case(
         .await
         .map_err(|e| format!("reading the answer failed: {e}"))?;
     let text = String::from_utf8_lossy(&bytes).into_owned();
-    let body = serde_json::from_slice(&bytes).unwrap_or_else(|_| Value::String(text.clone()));
+    let kind = headers.iter().find(|(name, _)| name == "content-type");
+    let body = answer_body(kind.map_or("", |(_, kind)| kind), &text);
     check_answer(&case.expect, status, &headers, &body)
         .map_err(|why| format!("{why}\n  got {status}: {}", shorten(&text)))?;
     for check in &case.expect.sql {
         bench.expect_rows(check).await?;
     }
     Ok(())
+}
+
+/// What a case compares: the JSON, or a live route's events (`[{ id?, event?, data }]`) or lines, or
+/// the text.
+fn answer_body(kind: &str, text: &str) -> Value {
+    if kind.starts_with("text/event-stream") {
+        return Value::Array(blok_http::live::parse_events(text));
+    }
+    let json =
+        |text: &str| serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_owned()));
+    if kind.starts_with("application/x-ndjson") {
+        return text.lines().filter(|l| !l.is_empty()).map(json).collect();
+    }
+    json(text)
 }
 
 fn build_request(route: &(String, String), req: &TestRequest) -> Result<Request<Body>, String> {

@@ -131,6 +131,12 @@ test "$(status eve $url/presence/page:p1)" = 403
 kill %1
 ```
 
+## Publish from a workflow
+
+`realtime/publish@1` (`{ "channel": "page:${page.id}", "payload": { "changed": true } }`) sends to the channel's subscribers on
+every replica. In a `transaction` block the message leaves at the commit, and never when it rolls back. To stream rows as they
+change, with their history and the route's own access rules, use a [live route](live-routes.md).
+
 ## Pitfalls
 
 - **The rule runs when a caller joins, not on every event.** Someone who loses access keeps the
@@ -143,4 +149,5 @@ kill %1
   trust `meta` as if an editor had written it.
 - **`GET /channels` calls the node once per open channel** with a rule. Keep the node to one indexed read.
 - **A token with the `blok:studio` scope reaches every channel**, for Studio.
+- **A channel a [live route](live-routes.md) listens to is closed here** until a rule opens it.
 - **A rule never opens a `user:` or `tenant:` channel to others**; it can only narrow it.

@@ -172,7 +172,8 @@ fn trigger() -> Value {
                     "name": string("The queue's name."),
                     "concurrency": { "type": "integer", "minimum": 0, "description": "Jobs run at once per replica (1 when unset)." },
                     "maxAttempts": { "type": "integer", "minimum": 1, "description": "Runs a job gets before it fails for good (3 when unset); a job's own maxAttempts wins." },
-                    "deadLetter": { "type": "boolean", "description": "Queue model 2 (ADR 0051, preview): jobs are claimed by priority and dropped past their ttl, a retryable failure waits for a backoff, and a job that fails for good moves to the dead letters (blokctl queue dead, retry) instead of counting as done." }
+                    "deadLetter": { "type": "boolean", "description": "Queue model 2 (ADR 0051, preview): jobs are claimed by priority and dropped past their ttl, a retryable failure waits for a backoff, and a job that fails for good moves to the dead letters (blokctl queue dead, retry) instead of counting as done." },
+                    "fair": { "type": "boolean", "description": "Fair queue (ADR 0063): jobs are claimed in turns between their group, lane and key (inputs of queue/enqueue@1), under limits queue/limit@1 changes while the app runs and that hold over every replica. It implies deadLetter; a job's place in the order is orderAt, not priority." }
                 }),
                 &["name"],
             ),

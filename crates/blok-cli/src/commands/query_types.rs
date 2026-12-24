@@ -89,7 +89,9 @@ pub(crate) fn row_schema(columns: &[DescribedColumn]) -> JsonSchema {
             (c.name.clone(), schema)
         })
         .collect();
-    JsonSchema::object(properties, Vec::new()).closed()
+    // Every row carries every column, a null one too, so a node that requires it is given it.
+    let required = columns.iter().map(|c| c.name.clone()).collect();
+    JsonSchema::object(properties, required).closed()
 }
 
 /// Gives each step that runs a described query by name, on the project's own database and with
@@ -116,7 +118,7 @@ fn step_rows(
 ) -> Option<JsonSchema> {
     let write = match step.node.as_str() {
         "db/query@1" => false,
-        "db/write@1" => true,
+        "db/write@1" | "db/touch@1" => true,
         _ => return None,
     };
     if step.output.is_some() || !step.connect.is_empty() {
@@ -140,7 +142,10 @@ fn step_rows(
 }
 
 fn step_query_name(step: &Step) -> Option<&str> {
-    if !matches!(step.node.as_str(), "db/query@1" | "db/write@1") {
+    if !matches!(
+        step.node.as_str(),
+        "db/query@1" | "db/write@1" | "db/touch@1"
+    ) {
         return None;
     }
     step.inputs

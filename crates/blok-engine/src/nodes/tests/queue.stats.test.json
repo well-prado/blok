@@ -1,0 +1,123 @@
+{
+  "node": "queue/stats@1",
+  "setup": [
+    {
+      "sql": "INSERT INTO blok_dispatch (id, queue, payload_json, status, claimed_by, lease_until_ms, attempts, created_at_ms, grp, slot, order_ms) VALUES ('j1', 'runs', '{}', 'claimed', 'w1', 9000000000000, 1, 1, 'prod', 'mail', 1)"
+    },
+    {
+      "sql": "INSERT INTO blok_dispatch (id, queue, payload_json, status, claimed_by, lease_until_ms, attempts, created_at_ms, grp, slot, order_ms) VALUES ('j2', 'runs', '{}', 'pending', NULL, NULL, 0, 1, 'prod', 'mail\u001fvip', 1)"
+    },
+    {
+      "sql": "INSERT INTO blok_dispatch (id, queue, payload_json, status, claimed_by, lease_until_ms, attempts, created_at_ms, grp, slot, order_ms) VALUES ('j3', 'runs', '{}', 'pending', NULL, NULL, 0, 1, 'dev', 'mail', 1)"
+    },
+    {
+      "sql": "INSERT INTO blok_dispatch (id, queue, payload_json, status, claimed_by, lease_until_ms, attempts, created_at_ms, grp, slot, order_ms) VALUES ('other', 'else', '{}', 'pending', NULL, NULL, 0, 1, 'dev', 'mail', 1)"
+    },
+    {
+      "sql": "UPDATE blok_dispatch SET run_after_ms = 9000000000000 WHERE id = 'j3'"
+    }
+  ],
+  "cases": [
+    {
+      "name": "the whole queue",
+      "input": {
+        "queue": "runs"
+      },
+      "expect": {
+        "output": {
+          "queued": 1,
+          "delayed": 1,
+          "running": 1,
+          "rows": []
+        }
+      }
+    },
+    {
+      "name": "by group",
+      "input": {
+        "queue": "runs",
+        "by": "group"
+      },
+      "expect": {
+        "output": {
+          "rows": [
+            {
+              "group": "dev",
+              "lane": null,
+              "key": null,
+              "queued": 0,
+              "delayed": 1,
+              "running": 0
+            },
+            {
+              "group": "prod",
+              "lane": null,
+              "key": null,
+              "queued": 1,
+              "delayed": 0,
+              "running": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "a lane with its keys, one row each",
+      "input": {
+        "queue": "runs",
+        "group": "prod",
+        "lane": "mail",
+        "by": "key"
+      },
+      "expect": {
+        "output": {
+          "queued": 1,
+          "running": 1,
+          "rows": [
+            {
+              "group": "prod",
+              "lane": "mail",
+              "key": null,
+              "queued": 0,
+              "delayed": 0,
+              "running": 1
+            },
+            {
+              "group": "prod",
+              "lane": "mail",
+              "key": "vip",
+              "queued": 1,
+              "delayed": 0,
+              "running": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "one key",
+      "input": {
+        "queue": "runs",
+        "group": "prod",
+        "lane": "mail",
+        "key": "vip"
+      },
+      "expect": {
+        "output": {
+          "queued": 1,
+          "delayed": 0,
+          "running": 0
+        }
+      }
+    },
+    {
+      "name": "a blank queue is refused",
+      "input": {
+        "queue": ""
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    }
+  ]
+}

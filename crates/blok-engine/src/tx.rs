@@ -533,4 +533,8 @@ impl SqlGateway for BlockSql {
     async fn read(&self, statements: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError> {
         self.tx.run(statements, true).await
     }
+
+    async fn publish(&self, channel: &str, payload: &Value) -> Result<(), BlokError> {
+        self.tx.publish(channel, payload).await
+    }
 }

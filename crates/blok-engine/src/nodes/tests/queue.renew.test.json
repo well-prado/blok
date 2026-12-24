@@ -1,0 +1,60 @@
+{
+  "node": "queue/renew@1",
+  "setup": [
+    {
+      "sql": "INSERT INTO blok_dispatch (id, queue, payload_json, status, claimed_by, lease_until_ms, attempts, created_at_ms, grp, slot, order_ms) VALUES ('j1', 'runs', '{}', 'claimed', 'w1', 9000000000000, 1, 1, 'prod', 'mail', 1)"
+    }
+  ],
+  "cases": [
+    {
+      "name": "the worker that holds the job keeps it longer",
+      "input": {
+        "id": "j1",
+        "worker": "w1",
+        "leaseMs": 30000
+      },
+      "now": "2026-12-24T12:00:00Z",
+      "expect": {
+        "output": {
+          "renewed": true,
+          "leaseUntil": "2026-12-24T12:00:30.000Z"
+        }
+      }
+    },
+    {
+      "name": "another worker does not",
+      "input": {
+        "id": "j1",
+        "worker": "w2"
+      },
+      "expect": {
+        "output": {
+          "renewed": false,
+          "leaseUntil": null
+        }
+      }
+    },
+    {
+      "name": "nor a job that left the queue",
+      "input": {
+        "id": "gone",
+        "worker": "w1"
+      },
+      "expect": {
+        "output": {
+          "renewed": false
+        }
+      }
+    },
+    {
+      "name": "a blank worker is refused",
+      "input": {
+        "id": "j1",
+        "worker": ""
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    }
+  ]
+}

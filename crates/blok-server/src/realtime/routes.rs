@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 
 use super::access::{Access, Caller, ChannelRules, Unavailable};
+use super::live::closed;
 use super::{RealtimeEvent, RealtimeHub};
 
 /// Configuration for the mounted `/__blok/realtime/*` router.
@@ -276,8 +277,13 @@ async fn drive_ws(
         access,
     };
 
+    let mut closing = room.hub.closing();
     loop {
         tokio::select! {
+            () = closed(&mut closing) => {
+                let _ = socket.send(Message::Close(None)).await;
+                break;
+            }
             recv = rx.recv() => {
                 if !forward_broadcast(&mut socket, recv).await {
                     break;
@@ -391,19 +397,27 @@ async fn sse_handler(
                 .data(sync_payload.to_string()),
         )
     });
-    let live = stream::unfold((rx, guard), |(mut rx, guard)| async move {
-        loop {
-            match rx.recv().await {
-                Ok(ev) => {
-                    let data = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_owned());
-                    let item = Event::default().event(ev.event).data(data);
-                    return Some((Ok::<Event, Infallible>(item), (rx, guard)));
+    let closing = cfg.hub.closing();
+    let live = stream::unfold(
+        (rx, guard, closing),
+        |(mut rx, guard, mut closing)| async move {
+            loop {
+                let heard = tokio::select! {
+                    () = closed(&mut closing) => return None,
+                    heard = rx.recv() => heard,
+                };
+                match heard {
+                    Ok(ev) => {
+                        let data = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_owned());
+                        let item = Event::default().event(ev.event).data(data);
+                        return Some((Ok::<Event, Infallible>(item), (rx, guard, closing)));
+                    }
+                    Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => return None,
                 }
-                Err(RecvError::Lagged(_)) => {}
-                Err(RecvError::Closed) => return None,
             }
-        }
-    });
+        },
+    );
     let combined = futures::StreamExt::chain(initial, live);
     Sse::new(combined)
         .keep_alive(

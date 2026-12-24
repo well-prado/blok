@@ -158,11 +158,14 @@ pub(crate) struct ServeApp {
     pub alerting: Option<Alerting>,
     /// Turns true once the edge in front has drained: the app takes its requests until then.
     pub front_drained: Option<tokio::sync::watch::Receiver<bool>>,
+    /// The realtime rooms, closed when the server stops: it would wait for their streams.
+    pub realtime: Arc<RealtimeHub>,
 }
 
 impl From<BuiltServerBundle> for ServeApp {
     fn from(bundle: BuiltServerBundle) -> Self {
         Self {
+            realtime: Arc::clone(bundle.server.realtime_hub()),
             router: bundle.server.into_router(),
             engine: bundle.generation.engine,
             workflows: bundle.generation.workflows,
@@ -1004,7 +1007,8 @@ fn build_queue_workers(
                 wf_id.clone(),
                 worker_id.to_owned(),
             )
-            .with_dead_letter(q.dead_letter);
+            .with_dead_letter(q.dead_letter)
+            .with_fair(q.fair);
             let worker = match q.max_attempts {
                 Some(max) => worker.with_max_attempts(max),
                 None => worker,
@@ -1092,6 +1096,7 @@ async fn run_http_server(
             ErrorCategory::Configuration,
         )
     })?;
+    let engine = Arc::clone(&app.engine);
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let (alerts_line, alert_handle) = start_alerts(&mut app, workers_enabled, &shutdown_rx)?;
     let stream_handle = workers_enabled.then(|| {
@@ -1115,11 +1120,8 @@ async fn run_http_server(
         )
     });
 
-    let studio_line = if studio_enabled {
-        format!("\n  Studio:  http://{addr}/__blok")
-    } else {
-        String::new()
-    };
+    let studio_line = studio_enabled.then(|| format!("\n  Studio:  http://{addr}/__blok"));
+    let studio_line = studio_line.unwrap_or_default();
     let workers_line = if workers_enabled {
         format!("\n  Workers: enabled (poll every {poll_ms}ms, up to {max_runs} runs at once)")
     } else {
@@ -1136,7 +1138,9 @@ async fn run_http_server(
     )
     .with_graceful_shutdown(async move {
         shutdown_signal().await;
+        engine.stopping();
         let _ = shutdown_tx.send(true);
+        app.realtime.close();
         wait_drained(app.front_drained).await;
     })
     .await

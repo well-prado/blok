@@ -316,7 +316,10 @@ impl StreamWorker {
         if held_elsewhere(&error) {
             return Ok(Delivery::Busy);
         }
-        let given_up = |max: u32| !error.retryable || attempts >= max;
+        // `run_retrying`: the engine gave the run back for another try, past the last attempt too
+        // when only the stop of this process cut it (BLOK-308).
+        let ended = error.code != CODE_RUN_RETRYING;
+        let given_up = |max: u32| !error.retryable || (ended && attempts >= max);
         if self.trigger.max_attempts.is_some_and(given_up) {
             return self.give_up(h, record, attempts, error).await;
         }

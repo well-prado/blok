@@ -2,6 +2,7 @@
 //!
 //! Shared across Axum (`blok-server`), Fastify/Hono/Express (`blok-napi`), and `FastAPI` (`blok-pyo3`).
 
+mod cors;
 pub mod credential;
 pub mod guard_metrics;
 pub mod handler;
@@ -9,6 +10,7 @@ pub mod idempotency;
 pub mod inertia;
 pub mod jwt;
 pub mod lines;
+pub mod live;
 pub mod multipart;
 pub mod openapi;
 pub mod rate_limit;
@@ -17,11 +19,12 @@ mod sign_in;
 pub mod signature;
 mod webhook_once;
 
+pub use cors::preflight;
 pub use credential::{CredentialError, verify_credential};
 pub use handler::{
     AnswerOptions, Authenticator, HeaderValue, HttpAnswer, HttpBinding, HttpRequest, answer,
-    build_request_payload, cross_site_cookie_use, cross_site_cookie_write, http_binding,
-    parse_cookie_header, shape_error, validate_auth_bindings,
+    build_request_payload, cross_site_cookie_use, cross_site_cookie_write, finish, http_binding,
+    parse_cookie_header, validate_auth_bindings,
 };
 pub use idempotency::{
     IdempotencyKeys, IdempotencyPolicy, KeySlot, REPLAYED_HEADER, validate_idempotency_bindings,

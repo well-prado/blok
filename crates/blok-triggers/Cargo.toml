@@ -34,3 +34,5 @@ async-trait.workspace = true
 blok-store-memory.workspace = true
 blok-store-sql.workspace = true
 tower.workspace = true
+# A paused clock, for a sender that is quiet for minutes.
+tokio = { workspace = true, features = ["test-util"] }

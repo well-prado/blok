@@ -9,7 +9,8 @@
 //! Then `exp` (required unless `requireExp: false`) and `nbf` are checked with `leeway` seconds,
 //! and `iss` / `aud` against `issuer` / `audience` when given. Answers `{valid, reason, claims,
 //! subject, expiresAt}`, reasons `malformed`, `unsupported_algorithm`, `invalid_signature`,
-//! `missing_exp`, `expired`, `not_yet_valid`, `wrong_issuer` and `wrong_audience`.
+//! `missing_exp`, `expired`, `not_yet_valid`, `wrong_issuer`, `wrong_audience` and `wrong_type` (the
+//! header's `typ` against the input's, RFC 8725 section 3.11).
 
 use std::sync::Arc;
 
@@ -25,7 +26,7 @@ use crate::stdlib_tokens::{b64url_decode, field, hmac_ok, missing, now_s, now_sc
 
 pub const ID: &str = "jwt/verify@1";
 
-/// Input `{token, issuer?, audience?, leeway?, requireExp?, now?}` and connection `key`;
+/// Input `{token, issuer?, audience?, typ?, leeway?, requireExp?, now?}` and connection `key`;
 /// output `{valid, reason, claims, subject, expiresAt}`.
 pub fn contract() -> NodeContract {
     parse(
@@ -37,6 +38,7 @@ pub fn contract() -> NodeContract {
                     "token": { "type": "string", "maxLength": 16384 },
                     "issuer": { "type": "string", "description": "The iss required." },
                     "audience": { "type": "string", "description": "An aud the token must name." },
+                    "typ": { "type": "string", "minLength": 1, "maxLength": 100, "description": "The header's typ required (at+jwt), so a token made for something else is refused." },
                     "leeway": { "type": "integer", "minimum": 0, "maximum": 600, "default": 60, "description": "Seconds of clock skew allowed on exp and nbf." },
                     "requireExp": { "type": "boolean", "default": true },
                     "jwks": { "type": "object", "description": "A JSON Web Key Set (public keys) a step fetched, as an OpenID provider's jwks_uri answers it; checked with the connection's keys." },
@@ -46,7 +48,7 @@ pub fn contract() -> NodeContract {
                 "required": ["valid", "reason", "claims", "subject", "expiresAt"],
                 "properties": {
                     "valid": { "type": "boolean" },
-                    "reason": { "type": ["string", "null"], "description": "Why not (malformed, unsupported_algorithm, invalid_signature, missing_exp, expired, not_yet_valid, wrong_issuer, wrong_audience); null when valid." },
+                    "reason": { "type": ["string", "null"], "description": "Why not (malformed, unsupported_algorithm, invalid_signature, missing_exp, expired, not_yet_valid, wrong_issuer, wrong_audience, wrong_type); null when valid." },
                     "claims": { "type": ["object", "null"], "description": "The payload, when valid." },
                     "subject": { "type": ["string", "null"], "description": "sub, when valid." },
                     "expiresAt": { "type": ["integer", "null"], "description": "exp, when valid." }
@@ -102,6 +104,11 @@ fn run(input: &Value, call: &Call<'_>) -> Result<Value, BlokError> {
     if !verified {
         return Ok(refuse("invalid_signature"));
     }
+    if let Some(typ) = opt_text(input, "typ")
+        && !same_type(typ, header.get("typ").and_then(Value::as_str))
+    {
+        return Ok(refuse("wrong_type"));
+    }
     if let Some(reason) = check_claims(input, &claims, now_s(input, call)) {
         return Ok(refuse(reason));
     }
@@ -111,6 +118,16 @@ fn run(input: &Value, call: &Call<'_>) -> Result<Value, BlokError> {
         "expiresAt": claims.get("exp").and_then(Value::as_i64),
         "claims": claims,
     }))
+}
+
+/// Media types: no case, and `application/` is implied (RFC 7515 section 4.1.9).
+fn same_type(want: &str, given: Option<&str>) -> bool {
+    let short = |typ: &str| {
+        let typ = typ.to_ascii_lowercase();
+        typ.strip_prefix("application/")
+            .map_or(typ.clone(), ToOwned::to_owned)
+    };
+    given.is_some_and(|given| short(given) == short(want))
 }
 
 fn refuse(reason: &str) -> Value {

@@ -490,6 +490,10 @@ impl SqlGateway for MeteredSqlGateway {
         }))
     }
 
+    async fn publish(&self, channel: &str, payload: &serde_json::Value) -> Result<(), BlokError> {
+        self.inner.publish(channel, payload).await
+    }
+
     fn store_addr(&self) -> *const () {
         self.inner.store_addr()
     }
@@ -523,6 +527,10 @@ impl SqlTransaction for MeteredTransaction {
 
     async fn rollback(&self) -> Result<(), BlokError> {
         self.inner.rollback().await
+    }
+
+    async fn publish(&self, channel: &str, payload: &serde_json::Value) -> Result<(), BlokError> {
+        self.inner.publish(channel, payload).await
     }
 }
 

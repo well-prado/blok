@@ -30,7 +30,7 @@ use std::sync::{Arc, PoisonError};
 use std::time::Instant;
 
 use async_trait::async_trait;
-use blok_domain::{BlokError, ErrorCategory, NodeContract};
+use blok_domain::{BlokError, DB_READ, DB_TOUCH, ErrorCategory, NodeContract};
 use blok_engine::streams_source::{MessageSink, SourceFeed, SourceMessage};
 use blok_engine::{CallOptions, EngineBuilder, MemorySecretStore, SqlGateway, SqlStatement};
 use blok_store_sql::{ScratchDatabase, SqlStore};
@@ -366,7 +366,7 @@ fn touches_database(contract: &NodeContract) -> bool {
     contract
         .effects
         .iter()
-        .any(|effect| effect == "db" || effect == blok_domain::DB_READ)
+        .any(|effect| ["db", DB_READ, DB_TOUCH].contains(&effect.as_str()))
 }
 
 async fn run_properties(

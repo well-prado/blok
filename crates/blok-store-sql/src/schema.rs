@@ -274,6 +274,71 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
             )"],
         postgres: &[],
     },
+    Migration {
+        version: 22,
+        name: "fair_queues",
+        statements: FAIR_QUEUES,
+        postgres: &[],
+    },
+    Migration {
+        version: 23,
+        name: "wake_after_commit",
+        statements: &[],
+        postgres: WAKE_AFTER_COMMIT,
+    },
+];
+
+/// Version 22 (ADR 0063): what sets the jobs of a queue apart (`grp`, and lane and key in `slot`),
+/// their order, and the limits of each level. A job with no `grp` is in none of the new indexes,
+/// so other queues write nothing more than before.
+const FAIR_QUEUES: &[&str] = &[
+    "ALTER TABLE blok_dispatch ADD COLUMN grp TEXT",
+    "ALTER TABLE blok_dispatch ADD COLUMN slot TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE blok_dispatch ADD COLUMN pool TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE blok_dispatch ADD COLUMN order_ms BIGINT",
+    "ALTER TABLE blok_dispatch ADD COLUMN also_json TEXT",
+    "CREATE INDEX blok_dispatch_fair ON blok_dispatch (queue, pool, grp, slot, order_ms, id)
+        WHERE grp IS NOT NULL AND status = 'pending' AND run_after_ms IS NULL",
+    "CREATE INDEX blok_dispatch_fair_due ON blok_dispatch (queue, run_after_ms)
+        WHERE grp IS NOT NULL AND status = 'pending' AND run_after_ms IS NOT NULL",
+    "CREATE INDEX blok_dispatch_fair_ttl ON blok_dispatch (queue, expires_at_ms)
+        WHERE grp IS NOT NULL AND status = 'pending' AND expires_at_ms IS NOT NULL",
+    "CREATE INDEX blok_dispatch_fair_running ON blok_dispatch (queue, grp, lease_until_ms)
+        WHERE grp IS NOT NULL AND status = 'claimed'",
+    // level: 0 the queue, 1 a group, 2 a lane, 3 a key. in_app: a workflow here runs the queue.
+    "CREATE TABLE IF NOT EXISTS blok_queue_limits (
+        queue TEXT NOT NULL,
+        level BIGINT NOT NULL,
+        grp TEXT NOT NULL,
+        slot TEXT NOT NULL,
+        total BIGINT,
+        each BIGINT,
+        in_app BIGINT NOT NULL DEFAULT 0,
+        expires_at_ms BIGINT,
+        PRIMARY KEY (queue, level, grp, slot)
+    )",
+];
+
+/// Version 23 (BLOK-298), on Postgres: a connection of this process (`blok.wakes` is `host`) queues
+/// work without a `NOTIFY` in its transaction, which would hold every other notifying commit back
+/// until its own is on disk; the process sends it after the commit (`wake_send.rs`). For any other
+/// writer the triggers of versions 9 and 14 notify as before.
+const WAKE_AFTER_COMMIT: &[&str] = &[
+    "DROP TRIGGER IF EXISTS blok_runs_wake ON blok_runs",
+    "CREATE TRIGGER blok_runs_wake AFTER INSERT OR UPDATE OF next_at_ms ON blok_runs
+     FOR EACH ROW WHEN (NEW.owner IS NULL AND NEW.next_at_ms IS NOT NULL
+         AND NEW.status IN ('running', 'waiting')
+         AND NEW.next_at_ms <= (EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT + 1000
+         AND current_setting('blok.wakes', true) IS DISTINCT FROM 'host')
+     EXECUTE FUNCTION blok_wake_runs()",
+    "DROP TRIGGER IF EXISTS blok_dispatch_wake ON blok_dispatch",
+    "CREATE TRIGGER blok_dispatch_wake AFTER INSERT ON blok_dispatch
+     FOR EACH STATEMENT WHEN (current_setting('blok.wakes', true) IS DISTINCT FROM 'host')
+     EXECUTE FUNCTION blok_wake_queue()",
+    "DROP TRIGGER IF EXISTS blok_stream_records_wake ON blok_stream_records",
+    "CREATE TRIGGER blok_stream_records_wake AFTER INSERT ON blok_stream_records
+     FOR EACH STATEMENT WHEN (current_setting('blok.wakes', true) IS DISTINCT FROM 'host')
+     EXECUTE FUNCTION blok_wake_streams()",
 ];
 
 /// Version 19 (BLOK-242), on Postgres: two index entries a run wrote for nothing. What looks for
