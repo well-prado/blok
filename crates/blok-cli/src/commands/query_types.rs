@@ -17,6 +17,7 @@ use blok_store_sql::{
 };
 use serde_json::json;
 
+use crate::commands::dev_generation::Generation;
 use crate::workflow_types::ts_type;
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -29,12 +30,7 @@ pub(crate) async fn describe_project(
     texts: &BTreeMap<String, String>,
     server: Option<&str>,
 ) -> Result<DescribedQueries, String> {
-    let queries: BTreeMap<String, String> = texts
-        .iter()
-        .filter_map(|(name, text)| {
-            Some((name.clone(), blok_engine::queries::parse(text).ok()?.sql))
-        })
-        .collect();
+    let queries = statements(texts);
     if queries.is_empty() {
         return Ok(DescribedQueries::default());
     }
@@ -59,6 +55,54 @@ pub(crate) async fn describe_project(
         std::fs::remove_file(format!("{}{suffix}", file.display())).ok();
     }
     described
+}
+
+/// Writes `.blok/pages.d.ts` for `blokctl dev`, with the rows of the pages' queries typed as
+/// `blokctl check` types them, from the database the server runs on (`dsn`; a scratch one when
+/// that is in memory). Rows it cannot describe stay untyped (BLOK-285).
+pub(crate) async fn write_dev_page_types(
+    project_dir: &Path,
+    dsn: Option<&str>,
+    generation: &Generation,
+) {
+    let is_page = |w: &Workflow| w.response.as_ref().is_some_and(|r| r.page.is_some());
+    let mut pages = generation.workflows.clone();
+    pages.retain(|(_, workflow)| is_page(workflow));
+    let mut names = BTreeSet::new();
+    for (_, page) in &pages {
+        visit(&page.steps, &mut |step| {
+            names.extend(step_query_name(step).map(str::to_owned));
+        });
+    }
+    let mut texts = crate::project::load_queries(project_dir).unwrap_or_default();
+    texts.retain(|name, _| names.contains(name));
+    let described = match dsn {
+        Some(url) => describe_queries_report(url, &statements(&texts))
+            .await
+            .map_err(|e| e.message),
+        None => describe_project(project_dir, &texts, None).await,
+    };
+    let mut workflows = generation.workflows.clone();
+    let typed = described.map_or(0, |found| type_query_steps(&mut workflows, &found.columns));
+    let shapes = if typed == 0 {
+        generation.shapes.clone()
+    } else {
+        let contracts = generation.contracts.iter();
+        let contracts = contracts.map(|c| (c.id.clone(), c.clone())).collect();
+        let contracts = crate::project::with_system_contracts(&contracts);
+        blok_domain::check_workflows(&workflows, &contracts).1
+    };
+    let _ = crate::workflow_types::write_page_types(project_dir, &workflows, &shapes);
+}
+
+/// Each query's statement, its named parameters numbered.
+fn statements(texts: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    texts
+        .iter()
+        .filter_map(|(name, text)| {
+            Some((name.clone(), blok_engine::queries::parse(text).ok()?.sql))
+        })
+        .collect()
 }
 
 async fn migrate_and_describe(

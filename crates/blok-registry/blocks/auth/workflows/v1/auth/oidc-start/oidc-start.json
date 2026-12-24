@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "AuthOidcStart",
+  "name": "auth/oidc-start",
   "description": "Sends the browser to the identity provider of the oidc connection (OpenID Connect, authorization code with PKCE). ?returnTo=/path comes back in the callback's answer. ?provider=google picks another provider the connection holds as google.issuer, google.clientId, google.redirectUri, ... (400 unknown_provider for one it does not); without it, its plain fields. The callback uses the provider the sign-in started with.",
   "version": "1.0.0",
   "trigger": {

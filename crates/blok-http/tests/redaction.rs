@@ -1,5 +1,5 @@
-//! ADR 0030: what people and tools read hides secrets; what replay reads keeps them (an ended
-//! run's stored input excepted, per the addendum).
+//! ADR 0030: what people and tools read hides secrets; what replay reads keeps them while the
+//! run is open, and an ended run keeps none (its addenda).
 //!
 //! 1. A login run's spans, run events, logs and Studio view carry no password or token.
 //! 2. A durable run replays a step whose output holds a `token` with the real value.
@@ -213,11 +213,11 @@ async fn a_login_run_shows_no_password_or_token_to_observers() {
         "the run was traced"
     );
 
-    // The run has ended, so its stored input lost the password (ADR 0030 addendum); its step
-    // outputs keep the real values a replay reads.
+    // The run has ended, so it stores neither the password nor the tokens (BLOK-310).
     assert_eq!(record.input["body"]["password"], REDACTED);
     let verify = store.get_step(&run_id, "verify").await.unwrap().unwrap();
-    assert_eq!(verify["token"], TOKEN);
+    assert_eq!(verify["token"], REDACTED);
+    assert_eq!(verify["userId"], "usr_1");
 }
 
 /// Issues a token once; a second call would mean the replay ran it again.
@@ -300,6 +300,9 @@ async fn a_replayed_step_reads_the_real_token_from_the_journal() {
         .await
         .unwrap_err();
     assert_eq!(suspended.code, blok_domain::CODE_WORKFLOW_SUSPENDED);
+    // The open run holds the real token: its replay reads it.
+    let issued = store.get_step("run_pay_1", "issue").await.unwrap().unwrap();
+    assert_eq!(issued["token"], format!("{TOKEN}-0"));
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
 
     let resumed = engine.resume_run("run_pay_1").await.unwrap();
@@ -311,15 +314,14 @@ async fn a_replayed_step_reads_the_real_token_from_the_journal() {
         "issue was replayed, not run"
     );
 
-    // Studio sees the finished run's step token hidden; the journal still holds it.
+    // The ended run keeps the token under no hidden name; `chargedWith` is not one.
     let record = store.get_run("run_pay_1").await.unwrap().unwrap();
     assert_eq!(
         record.output.as_ref().unwrap()["chargedWith"],
         real.as_str()
     );
     let issued = store.get_step("run_pay_1", "issue").await.unwrap().unwrap();
-    assert_eq!(engine.redactor().value(&issued)["token"], REDACTED);
-    assert_eq!(issued["token"], real.as_str());
+    assert_eq!(issued["token"], REDACTED);
 }
 
 /// `cargo test --release -p blok-http --test redaction -- --ignored --nocapture`

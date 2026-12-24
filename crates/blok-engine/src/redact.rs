@@ -8,14 +8,15 @@
 //!
 //! Before people and tools read (`Redactor`, ADR 0030): the Studio run API and the logs hide
 //! sensitive keys at any depth. The journal keeps the real values while a run can still resume
-//! (a retry or a crash replays its input); once it has ended, its stored input loses them too
-//! (`Redactor::finished_input`, ADR 0030 addendum), and such a run cannot be replayed.
+//! (a retry or a crash replays its input); once it has ended, what it stored loses them too
+//! (`Redactor::finished_input`, `forget.rs`, ADR 0030 addenda), and such a run cannot be replayed.
 
 use std::borrow::Cow;
 use std::sync::Arc;
 
 use serde_json::Value;
 
+use crate::forget::holds_placeholder;
 use crate::ports::Logger;
 
 /// Value persisted in place of a redacted credential.
@@ -37,6 +38,8 @@ pub const DEFAULT_REDACT_KEYS: &[&str] = &[
     // `${request.rawBody}` holds the body's fields as text, `password` included.
     "rawBody",
     "rawBase64",
+    // The session a route hands out, in the `$http` answer its run stores.
+    "setCookie",
 ];
 
 /// Names of five letters or more also match as a suffix (`clientSecret`, `x-api-key`); shorter
@@ -64,13 +67,21 @@ impl Redactor {
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
+        let names = DEFAULT_REDACT_KEYS.iter().map(|name| normalize(name));
+        let names = names.collect();
+        Self { names }.also(extra)
+    }
+
+    /// This redactor, which hides `extra` too.
+    #[must_use]
+    pub fn also<I, S>(&self, extra: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
         let extra = extra.into_iter().map(|name| normalize(name.as_ref()));
-        let mut names: Vec<String> = DEFAULT_REDACT_KEYS
-            .iter()
-            .map(|name| normalize(name))
-            .chain(extra)
-            .filter(|name| !name.is_empty())
-            .collect();
+        let mut names = self.names.clone();
+        names.extend(extra.filter(|name| !name.is_empty()));
         names.sort_unstable();
         names.dedup();
         Self { names }
@@ -89,6 +100,19 @@ impl Redactor {
         let mut copy = value.clone();
         self.redact(&mut copy);
         copy
+    }
+
+    /// Whether [`Redactor::value`] would change `value`.
+    pub fn finds(&self, value: &Value) -> bool {
+        match value {
+            Value::Object(map) => map.iter().any(|(key, inner)| match inner {
+                Value::Null => false,
+                Value::String(text) if text == REDACTED => false,
+                _ => self.hides(key) || self.finds(inner),
+            }),
+            Value::Array(items) => items.iter().any(|item| self.finds(item)),
+            _ => false,
+        }
     }
 
     /// Redacts `value` where it is. A `null` stays `null`: it hides nothing.
@@ -229,19 +253,11 @@ pub(crate) fn blank_headers(input: &mut Value, names: &[String]) {
 /// True when a stored run input lost values to [`Redactor::finished_input`]: a value outside
 /// `headers` and `cookies` (always redacted) reads [`REDACTED`]. Such a run cannot be replayed.
 pub fn input_lost_secrets(input: &Value) -> bool {
-    fn holds(value: &Value) -> bool {
-        match value {
-            Value::String(text) => text == REDACTED,
-            Value::Array(items) => items.iter().any(holds),
-            Value::Object(map) => map.values().any(holds),
-            _ => false,
-        }
-    }
     match input {
         Value::Object(map) => map
             .iter()
-            .any(|(key, value)| key != "headers" && key != "cookies" && holds(value)),
-        other => holds(other),
+            .any(|(key, value)| key != "headers" && key != "cookies" && holds_placeholder(value)),
+        other => holds_placeholder(other),
     }
 }
 
@@ -259,6 +275,18 @@ mod tests {
     use serde_json::json;
 
     use super::{REDACTED, Redactor, input_lost_secrets, redact_run_input};
+
+    #[test]
+    fn a_stored_answer_hides_its_cookie_and_finds_says_so() {
+        let redactor = Redactor::default();
+        let answer = |cookie: serde_json::Value| json!({ "$http": { "headers": { "set-cookie": cookie }, "body": 1 } });
+        let stored = answer(json!(["sid=abc; HttpOnly"]));
+        assert!(redactor.finds(&stored));
+        let hidden = redactor.value(&stored);
+        assert_eq!(hidden, answer(json!(REDACTED)));
+        assert!(!redactor.finds(&hidden), "nothing is left to hide");
+        assert!(!redactor.finds(&json!({ "password": null, "a": [{ "b": 1 }] })));
+    }
 
     #[test]
     fn an_ended_runs_input_loses_its_secrets_and_says_so() {

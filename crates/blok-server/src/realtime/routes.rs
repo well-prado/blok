@@ -78,12 +78,12 @@ fn default_event() -> String {
 /// Longest channel name; a room per name lives in memory, so names stay short and plain.
 const MAX_CHANNEL_LEN: usize = 128;
 /// Largest WebSocket frame read; axum's default (64 MiB) lets one client fill the memory.
-const MAX_WS_MESSAGE_BYTES: usize = 64 * 1024;
+pub(super) const MAX_WS_MESSAGE_BYTES: usize = 64 * 1024;
 /// Longest `?name=` kept as an anonymous member's subject and presence name.
 const MAX_NAME_LEN: usize = 64;
 
 /// A channel name: 1 to 128 of ASCII letters, digits and `-_.:`.
-fn valid_channel(channel: &str) -> bool {
+pub(super) fn valid_channel(channel: &str) -> bool {
     !channel.is_empty()
         && channel.len() <= MAX_CHANNEL_LEN
         && channel
@@ -114,7 +114,7 @@ pub fn realtime_router(cfg: RealtimeRouterConfig) -> Router {
 }
 
 /// A page on another site opened this with the browser's cookie (cross-site WebSocket hijacking).
-fn cross_site() -> Response {
+pub(super) fn cross_site() -> Response {
     let message = "A page on another site opened this channel.";
     let body = serde_json::json!({ "error": "cross_origin_request", "message": message });
     (StatusCode::FORBIDDEN, axum::Json(body)).into_response()

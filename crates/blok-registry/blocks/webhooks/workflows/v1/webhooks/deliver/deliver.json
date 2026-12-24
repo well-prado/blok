@@ -1,9 +1,9 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "WebhooksDeliver",
+  "name": "webhooks/deliver",
   "description": "Delivers a signed outbound webhook ({{ADAPTER}}).",
   "version": "1.0.0",
-  "trigger": { "http": { "method": "POST", "path": "/webhooks/deliver", "status": 200, "errors": { "invalid_input": 400 }, "auth": { "mode": "required", "roles": ["admin"] } } },
+  "trigger": { "http": { "method": "POST", "path": "/webhooks/deliver", "body": { "type": "object", "properties": { "url": { "type": "string" }, "event": { "type": "string" }, "payload": {} }, "required": ["url", "event", "payload"] }, "status": 200, "errors": { "invalid_input": 400 }, "auth": { "mode": "required", "roles": ["admin"] } } },
   "steps": [
     {
       "name": "deliver",

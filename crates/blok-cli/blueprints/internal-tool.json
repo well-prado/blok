@@ -25,13 +25,14 @@
   "files": {
     "workflows/v1/auth/signup/signup.json": {
       "$schema": "../../../../.blok/project-workflow.schema.json",
-      "name": "AuthSignup",
+      "name": "auth/signup",
       "description": "Creates an account and signs it in (an email already taken signs in only with its password).",
       "version": "1.0.0",
       "trigger": {
         "http": {
           "method": "POST",
           "path": "/auth/signup",
+          "body": { "type": "object", "properties": { "email": { "type": "string", "format": "email" }, "password": { "type": "string" } }, "required": ["email", "password"] },
           "status": 201,
           "errors": {
             "invalid_credentials": 401

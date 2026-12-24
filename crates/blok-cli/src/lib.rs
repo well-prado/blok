@@ -1256,10 +1256,11 @@ pub async fn execute_cli(
         }
         Command::Connection { action } => dispatch_connection(dir, action),
         Command::Test { .. } | Command::Run { .. } | Command::Prove { .. } => {
-            dispatch_run(dir, cli.command, probe).await
+            Box::pin(dispatch_run(dir, cli.command, probe)).await
         }
         Command::Dev { .. } | Command::Serve { .. } => {
-            dispatch_server(dir, cli.command, probe).await
+            // Boxed: the largest future of all, which every other command would carry on its stack.
+            Box::pin(dispatch_server(dir, cli.command, probe)).await
         }
         Command::Edge { config, check } => {
             commands::edge::cmd_edge(&commands::edge::config_path(dir, &config), check).await

@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "NotificationsDefaultsSet",
+  "name": "notifications/defaults-set",
   "description": "Saves the app's notification defaults, which decide for every user who made no choice ({{ADAPTER}}); admins only. Each is a type (\"*\": every type), a channel and enabled true, false or null (back to the block's: in_app and email on; sms, push and chat off). An empty `set` only reads them.",
   "version": "1.0.0",
   "trigger": {

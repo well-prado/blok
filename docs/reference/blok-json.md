@@ -85,6 +85,13 @@ The project's manifest at its root: its name, the BLOK release it is on, its run
 | `realtime` | object |  | The realtime rooms (/__blok/realtime/*). |
 | `realtime.authorize` | map of string |  | Who may use a channel, by the prefix of its name (the longest that fits decides): { "page:": "pages/channel@1" }. A channel no prefix fits is open to every caller; a user: or tenant: channel stays its owner's alone. |
 | `realtime.backplane` | `"local"` \| `"postgres"` |  | How rooms reach other replicas: local (default) keeps each replica's events to itself; postgres sends them through the project database's LISTEN/NOTIFY (an event of 8000 bytes or more stays local), so a message published on one replica reaches every replica's subscribers (BLOK-137). |
+| `realtime.socketio` | object |  | A Socket.IO endpoint for clients that speak nothing else (ADR 0066), over WebSocket only. A message { "event": "run:notify", "args": [..] } that realtime/publish@1 or ctx.kv.publish sends to a channel reaches its listeners as that event; any other as message. |
+| `realtime.socketio.namespaces` | map of object | yes | The namespaces by name: { "/dev-worker": { .. } }; "/" is the one of a client that names none. |
+| `realtime.socketio.namespaces.<key>.channels` | array of string | yes | How the channels its clients may listen to begin (["run:"]). /__blok/realtime closes them, as a live route's, unless realtime.authorize opens them. |
+| `realtime.socketio.namespaces.<key>.connect` | string | yes | The id of a node that lets a client in: called with { namespace, headers, auth } (auth: what the client gave in its auth option), it only reads, refuses with one of its errors and returns { session?, join?, expiresAt? }: session is what the event nodes get, join the channels to listen to from the start, expiresAt (unix ms) when the client is disconnected. |
+| `realtime.socketio.namespaces.<key>.headers` | array of string |  | The request headers the node gets, by name in lower case; default ["authorization"]. |
+| `realtime.socketio.namespaces.<key>.on` | map of string |  | The events its clients send, by name: { "run:subscribe": "runs/subscribe@1" }. |
+| `realtime.socketio.path` | string |  | Where the client connects, its path option; default /socket.io/. |
 | `redact` | array of string |  | Key names the logs and the Studio run API hide, besides password, token, cardNumber and the other defaults (ADR 0030); matched at any depth, ignoring case, _ and -. |
 | `retention` | object |  | How long serve --workers keeps finished runs, their traces and unused plans (ADR 0029); BLOK_RETENTION_AGE wins. |
 | `retention.age` | string | yes | &lt;n&gt;d or &lt;n&gt;h, at least 1h (30d when absent), or off to keep everything. Pattern: `^\s*([0-9]+[dh]\|off)\s*$`. |

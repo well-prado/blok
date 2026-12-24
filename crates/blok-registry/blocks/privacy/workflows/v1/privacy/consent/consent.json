@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "PrivacyConsent",
+  "name": "privacy/consent",
   "description": "Records the signed-in user's consent decision (granted or revoked) for a purpose under a terms version; the history is kept (@blok/privacy).",
   "version": "1.0.0",
   "trigger": {

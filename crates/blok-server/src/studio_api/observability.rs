@@ -17,6 +17,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
+use crate::otlp_ingest::Taken;
 use crate::studio_api::StudioState;
 
 /// The lines a log search returns when not told.
@@ -38,6 +39,9 @@ pub struct Answer {
 pub trait MetricsBackend: Send + Sync {
     fn query(&self, query: &str, at_ms: i64) -> Answer;
     fn query_range(&self, query: &str, start_ms: i64, end_ms: i64, step_ms: i64) -> Answer;
+    /// Keeps the points of an OTLP metrics request, in its JSON shape; `Err`: none was kept, and
+    /// the exporter should send it again.
+    fn ingest_otlp(&self, request: &Value) -> Result<Taken, String>;
 }
 
 /// What `/logs/search` was asked for. Times are unix ms, `end_ms` excluded.
@@ -56,6 +60,8 @@ pub struct LogSearch {
 /// Searches the app's own logs, newest line first; blocking, as [`MetricsBackend`].
 pub trait LogsBackend: Send + Sync {
     fn search(&self, search: &LogSearch) -> Answer;
+    /// Keeps the lines of an OTLP logs request, as [`MetricsBackend::ingest_otlp`].
+    fn ingest_otlp(&self, request: &Value) -> Result<Taken, String>;
 }
 
 /// The backends of one server; one that is off is `None`.

@@ -10,7 +10,7 @@ use blok_domain::{
     ErrorCategory, Lookup, NodeContract, NodeShape, Principal, Scope, Span, Step, UnitKind,
     WaitEntry, Workflow, WorkflowShape, check_workflows, coerce_request, dig_json, eval_condition,
     normalize_json_in_place, parse_duration_ms, parse_rfc3339_ms, recheck_workflows, render_json,
-    render_string, required_paths, validate_and_apply_defaults,
+    render_string, render_with_nulls, required_paths, validate_and_apply_defaults,
 };
 use futures::future::join_all;
 use serde_json::{Map, Value, json};
@@ -19,6 +19,7 @@ use tokio::sync::Semaphore;
 use crate::budget::BudgetLayer;
 use crate::context::CallOptions;
 use crate::deferred::{DeferredJournal, Tracked};
+use crate::forget::Replay;
 use crate::layers::{
     ConnectionInjectionLayer, IdempotencyLayer, JournalLayer, Next, RetryTimeoutLayer, SpanLayer,
     SqlCapabilityLayer, StepCall, StepLayer, ValidationLayer,
@@ -73,6 +74,7 @@ pub struct EngineBuilder {
     redactor: Arc<Redactor>,
     /// Request headers no run stores (`blok.json` `"neverStore"`).
     never_store: Arc<[String]>,
+    warn_unsealed: bool,
 }
 
 impl std::fmt::Debug for EngineBuilder {
@@ -118,6 +120,7 @@ impl EngineBuilder {
             run_lease_ms: RUN_LEASE_MS,
             redactor: Arc::new(Redactor::default()),
             never_store: Arc::default(),
+            warn_unsealed: false,
         }
     }
 
@@ -180,6 +183,13 @@ impl EngineBuilder {
         S: Into<String>,
     {
         self.never_store = headers.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Logs once when a run stores values the redactor hides: the journal has no key to seal them.
+    #[must_use]
+    pub fn journal_unsealed(mut self, unsealed: bool) -> Self {
+        self.warn_unsealed = unsealed;
         self
     }
 
@@ -386,7 +396,25 @@ impl EngineBuilder {
         Arc::new(RunTraceSink::new(spans, Arc::clone(&self.clock)))
     }
 
+    /// Whether the journal is the store under the SQL gateway: the one under any decorator (the
+    /// `metrics` timer), not the gateway object itself.
+    fn journal_in_tx(&self) -> bool {
+        matches!(
+            (&self.journal, &self.sql),
+            (Some(j), Some(s)) if std::ptr::addr_eq(Arc::as_ptr(j), s.store_addr())
+        )
+    }
+
+    fn deferred_journal(&mut self) -> Option<Arc<DeferredJournal>> {
+        let patience = std::time::Duration::from_millis(self.run_lease_ms);
+        let redactor = Arc::clone(&self.redactor);
+        let journal = self.journal.take()?;
+        Some(Arc::new(DeferredJournal::new(journal, patience, redactor)))
+    }
+
     pub fn build(mut self) -> Result<(Engine, BTreeMap<String, WorkflowShape>), Vec<String>> {
+        let headers = credential_headers(&self.workflows);
+        (self.redactor, self.never_store) = hiding(&self.redactor, &self.never_store, &headers);
         self.log = Arc::new(RedactingLogger::new(self.log, Arc::clone(&self.redactor)));
         let (queries, templates, mut problems) =
             parse_named_files(&self.workflows, &self.queries, &self.templates);
@@ -405,16 +433,8 @@ impl EngineBuilder {
         }
 
         let spans = self.spans_per_run();
-        // The store under any decorator (the `metrics` timer), not the gateway object itself.
-        let journal_in_tx = matches!(
-            (&self.journal, &self.sql),
-            (Some(j), Some(s)) if std::ptr::addr_eq(Arc::as_ptr(j), s.store_addr())
-        );
-        let patience = std::time::Duration::from_millis(self.run_lease_ms);
-        let journal = self
-            .journal
-            .take()
-            .map(|j| Arc::new(DeferredJournal::new(j, patience)));
+        let journal_in_tx = self.journal_in_tx();
+        let journal = self.deferred_journal();
         let layers = self.step_layers(&spans, journal.as_ref(), journal_in_tx);
         let built_requests = Arc::new(std::mem::take(&mut self.built_requests));
         let loaded = load_workflows(self.workflows, &built_requests, &shapes);
@@ -449,6 +469,7 @@ impl EngineBuilder {
             run_lease_ms: self.run_lease_ms,
             redactor: self.redactor,
             never_store: self.never_store,
+            warn_unsealed: Arc::new(AtomicBool::new(self.warn_unsealed)),
             queries,
             templates,
             built_requests,
@@ -459,6 +480,28 @@ impl EngineBuilder {
 
 /// How long after a worker's death the stop signal that caused it may arrive.
 const STOP_FOLLOWS: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// The request headers the workflows take a credential in (`auth.header`).
+fn credential_headers(workflows: &[(String, Workflow)]) -> BTreeSet<String> {
+    let headers = workflows.iter().flat_map(|(_, wf)| wf.credential_headers());
+    headers.cloned().collect()
+}
+
+/// What observers never see and what no run stores, with `headers` in both.
+fn hiding(
+    redactor: &Arc<Redactor>,
+    never_store: &Arc<[String]>,
+    headers: &BTreeSet<String>,
+) -> (Arc<Redactor>, Arc<[String]>) {
+    if headers.is_empty() {
+        return (Arc::clone(redactor), Arc::clone(never_store));
+    }
+    let stored: BTreeSet<&String> = never_store.iter().chain(headers).collect();
+    (
+        Arc::new(redactor.also(headers)),
+        stored.into_iter().cloned().collect(),
+    )
+}
 
 /// Immutable, thread-safe Blok execution engine.
 pub struct Engine {
@@ -493,6 +536,8 @@ pub struct Engine {
     redactor: Arc<Redactor>,
     /// Request headers no run stores (`blok.json` `"neverStore"`).
     never_store: Arc<[String]>,
+    /// Still to say that the journal is not sealed.
+    warn_unsealed: Arc<AtomicBool>,
     /// The project's parsed queries and templates, and the request shapes a build declared:
     /// what [`Engine::with_workflows`] checks and seals edited workflows with.
     queries: Arc<BTreeMap<String, NamedQuery>>,
@@ -618,6 +663,8 @@ impl Engine {
         if !problems.is_empty() {
             return Err(problems);
         }
+        let headers = credential_headers(&workflows);
+        let (redactor, never_store) = hiding(&self.redactor, &self.never_store, &headers);
         let plans = self.plans_after(workflows, &recheck.rechecked, &recheck.shapes);
         let engine = Self {
             nodes: self.nodes.clone(),
@@ -639,8 +686,9 @@ impl Engine {
             layers: self.layers.clone(),
             worker: next_worker_id(),
             run_lease_ms: self.run_lease_ms,
-            redactor: Arc::clone(&self.redactor),
-            never_store: Arc::clone(&self.never_store),
+            redactor,
+            never_store,
+            warn_unsealed: Arc::clone(&self.warn_unsealed),
             queries: Arc::clone(&self.queries),
             templates: Arc::clone(&self.templates),
             built_requests: Arc::clone(&self.built_requests),
@@ -926,6 +974,7 @@ impl Engine {
             at_ms: self.clock.now_ms(),
         };
         if journal.abandon_run(run_id, &abandon).await? {
+            self.forget_run(journal, run_id).await;
             return Ok(());
         }
         let Some(run) = journal.get_run(run_id).await? else {
@@ -977,15 +1026,11 @@ impl Engine {
                 blok_domain::ErrorCategory::Conflict,
             ));
         }
-        if record.status == RunStatus::Failed && input_lost_secrets(&record.input) {
-            return Err(BlokError::new(
-                "run_input_redacted",
-                format!(
-                    "Durable run \"{run_id}\" failed and its stored input no longer holds its secrets (ADR 0030), so it cannot be replayed. Send the request again."
-                ),
-                "engine",
-                blok_domain::ErrorCategory::Conflict,
-            ));
+        if record.status == RunStatus::Failed
+            && (input_lost_secrets(&record.input)
+                || crate::forget::lost(journal.as_ref(), run_id).await?)
+        {
+            return Err(secrets_gone(run_id));
         }
         let now = self.clock.now_ms();
         let lease = journal
@@ -1048,6 +1093,7 @@ impl Engine {
             auth: record.auth,
             plan,
             fence: Some(fence),
+            answers_again: record.run_key.is_some() && record.parent_run_id.is_none(),
             parent_run: record.parent_run_id,
             // A claimed `unwinding` run fails at its first step not done, with its first error.
             unwinding: (record.status == RunStatus::Unwinding)
@@ -1285,7 +1331,11 @@ impl Engine {
             }
         }
         let scope = self.workflow_scope(wf, given, &options)?;
-        self.record_run_start(wf, given, &mut options).await?;
+        if let Some(output) = self.record_run_start(wf, given, &mut options).await? {
+            return Ok(output);
+        }
+        // Effect-free steps of this run ride its next durable write (`deferred.rs`).
+        let _deferring = self.track_run(&options);
         let body = self.execute_workflow_body(wf, scope, &options);
         let outcome = self.keep_lease(&options, body).await;
         self.forget_secrets(wf, given, &options).await;
@@ -1351,13 +1401,72 @@ impl Engine {
         else {
             return;
         };
-        let Some(input) = self.redactor.finished_input(&self.stored_input(wf, given)) else {
-            return;
+        let run_id = &fence.run_id;
+        let input = self.redactor.finished_input(&self.stored_input(wf, given));
+        // Earlier generations of the run may have stored what this one never saw.
+        let stored = fence.generation > 1 || journal.has_secret(run_id);
+        if input.is_some() || journal.has_secret(run_id) {
+            self.warn_unsealed(&wf.id);
+        }
+        let forgotten = async {
+            if let Some(input) = &input {
+                journal.redact_finished_input(run_id, input).await?;
+            }
+            if !stored {
+                return Ok(());
+            }
+            let Some(run) = journal.get_run(run_id).await? else {
+                return Ok(());
+            };
+            let Some(may) = crate::forget::allowed(journal.as_ref(), &run, options).await? else {
+                return Ok(());
+            };
+            let kept = crate::forget::forget(journal.as_ref(), &self.redactor, run_id, may).await?;
+            if kept && let Some(flag) = &options.kept_secret {
+                flag.store(true, Ordering::Release);
+            }
+            Ok::<(), BlokError>(())
         };
-        if let Err(err) = journal.redact_finished_input(&fence.run_id, &input).await {
-            let run_id = &fence.run_id;
+        if let Err(err) = forgotten.await {
             self.log
-                .error(&format!("run {run_id} keeps its input's secrets: {err}"));
+                .error(&format!("run {run_id} keeps its secrets: {err}"));
+        }
+    }
+
+    /// Takes away what the redactor hides in an ended run nobody asks again: its key keeps the
+    /// answer elsewhere now (`CallOptions::answers_again`), or a person gave it up. An open run
+    /// stays as it is; a failed write is logged.
+    pub async fn forget_answer(&self, run_id: &str) {
+        if let Some(journal) = &self.journal {
+            self.forget_run(journal, run_id).await;
+        }
+    }
+
+    async fn forget_run(&self, journal: &DeferredJournal, run_id: &str) {
+        let all = crate::forget::Forgets {
+            steps: true,
+            output: true,
+        };
+        let forgotten = async {
+            if let Some(run) = journal.get_run(run_id).await?
+                && let Some(input) = self.redactor.finished_input(&run.input)
+            {
+                journal.redact_finished_input(run_id, &input).await?;
+            }
+            crate::forget::forget(journal, &self.redactor, run_id, all).await
+        };
+        if let Err(err) = forgotten.await {
+            self.log
+                .error(&format!("run {run_id} keeps its secrets: {err}"));
+        }
+    }
+
+    /// Says once per process that open runs keep such values in clear (`journal_unsealed`).
+    fn warn_unsealed(&self, wf_id: &str) {
+        if self.warn_unsealed.swap(false, Ordering::Relaxed) {
+            self.log.error(&format!(
+                "journal_unsealed: {wf_id} stores values under names this project hides (password, token, ...), in clear while its runs are open. Set BLOK_JOURNAL_KEY (32 bytes in base64) to seal the run journal."
+            ));
         }
     }
 
@@ -1469,9 +1578,6 @@ impl Engine {
         mut scope: Scope,
         options: &CallOptions,
     ) -> Result<Value, BlokError> {
-        // Effect-free steps of this run ride its next durable write (`deferred.rs`).
-        let _deferring = self.track_run(options);
-
         let mut undos = Vec::new();
         let ran = self
             .run_entries(&wf.id, &wf.workflow.steps, &mut scope, &mut undos, options)
@@ -1495,7 +1601,14 @@ impl Engine {
             _ => None,
         };
         let output = if let Some(result_tpl) = &wf.workflow.result {
-            match render_json(result_tpl, &scope, &wf.id)? {
+            let nulls = wf.workflow.response.as_ref();
+            let nulls = http.is_some() && nulls.is_some_and(|r| r.absent_as_null);
+            let render = if nulls {
+                render_with_nulls
+            } else {
+                render_json
+            };
+            match render(result_tpl, &scope, &wf.id)? {
                 Lookup::Present(mut v) => {
                     normalize_json_in_place(&mut v);
                     v
@@ -1692,19 +1805,19 @@ impl Engine {
         wf: &LoadedWorkflow,
         given: &Value,
         options: &mut CallOptions,
-    ) -> Result<(), BlokError> {
+    ) -> Result<Option<Value>, BlokError> {
         // A child step runs under its parent's fence; a claimed or resumed run holds one already.
         if options.parent.is_some() || options.fence.is_some() {
-            return Ok(());
+            return Ok(None);
         }
         let (Some(journal), Some(run_id)) = (&self.journal, &options.run_id) else {
-            return Ok(());
+            return Ok(None);
         };
         // A run that can do nothing that must not be lost or repeated runs unjournaled, unless
         // its caller holds it by key or retries it (a queue job).
         let held = options.run_key.is_some() || options.caller_retries.is_some();
         if !held && options.plan.as_ref().is_some_and(|plan| !plan.durable()) {
-            return Ok(());
+            return Ok(None);
         }
         let plan_hash = match &options.plan {
             Some(plan) => {
@@ -1755,7 +1868,37 @@ impl Engine {
         });
         // A run started again (a queue job delivered again after a crash) is its next attempt.
         options.attempt = u32::try_from(lease.attempt).unwrap_or(u32::MAX);
-        Ok(())
+        options.answers_again |= options.run_key.is_some() && options.caller_retries.is_none();
+        self.answer_before(journal, options).await
+    }
+
+    /// The answer of a run that completed before and forgot its secrets: starting it again under
+    /// its id ends it again with that answer, never with steps that read placeholders. One that
+    /// failed is refused, as `resume_run` does.
+    async fn answer_before(
+        &self,
+        journal: &DeferredJournal,
+        options: &CallOptions,
+    ) -> Result<Option<Value>, BlokError> {
+        let Some(fence) = &options.fence else {
+            return Ok(None);
+        };
+        match crate::forget::replay_of(journal, fence).await? {
+            Replay::Whole => Ok(None),
+            Replay::Answered(output) => {
+                self.record_run_finish(options, RunStatus::Completed, Some(&output), None)
+                    .await?;
+                Ok(Some(output))
+            }
+            // These keep a failed run's steps (`forget::allowed`): nothing was taken from them.
+            Replay::Lost if options.caller_retries.is_some() || options.answers_again => Ok(None),
+            Replay::Lost => {
+                let err = secrets_gone(&fence.run_id);
+                self.record_run_finish(options, RunStatus::Failed, None, Some(&err))
+                    .await?;
+                Err(err)
+            }
+        }
     }
 
     /// Writes a plan before the first run that uses it, and again once a day: the write renews
@@ -2515,6 +2658,7 @@ impl Engine {
             tx.commit(None).await?;
             return write_block(journal, fence, held).await;
         }
+        journal.note_held(&fence.run_id, held);
         let Err(err) = tx.commit(Some((fence, held))).await else {
             return Ok(());
         };
@@ -2802,4 +2946,16 @@ pub(crate) fn unwound_error(text: &str) -> BlokError {
     });
     let (code, node, message) = parsed.unwrap_or(("run_unwinding", "engine", text));
     BlokError::new(code, message, node, ErrorCategory::Internal).with_retryable(false)
+}
+
+/// A failed run that would replay placeholders: what it stored forgot its secrets.
+fn secrets_gone(run_id: &str) -> BlokError {
+    BlokError::new(
+        "run_input_redacted",
+        format!(
+            "Durable run \"{run_id}\" failed and what it stored no longer holds its secrets (ADR 0030), so it cannot be replayed. Send the request again."
+        ),
+        "engine",
+        ErrorCategory::Conflict,
+    )
 }

@@ -1,27 +1,37 @@
-//! OTLP/HTTP trace ingest (CLOUD-15): `POST /v1/traces` (and `/__blok/otlp/v1/traces`) takes
-//! the spans of outside (non-BLOK) services and keeps them by trace id next to the runs' own, so
-//! Studio draws one tree for a trace that leaves BLOK and comes back.
+//! OTLP/HTTP ingest (CLOUD-15, BLOK-275): `POST /v1/traces`, `/v1/logs` and `/v1/metrics` (and the
+//! same under `/__blok/otlp`) take the telemetry of outside (non-BLOK) services. Spans are kept by
+//! trace id next to the runs' own, so Studio draws one tree for a trace that leaves BLOK and comes
+//! back; log lines and metrics go to the stores the app keeps (`blokctl obs add logging|metrics
+//! --backend blok`), beside its own.
 //!
-//! JSON only (`application/json`, gzip allowed); protobuf gets 415, and the exporter is told to
-//! send JSON. A body is at most [`MAX_BODY`] once decompressed, a request keeps at most
-//! [`MAX_SPANS`] spans and reports the rest as rejected (OTLP partial success), and each span keeps
-//! at most [`MAX_ATTRIBUTES`] attributes of at most [`MAX_VALUE`] bytes each.
+//! JSON and protobuf, gzip allowed, answered in the encoding of the request. A body is at most
+//! [`MAX_BODY`] once decompressed; a request keeps at most [`MAX_SPANS`] spans, each with at most
+//! [`MAX_ATTRIBUTES`] attributes of at most [`MAX_VALUE`] bytes; what is not kept is reported as
+//! rejected (OTLP partial success).
 
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use axum::routing::post;
-use axum::{Json, Router};
 use blok_engine::{CODE_EXTERNAL_SPANS_UNSUPPORTED, ExternalSpan, TraceStore};
-use serde_json::{Map, Value, json};
+use blok_otlp::{Encoding, Signal, answer, any_value, decode};
+use serde_json::{Map, Value};
 
-/// The paths an exporter posts to: the standard one, and one under `/__blok` that no app route can
-/// take (`OTEL_EXPORTER_OTLP_ENDPOINT=https://app/__blok/otlp`).
-pub const INGEST_PATH: &str = "/v1/traces";
-pub const INGEST_PATH_BLOK: &str = "/__blok/otlp/v1/traces";
+use crate::studio_api::observability::{Backends, LogsBackend, MetricsBackend};
+
+/// The signals and the paths exporters post them to. Each is also under [`BLOK_PREFIX`].
+pub const PATHS: [(Signal, &str); 3] = [
+    (Signal::Traces, "/v1/traces"),
+    (Signal::Logs, "/v1/logs"),
+    (Signal::Metrics, "/v1/metrics"),
+];
+/// Where no app route can be (`OTEL_EXPORTER_OTLP_ENDPOINT=https://app/__blok/otlp`).
+pub const BLOK_PREFIX: &str = "/__blok/otlp";
 
 /// Largest body taken, after gzip.
 pub const MAX_BODY: usize = 4 * 1024 * 1024;
@@ -31,65 +41,141 @@ pub const MAX_ATTRIBUTES: usize = 32;
 /// Longest attribute value, service name or span name kept (longer ones are cut).
 pub const MAX_VALUE: usize = 1_024;
 
-/// The ingest routes, `mount_standard` adding `/v1/traces` beside the `/__blok` one.
-pub fn ingest_router(store: Arc<dyn TraceStore>, mount_standard: bool) -> Router {
-    let mut router = Router::new().route(INGEST_PATH_BLOK, post(ingest));
-    if mount_standard {
-        router = router.route(INGEST_PATH, post(ingest));
+/// Where each signal is kept; one with no store is refused.
+#[derive(Clone)]
+pub struct Sinks {
+    traces: Arc<dyn TraceStore>,
+    logs: Option<Arc<dyn LogsBackend>>,
+    metrics: Option<Arc<dyn MetricsBackend>>,
+}
+
+impl std::fmt::Debug for Sinks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Sinks")
+            .field("logs", &self.logs.is_some())
+            .field("metrics", &self.metrics.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Sinks {
+    pub fn new(traces: Arc<dyn TraceStore>, backends: &Backends) -> Self {
+        Self {
+            traces,
+            logs: backends.logs.clone(),
+            metrics: backends.metrics.clone(),
+        }
+    }
+
+    fn keeps(&self, signal: Signal) -> bool {
+        match signal {
+            Signal::Traces => true,
+            Signal::Logs => self.logs.is_some(),
+            Signal::Metrics => self.metrics.is_some(),
+        }
+    }
+}
+
+/// The ingest routes. A signal's standard path is mounted beside its `/__blok` one when the signal
+/// has a store and `standard` says no app route takes that path.
+pub fn ingest_router(sinks: &Sinks, standard: impl Fn(&str) -> bool) -> Router {
+    let mut router = Router::new();
+    for (signal, path) in PATHS {
+        let take = move |State(sinks): State<Sinks>, headers: HeaderMap, body: Bytes| async move {
+            ingest(signal, &sinks, &headers, &body).await
+        };
+        router = router.route(&format!("{BLOK_PREFIX}{path}"), post(take));
+        if sinks.keeps(signal) && standard(path) {
+            router = router.route(path, post(take));
+        }
     }
     router
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(tower_http::decompression::RequestDecompressionLayer::new())
-        .with_state(store)
+        .with_state(sinks.clone())
 }
 
-async fn ingest(
-    State(store): State<Arc<dyn TraceStore>>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> (StatusCode, Json<Value>) {
-    if !is_json(&headers) {
-        let message = "Send OTLP/HTTP JSON (Content-Type: application/json); protobuf is not taken \
-                       here: set OTEL_EXPORTER_OTLP_PROTOCOL=http/json.";
-        return refuse(StatusCode::UNSUPPORTED_MEDIA_TYPE, message);
-    }
-    let Ok(request) = serde_json::from_slice::<Value>(&body) else {
-        return refuse(StatusCode::BAD_REQUEST, "The body is not JSON.");
+/// What a store did with a request: how many items it did not keep, and why.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Taken {
+    pub rejected: u64,
+    pub why: String,
+}
+
+/// Why a request was not taken at all, as a status and a message.
+type Refusal = (StatusCode, String);
+
+async fn ingest(signal: Signal, sinks: &Sinks, headers: &HeaderMap, body: &[u8]) -> Response {
+    let kind = headers.get(header::CONTENT_TYPE);
+    let kind = kind.and_then(|v| v.to_str().ok()).unwrap_or_default();
+    let Some(encoding) = Encoding::of_content_type(kind) else {
+        let message = "Send OTLP/HTTP as application/json or application/x-protobuf.";
+        let status = StatusCode::UNSUPPORTED_MEDIA_TYPE;
+        return refuse(Encoding::Json, status, message);
     };
-    let parsed = parse_request(&request, now_ms());
-    if let Err(err) = store.save_external_spans(&parsed.spans).await {
+    let kept = match decode(signal, encoding, body) {
+        Ok(request) => keep(signal, sinks, request).await,
+        Err(err) => Err((StatusCode::BAD_REQUEST, err.to_string())),
+    };
+    match kept {
+        Ok(taken) => {
+            let body = answer(signal, encoding, taken.rejected, &taken.why);
+            ([(header::CONTENT_TYPE, encoding.content_type())], body).into_response()
+        }
+        Err((status, message)) => refuse(encoding, status, &message),
+    }
+}
+
+async fn keep(signal: Signal, sinks: &Sinks, request: Value) -> Result<Taken, Refusal> {
+    match signal {
+        Signal::Traces => keep_spans(sinks, &request).await,
+        Signal::Logs => {
+            let store = sinks.logs.clone().ok_or_else(|| no_store("logging"))?;
+            blocking(move || store.ingest_otlp(&request)).await
+        }
+        Signal::Metrics => {
+            let store = sinks.metrics.clone().ok_or_else(|| no_store("metrics"))?;
+            blocking(move || store.ingest_otlp(&request)).await
+        }
+    }
+}
+
+/// Exporters give a 501 up and retry a 503.
+fn no_store(module: &str) -> Refusal {
+    let message = format!("This app keeps none: run `blokctl obs add {module} --backend blok`.");
+    (StatusCode::NOT_IMPLEMENTED, message)
+}
+
+/// The stores write files: their calls run on the blocking pool.
+async fn blocking(
+    keep: impl FnOnce() -> Result<Taken, String> + Send + 'static,
+) -> Result<Taken, Refusal> {
+    let kept = tokio::task::spawn_blocking(keep).await;
+    kept.unwrap_or_else(|err| Err(err.to_string()))
+        .map_err(|why| (StatusCode::SERVICE_UNAVAILABLE, why))
+}
+
+async fn keep_spans(sinks: &Sinks, request: &Value) -> Result<Taken, Refusal> {
+    let parsed = parse_request(request, now_ms());
+    if let Err(err) = sinks.traces.save_external_spans(&parsed.spans).await {
         let status = if err.code == CODE_EXTERNAL_SPANS_UNSUPPORTED {
             StatusCode::NOT_IMPLEMENTED
         } else {
-            // OTLP exporters retry a 503.
             StatusCode::SERVICE_UNAVAILABLE
         };
-        return refuse(status, &err.message);
+        return Err((status, err.message));
     }
-    let answer = if parsed.rejected == 0 {
-        json!({})
-    } else {
-        json!({ "partialSuccess": {
-            "rejectedSpans": parsed.rejected.to_string(),
-            "errorMessage": parsed.why,
-        } })
-    };
-    (StatusCode::OK, Json(answer))
+    Ok(Taken {
+        rejected: parsed.rejected,
+        why: parsed.why,
+    })
 }
 
-fn is_json(headers: &HeaderMap) -> bool {
-    headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(';').next())
-        .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"))
-}
-
-fn refuse(status: StatusCode, message: &str) -> (StatusCode, Json<Value>) {
-    (
-        status,
-        Json(json!({ "code": status.as_u16(), "message": message })),
-    )
+/// An error as OTLP wants it: a `google.rpc.Status` in the encoding of the request.
+fn refuse(encoding: Encoding, status: StatusCode, message: &str) -> Response {
+    let body = blok_otlp::error(encoding, status.as_u16(), message);
+    let kind = [(header::CONTENT_TYPE, encoding.content_type())];
+    (status, kind, body).into_response()
 }
 
 fn now_ms() -> u64 {
@@ -224,28 +310,19 @@ fn attributes(holder: &Value, max: usize) -> Map<String, Value> {
         let Some(key) = attr.get("key").and_then(Value::as_str) else {
             continue;
         };
-        let value = attr.get("value").map_or(Value::Null, any_value);
+        let value = attr.get("value").map_or(Value::Null, short);
         out.insert(cut(key), value);
     }
     out
 }
 
-fn any_value(value: &Value) -> Value {
-    let field = |key: &str| value.get(key);
-    if let Some(s) = field("stringValue").and_then(Value::as_str) {
-        return Value::String(cut(s));
+/// An attribute's value: arrays and maps stay as their JSON text, cut like a string.
+fn short(value: &Value) -> Value {
+    match any_value(value) {
+        Value::String(s) => Value::String(cut(&s)),
+        list @ (Value::Array(_) | Value::Object(_)) => Value::String(cut(&list.to_string())),
+        scalar => scalar,
     }
-    if let Some(b) = field("boolValue").and_then(Value::as_bool) {
-        return Value::Bool(b);
-    }
-    if let Some(n) = field("intValue") {
-        return int(Some(n)).map_or(Value::Null, Value::from);
-    }
-    if let Some(n) = field("doubleValue").and_then(Value::as_f64) {
-        return Value::from(n);
-    }
-    // Arrays, maps and bytes: kept as their JSON text, cut like a string.
-    Value::String(cut(&value.to_string()))
 }
 
 /// `raw` cut to at most [`MAX_VALUE`] bytes, on a character boundary.
@@ -264,6 +341,8 @@ fn cut(raw: &str) -> String {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use serde_json::json;
+
     use super::*;
 
     fn span(trace: &str, id: &str, parent: &str) -> Value {
@@ -274,7 +353,9 @@ mod tests {
             "attributes": [
                 { "key": "http.route", "value": { "stringValue": "/stock" } },
                 { "key": "http.status_code", "value": { "intValue": "500" } },
-                { "key": "retry", "value": { "boolValue": true } }
+                { "key": "retry", "value": { "boolValue": true } },
+                { "key": "delta", "value": { "intValue": "-3" } },
+                { "key": "tags", "value": { "arrayValue": { "values": [{ "stringValue": "a" }] } } }
             ]
         })
     }
@@ -300,7 +381,8 @@ mod tests {
         assert_eq!(got.end_unix_nano - got.start_unix_nano, 500_000_000);
         assert_eq!(
             Value::Object(got.attributes.clone()),
-            json!({ "http.route": "/stock", "http.status_code": 500, "retry": true })
+            json!({ "http.route": "/stock", "http.status_code": 500, "retry": true, "delta": -3,
+                "tags": "[\"a\"]" })
         );
         assert_eq!(got.received_at_ms, 7);
     }

@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "AuthOauthRotateKeys",
+  "name": "auth/oauth-rotate-keys",
   "description": "Rotates the provider's signing key every 90 days without signing anyone out (a next key is published a day before it signs; the old one stays published until its tokens end). Runs daily; blokctl run workflows/auth/oauth-rotate-keys@1 --input '{\"force\": true}' starts a rotation now.",
   "version": "1.0.0",
   "trigger": {

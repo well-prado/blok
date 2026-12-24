@@ -1,5 +1,7 @@
 //! Static workflow and project checker (`PATTERN.md` + Wave 1 Auth, Connections, and Transaction gates).
 
+mod socket;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock};
 
@@ -20,6 +22,7 @@ use crate::ir::{
     parse_rfc3339_ms, tool_name,
 };
 use crate::schema::{JsonSchema, SchemaType, dig_json, json_kind_name, required_paths};
+pub use socket::{unfit_socket_connect, unfit_socket_event};
 
 static ROUTE_PARAM_RE: LazyLock<Regex> = LazyLock::new(|| {
     #[allow(clippy::expect_used)]
@@ -251,7 +254,9 @@ fn with_callers(workflows: &[(String, Workflow)], changed: &BTreeSet<String>) ->
     let mut found: BTreeSet<String> = workflows
         .iter()
         .filter(|(id, _)| changed.contains(id))
-        .map(|(id, _)| id.clone())
+        .flat_map(|(id, wf)| [Some(id), crate::http_lines::taker_of(wf)])
+        .flatten()
+        .cloned()
         .collect();
     let mut todo: Vec<&str> = changed.iter().map(String::as_str).collect();
     while let Some(id) = todo.pop() {
@@ -290,7 +295,9 @@ fn check_in_order(
         }
         for idx in ready {
             let (id, wf) = &workflows[idx];
-            let result = check_workflow(wf, &|target| match done.get(target) {
+            let mut checker = WorkflowChecker::new(wf);
+            (checker.given_auth, checker.given_by) = crate::http_lines::caller_of(workflows, id);
+            checker.run(&|target: &str| match done.get(target) {
                 Some(shape) => Some(NodeShape {
                     input: Some(shape.input.clone()),
                     output: shape.output.clone(),
@@ -301,6 +308,7 @@ fn check_in_order(
                 }),
                 None => node(target),
             });
+            let result = checker.finish();
             problems.extend(result.problems.iter().map(|p| format!("{id}: {p}")));
             done.insert(id.clone(), shape_of(result));
         }
@@ -518,6 +526,25 @@ struct WorkflowChecker<'a> {
     context: Vec<ConditionExpr>,
     /// Set while an object `result` is checked: its keys may read a skipped step.
     skip_ok: bool,
+    /// The sign-in of the route whose lines this workflow takes: it has no trigger of its own.
+    given_auth: AuthMode,
+    /// The route that sign-in is of.
+    given_by: Option<String>,
+}
+
+/// What is wrong with `auth.header`.
+fn header_problem(header: &str, verified: bool) -> Option<String> {
+    let taken = ["authorization", "cookie"];
+    let why = if !verified {
+        "carries a credential nothing checks: name the node in auth.verify"
+    } else if !crate::response::is_token(header) {
+        "is not a header name"
+    } else if taken.iter().any(|name| header.eq_ignore_ascii_case(name)) {
+        "is read already: without auth.header, auth.verify gets the Bearer token"
+    } else {
+        return None;
+    };
+    Some(format!("auth.header \"{header}\" {why}."))
 }
 
 impl<'a> WorkflowChecker<'a> {
@@ -547,6 +574,8 @@ impl<'a> WorkflowChecker<'a> {
             guards: BTreeMap::new(),
             context: Vec::new(),
             skip_ok: false,
+            given_auth: AuthMode::Public,
+            given_by: None,
         }
     }
 
@@ -664,6 +693,10 @@ impl<'a> WorkflowChecker<'a> {
                     "auth.access \"{rule}\" was not resolved, so nothing would check it. Load the project with blokctl, or apply its rules first (blok_domain::apply_access)."
                 ));
             }
+            if let Some(header) = &policy.header {
+                self.problems
+                    .extend(header_problem(header, policy.verify.is_some()));
+            }
             let Some(Verifier { node, connect }) = &policy.verify else {
                 continue;
             };
@@ -698,7 +731,7 @@ impl<'a> WorkflowChecker<'a> {
             .and_then(|t| t.mcp.as_ref())
             .and_then(|m| m.auth.as_ref())
             .map(|a| a.mode);
-        http_mode.or(mcp_mode).unwrap_or(AuthMode::Public)
+        http_mode.or(mcp_mode).unwrap_or(self.given_auth)
     }
 
     fn collect_names(&mut self, entries: &[Entry]) {
@@ -1433,8 +1466,12 @@ impl<'a> WorkflowChecker<'a> {
                 "{at}: {shown} uses \"ctx\", which is gone. Write ${{request.body.x}} or ${{step-name.field}}."
             ));
         } else if root == "auth" {
+            let whose = self.given_by.as_ref().map_or_else(
+                || "the trigger".to_owned(),
+                |route| format!("the route of {route}, whose lines it takes,"),
+            );
             self.problems.push(format!(
-                "{at}: {shown} reads \"auth\", but the trigger does not require authentication. Set auth.mode to \"required\"."
+                "{at}: {shown} reads \"auth\", but {whose} does not require authentication. Set auth.mode to \"required\"."
             ));
         } else if root == "prev" {
             self.problems.push(format!(
@@ -1672,6 +1709,12 @@ impl<'a> WorkflowChecker<'a> {
             );
         }
         self.check_page(response, visible);
+        if response.absent_as_null && response.page.is_some() {
+            self.problems.push(
+                "\"response\" has \"page\" and \"absentAsNull\": a page leaves out the props a visit did not ask for. Take \"absentAsNull\" out."
+                    .to_owned(),
+            );
+        }
         if let Some(wait) = &response.wait {
             self.check_if(wait, visible, "response wait");
         }

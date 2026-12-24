@@ -1,12 +1,13 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "AuthOauthDeviceAuthorization",
+  "name": "auth/oauth-device-authorization",
   "description": "Device authorization (RFC 8628) for a CLI or TV: answers device_code, user_code and the page where a signed-in person approves it (the oauth connection's devicePage, default /device). The device then polls /oauth/token.",
   "version": "1.0.0",
   "trigger": {
     "http": {
       "method": "POST",
       "path": "/oauth/device_authorization",
+      "body": { "type": "object", "properties": { "scope": { "type": ["string", "null"], "maxLength": 512 }, "client_id": { "type": ["string", "null"], "maxLength": 128 }, "client_secret": { "type": ["string", "null"], "maxLength": 256 } } },
       "rateLimit": {
         "limit": 20,
         "per": "1m",

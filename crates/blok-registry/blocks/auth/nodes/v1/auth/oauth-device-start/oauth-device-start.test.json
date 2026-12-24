@@ -1,5 +1,16 @@
 {
   "node": "auth/oauth-device-start@1",
+  "generate": {
+    "description": "Property inputs: a client that may use the device code, one that may not, and an unknown one.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["clientId"],
+    "properties": {
+      "clientId": { "enum": ["cli", "web", "nope"] },
+      "scope": { "enum": ["openid", "openid email", null] },
+      "ip": { "enum": ["10.0.0.1", "10.0.0.2", null] }
+    }
+  },
   "now": "2026-01-01T00:00:00Z",
   "connections": {
     "oauth": {

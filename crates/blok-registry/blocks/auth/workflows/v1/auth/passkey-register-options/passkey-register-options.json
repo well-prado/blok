@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "AuthPasskeyRegisterOptions",
+  "name": "auth/passkey-register-options",
   "description": "Passkey registration, step one, for the signed-in user: answers the options for navigator.credentials.create() with a single-use challenge (5 minutes). The relying party comes from BLOK_PUBLIC_WEBAUTHN_RP_ID (the site's domain) and BLOK_PUBLIC_WEBAUTHN_RP_NAME, never from the request (500 not_configured when unset).",
   "version": "1.0.0",
   "trigger": {

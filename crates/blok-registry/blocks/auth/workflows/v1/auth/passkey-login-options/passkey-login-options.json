@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "AuthPasskeyLoginOptions",
+  "name": "auth/passkey-login-options",
   "description": "Passkey sign-in, step one: caps requests (30 per IP in 10 minutes; 429 after) and answers the options for navigator.credentials.get() with a single-use challenge (5 minutes). It takes no e-mail, so it never says whether an account exists.",
   "version": "1.0.0",
   "trigger": {

@@ -82,7 +82,7 @@ pub async fn cmd_check_with(project_dir: &Path, db: Option<&str>) -> Result<Stri
     ))
 }
 
-/// What is wrong with blok.json `observability.metrics`, `budgets` and `realtime.authorize`.
+/// What is wrong with blok.json `observability.metrics`, `budgets` and `realtime`.
 fn config_problems(project_dir: &Path, loaded: &crate::project::LoadedProject) -> Vec<String> {
     let Ok(project) = BlokProjectConfig::load(project_dir) else {
         return Vec::new();
@@ -98,7 +98,39 @@ fn config_problems(project_dir: &Path, loaded: &crate::project::LoadedProject) -
         &project.realtime.authorize,
         &contracts,
     ));
+    let sockets = project.realtime.socketio.iter();
+    found.extend(sockets.flat_map(|io| socketio_problems(io, &contracts)));
     found
+}
+
+/// A Socket.IO endpoint (ADR 0066) that cannot be served, or whose nodes do not fit.
+fn socketio_problems(
+    io: &blok_server::SocketIoConfig,
+    contracts: &BTreeMap<String, NodeContract>,
+) -> Vec<String> {
+    type Unfit = fn(&blok_domain::NodeShape) -> Option<String>;
+    let why = |node: &String, unfit: Unfit| {
+        contracts.get(node).map_or_else(
+            || Some("is not a known node".to_owned()),
+            |contract| unfit(&blok_domain::NodeShape::from(contract)),
+        )
+    };
+    let mut found = io.problems();
+    for (name, namespace) in &io.namespaces {
+        if let Some(why) = why(&namespace.connect, blok_domain::unfit_socket_connect) {
+            let node = &namespace.connect;
+            found.push(format!("namespace \"{name}\" connect: \"{node}\" {why}"));
+        }
+        for (event, node) in &namespace.on {
+            if let Some(why) = why(node, blok_domain::unfit_socket_event) {
+                found.push(format!(
+                    "namespace \"{name}\" on \"{event}\": \"{node}\" {why}"
+                ));
+            }
+        }
+    }
+    let line = |why| format!("blok.json realtime.socketio {why}.");
+    found.into_iter().map(line).collect()
 }
 
 /// Channel rules (BLOK-233) that name no node, or one that cannot decide.

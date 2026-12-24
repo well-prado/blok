@@ -3,7 +3,8 @@
 //! another request 422, and one while the first still runs 409. Keys are scoped per route and per
 //! caller, and live in a shared store, so a restart or another replica answers the same way.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use async_trait::async_trait;
 use base64::Engine as _;
@@ -261,8 +262,12 @@ impl<'a> Once<'a> {
                 let ans = answer_of_run(self.binding, &run, self.request, self.options);
                 let failed = (run.status != RunStatus::Completed)
                     .then(|| error_of_text(run.error.as_deref()).code);
-                self.settle_or_free(&held, held_text, failed.as_deref(), &ans)
+                let settled = self
+                    .settle_or_free(&held, held_text, failed.as_deref(), &ans)
                     .await;
+                if settled {
+                    self.engine.forget_answer(&held.run_id).await;
+                }
                 replayed(ans)
             }
             Ok(None) if self.options.clock.now_ms() < held.at_ms + CLAIM_GRACE_MS => {
@@ -276,7 +281,9 @@ impl<'a> Once<'a> {
 
     /// Runs the workflow as the run `record` names, and keeps its answer once the run is over.
     async fn run(&self, record: &Record, text: &str) -> HttpAnswer {
+        let kept = Arc::new(AtomicBool::new(false));
         let call = CallOptions {
+            kept_secret: Some(Arc::clone(&kept)),
             auth: self.principal.cloned(),
             run_id: Some(record.run_id.clone()),
             run_key: Some(self.run_key.clone()),
@@ -290,7 +297,10 @@ impl<'a> Once<'a> {
         match outcome {
             Ok(out) => {
                 let ans = respond(self.binding.success, out, self.request, self.options);
-                self.settle(record, text, &ans).await;
+                let settled = self.settle(record, text, &ans).await;
+                if settled && kept.load(Ordering::Acquire) {
+                    self.engine.forget_answer(&record.run_id).await;
+                }
                 ans
             }
             Err(err) if err.code == CODE_LEASE_LOST || err.code == CODE_RUN_KEY_BUSY => {
@@ -312,6 +322,10 @@ impl<'a> Once<'a> {
                     .await;
                 } else {
                     self.after_error(record, text, &err.code, &ans).await;
+                    if kept.load(Ordering::Acquire) {
+                        // Only the error answers again, never the steps.
+                        self.engine.forget_answer(&record.run_id).await;
+                    }
                 }
                 ans
             }
@@ -321,7 +335,8 @@ impl<'a> Once<'a> {
     /// A failed run's answer is final; a run retried later keeps the key; nothing run frees it.
     async fn after_error(&self, record: &Record, text: &str, code: &str, ans: &HttpAnswer) {
         if self.options.runs.is_none() {
-            return self.settle_or_free(record, text, Some(code), ans).await;
+            self.settle_or_free(record, text, Some(code), ans).await;
+            return;
         }
         match self.run_of(&record.run_id).await {
             Ok(Some(run)) if is_open(run.status) => {}
@@ -340,11 +355,12 @@ impl<'a> Once<'a> {
         text: &str,
         code: Option<&str>,
         ans: &HttpAnswer,
-    ) {
+    ) -> bool {
         if code.is_some_and(|code| self.policy.retry_on.iter().any(|c| c == code)) {
-            return self.free(text).await;
+            self.free(text).await;
+            return false;
         }
-        self.settle(record, text, ans).await;
+        self.settle(record, text, ans).await
     }
 
     async fn free(&self, text: &str) {
@@ -353,7 +369,8 @@ impl<'a> Once<'a> {
         }
     }
 
-    async fn settle(&self, record: &Record, text: &str, ans: &HttpAnswer) {
+    /// Whether the key holds the answer now, so its run may forget it.
+    async fn settle(&self, record: &Record, text: &str, ans: &HttpAnswer) -> bool {
         let answer = Some(StoredAnswer::of(ans));
         self.store(
             Record {
@@ -363,22 +380,26 @@ impl<'a> Once<'a> {
             text,
             self.policy.ttl_ms,
         )
-        .await;
+        .await
     }
 
     /// Replaces the record `text` with `next`, kept `keep_ms` from now.
-    async fn store(&self, next: Record, text: &str, keep_ms: u64) {
+    async fn store(&self, next: Record, text: &str, keep_ms: u64) -> bool {
         let Ok(next_text) = serde_json::to_string(&next) else {
-            return;
+            return false;
         };
         let expires = self.options.clock.now_ms().saturating_add(keep_ms);
         // A failed write loses nothing: a retry finds the run over and settles the key then.
-        if let Err(err) = self
+        match self
             .keys
             .settle(&self.slot, text, &next_text, expires)
             .await
         {
-            self.log_store(&err);
+            Ok(settled) => settled,
+            Err(err) => {
+                self.log_store(&err);
+                false
+            }
         }
     }
 

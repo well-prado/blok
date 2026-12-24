@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "AuthOidcCallback",
+  "name": "auth/oidc-callback",
   "description": "The provider's redirect back (the oidc connection's redirectUri): trades the code, checks the id_token with jwt/verify@1 against the provider's keys (issuer, audience = clientId), maps it to a user (linked identity, verified e-mail, or a new passwordless user) and opens a session like every other sign-in, with the provider the sign-in started with. A user with two-factor on gets no session here: the answer is totpRequired true and a pendingToken (five minutes, five tries, single use) that POST /auth/mfa/verify trades, with the authenticator or a recovery code, for the session. Answers the session (or the hold), provider and returnTo.",
   "version": "1.0.0",
   "trigger": {

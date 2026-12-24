@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "FlagsEvaluate",
+  "name": "flags/evaluate",
   "description": "Answers a feature flag for the signed-in caller ({{ADAPTER}}). Pass the caller's teams and attributes from your own steps (never from the request) to match rules on them.",
   "version": "1.0.0",
   "trigger": {

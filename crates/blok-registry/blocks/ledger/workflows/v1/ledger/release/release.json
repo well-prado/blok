@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "LedgerRelease",
+  "name": "ledger/release",
   "description": "Releases an open hold: the reserved amount is available again, no money moves (admin).",
   "version": "1.0.0",
   "trigger": {

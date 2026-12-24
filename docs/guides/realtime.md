@@ -135,7 +135,8 @@ kill %1
 
 `realtime/publish@1` (`{ "channel": "page:${page.id}", "payload": { "changed": true } }`) sends to the channel's subscribers on
 every replica. In a `transaction` block the message leaves at the commit, and never when it rolls back. To stream rows as they
-change, with their history and the route's own access rules, use a [live route](live-routes.md).
+change, with their history and the route's own access rules, use a [live route](live-routes.md). A client that speaks only
+Socket.IO connects to an [endpoint of its own](socketio.md).
 
 ## Pitfalls
 

@@ -1,5 +1,18 @@
 {
   "node": "auth/oauth-device-approve@1",
+  "generate": {
+    "description": "Property inputs: the pending, late and unknown codes of the setup, each decision, from the same network and another.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["userCode", "subject", "decision"],
+    "properties": {
+      "userCode": { "enum": ["BBBB-BBBB", "cccc cccc", "DDDD-DDDD", "FFFF-FFFF", "ZZZZ-ZZZZ"] },
+      "subject": { "enum": ["usr_ana", null] },
+      "ip": { "enum": ["10.0.0.1", "10.9.9.9"] },
+      "decision": { "enum": ["approve", "deny", null] },
+      "confirmOtherNetwork": { "type": "boolean" }
+    }
+  },
   "now": "2026-01-01T00:00:00Z",
   "connections": {
     "oauth": {

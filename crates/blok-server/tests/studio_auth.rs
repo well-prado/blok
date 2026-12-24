@@ -360,10 +360,10 @@ async fn a_deploy_url_needs_the_bypass_while_production_stays_public() {
 }
 
 /// CLOUD-15: `serve` takes outside spans on `/v1/traces` only with `BLOK_OTLP_INGEST_TOKEN` or a
-/// `blok:studio` token; JSON (gzip too) only, and a body past 4 MiB is refused.
+/// `blok:studio` token, in JSON or protobuf (gzip too), and a body past 4 MiB is refused.
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
-async fn otlp_ingest_needs_its_token_or_an_operator_and_takes_json_only() {
+async fn otlp_ingest_needs_its_token_or_an_operator_and_takes_json_and_protobuf() {
     let store = Arc::new(MemoryStore::new());
     let (engine, shapes) = EngineBuilder::new().build().unwrap();
     let app = BlokServerBuilder::new(Arc::new(engine), vec![], shapes)
@@ -379,7 +379,7 @@ async fn otlp_ingest_needs_its_token_or_an_operator_and_takes_json_only() {
         .build()
         .unwrap()
         .into_router();
-    let trace = "4bf92f3577b34da6a3ce929d0e0e4736";
+    let trace = "4bf92f3577b34da6a3ce929d0e0e4737";
     let body = serde_json::json!({ "resourceSpans": [{ "scopeSpans": [{ "spans": [
         { "traceId": trace, "spanId": "00f067aa0ba902b7", "name": "hop", "kind": 2,
           "startTimeUnixNano": "1", "endTimeUnixNano": "2" }
@@ -419,15 +419,29 @@ async fn otlp_ingest_needs_its_token_or_an_operator_and_takes_json_only() {
         assert_eq!(status, expected, "{path} {token:?}");
     }
     let token = Some("Bearer ingest-me");
-    let protobuf = post(
-        "/v1/traces",
-        token,
-        "application/x-protobuf",
-        None,
-        plain.clone(),
-    )
-    .await;
-    assert_eq!(protobuf, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    let protobuf = "application/x-protobuf";
+    let official = include_bytes!("../../blok-otlp/tests/fixtures/traces.bin").to_vec();
+    for (kind, body, expected) in [
+        (protobuf, official, StatusCode::OK),
+        (protobuf, plain.clone(), StatusCode::BAD_REQUEST),
+        ("text/plain", plain, StatusCode::UNSUPPORTED_MEDIA_TYPE),
+    ] {
+        assert_eq!(
+            post("/v1/traces", token, kind, None, body).await,
+            expected,
+            "{kind}"
+        );
+    }
+    // An app that keeps no logs has no standard path for them, and says why on BLOK's own.
+    let logs = b"{}".to_vec();
+    assert_eq!(
+        post("/v1/logs", token, json, None, logs.clone()).await,
+        post("/v1/nothing", token, json, None, logs.clone()).await
+    );
+    assert_eq!(
+        post("/__blok/otlp/v1/logs", token, json, None, logs).await,
+        StatusCode::NOT_IMPLEMENTED
+    );
     let gzip = {
         use std::io::Write as _;
         let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());

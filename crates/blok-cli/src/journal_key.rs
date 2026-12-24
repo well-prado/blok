@@ -13,6 +13,11 @@ pub(crate) async fn sealed(store: SqlStore) -> Result<SqlStore, BlokError> {
     store.with_journal_seal(seal).await
 }
 
+/// Whether the environment holds a key for the journal.
+pub(crate) fn is_set() -> bool {
+    std::env::var(KEY).is_ok_and(|value| !value.trim().is_empty())
+}
+
 fn from_env(env: &dyn Fn(&str) -> Option<String>) -> Result<Option<JournalSeal>, BlokError> {
     let set = |name: &str| env(name).filter(|value| !value.trim().is_empty());
     let previous = set(PREVIOUS).unwrap_or_default();

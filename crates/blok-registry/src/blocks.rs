@@ -22,18 +22,18 @@ use crate::layer2::{BlockFile, BlockTemplate};
 /// Built-in modular block catalog (12 official blocks).
 pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
     vec![
-        auth_block_template("3.4.1"),
-        billing_block_template("3.0.0"),
-        notifications_block_template("4.0.0"),
-        storage_block_template("1.2.0"),
-        queue_block_template("2.2.0"),
-        mail_block_template("1.4.0"),
-        webhooks_block_template("3.1.0"),
-        teams_block_template("3.0.0"),
-        ledger_block_template("1.1.0"),
-        audit_block_template("1.1.0"),
-        flags_block_template("1.0.0"),
-        privacy_block_template("1.1.0"),
+        auth_block_template("3.4.2"),
+        billing_block_template("3.0.1"),
+        notifications_block_template("4.0.1"),
+        storage_block_template("1.2.1"),
+        queue_block_template("2.2.1"),
+        mail_block_template("1.4.1"),
+        webhooks_block_template("3.1.1"),
+        teams_block_template("3.0.1"),
+        ledger_block_template("1.1.1"),
+        audit_block_template("1.1.1"),
+        flags_block_template("1.0.1"),
+        privacy_block_template("1.1.1"),
     ]
 }
 
@@ -954,11 +954,11 @@ const AUTH_PROFILE_CONTRACT: &str = r#"{
 
 const AUTH_LOGIN_WORKFLOW: &str = r#"{
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "AuthLogin",
+  "name": "auth/login",
   "description": "Signs in a user using the {{ADAPTER}} auth block.",
   "version": "1.0.0",
   "trigger": {
-    "http": { "method": "POST", "path": "/auth/login", "status": 200, "rateLimit": { "limit": 10, "per": "1m", "by": "ip" }, "errors": { "invalid_credentials": 401 } }
+    "http": { "method": "POST", "path": "/auth/login", "body": { "type": "object", "properties": { "email": { "type": "string", "format": "email" }, "password": { "type": "string" }, "totpCode": { "type": ["string", "null"] } }, "required": ["email", "password"] }, "status": 200, "rateLimit": { "limit": 10, "per": "1m", "by": "ip" }, "errors": { "invalid_credentials": 401 } }
   },
   "steps": [
     {
@@ -977,11 +977,11 @@ const AUTH_LOGIN_WORKFLOW: &str = r#"{
 
 const AUTH_REFRESH_WORKFLOW: &str = r#"{
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "AuthRefresh",
+  "name": "auth/refresh",
   "description": "Renews a session: a new access token and a new refresh token ({{ADAPTER}}).",
   "version": "1.0.0",
   "trigger": {
-    "http": { "method": "POST", "path": "/auth/refresh", "status": 200, "rateLimit": { "limit": 10, "per": "1m", "by": "ip" }, "errors": { "invalid_refresh_token": 401 } }
+    "http": { "method": "POST", "path": "/auth/refresh", "body": { "type": "object", "properties": { "refreshToken": { "type": "string" } }, "required": ["refreshToken"] }, "status": 200, "rateLimit": { "limit": 10, "per": "1m", "by": "ip" }, "errors": { "invalid_refresh_token": 401 } }
   },
   "steps": [
     {
@@ -996,7 +996,7 @@ const AUTH_REFRESH_WORKFLOW: &str = r#"{
 
 const AUTH_ME_WORKFLOW: &str = r#"{
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "AuthMe",
+  "name": "auth/me",
   "description": "Returns the currently authenticated principal ({{ADAPTER}}).",
   "version": "1.0.0",
   "trigger": {
@@ -1035,13 +1035,14 @@ const BILLING_INVOICE_CONTRACT: &str = r#"{
 
 const BILLING_CHECKOUT_WORKFLOW: &str = r#"{
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "BillingCheckout",
+  "name": "billing/checkout",
   "description": "Records an invoice using the {{ADAPTER}} billing block.",
   "version": "1.0.0",
   "trigger": {
     "http": {
       "method": "POST",
       "path": "/billing/checkout",
+      "body": { "type": "object", "properties": { "amount": { "type": "integer" } }, "required": ["amount"] },
       "status": 201,
       "auth": { "mode": "required" },
       "errors": { "invalid_input": 400 }
@@ -1080,10 +1081,10 @@ const NOTIF_DISPATCH_CONTRACT: &str = r#"{
 
 const NOTIF_SEND_WORKFLOW: &str = r#"{
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "NotificationsSend",
+  "name": "notifications/send",
   "description": "Sends a notification ({{ADAPTER}}).",
   "version": "1.0.0",
-  "trigger": { "http": { "method": "POST", "path": "/notifications/send", "status": 202, "errors": { "invalid_input": 400 }, "auth": { "mode": "required", "roles": ["admin"] } } },
+  "trigger": { "http": { "method": "POST", "path": "/notifications/send", "body": { "type": "object", "properties": { "recipient": { "type": "string" }, "message": { "type": "string" } }, "required": ["recipient", "message"] }, "status": 202, "errors": { "invalid_input": 400 }, "auth": { "mode": "required", "roles": ["admin"] } } },
   "steps": [
     {
       "name": "send",
@@ -1117,13 +1118,14 @@ const QUEUE_ENQUEUE_CONTRACT: &str = r#"{
 
 const QUEUE_ENQUEUE_WORKFLOW: &str = r#"{
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "QueueEnqueue",
+  "name": "queue/enqueue",
   "description": "Pushes a background job to a named queue ({{ADAPTER}}).",
   "version": "1.0.0",
   "trigger": {
     "http": {
       "method": "POST",
       "path": "/queues/:queue/jobs",
+      "body": { "description": "The payload of the job: any JSON." },
       "status": 202,
       "auth": { "mode": "required", "roles": ["admin"] },
       "idempotency": { "required": true },
@@ -1175,13 +1177,14 @@ const MAIL_SEND_CONTRACT: &str = r#"{
 
 const MAIL_SEND_WORKFLOW: &str = r#"{
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "MailSend",
+  "name": "mail/send",
   "description": "Sends a transactional email ({{ADAPTER}}).",
   "version": "1.0.0",
   "trigger": {
     "http": {
       "method": "POST",
       "path": "/mail/send",
+      "body": { "type": "object", "properties": { "to": { "type": "string" }, "template": { "type": "string" }, "subject": { "type": "string" }, "html": { "type": "string" }, "text": { "type": "string" }, "replyTo": { "type": "string" } }, "required": ["to", "template", "subject"] },
       "status": 202,
       "auth": { "mode": "required", "roles": ["admin"] },
       "errors": { "invalid_input": 400, "mail_not_configured": 503 }
@@ -1237,10 +1240,10 @@ const WEBHOOK_DELIVER_CONTRACT: &str = r#"{
 
 const WEBHOOK_DELIVER_WORKFLOW: &str = r#"{
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "WebhooksDeliver",
+  "name": "webhooks/deliver",
   "description": "Delivers a signed outbound webhook ({{ADAPTER}}).",
   "version": "1.0.0",
-  "trigger": { "http": { "method": "POST", "path": "/webhooks/deliver", "status": 200, "errors": { "invalid_input": 400 }, "auth": { "mode": "required", "roles": ["admin"] } } },
+  "trigger": { "http": { "method": "POST", "path": "/webhooks/deliver", "body": { "type": "object", "properties": { "url": { "type": "string" }, "event": { "type": "string" }, "payload": {} }, "required": ["url", "event", "payload"] }, "status": 200, "errors": { "invalid_input": 400 }, "auth": { "mode": "required", "roles": ["admin"] } } },
   "steps": [
     {
       "name": "deliver",
@@ -1278,13 +1281,14 @@ const TEAMS_CREATE_CONTRACT: &str = r#"{
 
 const TEAMS_CREATE_WORKFLOW: &str = r#"{
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "TeamsCreate",
+  "name": "teams/create",
   "description": "Creates a team for the authenticated user ({{ADAPTER}}).",
   "version": "1.0.0",
   "trigger": {
     "http": {
       "method": "POST",
       "path": "/teams",
+      "body": { "type": "object", "properties": { "name": { "type": "string", "pattern": "\\S" } }, "required": ["name"] },
       "status": 201,
       "auth": { "mode": "required" },
       "errors": { "invalid_input": 400 }
@@ -1751,7 +1755,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("migrations")).unwrap();
         std::fs::write(dir.join("migrations/0001_app.sql"), "SELECT 1;\n").unwrap();
         let current = find_builtin_block("@blok/notifications").unwrap();
-        assert_eq!(current.version, "4.0.0");
+        assert_eq!(current.version, "4.0.1");
         let mut v3 = current.clone();
         v3.version = "3.0.0".to_owned();
         v3.files.retain(|f| V3.contains(&f.relative_path.as_str()));
@@ -1809,7 +1813,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("migrations")).unwrap();
         std::fs::write(dir.join("migrations/0003_orders.sql"), "SELECT 1;").unwrap();
         let ledger = find_builtin_block("@blok/ledger").unwrap();
-        assert_eq!(ledger.version, "1.1.0");
+        assert_eq!(ledger.version, "1.1.1");
         let report = add_block(&dir, &ledger, "sql", false).unwrap();
         assert!(
             report
@@ -1908,7 +1912,7 @@ mod tests {
         )
         .unwrap();
         let flags = find_builtin_block("@blok/flags").unwrap();
-        assert_eq!(flags.version, "1.0.0");
+        assert_eq!(flags.version, "1.0.1");
         for adapter in &flags.supported_adapters {
             for (path, content) in rendered(&flags, adapter, ".mjs") {
                 let upper = content.to_uppercase();
@@ -1995,7 +1999,7 @@ mod tests {
         assert!(!report.added.iter().any(|p| p.contains("request-code")));
         assert_eq!(
             (report.from_version.as_str(), report.to_version.as_str()),
-            ("1.0.0", "3.4.1")
+            ("1.0.0", "3.4.2")
         );
         assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
         let merged = std::fs::read_to_string(&login).unwrap();
@@ -2022,7 +2026,7 @@ mod tests {
         )
         .unwrap();
         let audit = find_builtin_block("@blok/audit").unwrap();
-        assert_eq!(audit.version, "1.1.0");
+        assert_eq!(audit.version, "1.1.1");
         let audit = crate::with_features(&audit, "sql", &["ship".to_owned()]).unwrap();
         let report = add_block(&dir, &audit, "sql", false).unwrap();
         let written = &report.written_files;
@@ -2076,7 +2080,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("migrations")).unwrap();
         std::fs::write(dir.join("migrations/0001_users.sql"), "SELECT 1;").unwrap();
         let privacy = find_builtin_block("@blok/privacy").unwrap();
-        assert_eq!(privacy.version, "1.1.0");
+        assert_eq!(privacy.version, "1.1.1");
         let report = add_block(&dir, &privacy, "sql", false).unwrap();
         let path = "migrations/0002_blok_privacy.sql";
         assert!(

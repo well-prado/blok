@@ -12,7 +12,9 @@ use blok_agent::sandbox::{
     Metadata, PodmanSandboxes, Sandboxes, Store, load_firewall, write_back_early,
 };
 use blok_cloud_core::sandbox::{SandboxReason, SandboxReport, SandboxSpec, SandboxState};
-use blok_cloud_core::sandbox::{SandboxTarget, sandbox_address, sandbox_gateway};
+use blok_cloud_core::sandbox::{
+    SandboxTarget, sandbox_address, sandbox_gateway, sandbox_interface,
+};
 
 #[path = "common/sandboxes.rs"]
 mod control;
@@ -163,6 +165,7 @@ async fn someone_elses_code_is_closed_in_and_comes_back() {
 
     let mut counter = node("counter", COUNTER, &[]);
     counter.metadata.insert("RUN".into(), "first".into());
+    leave_a_bridge(0);
     bed.want(counter);
     bed.until("counter", SandboxState::Running).await;
     tokio::time::sleep(Duration::from_millis(1_500)).await;
@@ -195,6 +198,21 @@ async fn someone_elses_code_is_closed_in_and_comes_back() {
     ends(&mut bed).await;
     comes_back(&mut bed).await;
     leaves_nothing(&mut bed).await;
+}
+
+/// What a sandbox that did not go cleanly may leave: the bridge of its slot, up and with its address.
+fn leave_a_bridge(slot: u16) {
+    let (name, address) = (sandbox_interface(slot), sandbox_gateway(slot));
+    for args in [
+        format!("link add {name} type bridge"),
+        format!("address add {address}/30 dev {name}"),
+        format!("link set {name} up"),
+        "link add blktest0 type veth peer name blktest1".into(),
+        format!("link set blktest0 master {name}"),
+    ] {
+        let done = Command::new("ip").args(args.split(' ')).status().unwrap();
+        assert!(done.success(), "ip {args}");
+    }
 }
 
 /// The limits, and every way to end but by itself.
@@ -278,5 +296,13 @@ async fn leaves_nothing(bed: &mut Bed) {
         assert!(!names.lines().any(|n| n == id), "{id} in {names}");
         assert!(!networks.lines().any(|n| n == id), "{id} in {networks}");
         assert!(!bed.folder.path().join("sandboxes").join(id).exists());
+    }
+    for link in std::fs::read_dir("/sys/class/net").unwrap() {
+        let link = link.unwrap().file_name();
+        let name = link.to_string_lossy();
+        assert!(
+            !name.starts_with("blksb") && !name.starts_with("blktest"),
+            "{name}"
+        );
     }
 }

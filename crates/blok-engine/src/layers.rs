@@ -389,7 +389,7 @@ impl JournalLayer {
     pub fn new(journal: Arc<dyn RunJournal>) -> Self {
         let patience = std::time::Duration::from_millis(RUN_LEASE_MS);
         Self::deferred(
-            Arc::new(DeferredJournal::new(journal, patience)),
+            Arc::new(DeferredJournal::new(journal, patience, Arc::default())),
             Arc::new(SystemClock),
         )
     }
@@ -487,6 +487,10 @@ impl StepLayer for JournalLayer {
         let effect_free = contract.kind == UnitKind::Node && !contract.changes_state();
         if !effect_free && let Some(stopped) = &req.options.unwinding {
             return Err(fail(crate::engine::unwound_error(stopped)));
+        }
+        if contract.id == crate::nodes::start::ID {
+            // What the child answers is this run's to forget, whenever it comes.
+            self.journal.note_secret(&fence.run_id);
         }
         if !effect_free {
             req.options.step_starts = self

@@ -31,6 +31,9 @@ const FREE_DISK: (u64, u64) = (25, 15);
 /// How often a running sandbox's process is looked at: one read of `/proc`.
 const LOOK_EVERY: Duration = Duration::from_millis(100);
 
+/// How often the network of one sandbox is asked for while others come and go.
+const NETWORK_TRIES: u32 = 10;
+
 /// Podman with gVisor, and the folders of [`Store`].
 #[derive(Debug, Clone)]
 pub struct PodmanSandboxes {
@@ -179,11 +182,19 @@ impl PodmanSandboxes {
 
     async fn create_network(&self, id: &str, slot: u16) -> Result<()> {
         let (interface, subnet) = (sandbox_interface(slot), sandbox_subnet(slot));
+        // The slot is nobody's, so a bridge still there was left by one that did not go cleanly. Podman
+        // would refuse its subnet, for this sandbox and every later one of the slot.
+        remove_bridge(id, &interface).await?;
         let create = ["podman", "network", "create", "--disable-dns"];
         let named = ["--interface-name", &interface, "--subnet", &subnet, id];
-        run(&[&create[..], &["--opt", "isolate=true"], &named].concat())
-            .await
-            .map(drop)
+        let create = [&create[..], &["--opt", "isolate=true"], &named].concat();
+        let mut tries = 1;
+        loop {
+            match run(&create).await {
+                Err(e) if tries < NETWORK_TRIES && interfaces_moved(&e.to_string()) => tries += 1,
+                done => return done.map(drop),
+            }
+        }
     }
 
     async fn launch(&self, spec: &SandboxSpec, slot: u16, secrets: &SandboxSecrets) -> Result<()> {
@@ -245,6 +256,28 @@ async fn podman(home: &Path, args: &[&str]) -> Result<()> {
     Err(AgentError::Runtime(last.chars().take(500).collect()))
 }
 
+/// Podman lists the host's interfaces and then their addresses, and gives up, having made nothing, when an
+/// interface of another sandbox appeared in between.
+fn interfaces_moved(error: &str) -> bool {
+    error.contains("no such network interface")
+}
+
+/// Deletes the bridge of a sandbox that is gone, with what is plugged into it, when it is still there.
+async fn remove_bridge(id: &str, bridge: &str) -> Result<()> {
+    let at = Path::new("/sys/class/net").join(bridge);
+    if !bridge.starts_with("blksb") || !at.exists() {
+        return Ok(());
+    }
+    note(&format!(
+        "sandbox {id}: {bridge} was left behind, removing it"
+    ));
+    for port in std::fs::read_dir(at.join("brif"))? {
+        let port = port?.file_name();
+        run(&["ip", "link", "delete", &port.to_string_lossy()]).await?;
+    }
+    run(&["ip", "link", "delete", bridge]).await.map(drop)
+}
+
 /// Deletes a file when it goes out of scope, however that comes.
 struct RemoveFile<'a>(&'a Path);
 
@@ -265,10 +298,15 @@ fn free_percent(path: &Path) -> u64 {
 /// Whether a registry says the image is not there, or not for this login.
 fn no_such_image(error: &str) -> bool {
     let error = error.to_ascii_lowercase();
+    // The host's own way out, which says nothing of the image.
+    if error.contains("proxy authentication required") {
+        return false;
+    }
     [
         "manifest unknown",
         "not found",
         "unauthorized",
+        "authentication required",
         "denied",
         "name unknown",
         "invalid reference",
@@ -400,7 +438,10 @@ impl SandboxHost for PodmanSandboxes {
         if !known {
             remove_dir(&home)?;
         }
-        if run(&["podman", "network", "exists", id]).await.is_ok() {
+        let interface = "--format={{.NetworkInterface}}";
+        if let Ok(interface) = run(&["podman", "network", "inspect", interface, id]).await {
+            // Podman removes a container even when it could not take its network down.
+            remove_bridge(id, interface.trim()).await?;
             run(&["podman", "network", "rm", id]).await?;
         }
         Ok(())
@@ -477,9 +518,23 @@ mod tests {
     }
 
     #[test]
+    fn tells_when_other_sandboxes_were_in_the_way() {
+        assert!(interfaces_moved(
+            "podman network create sbx_1 exited with exit status: 125: Error: route ip+net: no such network interface"
+        ));
+        assert!(!interfaces_moved(
+            "Error: subnet 10.92.0.0/30 is already used on the host or by another config"
+        ));
+    }
+
+    #[test]
     fn tells_a_missing_image_from_an_outage() {
         assert!(no_such_image("reading manifest 1 in r/x: manifest unknown"));
         assert!(no_such_image("unauthorized: authentication required"));
+        assert!(no_such_image(
+            "Error: initializing source docker://r/x:1: authentication required"
+        ));
+        assert!(!no_such_image("Proxy Authentication Required"));
         assert!(!no_such_image("dial tcp: i/o timeout"));
     }
 }

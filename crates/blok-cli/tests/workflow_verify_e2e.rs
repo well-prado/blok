@@ -158,3 +158,58 @@ async fn check_refuses_a_channel_rule_that_cannot_decide() {
     }
     std::fs::remove_dir_all(&root).ok();
 }
+
+#[tokio::test]
+async fn check_refuses_a_socketio_endpoint_it_cannot_serve() {
+    let root = fresh_dir("sockets");
+    cli(&root, &["init", "jobs", "--runtimes", "runtime.nodejs"])
+        .await
+        .unwrap();
+    let dir = root.join("jobs");
+    let answering = |id: &str, effects: &[&str], output: Value| {
+        let mut doc = contract(id, effects, &["no_job"]);
+        doc["input"] = json!({ "type": "object" });
+        doc["output"] =
+            json!({ "type": "object", "additionalProperties": false, "properties": output });
+        doc
+    };
+    let names = json!({ "type": "array", "items": { "type": "string" } });
+    let session = json!({ "session": { "type": "object" } });
+    let follow = json!({ "join": names, "ack": {} });
+    node(
+        &dir,
+        "connect",
+        &answering("jobs/connect@1", &["db.read"], session.clone()),
+    );
+    node(
+        &dir,
+        "follow",
+        &answering("jobs/follow@1", &["db.read"], follow),
+    );
+    node(
+        &dir,
+        "writes",
+        &answering("jobs/writes@1", &["db"], session),
+    );
+
+    let endpoint = |namespaces: Value| json!({ "socketio": { "namespaces": namespaces } });
+    let good = json!({ "/w": { "connect": "jobs/connect@1", "channels": ["job:"],
+        "on": { "follow": "jobs/follow@1" } } });
+    set_blok_json(&dir, "realtime", endpoint(good));
+    cli(&dir, &["check"]).await.unwrap();
+
+    let bad = json!({ "w": { "connect": "jobs/writes@1", "channels": [""],
+        "on": { "follow": "jobs/connect@1", "leave": "jobs/none@1" } } });
+    set_blok_json(&dir, "realtime", endpoint(bad));
+    let refused = cli(&dir, &["check"]).await.unwrap_err().message;
+    for why in [
+        "namespace \"w\" must begin with \"/\"",
+        "\"channels\" lists how a channel begins",
+        "connect: \"jobs/writes@1\" declares the effect \"db\"; a socket node may only read",
+        "on \"follow\": \"jobs/connect@1\" returns \"session\", which nothing reads",
+        "on \"leave\": \"jobs/none@1\" is not a known node",
+    ] {
+        assert!(refused.contains(why), "{why}: {refused}");
+    }
+    std::fs::remove_dir_all(&root).ok();
+}

@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "NotificationsNotify",
+  "name": "notifications/notify",
   "description": "Sends one notification to one user through the channels they accepted for its type ({{ADAPTER}}): notifications/send@1 records it (in-app lands in their inbox) and each accepted channel with an address goes to workflows/notifications/deliver-<channel>@1, where the app sends it with its provider. Admins only over HTTP; call it from your own workflows as a step (`\"node\": \"workflows/notifications/notify@1\"`), with the addresses (`to`) your own steps looked up. The same idempotencyKey (or, as a step, the same step of the same run) sends once. The http_* and not_pending/not_found statuses are there for the send and record steps the app adds to the deliver workflows (http/request@1 and notifications/record-delivery@1); a provider node of another kind adds its own codes here.",
   "version": "1.0.0",
   "trigger": {

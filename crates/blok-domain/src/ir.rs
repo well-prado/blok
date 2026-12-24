@@ -545,6 +545,16 @@ pub struct Workflow {
     pub response: Option<HttpResponse>,
 }
 
+impl Workflow {
+    /// The request headers its triggers take a credential in (`auth.header`).
+    pub fn credential_headers(&self) -> impl Iterator<Item = &String> {
+        let trigger = self.trigger.as_ref();
+        let http = trigger.and_then(|t| t.http.as_ref()?.auth.as_ref()?.header.as_ref());
+        let mcp = trigger.and_then(|t| t.mcp.as_ref()?.auth.as_ref()?.header.as_ref());
+        http.into_iter().chain(mcp)
+    }
+}
+
 /// Derives the canonical workflow unit id: `workflows/<file-name>@<major>`.
 pub fn workflow_id(file_stem: &str, workflow: &Workflow) -> String {
     let major = workflow

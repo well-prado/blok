@@ -1,12 +1,13 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "BillingCheckout",
+  "name": "billing/checkout",
   "description": "Records an invoice using the {{ADAPTER}} billing block.",
   "version": "1.0.0",
   "trigger": {
     "http": {
       "method": "POST",
       "path": "/billing/checkout",
+      "body": { "type": "object", "properties": { "amount": { "type": "integer" } }, "required": ["amount"] },
       "status": 201,
       "auth": { "mode": "required" },
       "errors": { "invalid_input": 400 }

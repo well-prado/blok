@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "AuthOauthDiscovery",
+  "name": "auth/oauth-discovery",
   "description": "OpenID Connect discovery of this app as a provider (@blok/auth --with provider): every endpoint under the oauth connection's issuer.",
   "version": "1.0.0",
   "trigger": {

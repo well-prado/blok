@@ -11,6 +11,68 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.29] — 2026-12-24
+
+Traces, logs and metrics of outside services come in as OpenTelemetry sends them, an API key may have a header of its own, and the
+official blocks pass every check BLOK has.
+
+### Added
+
+- **OpenTelemetry's three signals, in JSON and protobuf (BLOK-275).** `POST /v1/traces`, `/v1/logs` and `/v1/metrics` (and the same
+  under `/__blok/otlp`) take what the official exporters send, up to 4 MiB, and answer in the same encoding. Traces took JSON only,
+  and the other two had no route. Lines and series go to the stores of `obs add logging|metrics --backend blok`, beside the app's
+  own, and Studio shows them. An app's own route on one of these paths keeps it.
+  Guide: [Own observability](docs/guides/own-observability.md#telemetry-of-your-other-services).
+- **`otlp/decode@1`** reads such a request into flat records, one per span, log line or data point, and gives the answer the
+  exporter expects: for an app that takes the telemetry of its own users (BLOK-275).
+- **`auth.header` takes the key from a header of its own (BLOK-303).** `"auth": { "mode": "required", "verify": "keys/verify@1",
+  "header": "x-api-key" }` on an http route or MCP tool. A request that carries it signs in by it alone, one without it as
+  usual. No run, log or Studio page shows its value, and OpenAPI declares it.
+- The sign-in page of a page app (`inertia.login`) gets the path the visitor asked for as `?returnTo=`, and the blueprints'
+  sign-in goes back to it (BLOK-282). Guide: [Sign-in](docs/guides/auth.md#back-to-the-page-they-asked-for).
+- **Socket.IO clients (BLOK-274, ADR 0066).** blok.json `"realtime": { "socketio": { "namespaces": { "/workers": { "connect":
+  "workers/connect@1", "channels": ["job:"], "on": { "job:follow": "jobs/follow@1" } } } } }`: a node lets a client in, a node per
+  event says which channels it joins, and what `realtime/publish@1` sends there reaches it as an event, on every replica. For clients
+  that speak nothing else, over WebSocket only. Guide: [Answer Socket.IO clients](docs/guides/socketio.md).
+- `"response": { "absentAsNull": true }` answers null for a key of `result` that reads nothing, for a client that wants every key (BLOK-283).
+- A test file's `setup` statement takes `"on": "sqlite"` or `"postgres"`, for one the other database refuses, like a trigger (BLOK-284).
+
+### Security
+
+- **An ended run no longer keeps its secrets in the database (BLOK-310).** Its output, step outputs, undos and signals lose the values
+  under hidden names (`password`, `token`, ..., blok.json `"redact"`), as its input already did. They stayed until retention, 30 days
+  later. Runs that ended before the upgrade keep theirs until then. `serve` without `BLOK_JOURNAL_KEY` says once when a run stores
+  one in clear while it is open.
+- The session cookie a route sets (`Set-Cookie` in its run's stored answer) is hidden from Studio and logs, and leaves the database with
+  the rest (BLOK-310).
+
+### Fixed
+
+- A host of sandboxes goes on when Podman left a sandbox's network behind (CLOUD-339), and asks again when Podman gives up on
+  a network while many start at once (CLOUD-346).
+- The official blocks, the blueprints and the starter pass BLOK's own checks: `doctor --workflows`, and `test --properties` on SQLite and
+  on Postgres (BLOK-284). Their workflows are named after their path, and every write declares its `body`. CI checks all of them.
+- On Postgres, a query with a write inside its `WITH` returns `jsonb`, `timestamptz` and the other columns the driver
+  refuses. It failed at run time (BLOK-280).
+- `blokctl dev` types `.blok/pages.d.ts` from the database it runs on, as `check` does. It wrote every query's rows as
+  `unknown` (BLOK-285).
+- `check` lets a workflow that takes a route's `lines` read `${auth.*}` when every route that hands it lines requires a sign-in (BLOK-304).
+- `doctor --workflows` no longer asks for a `body` schema on a route that takes `lines`, which may not have one (BLOK-307).
+- An app route takes a body sent with `Content-Encoding: gzip`, expanded as it arrives, with `maxBodyBytes` counted on what it
+  holds. It read the compressed bytes and answered 400 (BLOK-312).
+- An outside span's negative integer attribute was kept as null (BLOK-275).
+
+### Upgrade
+
+- A node that reads another run's stored output or steps from BLOK's tables gets `"[REDACTED]"` under hidden names once that run has
+  ended. A failed run whose steps held one cannot be replayed by hand (`run_input_redacted`): send the request again. A dead
+  letter can be put back as before.
+- Set `BLOK_JOURNAL_KEY` (`openssl rand -base64 32`) if `serve` logs `journal_unsealed`.
+- A page app whose sign-in route (`inertia.login`) has a closed `"query"` schema (`"additionalProperties": false`) must add
+  `returnTo` to it, or the redirect there answers 400.
+- After `blokctl upgrade`, the blocks' routes that take a body (`/auth/login`, `/auth/refresh`, `/teams`, `/billing/checkout`, `/mail/send`, ...) refuse one with a
+  field missing or of another type with 422 `invalid_request` and the `fields`, where some answered 400 `invalid_input`.
+
 ## [3.0.0-beta.28] — 2026-12-24
 
 Many customers share one queue fairly, a route answers as things happen, and queueing work no longer waits for other commits. Host migrations 22 and 23.
@@ -2578,7 +2640,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.28...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.29...HEAD
+[3.0.0-beta.29]: https://github.com/well-prado/blok/compare/v3.0.0-beta.28...v3.0.0-beta.29
 [3.0.0-beta.28]: https://github.com/well-prado/blok/compare/v3.0.0-beta.27...v3.0.0-beta.28
 [3.0.0-beta.27]: https://github.com/well-prado/blok/compare/v3.0.0-beta.26...v3.0.0-beta.27
 [3.0.0-beta.26]: https://github.com/well-prado/blok/compare/v3.0.0-beta.25...v3.0.0-beta.26

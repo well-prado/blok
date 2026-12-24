@@ -20,11 +20,11 @@ pub mod signature;
 mod webhook_once;
 
 pub use cors::preflight;
-pub use credential::{CredentialError, verify_credential};
+pub use credential::{CredentialError, header_credential, verify_credential};
 pub use handler::{
     AnswerOptions, Authenticator, HeaderValue, HttpAnswer, HttpBinding, HttpRequest, answer,
-    build_request_payload, cross_site_cookie_use, cross_site_cookie_write, finish, http_binding,
-    parse_cookie_header, validate_auth_bindings,
+    build_request_payload, cross_site, cross_site_cookie_use, cross_site_cookie_write, finish,
+    http_binding, parse_cookie_header, validate_auth_bindings,
 };
 pub use idempotency::{
     IdempotencyKeys, IdempotencyPolicy, KeySlot, REPLAYED_HEADER, validate_idempotency_bindings,

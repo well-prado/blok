@@ -154,6 +154,7 @@ export default function Error({ status, message, login }: Props) {
 const HOME_WORKFLOW: &str = r#"{
   "$schema": "../../../.blok/project-workflow.schema.json",
   "name": "home",
+  "description": "Shows the home page.",
   "version": "1.0.0",
   "trigger": { "http": { "method": "GET", "path": "/" } },
   "steps": [

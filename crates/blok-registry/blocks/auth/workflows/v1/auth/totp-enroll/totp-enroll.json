@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "AuthTotpEnroll",
+  "name": "auth/totp-enroll",
   "description": "Starts two-factor sign-in for the signed-in user: answers a TOTP secret and its otpauth:// URI (show it as a QR code). It turns on once POST /auth/totp/confirm gets a right code; from then on every sign-in also needs totpCode.",
   "version": "1.0.0",
   "trigger": {

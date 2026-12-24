@@ -5,11 +5,12 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_compression::tokio::bufread::GzipDecoder;
 use async_trait::async_trait;
 use axum::body::{Body, BodyDataStream, Bytes};
 use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::header::{
-    CONTENT_LENGTH, CONTENT_TYPE, HeaderName, HeaderValue as AxumHeaderValue,
+    CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, HeaderName, HeaderValue as AxumHeaderValue,
 };
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
@@ -24,8 +25,9 @@ use blok_http::{
     parse_multipart_form_data, preflight, rate_limit_key, too_large,
 };
 use bytes::BytesMut;
-use futures::StreamExt;
+use futures::{StreamExt, TryStreamExt};
 use serde_json::{Map, Value, json};
+use tokio_util::io::{ReaderStream, StreamReader};
 
 /// Configuration injected into the Axum HTTP adapter (DIP — zero globals).
 #[derive(Clone)]
@@ -194,9 +196,10 @@ async fn handle_request(
     peer: Option<ConnectInfo<SocketAddr>>,
     params: Option<Path<Vec<(String, String)>>>,
     Query(query_pairs): Query<Vec<(String, String)>>,
-    headers: HeaderMap,
+    mut headers: HeaderMap,
     body: Body,
 ) -> Response {
+    let body = expanded(&mut headers, body);
     let req_headers = build_headers_map(&headers);
     let (raw_body, lines) = match take_body(&state.binding, &headers, body).await {
         Ok(taken) => taken,
@@ -304,6 +307,23 @@ fn into_response(ans: HttpAnswer) -> Response {
 
 /// The body as it arrives, for a route with `lines`.
 type Arriving = tokio::sync::Mutex<Box<dyn BodySource>>;
+
+/// The body, expanded as it is read when it came with `Content-Encoding: gzip`: everything after
+/// (the limits, the signature, the run) sees the body itself, and no header that says otherwise.
+fn expanded(headers: &mut HeaderMap, body: Body) -> Body {
+    let gzip = headers
+        .get(CONTENT_ENCODING)
+        .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"gzip"));
+    if !gzip {
+        return body;
+    }
+    headers.remove(CONTENT_ENCODING);
+    headers.remove(CONTENT_LENGTH);
+    let arriving = body.into_data_stream().map_err(std::io::Error::other);
+    let mut plain = GzipDecoder::new(StreamReader::new(arriving));
+    plain.multiple_members(true);
+    Body::from_stream(ReaderStream::new(plain))
+}
 
 /// The whole body, at most the route's limit; or, for a route with `lines`, the body still to be
 /// read.

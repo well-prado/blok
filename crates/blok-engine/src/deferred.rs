@@ -19,9 +19,10 @@ use blok_domain::{BlokError, CODE_LEASE_LOST};
 use serde_json::Value;
 
 use crate::ports::{
-    Fence, RunEvent, RunJournal, RunLease, RunRecord, RunStatus, Signal, SignalTarget, UndoEntry,
-    jitter_permille,
+    BlockJournal, Fence, RunEvent, RunJournal, RunLease, RunRecord, RunStatus, RunValues, Signal,
+    SignalTarget, UndoEntry, jitter_permille,
 };
+use crate::redact::Redactor;
 
 type Pending = HashMap<String, Deferred>;
 
@@ -34,6 +35,8 @@ struct Deferred {
     /// Steps this execution looked for already: one it looks for again may be stored by now.
     looked: HashSet<String>,
     last_seq: u64,
+    /// A value this execution stored hides something (BLOK-310).
+    secret: bool,
     /// `(seq, step_key, output)`, oldest first.
     steps: Vec<(u64, String, Value)>,
     /// Step key to the seq of its oldest entry in `steps`, so a lookup is not a scan: an `each`
@@ -55,6 +58,7 @@ pub(crate) struct DeferredJournal {
     pending: Arc<Mutex<Pending>>,
     /// How long a write keeps retrying: past a whole lease, another worker may hold the run.
     patience: Duration,
+    redactor: Arc<Redactor>,
 }
 
 /// A run that defers while this lives; dropping it forgets what was never written.
@@ -106,12 +110,46 @@ where
 }
 
 impl DeferredJournal {
-    pub(crate) fn new(inner: Arc<dyn RunJournal>, patience: Duration) -> Self {
+    pub(crate) fn new(
+        inner: Arc<dyn RunJournal>,
+        patience: Duration,
+        redactor: Arc<Redactor>,
+    ) -> Self {
         Self {
             inner,
             pending: Arc::new(Mutex::new(HashMap::new())),
             patience,
+            redactor,
         }
+    }
+
+    /// Remembers that the run stores something the redactor hides, if `value` does: only such a
+    /// run is read again at its end.
+    pub(crate) fn note(&self, run_id: &str, value: &Value) {
+        let known = |run: &Deferred| run.secret;
+        if lock(&self.pending).get(run_id).is_none_or(known) || !self.redactor.finds(value) {
+            return;
+        }
+        self.note_secret(run_id);
+    }
+
+    pub(crate) fn note_secret(&self, run_id: &str) {
+        if let Some(run) = lock(&self.pending).get_mut(run_id) {
+            run.secret = true;
+        }
+    }
+
+    /// `note` for what a block or a lone step commits outside this journal.
+    pub(crate) fn note_held(&self, run_id: &str, held: &BlockJournal) {
+        for (_, value) in held.steps.iter().chain(&held.undos).chain([&held.marker]) {
+            self.note(run_id, value);
+        }
+    }
+
+    pub(crate) fn has_secret(&self, run_id: &str) -> bool {
+        lock(&self.pending)
+            .get(run_id)
+            .is_some_and(|run| run.secret)
     }
 
     /// Starts deferring the run's effect-free steps (the engine does it for a top-level run).
@@ -163,6 +201,7 @@ impl DeferredJournal {
         step_key: &str,
         output: &Value,
     ) -> Result<(), BlokError> {
+        self.note(&fence.run_id, output);
         if let Some(run) = lock(&self.pending).get_mut(&fence.run_id) {
             run.last_seq += 1;
             run.first.entry(step_key.to_owned()).or_insert(run.last_seq);
@@ -288,6 +327,9 @@ impl RunJournal for DeferredJournal {
         error: Option<&str>,
         updated_at_ms: u64,
     ) -> Result<(), BlokError> {
+        for value in steps.iter().map(|(_, value)| value).chain(output) {
+            self.note(&fence.run_id, value);
+        }
         let (upto, steps) = self.with_pending(&fence.run_id, steps);
         retried(&fence.run_id, self.patience, || {
             self.inner
@@ -319,6 +361,9 @@ impl RunJournal for DeferredJournal {
     }
 
     async fn save_steps(&self, fence: &Fence, steps: &[(String, Value)]) -> Result<(), BlokError> {
+        for (_, value) in steps {
+            self.note(&fence.run_id, value);
+        }
         let (upto, steps) = self.with_pending(&fence.run_id, steps);
         if steps.is_empty() {
             return Ok(());
@@ -337,6 +382,7 @@ impl RunJournal for DeferredJournal {
         step_key: &str,
         payload: &Value,
     ) -> Result<(), BlokError> {
+        self.note(&fence.run_id, payload);
         self.flush(fence).await?;
         retried(&fence.run_id, self.patience, || {
             self.inner.record_undo(fence, step_key, payload)
@@ -384,10 +430,14 @@ impl RunJournal for DeferredJournal {
         step_key: &str,
     ) -> Result<Option<Signal>, BlokError> {
         self.flush(fence).await?;
-        retried(&fence.run_id, self.patience, || {
+        let signal = retried(&fence.run_id, self.patience, || {
             self.inner.take_signal(fence, name, step_key)
         })
-        .await
+        .await?;
+        if let Some(signal) = &signal {
+            self.note(&fence.run_id, &signal.payload);
+        }
+        Ok(signal)
     }
 
     async fn claim_runs(
@@ -406,6 +456,14 @@ impl RunJournal for DeferredJournal {
 
     async fn redact_finished_input(&self, run_id: &str, input: &Value) -> Result<(), BlokError> {
         self.inner.redact_finished_input(run_id, input).await
+    }
+
+    async fn stored_values(&self, run_id: &str) -> Result<RunValues, BlokError> {
+        self.inner.stored_values(run_id).await
+    }
+
+    async fn redact_finished(&self, run_id: &str, values: &RunValues) -> Result<(), BlokError> {
+        self.inner.redact_finished(run_id, values).await
     }
 
     async fn release_run(
@@ -542,6 +600,7 @@ mod tests {
         let journal = DeferredJournal::new(
             Arc::clone(&writes) as Arc<dyn RunJournal>,
             Duration::from_secs(1),
+            Arc::default(),
         );
         let r = fence("r");
         let first = journal.track("r");
@@ -563,7 +622,7 @@ mod tests {
             stored: Some(json!("stored")),
             ..Writes::default()
         });
-        let journal = DeferredJournal::new(inner, Duration::from_secs(1));
+        let journal = DeferredJournal::new(inner, Duration::from_secs(1), Arc::default());
         let r = fence("r");
         let stored = Some(json!("stored"));
         assert_eq!(
@@ -599,6 +658,7 @@ mod tests {
         let journal = DeferredJournal::new(
             Arc::clone(&writes) as Arc<dyn RunJournal>,
             Duration::from_secs(5),
+            Arc::default(),
         );
         let ended = journal
             .complete_run(&fence("r"), RunStatus::Completed, None, None, 1)
@@ -614,6 +674,7 @@ mod tests {
         let journal = DeferredJournal::new(
             Arc::clone(&writes) as Arc<dyn RunJournal>,
             Duration::from_millis(200),
+            Arc::default(),
         );
         let ended = journal
             .complete_run(&fence("r"), RunStatus::Completed, None, None, 1)

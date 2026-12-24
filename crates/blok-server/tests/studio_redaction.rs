@@ -1,8 +1,9 @@
 //! ADR 0030: every Studio route that reads runs hides secrets; the journal keeps them while the
-//! run can resume, and an ended run's stored input loses them (ADR 0030 addendum, CORE-39).
+//! run can resume, and an ended run keeps none (ADR 0030 addenda, CORE-39, BLOK-310).
 //!
 //! A durable login run suspends on an event, gets a signal carrying a card number, and is resumed
-//! through the API. Then every run route is walked: none shows the password, a token or the card.
+//! through the API. Every run route is walked, for the open run, the ended one and one that ended with
+//! its secrets before BLOK-310: none shows the password, a token or the card.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::too_many_lines)]
 
 use std::collections::BTreeMap;
@@ -16,8 +17,8 @@ use blok_domain::{
     BlokError, Entry, JsonSchema, NodeContract, OrderedInputs, Step, WaitEntry, WaitSpec, Workflow,
 };
 use blok_engine::{
-    CallOptions, EngineBuilder, NodeContext, NodeHandler, RunJournal, StudioMetadataStore,
-    TraceStore,
+    CallOptions, EngineBuilder, Fence, NodeContext, NodeHandler, RunJournal, RunStatus,
+    StudioMetadataStore, TraceStore,
 };
 use blok_server::BlokServerBuilder;
 use blok_store_memory::MemoryStore;
@@ -28,6 +29,7 @@ const PASSWORD: &str = "pw-pw-pw-pw-studio";
 const TOKEN: &str = "tok-tok-tok-studio";
 const REFRESH: &str = "rt_studio_refresh";
 const CARD: &str = "4242424242424242";
+const OLD: &str = "run_ended_before";
 const RUN: &str = "run_login_studio";
 const SESSION: &str = "sess-sess-studio";
 
@@ -213,6 +215,35 @@ async fn every_studio_run_route_hides_the_login_secrets() {
         signal_uri.clone(),
         call(&app, "POST", &signal_uri, Some(signal)).await,
     ));
+    // Open, its steps and the signal are stored as they are: the routes hide them.
+    let step = store.get_step(RUN, "verify").await.unwrap().unwrap();
+    assert_eq!(step["token"], TOKEN);
+    // A run an older BLOK ended, which still holds what it answered.
+    let mut old = store.get_run(RUN).await.unwrap().unwrap();
+    old.run_id = OLD.to_owned();
+    old.output = Some(json!({ "token": TOKEN, "cardNumber": CARD }));
+    let lease = store.start_run(&old).await.unwrap();
+    let fence = Fence {
+        run_id: OLD.to_owned(),
+        generation: lease.generation,
+    };
+    let ended = store.complete_run(&fence, RunStatus::Completed, old.output.as_ref(), None, 1);
+    ended.await.unwrap();
+    for run in [RUN, OLD] {
+        for uri in [
+            "/__blok/api/runs".to_owned(),
+            "/__blok/runs".to_owned(),
+            format!("/__blok/api/runs/{run}"),
+            format!("/__blok/runs/{run}"),
+            format!("/__blok/api/runs/{run}/spans"),
+        ] {
+            let (status, body) = call(&app, "GET", &uri, None).await;
+            assert_eq!(status, StatusCode::OK, "{uri}");
+            for secret in [PASSWORD, TOKEN, REFRESH, CARD, SESSION] {
+                assert!(!body.contains(secret), "{uri} shows {secret}");
+            }
+        }
+    }
     let resume_uri = format!("/__blok/api/runs/{RUN}/resume");
     let resumed = call(&app, "POST", &resume_uri, None).await;
     assert_eq!(resumed.0, StatusCode::OK, "{}", resumed.1);
@@ -257,12 +288,13 @@ async fn every_studio_run_route_hides_the_login_secrets() {
     let resumed: Value = serde_json::from_str(&seen[1].1.1).unwrap();
     assert_eq!(resumed["output"]["token"], "[REDACTED]");
 
-    // Ended, the run's stored input loses the password; its steps and output are kept.
+    // Ended, the run stores none of them (BLOK-310).
     let record = store.get_run(RUN).await.unwrap().unwrap();
     assert_eq!(record.input["body"]["password"], "[REDACTED]");
     assert_eq!(record.input["body"]["email"], "a@b.dev");
     assert_eq!(record.input["cookies"]["sid"], "[REDACTED]");
-    assert_eq!(record.output.unwrap()["cardNumber"], CARD);
+    assert_eq!(record.output.unwrap()["cardNumber"], "[REDACTED]");
     let verified = store.get_step(RUN, "verify").await.unwrap().unwrap();
-    assert_eq!(verified["token"], TOKEN);
+    assert_eq!(verified["token"], "[REDACTED]");
+    assert_eq!(verified["userId"], "usr_1");
 }

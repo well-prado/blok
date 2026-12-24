@@ -15,9 +15,9 @@ use blok_domain::BlokError;
 use blok_engine::{
     ConcurrencyLeaseStore, DeadLetter, DeadReason, DispatchItem, DispatchStatus, DispatchStore,
     ExternalSpan, Fence, IdempotencyStore, MetadataRecord, OverdueDeadline, QueueStats, RunAbandon,
-    RunEvent, RunEventKind, RunJournal, RunLease, RunRecord, RunStatus, Signal, SignalTarget,
-    StudioMetadataStore, TraceQuery, TraceRun, TraceSpan, TraceStore, UndoEntry, run_backoff_ms,
-    run_key_busy,
+    RunEvent, RunEventKind, RunJournal, RunLease, RunRecord, RunStatus, RunValues, Signal,
+    SignalTarget, StudioMetadataStore, TraceQuery, TraceRun, TraceSpan, TraceStore, UndoEntry,
+    run_backoff_ms, run_key_busy,
 };
 use serde_json::Value;
 
@@ -548,10 +548,89 @@ impl RunJournal for MemoryStore {
         if let Some(run) = st.runs.get_mut(run_id)
             && matches!(
                 run.status,
-                RunStatus::Completed | RunStatus::Failed | RunStatus::Compensated
+                RunStatus::Completed
+                    | RunStatus::Failed
+                    | RunStatus::Compensated
+                    | RunStatus::Abandoned
             )
         {
             run.input = input.clone();
+        }
+        Ok(())
+    }
+
+    async fn stored_values(&self, run_id: &str) -> Result<RunValues, BlokError> {
+        let st = self.read()?;
+        let of_run = |(id, _): &(String, String)| id == run_id;
+        let undos = st.undos.get(run_id).into_iter().flatten();
+        let started = st.events.get(run_id).into_iter().flatten();
+        let mut children = BTreeMap::new();
+        for event in started.filter(|event| event.kind == RunEventKind::Started) {
+            let child = st.runs.get(&format!("{run_id}:{}", event.step_key));
+            let child = child.filter(|c| c.parent_run_id.as_deref() == Some(run_id));
+            if let Some(child) = child
+                && child.status == RunStatus::Completed
+                && let Some(output) = &child.output
+            {
+                children.insert(child.run_id.clone(), output.clone());
+            }
+        }
+        Ok(RunValues {
+            output: st.runs.get(run_id).and_then(|run| run.output.clone()),
+            steps: (st.steps.iter())
+                .filter(|(key, _)| of_run(key))
+                .map(|((_, step), value)| (step.clone(), value.clone()))
+                .collect(),
+            undos: undos
+                .map(|undo| (undo.step_key.clone(), undo.payload.clone()))
+                .collect(),
+            signals: (st.signals.iter())
+                .filter(|(key, _)| of_run(key))
+                .map(|((_, dedupe), signal)| (dedupe.clone(), signal.payload.clone()))
+                .collect(),
+            children: children.into_iter().collect(),
+        })
+    }
+
+    async fn redact_finished(&self, run_id: &str, values: &RunValues) -> Result<(), BlokError> {
+        let mut st = self.write()?;
+        let ended = matches!(
+            st.runs.get(run_id).map(|run| run.status),
+            Some(
+                RunStatus::Completed
+                    | RunStatus::Failed
+                    | RunStatus::Compensated
+                    | RunStatus::Abandoned
+            )
+        );
+        if !ended {
+            return Ok(());
+        }
+        let own = values.output.iter().map(|out| (run_id, out));
+        let children = values.children.iter().map(|(id, out)| (id.as_str(), out));
+        for (id, output) in own.chain(children) {
+            if let Some(run) = st.runs.get_mut(id) {
+                run.output = Some(output.clone());
+            }
+        }
+        for (step, value) in &values.steps {
+            let key = (run_id.to_owned(), step.clone());
+            if let Some(stored) = st.steps.get_mut(&key) {
+                stored.clone_from(value);
+            }
+        }
+        for (step, value) in &values.undos {
+            for undo in st.undos.get_mut(run_id).into_iter().flatten() {
+                if undo.step_key == *step {
+                    undo.payload.clone_from(value);
+                }
+            }
+        }
+        for (dedupe, value) in &values.signals {
+            let key = (run_id.to_owned(), dedupe.clone());
+            if let Some(signal) = st.signals.get_mut(&key) {
+                signal.payload.clone_from(value);
+            }
         }
         Ok(())
     }

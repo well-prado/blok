@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "AuthCodeVerify",
+  "name": "auth/code-verify",
   "description": "Login by code, step two: caps tries (10 per e-mail and 30 per IP in 15 minutes; 429 after; each code also allows only 5), checks the code (401 invalid_code for a wrong, expired, spent or missing one) and opens the session with auth/issue-session@1, making a passwordless user for a new e-mail (set createIfMissing to false to let only existing users in). A user with two-factor sign-in on gets no session here (auth/mfa-pending@1): the answer is totpRequired true and a pendingToken (five minutes, five tries, single use) that POST /auth/mfa/verify trades, with the authenticator or a recovery code, for the session, so the spent code never has to be asked for again; a client that already has the authenticator code may still send it as totpCode with the sign-in code, for the session at once. Answers {userId, token, expiresIn, refreshToken, totpRequired, pendingToken}, the session fields as POST /auth/login answers them.",
   "version": "1.0.0",
   "trigger": {

@@ -189,7 +189,7 @@ fn caller_json(caller: &Caller) -> Value {
 
 /// An error about this caller or channel (one the node declares, or an input it does not take, as
 /// an anonymous caller's null), not about the check itself.
-const fn refuses(err: &BlokError) -> bool {
+pub(super) const fn refuses(err: &BlokError) -> bool {
     !err.retryable
         && matches!(
             err.category,

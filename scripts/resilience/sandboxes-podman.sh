@@ -2,7 +2,7 @@
 # Sandboxes on a real host (CLOUD-273): the agent's own code against Podman and gVisor, with a public
 # image that tries to get out. Runs as root on a throwaway machine (a CI runner, a VM): it writes
 # /etc/subuid, loads the nftables table `blok_sandbox` and leaves gVisor in /usr/local/lib/blok-gvisor.
-# Needs podman, nftables, zstd and curl.
+# Needs podman, nftables, iproute2, zstd and curl.
 #
 #   sudo scripts/resilience/sandboxes-podman.sh <sandboxes_podman test binary>
 set -euo pipefail

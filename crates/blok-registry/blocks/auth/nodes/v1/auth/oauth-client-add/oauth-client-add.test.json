@@ -1,5 +1,16 @@
 {
   "node": "auth/oauth-client-add@1",
+  "generate": {
+    "description": "Property inputs: clients that can be added, with and without a secret; an id is left out, so each gets its own.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["name", "redirectUris"],
+    "properties": {
+      "name": { "type": "string", "minLength": 1, "maxLength": 40, "pattern": "^[A-Za-z]+$" },
+      "public": { "type": "boolean" },
+      "redirectUris": { "enum": [["https://a.example/cb"], ["http://127.0.0.1:3001/cb"], ["http://a.example/cb"]] }
+    }
+  },
   "now": "2026-01-01T00:00:00Z",
   "cases": [
     {

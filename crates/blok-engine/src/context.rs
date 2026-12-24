@@ -163,6 +163,12 @@ pub struct CallOptions {
     /// A fixed instant (unix ms) the handler reads as `ctx.now` instead of the host clock: set by
     /// `blokctl test` from the test file's `"now"`, so a time-dependent node can be tested.
     pub now_ms: Option<u64>,
+    /// The run's output answers again (an `Idempotency-Key`, an idempotent tool), so its end does
+    /// not take away what the redactor hides in it; the caller does once it kept the answer, with
+    /// `Engine::forget_answer`. The engine sets it from `run_key`, when a run resumes too.
+    pub answers_again: bool,
+    /// Raised when such an output hides something, so `forget_answer` is worth calling.
+    pub kept_secret: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// The run that started this run with `run/start@1` (CLOUD-33): the end of this run, at its
     /// top level, signals it.
     pub parent_run: Option<String>,

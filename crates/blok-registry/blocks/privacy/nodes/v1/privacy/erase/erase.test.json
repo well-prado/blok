@@ -153,7 +153,9 @@
       "name": "rows that keep changing during the erasure roll it back as erase_conflict",
       "setup": [
         { "sql": "DELETE FROM blok_privacy_map WHERE table_name = 'blok_audit_events'", "params": [] },
-        { "sql": "CREATE TRIGGER test_test_race BEFORE INSERT ON blok_privacy_requests WHEN NEW.reason = 'race' BEGIN INSERT INTO test_orders (id, user_id, total) VALUES (lower(hex(randomblob(8))), 'usr_4', 1); END", "params": [] }
+        { "on": "sqlite", "sql": "CREATE TRIGGER test_test_race BEFORE INSERT ON blok_privacy_requests WHEN NEW.reason = 'race' BEGIN INSERT INTO test_orders (id, user_id, total) VALUES (lower(hex(randomblob(8))), 'usr_4', 1); END" },
+        { "on": "postgres", "sql": "CREATE FUNCTION test_test_race() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO test_orders (id, user_id, total) VALUES (gen_random_uuid()::text, 'usr_4', 1); RETURN NEW; END $$" },
+        { "on": "postgres", "sql": "CREATE TRIGGER test_test_race BEFORE INSERT ON blok_privacy_requests FOR EACH ROW WHEN (NEW.reason = 'race') EXECUTE FUNCTION test_test_race()" }
       ],
       "input": { "subject": "usr_4", "reason": "race" },
       "expect": {

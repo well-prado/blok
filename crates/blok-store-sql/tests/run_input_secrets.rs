@@ -8,7 +8,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use async_trait::async_trait;
 use blok_domain::{BlokError, NodeContract, Workflow};
-use blok_engine::{CallOptions, Engine, EngineBuilder, NodeContext, NodeHandler, RunJournal};
+use blok_engine::{
+    CallOptions, Engine, EngineBuilder, Logger, NodeContext, NodeHandler, RunJournal,
+};
 use blok_store_sql::SqlStore;
 use serde_json::{Value, json};
 
@@ -61,6 +63,10 @@ fn signup(refuse: bool) -> Arc<Signup> {
 }
 
 fn engine(store: &Arc<SqlStore>, node: &Arc<Signup>) -> Engine {
+    builder(store, node).build().unwrap().0
+}
+
+fn builder(store: &Arc<SqlStore>, node: &Arc<Signup>) -> EngineBuilder {
     let wf: Workflow = serde_json::from_value(json!({
         "name": "signup", "version": "1.0.0",
         "steps": [{ "name": "user", "node": "auth/signup@1",
@@ -72,9 +78,37 @@ fn engine(store: &Arc<SqlStore>, node: &Arc<Signup>) -> Engine {
         .journal(Arc::clone(store) as Arc<dyn RunJournal>)
         .node(Arc::clone(node) as Arc<dyn NodeHandler>)
         .workflow("workflows/signup@1", wf)
-        .build()
-        .unwrap()
-        .0
+}
+
+#[derive(Default)]
+struct Lines(std::sync::Mutex<Vec<String>>);
+
+impl Logger for Lines {
+    fn info(&self, _: &str) {}
+    fn error(&self, message: &str) {
+        self.0.lock().unwrap().push(message.to_owned());
+    }
+}
+
+/// BLOK-310: `serve` without a journal key says once that open runs hold such values in clear.
+#[tokio::test]
+async fn an_unsealed_journal_is_told_once() {
+    for (unsealed, want) in [(true, 1), (false, 0)] {
+        let store = Arc::new(SqlStore::in_memory_sqlite().await.unwrap());
+        let lines = Arc::new(Lines::default());
+        let engine = builder(&store, &signup(true))
+            .logger(Arc::clone(&lines) as Arc<dyn Logger>)
+            .journal_unsealed(unsealed)
+            .build()
+            .unwrap()
+            .0;
+        for run in ["run_told_1", "run_told_2"] {
+            start(&engine, run).await;
+        }
+        let lines = lines.0.lock().unwrap();
+        let told = lines.iter().filter(|l| l.contains("BLOK_JOURNAL_KEY"));
+        assert_eq!(told.count(), want, "{lines:?}");
+    }
 }
 
 async fn start(engine: &Engine, run_id: &str) -> BlokError {

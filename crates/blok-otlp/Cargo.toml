@@ -1,0 +1,18 @@
+[package]
+name = "blok-otlp"
+description = "OTLP/HTTP requests of the three signals (traces, logs, metrics) in protobuf or JSON: read into one JSON shape, into flat records, and metrics into Prometheus samples (no I/O; BLOK-275)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base64.workspace = true
+# The messages of opentelemetry-proto, derived by hand: no protoc in the build.
+prost.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

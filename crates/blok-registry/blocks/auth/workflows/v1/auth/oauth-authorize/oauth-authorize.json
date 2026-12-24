@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "AuthOauthAuthorize",
+  "name": "auth/oauth-authorize",
   "description": "The authorization endpoint (code flow, PKCE S256 required). A person signed in to this app (the blok_session cookie) goes back to the client with a code: that is single sign-on for every app that uses this one as its provider. Anyone else goes to /login?returnTo=<this request> first; change loginPath to your sign-in page, which must send the browser back to returnTo. Unknown clients and redirect URIs are answered here (400), never redirected. No account is ever made here.",
   "version": "1.0.0",
   "trigger": {

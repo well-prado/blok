@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "NotificationsDeliverChat",
+  "name": "notifications/deliver-chat",
   "description": "Delivers one notification as a chat message (called by workflows/notifications/notify@1 with {deliveryId, to, userId, type, title, body, data} when the user accepted chat and has an address). As ejected it only renders templates/notifications/chat.txt, so in dev the message shows in the Studio trace of this step and the delivery stays `pending`. Add a step named `send` that sends `${message.text}` to `${request.body.to}` with a chat connector (`blokctl catalog search slack`, Teams, Telegram, WhatsApp) or http/request@1, then a step `recorded` with node notifications/record-delivery@1 and inputs { \"deliveryId\": \"${request.body.deliveryId}\", \"status\": \"sent\", \"providerId\": \"${send.id}\" } ; give the send step `\"onError\": [{ \"name\": \"failed\", \"node\": \"notifications/record-delivery@1\", \"inputs\": { \"deliveryId\": \"${request.body.deliveryId}\", \"status\": \"failed\", \"error\": \"${error.message}\" } }]` so a refusal is recorded (a retryable error retries the run first). Pass `${request.body.deliveryId}` as the provider's idempotency key when it takes one.",
   "version": "1.0.0",
   "steps": [

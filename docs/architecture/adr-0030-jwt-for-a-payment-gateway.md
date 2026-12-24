@@ -157,7 +157,7 @@ What it costs: an ended run is not resumed on its own, and `resume_run` already 
 completed or compensated one. A failed run could still be replayed by hand (Studio "replay");
 when its stored input lost values (a value outside `headers` and `cookies` reads `"[REDACTED]"`),
 `resume_run` now refuses it with `run_input_redacted` instead of replaying placeholders. The client
-sends the request again. Step outputs (`blok_run_steps`) and the run's output are unchanged: a
+sends the request again. (Since BLOK-310 they lose them too: see its addendum.) Step outputs (`blok_run_steps`) and the run's output are unchanged: a
 resumed run reads them, and they are hidden from people by the `Redactor` as before. Encrypting
 the journal at rest remains the follow-up for secrets of open runs and step outputs.
 
@@ -217,6 +217,42 @@ with the block, ADR 0027) and Studio read the values as before.
 - Not sealed: `error_text`, queue payloads (`blok_dispatch`, `queue/enqueue@1` writes them through the
   app's own transaction), stored http answers (`blok_idempotency`), `blok_kv` and the app's tables. Lines a
   worker prints to stderr are still not redacted.
+
+## Addendum (2026-12, BLOK-310): an ended run forgets the secrets it answered
+
+CORE-39 left step outputs and the run's output as they were. A login that answers a token, or a route that
+hands a runner its environment, kept them in `blok_runs.output_json` and `blok_run_steps` until retention,
+30 days later. Sealing hides them from a reader of the database, not from a holder of the key.
+
+Decision: at the end of a top-level journaled run (completed, failed, compensated or abandoned) the engine
+passes its output, step outputs, undo payloads and signals through the same `Redactor`, and stores those that
+change (`RunJournal::stored_values`, `redact_finished`). The store refuses it for a run that is not over. A
+run that stored nothing hidden is not read again: the engine sees each value as it stores it. A run that was
+resumed is always read, since an earlier process stored part of it.
+
+`set-cookie` joins the hidden names: a sign-in route's stored answer held the session it handed out.
+
+Whoever still reads a real value keeps it until then:
+
+- **A parent waiting for its child** (`run/start@1`). The child's output stays while the parent is open. The
+  parent's end takes it away, or the child's own end when the parent ended first; whichever ends last sees
+  the other.
+- **An `Idempotency-Key` or an idempotent MCP tool.** The run's output is the answer of the next call. The
+  http trigger takes it away once the key's record holds the answer (`Engine::forget_answer`); that record
+  keeps it for the key's `ttl`, since it must answer again. A tool's run keeps its output until retention, and
+  so does a run that answered 202 and whose caller never asked again.
+- **A queue job or a stream record that failed.** A dead letter put back starts the same run again and goes on
+  from the steps it did, so they stay. Its input does not: the job carries it.
+
+A run started again under its id after it completed and forgot (a job delivered twice) ends at once with its
+stored output, and runs no step. One that failed is refused (`run_input_redacted`), by hand too: no step ever
+reads `"[REDACTED]"` in place of a value.
+
+`serve` without `BLOK_JOURNAL_KEY` logs `journal_unsealed` once, at the first run that stored such a value: it
+is in clear while the run is open. A crash between a run's end and this write leaves the values, as before.
+
+Rejected: a field that says a route's answer is never stored. The names already say which values are secret,
+and a field someone forgets is a hole.
 
 ## Addendum (2026-12, BLOK-238): headers no run ever stores
 

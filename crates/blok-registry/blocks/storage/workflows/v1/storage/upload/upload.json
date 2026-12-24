@@ -1,12 +1,13 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "StoragePresignUpload",
+  "name": "storage/upload",
   "description": "Issues a presigned object upload URL ({{ADAPTER}}).",
   "version": "1.0.0",
   "trigger": {
     "http": {
       "method": "POST",
       "path": "/storage/presign",
+      "body": { "type": "object", "properties": { "key": { "type": "string" }, "contentType": { "type": "string" } }, "required": ["key"] },
       "status": 200,
       "auth": { "mode": "required" },
       "errors": { "invalid_input": 400 }

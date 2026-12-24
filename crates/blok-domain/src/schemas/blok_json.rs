@@ -148,9 +148,34 @@ fn realtime() -> Value {
             "authorize": map_of(
                 string("The id of a node called with { channel, caller } (caller: { subject, tenantId?, roles, scopes }, null when nobody is signed in) that only reads and returns { read, write }: read joins the channel, sees its presence and lists it; write publishes to it."),
                 "Who may use a channel, by the prefix of its name (the longest that fits decides): { \"page:\": \"pages/channel@1\" }. A channel no prefix fits is open to every caller; a user: or tenant: channel stays its owner's alone.",
-            )
+            ),
+            "socketio": socketio()
         }),
         &[],
+    )
+}
+
+fn socketio() -> Value {
+    let namespace = closed(
+        "One namespace.",
+        json!({
+            "connect": string("The id of a node that lets a client in: called with { namespace, headers, auth } (auth: what the client gave in its auth option), it only reads, refuses with one of its errors and returns { session?, join?, expiresAt? }: session is what the event nodes get, join the channels to listen to from the start, expiresAt (unix ms) when the client is disconnected."),
+            "headers": { "type": "array", "items": { "type": "string" }, "description": "The request headers the node gets, by name in lower case; default [\"authorization\"]." },
+            "channels": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "How the channels its clients may listen to begin ([\"run:\"]). /__blok/realtime closes them, as a live route's, unless realtime.authorize opens them." },
+            "on": map_of(
+                string("The id of a node called with { namespace, event, args, session } that only reads and returns { join?, leave?, ack? }: the channels to listen to and to leave, and the answer to a client that waits for one."),
+                "The events its clients send, by name: { \"run:subscribe\": \"runs/subscribe@1\" }.",
+            )
+        }),
+        &["connect", "channels"],
+    );
+    closed(
+        "A Socket.IO endpoint for clients that speak nothing else (ADR 0066), over WebSocket only. A message { \"event\": \"run:notify\", \"args\": [..] } that realtime/publish@1 or ctx.kv.publish sends to a channel reaches its listeners as that event; any other as message.",
+        json!({
+            "path": string("Where the client connects, its path option; default /socket.io/."),
+            "namespaces": map_of(namespace, "The namespaces by name: { \"/dev-worker\": { .. } }; \"/\" is the one of a client that names none.")
+        }),
+        &["namespaces"],
     )
 }
 

@@ -40,7 +40,7 @@ pub use capability::{
 pub use checker::{
     CheckResult, MAX_NESTED_WORKFLOW_CALLS, NodeShape, Recheck, ShapeParts, WorkflowShape,
     check_workflow, check_workflows, recheck_workflows, referenced_units, unfit_access_rule,
-    unfit_channel_rule,
+    unfit_channel_rule, unfit_socket_connect, unfit_socket_event,
 };
 pub use contract::{
     AuthMode, AuthPolicy, ConnectionRequirement, DB_READ, DB_TOUCH, KV_READ, NodeContract,
@@ -56,7 +56,7 @@ pub use error::{
 pub use expr::{
     Condition, ConditionExpr, ConditionOp, ConditionRhs, Lookup, Scope, TemplatePart,
     eval_condition, parse_condition, parse_path, parse_template, read_path, render_json,
-    render_string,
+    render_string, render_with_nulls,
 };
 pub use family::{
     COMMON_ERRORS, Interface, builtin_interfaces, implements_problems, resolve_providers,

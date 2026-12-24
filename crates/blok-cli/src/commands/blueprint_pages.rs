@@ -38,14 +38,15 @@ struct PageWorkflow {
     response: Value,
 }
 
-/// `(workflow name, what it does, trigger, steps, result, response)`.
-type Page = (String, String, Value, Vec<Value>, Option<Value>, Value);
+/// `(what it does, trigger, steps, result, response)`; its name is its path.
+type Page = (String, Value, Vec<Value>, Option<Value>, Value);
 
 fn workflow_text(file: &str, page: Page) -> (String, String) {
-    let (name, description, trigger, steps, result, response) = page;
+    let (description, trigger, steps, result, response) = page;
+    let name = file.rsplit_once('/').map_or(file, |(folder, _)| folder);
     let doc = PageWorkflow {
         schema: SCHEMA_REF,
-        name,
+        name: name.to_owned(),
         description,
         version: "1.0.0",
         trigger,
@@ -142,6 +143,9 @@ fn title_of(page: &str) -> &'static str {
     }
 }
 
+/// The page a visitor asked for before signing in (`returnTo`): a path on this site.
+const LOCAL_PATH: &str = r"^/([^/\\].*)?$";
+
 fn session_cookie(value: &str, max_age: i64) -> Value {
     json!({ SESSION_COOKIE: { "value": value, "maxAge": max_age } })
 }
@@ -152,10 +156,11 @@ fn auth_files(home: &str, blueprint: &str) -> Vec<(String, String)> {
     for (path, signup, page) in [("/login", false, "Login"), ("/signup", true, "Signup")] {
         let slug = page.to_ascii_lowercase();
         let show = (
-            format!("PageAuth{page}"),
             format!("Shows the {slug} page (blueprint {blueprint})."),
             http(page_http("GET", path, false, json!({}))),
-            vec![props_step(json!({ "title": title_of(page) }))],
+            vec![props_step(
+                json!({ "title": title_of(page), "returnTo": "${request.query.returnTo}" }),
+            )],
             Some(json!("${props}")),
             json!({ "page": format!("Auth/{page}") }),
         );
@@ -163,7 +168,7 @@ fn auth_files(home: &str, blueprint: &str) -> Vec<(String, String)> {
             &format!("auth/page-{slug}/page-{slug}"),
             show,
         ));
-        let submit = credentials_post(path, signup, home, page, blueprint);
+        let submit = credentials_post(path, signup, home, blueprint);
         let file = format!("auth/page-{slug}-post/page-{slug}-post");
         files.push(workflow_text(&file, submit));
         files.push((
@@ -172,7 +177,6 @@ fn auth_files(home: &str, blueprint: &str) -> Vec<(String, String)> {
         ));
     }
     let logout = (
-        "PageAuthLogout".to_owned(),
         format!("Signs out: drops the session cookie and the history (blueprint {blueprint})."),
         http(page_http("POST", "/logout", false, json!({}))),
         vec![props_step(json!({ "signedOut": true }))],
@@ -184,7 +188,7 @@ fn auth_files(home: &str, blueprint: &str) -> Vec<(String, String)> {
     files
 }
 
-fn credentials_post(path: &str, signup: bool, home: &str, page: &str, blueprint: &str) -> Page {
+fn credentials_post(path: &str, signup: bool, home: &str, blueprint: &str) -> Page {
     let min = if signup { 8 } else { 1 };
     let mut trigger = page_http("POST", path, false, credential_errors(signup));
     trigger["body"] = json!({
@@ -193,7 +197,8 @@ fn credentials_post(path: &str, signup: bool, home: &str, page: &str, blueprint:
         "properties": {
             "email": { "type": "string", "format": "email" },
             "password": { "type": "string", "minLength": min },
-            "totpCode": { "type": ["string", "null"] }
+            "totpCode": { "type": ["string", "null"] },
+            "returnTo": { "type": "string", "default": home, "pattern": LOCAL_PATH }
         }
     });
     trigger["rateLimit"] = json!({ "limit": 10, "per": "1m", "by": "ip" });
@@ -203,12 +208,11 @@ fn credentials_post(path: &str, signup: bool, home: &str, page: &str, blueprint:
         "Signs in from the sign-in form"
     };
     (
-        format!("PageAuth{page}Post"),
         format!("{what}: the session goes in the {SESSION_COOKIE} cookie (blueprint {blueprint})."),
         http(trigger),
         vec![credentials_step(signup)],
         None,
-        json!({ "redirect": home, "cookies": session_cookie("${session.token}", SESSION_SECONDS) }),
+        json!({ "redirect": "${request.body.returnTo}", "cookies": session_cookie("${session.token}", SESSION_SECONDS) }),
     )
 }
 
@@ -318,9 +322,8 @@ fn resource_workflows(r: &str, fields: &[Field], blueprint: &str) -> Vec<(&'stat
     let name = pascal(r);
     let (all, each) = (format!("/app/{r}"), format!("/app/{r}/:id"));
     let one = json!({ "id": ID, "owner": OWNER });
-    let page = |what: &str, wf: &str, trigger: Value, steps, result, response| -> Page {
+    let page = |what: &str, trigger: Value, steps, result, response| -> Page {
         (
-            format!("{name}Page{wf}"),
             format!("{what} {r} (blueprint {blueprint})."),
             http(trigger),
             steps,
@@ -330,7 +333,6 @@ fn resource_workflows(r: &str, fields: &[Field], blueprint: &str) -> Vec<(&'stat
     };
     let edit = page(
         "The page that changes one of the signed-in user's",
-        "Edit",
         page_http("GET", &format!("{each}/edit"), true, errors(true)),
         vec![sql_step(r, "row", "db/query@1", "get", &one, true)],
         Some(json!({ "row": ROW })),
@@ -338,7 +340,6 @@ fn resource_workflows(r: &str, fields: &[Field], blueprint: &str) -> Vec<(&'stat
     );
     let new = page(
         "The page that creates one of the signed-in user's",
-        "New",
         page_http("GET", &format!("{all}/new"), true, json!({})),
         vec![props_step(json!({ "title": format!("New {}", label(r)) }))],
         Some(json!("${props}")),
@@ -375,7 +376,6 @@ fn list_page(r: &str, blueprint: &str) -> Page {
                     "nextCursor": { "type": ["string", "null"] } } } }),
     ];
     (
-        format!("{name}PageList"),
         format!(
             "The page that lists, newest first, the signed-in user's {r} (blueprint {blueprint})."
         ),
@@ -388,7 +388,6 @@ fn list_page(r: &str, blueprint: &str) -> Page {
 
 /// The forms' targets: each goes back to the list with a flash message.
 fn write_pages_of(r: &str, fields: &[Field], blueprint: &str) -> Vec<(&'static str, Page)> {
-    let name = pascal(r);
     let (all, each) = (format!("/app/{r}"), format!("/app/{r}/:id"));
     let back = |flash: &str| json!({ "redirect": all, "flash": { "success": flash } });
     let new_id = json!({ "name": "id", "node": ID_NODE, "inputs": { "version": 7 } });
@@ -399,9 +398,8 @@ fn write_pages_of(r: &str, fields: &[Field], blueprint: &str) -> Vec<(&'static s
     create_trigger["body"] = body_schema(fields);
     let mut update_trigger = page_http("PUT", &each, true, errors(true));
     update_trigger["body"] = body_schema(fields);
-    let page = |wf: &str, what: &str, trigger: Value, steps, flash: &str| -> Page {
+    let page = |what: &str, trigger: Value, steps, flash: &str| -> Page {
         (
-            format!("{name}Page{wf}"),
             format!("{what} {r} from its form (blueprint {blueprint})."),
             http(trigger),
             steps,
@@ -413,7 +411,6 @@ fn write_pages_of(r: &str, fields: &[Field], blueprint: &str) -> Vec<(&'static s
         (
             "page-create",
             page(
-                "Create",
                 "Creates one of the signed-in user's",
                 create_trigger,
                 vec![
@@ -426,7 +423,6 @@ fn write_pages_of(r: &str, fields: &[Field], blueprint: &str) -> Vec<(&'static s
         (
             "page-update",
             page(
-                "Update",
                 "Changes one of the signed-in user's",
                 update_trigger,
                 vec![sql_step(r, "row", "db/write@1", "save", &update, true)],
@@ -436,7 +432,6 @@ fn write_pages_of(r: &str, fields: &[Field], blueprint: &str) -> Vec<(&'static s
         (
             "page-delete",
             page(
-                "Delete",
                 "Deletes one of the signed-in user's",
                 page_http("DELETE", &each, true, errors(true)),
                 vec![sql_step(r, "row", "db/write@1", "delete", &one, true)],
@@ -472,8 +467,9 @@ fn credentials_tsx(path: &str, signup: bool) -> String {
 // Made by the blueprint: posts to {path} (workflows/v1/auth/page-{slug}-post), which sets the
 // blok_session cookie and goes on; a failed form comes back with `errors.<field>`. A user with
 // two-factor sign-in on (@blok/auth POST /auth/totp/enroll, then /auth/totp/confirm) comes back
-// with `errors.totpCode`, and the form then asks for the authenticator code too.
-export default function {page}({{ title, errors }}: BlokPages["Auth/{page}"]) {{
+// with `errors.totpCode`, and the form then asks for the authenticator code too. `returnTo` is the
+// page the visitor asked for before the server sent them here to sign in.
+export default function {page}({{ title, returnTo, errors }}: BlokPages["Auth/{page}"]) {{
   // Why the server turned away the session this browser had: "expired" or "refused".
   const {{ flash }} = usePage() as unknown as {{ flash?: {{ session?: string }} }};
   return (
@@ -483,6 +479,7 @@ export default function {page}({{ title, errors }}: BlokPages["Auth/{page}"]) {{
       <Form action="{path}" method="post">
         {{({{ processing }}) => (
           <>
+            {{returnTo && <input type="hidden" name="returnTo" value={{returnTo}} />}}
             <label>
               Email
               <input id="email" name="email" type="email" autoComplete="email" required />
@@ -506,7 +503,7 @@ export default function {page}({{ title, errors }}: BlokPages["Auth/{page}"]) {{
           </>
         )}}
       </Form>
-      <Link href="{other}">{other_label}</Link>
+      <Link href={{returnTo ? `{other}?returnTo=${{encodeURIComponent(returnTo)}}` : "{other}"}}>{other_label}</Link>
     </main>
   );
 }}
@@ -734,7 +731,12 @@ mod tests {
             serde_json::from_str(text).expect("json")
         };
         let login = find("page-login-post.json");
-        assert_eq!(login["response"]["redirect"], json!("/app/records"));
+        assert_eq!(
+            login["response"]["redirect"],
+            json!("${request.body.returnTo}")
+        );
+        let back = &login["trigger"]["http"]["body"]["properties"]["returnTo"];
+        assert_eq!(back["default"], json!("/app/records"));
         assert_eq!(
             login["response"]["cookies"]["blok_session"]["value"],
             json!("${session.token}")

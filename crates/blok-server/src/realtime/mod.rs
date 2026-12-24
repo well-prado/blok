@@ -14,6 +14,7 @@
 mod access;
 mod live;
 mod routes;
+mod socketio;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -27,6 +28,8 @@ use tokio::sync::{broadcast, watch};
 pub use access::ChannelRules;
 pub(crate) use live::LiveRooms;
 pub use routes::{RealtimeRouterConfig, realtime_router};
+pub(crate) use socketio::{Beat, SocketIo, socketio_router};
+pub use socketio::{SocketIoConfig, SocketNamespace};
 
 const ROOM_BROADCAST_CAPACITY: usize = 256;
 

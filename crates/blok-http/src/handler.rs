@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::cors;
-use crate::credential::{CredentialError, verify_credential};
+use crate::credential::{CredentialError, header_credential, verify_credential};
 use crate::idempotency::{IdempotencyKeys, IdempotencyPolicy, answer_once};
 use crate::inertia::{self, Inertia};
 use crate::lines::{BodySource, Taker};
@@ -387,12 +387,17 @@ pub fn cross_site_cookie_write(request: &HttpRequest) -> bool {
 /// As [`cross_site_cookie_write`], whatever the method: a WebSocket or stream that another site's
 /// page opens with the browser's cookie would read what the signed-in user reads.
 pub fn cross_site_cookie_use(request: &HttpRequest) -> bool {
+    signs_in_by_cookie(request) && cross_site(request)
+}
+
+/// Whether another site's page sent the request, whatever its method.
+pub fn cross_site(request: &HttpRequest) -> bool {
     let as_write = HttpRequest {
         method: "POST".to_owned(),
         headers: request.headers.clone(),
         ..HttpRequest::default()
     };
-    cross_site_cookie_write(&as_write)
+    inertia::cross_origin(&as_write).is_some()
 }
 
 /// Runs the workflow behind one HTTP route and translates the outcome into status + JSON body.
@@ -1224,12 +1229,13 @@ async fn check_auth(
     if policy.mode == AuthMode::Public {
         return Ok(None);
     }
+    let by_header = header_credential(policy, request).is_some();
     let mut principal = match &options.authenticate {
-        Some(authenticator) => authenticator
+        Some(authenticator) if !by_header => authenticator
             .try_authenticate(request)
             .await
             .map_err(|_| unverified(binding, CredentialError::Unavailable))?,
-        None => None,
+        _ => None,
     };
     if principal.is_none() {
         principal = verify_credential(policy, engine, request)

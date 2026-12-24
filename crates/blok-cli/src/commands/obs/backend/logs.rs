@@ -9,7 +9,8 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
-use blok_logs::{Config, Error, LogStore, Query, parse_ndjson_line};
+use blok_logs::{Config, Error, LogStore, Query, parse_ndjson_line, parse_otlp};
+use blok_server::otlp_ingest::Taken;
 use blok_server::studio_api::observability::{Answer, LogSearch, LogsBackend};
 use serde_json::{Value, json};
 
@@ -282,6 +283,34 @@ impl LogsBackend for LogBackend {
             }
         }
     }
+
+    /// On disk when it returns; the writer thread indexes them within a second.
+    fn ingest_otlp(&self, request: &Value) -> Result<Taken, String> {
+        let store = self
+            .opened()
+            .ok_or("The log store is not open yet, or another process holds its folder.")?;
+        let now_ns = now_ms().saturating_mul(1_000_000);
+        let mut lines = parse_otlp(request, now_ns);
+        for line in &mut lines {
+            set_default(&mut line.app, "unknown_service");
+            set_default(&mut line.source, "otlp");
+        }
+        match store.ingest(TEAM, &lines) {
+            Ok(_) => Ok(Taken::default()),
+            // Sending them again would not help: reported as rejected, as OTLP asks.
+            Err(err @ Error::OverDiskCap { .. }) => Ok(Taken {
+                rejected: u64::try_from(lines.len()).unwrap_or(u64::MAX),
+                why: err.to_string(),
+            }),
+            Err(err) => Err(err.to_string()),
+        }
+    }
+}
+
+fn set_default(slot: &mut String, value: &str) {
+    if slot.is_empty() {
+        value.clone_into(slot);
+    }
 }
 
 /// A line as Studio reads it.
@@ -354,6 +383,43 @@ mod tests {
             ..LogSearch::default()
         };
         assert_eq!(again.search(&search).status, 400);
+        again.close();
+    }
+
+    #[test]
+    fn lines_sent_over_otlp_are_found_beside_the_apps_own() {
+        let root = tempfile::tempdir().unwrap();
+        let backend = Arc::new(LogBackend::new(root.path().to_owned(), "shop"));
+        let request = json!({ "resourceLogs": [{
+            "resource": { "attributes": [{ "key": "service.name", "value": { "stringValue": "worker" } }] },
+            "scopeLogs": [{ "logRecords": [
+                { "severityNumber": 17, "body": { "stringValue": "job crashed" }, "traceId": "AB12" }
+            ] }]
+        }, { "scopeLogs": [{ "logRecords": [{ "body": { "stringValue": "nameless" } }] }] }] });
+        assert!(
+            backend.ingest_otlp(&request).is_err(),
+            "not open: send it again"
+        );
+        backend.start();
+        while backend.opened().is_none() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(backend.ingest_otlp(&request), Ok(Taken::default()));
+        backend.close();
+
+        let again = Arc::new(LogBackend::new(root.path().to_owned(), "shop"));
+        again.start();
+        while again.opened().is_none() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let crashed = found(&again, "crashed");
+        assert_eq!(crashed.len(), 1);
+        assert_eq!(
+            (&crashed[0]["app"], &crashed[0]["level"]),
+            (&json!("worker"), &json!("error"))
+        );
+        assert_eq!(crashed[0]["labels"]["source"], "otlp");
+        assert_eq!(found(&again, "nameless")[0]["app"], "unknown_service");
         again.close();
     }
 

@@ -7,6 +7,7 @@ use blok_engine::Engine;
 use serde_json::json;
 
 use crate::handler::{HttpRequest, bearer_token};
+use crate::signature::header_first;
 
 /// Why a request with a credential has no principal.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,14 +18,24 @@ pub enum CredentialError {
     Unavailable,
 }
 
-/// The principal of the request's Bearer token by the policy's `verify` node: `None` without
-/// `verify` or without a token (an anonymous caller).
+/// The credential in the header the policy names (`auth.header`), when the request carries it: it
+/// then signs the request in alone, and the host's sign-in is not asked.
+pub fn header_credential<'a>(policy: &AuthPolicy, request: &'a HttpRequest) -> Option<&'a str> {
+    policy.verify.as_ref()?;
+    header_first(&request.headers, policy.header.as_ref()?).map(str::trim)
+}
+
+/// The principal of the request's credential (`auth.header`, or its Bearer token) by the policy's
+/// `verify` node: `None` without `verify` or without a credential (an anonymous caller).
 pub async fn verify_credential(
     policy: &AuthPolicy,
     engine: &Engine,
     request: &HttpRequest,
 ) -> Result<Option<Principal>, CredentialError> {
-    let (Some(verifier), Some(credential)) = (&policy.verify, bearer_token(request)) else {
+    let (Some(verifier), Some(credential)) = (
+        &policy.verify,
+        header_credential(policy, request).or_else(|| bearer_token(request)),
+    ) else {
         return Ok(None);
     };
     let Verifier { node, connect } = verifier;
