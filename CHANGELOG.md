@@ -15,6 +15,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 - **A host of BLOK Cloud that runs sandboxes shows no error of an edge it does not have (CLOUD-383).** `blokctl agent run --sandboxes` tried to
   give its routes to a `blokctl edge` that is not installed there, so a healthy host always carried an error. A route sent to it is still one.
+- **A new BLOK Cloud host gets Podman's current network programs, `netavark` (CLOUD-385).** On Ubuntu 24.04 it got the old CNI plugins, with
+  which 40 sandboxes asked for at once took 56 to 75 s and not 10 to 18 s on the same machine, and each one left firewall rules behind.
+- The agent no longer logs `left behind` about the bridge of every sandbox it removes: it looks after Podman removed it (CLOUD-385).
 - The agent says once, and not at every try, that the login of a new image repository is being made (CLOUD-387).
 
 ## [3.0.0-beta.31] — 2026-12-24

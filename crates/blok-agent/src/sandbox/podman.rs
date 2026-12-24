@@ -440,9 +440,10 @@ impl SandboxHost for PodmanSandboxes {
         }
         let interface = "--format={{.NetworkInterface}}";
         if let Ok(interface) = run(&["podman", "network", "inspect", interface, id]).await {
-            // Podman removes a container even when it could not take its network down.
+            let gone = run(&["podman", "network", "rm", id]).await;
+            // The bridge goes with it, but for one whose container Podman could not take off it.
             remove_bridge(id, interface.trim()).await?;
-            run(&["podman", "network", "rm", id]).await?;
+            gone?;
         }
         Ok(())
     }
