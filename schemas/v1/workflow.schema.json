@@ -452,8 +452,33 @@
                   "type": "array"
                 },
                 "verify": {
-                  "description": "A node that checks the app's own credentials (API keys): called with { credential }, the request's Bearer token, when the host's sign-in does not know it. Its output { subject, tenantId?, roles?, scopes?, claims? } is ${auth}, and rateLimit and idempotency count by that subject; an error it declares answers 401 before any run. Its effects may only read (db.read, db.touch, kv.read, http.read, network.read).",
-                  "type": "string"
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "description": "The node and the connections it reads its secrets from.",
+                      "properties": {
+                        "connect": {
+                          "additionalProperties": {
+                            "type": "string"
+                          },
+                          "description": "The node's connection handles to the project's connections, as a step's connect.",
+                          "type": "object"
+                        },
+                        "node": {
+                          "description": "The node's id.",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "node"
+                      ],
+                      "type": "object"
+                    }
+                  ],
+                  "description": "A node that checks the app's own credentials (API keys): called with { credential }, the request's Bearer token, when the host's sign-in does not know it. Its output { subject, tenantId?, roles?, scopes?, claims? } is ${auth}, and rateLimit and idempotency count by that subject; an error it declares answers 401 before any run. Its effects may only read (db.read, db.touch, kv.read, http.read, network.read). One that reads a secret is { \"node\": \"keys/verify@1\", \"connect\": { \"key\": \"signing\" } }."
                 }
               },
               "type": "object"
@@ -699,8 +724,33 @@
                   "type": "array"
                 },
                 "verify": {
-                  "description": "A node that checks the app's own credentials (API keys): called with { credential }, the request's Bearer token, when the host's sign-in does not know it. Its output { subject, tenantId?, roles?, scopes?, claims? } is ${auth}, and rateLimit and idempotency count by that subject; an error it declares answers 401 before any run. Its effects may only read (db.read, db.touch, kv.read, http.read, network.read).",
-                  "type": "string"
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "description": "The node and the connections it reads its secrets from.",
+                      "properties": {
+                        "connect": {
+                          "additionalProperties": {
+                            "type": "string"
+                          },
+                          "description": "The node's connection handles to the project's connections, as a step's connect.",
+                          "type": "object"
+                        },
+                        "node": {
+                          "description": "The node's id.",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "node"
+                      ],
+                      "type": "object"
+                    }
+                  ],
+                  "description": "A node that checks the app's own credentials (API keys): called with { credential }, the request's Bearer token, when the host's sign-in does not know it. Its output { subject, tenantId?, roles?, scopes?, claims? } is ${auth}, and rateLimit and idempotency count by that subject; an error it declares answers 401 before any run. Its effects may only read (db.read, db.touch, kv.read, http.read, network.read). One that reads a secret is { \"node\": \"keys/verify@1\", \"connect\": { \"key\": \"signing\" } }."
                 }
               },
               "type": "object"
