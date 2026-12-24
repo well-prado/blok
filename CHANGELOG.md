@@ -11,6 +11,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A host of BLOK Cloud that runs sandboxes shows no error of an edge it does not have (CLOUD-383).** `blokctl agent run --sandboxes` tried to
+  give its routes to a `blokctl edge` that is not installed there, so a healthy host always carried an error. A route sent to it is still one.
+- The agent says once, and not at every try, that the login of a new image repository is being made (CLOUD-387).
+
 ## [3.0.0-beta.31] — 2026-12-24
 
 A workflow starts when a channel speaks, a step uses the connection each customer gave, names in brackets and repeated form fields are read as they were sent, `ctx.kv`

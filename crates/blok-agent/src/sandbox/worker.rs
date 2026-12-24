@@ -259,11 +259,16 @@ impl One {
     /// refuses ends the sandbox.
     async fn prepare(&self) -> Result<(SandboxSecrets, Hold), StartError> {
         let mut wait = RETRY;
+        let mut said = String::new();
         let secrets = loop {
             match self.all.control.sandbox_secrets(self.id()).await {
                 Ok(secrets) => break secrets,
                 Err(AgentError::Unreachable(e)) => {
-                    note(&format!("sandbox {}: {e}", self.id()));
+                    // The first image of a repository waits for its login for many seconds: once is enough.
+                    if said != e {
+                        note(&format!("sandbox {}: {e}", self.id()));
+                        said = e;
+                    }
                     tokio::time::sleep(wait).await;
                     wait = (wait * 2).min(RETRY_MAX);
                 }

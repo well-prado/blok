@@ -10,7 +10,7 @@ use clap::{Subcommand, ValueEnum};
 use crate::agent::Agent;
 use crate::builds::Builder;
 use crate::control::{HttpControl, default_client};
-use crate::edge::{CaddyEdge, Edge, FileEdge};
+use crate::edge::{CaddyEdge, Edge, FileEdge, NoEdge};
 use crate::fsutil::Owner;
 use crate::identity::DataDir;
 use crate::jobs::Jobs;
@@ -163,6 +163,9 @@ fn build_runtime(args: &RunArgs, dir: &DataDir, ledger: &Arc<Ledger>) -> Result<
 }
 
 fn build_edge(args: &RunArgs) -> Result<Arc<dyn Edge>> {
+    if args.sandboxes {
+        return Ok(Arc::new(NoEdge));
+    }
     Ok(match args.edge {
         EdgeKind::Caddy => Arc::new(CaddyEdge::new(&args.caddy_admin)?),
         EdgeKind::File => {

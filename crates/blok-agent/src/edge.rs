@@ -80,6 +80,26 @@ pub trait Edge: Send + Sync {
     }
 }
 
+/// The edge of a host that serves no app: a sandbox host has none installed (CLOUD-383).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoEdge;
+
+#[async_trait]
+impl Edge for NoEdge {
+    /// Refuses routes, so an app sent here by mistake is an error and not a silence.
+    async fn apply(&self, edge: &EdgeConfig, _: &[EdgeCert], _: &[GateSpec]) -> Result<()> {
+        if edge.routes.is_empty() {
+            return Ok(());
+        }
+        let why = "this host runs sandboxes only and has no edge for its routes";
+        Err(AgentError::Edge(why.to_owned()))
+    }
+
+    async fn upstream_load(&self) -> HashMap<String, UpstreamLoad> {
+        HashMap::new()
+    }
+}
+
 /// Caddy through its admin API, on a Unix socket (`unix//var/lib/caddy/admin.sock`) or a TCP
 /// address (`http://127.0.0.1:2019`: only where no app shares the host's network).
 #[derive(Debug, Clone)]
@@ -595,6 +615,21 @@ mod tests {
             }
         });
         Ok(seen)
+    }
+
+    #[tokio::test]
+    async fn a_host_without_an_edge_takes_only_a_config_without_routes() {
+        let mut edge = EdgeConfig::default();
+        assert!(NoEdge.apply(&edge, &[], &[]).await.is_ok());
+        assert!(NoEdge.holds_config().await && NoEdge.problems().is_empty());
+        edge.routes.push(blok_cloud_core::types::Route {
+            host: "shop.example.com".to_owned(),
+            app: "shop".to_owned(),
+            upstreams: Vec::new(),
+            cert_id: None,
+            redirect_http: false,
+        });
+        assert!(NoEdge.apply(&edge, &[], &[]).await.is_err());
     }
 
     #[tokio::test]
