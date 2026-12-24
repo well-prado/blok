@@ -1,14 +1,17 @@
 // Blok persistent PHP worker: NDJSON requests on stdin, "\x1e"-framed responses on fd 1.
 // Handlers are files that `return function (array $input, array $ctx) { ... };`.
-// Business errors: `throw new BlokError('declared_code', 'message');`.
+// Business errors: `throw new BlokError('declared_code', 'message');`. A retryable one can say how long
+// the service asked to wait (a 429's Retry-After): `new BlokError('rate_limited', 'busy', retryAfterMs: 7000)`.
 class BlokError extends RuntimeException
 {
     public $code;
+    public $retryAfterMs;
 
-    public function __construct(string $code, string $message = '', ?\Throwable $previous = null)
+    public function __construct(string $code, string $message = '', ?\Throwable $previous = null, int|float|null $retryAfterMs = null)
     {
         parent::__construct($message, 0, $previous);
         $this->code = $code;
+        $this->retryAfterMs = $retryAfterMs;
     }
 }
 
@@ -94,6 +97,10 @@ while (($line = fgets(STDIN)) !== false) {
             ? $props['code']
             : 'node_runtime_error';
         $payload = ['ok' => false, 'code' => $code, 'message' => $e->getMessage()];
+        $wait = $props['retryAfterMs'] ?? null;
+        if ((is_int($wait) || is_float($wait)) && is_finite($wait) && $wait > 0) {
+            $payload['retryAfterMs'] = $wait;
+        }
     }
     blok_frame($blokProto, $payload);
 }

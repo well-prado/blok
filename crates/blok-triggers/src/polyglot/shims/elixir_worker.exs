@@ -3,7 +3,8 @@
 # Each request runs in its own process and writes its id in every frame (ADR 0025): the reader
 # hands each reply to the process whose call it answers.
 defmodule Blok.Error do
-  defexception [:code, :message]
+  # `retry_after_ms`: how long the service asked to wait (a 429's Retry-After), on a retryable error.
+  defexception [:code, :message, :retry_after_ms]
 end
 
 defmodule Blok do
@@ -141,7 +142,14 @@ defmodule Blok.Worker do
       %{"ok" => false, "code" => "node_runtime_error", "message" => Exception.format_banner(kind, reason)}
   end
 
-  defp failure(e), do: %{"ok" => false, "code" => code_of(e), "message" => Exception.message(e)}
+  defp failure(e) do
+    frame = %{"ok" => false, "code" => code_of(e), "message" => Exception.message(e)}
+
+    case Map.get(e, :retry_after_ms) do
+      wait when is_number(wait) and wait > 0 -> Map.put(frame, "retryAfterMs", wait)
+      _ -> frame
+    end
+  end
 
   # ctx["sql"] (ADR 0020): a call frame with the request's id out, the host's reply with that id in.
   # ctx["sql"].(text, params) -> %{"rows" => ..., "rowsAffected" => ...}; a list of

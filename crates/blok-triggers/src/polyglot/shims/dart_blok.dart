@@ -14,7 +14,11 @@ library;
 class BlokError implements Exception {
   final String code;
   final String message;
-  BlokError(this.code, this.message);
+
+  /// How long the service asked to wait, in ms (a 429's Retry-After): on a retryable error the run,
+  /// queue job or stream record tries again only after it.
+  final int? retryAfterMs;
+  BlokError(this.code, this.message, {this.retryAfterMs});
 
   @override
   String toString() => '$code: $message';

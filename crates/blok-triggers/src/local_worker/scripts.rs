@@ -81,7 +81,9 @@ async function handle(req) {
     await settled();
     const code = typeof err?.code === "string" && err.code ? err.code : "node_runtime_error";
     const message = err instanceof Error ? err.message : String(err);
-    frame({ id: req.id, ok: false, code, message });
+    // A 429's Retry-After, set by the handler on the error it throws: the run waits that long.
+    const wait = Number(err?.retryAfterMs);
+    frame({ id: req.id, ok: false, code, message, retryAfterMs: wait > 0 ? wait : undefined });
   }
 }
 
@@ -193,5 +195,9 @@ while True:
         code = getattr(exc, "code", None)
         if not isinstance(code, str) or not code:
             code = "node_runtime_error"
-        frame({"ok": False, "code": code, "message": str(exc)})
+        wait = getattr(exc, "retry_after_ms", None)
+        failed = {"ok": False, "code": code, "message": str(exc)}
+        if isinstance(wait, (int, float)) and not isinstance(wait, bool) and wait > 0:
+            failed["retryAfterMs"] = wait
+        frame(failed)
 "#;

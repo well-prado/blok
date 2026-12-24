@@ -8,13 +8,28 @@ package blok;
  */
 public class BlokError extends RuntimeException {
     private final String code;
+    private final long retryAfterMs;
 
     public BlokError(String code, String message) {
+        this(code, message, 0);
+    }
+
+    /**
+     * A retryable error that says how long the service asked to wait, in ms (a 429's Retry-After):
+     * the run, queue job or stream record tries again only after it.
+     */
+    public BlokError(String code, String message, long retryAfterMs) {
         super(message);
         this.code = code;
+        this.retryAfterMs = retryAfterMs;
     }
 
     public String getCode() {
         return code;
+    }
+
+    /** The wait the service asked for, in ms; 0 when it asked for none. */
+    public long getRetryAfterMs() {
+        return retryAfterMs;
     }
 }

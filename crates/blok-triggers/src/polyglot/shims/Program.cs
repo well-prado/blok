@@ -168,7 +168,10 @@ internal static class BlokWorker
         }
         catch (TargetInvocationException e) when (e.InnerException != null)
         {
-            return Failure(CodeOf(e.InnerException), e.InnerException.Message);
+            var frame = Failure(CodeOf(e.InnerException), e.InnerException.Message);
+            var wait = RetryAfterOf(e.InnerException);
+            if (wait > 0) frame["retryAfterMs"] = wait;
+            return frame;
         }
     }
 
@@ -177,6 +180,20 @@ internal static class BlokWorker
     {
         var code = error.GetType().GetProperty("Code")?.GetValue(error) as string;
         return string.IsNullOrEmpty(code) ? "node_runtime_error" : code;
+    }
+
+    /// The wait from a public `RetryAfterMs` number property on the thrown exception; 0 without one.
+    private static long RetryAfterOf(Exception error)
+    {
+        try
+        {
+            var wait = error.GetType().GetProperty("RetryAfterMs")?.GetValue(error);
+            return wait == null ? 0 : Convert.ToInt64(wait);
+        }
+        catch (Exception)
+        {
+            return 0;
+        }
     }
 
     private static Dictionary<string, object?> Failure(string code, string message) =>
@@ -189,7 +206,17 @@ public class BlokError : Exception
 {
     public BlokError(string code, string message) : base(message) => Code = code;
 
+    /// A retryable error that says how long the service asked to wait, in ms (a 429's Retry-After):
+    /// the run, queue job or stream record tries again only after it.
+    public BlokError(string code, string message, long retryAfterMs) : base(message)
+    {
+        Code = code;
+        RetryAfterMs = retryAfterMs;
+    }
+
     public string Code { get; }
+
+    public long RetryAfterMs { get; }
 }
 
 /// A refused or failed `Blok.Sql` call; `Code` is the host's reply code (`sql_error`, `capability_denied`, ...).

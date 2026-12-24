@@ -117,6 +117,9 @@ impl<'a> Next<'a> {
         ctx.source = call.options.source;
         ctx.now_ms = call.options.now_ms;
         ctx.traceparent = crate::trace_context::current_segment().map(|seg| seg.header());
+        if let Some(called) = &call.options.handler_called {
+            called.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
         match call.handler.run(call.input, &ctx).await {
             Ok(mut output) => {
                 normalize_json_in_place(&mut output);
@@ -413,6 +416,26 @@ impl JournalLayer {
             .await
     }
 
+    /// Records how a start with effects failed. When the host stopped it before the handler was
+    /// called, `not_run` says so after `failed`: a later count leaves this start out, whatever
+    /// the contract lists (BLOK-261). If that second write is lost the start just stays counted.
+    async fn failed(
+        &self,
+        fence: &Fence,
+        step_key: &str,
+        error: &BlokError,
+        called: bool,
+    ) -> Result<(), BlokError> {
+        let detail = || Some(error.code.clone());
+        self.event(fence, step_key, RunEventKind::Failed, detail())
+            .await?;
+        if called {
+            return Ok(());
+        }
+        self.event(fence, step_key, RunEventKind::NotRun, detail())
+            .await
+    }
+
     async fn event(
         &self,
         fence: &Fence,
@@ -474,15 +497,14 @@ impl StepLayer for JournalLayer {
                 .await
                 .map_err(fail)?;
         }
+        let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        req.options.handler_called = Some(Arc::clone(&called));
         let outcome = match next.run(req).await {
             Ok(outcome) => outcome,
             Err(failure) if effect_free || failure.error.stops_run() => return Err(failure),
             Err(failure) => {
-                let detail = Some(failure.error.code.clone());
-                return match self
-                    .event(&fence, &step_key, RunEventKind::Failed, detail)
-                    .await
-                {
+                let called = called.load(std::sync::atomic::Ordering::SeqCst);
+                return match self.failed(&fence, &step_key, &failure.error, called).await {
                     Ok(()) => Err(failure),
                     Err(error) => Err(StepFailure { error, ..failure }),
                 };

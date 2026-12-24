@@ -1568,7 +1568,13 @@ impl Engine {
             cause.category,
         )
         .with_retryable(cause.retryable)
-        .with_details(json!({ "runId": fence.run_id, "cause": cause.code }))
+        .with_details(match cause.retry_after_ms() {
+            // The caller that retries the run itself (a queue job) waits as long (BLOK-262).
+            Some(wait) => {
+                json!({ "runId": fence.run_id, "cause": cause.code, "retryAfterMs": wait })
+            }
+            None => json!({ "runId": fence.run_id, "cause": cause.code }),
+        })
     }
 
     /// Suspends the run until the earliest of its pending waits, which `err` carries: the
@@ -1597,8 +1603,13 @@ impl Engine {
         if !self.will_retry(options, err).await? {
             return Ok(false);
         }
+        let now = self.clock.now_ms();
+        // What the receiver asked to wait (a 429's Retry-After, a spent budget), up to a day.
+        let not_before = err
+            .retry_after_ms()
+            .map(|wait| now.saturating_add(wait.min(MAX_RETRY_AFTER_MS)));
         journal
-            .release_run(fence, &err.to_string(), self.clock.now_ms())
+            .release_run(fence, &err.to_string(), now, not_before)
             .await?;
         Ok(true)
     }
@@ -2606,6 +2617,9 @@ fn resolve_wait_target(
 /// thread's stack: about 40 levels overflowed a 2 MiB tokio worker and aborted the whole process
 /// (BLOK-53), so a deeper call fails its run instead.
 pub const MAX_WORKFLOW_DEPTH: u32 = 16;
+
+/// The longest a retry waits because the failed step's error asked it to (BLOK-262): a day.
+const MAX_RETRY_AFTER_MS: u64 = 86_400_000;
 
 fn too_deep(id: &str) -> BlokError {
     BlokError::new(

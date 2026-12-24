@@ -17,6 +17,9 @@ pub mod blok {
     pub struct NodeError {
         pub code: String,
         pub message: String,
+        /// How long the service asked to wait, in ms (a 429's `Retry-After`): on a retryable error
+        /// the run, queue job or stream record tries again only after it.
+        pub retry_after_ms: Option<u64>,
     }
 
     impl NodeError {
@@ -24,7 +27,15 @@ pub mod blok {
             Self {
                 code: code.into(),
                 message: message.into(),
+                retry_after_ms: None,
             }
+        }
+
+        /// The same error, saying how long the service asked to wait.
+        #[must_use]
+        pub fn retry_after_ms(mut self, ms: u64) -> Self {
+            self.retry_after_ms = Some(ms);
+            self
         }
     }
 
@@ -160,7 +171,7 @@ where
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || execute(input, ctx))) {
             Ok(Ok(output)) => serde_json::to_vec(&Done { ok: true, output: &output })
                 .unwrap_or_else(|e| failure("node_runtime_error", &format!("output: {e}"))),
-            Ok(Err(e)) => failure(&e.code, &e.message),
+            Ok(Err(e)) => failed(&e),
             Err(panic) => failure("node_runtime_error", &panic_message(panic)),
         }
     })
@@ -188,6 +199,15 @@ fn registry() -> HashMap<&'static str, Handler> {
 
 fn failure(code: &str, message: &str) -> Vec<u8> {
     serde_json::to_vec(&json!({ "ok": false, "code": code, "message": message })).unwrap_or_default()
+}
+
+/// A handler's error, with the wait it carries.
+fn failed(e: &NodeError) -> Vec<u8> {
+    let mut frame = json!({ "ok": false, "code": e.code, "message": e.message });
+    if let Some(ms) = e.retry_after_ms.filter(|ms| *ms > 0) {
+        frame["retryAfterMs"] = json!(ms);
+    }
+    serde_json::to_vec(&frame).unwrap_or_default()
 }
 
 fn panic_message(panic: Box<dyn std::any::Any + Send>) -> String {
