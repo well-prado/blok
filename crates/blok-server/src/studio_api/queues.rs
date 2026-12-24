@@ -53,7 +53,7 @@ fn declared_queues(state: &StudioState) -> BTreeMap<String, Declared> {
     for (id, trigger) in triggers {
         let entry = by.entry(trigger.name.clone()).or_default();
         entry.consumers.push(id.clone());
-        entry.dead_letter |= trigger.dead_letter;
+        entry.dead_letter |= trigger.dead_letter || trigger.fair;
         entry.max_attempts = entry.max_attempts.or(trigger.max_attempts);
         entry.concurrency = entry.concurrency.or(trigger.concurrency);
     }

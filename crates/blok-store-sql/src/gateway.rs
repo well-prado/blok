@@ -28,9 +28,10 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 use crate::journal::{
     insert_block_marker, insert_event, insert_steps, insert_undo, step_rows, undo_json,
 };
+use crate::kv::{EVERYONE, KV_CHANNEL, publish_note};
 use crate::seal::JournalSeal;
 use crate::shape::{Shapes, Wrapped};
-use crate::store::{Db, SCHEMA_LOCK, SqlStore, map_sql_err};
+use crate::store::{Channels, Db, SCHEMA_LOCK, SqlStore, map_sql_err};
 
 pub(crate) type Manager = <Any as Database>::TransactionManager;
 
@@ -82,8 +83,30 @@ impl SqlGateway for SqlStore {
             is_postgres: self.is_postgres,
             shapes: self.shapes.clone(),
             seal: self.seal.clone(),
+            channels: Arc::clone(&self.channels),
+            unsent: std::sync::Mutex::default(),
         }))
     }
+
+    async fn publish(&self, channel: &str, payload: &Value) -> Result<(), BlokError> {
+        if !self.is_postgres {
+            self.deliver(channel, payload.clone());
+            return Ok(());
+        }
+        notify(&mut *self.app_conn().await?, channel, payload).await
+    }
+}
+
+/// `NOTIFY`s every replica, this one included, of a message: at once, or when the connection's
+/// transaction commits.
+async fn notify(conn: &mut AnyConnection, channel: &str, payload: &Value) -> Result<(), BlokError> {
+    sqlx::query("SELECT 1 FROM pg_notify($1, $2)")
+        .bind(KV_CHANNEL)
+        .bind(publish_note(EVERYONE, channel, payload))
+        .execute(conn)
+        .await
+        .map_err(|e| map_sql_err("publish", &e))?;
+    Ok(())
 }
 
 fn read_failed(e: &tokio::task::JoinError) -> BlokError {
@@ -152,6 +175,25 @@ struct StoreTx {
     shapes: Option<Arc<Shapes>>,
     /// Seals the block's journal rows, as the store seals its own.
     seal: Option<Arc<JournalSeal>>,
+    channels: Arc<Channels>,
+    /// SQLite, which has no `NOTIFY`: what the commit sends to this process's subscribers.
+    unsent: std::sync::Mutex<Vec<(String, Value)>>,
+}
+
+impl StoreTx {
+    fn send_unsent(&self) {
+        let unsent = std::mem::take(
+            &mut *self
+                .unsent
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        if let Some(hub) = self.channels.0.get() {
+            for (channel, payload) in unsent {
+                hub.deliver(&channel, payload);
+            }
+        }
+    }
 }
 
 enum Slot {
@@ -269,6 +311,7 @@ impl SqlTransaction for StoreTx {
         let mut slot = self.conn.lock().await;
         if journal.is_none() && matches!(*slot, Slot::Idle) {
             *slot = Slot::Closed;
+            self.send_unsent();
             return Ok(());
         }
         open(&self.db, &mut slot).await?;
@@ -280,7 +323,21 @@ impl SqlTransaction for StoreTx {
         }
         Manager::commit(&mut conn)
             .await
-            .map_err(|e| answered(&e, map_sql_err("transaction.commit", &e)))
+            .map_err(|e| answered(&e, map_sql_err("transaction.commit", &e)))?;
+        self.send_unsent();
+        Ok(())
+    }
+
+    async fn publish(&self, channel: &str, payload: &Value) -> Result<(), BlokError> {
+        if self.is_postgres {
+            let mut slot = self.conn.lock().await;
+            return notify(open(&self.db, &mut slot).await?, channel, payload).await;
+        }
+        self.unsent
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((channel.to_owned(), payload.clone()));
+        Ok(())
     }
 
     async fn rollback(&self) -> Result<(), BlokError> {

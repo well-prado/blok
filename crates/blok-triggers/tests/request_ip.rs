@@ -115,3 +115,69 @@ fn the_checker_knows_request_ip_is_text_from_an_http_route() {
         "{cron_problems}"
     );
 }
+
+/// BLOK-278: `outer` calls `middle`, which calls `inner`, the only one that reads the address.
+#[tokio::test]
+async fn a_called_workflow_reads_the_address_of_the_routes_caller() {
+    let echo: NodeContract = serde_json::from_value(json!({
+        "id": "test/echo@1", "output": { "type": "object" },
+        "input": { "type": "object", "properties": { "ip": { "type": "string" } }, "required": ["ip"] }
+    }))
+    .unwrap();
+    let calls = |name: &str, node: &str, inputs: Value, trigger: Value| -> Workflow {
+        serde_json::from_value(json!({
+            "name": name, "trigger": trigger,
+            "steps": [{ "name": "s", "node": node, "inputs": inputs }], "result": "${s}"
+        }))
+        .unwrap()
+    };
+    let build = |trigger: Value, inner: Value| {
+        let all = [
+            (
+                "workflows/outer@1",
+                calls("outer", "workflows/middle@1", json!({}), trigger),
+            ),
+            (
+                "workflows/middle@1",
+                calls("middle", "workflows/inner@1", json!({}), Value::Null),
+            ),
+            (
+                "workflows/inner@1",
+                calls("inner", "test/echo@1", inner, Value::Null),
+            ),
+        ];
+        let mut builder = EngineBuilder::new().node(Arc::new(Echo(echo.clone())));
+        for (id, wf) in &all {
+            builder = builder.workflow(*id, wf.clone());
+        }
+        (all, builder.build().map(|(engine, _)| engine))
+    };
+    let route = json!({ "http": { "method": "GET", "path": "/who" } });
+    let (all, engine) = build(route.clone(), json!({ "ip": "${request.ip}" }));
+    let by_id = all.iter().map(|(id, wf)| (*id, wf)).collect();
+    let binding = http_binding(all[0].0, &all[0].1, &BTreeMap::new())
+        .unwrap()
+        .unwrap();
+    let app = build_http_router(
+        vec![binding.reading_for(&by_id)],
+        &Arc::new(engine.unwrap()),
+        &AxumHttpConfig::default(),
+    );
+    let mut req = Request::builder().uri("/who").body(Body::empty()).unwrap();
+    let addr: SocketAddr = "203.0.113.9:1".parse().unwrap();
+    req.extensions_mut().insert(ConnectInfo(addr));
+    let res = app.oneshot(req).await.unwrap();
+    let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body, json!({ "ip": "203.0.113.9" }));
+
+    let refused = |trigger: Value, inner: Value| build(trigger, inner).1.err().unwrap().join(" | ");
+    let cron = json!({ "cron": { "schedule": "0 * * * *" } });
+    let why = refused(cron, json!({ "ip": "${request.ip}" }));
+    assert!(
+        why.contains("only an http route has a caller's address"),
+        "{why}"
+    );
+    let why = refused(route, json!({ "ip": "${request.params.id}" }));
+    assert!(why.contains("reads ${request.params}"), "{why}");
+}

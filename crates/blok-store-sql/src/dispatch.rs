@@ -3,6 +3,7 @@
 
 use async_trait::async_trait;
 use blok_domain::BlokError;
+use blok_engine::fair_queue::{self, FairClaim};
 use blok_engine::{
     DeadLetter, DeadReason, DispatchItem, DispatchStatus, DispatchStore, QueueStats,
 };
@@ -195,6 +196,47 @@ impl DispatchStore for SqlStore {
         max: usize,
     ) -> Result<Vec<DispatchItem>, BlokError> {
         crate::dispatch_ranked::claim_many(self, queue, worker_id, (lease_ms, now_ms), max).await
+    }
+
+    async fn claim_fair(
+        &self,
+        queue: &str,
+        worker_id: &str,
+        lease_ms: u64,
+        now_ms: u64,
+        max: usize,
+    ) -> Result<(Vec<DispatchItem>, bool), BlokError> {
+        let (lease, now) = (to_i64(lease_ms), to_i64(now_ms));
+        let ask = FairClaim {
+            queue,
+            group: None,
+            pool: "",
+            worker: worker_id,
+            max,
+            lease_ms: lease,
+            now_ms: now,
+            // `expire` moves them to the dead letters.
+            expired: false,
+        };
+        let claimed = fair_queue::claim(self, ask).await?;
+        let more = claimed.more && !claimed.jobs.is_empty();
+        let items = claimed.jobs.into_iter().map(|job| DispatchItem {
+            id: job.id,
+            queue: queue.to_owned(),
+            payload: job.payload,
+            status: DispatchStatus::Claimed,
+            claimed_by: Some(worker_id.to_owned()),
+            lease_until_ms: Some(now_ms.saturating_add(lease_ms)),
+            attempts: job.attempt,
+            created_at_ms: from_i64(job.created_at_ms),
+            max_attempts: job.max_attempts,
+            ..DispatchItem::default()
+        });
+        Ok((items.collect(), more))
+    }
+
+    async fn adopt_fair(&self, queue: &str) -> Result<(), BlokError> {
+        fair_queue::adopt(self, queue, true).await.map(|_| ())
     }
 
     async fn retry_later(

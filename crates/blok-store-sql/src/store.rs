@@ -3,11 +3,11 @@
 use std::borrow::Cow;
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Once};
+use std::sync::{Arc, Once, OnceLock};
 use std::time::Duration;
 
 use blok_domain::{BlokError, ErrorCategory};
-use blok_engine::{TraceStore, freeze};
+use blok_engine::{KvDeliver, TraceStore, freeze};
 use sqlx::any::AnyPoolOptions;
 use sqlx::pool::PoolConnection;
 use sqlx::postgres::PgConnection;
@@ -138,6 +138,18 @@ impl DerefMut for Conn<'_> {
     }
 }
 
+/// This replica's realtime subscribers, once there are any to tell.
+#[derive(Default)]
+pub(crate) struct Channels(pub(crate) OnceLock<Arc<dyn KvDeliver>>);
+
+impl std::fmt::Debug for Channels {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Channels")
+            .field(&self.0.get().is_some())
+            .finish()
+    }
+}
+
 /// Unified SQLite + PostgreSQL persistence store backed by `sqlx` (`Any` driver).
 #[derive(Debug, Clone)]
 pub struct SqlStore {
@@ -159,9 +171,18 @@ pub struct SqlStore {
     pub(crate) seal: Option<Arc<JournalSeal>>,
     /// `blok_dispatch` is known to have statistics ([`crate::dispatch_ranked::expire`]).
     pub(crate) dispatch_analyzed: Arc<AtomicBool>,
+    /// This replica's realtime subscribers, once [`crate::SqlKv`] runs on this store.
+    pub(crate) channels: Arc<Channels>,
 }
 
 impl SqlStore {
+    /// Hands a message to this replica's realtime subscribers.
+    pub(crate) fn deliver(&self, channel: &str, payload: serde_json::Value) {
+        if let Some(hub) = self.channels.0.get() {
+            hub.deliver(channel, payload);
+        }
+    }
+
     /// Connects to a SQLite (`sqlite://...`, `sqlite::memory:`) or PostgreSQL (`postgres://...`) URL
     /// and ensures the Blok schema is initialized idempotently.
     pub async fn connect(database_url: &str) -> Result<Self, BlokError> {
@@ -302,6 +323,7 @@ impl SqlStore {
             shapes: is_postgres.then(|| Arc::new(Shapes::new(database_url))),
             seal: None,
             dispatch_analyzed: Arc::default(),
+            channels: Arc::default(),
         };
         Ok(store)
     }
@@ -322,6 +344,7 @@ impl SqlStore {
             shapes: None,
             seal: None,
             dispatch_analyzed: Arc::default(),
+            channels: Arc::default(),
         }
     }
 

@@ -2,7 +2,7 @@
 //! sign-in does not know goes to a node of the app before the run; what it returns is the
 //! principal, so `rateLimit` and `idempotency` count by it, and a refused one starts no run.
 
-use blok_domain::{AuthPolicy, BlokError, ErrorCategory, ErrorCause, Principal};
+use blok_domain::{AuthPolicy, BlokError, ErrorCategory, ErrorCause, Principal, Verifier};
 use blok_engine::Engine;
 use serde_json::json;
 
@@ -24,14 +24,15 @@ pub async fn verify_credential(
     engine: &Engine,
     request: &HttpRequest,
 ) -> Result<Option<Principal>, CredentialError> {
-    let (Some(node), Some(credential)) = (&policy.verify, bearer_token(request)) else {
+    let (Some(verifier), Some(credential)) = (&policy.verify, bearer_token(request)) else {
         return Ok(None);
     };
+    let Verifier { node, connect } = verifier;
     if credential.is_empty() {
         return Err(CredentialError::Refused(None));
     }
     let output = match engine
-        .call_guard(node, json!({ "credential": credential }))
+        .call_guard_with(node, json!({ "credential": credential }), connect)
         .await
     {
         Ok(output) => output,

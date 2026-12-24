@@ -1,0 +1,60 @@
+{
+  "node": "queue/complete@1",
+  "setup": [
+    {
+      "sql": "INSERT INTO blok_dispatch (id, queue, payload_json, status, claimed_by, lease_until_ms, attempts, created_at_ms, grp, slot, order_ms) VALUES ('j1', 'runs', '{}', 'claimed', 'w1', 9000000000000, 1, 1, 'prod', 'mail', 1)"
+    }
+  ],
+  "cases": [
+    {
+      "name": "another worker ends nothing",
+      "input": {
+        "id": "j1",
+        "worker": "w2"
+      },
+      "expect": {
+        "output": {
+          "completed": false
+        },
+        "sql": [
+          {
+            "sql": "SELECT id FROM blok_dispatch",
+            "rows": [
+              {
+                "id": "j1"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "the worker that holds the job ends it, and it leaves the queue",
+      "input": {
+        "id": "j1",
+        "worker": "w1"
+      },
+      "expect": {
+        "output": {
+          "completed": true
+        },
+        "sql": [
+          {
+            "sql": "SELECT id FROM blok_dispatch",
+            "rows": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "a blank id is refused",
+      "input": {
+        "id": "",
+        "worker": "w1"
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    }
+  ]
+}

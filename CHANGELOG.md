@@ -17,6 +17,46 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   Cloud, each under gVisor with its own network, users, memory, processor, disk and time limit, and nothing private in
   reach. One can be frozen to disk and go on later with its memory. Its process starts at most once: a failed restore, a
   lost host or a lost data folder ends it, with the reason. For machines that run nothing else.
+- **A queue shared by many customers takes turns between them (BLOK-271, ADR 0063).** `queue/enqueue@1` takes `group`,
+  `lane` and `key`; claims go round them, whatever each has waiting. `queue/limit@1` caps the queue, a group, a lane or a key
+  while jobs run, over every replica, with no restart. `"fair": true` on a `queue` trigger runs such a queue, and
+  `queue/stats@1` counts it. Guide: [Queues](docs/guides/queues.md#fair-queues-many-customers-on-one-queue). Host migration 22.
+- **A worker outside the app takes jobs in batches (BLOK-270, ADR 0063).** `queue/claim@1` takes them for a while,
+  `queue/renew@1` keeps one longer, `queue/complete@1` ends it, `queue/release@1` gives it back and `queue/remove@1` takes one out.
+  A worker that dies loses its jobs to the next claim.
+- **Schedules people create while the app runs (BLOK-272).** `cron/next@1` says when a cron runs next in its time zone, and
+  refuses a wrong one; `cron/due@1` takes a table's due schedules and answers the times to fire and when each is due next. The
+  catalog recipe `schedules` puts them together, with no time fired twice or skipped when a server dies. A cron also takes `?`, `L`
+  (last day of the month), `5L` (last Friday) and `1#2` (second Monday), in cron triggers too.
+- **`auth.verify` reads its secret from a connection (BLOK-281).** `"verify": { "node": "keys/verify@1", "connect": { "key":
+  "signing" } }` on an http route or MCP tool binds the node's connections as a step's `connect` does. `check` names one left unbound.
+- **A route that answers as things happen (BLOK-269, ADR 0064).** `"live": { "on": ["run:${request.params.id}"] }` on an http
+  trigger runs its workflow again each time a channel speaks, and streams what it finds (`text/event-stream`, or NDJSON) from the client's
+  `Last-Event-ID`. `"as": "answer"` holds one answer back while `response.wait` is true (a long poll). Waiting holds no
+  database connection and no worker, and it ends when the client leaves and at SIGTERM. `cutUnlessDone` serves a client that takes a clean end as the last of the stream, and
+  `idleSeconds` in the result ends one that fell silent (BLOK-300). Guide:
+  [Routes that answer as things happen](docs/guides/live-routes.md).
+- **`realtime/publish@1`** tells channels from a workflow, at the commit when it is in a `transaction`; **`stream/read@1`** reads a stream after a
+  cursor, with no consumer group; `response.status` picks the status from what the steps found (BLOK-269).
+- **`cors` on a route, or by prefix in blok.json `defaults.cors` (BLOK-297, ADR 0065).** BLOK answers the browser's `OPTIONS`
+  with no run and no sign-in, and every answer of the route, a 401 or a 429 too, lets the page of another site read it. Never with cookies.
+- **`db/touch@1`** is `db/write@1` for a write that may be lost or repeated, like a sweep every second: its run writes no journal (BLOK-293).
+- `"lines": { "contentTypes": ["application/json"] }` takes an NDJSON body a client sends under another name.
+  `"linger": "50ms"` runs a batch that soon after its first line, and `"idle": "15m"` waits that long for a quiet sender (BLOK-301).
+- `jwt/sign@1` takes the header's `typ` and `kid`, and `jwt/verify@1` can require a `typ` (BLOK-292).
+
+### Fixed
+
+- A null or a text goes to a Postgres column of any type (`integer`, `timestamptz`, `uuid`, ...) without a `CAST` in the query.
+  It was sent as `text` and Postgres refused it with `store_sql_error` (BLOK-279).
+- A workflow called as a step reads `${request.ip}`, the address of the route's caller, however deep the call. It failed
+  with 422 at run time while `check` passed; `check` now also names a called workflow that reads another part of the request (BLOK-278).
+- `${request.body.options.key}` reads as absent when `options` was left out or null, as when only `key` was. It answered
+  500 `workflow_ref` (BLOK-286).
+- `check` knows that a query's row always carries every column, so a node that requires them takes the row (BLOK-287).
+- `${auth.roles}` and `${auth.scopes}` are always lists for a signed-in caller. An empty one read as absent (BLOK-299).
+- `blokctl test` applies the migrations for a node whose only effect is `db.touch` (BLOK-291).
+- `data/omit@1` and `data/pick@1` take an empty list of fields (BLOK-296).
 
 ## [3.0.0-beta.27] — 2026-12-24
 

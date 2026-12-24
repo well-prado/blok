@@ -195,3 +195,59 @@ async fn a_statement_first_run_on_a_locked_table_waits_and_reads_when_dsn_config
     let drop = st(&format!("DROP TABLE {t}"), json!([]));
     owner.run(&[drop]).await.unwrap();
 }
+
+/// BLOK-279: a null or a text goes to a column of any type, alone and in a list, and a value
+/// Postgres cannot read as that type is still refused.
+#[tokio::test]
+async fn a_null_and_a_text_take_the_columns_type_when_dsn_configured() {
+    let Ok(dsn) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let store = SqlStore::connect(&dsn).await.unwrap();
+    let t = format!("pg_nulls_{}", std::process::id());
+    let make = [
+        st(&format!("DROP TABLE IF EXISTS {t}"), json!([])),
+        st(
+            &format!(
+                "CREATE TABLE {t} (id integer, port integer, at timestamptz, ref uuid, doc jsonb, ok boolean, tags text[])"
+            ),
+            json!([]),
+        ),
+    ];
+    store.run(&make).await.unwrap();
+    let insert = format!(
+        "INSERT INTO {t} VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, port, at, ref, doc, ok, tags"
+    );
+    let nulls = st(&insert, json!([1, null, null, null, null, null, null]));
+    let ref_ = "6f1c1b1e-0000-4000-8000-000000000001";
+    let texts = st(
+        &insert,
+        json!([2, null, "2026-12-24T10:00:00Z", ref_, null, true, null]),
+    );
+    let got = store.run(&[nulls.clone(), texts, nulls]).await.unwrap();
+    let empty = json!({ "id": 1, "port": null, "at": null, "ref": null, "doc": null, "ok": null, "tags": null });
+    assert_eq!(Value::Object(got[0].rows[0].clone()), empty);
+    assert_eq!(Value::Object(got[2].rows[0].clone()), empty);
+    assert_eq!(
+        Value::Object(got[1].rows[0].clone()),
+        json!({ "id": 2, "port": null, "at": "2026-12-24T10:00:00+00:00", "ref": ref_, "doc": null, "ok": true, "tags": null })
+    );
+    // No RETURNING, and a filter that is off while its parameter is null.
+    let update = st(
+        &format!("UPDATE {t} SET port = $1 WHERE id = $2"),
+        json!([null, 1]),
+    );
+    assert_eq!(store.run(&[update]).await.unwrap()[0].rows_affected, 2);
+    let filter = format!("SELECT id FROM {t} WHERE ($1::integer IS NULL OR id = $1) ORDER BY id");
+    let all = store.read(&[st(&filter, json!([null]))]).await.unwrap();
+    assert_eq!(all[0].rows.len(), 3);
+
+    let bad = st(
+        &insert,
+        json!([3, null, "yesterday-ish", null, null, null, null]),
+    );
+    let err = store.run(&[bad]).await.unwrap_err();
+    assert!(!err.retryable, "{err:?}");
+    let drop = st(&format!("DROP TABLE {t}"), json!([]));
+    store.run(&[drop]).await.unwrap();
+}

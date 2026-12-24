@@ -163,8 +163,10 @@ async fn axum_http_and_mcp_routers_serve_workflows_and_enforce_auth() {
             http: Some(HttpTrigger {
                 aliases: vec![],
                 lines: None,
+                live: None,
                 max_body_bytes: None,
                 error_body: None,
+                cors: None,
                 query: None,
                 body: None,
                 idempotency: None,

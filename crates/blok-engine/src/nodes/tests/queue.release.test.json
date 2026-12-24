@@ -1,0 +1,63 @@
+{
+  "node": "queue/release@1",
+  "setup": [
+    {
+      "sql": "INSERT INTO blok_dispatch (id, queue, payload_json, status, claimed_by, lease_until_ms, attempts, created_at_ms, grp, slot, order_ms) VALUES ('j1', 'runs', '{}', 'claimed', 'w1', 9000000000000, 1, 1, 'prod', 'mail', 1)"
+    }
+  ],
+  "cases": [
+    {
+      "name": "another worker gives nothing back",
+      "input": {
+        "id": "j1",
+        "worker": "w2"
+      },
+      "expect": {
+        "output": {
+          "released": false
+        }
+      }
+    },
+    {
+      "name": "the job waits again, not before its delay, with the error",
+      "input": {
+        "id": "j1",
+        "worker": "w1",
+        "delay": "30s",
+        "error": {
+          "code": "oom"
+        }
+      },
+      "now": "2026-12-24T12:00:00Z",
+      "expect": {
+        "output": {
+          "released": true
+        },
+        "sql": [
+          {
+            "sql": "SELECT status, claimed_by, run_after_ms, last_error_json FROM blok_dispatch",
+            "rows": [
+              {
+                "status": "pending",
+                "claimed_by": null,
+                "run_after_ms": 1798113630000,
+                "last_error_json": "{\"code\":\"oom\"}"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a delay that is no duration is refused",
+      "input": {
+        "id": "j1",
+        "worker": "w1",
+        "delay": "soon"
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    }
+  ]
+}

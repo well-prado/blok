@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::SystemDeps;
 use crate::ports::NodeHandler;
 use crate::stdlib::{Call, contract as parse, node};
-use crate::stdlib_data::{each_object, paths, paths_schema, remove_field};
+use crate::stdlib_data::{any_paths_schema, each_object, paths, remove_field};
 
 pub const ID: &str = "data/omit@1";
 
@@ -23,7 +23,7 @@ pub fn contract() -> NodeContract {
             "input": { "type": "object", "additionalProperties": false, "required": ["value", "fields"],
                 "properties": {
                     "value": { "type": ["object", "array"], "description": "An object, or a list of up to 10000 objects." },
-                    "fields": paths_schema("The field paths to remove.")
+                    "fields": any_paths_schema("The field paths to remove.")
                 } },
             "output": { "type": "object", "additionalProperties": false, "required": ["value"],
                 "properties": { "value": { "type": ["object", "array"] } } },

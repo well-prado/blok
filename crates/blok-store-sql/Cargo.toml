@@ -37,3 +37,4 @@ tokio.workspace = true
 
 [dev-dependencies]
 blok-store-memory = { workspace = true, features = ["conformance"] }
+chrono.workspace = true

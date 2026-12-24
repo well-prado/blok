@@ -419,9 +419,15 @@ fn strip_matching_quotes(raw: &str) -> Option<&str> {
 /// The scope root holding the caller's principal (null when the caller is anonymous).
 const AUTH_ROOT: &str = "auth";
 
+/// The scope root holding what the caller sent, of which any part may be left out.
+const REQUEST_ROOT: &str = "request";
+
 /// Reads a path from `scope`, returning `Lookup::Absent` if a trailing object key does not exist.
+/// In the request, an object left out reads like its field left out: `${request.body.options.key}`
+/// is absent with and without `options` (BLOK-286).
 pub fn read_path(path: &[String], scope: &Scope, workflow_id: &str) -> Result<Lookup, BlokError> {
-    read_path_in(path, scope, workflow_id, false)
+    let left_out = path.first().is_some_and(|root| root == REQUEST_ROOT);
+    read_path_in(path, scope, workflow_id, left_out)
 }
 
 /// `read_path` for a condition: a path that reaches nothing on the way (a key that is not there,
@@ -669,6 +675,8 @@ fn lookup_as_f64(val: &Lookup) -> Option<f64> {
 #[cfg(test)]
 mod tests {
 
+    use serde_json::json;
+
     use super::*;
 
     /// The grammar as the regexes the parsers replaced, which say it in one line each.
@@ -804,6 +812,27 @@ mod tests {
         }
         // Only `auth`: a field of another null value is still a wrong reference.
         assert!(read_path(&path("order.id"), &scope, "wf").is_err());
+    }
+
+    #[test]
+    fn an_object_the_caller_left_out_is_absent_like_its_field() {
+        let mut scope = Scope::new();
+        let path = parse_path("request.body.options.key").unwrap_or_default();
+        for body in [
+            json!({}),
+            json!({ "options": null }),
+            json!({ "options": {} }),
+        ] {
+            scope.set("request", json!({ "body": body }));
+            let read = read_path(&path, &scope, "wf").ok();
+            assert!(matches!(read, Some(Lookup::Absent)), "{body}");
+        }
+        // A text where an object is read is still a wrong reference, and so is a step's field.
+        scope.set("request", json!({ "body": { "options": "x" } }));
+        assert!(read_path(&path, &scope, "wf").is_err());
+        scope.set("order", json!({}));
+        let step = parse_path("order.options.key").unwrap_or_default();
+        assert!(read_path(&step, &scope, "wf").is_err());
     }
 
     #[test]

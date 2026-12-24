@@ -129,6 +129,9 @@ kill %1
 - **`${request.body}` in the route's workflow** is `{ lines, tooLarge, batches, totals }`. `totals` adds up the whole
   numbers each batch's workflow answered with: `{ "accepted": 90 }` ten times is `${request.body.totals.accepted}` = 900.
 - **The sender waits for you.** The next bytes are read after the batch's run ended, so memory stays flat.
+- **A batch leaves after `linger`** (1 second) from its first line, full or not, so an answer sent word by word wants `"linger":
+  "50ms"`. A sender may be quiet for `idle` (1 minute), and a model that thinks for longer wants `"idle": "15m"`.
+- **`${request.body.lines.0.index}` is where a batch begins** in the body, for an upload that resumes.
 - `auth`, `rateLimit` and `query` are checked before the first line. `signature`, `idempotency` and a `body` schema
   need the whole body, and `blokctl check` refuses them beside `lines`.
 - `"maxBodyBytes"` limits the whole body: over it the answer is 413 `payload_too_large`. Without it a route with `lines`
@@ -136,9 +139,9 @@ kill %1
 
 | Answer | When |
 |---|---|
-| 415 `unsupported_media_type` | The content type is not `application/x-ndjson`, `application/ndjson` or `application/jsonl`. |
+| 415 `unsupported_media_type` | The content type is not `application/x-ndjson`, `application/ndjson`, `application/jsonl` or one of `lines.contentTypes`. |
 | 400 `invalid_request` | A line is not JSON (the message has its number), or the body broke off. |
-| 408 `request_timeout` | No bytes came for a minute. |
+| 408 `request_timeout` | No bytes came for `idle`. |
 | 503 `lines_not_taken` | A batch failed with an error that passes by itself. Send the body again. |
 | the batch workflow's error | With the status the route's `errors` gives it. |
 

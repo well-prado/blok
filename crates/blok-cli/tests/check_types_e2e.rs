@@ -184,6 +184,33 @@ async fn query_rows_are_typed_from_the_migrated_database() {
     assert!(ts.contains("\"total\": number;"), "{ts}");
     assert!(ts.contains("\"note\": string | null;"), "{ts}");
 
+    // BLOK-287: a row always carries its columns, so a step that requires them takes the row.
+    let mut closed = order("total");
+    closed["steps"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "name": "use", "node": "shop/use@1",
+        "inputs": { "rows": "${order.rows}" } }));
+    let columns = json!({ "id": { "type": "string" }, "total": { "type": "integer" }, "note": {} });
+    write(
+        &dir,
+        "nodes/v1/shop/use/use.contract.json",
+        &json!({
+            "id": "shop/use@1", "effects": [], "errors": [],
+            "input": { "type": "object", "required": ["rows"], "properties": { "rows": {
+                "type": "array", "items": { "type": "object", "properties": columns,
+                    "required": ["id", "total", "note"] } } } },
+            "output": { "type": "object", "additionalProperties": false, "properties": {} }
+        }),
+    );
+    std::fs::write(
+        dir.join("nodes/v1/shop/use/use.mjs"),
+        "export default async function execute() { return {}; }",
+    )
+    .unwrap();
+    write(&dir, wf, &closed);
+    run(&dir, &["check"]).await.unwrap();
+
     write(&dir, wf, &order("totl"));
     let err = run(&dir, &["check"]).await.unwrap_err();
     assert!(err.message.contains("totl"), "{}", err.message);

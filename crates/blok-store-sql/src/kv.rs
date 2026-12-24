@@ -188,6 +188,9 @@ impl SqlKv {
         cache_entries: usize,
     ) -> Self {
         let live = !store.is_postgres;
+        if let Some(hub) = &deliver {
+            let _ = store.channels.0.set(Arc::clone(hub));
+        }
         Self {
             cache: Cache::new(cache_entries, live),
             store,
@@ -318,11 +321,7 @@ impl SqlKv {
 
     async fn publish(&self, channel: &str, payload: Value) -> Result<Value, BlokError> {
         if self.store.is_postgres {
-            let note = format!(
-                "p {} {}",
-                self.origin,
-                json!({ "c": channel, "m": payload })
-            );
+            let note = publish_note(&self.origin, channel, &payload);
             sqlx::query("SELECT 1 FROM pg_notify($1, $2)")
                 .bind(KV_CHANNEL)
                 .bind(note)
@@ -404,6 +403,15 @@ fn alive(entry: Cached, now: i64) -> Value {
         Some(at) if at <= now => Value::Null,
         _ => entry.value.unwrap_or(Value::Null),
     }
+}
+
+/// The origin of a message no replica delivered yet, the sender's own included: one sent inside a
+/// transaction, which may still roll back.
+pub(crate) const EVERYONE: &str = "*";
+
+/// The note on [`KV_CHANNEL`] that publishes `payload`.
+pub(crate) fn publish_note(origin: &str, channel: &str, payload: &Value) -> String {
+    format!("p {origin} {}", json!({ "c": channel, "m": payload }))
 }
 
 fn origin() -> String {

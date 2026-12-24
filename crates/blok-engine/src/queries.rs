@@ -1,4 +1,4 @@
-//! Named queries, `queries/<name>.sql`, for `db/query@1` and `db/write@1`. A query takes `:name`
+//! Named queries, `queries/<name>.sql`, for `db/query@1`, `db/write@1` and `db/touch@1`. A query takes `:name`
 //! parameters, turned into `$1, $2, …` once when the engine is built; a step passes them by name
 //! (`"params": { "merchant": "${auth.subject}" }`), checked against the query before any run.
 
@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::ports::{SqlExpect, SqlStatement};
 
 /// The system nodes that run a named query.
-pub(crate) const QUERY_NODES: [&str; 2] = ["db/query@1", "db/write@1"];
+pub(crate) const QUERY_NODES: [&str; 3] = ["db/query@1", "db/write@1", "db/touch@1"];
 
 /// A query with its `:name` parameters numbered, in the order they first appear.
 #[derive(Debug, Clone, PartialEq, Eq)]

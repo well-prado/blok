@@ -9,7 +9,8 @@ use crate::store::{SqlStore, from_i64, map_sql_err};
 /// `blok_runs.next_at_ms` of unfinished runs (a waiting run without a timeout has none), and per
 /// queued job: when a pending one falls due (`run_after_ms`, else at once) or when a claimed
 /// one's lease runs out (its holder died, so another worker takes it then). Crons are left out:
-/// the platform computes them from the schedule.
+/// the platform computes them from the schedule. So are the jobs of a fair queue only outside
+/// workers pull (ADR 0063): their request wakes the app.
 const NEXT_WAKE_SQL: &str = "SELECT MIN(t) AS next_at FROM (
         SELECT MIN(next_at_ms) AS t FROM blok_runs
          WHERE status IN ('running', 'waiting', 'unwinding') AND next_at_ms IS NOT NULL
@@ -18,6 +19,8 @@ const NEXT_WAKE_SQL: &str = "SELECT MIN(t) AS next_at FROM (
                         ELSE lease_until_ms END) AS t
           FROM blok_dispatch
          WHERE status <> 'completed' AND status IN ('pending', 'claimed')
+           AND (grp IS NULL OR queue IN
+               (SELECT queue FROM blok_queue_limits WHERE level = 0 AND in_app = 1))
      ) AS wakes";
 
 impl SqlStore {

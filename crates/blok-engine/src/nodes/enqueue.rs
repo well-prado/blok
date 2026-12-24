@@ -12,23 +12,34 @@ use serde_json::{Value, json};
 
 use super::SystemDeps;
 use crate::context::NodeContext;
+use crate::fair_queue::{is_name, slot};
 use crate::ports::{Clock, NodeHandler, SqlStatement};
 use crate::run_trace::next_worker_id;
 
 pub const ID: &str = "queue/enqueue@1";
 
+/// Extra places of a fair queue one job may need.
+const MAX_ALSO: usize = 4;
+
 // A null parameter binds as text on Postgres, so the nullable columns are cast.
 const INSERT: &str = "INSERT INTO blok_dispatch
     (id, queue, payload_json, status, claimed_by, lease_until_ms, attempts, created_at_ms, run_after_ms,
-     priority, expires_at_ms, max_attempts)
+     priority, expires_at_ms, max_attempts, grp, slot, pool, order_ms, also_json)
     VALUES ($1, $2, $3, 'pending', NULL, NULL, 0, $4, CAST($5 AS BIGINT),
-     $6, CAST($7 AS BIGINT), CAST($8 AS BIGINT))
+     $6, CAST($7 AS BIGINT), CAST($8 AS BIGINT),
+     COALESCE(CAST($9 AS TEXT), CASE WHEN EXISTS (SELECT 1 FROM blok_queue_limits
+        WHERE queue = $2) THEN '' END),
+     $10, $11, $12, CAST($13 AS TEXT))
     ON CONFLICT (id) DO NOTHING";
+
+/// The fields that place a job in a fair queue (ADR 0063).
+const PLACE: [&str; 6] = ["group", "lane", "key", "pool", "orderAt", "also"];
 
 /// Input `{queue, payload?, id?, delay? | runAt?, priority?, ttl?, maxAttempts?}`; output
 /// `{jobId, enqueued}`, `enqueued` false when a job with that id was already there. `priority`
 /// (0 to 9, higher first), `ttl` and `maxAttempts` are read by a queue whose trigger sets
-/// `deadLetter` (ADR 0051).
+/// `deadLetter` (ADR 0051). `group`, `lane`, `key`, `pool`, `orderAt` and `also` place the job in a
+/// fair queue (ADR 0063); so does a queue that has limits, whatever its jobs say.
 pub fn contract() -> NodeContract {
     let text = || JsonSchema::kind("string");
     let bounded = |min: i32, max: i32| {
@@ -37,6 +48,11 @@ pub fn contract() -> NodeContract {
         schema.maximum = Some(f64::from(max));
         schema
     };
+    let slot = JsonSchema::object(
+        BTreeMap::from([("lane".to_owned(), text()), ("key".to_owned(), text())]),
+        vec!["lane".to_owned()],
+    )
+    .closed();
     let input = JsonSchema::object(
         BTreeMap::from([
             ("queue".to_owned(), text()),
@@ -47,6 +63,12 @@ pub fn contract() -> NodeContract {
             ("priority".to_owned(), bounded(0, 9)),
             ("ttl".to_owned(), text()),
             ("maxAttempts".to_owned(), bounded(1, 1_000)),
+            ("group".to_owned(), text()),
+            ("lane".to_owned(), text()),
+            ("key".to_owned(), text()),
+            ("pool".to_owned(), text()),
+            ("orderAt".to_owned(), order_at()),
+            ("also".to_owned(), JsonSchema::array(slot)),
         ]),
         vec!["queue".to_owned()],
     )
@@ -62,6 +84,74 @@ pub fn contract() -> NodeContract {
     let mut contract = NodeContract::new(ID, input, output);
     contract.effects = vec!["db".to_owned()];
     contract
+}
+
+/// Milliseconds since 1970, or an RFC 3339 time.
+fn order_at() -> JsonSchema {
+    let mut schema = JsonSchema::any();
+    schema.any_of = Some(vec![
+        JsonSchema::kind("integer"),
+        JsonSchema::kind("string"),
+    ]);
+    schema
+}
+
+/// Where a job waits in a fair queue.
+struct Place {
+    /// `None` when the input places it nowhere.
+    group: Option<String>,
+    slot: String,
+    pool: String,
+    order_ms: i64,
+    also: Option<String>,
+}
+
+impl Place {
+    fn read(input: &Value, now: i64) -> Result<Self, String> {
+        let given = |field: &str| input.get(field).filter(|v| !v.is_null());
+        let name = |from: &Value, field: &str| -> Result<Option<String>, String> {
+            let name = from.get(field).and_then(Value::as_str);
+            match name.filter(|name| !is_name(name)) {
+                Some(_) => Err(format!(
+                    "\"{field}\" must be a name of at most 512 characters."
+                )),
+                None => Ok(name.map(ToOwned::to_owned)),
+            }
+        };
+        let fair = PLACE.iter().any(|field| given(field).is_some());
+        if fair && given("priority").is_some() {
+            return Err(
+                "A job of a fair queue has no \"priority\": \"orderAt\" says its place.".to_owned(),
+            );
+        }
+        let order_ms = match given("orderAt") {
+            None => now,
+            Some(Value::String(at)) => i64::try_from(parse_rfc3339_ms(at)?).unwrap_or(i64::MAX),
+            Some(at) => at
+                .as_i64()
+                .ok_or("\"orderAt\" is a time in ms or RFC 3339.")?,
+        };
+        let slot_of = |from: &Value| -> Result<String, String> {
+            let lane = name(from, "lane")?.unwrap_or_default();
+            Ok(slot(&lane, name(from, "key")?.as_deref()))
+        };
+        let also: Vec<String> = given("also")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(slot_of)
+            .collect::<Result<_, _>>()?;
+        if also.len() > MAX_ALSO {
+            return Err(format!("\"also\" takes at most {MAX_ALSO} places."));
+        }
+        Ok(Self {
+            group: name(input, "group")?.or_else(|| fair.then(String::new)),
+            slot: slot_of(input)?,
+            pool: name(input, "pool")?.unwrap_or_default(),
+            order_ms,
+            also: (!also.is_empty()).then(|| json!(also).to_string()),
+        })
+    }
 }
 
 /// Registered when the engine lends the project database (`ctx.sql`).
@@ -100,6 +190,7 @@ impl NodeHandler for EnqueueNode {
             (None, Some(at)) => Some(parse_rfc3339_ms(at).map_err(bad)?),
             (None, None) => None,
         };
+        let place = Place::read(&input, crate::stdlib_db::now(now)).map_err(bad)?;
         let expires_at = text("ttl")
             .map(|ttl| parse_duration_ms(ttl).map(|ms| now.saturating_add(ms)))
             .transpose()
@@ -126,6 +217,11 @@ impl NodeHandler for EnqueueNode {
                 json!(number("priority").unwrap_or(0)),
                 expires_at.map_or(Value::Null, |ms| json!(ms)),
                 number("maxAttempts").map_or(Value::Null, |n| json!(n)),
+                json!(place.group),
+                json!(place.slot),
+                json!(place.pool),
+                json!(place.order_ms),
+                json!(place.also),
             ],
             expect: None,
         };

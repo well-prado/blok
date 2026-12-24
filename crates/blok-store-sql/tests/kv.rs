@@ -6,7 +6,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use blok_engine::{KvDeliver, KvOp, KvStore};
+use blok_engine::{KvDeliver, KvOp, KvStore, SqlGateway, SqlStatement};
 use blok_store_sql::{SqlKv, SqlStore};
 use serde_json::{Value, json};
 
@@ -243,4 +243,68 @@ async fn postgres_replicas_share_values_counters_and_publishes_when_dsn_configur
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(heard, "B never heard the publish");
+}
+
+/// ADR 0064: what `realtime/publish@1` sends goes out with its transaction, and only then.
+async fn publishes_at_commit(store: &SqlStore, hub: &Hub, channel: &str) {
+    let write = SqlStatement {
+        sql: "SELECT 1".to_owned(),
+        params: vec![],
+        expect: None,
+    };
+    let heard = || {
+        let heard = hub.0.lock().unwrap();
+        let mine = heard.iter().filter(|(c, _)| c == channel);
+        mine.map(|(_, m)| m.clone()).collect::<Vec<_>>()
+    };
+    let undone = store.begin().await.unwrap();
+    undone
+        .run(std::slice::from_ref(&write), false)
+        .await
+        .unwrap();
+    undone.publish(channel, &json!("undone")).await.unwrap();
+    undone.rollback().await.unwrap();
+    let done = store.begin().await.unwrap();
+    done.run(&[write], false).await.unwrap();
+    done.publish(channel, &json!("kept")).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(heard().is_empty(), "sent before the commit");
+    done.commit(None).await.unwrap();
+    // One that wrote nothing still tells.
+    let alone = store.begin().await.unwrap();
+    alone.publish(channel, &json!("alone")).await.unwrap();
+    alone.commit(None).await.unwrap();
+    store.publish(channel, &json!("outside")).await.unwrap();
+    for _ in 0..100 {
+        if heard().len() == 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(heard(), [json!("kept"), json!("alone"), json!("outside")]);
+}
+
+#[tokio::test]
+async fn a_message_leaves_with_its_transaction() {
+    let hub = Arc::new(Hub::default());
+    let sqlite = Arc::new(SqlStore::connect("sqlite::memory:").await.unwrap());
+    let _kv = SqlKv::new(Arc::clone(&sqlite), Some(Arc::clone(&hub) as _), 0);
+    publishes_at_commit(&sqlite, &hub, "run:1").await;
+}
+
+#[tokio::test]
+async fn a_message_leaves_with_its_transaction_on_postgres_when_dsn_configured() {
+    let Ok(dsn) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let hub = Arc::new(Hub::default());
+    let store = Arc::new(SqlStore::connect(&dsn).await.unwrap());
+    let kv = Arc::new(SqlKv::new(
+        Arc::clone(&store),
+        Some(Arc::clone(&hub) as _),
+        0,
+    ));
+    kv.start(Some(&dsn));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    publishes_at_commit(&store, &hub, &unique("run")).await;
 }

@@ -41,21 +41,59 @@ pub(crate) fn http_trigger_props() -> Value {
             &[],
         ),
         "rateLimit": rate_limit(),
-        "lines": closed(
-            "Reads an NDJSON body (application/x-ndjson, one JSON value per line) while it arrives, never holding it whole (ADR 0062). Each batch of lines is one run of the workflow in run, one after the other; once the body ended, this workflow runs with ${request.body} = { lines, tooLarge, batches, totals }. A sender that breaks off, or sends again, leaves batches already taken: run must take the same line twice without harm.",
-            json!({
-                "run": string("The workflow that takes the lines (workflows/batches/items@1). It gets this request (params, query, headers, auth) with ${request.body.lines}: [{ index, value }], or { index, value: null, error: line_too_large, bytes, head } for a line over maxLineBytes. The whole numbers it answers with add up in ${request.body.totals} of this workflow; if it fails, the request ends with that error."),
-                "batch": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "Lines per run at most (100 when absent). A run also starts at 4 MiB, or when the sender is quiet for a second." },
-                "maxLineBytes": { "type": "integer", "minimum": 1, "maximum": 8_388_608, "description": "The longest line kept (1 MiB when absent)." }
-            }),
-            &["run"],
-        ),
+        "lines": lines(),
         "maxBodyBytes": { "type": "integer", "minimum": 1, "description": "A longer body answers 413 payload_too_large (10 MiB when absent, which is also the most a route without lines may take; no limit with lines)." },
+        "live": live(),
         "errorBody": closed(
             "The shape of this route's errors on the wire, for an app that keeps another server's API (over blok.json defaults.errorBody). It covers every error BLOK writes: a step's, the body schema's, auth's, the rate limit's. An answer the workflow itself gives keeps its own.",
             error_body_props(),
             &[],
+        ),
+        "cors": closed(
+            "Lets pages of other sites call this route from the browser, over blok.json defaults.cors (ADR 0065). BLOK answers the browser's OPTIONS with no run and no sign-in, and every answer of the route, a refusal too, carries the headers that let the page read it. Cookies are never part of it: the page sends a token.",
+            cors_props(),
+            &["origins"],
         )
+    })
+}
+
+fn lines() -> Value {
+    closed(
+        "Reads an NDJSON body (application/x-ndjson, one JSON value per line) while it arrives, never holding it whole (ADR 0062). Each batch of lines is one run of the workflow in run, one after the other; once the body ended, this workflow runs with ${request.body} = { lines, tooLarge, batches, totals }. A sender that breaks off, or sends again, leaves batches already taken: run must take the same line twice without harm.",
+        json!({
+            "run": string("The workflow that takes the lines (workflows/batches/items@1). It gets this request (params, query, headers, auth) with ${request.body.lines}: [{ index, value }], or { index, value: null, error: line_too_large, bytes, head } for a line over maxLineBytes. The whole numbers it answers with add up in ${request.body.totals} of this workflow; if it fails, the request ends with that error."),
+            "batch": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "Lines per run at most (100 when absent). A run also starts at 4 MiB, or when linger has passed." },
+            "maxLineBytes": { "type": "integer", "minimum": 1, "maximum": 8_388_608, "description": "The longest line kept (1 MiB when absent)." },
+            "contentTypes": strings("Content types taken besides application/x-ndjson, application/ndjson and application/jsonl, for a client that names its NDJSON otherwise ([\"application/json\"])."),
+            "linger": duration("A batch runs this long after its first line came, full or not (1s when absent, 10ms to 1m). A model's answer sent word by word wants 50ms."),
+            "idle": duration("A sender that sends nothing for this long gets 408 (1m when absent, 1s to 1h).")
+        }),
+        &["run"],
+    )
+}
+
+fn live() -> Value {
+    closed(
+        "Runs this workflow, which only reads (db.read, kv.read, db.touch), again each time a channel speaks, and sends what it finds (ADR 0064). It reads ${request.live}: { cursor (null at first; then the last answer's, or the client's Last-Event-ID), look (from 1), last }.",
+        json!({
+            "on": strings("The channels that make it look again, templates over request and auth: [\"run:${request.params.id}\"]. realtime/publish@1, ctx.kv.publish and the realtime API speak on them; what they send is not passed on, only that something happened."),
+            "as": { "enum": ["sse", "ndjson", "answer"], "description": "sse (when absent) and ndjson stream events until done or timeout: result is { events: [{ data, id?, event? }], cursor?, done? }, and no events means nothing new. answer sends one ordinary answer, held back while response.wait is true (a long poll)." },
+            "cursor": string("Where a client that sends no Last-Event-ID starts: a template, ${request.query.after}."),
+            "every": duration("Looks again after this long with no channel speaking, since a notice can be lost (15s when absent, 1s to 1h)."),
+            "timeout": duration("How long one request lasts (5m when absent, 25s for answer, at most 1h). The client then asks again from its cursor."),
+            "cutUnlessDone": boolean("Cuts a stream that ends before the result said done (its timeout, a server that stops, an error) instead of closing it, for a client that takes a clean end as the last of it and only comes back after a broken one.")
+        }),
+        &["on"],
+    )
+}
+
+/// The properties of a `cors`, on a route or under a prefix in blok.json.
+pub(crate) fn cors_props() -> Value {
+    json!({
+        "origins": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "The sites whose pages may call (https://app.example.com: a scheme and a host, no path), or [\"*\"] for any." },
+        "headers": strings("The request headers a page may send (authorization, content-type); whatever it asks for when absent."),
+        "expose": strings("The answer's headers a page may read (x-total), or [\"*\"] for all; without it, only the few a browser always shows."),
+        "maxAge": { "type": "integer", "minimum": 0, "maximum": 86_400, "description": "Seconds a browser remembers the answer to OPTIONS (300 when absent)." }
     })
 }
 
@@ -96,7 +134,10 @@ pub(crate) fn auth() -> Value {
             "mode": { "enum": ["required", "optional", "public"], "description": "public when absent." },
             "roles": strings("The caller needs one of these roles, else 403."),
             "scopes": strings("The caller needs all of these scopes, else 403."),
-            "verify": string("A node that checks the app's own credentials (API keys): called with { credential }, the request's Bearer token, when the host's sign-in does not know it. Its output { subject, tenantId?, roles?, scopes?, claims? } is ${auth}, and rateLimit and idempotency count by that subject; an error it declares answers 401 before any run. Its effects may only read (db.read, db.touch, kv.read, http.read, network.read)."),
+            "verify": { "anyOf": [{ "type": "string" }, closed("The node and the connections it reads its secrets from.", json!({
+                "node": string("The node's id."),
+                "connect": map_of(json!({ "type": "string" }), "The node's connection handles to the project's connections, as a step's connect.")
+            }), &["node"])], "description": "A node that checks the app's own credentials (API keys): called with { credential }, the request's Bearer token, when the host's sign-in does not know it. Its output { subject, tenantId?, roles?, scopes?, claims? } is ${auth}, and rateLimit and idempotency count by that subject; an error it declares answers 401 before any run. Its effects may only read (db.read, db.touch, kv.read, http.read, network.read). One that reads a secret is { \"node\": \"keys/verify@1\", \"connect\": { \"key\": \"signing\" } }." },
             "access": string("The rule of blok.json access the caller must pass (ADR 0060). It runs as the workflow's first step, before anything else, and its output reads as ${access.<field>}. In a project with access rules every http route and MCP tool names one.")
         }),
         &[],
@@ -143,6 +184,8 @@ pub(crate) fn response_props() -> Value {
         "redirect": string("A path on this site to send the browser to instead (/orders/${order.id}): 302, or 303 after PUT, PATCH or DELETE."),
         "location": string("A URL to load as a full page, off this site too (a payment page, an OAuth provider): an Inertia visit gets 409 with X-Inertia-Location, anything else 302 (303 after PUT, PATCH or DELETE). Never fill it from the request."),
         "encryptHistory": boolean("Inertia encrypts this page in the browser's history (over blok.json inertia.encryptHistory)."),
+        "status": string("A template of the answer's status (${found.status}), 200 to 599, over the trigger's status; one that renders to nothing leaves the trigger's."),
+        "wait": string("On a route with live.as answer: a condition, as a step's if, that is true while there is nothing to answer yet (${found.rows.0} == null). The workflow then looks again when a channel speaks; once the timeout is up its answer is sent as it is."),
         "clearHistory": boolean("The client drops its encrypted history (a logout): on this page, or with redirect or location, on the next one."),
         "headers": map_of(templates, "Header name to a ${} template; one that renders to nothing sends no header. blok.json defaults.response.headers adds the names a route does not set."),
         "cookies": map_of(cookie(), "Cookie name to the cookie to set.")

@@ -23,6 +23,12 @@ The project's manifest at its root: its name, the BLOK release it is on, its run
 | `budgets.<key>.limit` | integer | yes | Calls allowed per window. |
 | `budgets.<key>.per` | string | yes | The window: 1m, 12h, at most 31d. |
 | `defaults` | object |  | Project-wide defaults for every http workflow. |
+| `defaults.cors` | array of object |  | cors by route prefix; the longest prefix wins, and a route's own cors wins over it. |
+| `defaults.cors[].expose` | array of string |  | The answer's headers a page may read (x-total), or ["*"] for all; without it, only the few a browser always shows. |
+| `defaults.cors[].headers` | array of string |  | The request headers a page may send (authorization, content-type); whatever it asks for when absent. |
+| `defaults.cors[].maxAge` | integer |  | Seconds a browser remembers the answer to OPTIONS (300 when absent). |
+| `defaults.cors[].origins` | array of string | yes | The sites whose pages may call (https://app.example.com: a scheme and a host, no path), or ["*"] for any. |
+| `defaults.cors[].prefix` | string | yes | The start of the routes' paths (/api/). Pattern: `^/`. |
 | `defaults.errorBody` | array of object |  | The shape of errors on the wire by route prefix; the longest prefix wins, and a route's own errorBody wins over it. |
 | `defaults.errorBody[].body` | any | yes | Any JSON, with ${code}, ${message}, ${status}, ${fields} (the body schema's problems by field) and ${retryAfter} (seconds); a field whose name has no value is left out. { "error": "${message}" } |
 | `defaults.errorBody[].codes` | map of object |  | An error code (invalid_request, unauthenticated, rate_limited, one of your own) to its own body or status. Two more precise ones come first: invalid_json (a body that is not JSON, else invalid_request) and the code of the error your auth.verify node refused the credential with (else unauthenticated), whose message ${message} then is. |
