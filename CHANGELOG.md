@@ -29,6 +29,7 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 ### Fixed
 
 - The reference said that `onError` keeps the run from failing. It never did: its entries run, then the run fails with the step's error.
+- An uploaded file whose name has a semicolon keeps its whole name; it was cut there (BLOK-327).
 
 ## [3.0.0-beta.30] — 2026-12-24
 
