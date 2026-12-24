@@ -6,6 +6,7 @@
 //! block is either whole in the journal, and replays from it, or absent, and runs again whole.
 //! A durable step that writes the database runs the same way outside a block, as a block of one.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -17,9 +18,10 @@ use serde_json::Value;
 use crate::context::CallOptions;
 use crate::deferred::DeferredJournal;
 use crate::layers::{Next, StepCall, StepFailure, StepLayer, StepOutcome};
+use crate::nodes::write;
 use crate::ports::{
-    BlockJournal, Clock, Fence, RunEvent, RunEventKind, RunJournal, SqlGateway, SqlResult,
-    SqlStatement, SqlTransaction,
+    BlockJournal, CODE_WRITE_OUTCOME_UNKNOWN, Clock, Fence, RunEvent, RunEventKind, RunJournal,
+    SqlGateway, SqlResult, SqlStatement, SqlTransaction, outcome_unknown,
 };
 
 /// The journal key of a block's commit marker, after the block's own prefix.
@@ -118,19 +120,74 @@ pub(crate) struct TxStepLayer {
     /// The database is also the journal's store: only then can a step's writes and its journal
     /// row commit together.
     pub(crate) journal_in_tx: bool,
+    /// `db/write@1` is the engine's own node, which runs one list of `ctx.sql` and nothing after.
+    pub(crate) native_write: bool,
+}
+
+/// A run whose one change is one commit, run without the journal (ADR 0059): whether that commit
+/// is behind, so the run is never started again after it.
+#[derive(Debug, Clone, Default)]
+pub struct OneCommit(Arc<AtomicBool>);
+
+impl OneCommit {
+    pub(crate) fn committed(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    fn done(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    /// Commits the run's transaction.
+    pub(crate) async fn commit(&self, tx: &Arc<dyn SqlTransaction>) -> Result<(), BlokError> {
+        tx.commit(None).await.map_err(known_outcome)?;
+        self.done();
+        Ok(())
+    }
+}
+
+/// An error that leaves open whether the write landed, as one nothing retries: no journal can
+/// tell, and running again could write twice.
+fn known_outcome(err: BlokError) -> BlokError {
+    if !outcome_unknown(&err) {
+        return err;
+    }
+    let message = format!(
+        "The database went away while it committed, so the write may or may not be stored. \
+         Check before sending it again, or send it with an Idempotency-Key. {}",
+        err.message
+    );
+    BlokError::new(
+        CODE_WRITE_OUTCOME_UNKNOWN,
+        message,
+        err.node,
+        ErrorCategory::Dependency,
+    )
+    .with_retryable(false)
 }
 
 #[async_trait]
 impl StepLayer for TxStepLayer {
+    fn applies(&self, req: &StepCall) -> bool {
+        req.options.transaction.is_some() || writes_db(req)
+    }
+
     async fn call(&self, mut req: StepCall, next: Next<'_>) -> Result<StepOutcome, StepFailure> {
         let Some(block) = req.options.transaction.clone() else {
             return match (&self.journal, &self.db) {
                 (Some(journal), Some(db)) if self.journal_in_tx && writes_alone(&req) => {
                     self.lone_step(journal, db, req, next).await
                 }
-                (_, Some(db)) if req.options.as_step && writes_db(&req) => {
-                    call_as_step(db, req, next).await
-                }
+                (_, Some(db)) if writes_db(&req) => match req.options.one_commit.clone() {
+                    Some(once) if self.native_write && req.handler.contract().id == write::ID => {
+                        write_once(&once, req, next).await
+                    }
+                    Some(once) => call_as_step(db, req, next, &once).await,
+                    None if req.options.as_step => {
+                        call_as_step(db, req, next, &OneCommit::default()).await
+                    }
+                    None => next.run(req).await,
+                },
                 _ => next.run(req).await,
             };
         };
@@ -241,11 +298,32 @@ fn keeps_writes(contract: &NodeContract, error: &BlokError) -> bool {
     !error.stops_run() && contract.keeps_writes.contains(&error.code)
 }
 
+/// `db/write@1` as a run's one commit: its single list commits by itself, in one round trip for
+/// a plain statement, so it needs no transaction around it.
+async fn write_once(
+    once: &OneCommit,
+    req: StepCall,
+    next: Next<'_>,
+) -> Result<StepOutcome, StepFailure> {
+    let ran = next.run(req).await;
+    match ran {
+        Ok(outcome) => {
+            once.done();
+            Ok(outcome)
+        }
+        Err(failed) => Err(StepFailure {
+            error: known_outcome(failed.error),
+            ..failed
+        }),
+    }
+}
+
 /// A node called on its own, its writes in one transaction as a durable step's are.
 async fn call_as_step(
     db: &Arc<dyn SqlGateway>,
     mut req: StepCall,
     next: Next<'_>,
+    once: &OneCommit,
 ) -> Result<StepOutcome, StepFailure> {
     let handler = Arc::clone(&req.handler);
     let tx = db.begin().await.map_err(failure)?;
@@ -256,7 +334,7 @@ async fn call_as_step(
         Err(failed) => keeps_writes(handler.contract(), &failed.error),
     };
     if keep {
-        tx.commit(None).await.map_err(failure)?;
+        once.commit(&tx).await.map_err(failure)?;
     } else {
         // A rollback that fails still ends: the connection rolls back when dropped.
         let _ = tx.rollback().await;
@@ -423,6 +501,10 @@ pub(crate) struct TxSqlLayer;
 
 #[async_trait]
 impl StepLayer for TxSqlLayer {
+    fn applies(&self, req: &StepCall) -> bool {
+        req.options.transaction.is_some()
+    }
+
     async fn call(&self, mut req: StepCall, next: Next<'_>) -> Result<StepOutcome, StepFailure> {
         let open = req.options.transaction.as_ref().and_then(TxBlock::running);
         if let (Some(_), Some(open)) = (&req.sql, open) {

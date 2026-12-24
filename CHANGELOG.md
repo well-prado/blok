@@ -11,6 +11,32 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+A route that only reads, or writes once, runs without the machinery of a durable run, with no change to its workflow.
+No migration.
+
+### Added
+
+- **The engine sees that a route has one commit and runs it without the journal (BLOK-256, ADR 0059).** When the only
+  change is one `db` step, or one `transaction` block, and an HTTP caller waits for the answer, there is no half-done work
+  to resume. A passing error before the commit still goes on as a durable run. Routes with `idempotency`, queue jobs, crons, streams,
+  MCP tools and workflows with more than one effect are durable as before.
+- `blok_trace_writer_runs_left_out_total` on `/metrics`: the plain runs that left no history.
+
+### Changed
+
+- **Run history has a budget (BLOK-257).** Past 200 a second per process, a run that succeeded in under a second, kept no
+  journal and came with no `traceparent` is not written to `blok_trace_runs`, so Studio does not list it. `/metrics` and the OTLP
+  export still count every one. `BLOK_TRACE_RUNS_PER_SECOND` sets the number; `all` keeps every run.
+- **Every request costs less (BLOK-257)**: no round trip to Postgres when a connection goes back to the pool, no layers or
+  copies for what a step does not use, host middleware applied once, and mimalloc as `blokctl`'s allocator.
+
+### Upgrade
+
+- A single-commit route whose database goes away during the commit answers 500 `write_outcome_unknown` instead of retrying: the
+  write may or may not be there. If its callers send again by themselves, give the route `idempotency`.
+- Those runs are no longer in `blok_runs`. Anything that counted rows of `blok_runs` or `blok_trace_runs` as traffic should read
+  `/metrics`, or set `BLOK_TRACE_RUNS_PER_SECOND=all`.
+
 ## [3.0.0-beta.24] — 2026-12-23
 
 An error no longer repeats without end: sign-in, runs, jobs and streams each stop, say why and leave a way out, and a page

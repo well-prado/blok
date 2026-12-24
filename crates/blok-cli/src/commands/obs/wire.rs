@@ -14,7 +14,7 @@ use blok_server::otlp::{OtlpStats, TraceSampling};
 use blok_server::studio_api::observability::{Backends, LogsBackend, MetricsBackend};
 use blok_server::{
     JsonLogger, MeteredSqlGateway, OtlpTraceStore, PrometheusMetricsRegistry, Readiness,
-    ReadyCheck, observe_request, with_ready,
+    ReadyCheck, around, observe_request, with_ready,
 };
 use blok_store_sql::SqlStore;
 use blok_triggers::polyglot::PolyglotWorkers;
@@ -306,7 +306,10 @@ impl Observability {
     /// `GET /ready` on `readiness`, and the middleware that keeps each request's `traceparent` for
     /// its run's logs and trace and counts it in flight.
     pub fn mount(router: Router, readiness: Readiness) -> Router {
-        with_ready(router, readiness).layer(axum::middleware::from_fn(observe_request))
+        around(
+            with_ready(router, readiness),
+            axum::middleware::from_fn(observe_request),
+        )
     }
 
     fn collect(&self, collector: Collector) {
@@ -426,6 +429,11 @@ fn write_trace_writer(out: &mut String, service: &str, store: &SqlStore) {
             "blok_trace_writer_rows_failed_total",
             "Run-history rows lost with a write that failed.",
             stats.failed_total,
+        ),
+        (
+            "blok_trace_writer_runs_left_out_total",
+            "Successful runs without effects left out of the run history, past its share of a second.",
+            stats.left_out_total,
         ),
     ] {
         Family::new(out, service, name, "counter", help).sample(&[], value as f64);

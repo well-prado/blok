@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use blok_domain::{
-    BlokError, Span, UnitKind, normalize_json_in_place, validate_and_apply_defaults,
+    BlokError, NodeContract, Span, UnitKind, normalize_json_in_place, validate_and_apply_defaults,
 };
 use serde_json::Value;
 
@@ -22,6 +22,8 @@ use crate::ports::{
 /// Request envelope passing through the `StepLayer` pipeline.
 pub struct StepCall {
     pub handler: Arc<dyn NodeHandler>,
+    /// The handler's contract, shared: a step must not copy its schemas (BLOK-257).
+    pub contract: Arc<NodeContract>,
     pub input: Value,
     pub options: CallOptions,
     pub log: Arc<dyn Logger>,
@@ -30,6 +32,22 @@ pub struct StepCall {
     pub sql: Option<Arc<dyn SqlGateway>>,
     /// Set by `KvCapabilityLayer` for nodes that declare `effects: ["kv"]` or `["kv.read"]`.
     pub kv: Option<Arc<dyn crate::kv::KvStore>>,
+}
+
+impl StepCall {
+    /// The same call again, for a retry or a second delivery.
+    pub(crate) fn copy(&self) -> Self {
+        Self {
+            handler: Arc::clone(&self.handler),
+            contract: Arc::clone(&self.contract),
+            input: self.input.clone(),
+            options: self.options.clone(),
+            log: Arc::clone(&self.log),
+            connections: self.connections.clone(),
+            sql: self.sql.clone(),
+            kv: self.kv.clone(),
+        }
+    }
 }
 
 impl std::fmt::Debug for StepCall {
@@ -75,35 +93,38 @@ impl<'a> Next<'a> {
 
     /// Invokes the next layer, or executes the terminal `NodeHandler` when the stack ends.
     pub async fn run(self, call: StepCall) -> Result<StepOutcome, StepFailure> {
-        if let Some((first, rest)) = self.layers.split_first() {
-            first.call(call, Next { layers: rest }).await
-        } else {
-            let mut ctx = NodeContext::new(call.handler.contract().clone(), Arc::clone(&call.log));
-            ctx.connections = call.connections;
-            ctx.step_key = call
-                .options
-                .key
-                .map(|key| match &call.options.step_key_prefix {
-                    Some(prefix) => format!("{prefix}:{key}"),
-                    None => key,
-                });
-            ctx.run_id = call.options.run_id;
-            ctx.attempt = call.options.attempt.max(1);
-            ctx.step_starts = call.options.step_starts.max(1);
-            ctx.sql = call.sql;
-            ctx.kv = call.kv;
-            ctx.now_ms = call.options.now_ms;
-            ctx.traceparent = crate::trace_context::current_segment().map(|seg| seg.header());
-            match call.handler.run(call.input, &ctx).await {
-                Ok(mut output) => {
-                    normalize_json_in_place(&mut output);
-                    Ok(StepOutcome {
-                        output,
-                        attempts: 1,
-                    })
-                }
-                Err(error) => Err(StepFailure { error, attempts: 1 }),
+        let mut layers = self.layers;
+        while let Some((first, rest)) = layers.split_first() {
+            if first.applies(&call) {
+                return first.call(call, Next { layers: rest }).await;
             }
+            layers = rest;
+        }
+        let mut ctx = NodeContext::new(call.contract, Arc::clone(&call.log));
+        ctx.connections = call.connections;
+        ctx.step_key = call
+            .options
+            .key
+            .map(|key| match &call.options.step_key_prefix {
+                Some(prefix) => format!("{prefix}:{key}"),
+                None => key,
+            });
+        ctx.run_id = call.options.run_id;
+        ctx.attempt = call.options.attempt.max(1);
+        ctx.step_starts = call.options.step_starts.max(1);
+        ctx.sql = call.sql;
+        ctx.kv = call.kv;
+        ctx.now_ms = call.options.now_ms;
+        ctx.traceparent = crate::trace_context::current_segment().map(|seg| seg.header());
+        match call.handler.run(call.input, &ctx).await {
+            Ok(mut output) => {
+                normalize_json_in_place(&mut output);
+                Ok(StepOutcome {
+                    output,
+                    attempts: 1,
+                })
+            }
+            Err(error) => Err(StepFailure { error, attempts: 1 }),
         }
     }
 }
@@ -111,6 +132,11 @@ impl<'a> Next<'a> {
 /// Open/Closed middleware trait wrapping node execution.
 #[async_trait]
 pub trait StepLayer: Send + Sync {
+    /// Whether the layer does anything for this call; one that does not is skipped.
+    fn applies(&self, _req: &StepCall) -> bool {
+        true
+    }
+
     async fn call(&self, req: StepCall, next: Next<'_>) -> Result<StepOutcome, StepFailure>;
 }
 
@@ -238,6 +264,10 @@ impl ConnectionInjectionLayer {
 
 #[async_trait]
 impl StepLayer for ConnectionInjectionLayer {
+    fn applies(&self, req: &StepCall) -> bool {
+        !req.contract.connections.is_empty()
+    }
+
     async fn call(&self, mut req: StepCall, next: Next<'_>) -> Result<StepOutcome, StepFailure> {
         let contract = req.handler.contract();
         for (handle, requirement) in &contract.connections {
@@ -320,6 +350,10 @@ impl SqlCapabilityLayer {
 
 #[async_trait]
 impl StepLayer for SqlCapabilityLayer {
+    fn applies(&self, req: &StepCall) -> bool {
+        req.contract.uses_db()
+    }
+
     async fn call(&self, mut req: StepCall, next: Next<'_>) -> Result<StepOutcome, StepFailure> {
         let contract = req.handler.contract();
         if contract.writes_db() {
@@ -394,6 +428,10 @@ impl JournalLayer {
 
 #[async_trait]
 impl StepLayer for JournalLayer {
+    fn applies(&self, req: &StepCall) -> bool {
+        req.options.fence.is_some() && req.options.key.is_some()
+    }
+
     async fn call(&self, mut req: StepCall, next: Next<'_>) -> Result<StepOutcome, StepFailure> {
         let (Some(fence), Some(raw_key)) = (req.options.fence.clone(), req.options.key.clone())
         else {
@@ -488,6 +526,10 @@ impl IdempotencyLayer {
 
 #[async_trait]
 impl StepLayer for IdempotencyLayer {
+    fn applies(&self, req: &StepCall) -> bool {
+        req.options.idempotency_key.is_some()
+    }
+
     async fn call(&self, req: StepCall, next: Next<'_>) -> Result<StepOutcome, StepFailure> {
         let Some(idem_key) = req.options.idempotency_key.clone() else {
             return next.run(req).await;
@@ -548,60 +590,68 @@ pub struct RetryTimeoutLayer;
 #[async_trait]
 impl StepLayer for RetryTimeoutLayer {
     async fn call(&self, req: StepCall, next: Next<'_>) -> Result<StepOutcome, StepFailure> {
-        let contract = req.handler.contract().clone();
-        let max_retries = if contract.idempotent {
-            contract.retries.unwrap_or(0)
+        let max_retries = if req.contract.idempotent {
+            req.contract.retries.unwrap_or(0)
         } else {
             0
         };
-        let mut attempts: u32 = 0;
         // Each run attempt numbers its own block of tries, so no two tries share an attempt.
         let first = (req.options.attempt.max(1) - 1)
             .saturating_mul(max_retries.saturating_add(1))
             .saturating_add(1);
+        let starts = req.options.step_starts;
 
-        loop {
-            attempts = attempts.saturating_add(1);
-            let mut options = req.options.clone();
-            options.attempt = first.saturating_add(attempts - 1);
-            options.step_starts = req.options.step_starts.saturating_add(attempts);
-            let attempt_call = StepCall {
-                handler: Arc::clone(&req.handler),
-                input: req.input.clone(),
-                options,
-                log: Arc::clone(&req.log),
-                connections: req.connections.clone(),
-                sql: req.sql.clone(),
-                kv: req.kv.clone(),
+        for retry in 0..max_retries {
+            let mut result = one_try(req.copy(), &next, first, starts, retry).await;
+            let again = match &mut result {
+                Ok(outcome) => {
+                    outcome.attempts = retry.saturating_add(1);
+                    false
+                }
+                Err(failure) => {
+                    failure.attempts = retry.saturating_add(1);
+                    failure.error.is_retryable_by_kernel()
+                }
             };
-            let run_future = Next::new(next.layers).run(attempt_call);
-
-            let result = if let Some(timeout_ms) = contract.timeout_ms {
-                match tokio::time::timeout(Duration::from_millis(timeout_ms), run_future).await {
-                    Ok(res) => res,
-                    Err(_) => Err(StepFailure {
-                        error: BlokError::timeout(&contract.id),
-                        attempts: 1,
-                    }),
-                }
-            } else {
-                run_future.await
-            };
-
-            match result {
-                Ok(mut outcome) => {
-                    outcome.attempts = attempts;
-                    return Ok(outcome);
-                }
-                Err(mut failure) => {
-                    let can_retry =
-                        failure.error.is_retryable_by_kernel() && attempts <= max_retries;
-                    if !can_retry {
-                        failure.attempts = attempts;
-                        return Err(failure);
-                    }
-                }
+            if !again {
+                return result;
             }
         }
+        // The last try takes the call itself: most nodes have no other, and copy nothing.
+        let attempts = max_retries.saturating_add(1);
+        match one_try(req, &next, first, starts, max_retries).await {
+            Ok(outcome) => Ok(StepOutcome {
+                attempts,
+                ..outcome
+            }),
+            Err(failure) => Err(StepFailure {
+                attempts,
+                ..failure
+            }),
+        }
+    }
+}
+
+/// One try of a step, within its contract's `timeoutMs`.
+async fn one_try(
+    mut call: StepCall,
+    next: &Next<'_>,
+    first: u32,
+    starts: u32,
+    retry: u32,
+) -> Result<StepOutcome, StepFailure> {
+    call.options.attempt = first.saturating_add(retry);
+    call.options.step_starts = starts.saturating_add(retry).saturating_add(1);
+    let Some(timeout_ms) = call.contract.timeout_ms else {
+        return Next::new(next.layers).run(call).await;
+    };
+    let contract = Arc::clone(&call.contract);
+    let run = Next::new(next.layers).run(call);
+    match tokio::time::timeout(Duration::from_millis(timeout_ms), run).await {
+        Ok(result) => result,
+        Err(_) => Err(StepFailure {
+            error: BlokError::timeout(&contract.id),
+            attempts: 1,
+        }),
     }
 }

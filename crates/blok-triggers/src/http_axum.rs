@@ -58,7 +58,6 @@ impl Default for AxumHttpConfig {
     }
 }
 
-#[derive(Clone)]
 struct RouteState {
     binding: Arc<HttpBinding>,
     /// The path's own parameter names, in order: the router may hold the path under another
@@ -110,12 +109,12 @@ pub fn build_http_router(
                 .entry(shape)
                 .or_insert_with(|| clean_path.to_owned())
                 .clone();
-            let state = RouteState {
+            let state = Arc::new(RouteState {
                 binding: Arc::clone(&binding),
                 params: params.into(),
                 engine: Arc::clone(engine),
                 config: config.clone(),
-            };
+            });
             router = mount(router, &clean_path, method, state);
         }
     }
@@ -123,7 +122,7 @@ pub fn build_http_router(
 }
 
 /// Adds one route, with and without a trailing slash.
-fn mount(router: Router, path: &str, method: HttpMethod, state: RouteState) -> Router {
+fn mount(router: Router, path: &str, method: HttpMethod, state: Arc<RouteState>) -> Router {
     let handler: MethodRouter = match method {
         HttpMethod::Get => get(handle_request),
         HttpMethod::Post => post(handle_request),
@@ -154,7 +153,7 @@ pub fn openapi_router(doc: Value) -> Router {
 
 #[allow(clippy::too_many_arguments)] // each one is an axum extractor
 async fn handle_request(
-    State(state): State<RouteState>,
+    State(state): State<Arc<RouteState>>,
     method: Method,
     uri: Uri,
     peer: Option<ConnectInfo<SocketAddr>>,

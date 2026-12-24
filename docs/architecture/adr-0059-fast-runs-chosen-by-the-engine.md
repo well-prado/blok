@@ -1,0 +1,83 @@
+# ADR 0059: The engine chooses the fast path of a run
+
+Status: accepted (2026-12-23). Issues: BLOK-256, BLOK-257. Builds on ADR 0022 (durable runs), ADR 0027
+(steps that commit with the journal) and ADR 0028 (idempotency keys).
+
+## Context
+
+A run was one of two kinds. With no effects it ran without a journal; with any effect it was a durable
+run. So a route that checks a body and inserts a row paid for a durable run: about nine round trips and four commits
+where NestJS sends one `INSERT`. It wrote 1,113 rows a second against NestJS's 9,274 (BLOK-51).
+
+The journal gives such a route nothing. It exists to finish work that a crash cut in half, and one
+commit has no half: either it happened or it did not. Nobody should have to say so in the workflow, since the
+engine already knows every node's effects.
+
+## Decision
+
+### A run whose one change is one commit keeps no journal
+
+`RunPlan` now says what a run must keep: nothing, one commit, or a journal. It is **one commit** when all of
+this holds for the workflow:
+
+- exactly one step, or one `transaction` block, writes, and its only effects are on the project database;
+- the steps before it only compute or read the database, and what comes after it is only pure built-in nodes and `if`/`fail`;
+- it has no `each`, `undo`, `wait`, `deadline`, sub-workflow or parallel write, and the node binds no connection.
+
+And all of this for the call:
+
+- **the caller waits for the answer** (an HTTP request). A crash before the commit left nothing, and the caller
+  sees its request fail, as with any other server. A queue job, a cron, a stream record or an MCP call has nobody
+  to see it, so those stay durable;
+- no idempotency key, no run key, no parent run, no retry by the caller. **A route with `idempotency` stays
+  durable**: the key's promise is that a repeated request gets the first one's answer, which needs the journal.
+
+Anything else is a durable run, as before. When in doubt, the plan says journal.
+
+### Failures
+
+| What happens | Result |
+|---|---|
+| The process dies before the commit | nothing was written; the caller's connection drops |
+| The process dies after the commit | the row is there once; the caller's connection drops |
+| A passing error (busy database, lost worker) before the commit | the same request goes on as a durable run, with its retries and `202` |
+| The database goes away during the commit | `write_outcome_unknown`, never retried |
+
+The last row is new. The database may or may not have stored the write, and only the caller knows whether a
+second one would hurt. A durable run reads its journal to find out; this run has none, so it says so. A caller
+that must be able to send again uses an `Idempotency-Key` on a route with `idempotency`.
+
+### Every request does less
+
+- **The pool asks the socket, not the server.** sqlx sent Postgres a round trip each time a connection went back.
+  The vendored `sqlx-postgres` sees whether bytes or an end of stream arrived, which costs no trip, and does the round trip only
+  when an answer is owed. A connection idle for a minute still gets a `SELECT 1`.
+- **A step skips the layers that do nothing for it** (`StepLayer::applies`), and shares its contract
+  instead of copying its schemas.
+- **Templates and conditions are parsed by hand.** A test runs the old regexes and the new parsers on about 150,000 strings.
+- **Host middleware wraps the router once** (`blok_server::around`), not each route once per layer.
+- **`blokctl` allocates with mimalloc.** glibc's arenas were a fifth of a request's CPU under load.
+
+### Run history has a budget
+
+Every run wrote its history (`blok_trace_runs`, `blok_trace_spans`): at thousands of requests a second that cost as much
+as answering them. A run that was never journaled is now written whole, in one statement for the batch.
+And past **200 a second per process** the *plain* ones leave no history: a run that succeeded, kept no journal, took under a second and
+came with no `traceparent`. Failed runs, slow runs, durable runs and runs inside a caller's trace are always kept.
+
+`BLOK_TRACE_RUNS_PER_SECOND` changes the number, and `all` (or 0) keeps every run. `/metrics` counts every run whatever is
+kept, and `blok_trace_writer_runs_left_out_total` says how many were left out. OTLP export has its own sampler and
+still sees them all.
+
+## Consequences
+
+- A plain write costs one round trip, like in any other framework, with no change to any workflow.
+- `/__blok/runs` and the `blok_runs` table no longer list these runs; Studio shows them from the run history, up to the budget.
+- Anything that counts rows of `blok_trace_runs` as traffic counts low above the budget. Use `/metrics`.
+- `crates/vendor/sqlx-postgres` must follow sqlx's releases, as `sqlx-sqlite` does.
+
+## Checked
+
+`kill -9` of the server twice and a crash of Postgres twice, in 16 s of writes on 40 connections, no request sent
+twice: each of the 71,297 answers `201` was one row, no row was there twice, and the requests cut short got an error or a
+dropped connection. `crates/blok-store-sql/tests/tx_block.rs` holds the cases one by one, on SQLite and Postgres.

@@ -253,7 +253,7 @@ impl StepLayer for FaultLayer {
                 Err(crash())
             }
             Act::Twice => {
-                let again = copy_call(&req);
+                let again = req.copy();
                 let layers = next.layers;
                 Next::new(layers).run(req).await?;
                 Next::new(layers).run(again).await
@@ -291,18 +291,6 @@ impl StepLayer for LedgerLayer {
             self.kit.state().ledger.push(key);
         }
         next.run(req).await
-    }
-}
-
-fn copy_call(call: &StepCall) -> StepCall {
-    StepCall {
-        handler: Arc::clone(&call.handler),
-        input: call.input.clone(),
-        options: call.options.clone(),
-        log: Arc::clone(&call.log),
-        connections: call.connections.clone(),
-        sql: call.sql.clone(),
-        kv: call.kv.clone(),
     }
 }
 

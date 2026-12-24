@@ -1262,6 +1262,24 @@ fn db_pool_max() -> Result<u32, BlokError> {
         })
 }
 
+/// Traces kept per second of runs that succeeded, changed nothing the journal follows and took under
+/// a second (`BLOK_TRACE_RUNS_PER_SECOND`, default 200; 0 or `all` keeps every one). At thousands
+/// of requests a second, their history cost as much as answering them.
+fn plain_runs_kept() -> Result<u32, BlokError> {
+    let Ok(raw) = std::env::var("BLOK_TRACE_RUNS_PER_SECOND") else {
+        return Ok(200);
+    };
+    if raw.trim() == "all" {
+        return Ok(0);
+    }
+    raw.trim().parse::<u32>().map_err(|_| {
+        BlokError::invalid_input(
+            format!("BLOK_TRACE_RUNS_PER_SECOND must be a whole number or \"all\", not \"{raw}\""),
+            "cli.serve",
+        )
+    })
+}
+
 /// How long boot waits for a database that is still starting (`BLOK_DB_WAIT_SECONDS`): for a server
 /// that sleeps with its app. Unset or 0: boot fails as soon as the database does.
 fn db_wait() -> Result<Option<Duration>, BlokError> {
@@ -1317,6 +1335,7 @@ async fn open_stores(
         SqlStore::wait_until_reachable(&dsn, patience).await?;
     }
     let store = SqlStore::connect_for_workers(&dsn, db_pool_max()?, slots).await?;
+    store.keep_plain_runs(plain_runs_kept()?);
     let sql = Arc::new(crate::journal_key::sealed(store).await?);
     migrate::apply_at_boot(&sql, project_dir).await?;
     Ok(ServerStores {

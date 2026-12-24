@@ -30,7 +30,7 @@ members = [
     "crates/blok-objects",
 ]
 # Third-party crates patched in place (see crates/vendor/README.md); not ours to lint.
-exclude = ["crates/vendor/sqlx-sqlite"]
+exclude = ["crates/vendor/sqlx-postgres", "crates/vendor/sqlx-sqlite"]
 
 [workspace.package]
 version = "3.0.0-beta.24"
@@ -115,6 +115,7 @@ prost = "0.13"
 prost-types = "0.13"
 tonic-build = "0.12"
 protoc-bin-vendored = "3"
+mimalloc = { version = "0.1", default-features = false }
 tokio-stream = { version = "0.1", features = ["net"] }
 wasmtime = { version = "48", default-features = false, features = ["runtime", "cranelift", "component-model", "async", "wat"] }
 wasmtime-wasi = "48"
@@ -167,4 +168,6 @@ opt-level = 3
 # sqlx's `Any` driver refuses SQLite columns declared BOOLEAN, DATE, TIME, DATETIME or TIMESTAMP
 # after the statement ran (BLOK-71): crates/vendor/sqlx-sqlite is 0.9.1 with that mapping fixed.
 [patch.crates-io]
+# sqlx pings Postgres with a round trip each time a connection goes back to its pool (BLOK-257).
+sqlx-postgres = { path = "crates/vendor/sqlx-postgres" }
 sqlx-sqlite = { path = "crates/vendor/sqlx-sqlite" }

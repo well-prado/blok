@@ -379,9 +379,9 @@ async fn answer_checked(
         return sig_err;
     }
     match crate::webhook_once::delivery(binding, request, options) {
+        // Boxed, as below: a plain request does not carry the room of what it does not use.
         Some(delivery) => {
-            delivery
-                .once(|| answer_verified(binding, engine, request, options, caller))
+            Box::pin(delivery.once(|| answer_verified(binding, engine, request, options, caller)))
                 .await
         }
         None => answer_verified(binding, engine, request, options, caller).await,
@@ -420,14 +420,14 @@ async fn answer_verified(
     };
     let request = checked.as_ref().unwrap_or(request);
     if let Some(policy) = &binding.idempotency
-        && let Some(ans) = answer_once(
+        && let Some(ans) = Box::pin(answer_once(
             binding,
             policy,
             engine,
             request,
             options,
             principal.as_ref(),
-        )
+        ))
         .await
     {
         crate::guard_metrics::count_keyed(binding, &ans);
@@ -437,6 +437,7 @@ async fn answer_verified(
     let auth = principal.as_ref().map_or(Value::Null, Principal::to_json);
     let call_opts = CallOptions {
         auth: principal,
+        caller_waits: true,
         ..CallOptions::default()
     };
     let ans = match engine

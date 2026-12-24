@@ -53,16 +53,16 @@ pub use plan::RunPlan;
 pub use ports::{
     BlockJournal, CODE_EXTERNAL_SPANS_UNSUPPORTED, CODE_RUN_KEY_BUSY, CODE_RUN_NEVER_ENDED,
     CODE_RUN_NOT_FOUND, CODE_RUN_RETRYING, CODE_SQL_BUSY, CODE_SQL_CONSTRAINT_FAILED,
-    CODE_SQL_EXPECT_FAILED, CODE_SQL_INVALID_VALUE, CODE_WAIT_TIMEOUT, Clock,
-    ConcurrencyLeaseStore, DeadLetter, DeadReason, DispatchItem, DispatchStatus, DispatchStore,
-    ExternalSpan, ExternalSql, Fence, FixedClock, HttpCall, HttpClient, HttpFault, HttpReply,
-    IdempotencyStore, Logger, MemorySecretStore, MetadataRecord, NextAttempt, NodeHandler,
-    NoopLogger, NoopSpanSink, OverdueDeadline, QueueStats, RUN_LEASE_MS, RUN_MAX_ATTEMPTS,
-    RunAbandon, RunEvent, RunEventKind, RunJournal, RunLease, RunRecord, RunStatus, SecretStore,
-    Signal, SignalTarget, SpanSink, SqlExpect, SqlGateway, SqlResult, SqlStatement, SqlTransaction,
-    StudioMetadataStore, SystemClock, TraceQuery, TraceRun, TraceSpan, TraceStore, UndoEntry,
-    connection_key, jitter_permille, next_attempt, run_backoff_base_ms, run_backoff_ms,
-    run_key_busy, run_never_ended,
+    CODE_SQL_EXPECT_FAILED, CODE_SQL_INVALID_VALUE, CODE_WAIT_TIMEOUT, CODE_WRITE_OUTCOME_UNKNOWN,
+    Clock, ConcurrencyLeaseStore, DeadLetter, DeadReason, DispatchItem, DispatchStatus,
+    DispatchStore, ExternalSpan, ExternalSql, Fence, FixedClock, HttpCall, HttpClient, HttpFault,
+    HttpReply, IdempotencyStore, Logger, MemorySecretStore, MetadataRecord, NextAttempt,
+    NodeHandler, NoopLogger, NoopSpanSink, OverdueDeadline, QueueStats, RUN_LEASE_MS,
+    RUN_MAX_ATTEMPTS, RunAbandon, RunEvent, RunEventKind, RunJournal, RunLease, RunRecord,
+    RunStatus, SecretStore, Signal, SignalTarget, SpanSink, SqlExpect, SqlGateway, SqlResult,
+    SqlStatement, SqlTransaction, StudioMetadataStore, SystemClock, TraceQuery, TraceRun,
+    TraceSpan, TraceStore, UndoEntry, connection_key, jitter_permille, lost_answer, next_attempt,
+    outcome_unknown, run_backoff_base_ms, run_backoff_ms, run_key_busy, run_never_ended,
 };
 pub use redact::{
     DEFAULT_REDACT_KEYS, REDACTED, Redactor, input_lost_secrets, is_sensitive_header,
@@ -71,5 +71,5 @@ pub use redact::{
 pub use revocation::{revoked_id_key, revoked_token_key};
 pub use runtime::{FakeBinaryProbe, HostBinaryProbe, RuntimeManager, RuntimePlugin};
 pub use trace_context::TraceContext;
-pub use tx::TxBlock;
+pub use tx::{OneCommit, TxBlock};
 pub use wake::{WAKE_CHANNEL, Wakeups, wakeups};

@@ -68,7 +68,7 @@ pub(crate) fn mount(
         trace: Arc::clone(trace),
         crons: crons.into(),
     };
-    router.layer(axum::middleware::from_fn_with_state(host, gate))
+    blok_server::around(router, axum::middleware::from_fn_with_state(host, gate))
 }
 
 async fn gate(State(host): State<Host>, req: Request, next: Next) -> Response {

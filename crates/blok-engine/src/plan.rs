@@ -6,7 +6,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use blok_domain::{BlokError, Branch, Entry, ErrorCategory, JsonSchema, Workflow};
+use blok_domain::{
+    BlokError, Branch, DB_READ, DB_TOUCH, Entry, ErrorCategory, JsonSchema, NodeContract, Step,
+    Workflow,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -27,13 +30,61 @@ pub struct RunPlan {
     hash: String,
     #[serde(skip)]
     json: String,
-    /// Whether a run of this plan needs the journal (`needs_journal`); a stored plan does.
-    #[serde(skip, default = "stored_plan_is_durable")]
-    durable: bool,
+    /// What a run of this plan needs to be safe; a stored plan needs the journal.
+    #[serde(skip)]
+    keeps: Keeps,
 }
 
-const fn stored_plan_is_durable() -> bool {
-    true
+/// What a run must record to be neither lost nor repeated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Keeps {
+    /// It changes nothing: it runs again from the top, as a retry would.
+    Nothing,
+    /// Its one change is one commit on the project database, with nothing after it that can fail
+    /// for a passing reason: the database already makes it all or nothing (ADR 0059).
+    OneCommit,
+    #[default]
+    Journal,
+}
+
+/// What calling a node does, as far as a plan cares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Does {
+    /// Computes in the host, from its input alone, and declares no passing error.
+    Computes,
+    /// Changes nothing, but may read or run in a worker, so it may fail for a passing reason.
+    Reads,
+    /// Writes the project database through `ctx.sql` and nothing else.
+    WritesDb,
+    /// Any other effect.
+    Acts,
+}
+
+impl Does {
+    /// `native`: a node of the engine itself, which runs in the host.
+    pub(crate) fn of(contract: &NodeContract, native: bool) -> Self {
+        if contract.changes_state() {
+            let only_db = contract
+                .effects
+                .iter()
+                .all(|e| ["db", DB_READ, DB_TOUCH].contains(&e.as_str()));
+            // A project's node with a connection may reach a service its effects forgot to name.
+            return if only_db && (native || contract.connections.is_empty()) {
+                Self::WritesDb
+            } else {
+                Self::Acts
+            };
+        }
+        if native && contract.effects.is_empty() && contract.retryable.is_empty() {
+            Self::Computes
+        } else {
+            Self::Reads
+        }
+    }
+
+    const fn changes_state(self) -> bool {
+        matches!(self, Self::WritesDb | Self::Acts)
+    }
 }
 
 impl RunPlan {
@@ -52,9 +103,15 @@ impl RunPlan {
     }
 
     /// Whether a run of this plan can do something that must not be lost or repeated: then it is
-    /// journaled, so a crash resumes it; otherwise it runs again from the top, as a retry would.
+    /// journaled, so a crash resumes it; otherwise it runs again from the top, as a retry would,
+    /// or (`one_commit`) journals only when nobody waits for its answer.
     pub fn durable(&self) -> bool {
-        self.durable
+        self.keeps != Keeps::Nothing
+    }
+
+    /// Whether the run's only change is one commit on the project database (`Keeps::OneCommit`).
+    pub(crate) fn one_commit(&self) -> bool {
+        self.keeps == Keeps::OneCommit
     }
 
     pub(crate) fn workflow(&self, id: &str) -> Option<&LoadedWorkflow> {
@@ -93,15 +150,23 @@ impl RunPlan {
             todo.extend(nodes.into_iter().map(ToOwned::to_owned));
             workflows.insert(id, wf.clone());
         }
-        let durable = workflows
+        let changes = workflows
             .values()
             .any(|wf| needs_journal(&wf.workflow.steps, &workflows, effects));
+        // A sub-workflow is not looked into: a run that calls one is journaled.
+        let alone = workflows.get(root).filter(|_| workflows.len() == 1);
+        let once = alone.is_some_and(|wf| commits_once(&wf.workflow.steps, effects, &mut false));
+        let keeps = match (changes, once) {
+            (false, _) => Keeps::Nothing,
+            (true, true) => Keeps::OneCommit,
+            (true, false) => Keeps::Journal,
+        };
         let mut plan = Self {
             root: root.to_owned(),
             workflows,
             hash: String::new(),
             json: String::new(),
-            durable,
+            keeps,
         };
         // Serializing plain data (strings, numbers, maps) cannot fail.
         plan.json = serde_json::to_string(&plan).unwrap_or_default();
@@ -116,8 +181,8 @@ impl RunPlan {
     }
 }
 
-/// Whether a node changes state (an effect other than `db.read`); `None` for an id that is not a node.
-pub(crate) type Effects<'e> = dyn Fn(&str) -> Option<bool> + 'e;
+/// What a node does; `None` for an id that is not a node.
+pub(crate) type Effects<'e> = dyn Fn(&str) -> Option<Does> + 'e;
 
 /// One plan per loaded workflow, keyed by its id.
 pub(crate) fn seal_plans(
@@ -160,7 +225,8 @@ fn needs_journal(
     entries.iter().any(|entry| match entry {
         Entry::Step(step) => {
             step.undo.as_ref().is_some_and(|undo| !undo.is_empty())
-                || (!workflows.contains_key(&step.node) && effects(&step.node).unwrap_or(true))
+                || (!workflows.contains_key(&step.node)
+                    && effects(&step.node).is_none_or(Does::changes_state))
                 || needs_journal(
                     step.on_error.as_deref().unwrap_or_default(),
                     workflows,
@@ -176,6 +242,76 @@ fn needs_journal(
         Entry::Wait(_) => true,
         Entry::Fail(_) => false,
     })
+}
+
+/// Whether running the entries changes state at most once, in one commit on the project database,
+/// with only computing after it. `wrote` says whether the commit was behind already, and then
+/// whether it is behind the entries too. Anything this does not know well answers no: the run is
+/// journaled, as it always could be.
+fn commits_once(entries: &[Entry], effects: &Effects<'_>, wrote: &mut bool) -> bool {
+    entries.iter().all(|entry| match entry {
+        Entry::Step(step) => {
+            let does = effects(&step.node).unwrap_or(Does::Acts);
+            if !plain(step, effects) {
+                return false;
+            }
+            match does {
+                Does::Computes => true,
+                Does::Reads => !*wrote,
+                Does::WritesDb => !std::mem::replace(wrote, true) && step.each.is_none(),
+                Does::Acts => false,
+            }
+        }
+        Entry::Conditions { conditions } => {
+            let before = *wrote;
+            conditions.iter().all(|branch| {
+                let (Branch::If { steps, .. } | Branch::Else { steps }) = branch;
+                let mut inside = before;
+                let once = commits_once(steps, effects, &mut inside);
+                *wrote |= inside;
+                once
+            })
+        }
+        // A write beside other branches may commit while one of them fails.
+        Entry::Parallel { parallel } => {
+            let before = *wrote;
+            commits_once(parallel, effects, wrote) && *wrote == before
+        }
+        Entry::Transaction(tx) => {
+            !std::mem::replace(wrote, true) && only_database(&tx.steps, effects)
+        }
+        Entry::Wait(_) => false,
+        Entry::Fail(_) => true,
+    })
+}
+
+/// Whether every step of a `transaction` block commits or rolls back with it.
+fn only_database(entries: &[Entry], effects: &Effects<'_>) -> bool {
+    entries.iter().all(|entry| match entry {
+        Entry::Step(step) => {
+            plain(step, effects) && effects(&step.node).is_some_and(|does| does != Does::Acts)
+        }
+        Entry::Conditions { conditions } => conditions.iter().all(|branch| {
+            let (Branch::If { steps, .. } | Branch::Else { steps }) = branch;
+            only_database(steps, effects)
+        }),
+        Entry::Parallel { parallel } => only_database(parallel, effects),
+        Entry::Transaction(tx) => only_database(&tx.steps, effects),
+        Entry::Wait(_) => false,
+        Entry::Fail(_) => true,
+    })
+}
+
+/// A step with nothing the journal keeps for it: no undo, no deadline, no `onError` that changes
+/// state.
+fn plain(step: &Step, effects: &Effects<'_>) -> bool {
+    step.undo.as_ref().is_none_or(Vec::is_empty)
+        && step.deadline.is_none()
+        && !needs_journal(
+            step.on_error.as_deref().unwrap_or_default(),
+            &BTreeMap::new(),
+            effects,
+        )
 }
 
 /// Every node id the entries call, nested ones included.
@@ -231,7 +367,13 @@ mod tests {
         );
         let other = loaded("other@1", &serde_json::json!([]));
         let mut all: BTreeMap<_, _> = [child, parent, other].into_iter().collect();
-        let effects = |id: &str| Some(id == "n/b@1");
+        let effects = |id: &str| {
+            Some(if id == "n/b@1" {
+                Does::Acts
+            } else {
+                Does::Reads
+            })
+        };
         let plans = seal_plans(&all, &effects);
         let plan = &plans["parent@1"];
         assert!(plan.workflow("child@1").is_some());
@@ -267,17 +409,96 @@ mod tests {
 
     #[test]
     fn a_wait_an_undo_or_an_unknown_node_needs_the_journal() {
-        let none = |_: &str| Some(false);
+        let none = |_: &str| Some(Does::Reads);
         for steps in [
             serde_json::json!([{ "wait": { "event": "paid" } }]),
             serde_json::json!([{ "name": "a", "node": "n/a@1", "undo": [{ "name": "u", "node": "n/u@1" }] }]),
             serde_json::json!([{ "conditions": [{ "else": [{ "name": "a", "node": "n/a@1" }] }] }]),
         ] {
             let all: BTreeMap<_, _> = [loaded("w@1", &steps)].into_iter().collect();
-            let unknown = |id: &str| (id != "n/a@1").then_some(false);
+            let unknown = |id: &str| (id != "n/a@1").then_some(Does::Reads);
             let durable = seal_plans(&all, &none)["w@1"].durable()
                 || seal_plans(&all, &unknown)["w@1"].durable();
             assert!(durable, "{steps}");
         }
+    }
+
+    fn assert_keeps(keeps: Keeps, workflows: &[serde_json::Value]) {
+        let effects = |id: &str| {
+            Some(match id {
+                "pure" => Does::Computes,
+                "read" => Does::Reads,
+                "db" => Does::WritesDb,
+                "act" => Does::Acts,
+                _ => return None,
+            })
+        };
+        for steps in workflows {
+            let all: BTreeMap<_, _> = [loaded("w@1", steps)].into_iter().collect();
+            assert_eq!(seal_plans(&all, &effects)["w@1"].keeps, keeps, "{steps}");
+        }
+    }
+
+    /// Which workflows run without the journal when their caller waits (ADR 0059).
+    #[test]
+    fn only_a_single_commit_with_nothing_that_can_fail_after_it_skips_the_journal() {
+        use serde_json::{Value, json};
+        let step = |node: &str| json!({ "name": node, "node": node });
+        let with = |key: &str, value: Value| {
+            let mut step = step("db");
+            step[key] = value;
+            step
+        };
+        let block = |steps: Value| json!({ "transaction": "t", "steps": steps });
+        let either = |yes: Value, no: Value| json!({ "conditions": [{ "if": "1 == 1", "steps": yes }, { "else": no }] });
+        let refuse = json!({ "if": "1 == 1", "fail": "no" });
+        let (pure, read, db, act) = (step("pure"), step("read"), step("db"), step("act"));
+        assert_keeps(Keeps::Nothing, &[json!([read, pure])]);
+        assert_keeps(
+            Keeps::OneCommit,
+            &[
+                json!([db]),
+                json!([read, refuse, db, pure, refuse]),
+                json!([read, block(json!([db, read, db]))]),
+                json!([either(json!([db]), json!([db]))]),
+            ],
+        );
+        assert_keeps(
+            Keeps::Journal,
+            &[
+                json!([db, db]),
+                json!([db, read]),
+                json!([db, block(json!([db]))]),
+                json!([either(json!([db]), json!([])), db]),
+                json!([act]),
+                json!([step("unknown")]),
+                json!([block(json!([act]))]),
+                json!([{ "parallel": [db, read] }]),
+                json!([with("each", json!("${request.body.items}"))]),
+                json!([with("undo", json!([db]))]),
+                json!([with("onError", json!([db]))]),
+                json!([with("deadline", json!("1m"))]),
+                json!([db, { "wait": { "event": "paid" } }]),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_project_node_with_a_connection_may_reach_further_than_the_database() {
+        let mut contract = NodeContract::new("n@1", JsonSchema::any(), JsonSchema::any());
+        contract.effects = vec!["db".to_owned()];
+        assert_eq!(Does::of(&contract, false), Does::WritesDb);
+        contract.connections = crate::nodes::query::other_database();
+        assert_eq!(Does::of(&contract, false), Does::Acts);
+        assert_eq!(Does::of(&contract, true), Does::WritesDb);
+        contract.effects.push("http".to_owned());
+        assert_eq!(Does::of(&contract, true), Does::Acts);
+        contract.effects.clear();
+        assert_eq!(
+            Does::of(&contract, false),
+            Does::Reads,
+            "a worker can be lost"
+        );
+        assert_eq!(Does::of(&contract, true), Does::Computes);
     }
 }

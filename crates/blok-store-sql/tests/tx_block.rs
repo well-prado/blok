@@ -14,10 +14,11 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use blok_domain::{BlokError, JsonSchema, NodeContract, Workflow};
+use blok_domain::{BlokError, ErrorCategory, JsonSchema, NodeContract, Workflow};
 use blok_engine::{
-    CODE_SQL_EXPECT_FAILED, CallOptions, Engine, EngineBuilder, NodeContext, NodeHandler,
-    RunEventKind, RunJournal, RunStatus, SqlGateway, SqlStatement,
+    BlockJournal, CODE_SQL_EXPECT_FAILED, CODE_WRITE_OUTCOME_UNKNOWN, CallOptions, Engine,
+    EngineBuilder, Fence, NodeContext, NodeHandler, RunEventKind, RunJournal, RunStatus,
+    SqlGateway, SqlResult, SqlStatement, SqlTransaction, lost_answer,
 };
 use blok_store_sql::SqlStore;
 use serde_json::{Value, json};
@@ -38,6 +39,8 @@ enum Act {
     /// Runs `input.statements`, then refuses with "refused" (kept), or "boom" (rolled
     /// back) when `input.then` is given.
     SqlThenRefuse,
+    /// Runs `input.statements`, then loses its worker while `hang` is set (once).
+    SqlThenLost,
     /// Runs `input.statements`, then takes `input.waitMs`, as a call to a provider would.
     SqlThenWait,
 }
@@ -93,6 +96,19 @@ impl NodeHandler for TestNode {
                 let kept = input.get("then").is_none();
                 return Err(ctx.fail(if kept { "refused" } else { "boom" }, "no"));
             }
+            Act::SqlThenLost => {
+                let done = touched(ctx.sql.as_ref().unwrap().run(&sql("statements")).await?);
+                if self.hang.swap(false, Ordering::SeqCst) {
+                    return Err(BlokError::new(
+                        "worker_lost",
+                        "gone",
+                        "t/lost@1",
+                        ErrorCategory::Dependency,
+                    )
+                    .with_retryable(true));
+                }
+                done
+            }
             Act::SqlThenHang => {
                 let done = touched(ctx.sql.as_ref().unwrap().run(&sql("statements")).await?);
                 if self.hang.load(Ordering::SeqCst) {
@@ -128,6 +144,7 @@ const NODES: &[(&str, Act, &[&str])] = &[
     ("t/try@1", Act::TryThen, &["db"]),
     ("t/refuse@1", Act::SqlThenRefuse, &["db"]),
     ("t/charge@1", Act::SqlThenHang, &["db"]),
+    ("t/lost@1", Act::SqlThenLost, &["db"]),
     ("t/hold@1", Act::SqlThenWait, &["db"]),
     ("t/pay-http@1", Act::SqlThenWait, &["db", "http"]),
     ("t/queue@1", Act::Sql, &["queue"]),
@@ -241,6 +258,14 @@ fn run_opts(run_id: &str) -> CallOptions {
     }
 }
 
+/// A call whose caller waits for the answer, as an http request does (ADR 0059).
+fn waited(run_id: &str) -> CallOptions {
+    CallOptions {
+        caller_waits: true,
+        ..run_opts(run_id)
+    }
+}
+
 /// One statement, optionally with `expect`.
 fn st(sql: &str, expect: Option<u64>) -> Value {
     match expect {
@@ -333,6 +358,10 @@ where
     a_touch_writes_without_a_journaled_run(&open, &format!("{tag}_touch")).await;
     a_refusal_that_keeps_its_writes_keeps_them_once(&open, &format!("{tag}_keep")).await;
     a_kept_refusal_is_replayed_not_written_again(&open, &format!("{tag}_kept")).await;
+    a_waited_for_single_commit_needs_no_journal(&open, &format!("{tag}_once")).await;
+    a_single_commit_cut_short_leaves_nothing(&open, &format!("{tag}_cut")).await;
+    a_single_commit_that_may_pass_goes_on_as_a_durable_run(&open, &format!("{tag}_pass")).await;
+    a_commit_with_no_answer_is_never_run_again(&open, &format!("{tag}_lost")).await;
     an_unwinding_run_never_runs_the_failed_step_again(&open, &format!("{tag}_unwind")).await;
 }
 
@@ -568,6 +597,155 @@ where
     assert_eq!(nodes.calls("t/hang@1"), 2, "onError ran again");
     assert_eq!(balances(&store, table).await, (90, 0), "written once");
     assert_eq!(nodes.calls("t/refuse@1"), 1);
+}
+
+/// ADR 0059: a run whose one change is one commit writes no journal when its caller waits; the
+/// same workflow called by anyone else, or changing something after that commit, still does.
+async fn a_waited_for_single_commit_needs_no_journal<F, Fut>(open: &F, table: &str)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Arc<SqlStore>>,
+{
+    let store = open().await;
+    let nodes = Nodes::new();
+    let lone = workflow(vec![debit(table)]);
+    let block = workflow(vec![tx(vec![debit(table), credit(table)])]);
+    let twice = workflow(vec![debit(table), credit(table)]);
+    let cases = [
+        ("lone", &lone, true, false, (90, 0)),
+        ("block", &block, true, false, (90, 10)),
+        ("twice", &twice, true, true, (90, 10)),
+        ("unwaited", &lone, false, true, (90, 0)),
+    ];
+    for (name, wf, waits, journaled, after) in cases {
+        accounts(&store, table).await;
+        let run = format!("{table}_{name}");
+        let opts = if waits { waited(&run) } else { run_opts(&run) };
+        let engine = nodes.engine(&store, wf, 30_000);
+        let out = engine.call_with_options("workflows/pay@1", json!({}), opts);
+        out.await.unwrap();
+        assert_eq!(balances(&store, table).await, after, "{name}");
+        let kept = store.get_run(&run).await.unwrap().is_some();
+        assert_eq!(kept, journaled, "{name}");
+    }
+    // A refusal rolls its writes back and answers its own error, still with no run.
+    accounts(&store, table).await;
+    let boom = json!({ "name": "third", "node": "t/boom@1" });
+    let refused = workflow(vec![tx(vec![debit(table), boom])]);
+    let run = format!("{table}_refused");
+    let engine = nodes.engine(&store, &refused, 30_000);
+    let err = engine.call_with_options("workflows/pay@1", json!({}), waited(&run));
+    assert_eq!(err.await.unwrap_err().code, "boom");
+    assert_eq!(balances(&store, table).await, (100, 0));
+    assert!(store.get_run(&run).await.unwrap().is_none());
+}
+
+/// The process dies after the step wrote and before its commit: nothing stays.
+async fn a_single_commit_cut_short_leaves_nothing<F, Fut>(open: &F, table: &str)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Arc<SqlStore>>,
+{
+    let sql = format!("UPDATE {table} SET balance = balance + 1 WHERE id = 'b'");
+    let wf = workflow(vec![step("charge", "t/charge@1", vec![st(&sql, Some(1))])]);
+    let nodes = Nodes::new();
+    {
+        let store = open().await;
+        accounts(&store, table).await;
+        nodes.hang.store(true, Ordering::SeqCst);
+        let engine = nodes.engine(&store, &wf, LEASE_MS);
+        let call = engine.call_with_options("workflows/pay@1", json!({}), waited(table));
+        let died = tokio::time::timeout(Duration::from_millis(500), call).await;
+        assert!(died.is_err(), "{died:?}");
+    }
+    let store = open().await;
+    assert_eq!(balances(&store, table).await, (100, 0));
+    assert!(store.get_run(table).await.unwrap().is_none());
+}
+
+/// A passing failure (a lost worker) with nothing committed: the run goes on as a durable one,
+/// which writes once and leaves its row.
+async fn a_single_commit_that_may_pass_goes_on_as_a_durable_run<F, Fut>(open: &F, table: &str)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Arc<SqlStore>>,
+{
+    let sql = format!("UPDATE {table} SET balance = balance + 1 WHERE id = 'b'");
+    let wf = workflow(vec![step("charge", "t/lost@1", vec![st(&sql, Some(1))])]);
+    let store = open().await;
+    accounts(&store, table).await;
+    let nodes = Nodes::new();
+    nodes.hang.store(true, Ordering::SeqCst);
+    let engine = nodes.engine(&store, &wf, 30_000);
+    let out = engine.call_with_options("workflows/pay@1", json!({}), waited(table));
+    out.await.unwrap();
+    assert_eq!(nodes.calls("t/lost@1"), 2);
+    assert_eq!(balances(&store, table).await, (100, 1), "written once");
+    let run = store.get_run(table).await.unwrap().unwrap();
+    assert_eq!(run.status, RunStatus::Completed);
+}
+
+/// A database whose commits land and whose answers are lost.
+struct Unanswered(Arc<SqlStore>);
+struct UnansweredTx(Arc<dyn SqlTransaction>);
+
+#[async_trait]
+impl SqlGateway for Unanswered {
+    async fn run(&self, statements: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError> {
+        SqlGateway::run(self.0.as_ref(), statements).await
+    }
+    async fn read(&self, statements: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError> {
+        self.0.read(statements).await
+    }
+    async fn begin(&self) -> Result<Arc<dyn SqlTransaction>, BlokError> {
+        Ok(Arc::new(UnansweredTx(self.0.begin().await?)))
+    }
+}
+
+#[async_trait]
+impl SqlTransaction for UnansweredTx {
+    async fn run(
+        &self,
+        statements: &[SqlStatement],
+        read_only: bool,
+    ) -> Result<Vec<SqlResult>, BlokError> {
+        self.0.run(statements, read_only).await
+    }
+    async fn commit(&self, journal: Option<(&Fence, &BlockJournal)>) -> Result<(), BlokError> {
+        self.0.commit(journal).await?;
+        let gone = BlokError::new("store_sql_error", "eof", "db", ErrorCategory::Dependency);
+        Err(lost_answer(gone.with_retryable(true)))
+    }
+    async fn rollback(&self) -> Result<(), BlokError> {
+        self.0.rollback().await
+    }
+}
+
+/// Nobody can tell whether the commit landed, so the run ends with an error that says so and is
+/// not started again: a second write is worse than an honest answer.
+async fn a_commit_with_no_answer_is_never_run_again<F, Fut>(open: &F, table: &str)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Arc<SqlStore>>,
+{
+    let store = open().await;
+    for wf in [
+        workflow(vec![debit(table)]),
+        workflow(vec![tx(vec![debit(table)])]),
+    ] {
+        accounts(&store, table).await;
+        let nodes = Nodes::new();
+        let builder = nodes.builder(&store, &store, &wf, 30_000);
+        let builder = builder.sql(Arc::new(Unanswered(Arc::clone(&store))));
+        let engine = builder.build().map_err(|p| p.join("; ")).unwrap().0;
+        let call = engine.call_with_options("workflows/pay@1", json!({}), waited(table));
+        let err = call.await.unwrap_err();
+        assert_eq!(err.code, CODE_WRITE_OUTCOME_UNKNOWN);
+        assert!(!err.retryable);
+        assert_eq!(nodes.calls("t/debit@1"), 1);
+        assert_eq!(balances(&store, table).await, (90, 0), "written once");
+        assert!(store.get_run(table).await.unwrap().is_none());
+    }
 }
 
 /// BLOK-253: the process dies while the run undoes its steps. The resume finishes the undos and

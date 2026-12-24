@@ -193,6 +193,15 @@ impl OtlpTraceStore {
     }
 }
 
+impl OtlpTraceStore {
+    /// The run's own span stands for its top-level workflow span.
+    fn enqueue_span(&self, span: &TraceSpan) {
+        if span.span.kind != UnitKind::Workflow || span.span.parent.is_some() {
+            self.enqueue(Item::Span(span.clone()));
+        }
+    }
+}
+
 #[async_trait]
 impl TraceStore for OtlpTraceStore {
     async fn save_run(&self, run: &TraceRun) -> Result<(), BlokError> {
@@ -201,11 +210,16 @@ impl TraceStore for OtlpTraceStore {
     }
 
     async fn save_span(&self, span: &TraceSpan) -> Result<(), BlokError> {
-        // The run's own span stands for its top-level workflow span.
-        if span.span.kind != UnitKind::Workflow || span.span.parent.is_some() {
-            self.enqueue(Item::Span(span.clone()));
-        }
+        self.enqueue_span(span);
         self.inner.save_span(span).await
+    }
+
+    async fn save_whole_run(&self, run: TraceRun, spans: Vec<TraceSpan>) -> Result<(), BlokError> {
+        self.enqueue(Item::Run(run.clone(), incoming_trace()));
+        for span in &spans {
+            self.enqueue_span(span);
+        }
+        self.inner.save_whole_run(run, spans).await
     }
 
     async fn query_runs(&self, query: &TraceQuery) -> Result<Vec<TraceRun>, BlokError> {

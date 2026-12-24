@@ -24,8 +24,14 @@ const BATCH_WINDOW: Duration = Duration::from_millis(10);
 /// per connection, shared by all: one transaction of a whole backlog ran out of them.
 const ROWS_PER_TX: usize = 256;
 
+/// Whole runs per statement.
+const WHOLE_PER_STATEMENT: usize = 500;
+
 /// Most rows waiting at once; past it new rows are dropped until the writer catches up.
 const MAX_QUEUED: usize = 50_000;
+
+/// A run this slow keeps its trace whatever the load.
+const SLOW_MS: f64 = 1000.0;
 
 /// Trace rows waiting for the background writer.
 #[derive(Debug, Default)]
@@ -41,11 +47,45 @@ pub(crate) struct TraceQueue {
     written_total: AtomicU64,
     dropped_total: AtomicU64,
     failed_total: AtomicU64,
+    /// Most plain runs kept per second; 0 keeps them all (see [`SqlStore::keep_plain_runs`]).
+    plain_per_second: AtomicU64,
+    /// The second being counted in the high half, the plain runs kept in it in the low one.
+    plain_kept: AtomicU64,
+    left_out_total: AtomicU64,
+}
+
+impl TraceQueue {
+    /// Takes one of the second's places for a plain run, if there is one left.
+    fn has_place(&self, at_ms: u64) -> bool {
+        let most = self.plain_per_second.load(Ordering::Relaxed);
+        if most == 0 {
+            return true;
+        }
+        let second = (at_ms / 1000) << 32;
+        self.plain_kept
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |kept| {
+                let count = if kept >> 32 == second >> 32 {
+                    kept & u64::from(u32::MAX)
+                } else {
+                    0
+                };
+                (count < most).then(|| second | (count + 1))
+            })
+            .is_ok()
+    }
+}
+
+/// A run worth its trace whatever the load: it failed, it was slow, or another service's trace
+/// holds it as a child, which would show a hole.
+fn stands_out(run: &TraceRun) -> bool {
+    !run.ok || run.duration_ms >= SLOW_MS || run.parent_span_id.is_some()
 }
 
 #[derive(Debug)]
 enum TraceRow {
     Run(TraceRun),
+    /// A run nothing else is saved under the id of, with its spans.
+    Whole(Box<WholeRun>),
     Span {
         run_id: String,
         span_json: String,
@@ -58,6 +98,15 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl SqlStore {
+    /// Keeps the traces of at most `per_second` plain runs a second: ones that succeeded, were not
+    /// journaled, took under a second and belong to no caller's trace. Every other run keeps its
+    /// own. 0 keeps them all.
+    pub fn keep_plain_runs(&self, per_second: u32) {
+        self.traces
+            .plain_per_second
+            .store(u64::from(per_second), Ordering::Relaxed);
+    }
+
     fn queue_trace(&self, row: TraceRow) {
         let first = {
             let mut rows = lock(&self.traces.rows);
@@ -100,7 +149,18 @@ impl SqlStore {
                 return Err(err);
             }
         };
+        let (whole, rows) = self.take_whole(rows);
         let mut written = Ok(());
+        for batch in whole.chunks(WHOLE_PER_STATEMENT) {
+            let counter = match insert_whole(&mut conn, batch).await {
+                Ok(()) => &self.traces.written_total,
+                Err(err) => {
+                    written = Err(err);
+                    &self.traces.failed_total
+                }
+            };
+            counter.fetch_add(batch.len() as u64, Ordering::Relaxed);
+        }
         // A chunk that fails loses its own rows only.
         for chunk in rows.chunks(ROWS_PER_TX) {
             let counter = match self.write_traces(&mut conn, chunk).await {
@@ -113,6 +173,26 @@ impl SqlStore {
             counter.fetch_add(chunk.len() as u64, Ordering::Relaxed);
         }
         written
+    }
+
+    /// The whole runs of a batch as the JSON Postgres reads them from, and the rows left. A run
+    /// whose text has a NUL goes row by row, since a Postgres `json` value cannot be read with one;
+    /// so do all of them on SQLite.
+    fn take_whole(&self, rows: Vec<TraceRow>) -> (Vec<String>, Vec<TraceRow>) {
+        let mut whole = Vec::new();
+        let mut rest = Vec::new();
+        for row in rows {
+            let TraceRow::Whole(saved) = row else {
+                rest.push(row);
+                continue;
+            };
+            let json = self.is_postgres.then(|| serde_json::to_string(&saved));
+            match json {
+                Some(Ok(json)) if !json.contains("\\u0000") => whole.push(json),
+                _ => rest.extend(saved.apart()),
+            }
+        }
+        (whole, rest)
     }
 
     async fn write_traces(
@@ -143,6 +223,71 @@ impl SqlStore {
     }
 }
 
+/// A whole run as [`insert_whole`] reads it back in SQL.
+#[derive(Debug, serde::Serialize)]
+struct WholeRun {
+    run: TraceRun,
+    /// Each span and when it was recorded, in order.
+    spans: Vec<(Span, u64)>,
+}
+
+impl WholeRun {
+    fn apart(self) -> Vec<TraceRow> {
+        let run_id = self.run.run_id.clone();
+        let spans = self.spans.into_iter().filter_map(|(span, recorded_at_ms)| {
+            Some(TraceRow::Span {
+                run_id: run_id.clone(),
+                span_json: serde_json::to_string(&span).ok()?,
+                recorded_at_ms,
+            })
+        });
+        let mut rows: Vec<TraceRow> = spans.collect();
+        rows.insert(0, TraceRow::Run(self.run));
+        rows
+    }
+}
+
+/// Writes whole runs in one statement, prepared once whatever the batch's size. Their ids are new,
+/// so their spans are numbered here, with no lock and no look at the ones already there.
+async fn insert_whole(conn: &mut AnyConnection, batch: &[String]) -> Result<(), BlokError> {
+    let fail = |e: sqlx::Error| map_sql_err("trace.save_whole", &e);
+    let mut tx = conn.begin().await.map_err(fail)?;
+    // As in `write_traces`: a crash may lose the last few ms of traces, never corrupt anything.
+    sqlx::query("SET LOCAL synchronous_commit = off")
+        .execute(&mut *tx)
+        .await
+        .map_err(fail)?;
+    sqlx::query(INSERT_WHOLE_SQL)
+        .bind(format!("[{}]", batch.join(",")))
+        .execute(&mut *tx)
+        .await
+        .map_err(fail)?;
+    tx.commit().await.map_err(fail)
+}
+
+/// `->` on a `json` value gives its text as it was sent, so a span is stored as serialized.
+const INSERT_WHOLE_SQL: &str = r#"
+    WITH batch AS MATERIALIZED (
+        SELECT r.*, item.value -> 'spans' AS spans
+        FROM json_array_elements($1::text::json) AS item(value),
+             json_to_record(item.value -> 'run') AS r(
+                "runId" text, "workflowId" text, "ok" boolean, "errorCode" text,
+                "durationMs" double precision, "startedAtMs" bigint, "traceId" text,
+                "parentSpanId" text)
+    ), runs AS (
+        INSERT INTO blok_trace_runs
+            (run_id, workflow_id, ok, error_code, duration_ms, started_at_ms, trace_id,
+             parent_span_id)
+        SELECT "runId", "workflowId", "ok"::int, "errorCode", "durationMs", "startedAtMs",
+               "traceId", "parentSpanId"
+        FROM batch
+        ON CONFLICT (run_id) DO NOTHING
+    )
+    INSERT INTO blok_trace_spans (run_id, seq, span_json, recorded_at_ms)
+    SELECT "runId", span.seq, (span.value -> 0)::text, (span.value ->> 1)::bigint
+    FROM batch, json_array_elements(spans) WITH ORDINALITY AS span(value, seq)
+    ON CONFLICT (run_id, seq) DO NOTHING"#;
+
 /// A span to write: its run, its JSON and when it was recorded.
 type SpanRow<'a> = (&'a str, &'a str, u64);
 
@@ -151,19 +296,25 @@ type SpanRow<'a> = (&'a str, &'a str, u64);
 /// saved in.
 fn split(rows: &[TraceRow]) -> (Vec<TraceRun>, Vec<SpanRow<'_>>) {
     let mut runs: Vec<TraceRun> = Vec::new();
+    let mut places: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
     let mut spans = Vec::new();
     for row in rows {
         match row {
-            TraceRow::Run(run) => match runs.iter_mut().find(|saved| saved.run_id == run.run_id) {
-                Some(saved) => {
+            TraceRow::Run(run) => {
+                let place = places.get(run.run_id.as_str());
+                if let Some(saved) = place.and_then(|at| runs.get_mut(*at)) {
                     let trace_id = saved.trace_id.take().or_else(|| run.trace_id.clone());
                     let parent = saved.parent_span_id.take();
                     *saved = run.clone();
                     saved.trace_id = trace_id;
                     saved.parent_span_id = parent.or_else(|| run.parent_span_id.clone());
+                } else {
+                    places.insert(&run.run_id, runs.len());
+                    runs.push(run.clone());
                 }
-                None => runs.push(run.clone()),
-            },
+            }
+            // `take_whole` took them all.
+            TraceRow::Whole(_) => {}
             TraceRow::Span {
                 run_id,
                 span_json,
@@ -335,6 +486,19 @@ impl TraceStore for SqlStore {
         Ok(())
     }
 
+    async fn save_whole_run(&self, run: TraceRun, spans: Vec<TraceSpan>) -> Result<(), BlokError> {
+        if !stands_out(&run) && !self.traces.has_place(run.started_at_ms) {
+            self.traces.left_out_total.fetch_add(1, Ordering::Relaxed);
+            return Ok(());
+        }
+        let spans = spans
+            .into_iter()
+            .map(|saved| (saved.span, saved.recorded_at_ms))
+            .collect();
+        self.queue_trace(TraceRow::Whole(Box::new(WholeRun { run, spans })));
+        Ok(())
+    }
+
     async fn flush(&self) -> Result<(), BlokError> {
         self.write_queued_traces().await?;
         lock(&self.traces.failed).take().map_or(Ok(()), Err)
@@ -452,6 +616,8 @@ pub struct TraceWriterStats {
     pub dropped_total: u64,
     /// Rows lost with a write that failed.
     pub failed_total: u64,
+    /// Plain runs left out because the second had its share ([`SqlStore::keep_plain_runs`]).
+    pub left_out_total: u64,
 }
 
 /// The Postgres pool now: connections open, idle among them, and the most it may open.
@@ -500,6 +666,7 @@ impl SqlStore {
             written_total: load(&self.traces.written_total),
             dropped_total: load(&self.traces.dropped_total),
             failed_total: load(&self.traces.failed_total),
+            left_out_total: load(&self.traces.left_out_total),
         }
     }
 
@@ -570,7 +737,7 @@ fn run_gauge(row: &sqlx::any::AnyRow) -> Result<RunGauge, BlokError> {
 #[cfg(test)]
 mod tests {
     use blok_domain::{Span, UnitKind};
-    use blok_engine::{TraceSpan, TraceStore};
+    use blok_engine::{TraceQuery, TraceRun, TraceSpan, TraceStore};
 
     use crate::SqlStore;
 
@@ -623,6 +790,53 @@ mod tests {
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
         }
+    }
+
+    fn plain(run_id: &str, at_ms: u64) -> TraceRun {
+        TraceRun {
+            run_id: run_id.to_owned(),
+            workflow_id: "workflows/read@1".to_owned(),
+            ok: true,
+            error_code: None,
+            duration_ms: 1.0,
+            started_at_ms: at_ms,
+            trace_id: None,
+            parent_span_id: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn past_its_share_of_a_second_only_plain_runs_lose_their_trace() {
+        let store = SqlStore::in_memory_sqlite().await.unwrap();
+        store.keep_plain_runs(2);
+        let mut failed = plain("failed", 5_300);
+        failed.ok = false;
+        let mut slow = plain("slow", 5_400);
+        slow.duration_ms = 1_000.0;
+        let mut child = plain("child", 5_500);
+        child.parent_span_id = Some("00f067aa0ba902b7".to_owned());
+        let runs = [
+            plain("one", 5_000),
+            plain("two", 5_100),
+            plain("three", 5_200),
+            failed,
+            slow,
+            child,
+            plain("next_second", 6_000),
+        ];
+        for run in runs {
+            let spans = vec![span(&run.run_id, "step")];
+            store.save_whole_run(run, spans).await.unwrap();
+        }
+        let kept = store.query_runs(&TraceQuery::default()).await.unwrap();
+        let kept: Vec<&str> = kept.iter().rev().map(|r| r.run_id.as_str()).collect();
+        assert_eq!(
+            kept,
+            ["one", "two", "failed", "slow", "child", "next_second"]
+        );
+        assert_eq!(store.trace_writer_stats().left_out_total, 1);
+        assert_eq!(store.get_spans("slow").await.unwrap().len(), 1);
+        assert_eq!(store.get_spans("three").await.unwrap(), []);
     }
 
     #[tokio::test]
