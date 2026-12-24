@@ -57,7 +57,8 @@ function page({ ready = [true], stored = {} } = {}) {
   const lose = () => own.dispatchEvent(new Event("vite:preloadError"));
   return { fail, lose, opened, asked, stored, doc, text: () => shadow[0]?.text ?? "", buttons: () => shadow[0]?.find("BUTTON") ?? [] };
 }
-const settle = () => new Promise((r) => setTimeout(r, 20));
+// Long enough on a machine busy with other tests: 20 ms was not.
+const settle = () => new Promise((r) => setTimeout(r, 200));
 
 test("a visit the app was not up for waits for it and opens once", async () => {
   const p = page({ ready: [false, false, true] });

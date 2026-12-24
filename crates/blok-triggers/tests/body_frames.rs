@@ -200,7 +200,7 @@ async fn a_thousand_messages_in_a_row_are_taken_in_order() {
         .iter()
         .flat_map(|text| frame(&format!("ok:{text}")))
         .collect();
-    assert!(got == want);
+    assert_eq!(got, want);
 }
 
 #[tokio::test]
