@@ -11,6 +11,13 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **A host of sandboxes (CLOUD-273, CLOUD-276).** `blokctl agent run --sandboxes` runs containers of any image for BLOK
+  Cloud, each under gVisor with its own network, users, memory, processor, disk and time limit, and nothing private in
+  reach. One can be frozen to disk and go on later with its memory. Its process starts at most once: a failed restore, a
+  lost host or a lost data folder ends it, with the reason. For machines that run nothing else.
+
 ## [3.0.0-beta.27] — 2026-12-24
 
 Who may use a route is written once, a workflow runs per broker message, and a route reads long and binary bodies. Host migration 21.
@@ -21,10 +28,6 @@ Who may use a route is written once, a workflow runs per broker message, and a r
   that only reads and fails when the caller may not go on (or whose answer an `allow` condition judges, else 403), and a route or MCP tool picks one in `auth.access`. The rule runs as the
   workflow's first step and reads as `${access.<field>}`. In a project with rules, a route that names none does not load; one that
   needs no check names an `open` rule, which says why. `doctor --reuse` counts a rule once, where it is written.
-- **A host of sandboxes (CLOUD-273, CLOUD-276).** `blokctl agent run --sandboxes` runs containers of any image for BLOK
-  Cloud, each under gVisor with its own network, users, memory, processor, disk and time limit, and nothing private in
-  reach. One can be frozen to disk and go on later with its memory. Its process starts at most once: a failed restore, a
-  lost host or a lost data folder ends it, with the reason. For machines that run nothing else.
 - **A workflow for each message of RabbitMQ, Kafka or MQTT (BLOK-264, ADR 0061).** A `stream` trigger takes a `source`: a
   node that listens to a broker (`rabbitmq/listen@1`, `kafka/listen@1`, `mqtt/listen@1` in the catalog, or your own with
   the effect `stream.source` and `ctx.deliver`). Each message is stored in the project database before the broker is
