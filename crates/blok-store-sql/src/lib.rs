@@ -40,6 +40,7 @@ mod shape;
 mod store;
 mod trace;
 mod wake;
+mod wake_send;
 
 pub use admin::PgAdmin;
 pub use app_migrations::{APP_SCOPE, AppMigration, AppliedMigration};

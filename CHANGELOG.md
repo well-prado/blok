@@ -57,6 +57,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - `${auth.roles}` and `${auth.scopes}` are always lists for a signed-in caller. An empty one read as absent (BLOK-299).
 - `blokctl test` applies the migrations for a node whose only effect is `db.touch` (BLOK-291).
 - `data/omit@1` and `data/pick@1` take an empty list of fields (BLOK-296).
+- **Queueing work no longer waits for other commits to reach the disk (BLOK-298).** On Postgres, the wake-up of the other
+  replicas went out inside the transaction that queued a job, a stream record or a due run, and Postgres lets one such commit
+  through at a time. It now goes out after the commit. With commits of 5 ms, 32 writers queue about 2,100 jobs a second
+  instead of 173. Host migration 23; other programs that insert into BLOK's tables still wake the workers.
 
 ## [3.0.0-beta.27] — 2026-12-24
 

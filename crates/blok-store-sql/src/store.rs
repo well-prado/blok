@@ -17,6 +17,7 @@ use crate::schema::{HOST_MIGRATIONS, HOST_SCOPE, MIGRATIONS_TABLE, Migration};
 use crate::seal::JournalSeal;
 use crate::shape::Shapes;
 use crate::trace::TraceQueue;
+use crate::wake_send::{HOST_SENDS, WakeSender};
 
 static INSTALL_DRIVERS: Once = Once::new();
 
@@ -84,6 +85,14 @@ fn pool_options(max_connections: u32) -> AnyPoolOptions {
 /// statements at once, raises it to one each, never past `max`.
 pub(crate) fn host_pool_size(max: u32, workers: u32) -> u32 {
     (max / 2).max(workers.min(max)).max(1)
+}
+
+/// [`pool_options`] of the project database, where this process announces the work it commits
+/// itself (BLOK-298) instead of the triggers.
+fn project_pool_options(max_connections: u32) -> AnyPoolOptions {
+    pool_options(max_connections).after_connect(|conn, _| {
+        Box::pin(async move { sqlx::query(HOST_SENDS).execute(conn).await.map(drop) })
+    })
 }
 
 /// A lazy Postgres pool whose every transaction is read-only unless a statement turns that off:
@@ -173,6 +182,8 @@ pub struct SqlStore {
     pub(crate) dispatch_analyzed: Arc<AtomicBool>,
     /// This replica's realtime subscribers, once [`crate::SqlKv`] runs on this store.
     pub(crate) channels: Arc<Channels>,
+    /// Announces committed work to the other replicas of a Postgres project database.
+    pub(crate) wakes: Option<Arc<WakeSender>>,
 }
 
 impl SqlStore {
@@ -292,13 +303,17 @@ impl SqlStore {
         ensure_drivers();
         let is_postgres = database_url.starts_with("postgres");
         let (db, app, read_pool) = if is_postgres {
-            let pool = pool_options(host_max.unwrap_or(max_connections))
+            let options = match host_max {
+                Some(max) => project_pool_options(max),
+                None => pool_options(max_connections),
+            };
+            let pool = options
                 .connect(database_url)
                 .await
                 .map_err(|err| map_sql_err("connect", &err))?;
             let app = match host_max {
                 Some(_) => Some(Db::Pool(
-                    pool_options(max_connections)
+                    project_pool_options(max_connections)
                         .connect_lazy(database_url)
                         .map_err(|err| map_sql_err("connect", &err))?,
                 )),
@@ -324,6 +339,7 @@ impl SqlStore {
             seal: None,
             dispatch_analyzed: Arc::default(),
             channels: Arc::default(),
+            wakes: (is_postgres && host_max.is_some()).then(Arc::default),
         };
         Ok(store)
     }
@@ -345,6 +361,7 @@ impl SqlStore {
             seal: None,
             dispatch_analyzed: Arc::default(),
             channels: Arc::default(),
+            wakes: None,
         }
     }
 
@@ -368,7 +385,7 @@ impl SqlStore {
         self.app.as_ref().unwrap_or(&self.db)
     }
 
-    async fn conn_of(db: &Db) -> Result<Conn<'_>, BlokError> {
+    pub(crate) async fn conn_of(db: &Db) -> Result<Conn<'_>, BlokError> {
         freeze().open().await;
         match db {
             Db::Pool(pool) => pool
@@ -498,6 +515,9 @@ impl SqlStore {
     /// Writes the queued traces, then closes the connection(s) gracefully.
     pub async fn close(self) {
         let _ = TraceStore::flush(&self).await;
+        if let Some(wakes) = &self.wakes {
+            wakes.finish().await;
+        }
         if let Some(Db::Pool(app)) = &self.app {
             app.close().await;
         }
