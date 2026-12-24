@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "AuthPasskeys",
+  "name": "auth/passkeys",
   "description": "Lists the signed-in user's passkeys (id, name, algorithm, when made and last used), newest first; never the keys.",
   "version": "1.0.0",
   "trigger": {

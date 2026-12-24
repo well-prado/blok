@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "AuthMagicLink",
+  "name": "auth/magic-link",
   "description": "Magic link, step one: caps requests (3 per e-mail and 20 per IP in 10 minutes; 429 after), makes a single-use link token that works 15 minutes and hands it to workflows/auth/deliver-link@1, which the app edits to send it. Any valid e-mail gets 202: the answer never says whether an account exists, and never carries the link.",
   "version": "1.0.0",
   "trigger": {

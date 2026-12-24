@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "FlagsSet",
+  "name": "flags/set",
   "description": "Creates or replaces a feature flag; admins only ({{ADAPTER}}).",
   "version": "1.0.0",
   "trigger": {

@@ -98,7 +98,7 @@ jobs:
           BLOK_TEST_POSTGRES_URL: postgres://blok:blok_ci_password@127.0.0.1:5432/blok_test
         run: |
           cargo test -p blok-store-sql -- --nocapture
-          cargo test -p blok-cli --test node_test_postgres_e2e -- --nocapture
+          cargo test -p blok-cli --test node_test_postgres_e2e --test blocks_checks_e2e -- --nocapture
 
       # Real `blokctl serve --workers` replicas on a private Postgres the tests stop, start and
       # outlive (initdb/pg_ctl of the runner's PostgreSQL), with replicas killed by SIGKILL:

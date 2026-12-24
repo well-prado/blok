@@ -38,14 +38,15 @@ struct PageWorkflow {
     response: Value,
 }
 
-/// `(workflow name, what it does, trigger, steps, result, response)`.
-type Page = (String, String, Value, Vec<Value>, Option<Value>, Value);
+/// `(what it does, trigger, steps, result, response)`; its name is its path.
+type Page = (String, Value, Vec<Value>, Option<Value>, Value);
 
 fn workflow_text(file: &str, page: Page) -> (String, String) {
-    let (name, description, trigger, steps, result, response) = page;
+    let (description, trigger, steps, result, response) = page;
+    let name = file.rsplit_once('/').map_or(file, |(folder, _)| folder);
     let doc = PageWorkflow {
         schema: SCHEMA_REF,
-        name,
+        name: name.to_owned(),
         description,
         version: "1.0.0",
         trigger,
@@ -155,7 +156,6 @@ fn auth_files(home: &str, blueprint: &str) -> Vec<(String, String)> {
     for (path, signup, page) in [("/login", false, "Login"), ("/signup", true, "Signup")] {
         let slug = page.to_ascii_lowercase();
         let show = (
-            format!("PageAuth{page}"),
             format!("Shows the {slug} page (blueprint {blueprint})."),
             http(page_http("GET", path, false, json!({}))),
             vec![props_step(
@@ -168,7 +168,7 @@ fn auth_files(home: &str, blueprint: &str) -> Vec<(String, String)> {
             &format!("auth/page-{slug}/page-{slug}"),
             show,
         ));
-        let submit = credentials_post(path, signup, home, page, blueprint);
+        let submit = credentials_post(path, signup, home, blueprint);
         let file = format!("auth/page-{slug}-post/page-{slug}-post");
         files.push(workflow_text(&file, submit));
         files.push((
@@ -177,7 +177,6 @@ fn auth_files(home: &str, blueprint: &str) -> Vec<(String, String)> {
         ));
     }
     let logout = (
-        "PageAuthLogout".to_owned(),
         format!("Signs out: drops the session cookie and the history (blueprint {blueprint})."),
         http(page_http("POST", "/logout", false, json!({}))),
         vec![props_step(json!({ "signedOut": true }))],
@@ -189,7 +188,7 @@ fn auth_files(home: &str, blueprint: &str) -> Vec<(String, String)> {
     files
 }
 
-fn credentials_post(path: &str, signup: bool, home: &str, page: &str, blueprint: &str) -> Page {
+fn credentials_post(path: &str, signup: bool, home: &str, blueprint: &str) -> Page {
     let min = if signup { 8 } else { 1 };
     let mut trigger = page_http("POST", path, false, credential_errors(signup));
     trigger["body"] = json!({
@@ -209,7 +208,6 @@ fn credentials_post(path: &str, signup: bool, home: &str, page: &str, blueprint:
         "Signs in from the sign-in form"
     };
     (
-        format!("PageAuth{page}Post"),
         format!("{what}: the session goes in the {SESSION_COOKIE} cookie (blueprint {blueprint})."),
         http(trigger),
         vec![credentials_step(signup)],
@@ -324,9 +322,8 @@ fn resource_workflows(r: &str, fields: &[Field], blueprint: &str) -> Vec<(&'stat
     let name = pascal(r);
     let (all, each) = (format!("/app/{r}"), format!("/app/{r}/:id"));
     let one = json!({ "id": ID, "owner": OWNER });
-    let page = |what: &str, wf: &str, trigger: Value, steps, result, response| -> Page {
+    let page = |what: &str, trigger: Value, steps, result, response| -> Page {
         (
-            format!("{name}Page{wf}"),
             format!("{what} {r} (blueprint {blueprint})."),
             http(trigger),
             steps,
@@ -336,7 +333,6 @@ fn resource_workflows(r: &str, fields: &[Field], blueprint: &str) -> Vec<(&'stat
     };
     let edit = page(
         "The page that changes one of the signed-in user's",
-        "Edit",
         page_http("GET", &format!("{each}/edit"), true, errors(true)),
         vec![sql_step(r, "row", "db/query@1", "get", &one, true)],
         Some(json!({ "row": ROW })),
@@ -344,7 +340,6 @@ fn resource_workflows(r: &str, fields: &[Field], blueprint: &str) -> Vec<(&'stat
     );
     let new = page(
         "The page that creates one of the signed-in user's",
-        "New",
         page_http("GET", &format!("{all}/new"), true, json!({})),
         vec![props_step(json!({ "title": format!("New {}", label(r)) }))],
         Some(json!("${props}")),
@@ -381,7 +376,6 @@ fn list_page(r: &str, blueprint: &str) -> Page {
                     "nextCursor": { "type": ["string", "null"] } } } }),
     ];
     (
-        format!("{name}PageList"),
         format!(
             "The page that lists, newest first, the signed-in user's {r} (blueprint {blueprint})."
         ),
@@ -394,7 +388,6 @@ fn list_page(r: &str, blueprint: &str) -> Page {
 
 /// The forms' targets: each goes back to the list with a flash message.
 fn write_pages_of(r: &str, fields: &[Field], blueprint: &str) -> Vec<(&'static str, Page)> {
-    let name = pascal(r);
     let (all, each) = (format!("/app/{r}"), format!("/app/{r}/:id"));
     let back = |flash: &str| json!({ "redirect": all, "flash": { "success": flash } });
     let new_id = json!({ "name": "id", "node": ID_NODE, "inputs": { "version": 7 } });
@@ -405,9 +398,8 @@ fn write_pages_of(r: &str, fields: &[Field], blueprint: &str) -> Vec<(&'static s
     create_trigger["body"] = body_schema(fields);
     let mut update_trigger = page_http("PUT", &each, true, errors(true));
     update_trigger["body"] = body_schema(fields);
-    let page = |wf: &str, what: &str, trigger: Value, steps, flash: &str| -> Page {
+    let page = |what: &str, trigger: Value, steps, flash: &str| -> Page {
         (
-            format!("{name}Page{wf}"),
             format!("{what} {r} from its form (blueprint {blueprint})."),
             http(trigger),
             steps,
@@ -419,7 +411,6 @@ fn write_pages_of(r: &str, fields: &[Field], blueprint: &str) -> Vec<(&'static s
         (
             "page-create",
             page(
-                "Create",
                 "Creates one of the signed-in user's",
                 create_trigger,
                 vec![
@@ -432,7 +423,6 @@ fn write_pages_of(r: &str, fields: &[Field], blueprint: &str) -> Vec<(&'static s
         (
             "page-update",
             page(
-                "Update",
                 "Changes one of the signed-in user's",
                 update_trigger,
                 vec![sql_step(r, "row", "db/write@1", "save", &update, true)],
@@ -442,7 +432,6 @@ fn write_pages_of(r: &str, fields: &[Field], blueprint: &str) -> Vec<(&'static s
         (
             "page-delete",
             page(
-                "Delete",
                 "Deletes one of the signed-in user's",
                 page_http("DELETE", &each, true, errors(true)),
                 vec![sql_step(r, "row", "db/write@1", "delete", &one, true)],

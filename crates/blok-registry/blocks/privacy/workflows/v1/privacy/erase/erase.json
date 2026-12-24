@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "PrivacyErase",
+  "name": "privacy/erase",
   "description": "Erases a subject as the app's privacy map says (delete, anonymize or keep per table, one transaction, a receipt in blok_privacy_requests), then appends privacy.erased to the audit trail with what each table lost, naming the subject only by its SHA-256 (admins only; @blok/privacy, needs @blok/audit). A durable run: if the audit append fails, the retry answers the erasure's first receipt.",
   "version": "1.0.0",
   "trigger": {

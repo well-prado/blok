@@ -26,7 +26,7 @@
         },
         "sql": [
           {
-            "sql": "SELECT used_at IS NOT NULL AS spent FROM blok_auth_magic_links WHERE email = 'ana@example.com'",
+            "sql": "SELECT CASE WHEN used_at IS NULL THEN 0 ELSE 1 END AS spent FROM blok_auth_magic_links WHERE email = 'ana@example.com'",
             "rows": [
               {
                 "spent": 1

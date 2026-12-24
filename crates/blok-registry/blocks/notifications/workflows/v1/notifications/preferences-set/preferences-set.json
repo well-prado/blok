@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "NotificationsPreferencesSet",
+  "name": "notifications/preferences-set",
   "description": "Saves the signed-in caller's notification choices ({{ADAPTER}}): each is a type (\"*\": every type), a channel and enabled true (opt in), false (opt out) or null (back to the app's default). Answers the preferences as GET /notifications/preferences does.",
   "version": "1.0.0",
   "trigger": {

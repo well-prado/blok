@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "AuditSeal",
+  "name": "audit/seal",
   "description": "Every 5 minutes, seals the head of each audit stream that grew (runs under serve --workers / dev --workers). Add an http/request@1 step to send ${seal.sealed} out of the database, where audit/verify@1 can take them back as anchors.",
   "version": "1.0.0",
   "trigger": { "cron": { "schedule": "*/5 * * * *" } },

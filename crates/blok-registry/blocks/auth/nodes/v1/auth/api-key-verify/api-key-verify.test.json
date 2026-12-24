@@ -40,7 +40,7 @@
         },
         "sql": [
           {
-            "sql": "SELECT last_used_at IS NOT NULL AS used FROM blok_auth_api_keys WHERE id = 'key_live'",
+            "sql": "SELECT CASE WHEN last_used_at IS NULL THEN 0 ELSE 1 END AS used FROM blok_auth_api_keys WHERE id = 'key_live'",
             "rows": [
               {
                 "used": 1

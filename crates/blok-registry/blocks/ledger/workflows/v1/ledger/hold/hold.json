@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "LedgerHold",
+  "name": "ledger/hold",
   "description": "Reserves an amount on an account against its available balance (admin).",
   "version": "1.0.0",
   "trigger": {

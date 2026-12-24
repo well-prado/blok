@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "AuthOauthClientAdd",
+  "name": "auth/oauth-client-add",
   "description": "Registers an app that may sign this app's users in. No route: the operator runs it, blokctl run workflows/auth/oauth-client-add@1 --input '{\"name\": \"Forge\", \"redirectUris\": [\"https://forge.example/auth/oidc/callback\"]}' (on BLOK Cloud: blokctl cloud run <app> -- blokctl run ...). Add \"public\": true for a CLI or single-page app and \"grantTypes\" with urn:ietf:params:oauth:grant-type:device_code for the device grant. The clientSecret is shown once.",
   "version": "1.0.0",
   "steps": [

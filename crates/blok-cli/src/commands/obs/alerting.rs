@@ -294,7 +294,7 @@ pub fn render_notify_workflow(vias: &[Via]) -> String {
     let names: Vec<&str> = vias.iter().map(|v| v.block()).collect();
     let doc = json!({
         "$schema": "../../../../.blok/project-workflow.schema.json",
-        "name": "AlertsNotify",
+        "name": "alerts/notify",
         "description": format!(
             "Delivers one alert notification (CLOUD-16). `blokctl serve` starts a run of it for every firing or resolved alert of alerts/rules.json and each of its `notify` targets, with request.body = {{ id, status, alert, severity, summary, subject, text, labels, annotations, value, startsAt, endsAt, via, to, url, channels }}; the step of the target's `via` sends it with {}. Add steps (a chat connector, an SMS provider) and `notify` entries with `\"workflow\"` to route alerts elsewhere.",
             names.join(", ")

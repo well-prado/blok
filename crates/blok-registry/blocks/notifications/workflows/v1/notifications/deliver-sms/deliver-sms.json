@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "NotificationsDeliverSms",
+  "name": "notifications/deliver-sms",
   "description": "Delivers one notification as an SMS (called by workflows/notifications/notify@1 with {deliveryId, to, userId, type, title, body, data} when the user accepted sms and has an address). As ejected it only renders templates/notifications/sms.txt, so in dev the message shows in the Studio trace of this step and the delivery stays `pending`. Add a step named `send` that sends `${message.text}` to `${request.body.to}` with an SMS connector (`blokctl catalog search sms`) or http/request@1 to your provider, then a step `recorded` with node notifications/record-delivery@1 and inputs { \"deliveryId\": \"${request.body.deliveryId}\", \"status\": \"sent\", \"providerId\": \"${send.id}\" } ; give the send step `\"onError\": [{ \"name\": \"failed\", \"node\": \"notifications/record-delivery@1\", \"inputs\": { \"deliveryId\": \"${request.body.deliveryId}\", \"status\": \"failed\", \"error\": \"${error.message}\" } }]` so a refusal is recorded (a retryable error retries the run first). Pass `${request.body.deliveryId}` as the provider's idempotency key when it takes one.",
   "version": "1.0.0",
   "steps": [

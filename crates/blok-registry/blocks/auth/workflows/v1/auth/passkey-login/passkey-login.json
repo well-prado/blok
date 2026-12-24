@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "AuthPasskeyLogin",
+  "name": "auth/passkey-login",
   "description": "Passkey sign-in, step two: posts what navigator.credentials.get() answered (credential.toJSON()). Caps tries (30 per IP in 10 minutes; 429 after), checks the signature, challenge, site, origin and sign count with auth/passkey-verify@1 (401 for anything that does not hold) and opens a session like every other sign-in. A passkey is one factor here (user presence is enough, as most security keys without a PIN give no more), so a user with two-factor on gets no session: the answer is totpRequired true and a pendingToken (five minutes, five tries, single use) that POST /auth/mfa/verify trades, with the authenticator or a recovery code, for the session, as after an OpenID Connect sign-in. Answers {userId, token, expiresIn, refreshToken, totpRequired, pendingToken}.",
   "version": "1.0.0",
   "trigger": {

@@ -55,6 +55,23 @@ pub(crate) fn test_workers() -> SharedWorkers {
 /// The connections a test lends its node: handle -> fields.
 type Connections = BTreeMap<String, BTreeMap<String, String>>;
 
+/// One `setup` statement; with `on`, only a bench on that database runs it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetupStatement {
+    #[serde(flatten)]
+    pub statement: SqlStatement,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<SetupDatabase>,
+}
+
+/// The databases a bench runs on: `SQLite`, or Postgres with `--db`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SetupDatabase {
+    Sqlite,
+    Postgres,
+}
+
 /// One `<name>.test.json`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -69,7 +86,7 @@ pub struct NodeTestFile {
     pub connections: Connections,
     /// Statements run once on the file's fresh database, after the migrations.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub setup: Vec<SqlStatement>,
+    pub setup: Vec<SetupStatement>,
     #[serde(default)]
     pub cases: Vec<NodeTestCase>,
     /// The schema `blokctl test --properties` generates inputs from, narrower than the contract's
@@ -106,7 +123,7 @@ pub struct NodeTestCase {
     pub cursor: Value,
     /// Statements run just before this case, after the cases above it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub setup: Vec<SqlStatement>,
+    pub setup: Vec<SetupStatement>,
     /// Replaces the file's `now` for this case.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub now: Option<String>,
@@ -823,7 +840,7 @@ impl TestBench {
     }
 
     /// Runs a case's or a file's setup statements on the bench's database.
-    pub(crate) async fn setup(&self, statements: &[SqlStatement]) -> Result<(), BlokError> {
+    pub(crate) async fn setup(&self, statements: &[SetupStatement]) -> Result<(), BlokError> {
         run_setup(self.database.as_ref(), statements).await
     }
 
@@ -890,9 +907,16 @@ fn case_bindings(
     bindings
 }
 
-async fn run_setup(database: &SqlStore, statements: &[SqlStatement]) -> Result<(), BlokError> {
-    for statement in statements {
-        database.run(std::slice::from_ref(statement)).await?;
+async fn run_setup(database: &SqlStore, statements: &[SetupStatement]) -> Result<(), BlokError> {
+    let here = if database.is_postgres() {
+        SetupDatabase::Postgres
+    } else {
+        SetupDatabase::Sqlite
+    };
+    for setup in statements {
+        if setup.on.is_none_or(|on| on == here) {
+            database.run(std::slice::from_ref(&setup.statement)).await?;
+        }
     }
     Ok(())
 }

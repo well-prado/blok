@@ -47,7 +47,7 @@
         },
         "sql": [
           {
-            "sql": "SELECT revoked_at IS NOT NULL AS revoked FROM blok_auth_api_keys WHERE id = 'key_live'",
+            "sql": "SELECT CASE WHEN revoked_at IS NULL THEN 0 ELSE 1 END AS revoked FROM blok_auth_api_keys WHERE id = 'key_live'",
             "rows": [
               {
                 "revoked": 1

@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "PrivacyExport",
+  "name": "privacy/export",
   "description": "Exports every row the app's privacy map ties to the signed-in user as one JSON document (data access and portability), and records the export in the audit trail by the user's SHA-256 (@blok/privacy; needs @blok/audit). A map row that matches by e-mail gets the user's e-mail from @blok/auth's users.",
   "version": "1.0.0",
   "trigger": {

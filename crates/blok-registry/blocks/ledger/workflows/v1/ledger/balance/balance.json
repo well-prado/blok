@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "LedgerBalance",
+  "name": "ledger/balance",
   "description": "Reads any account's balance, held and available amounts in one currency, now or asOf an instant (admin).",
   "version": "1.0.0",
   "trigger": {

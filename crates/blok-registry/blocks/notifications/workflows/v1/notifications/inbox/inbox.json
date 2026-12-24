@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "NotificationsInbox",
+  "name": "notifications/inbox",
   "description": "The signed-in caller's in-app notifications, newest first, a page at a time ({{ADAPTER}}): pass `next` as `after` for the next page; `unread=true` lists only unread ones.",
   "version": "1.0.0",
   "trigger": {

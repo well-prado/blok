@@ -121,8 +121,16 @@
       "name": "an append that loses its seq to another is append_conflict and writes nothing",
       "setup": [
         {
-          "sql": "CREATE TRIGGER blok_audit_test_race BEFORE INSERT ON blok_audit_events WHEN NEW.stream = 'race' AND NEW.actor <> 'racer' BEGIN INSERT INTO blok_audit_events (id, stream, seq, actor, action, at, prev_hash, hash) VALUES ('racer-' || NEW.seq, NEW.stream, NEW.seq, 'racer', 'x', NEW.at, NEW.prev_hash, 'h'); END",
-          "params": []
+          "on": "sqlite",
+          "sql": "CREATE TRIGGER blok_audit_test_race BEFORE INSERT ON blok_audit_events WHEN NEW.stream = 'race' AND NEW.actor <> 'racer' BEGIN INSERT INTO blok_audit_events (id, stream, seq, actor, action, at, prev_hash, hash) VALUES ('racer-' || NEW.seq, NEW.stream, NEW.seq, 'racer', 'x', NEW.at, NEW.prev_hash, 'h'); END"
+        },
+        {
+          "on": "postgres",
+          "sql": "CREATE FUNCTION blok_audit_test_race() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO blok_audit_events (id, stream, seq, actor, action, at, prev_hash, hash) VALUES ('racer-' || NEW.seq, NEW.stream, NEW.seq, 'racer', 'x', NEW.at, NEW.prev_hash, 'h'); RETURN NEW; END $$"
+        },
+        {
+          "on": "postgres",
+          "sql": "CREATE TRIGGER blok_audit_test_race BEFORE INSERT ON blok_audit_events FOR EACH ROW WHEN (NEW.stream = 'race' AND NEW.actor <> 'racer') EXECUTE FUNCTION blok_audit_test_race()"
         }
       ],
       "input": {

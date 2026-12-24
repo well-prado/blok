@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "AuthOauthJwks",
+  "name": "auth/oauth-jwks",
   "description": "The provider's public signing keys (ES256): next, current and recently retired, so a key rotates without signing anyone out.",
   "version": "1.0.0",
   "trigger": {

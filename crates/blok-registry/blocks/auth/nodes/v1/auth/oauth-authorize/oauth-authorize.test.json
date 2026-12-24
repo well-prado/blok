@@ -1,5 +1,21 @@
 {
   "node": "auth/oauth-authorize@1",
+  "generate": {
+    "description": "Property inputs: the client and the user of the setup, with a wrong value of each field now and then.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["responseType", "clientId", "redirectUri", "codeChallenge", "codeChallengeMethod"],
+    "properties": {
+      "responseType": { "enum": ["code", "token"] },
+      "clientId": { "enum": ["web"] },
+      "redirectUri": { "enum": ["https://app.example/cb", "https://app.example/cbx"] },
+      "scope": { "enum": ["openid email", "openid", null] },
+      "state": { "enum": ["s1", null] },
+      "codeChallenge": { "enum": ["7w_YNF9DSfIdPf_pRjSq646_kPr-2-o9NAl16JGghdM", null] },
+      "codeChallengeMethod": { "enum": ["S256", "plain"] },
+      "subject": { "enum": ["usr_ana", "usr_gone", null] }
+    }
+  },
   "now": "2026-01-01T00:00:00Z",
   "connections": {
     "oauth": {

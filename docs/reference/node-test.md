@@ -34,6 +34,7 @@ A node's own tests, beside its contract: blokctl test calls the node in its lang
 | `cases[].setup` | array of object |  | Statements run just before this case, after the cases above it. |
 | `cases[].setup[].expect` | object |  | The rows the statement must touch, or the setup fails. |
 | `cases[].setup[].expect.rows` | integer | yes |  |
+| `cases[].setup[].on` | `"sqlite"` \| `"postgres"` |  | Runs only on that database, for a statement the other does not take (a trigger). `blokctl test` uses SQLite, `--db` Postgres. |
 | `cases[].setup[].params` | array |  | Its parameters, in order. |
 | `cases[].setup[].sql` | string | yes | The statement. |
 | `connections` | map of map of string |  | Fake connections, by the handle the contract's connections names: handle to its fields. |
@@ -48,5 +49,6 @@ A node's own tests, beside its contract: blokctl test calls the node in its lang
 | `setup` | array of object |  | Statements run once on the file's fresh database, after the migrations. |
 | `setup[].expect` | object |  | The rows the statement must touch, or the setup fails. |
 | `setup[].expect.rows` | integer | yes |  |
+| `setup[].on` | `"sqlite"` \| `"postgres"` |  | Runs only on that database, for a statement the other does not take (a trigger). `blokctl test` uses SQLite, `--db` Postgres. |
 | `setup[].params` | array |  | Its parameters, in order. |
 | `setup[].sql` | string | yes | The statement. |

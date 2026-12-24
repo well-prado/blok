@@ -106,7 +106,7 @@
   "properties": [
     {
       "name": "a public client has no secret",
-      "holds": "!input.public || output.clientSecret == null"
+      "holds": "input.public != true || output.clientSecret == null"
     }
   ]
 }

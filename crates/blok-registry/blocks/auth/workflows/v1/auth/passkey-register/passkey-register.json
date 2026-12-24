@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "AuthPasskeyRegister",
+  "name": "auth/passkey-register",
   "description": "Passkey registration, step two: the signed-in user posts what navigator.credentials.create() answered (credential.toJSON()) and a name for it. Checks it against the user's challenge, BLOK_PUBLIC_WEBAUTHN_RP_ID and BLOK_PUBLIC_WEBAUTHN_ORIGINS (comma separated) with auth/passkey-register@1 and stores the key; 400 for a malformed or foreign answer or an expired challenge, 409 when it is registered already.",
   "version": "1.0.0",
   "trigger": {

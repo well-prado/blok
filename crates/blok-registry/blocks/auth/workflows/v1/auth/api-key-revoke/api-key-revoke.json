@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "AuthApiKeyRevoke",
+  "name": "auth/api-key-revoke",
   "description": "Revokes one of the signed-in user's API keys (404 for another user's key or an unknown id).",
   "version": "1.0.0",
   "trigger": {

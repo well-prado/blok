@@ -81,7 +81,7 @@ fn layer2_modular_block_eject_three_way_merge_and_safe_remove() {
     // 2. User customizes line 4 of `workflows/v1/auth/login/login.json`
     let login_path = dir.join("workflows/v1/auth/login/login.json");
     let original = std::fs::read_to_string(&login_path).unwrap();
-    let user_edited = original.replace("AuthLogin", "MyCompanyLogin");
+    let user_edited = original.replace("\"auth/login\"", "\"company/login\"");
     std::fs::write(&login_path, &user_edited).unwrap();
 
     // 3. Upstream v2.1.0 updates a DIFFERENT line (workflow version: 1.0.0 -> 1.1.0) -> clean auto 3-way merge!
@@ -104,7 +104,7 @@ fn layer2_modular_block_eject_three_way_merge_and_safe_remove() {
             .contains(&"workflows/v1/auth/login/login.json".to_owned())
     );
     let merged_login = std::fs::read_to_string(&login_path).unwrap();
-    assert!(merged_login.contains("MyCompanyLogin"));
+    assert!(merged_login.contains("\"company/login\""));
     assert!(merged_login.contains("\"1.1.0\""));
 
     // 4. Pure 3-way merge emits conflict markers when both sides edit the same line
@@ -143,8 +143,8 @@ fn layer2_upgrade_merges_user_inserted_lines_without_spurious_conflicts() {
     let login_path = dir.join("workflows/v1/auth/login/login.json");
     let original = std::fs::read_to_string(&login_path).unwrap();
     let user_edited = original.replacen(
-        "  \"name\": \"AuthLogin\",\n",
-        "  \"name\": \"AuthLogin\",\n  \"tags\": [\"customized\"],\n",
+        "  \"name\": \"auth/login\",\n",
+        "  \"name\": \"auth/login\",\n  \"tags\": [\"customized\"],\n",
         1,
     );
     assert_ne!(user_edited, original);
@@ -279,7 +279,7 @@ fn auth_upgrade_from_2_4_adds_migrations_and_issue_session_but_no_new_route() {
     let me = dir.join("workflows/v1/auth/me/me.json");
     let edited = std::fs::read_to_string(&me)
         .unwrap()
-        .replace("AuthMe", "WhoAmI");
+        .replace("\"auth/me\"", "\"who-am-i\"");
     std::fs::write(&me, &edited).unwrap();
 
     let manifest =
@@ -294,7 +294,7 @@ fn auth_upgrade_from_2_4_adds_migrations_and_issue_session_but_no_new_route() {
     .unwrap();
     assert_eq!(
         (report.from_version.as_str(), report.to_version.as_str()),
-        ("2.4.0", "3.4.1")
+        ("2.4.0", "3.4.2")
     );
     assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
     for added in [

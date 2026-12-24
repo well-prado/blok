@@ -1,12 +1,13 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "AuthOauthToken",
+  "name": "auth/oauth-token",
   "description": "The token endpoint (application/x-www-form-urlencoded, RFC 6749): authorization_code with code_verifier, refresh_token, and urn:ietf:params:oauth:grant-type:device_code. Clients authenticate with HTTP Basic, client_id + client_secret in the form, or client_id alone when public. Errors are OAuth's ({ error, message }).",
   "version": "1.0.0",
   "trigger": {
     "http": {
       "method": "POST",
       "path": "/oauth/token",
+      "body": { "type": "object", "properties": { "grant_type": { "type": ["string", "null"], "maxLength": 128 }, "code": { "type": ["string", "null"], "maxLength": 256 }, "redirect_uri": { "type": ["string", "null"], "maxLength": 2048 }, "code_verifier": { "type": ["string", "null"], "maxLength": 256 }, "refresh_token": { "type": ["string", "null"], "maxLength": 256 }, "device_code": { "type": ["string", "null"], "maxLength": 256 }, "scope": { "type": ["string", "null"], "maxLength": 512 }, "client_id": { "type": ["string", "null"], "maxLength": 128 }, "client_secret": { "type": ["string", "null"], "maxLength": 256 } } },
       "rateLimit": {
         "limit": 120,
         "per": "1m",

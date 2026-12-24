@@ -1,12 +1,13 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "AuthOauthDeviceApprove",
+  "name": "auth/oauth-device-approve",
   "description": "The signed-in person's answer to a device code (POST /oauth/device { userCode, decision: approve | deny, confirmOtherNetwork }). 409 other_network: the code was asked for from another network; approve again with confirmOtherNetwork true only for a device in front of you.",
   "version": "1.0.0",
   "trigger": {
     "http": {
       "method": "POST",
       "path": "/oauth/device",
+      "body": { "type": "object", "properties": { "userCode": { "type": ["string", "null"], "maxLength": 32 }, "decision": { "enum": ["approve", "deny", "", null] }, "confirmOtherNetwork": { "type": ["boolean", "null"] } } },
       "auth": {
         "mode": "required"
       },

@@ -1,6 +1,6 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "FlagsList",
+  "name": "flags/list",
   "description": "Lists the feature flags a page at a time; admins only ({{ADAPTER}}).",
   "version": "1.0.0",
   "trigger": {
