@@ -222,10 +222,12 @@
     else if (e.target.tagName === "SCRIPT") crashed(t.lost);
   }, true);
   addEventListener("unhandledrejection", () => crashed());
-  // A page's own file is gone (a new deploy) or did not arrive: a full load brings the current ones, once.
+  // A page's own file is gone (a new deploy) or did not arrive: a full load brings the current ones, once,
+  // and only when the app answers: this page is still on screen, a full load of an app that is down is not.
   addEventListener("vite:preloadError", () => {
     const url = String(visit?.url ?? location.href);
-    if (firstTime(url)) open(url);
-    else showDialog(t.lost, { buttons: [[t.reload, () => location.reload(), true]] });
+    const stop = () => showDialog(t.lost, { buttons: [[t.reload, () => reopen(url, stop), true]] });
+    if (firstTime(url)) reopen(url, stop);
+    else stop();
   });
 })();

@@ -30,6 +30,12 @@ No migration.
 - **Every request costs less (BLOK-257)**: no round trip to Postgres when a connection goes back to the pool, no layers or
   copies for what a step does not use, host middleware applied once, and mimalloc as `blokctl`'s allocator.
 
+### Fixed
+
+- **A page app that loses one of its files while the app starts keeps its page** (BLOK-258): the notice asks
+  `/ready` first and loads the page once the app answers. It used to load it at once, and the browser showed
+  the platform's bare answer instead.
+
 ### Upgrade
 
 - A single-commit route whose database goes away during the commit answers 500 `write_outcome_unknown` instead of retrying: the
