@@ -34,6 +34,14 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - A CI job that runs `blokctl test --faults` with an input whose clean run fails now fails: give it a good `--input` and
   `--auth`, and put the connections in the workflow's test file.
 
+### Fixed
+
+- **A job or record delivered again never goes on in its old attempt (BLOK-267).** When a queue job's or stream
+  record's run stopped without being given back (its claim was lost mid-step, or the database refused the
+  release), the same process could take the delivery again under the lease it still held: the step ran again and
+  read `ctx.stepStarts` 1, so a send that had gone out went out twice. That delivery is now refused like one on
+  another replica and runs as a new attempt once the run's lease is over (30 s), with the start counted.
+
 ## [3.0.0-beta.26] — 2026-12-24
 
 A send the service or the host refused is sent later, and one that may have gone out is never sent twice. No migration.
