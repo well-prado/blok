@@ -249,6 +249,7 @@ kill %1
 | `namespaces.<name>.connect` | The node that lets a client in: `{ namespace, headers, auth }` to `{ session?, join?, expiresAt? }`. At `expiresAt` (unix ms) the client is disconnected. |
 | `namespaces.<name>.headers` | The request headers that node gets, `["authorization"]` when absent. |
 | `namespaces.<name>.channels` | How the channels its clients may join begin. |
+| `namespaces.<name>.maxChannels` | How many channels one connection may join there (1,000). |
 | `namespaces.<name>.on` | A node per event: `{ namespace, event, args, session }` to `{ join?, leave?, ack? }`. `ack` answers a client that waits (`emitWithAck`). |
 
 Publish with `realtime/publish@1`, `ctx.kv.publish(channel, payload)` or, on Postgres, `pg_notify` in plain SQL
@@ -267,6 +268,6 @@ Publish with `realtime/publish@1`, `ctx.kv.publish(channel, payload)` or, on Pos
 - **An event whose node fails** answers a waiting client with `{ "error": { "code", "message" } }`, and is logged when the failure is not one the
   node declares.
 - **The channels are the app's own.** `/__blok/realtime` closes the ones `channels` names, unless `realtime.authorize` opens them. A
-  connection joins at most 1,000, and a message it sends holds at most 64 KiB.
+  connection joins at most `maxChannels` of them (the rest are logged and not joined), and a message it sends holds at most 64 KiB.
 - **A page of another site is refused** when it comes with the browser's cookies.
 - **An open connection keeps the app awake**, as any WebSocket does.
