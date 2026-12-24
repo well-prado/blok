@@ -8,10 +8,15 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 test=$(realpath "$1")
-image=docker.io/library/node:22-alpine
+# Docker Hub refuses pulls without an account past a limit counted per address, which CI runners share:
+# Google's public mirror of it serves the same image, and Docker Hub stays as the second try.
+image=mirror.gcr.io/library/node:22-alpine
 trap 'nft delete table inet blok_sandbox 2>/dev/null || true' EXIT
 
 crates/blok-cloud-core/install-gvisor.sh /usr/local/lib/blok-gvisor
-podman pull --quiet "$image"
+if ! podman pull --quiet "$image"; then
+  image=docker.io/library/node:22-alpine
+  podman pull --quiet "$image"
+fi
 BLOK_TEST_SANDBOX_IMAGE=$image BLOK_TEST_SANDBOX_INTERNET=1 \
   "$test" --ignored --nocapture --test-threads=1

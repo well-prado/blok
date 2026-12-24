@@ -29,6 +29,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   never holds a token. Guide: [A connection for each customer](docs/guides/customer-connections.md).
 - `${error.retryAfterMs}` and `${error.details}` in a step's `onError` and `undo`: how long the service asked to wait, and what the
   node said besides (`http/request@1`: the `{ status, body }` it was answered). Both are null when the error has none (BLOK-324).
+- **`blokctl cloud vars pull` brings a project's variables to your machine (CLOUD-314).** It writes them into `.env.local`,
+  staged changes included, keeps the lines you wrote there and adds the file to `.gitignore`; `--env staging` takes another
+  environment's. Secrets are named, never downloaded. `blokctl dev` reads the file for what `${env.*}` may use (`BLOK_PUBLIC_*`
+  and blok.json `"env"`) when the process does not set it; `serve`, `check` and `test` never do.
+- **The page app's build gets the project's `VITE_*` variables (CLOUD-315).** `blokctl cloud deploy` sends the plain ones
+  this deploy will have as `client/.env.production.local`, which Vite reads by itself. A secret never goes, and a line says so.
 
 ### Changed
 

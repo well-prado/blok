@@ -216,7 +216,7 @@ pub(crate) async fn assemble_engine(
     let mut builder = builder
         .redact_keys(project.redact.iter().chain(&project.never_store))
         .never_store(&project.never_store)
-        .env(project.workflow_env(std::env::vars()))
+        .env(project.workflow_env(super::local_env::vars()))
         .secrets(Arc::new(secrets) as Arc<dyn SecretStore>)
         .queries(loaded.queries.clone())
         .templates(loaded.templates.clone())
