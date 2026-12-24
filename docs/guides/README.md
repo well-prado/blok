@@ -27,6 +27,7 @@ the others can be read in any order.
 | [MCP and agents](mcp.md) | The `mcp` trigger: workflows as tools for AI agents on `POST /mcp`. |
 | [Realtime](realtime.md) | WebSocket and SSE channels, presence, and a node that decides who may use each channel. |
 | [Routes that answer as things happen](live-routes.md) | `live` on an http trigger: a stream or a long poll that moves when a channel speaks; `realtime/publish@1`. |
+| [Background work that starts at once](channel-triggers.md) | `channel` trigger: a workflow that runs a few milliseconds after a commit tells its channel. |
 | [Socket.IO clients](socketio.md) | `realtime.socketio`: a node lets a Socket.IO client in, others answer its events, channels reach it as events. |
 | [Long and binary bodies](streaming.md) | `lines` on an http trigger: an NDJSON body of any length, taken while it arrives; `${request.rawBase64}`. |
 | [Requests that talk both ways](two-way-requests.md) | `frames` on an http trigger: a client that keeps its request open and waits for the answer to each message. |

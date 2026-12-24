@@ -61,6 +61,7 @@ pub struct Triggers {
     pub cron: usize,
     pub queue: usize,
     pub stream: usize,
+    pub channel: usize,
     pub mcp: usize,
 }
 
@@ -109,6 +110,7 @@ pub fn profile(project_dir: &Path, loaded: &LoadedProject) -> RuntimeProfile {
                 sources.insert(stream.name.clone());
             }
         }
+        out.triggers.channel += usize::from(trigger.channel.is_some());
         out.triggers.mcp += usize::from(trigger.mcp.is_some());
         if let Some(http) = &trigger.http {
             out.triggers.http += 1;

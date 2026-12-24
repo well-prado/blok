@@ -13,11 +13,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [3.0.0-beta.31] — 2026-12-24
 
-A step uses the connection each customer gave, names in brackets and repeated form fields are read as they were sent, `ctx.kv`
+A workflow starts when a channel speaks, a step uses the connection each customer gave, names in brackets and repeated form fields are read as they were sent, `ctx.kv`
 writes no longer wait for each other, and BLOK Cloud's variables come to your machine with one command. No host migration.
 
 ### Added
 
+- **A workflow that starts when a channel speaks (BLOK-328, ADR 0069).** `"trigger": { "channel": { "on": ["jobs"], "every": "15s" } }` runs a
+  background workflow a few milliseconds after a commit tells its channel, where a cron waits up to a second. One run at a time over
+  every replica, messages gather while it runs, and `every` makes up for a lost one. `BLOK_CRONS=off` turns it off with
+  the crons. Guide: [Background work that starts at once](docs/guides/channel-triggers.md).
 - **A step made in every branch is read after the block (BLOK-313).** When every branch of a `conditions` block with an `else` makes
   a step of the same name, later steps and `result` read it. A field only one branch gives may be null; a branch that ends in a
   `fail` does not count. `check` refused it. The same holds inside a `parallel` block, whose engine lost the name.

@@ -242,6 +242,7 @@ fn only_http(trigger: &crate::ir::Trigger) -> bool {
         && trigger.cron.is_none()
         && trigger.queue.is_none()
         && trigger.stream.is_none()
+        && trigger.channel.is_none()
 }
 
 /// The ids in `changed` that are workflows, and every workflow that calls one, transitively.
@@ -1915,7 +1916,7 @@ impl<'a> WorkflowChecker<'a> {
         let needed = required_paths(&self.request);
         // What each trigger hands the workflow: an MCP call also brings its HTTP request's headers.
         let body_only: &[&str] = &["body"];
-        let non_http: [(&str, bool, &[&str]); 4] = [
+        let non_http: [(&str, bool, &[&str]); 5] = [
             (
                 "a schedule, which hands it a body and nothing else",
                 trigger.cron.is_some(),
@@ -1930,6 +1931,11 @@ impl<'a> WorkflowChecker<'a> {
                 "a stream record, which hands it a body and params (stream, group, partition, offset, key)",
                 trigger.stream.is_some(),
                 &["body", "params"],
+            ),
+            (
+                "a channel, which hands it a body and nothing else",
+                trigger.channel.is_some(),
+                body_only,
             ),
             (
                 "an agent calling it as a tool, which hands it a body and the request's headers and cookies",
@@ -1962,6 +1968,10 @@ impl<'a> WorkflowChecker<'a> {
         }
         if let Some(stream) = &trigger.stream {
             self.problems.extend(stream.problems());
+        }
+        if let Some(channel) = &trigger.channel {
+            self.problems.extend(channel.problems(self.workflow));
+            self.check_written_body(&channel.body(), &needed, ("channel", "The channel"));
         }
         if let Some(mcp) = &trigger.mcp {
             self.check_mcp_trigger(mcp);
@@ -2008,6 +2018,16 @@ impl<'a> WorkflowChecker<'a> {
             .body
             .clone()
             .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
+        self.check_written_body(&body, needed, ("cron", "The schedule"));
+    }
+
+    /// The body a `trigger` writes for its runs holds what the steps read.
+    fn check_written_body(
+        &mut self,
+        body: &Value,
+        needed: &[Vec<String>],
+        (trigger, starter): (&str, &str),
+    ) {
         let mut root = serde_json::Map::new();
         root.insert("body".to_owned(), body.clone());
         let root_val = Value::Object(root);
@@ -2021,15 +2041,15 @@ impl<'a> WorkflowChecker<'a> {
         if !absent.is_empty() {
             let pronoun = if absent.len() == 1 { "it" } else { "them" };
             self.problems.push(format!(
-                "The schedule starts it with a body that lacks: {}. Write {pronoun} in the cron trigger's body.",
+                "{starter} starts it with a body that lacks: {}. Write {pronoun} in the {trigger} trigger's body.",
                 absent.join(", ")
             ));
         } else if let Some(body_schema) =
             self.request.properties.as_ref().and_then(|p| p.get("body"))
-            && let Some(why) = misfit(Some(&written_shape(&body)), Some(body_schema), "")
+            && let Some(why) = misfit(Some(&written_shape(body)), Some(body_schema), "")
         {
             self.problems.push(format!(
-                "The cron trigger's body does not fit what the steps read. In it, {why}."
+                "The {trigger} trigger's body does not fit what the steps read. In it, {why}."
             ));
         }
     }

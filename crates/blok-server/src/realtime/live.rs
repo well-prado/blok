@@ -11,7 +11,7 @@ use tokio::sync::watch;
 use super::{RealtimeEvent, RealtimeHub, RoomState};
 
 /// The hub, as the http routes see it.
-pub(crate) struct LiveRooms(pub(crate) Arc<RealtimeHub>);
+struct LiveRooms(Arc<RealtimeHub>);
 
 impl LiveHost for LiveRooms {
     fn listen(&self, channels: &[String]) -> Box<dyn Listener> {
@@ -75,6 +75,11 @@ pub(super) async fn closed(closing: &mut watch::Receiver<bool>) {
 }
 
 impl RealtimeHub {
+    /// This replica's rooms, for what listens to them without joining.
+    pub fn live_host(self: &Arc<Self>) -> Arc<dyn LiveHost> {
+        Arc::new(LiveRooms(Arc::clone(self)))
+    }
+
     /// Hears `channel` without joining it.
     pub(super) fn listen(&self, channel: &str) -> Receiver<RealtimeEvent> {
         self.write_rooms()

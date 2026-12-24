@@ -50,6 +50,7 @@ unchanged (rule 5 below).
 - [ADR 0066: Socket.IO for clients that speak nothing else](adr-0066-socketio-clients.md)
 - [ADR 0067: Requests that talk both ways](adr-0067-requests-that-talk-both-ways.md)
 - [ADR 0068: A connection from a row](adr-0068-a-connection-from-a-row.md)
+- [ADR 0069: A workflow that starts when a channel speaks](adr-0069-a-workflow-that-starts-when-a-channel-speaks.md)
 - [Node isolation: `uses` and shared modules](node-isolation.md)
 - [blok-tsdb: BLOK's embedded metric store (CLOUD-10)](blok-tsdb.md)
 - [Streams on the host database (CLOUD-8)](streams.md)

@@ -153,6 +153,10 @@ What starts the workflow. A workflow without one runs only as a step of another 
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `channel` | object |  | Runs in the background when one of these channels speaks (realtime/publish@1, ctx.kv.publish), under serve --workers: one run at a time over every replica. What is said during a run starts one more run after it. |
+| `channel.body` | any |  | The request.body of every run. |
+| `channel.every` | string |  | Also runs after this long with no channel speaking (15s when unset; 1s to 1h): a notice may be lost. Pattern: `^\s*[0-9]+\s*(ms\|s\|m\|h\|d)\s*$`. |
+| `channel.on` | array of string | yes | The channels that start the workflow: plain names, no ${}. |
 | `cron` | object |  | Runs on a schedule. |
 | `cron.body` | any |  | The request.body every scheduled run gets. |
 | `cron.schedule` | string | yes | A cron expression: five fields (minute hour day-of-month month day-of-week), or six with the second first ("*/15 * * * * *" runs every 15 seconds); @hourly, @daily, @weekly, @monthly and @yearly too. |

@@ -419,6 +419,8 @@ pub struct Trigger {
     pub queue: Option<QueueTrigger>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream: Option<StreamTrigger>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<crate::ChannelTrigger>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mcp: Option<McpTrigger>,
 }

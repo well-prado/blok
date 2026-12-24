@@ -3,7 +3,7 @@
 A route with `live` runs its workflow again each time a channel speaks, and sends what it finds: a
 stream (`text/event-stream` or NDJSON), or one answer held back until there is something to say (a long poll).
 Use it for a run's progress, a feed or a log. For what people send each other while they are on a page,
-use [channels](realtime.md).
+use [channels](realtime.md). For background work that starts the same way, use a [channel trigger](channel-triggers.md).
 
 The database stays the source of truth. A message on the channel only says "look again", so a message that
 is lost costs a few seconds and no data.

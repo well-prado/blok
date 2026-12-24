@@ -6,6 +6,7 @@
 
 pub mod access;
 pub mod capability;
+mod channel_trigger;
 pub mod checker;
 pub mod contract;
 pub mod cron;
@@ -39,6 +40,7 @@ pub use capability::{
     CapabilityIdempotency, CapabilityManifestV1, CapabilityMaturity, CapabilityResourceBounds,
     WasiComponentArtifact, WasiComponentLimits, WasiComponentManifestV1, WasiComponentWorld,
 };
+pub use channel_trigger::ChannelTrigger;
 pub use checker::{
     CheckResult, MAX_NESTED_WORKFLOW_CALLS, NodeShape, Recheck, ShapeParts, WorkflowShape,
     check_workflow, check_workflows, recheck_workflows, referenced_units, unfit_access_rule,
