@@ -45,6 +45,7 @@ impl AccessRule {
                 node: node.clone(),
                 inputs: self.inputs.clone(),
                 connect: BTreeMap::new(),
+                sealed: BTreeMap::new(),
                 condition: None,
                 each: None,
                 concurrency: None,
@@ -91,7 +92,10 @@ pub fn apply_access(
     let take = |auth: Option<&mut AuthPolicy>| auth.and_then(|a| a.access.take());
     let http = trigger.http.as_mut().map(|t| take(t.auth.as_mut()));
     let mcp = trigger.mcp.as_mut().map(|t| take(t.auth.as_mut()));
-    let callerless = trigger.cron.is_some() || trigger.queue.is_some() || trigger.stream.is_some();
+    let callerless = trigger.cron.is_some()
+        || trigger.queue.is_some()
+        || trigger.stream.is_some()
+        || trigger.channel.is_some();
     let mut named: Option<String> = None;
     for (kind, name) in [("http", http), ("mcp", mcp)] {
         match name {

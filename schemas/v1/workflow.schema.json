@@ -334,7 +334,7 @@
         },
         "onError": {
           "$ref": "#/$defs/entries",
-          "description": "Entries that run when the step fails, instead of failing the run."
+          "description": "Entries that run once the step failed for good (after its last retry), before the run fails with the same error. They read ${error.code}, ${error.message}, ${error.node}, ${error.retryAfterMs} (how long the service asked to wait, else null) and ${error.details} (what the node said besides, else null: http/request@1 gives the { status, body } it was answered)."
         },
         "output": {
           "description": "What the node returns at this step, narrower than its contract (a query's rows): later steps are checked against it, and the output is validated against it. A JSON Schema: BLOK reads type, properties, required, items, enum, additionalProperties, anyOf, oneOf, allOf, description, default, format, pattern, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems and maxItems, and a $ref to a file under the project's schemas/ folder.",
@@ -344,6 +344,37 @@
           "description": "How many times a durable run retries this step's retryable error, at most (its node's contract allows retries + 1 attempts, else 5). 0 fails the run on the first error: an http route answers it at once instead of 202 retrying.",
           "minimum": 0,
           "type": "integer"
+        },
+        "sealed": {
+          "additionalProperties": {
+            "additionalProperties": false,
+            "description": "Fields of one connection that a row holds encrypted.",
+            "properties": {
+              "aad": {
+                "description": "The aad the text was encrypted with: the id of the row it belongs to, so one customer's text never opens for another.",
+                "type": "string"
+              },
+              "field": {
+                "description": "The connection's field the text is (botToken; for http/request@1's auth, the header). Without it the text is a JSON object of fields.",
+                "type": "string"
+              },
+              "key": {
+                "description": "The connection that holds the key, the one crypto/encrypt@1 used (fields secret, kid and previous).",
+                "type": "string"
+              },
+              "value": {
+                "description": "The encrypted text, a crypto/encrypt@1 ciphertext the run read (${team.rows.0.slack_token}).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "value",
+              "key"
+            ],
+            "type": "object"
+          },
+          "description": "The node's connection handle to a secret kept in a row, one per customer (ADR 0068). The host opens it right before the call, over the fields connect binds, and the run never holds it.",
+          "type": "object"
         },
         "undo": {
           "$ref": "#/$defs/entries",
@@ -378,6 +409,34 @@
       "additionalProperties": false,
       "description": "What starts the workflow. A workflow without one runs only as a step of another or with blokctl run.",
       "properties": {
+        "channel": {
+          "additionalProperties": false,
+          "description": "Runs in the background when one of these channels speaks (realtime/publish@1, ctx.kv.publish), under serve --workers: one run at a time over every replica. What is said during a run starts one more run after it.",
+          "properties": {
+            "body": {
+              "description": "The request.body of every run."
+            },
+            "every": {
+              "description": "Also runs after this long with no channel speaking (15s when unset; 1s to 1h): a notice may be lost.",
+              "pattern": "^\\s*[0-9]+\\s*(ms|s|m|h|d)\\s*$",
+              "type": "string"
+            },
+            "on": {
+              "description": "The channels that start the workflow: plain names, no ${}.",
+              "items": {
+                "maxLength": 512,
+                "minLength": 1,
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "on"
+          ],
+          "type": "object"
+        },
         "cron": {
           "additionalProperties": false,
           "description": "Runs on a schedule.",
@@ -1156,7 +1215,7 @@
   "$id": "https://raw.githubusercontent.com/well-prado/blok/main/schemas/v1/workflow.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "A workflow: a trigger that starts it, the steps that run, and what it answers. Every string value may hold ${} templates over the request, auth, env and earlier steps.",
+  "description": "A workflow: a trigger that starts it, the steps that run, and what it answers. Every string value may hold ${} templates over the request, auth, env and earlier steps; a name with other characters than letters, digits, - and _ goes in brackets: ${request.query['page[size]']}.",
   "properties": {
     "$schema": {
       "description": "The schema this file follows, for editors: the published URL of this schema or a path to a copy (a workflow uses .blok/project-workflow.schema.json, which blokctl writes). BLOK ignores the value.",
@@ -1174,7 +1233,7 @@
       "$ref": "#/$defs/response"
     },
     "result": {
-      "description": "What the run answers (the http body, the MCP result, a sub-workflow step's output): any JSON, its strings ${} templates. Without it the run answers the last step's output."
+      "description": "What the run answers (the http body, the MCP result, a sub-workflow step's output): any JSON, its strings ${} templates. An http route may answer { \"$http\": { \"status\": 204 } } for no body, or { \"$http\": { \"rawText\": \"..\", \"headers\": { \"Content-Type\": \"text/plain\" } } } for a text (rawBase64 for bytes, body for JSON). Without a result the run answers the last step's output."
     },
     "steps": {
       "$ref": "#/$defs/entries",

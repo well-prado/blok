@@ -42,6 +42,11 @@ fn lookup(id: &str) -> Option<NodeShape> {
             "errors": ["unknown_timezone", "boom"],
             "errorInputs": { "unknown_timezone": ["timezone"] }
         }),
+        "t/list@1" => json!({
+            "id": id,
+            "input": { "type": "object" },
+            "output": { "type": "array", "items": { "type": "string" } }
+        }),
         _ => return None,
     };
     Some(NodeShape::from(&contract(&raw)))
@@ -251,4 +256,62 @@ fn an_http_path_starts_with_a_slash() {
         problems.iter().any(|p| p.contains("A path starts with")),
         "{problems:?}"
     );
+}
+
+/// `if ${g.n} > 0` runs `one`, `else` runs `other`, then `t/take@1` takes `reads`.
+fn after(one: &Value, other: Option<&Value>, reads: &str) -> Vec<String> {
+    let mut branches = vec![json!({ "if": "${g.n} > 0", "steps": one })];
+    branches.extend(other.map(|steps| json!({ "else": steps })));
+    problems(&json!([
+        give(),
+        { "conditions": branches },
+        { "name": "t", "node": "t/take@1", "inputs": { "id": reads } }
+    ]))
+}
+
+fn named(name: &str, node: &str) -> Value {
+    json!({ "name": name, "node": node, "inputs": {} })
+}
+
+/// BLOK-313.
+#[test]
+fn a_step_every_branch_makes_is_read_after_a_block_with_an_else() {
+    let nest = json!([named("made", "t/nest@1")]);
+    let give = json!([named("made", "t/give@1")]);
+    let stop = json!([{ "fail": "boom" }]);
+    // The same output in both, and a branch that ends the run makes no difference.
+    let same = after(&give, Some(&give), "${made.id}");
+    assert!(
+        same.len() == 1 && same[0].contains("may be null"),
+        "{same:?}"
+    );
+    let ended = after(&give, Some(&stop), "${made.n}");
+    assert!(
+        ended.len() == 1 && ended[0].contains("expects string"),
+        "{ended:?}"
+    );
+    // A field only one branch gives is null when the other ran; one neither gives is not there.
+    let other = after(&nest, Some(&give), "${made.n}");
+    assert!(other.len() == 1, "{other:?}");
+    let neither = after(&nest, Some(&give), "${made.nope}");
+    assert!(neither[0].contains("has no field \"nope\""), "{neither:?}");
+    // Without an `else`, in one branch only, or behind an `if` of its own, it may not have run.
+    let mut maybe = give.clone();
+    maybe[0]["if"] = json!("${g.id} != null");
+    let elsewhere = json!([named("else-made", "t/give@1")]);
+    for (one, other) in [
+        (&give, None),
+        (&give, Some(&elsewhere)),
+        (&give, Some(&maybe)),
+    ] {
+        let found = after(one, other, "${made.id}");
+        assert!(
+            found.iter().any(|p| p.contains("may not have run")),
+            "{other:?}: {found:?}"
+        );
+    }
+    // A list and an object have nothing in common to read.
+    let list = json!([named("made", "t/list@1")]);
+    let mixed = after(&give, Some(&list), "${made.id}");
+    assert!(mixed[0].contains("different kinds"), "{mixed:?}");
 }

@@ -283,7 +283,7 @@ blokctl new workflow orders/create --method POST --path /orders --node orders/cr
 ### Workflow Rules (Enforced Statically by `blokctl check`)
 
 1. **Schema binding:** Always keep `"$schema": "../.blok/project-workflow.schema.json"`.
-2. **Interpolation syntax:** Use `${request.body.*}`, `${request.params.*}`, `${request.query.*}`, `${request.headers.*}`, `${auth.subject}`, `${auth.tenantId}`, `${<stepName>.<field>}`. Never use legacy `"js/ctx..."` or `${ctx...}` strings.
+2. **Interpolation syntax:** Use `${request.body.*}`, `${request.params.*}`, `${request.query.*}`, `${request.headers.*}`, `${auth.subject}`, `${auth.tenantId}`, `${<stepName>.<field>}`; a name with other characters goes in brackets and quotes (`${request.query['page[size]']}`); a step every branch of a `conditions` block with an `else` makes under one name is read after the block, a field only one of them gives as nullable. `"result": { "$http": { "status": 204 } }` answers no body and `{ "$http": { "rawText": "..", "headers": { "Content-Type": "text/plain" } } }` a text (`rawBase64`: bytes). Never use legacy `"js/ctx..."` or `${ctx...}` strings.
 3. **Auth safety:** Any reference to `${auth.*}` REQUIRES `"auth": { "mode": "required" }` on the trigger — public routes referencing `${auth.*}` fail `blokctl check`.
 4. **S10 connection binding:** If a node declares a required connection handle (`payments`), the step MUST bind it in `"connect": { "payments": "<saved-alias>" }`.
 5. **Transactions & side effects:** A `transaction` block is one database transaction (ADR 0027): inside it only nodes whose `effects` are `db` or `db.read`, and no `wait`; `blokctl check` refuses anything else. Use `undo` compensation steps or enqueue async work via `@blok/queue`. Inside a node, `ctx.sql([{ sql, params, expect: { rows: 1 } }])` rolls the whole list back with `sql_expect_failed` when a statement touches another row count.
@@ -301,7 +301,7 @@ Never finish a change without running these commands and confirming exit code `0
 blokctl check              # Static contract, reference, auth, connection, and transaction check
 blokctl doctor             # Verifies host runtimes, blok.lock SRI integrity, and all workflows
 blokctl openapi            # Confirms OpenAPI 3.1 contract matches expected routes & errors
-blokctl run <id> --input '{}'   # Fast direct execution test of a node or workflow
+blokctl run <id> --input '{}'   # Fast direct execution test of a node or workflow (`--connect handle=name` picks a node's connection)
 blokctl dev --port 3000    # Live server: HTTP + OpenAPI (/openapi.json) + MCP (/mcp) + Studio (/__blok) + SQLite (.blok/dev.sqlite)
 ```
 

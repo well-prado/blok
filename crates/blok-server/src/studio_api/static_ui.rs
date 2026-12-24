@@ -21,7 +21,9 @@ pub fn router() -> Router<StudioState> {
 /// Serves static assets and SPA `index.html` fallback from a project's `public/` directory.
 /// Never shadows API/system prefixes (`/api`, `/__blok`, `/mcp`, `/metrics`, `/openapi.json`, `/health`).
 /// Only a browser navigation (GET/HEAD accepting `text/html`) gets `index.html`: an API call to
-/// a route no workflow serves gets a JSON 404, so a client never parses the page as data.
+/// a route no workflow serves gets a JSON 404, so a client never parses the page as data. The site's
+/// own address, `/`, is also the page for a client that takes anything (CLOUD-293): link previews
+/// and crawlers send `*/*`, or no `Accept`.
 ///
 /// A page app (`pages`, its Inertia setup) has no `index.html` fallback: its pages are workflow routes, and the
 /// `index.html` its Vite build leaves in `public/` is the client's dev entry, not a page. A path
@@ -51,7 +53,8 @@ pub(crate) async fn serve_public_spa(
         }
         safe_rel = rel;
     }
-    if !accepts_html(&headers) {
+    let front_door = trimmed.is_empty() && pages.is_none() && accepts_anything(&headers);
+    if !accepts_html(&headers) && !front_door {
         return not_found(&method, raw_path);
     }
     if let Some(setup) = pages {
@@ -159,6 +162,16 @@ fn accepts_html(headers: &HeaderMap) -> bool {
         .get(header::ACCEPT)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.contains("text/html"))
+}
+
+/// No `Accept`, or one with `*/*`: the client did not ask for data, nor for a page.
+fn accepts_anything(headers: &HeaderMap) -> bool {
+    let mut asked = headers.get_all(header::ACCEPT).iter().peekable();
+    asked.peek().is_none()
+        || asked
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(','))
+            .any(|range| range.split(';').next().is_some_and(|r| r.trim() == "*/*"))
 }
 
 fn not_found(method: &Method, path: &str) -> Response {

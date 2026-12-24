@@ -55,8 +55,23 @@ pub(crate) fn handler(deps: &SystemDeps) -> Option<Arc<dyn NodeHandler>> {
 }
 
 fn run(input: &Value, call: &Call<'_>) -> Result<Value, BlokError> {
+    let (plaintext, kid, current) = open_as(text(input, "ciphertext"), text(input, "aad"), call)?;
+    Ok(json!({ "plaintext": plaintext, "kid": kid, "current": current }))
+}
+
+/// The text `ciphertext` holds, for `call`'s `key` connection.
+pub(crate) fn open(ciphertext: &str, aad: &str, call: &Call<'_>) -> Result<String, BlokError> {
+    open_as(ciphertext, aad, call).map(|(plain, ..)| plain)
+}
+
+/// [`open`], with the id of the key that opened it and whether that is the current one.
+fn open_as<'a>(
+    ciphertext: &'a str,
+    aad: &str,
+    call: &Call<'_>,
+) -> Result<(String, &'a str, bool), BlokError> {
     let failed = || call.fail("decrypt_failed", "The ciphertext could not be decrypted.");
-    let (kid, body) = text(input, "ciphertext")
+    let (kid, body) = ciphertext
         .trim()
         .split_once('.')
         .ok_or_else(failed)?;
@@ -71,12 +86,12 @@ fn run(input: &Value, call: &Call<'_>) -> Result<Value, BlokError> {
     let plain = key
         .open_in_place(
             nonce,
-            aead::Aad::from(text(input, "aad").as_bytes()),
+            aead::Aad::from(aad.as_bytes()),
             &mut sealed,
         )
         .map_err(|_| failed())?;
     let plaintext = String::from_utf8(plain.to_vec()).map_err(|_| failed())?;
-    Ok(json!({ "plaintext": plaintext, "kid": kid, "current": current }))
+    Ok((plaintext, kid, current))
 }
 
 /// The key text named `kid`, and whether it is the current one.

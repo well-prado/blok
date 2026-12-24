@@ -11,6 +11,69 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.31] — 2026-12-24
+
+A workflow starts when a channel speaks, a step uses the connection each customer gave, names in brackets and repeated form fields are read as they were sent, `ctx.kv`
+writes no longer wait for each other, and BLOK Cloud's variables come to your machine with one command. No host migration.
+
+### Added
+
+- **A workflow that starts when a channel speaks (BLOK-328, ADR 0069).** `"trigger": { "channel": { "on": ["jobs"], "every": "15s" } }` runs a
+  background workflow a few milliseconds after a commit tells its channel, where a cron waits up to a second. One run at a time over
+  every replica, messages gather while it runs, and `every` makes up for a lost one. `BLOK_CRONS=off` turns it off with
+  the crons. Guide: [Background work that starts at once](docs/guides/channel-triggers.md).
+- **A step made in every branch is read after the block (BLOK-313).** When every branch of a `conditions` block with an `else` makes
+  a step of the same name, later steps and `result` read it. A field only one branch gives may be null; a branch that ends in a
+  `fail` does not count. `check` refused it. The same holds inside a `parallel` block, whose engine lost the name.
+- **Names with other characters (BLOK-305).** `${request.query['page[size]']}` reads a query, header or body field whose name is not
+  only letters, digits, `-` and `_`, in templates, conditions and TypeScript workflows (`request.query["page[size]"]`), typed by the route's schema.
+- **`crypto/hmac@1` and `crypto/hmac-verify@1` take a `secret`** instead of the `key` connection, for an app that keeps one per
+  customer (BLOK-318).
+- `blokctl run <node>` gives each handle the connection of its own name, or the one `--connect handle=name` says. A node with a
+  connection always failed with `missing_connection` (BLOK-309).
+- The reference and the authoring guides show how a route answers 204 or a text with `$http` (BLOK-295).
+- **A connection for each customer (BLOK-323, ADR 0068).** `"sealed": { "slack": { "value": "${team.rows.0.token}", "key": "token-key",
+  "field": "botToken", "aad": "${team.rows.0.id}" } }` on a step fills a node's connection from a row that `crypto/encrypt@1`
+  encrypted. The host opens it right before the call, so any catalog connector works with customers' own accounts, and the journal
+  never holds a token. Guide: [A connection for each customer](docs/guides/customer-connections.md).
+- `${error.retryAfterMs}` and `${error.details}` in a step's `onError` and `undo`: how long the service asked to wait, and what the
+  node said besides (`http/request@1`: the `{ status, body }` it was answered). Both are null when the error has none (BLOK-324).
+- **`blokctl cloud vars pull` brings a project's variables to your machine (CLOUD-314).** It writes them into `.env.local`,
+  staged changes included, keeps the lines you wrote there and adds the file to `.gitignore`; `--env staging` takes another
+  environment's. Secrets are named, never downloaded. `blokctl dev` reads the file for what `${env.*}` may use (`BLOK_PUBLIC_*`
+  and blok.json `"env"`) when the process does not set it; `serve`, `check` and `test` never do.
+- **The page app's build gets the project's `VITE_*` variables (CLOUD-315).** `blokctl cloud deploy` sends the plain ones
+  this deploy will have as `client/.env.production.local`, which Vite reads by itself. A secret never goes, and a line says so.
+- The runs whose history the budget leaves out (`BLOK_TRACE_RUNS_PER_SECOND`) are counted in the database, by workflow and by ten
+  minutes, so whoever counts an app's runs there counts them all (CLOUD-270, ADR 0059).
+
+### Changed
+
+- **`ctx.kv` writes no longer wait for each other on Postgres (BLOK-302).** The other replicas are told right after the commit, not
+  inside it. If a replica dies between the two, the others may serve the old value for 5 seconds at most: a cached value is read
+  again after that long.
+- **A form field sent more than once is a list (BLOK-322).** `types=A&types=B` in an `application/x-www-form-urlencoded` body reads as
+  `["A", "B"]`, as it does in a query and in `multipart/form-data`; only the last value was kept. A form that sends a hidden field before a
+  checkbox of the same name now gets both.
+
+### Fixed
+
+- A number or a boolean in a connection (`BLOK_CONNECTIONS_JSON`, `.blok/connections.secret.json`, `cloud deploy --connections`)
+  reaches the node as text. It was dropped without a word, or its value was printed in the error (BLOK-306).
+- `blokctl cloud domains` and the guides say that a subdomain also works on Hibernate where the panel's edge serves customer
+  domains; an apex needs Always-on (BLOK-311).
+- The reference said that `onError` keeps the run from failing. It never did: its entries run, then the run fails with the step's error.
+- An uploaded file whose name has a semicolon keeps its whole name; it was cut there (BLOK-327).
+- `blokctl cloud deploy` tells the panel which streams a broker feeds, so it refuses Hibernate for such an app, as it does for one
+  linked to GitHub (CLOUD-299). The app would have slept and stopped listening.
+- `/` of an app with a `public/index.html` answers that page to a client that takes anything (`Accept: */*`, or none), as link
+  previews and crawlers do; it answered a JSON 404 (CLOUD-293). Every other path without a route still answers JSON to them.
+
+### Upgrade
+
+- A connection field that is a list or an object, or a connection that is not an object, now stops the boot and names the
+  connection and the field. It was ignored: write the value as text, or remove it (BLOK-306).
+
 ## [3.0.0-beta.30] — 2026-12-24
 
 A client can keep one request open and talk both ways over it, a sign-in node reads the headers it needs, `@blok/auth` keeps
@@ -44,6 +107,8 @@ each tenant's users apart, and an app that wakes from a freeze keeps the runs it
   of the answer) or was claimed again by its own process.
 
 ## [3.0.0-beta.29] — 2026-12-24
+
+Never published on its own: 3.0.0-beta.30 carries it.
 
 Traces, logs and metrics of outside services come in as OpenTelemetry sends them, an API key may have a header of its own, and the
 official blocks pass every check BLOK has.
@@ -2672,9 +2737,10 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.30...HEAD
-[3.0.0-beta.30]: https://github.com/well-prado/blok/compare/v3.0.0-beta.29...v3.0.0-beta.30
-[3.0.0-beta.29]: https://github.com/well-prado/blok/compare/v3.0.0-beta.28...v3.0.0-beta.29
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.31...HEAD
+[3.0.0-beta.31]: https://github.com/well-prado/blok/compare/v3.0.0-beta.30...v3.0.0-beta.31
+[3.0.0-beta.30]: https://github.com/well-prado/blok/compare/v3.0.0-beta.28...v3.0.0-beta.30
+[3.0.0-beta.29]: https://github.com/well-prado/blok/compare/v3.0.0-beta.28...29dbfe77a61d63aaac09a4b122b5da06b554a496
 [3.0.0-beta.28]: https://github.com/well-prado/blok/compare/v3.0.0-beta.27...v3.0.0-beta.28
 [3.0.0-beta.27]: https://github.com/well-prado/blok/compare/v3.0.0-beta.26...v3.0.0-beta.27
 [3.0.0-beta.26]: https://github.com/well-prado/blok/compare/v3.0.0-beta.25...v3.0.0-beta.26

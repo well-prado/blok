@@ -640,6 +640,25 @@ async fn production_s10_env_secrets_and_background_queue_workers_work_end_to_end
     )
     .unwrap();
     assert_eq!(n1, 1);
+    // A number and a boolean are kept as text, a list is refused by name (BLOK-306).
+    let mut mixed = MemorySecretStore::new();
+    let given = r#"{"cloud":{"port":587,"customer_domains":true,"unset":null}}"#;
+    merge_connections_from_json(&mut mixed, given).unwrap();
+    let cloud = mixed.resolve_connection("cloud").unwrap();
+    assert_eq!(cloud.get("port").map(String::as_str), Some("587"));
+    let domains = cloud.get("customer_domains").map(String::as_str);
+    assert_eq!((domains, cloud.len()), (Some("true"), 2));
+    for (given, names) in [
+        (
+            r#"{"cloud":{"hosts":["hidden"]}}"#,
+            r#"field "hosts" of connection "cloud""#,
+        ),
+        (r#"{"db":"hidden"}"#, r#"connection "db""#),
+    ] {
+        let err = merge_connections_from_json(&mut mixed, given).unwrap_err();
+        assert!(err.message.contains(names), "{}", err.message);
+        assert!(!err.message.contains("hidden"), "{}", err.message);
+    }
     let n2 = merge_connections_from_env(
         &mut store,
         vec![(
@@ -689,6 +708,7 @@ async fn production_s10_env_secrets_and_background_queue_workers_work_end_to_end
             node: "jobs/count@1".to_owned(),
             inputs: OrderedInputs::new(),
             connect: BTreeMap::new(),
+            sealed: BTreeMap::new(),
             condition: None,
             each: None,
             concurrency: None,

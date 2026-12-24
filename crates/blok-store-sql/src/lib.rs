@@ -27,6 +27,7 @@ mod gateway;
 mod idempotency;
 mod journal;
 mod kv;
+mod kv_notes;
 mod leases;
 mod metadata;
 mod objects;

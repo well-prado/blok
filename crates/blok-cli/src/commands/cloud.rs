@@ -24,6 +24,7 @@ use crate::commands::cloud_api;
 use crate::commands::deploy::{
     DEFAULT_BLOKCTL_IMAGE, DOCKERIGNORE_CONTENT, min_replicas, render_project_dockerfile,
 };
+use crate::commands::engine_loader::connections_from_json;
 use crate::project::{BlokProjectConfig, cli_io, sanitize_slug, write_project_file};
 
 const ARM: &str = "https://management.azure.com";
@@ -582,34 +583,14 @@ fn load_cloud_connections(
     }
     ensure_ignored(project_dir, &path)?;
     let text = std::fs::read_to_string(&path).map_err(|e| cli_io("read cloud connections", &e))?;
-    let mut store = blok_engine::MemorySecretStore::new();
-    let count = crate::commands::engine_loader::merge_connections_from_json(&mut store, &text)?;
-    let parsed: Value =
-        serde_json::from_str(&text).map_err(|e| cloud_error(format!("{}: {e}", path.display())))?;
-    eprintln!("blok cloud: {count} connection(s) from {}", path.display());
-    Ok(Some(by_alias(parsed).to_string()))
-}
-
-/// `{ alias: { field: value } }`, the one shape the panel stores: a file like
-/// `.blok/connections.secret.json` wraps the aliases in `connections`, and an alias's values may
-/// sit in `fields`, as `serve` reads them.
-fn by_alias(parsed: Value) -> Value {
-    let Value::Object(mut root) = parsed else {
-        return parsed;
-    };
-    let aliases = match root.remove("connections") {
-        Some(Value::Object(inner)) => inner,
-        Some(other) => {
-            root.insert("connections".to_owned(), other);
-            root
-        }
-        None => root,
-    };
-    let flat = aliases.into_iter().map(|(alias, entry)| {
-        let fields = entry.get("fields").filter(|f| f.is_object()).cloned();
-        (alias, fields.unwrap_or(entry))
-    });
-    Value::Object(flat.collect())
+    let connections = connections_from_json(&path.display().to_string(), &text)?;
+    eprintln!(
+        "blok cloud: {} connection(s) from {}",
+        connections.len(),
+        path.display()
+    );
+    // `{ alias: { field: value } }`, the one shape the panel stores.
+    Ok(Some(json!(connections).to_string()))
 }
 
 /// Refuses a connections file inside the project that `.dockerignore` would let into the image.
@@ -1229,9 +1210,11 @@ mod tests {
         for file in [
             json!({ "probe": { "apiKey": "k", "url": "u" } }),
             json!({ "connections": { "probe": { "apiKey": "k", "url": "u" } } }),
+            json!({ "probe": { "apiKey": "k", "url": "u", "unset": null } }),
             json!({ "connections": { "probe": { "provider": "x", "fields": { "apiKey": "k", "url": "u" } } } }),
         ] {
-            assert_eq!(by_alias(file.clone()), want, "{file}");
+            let read = connections_from_json("it", &file.to_string()).unwrap();
+            assert_eq!(json!(read), want, "{file}");
         }
     }
 

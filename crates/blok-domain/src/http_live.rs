@@ -175,7 +175,7 @@ fn template_problems(live: &HttpLive) -> Vec<String> {
                     {
                         out.push(format!(
                             "The trigger's {at} \"{text}\" reads ${{{}}}. Only the request and auth are known before the workflow runs.",
-                            path.join(".")
+                            crate::expr::path_text(&path)
                         ));
                     }
                 }

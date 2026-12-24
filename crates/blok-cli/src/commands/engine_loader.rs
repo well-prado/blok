@@ -28,7 +28,8 @@ use serde_json::{Value, json};
 
 use crate::commands::dev_vm::DevVm;
 use crate::project::{
-    BlokProjectConfig, ConnectionSecretsFile, WorkflowReader, cli_io, load_project_units,
+    BlokProjectConfig, ConnectionSecretsFile, WorkflowReader, cli_io, connection_field,
+    load_project_units, with_system_contracts,
 };
 
 struct ContractStubNode(NodeContract);
@@ -215,7 +216,7 @@ pub(crate) async fn assemble_engine(
     let mut builder = builder
         .redact_keys(project.redact.iter().chain(&project.never_store))
         .never_store(&project.never_store)
-        .env(project.workflow_env(std::env::vars()))
+        .env(project.workflow_env(super::local_env::vars()))
         .secrets(Arc::new(secrets) as Arc<dyn SecretStore>)
         .queries(loaded.queries.clone())
         .templates(loaded.templates.clone())
@@ -503,6 +504,52 @@ async fn register_grpc_sidecar_nodes(
     Ok(discovered_contracts)
 }
 
+/// The connections a node run on its own gets (BLOK-309), as a step's `connect` would name them:
+/// each handle the one of its own name, or what `--connect handle=name` says. An optional `sql`
+/// handle is left to `--connect`: it would move the node off the project's database.
+fn run_connections(
+    contract: Option<&NodeContract>,
+    given: &[String],
+) -> Result<BTreeMap<String, String>, BlokError> {
+    let refuse = |why: String| BlokError::invalid_input(why, "cli.run");
+    let Some(contract) = contract else {
+        return match given {
+            [] => Ok(BTreeMap::new()),
+            _ => Err(refuse(
+                "--connect is for a node run on its own; a workflow's steps name their connections in `connect`."
+                    .to_owned(),
+            )),
+        };
+    };
+    let handles = &contract.connections;
+    let mut connect: BTreeMap<String, String> = handles
+        .iter()
+        .filter(|(_, needs)| !(needs.optional && needs.provider == "sql"))
+        .map(|(handle, _)| (handle.clone(), handle.clone()))
+        .collect();
+    for pair in given {
+        let Some((handle, name)) = pair.split_once('=').filter(|(_, name)| !name.is_empty()) else {
+            return Err(refuse(format!(
+                "--connect takes handle=name, not \"{pair}\"."
+            )));
+        };
+        if !handles.contains_key(handle) {
+            let has: Vec<&str> = handles.keys().map(String::as_str).collect();
+            return Err(refuse(format!(
+                "{} has no connection \"{handle}\". It has: {}.",
+                contract.id,
+                if has.is_empty() {
+                    "none".to_owned()
+                } else {
+                    has.join(", ")
+                }
+            )));
+        }
+        connect.insert(handle.to_owned(), name.to_owned());
+    }
+    Ok(connect)
+}
+
 /// `blokctl run <workflow-id> --input '{}'` — verifies host runtimes first, loads WASI + gRPC + local nodes, and runs.
 pub async fn cmd_run(
     project_dir: &Path,
@@ -510,6 +557,7 @@ pub async fn cmd_run(
     input_json: &str,
     run_id: Option<String>,
     db: Option<&str>,
+    connect: &[String],
     probe: &dyn HostBinaryProbe,
 ) -> Result<String, BlokError> {
     let project = BlokProjectConfig::load(project_dir)?;
@@ -553,6 +601,11 @@ pub async fn cmd_run(
         Some((_, wf)) => checked_request(wf, workflow_request(input))?,
         None => input,
     };
+    let own: BTreeMap<String, NodeContract> = (assembled.contracts.iter())
+        .map(|contract| (contract.id.clone(), contract.clone()))
+        .collect();
+    let contracts = with_system_contracts(&own);
+    let connect = run_connections(contracts.get(target_id), connect)?;
     let out = assembled
         .engine
         .call_with_options(
@@ -560,6 +613,7 @@ pub async fn cmd_run(
             input,
             CallOptions {
                 run_id,
+                connect,
                 ..CallOptions::default()
             },
         )
@@ -736,47 +790,64 @@ pub fn merge_connections_from_json(
     store: &mut MemorySecretStore,
     raw_json: &str,
 ) -> Result<usize, BlokError> {
-    let parsed: Value = serde_json::from_str(raw_json).map_err(|e| {
+    let connections = connections_from_json("BLOK_CONNECTIONS_JSON", raw_json)?;
+    let count = connections.len();
+    for (alias, fields) in connections {
+        store.insert(alias, fields);
+    }
+    Ok(count)
+}
+
+/// The connections of a JSON object, alias to fields: under a `connections` key or at its root,
+/// each one's values in its `fields` or beside its name. `source` is what an error calls it.
+pub(crate) fn connections_from_json(
+    source: &str,
+    raw_json: &str,
+) -> Result<BTreeMap<String, BTreeMap<String, String>>, BlokError> {
+    let refuse = |why: String| {
         BlokError::new(
             "invalid_connections_env",
-            format!("Invalid BLOK_CONNECTIONS_JSON: {e}"),
+            format!("{source} {why}"),
             "cli.conn",
             ErrorCategory::Configuration,
         )
-    })?;
+    };
+    let parsed: Value =
+        serde_json::from_str(raw_json).map_err(|e| refuse(format!("is not JSON: {e}")))?;
     let Some(root) = parsed.as_object() else {
-        return Err(BlokError::new(
-            "invalid_connections_env",
-            "BLOK_CONNECTIONS_JSON must be a JSON object mapping connection aliases to field maps.",
-            "cli.conn",
-            ErrorCategory::Configuration,
+        return Err(refuse(
+            "must be a JSON object mapping connection aliases to field maps.".to_owned(),
         ));
     };
     let map = root
         .get("connections")
         .and_then(Value::as_object)
         .unwrap_or(root);
-    let mut count = 0;
+    let mut connections = BTreeMap::new();
     for (alias, entry) in map {
-        let fields_obj = entry
+        let given = entry
             .get("fields")
             .and_then(Value::as_object)
             .or_else(|| entry.as_object());
-        let Some(obj) = fields_obj else {
-            continue;
+        let Some(given) = given else {
+            if entry.is_null() || alias.starts_with('$') {
+                continue;
+            }
+            return Err(refuse(format!(
+                "gives connection \"{alias}\" a value that is not an object of fields, like {{ \"url\": \"..\" }}."
+            )));
         };
         let mut fields = BTreeMap::new();
-        for (k, v) in obj {
-            if let Some(s) = v.as_str() {
-                fields.insert(k.clone(), s.to_owned());
+        for (field, value) in given {
+            if let Some(text) = connection_field(source, alias, field, value)? {
+                fields.insert(field.clone(), text);
             }
         }
         if !fields.is_empty() {
-            store.insert(alias.clone(), fields);
-            count += 1;
+            connections.insert(alias.clone(), fields);
         }
     }
-    Ok(count)
+    Ok(connections)
 }
 
 /// Merges `BLOK_CONN_<ALIAS>__<FIELD>=value` environment variables into `store` (BLOK-59): the
@@ -879,6 +950,12 @@ fn collect_bound_aliases(doc: &Value, out: &mut BTreeSet<String>) {
                     && let Some(bound) = value.as_object()
                 {
                     out.extend(bound.values().filter_map(Value::as_str).map(connection_key));
+                }
+                if key == "sealed"
+                    && let Some(bound) = value.as_object()
+                {
+                    let keys = bound.values().filter_map(|sealed| sealed["key"].as_str());
+                    out.extend(keys.map(connection_key));
                 }
                 collect_bound_aliases(value, out);
             }

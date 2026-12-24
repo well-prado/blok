@@ -276,7 +276,7 @@ impl StepLayer for ConnectionInjectionLayer {
         let contract = req.handler.contract();
         for (handle, requirement) in &contract.connections {
             let Some(binding_name) = req.options.connect.get(handle) else {
-                if requirement.optional {
+                if requirement.optional || req.options.sealed.contains_key(handle) {
                     continue;
                 }
                 return Err(StepFailure {
@@ -312,6 +312,13 @@ impl StepLayer for ConnectionInjectionLayer {
                 });
             };
             req.connections.insert(handle.clone(), fields);
+        }
+        for (handle, sealed) in &req.options.sealed {
+            let fields = sealed
+                .open(handle, &contract.id, self.secrets.as_ref())
+                .map_err(|error| StepFailure { error, attempts: 0 })?;
+            let bound = req.connections.entry(handle.clone()).or_default();
+            bound.extend(fields);
         }
         next.run(req).await
     }

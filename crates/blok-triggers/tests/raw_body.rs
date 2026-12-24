@@ -35,9 +35,9 @@ impl NodeHandler for Echo {
 fn echo() -> NodeContract {
     serde_json::from_value(json!({
         "id": "test/echo@1",
-        "input": { "type": "object", "properties": { "raw": { "type": "string" }, "from": { "type": "string" } },
+        "input": { "type": "object", "properties": { "raw": { "type": "string" }, "from": { "type": ["string", "array"] } },
                    "required": ["raw"], "additionalProperties": false },
-        "output": { "type": "object", "properties": { "raw": { "type": "string" }, "from": { "type": "string" } },
+        "output": { "type": "object", "properties": { "raw": { "type": "string" }, "from": { "type": ["string", "array"] } },
                     "additionalProperties": false }
     }))
     .unwrap()
@@ -81,6 +81,25 @@ async fn a_form_webhook_reads_its_exact_bytes_and_its_parsed_fields() {
     let (status, out) = post("application/x-www-form-urlencoded", form.into()).await;
     assert_eq!(status, 200, "{out}");
     assert_eq!(out, json!({ "raw": form, "from": "+15551234567" }));
+}
+
+#[tokio::test]
+async fn a_form_field_sent_twice_is_a_list_and_sent_once_a_text() {
+    let types = [
+        ("From=A&From=B%26C&From=", json!(["A", "B&C", ""])),
+        ("From=A", json!("A")),
+    ];
+    for (form, from) in types {
+        let (status, out) = post("application/x-www-form-urlencoded", form.into()).await;
+        assert_eq!(status, 200, "{out}");
+        assert_eq!(out["from"], from, "{form}");
+    }
+    let part =
+        |v: &str| format!("--b\r\nContent-Disposition: form-data; name=\"From\"\r\n\r\n{v}\r\n");
+    let form = format!("{}{}--b--\r\n", part("A"), part("B"));
+    let (status, out) = post("multipart/form-data; boundary=b", form.into()).await;
+    assert_eq!(status, 200, "{out}");
+    assert_eq!(out["from"], json!(["A", "B"]));
 }
 
 #[tokio::test]

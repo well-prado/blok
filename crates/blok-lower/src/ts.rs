@@ -865,7 +865,17 @@ impl Lower<'_> {
 
     /// A read the engine resolves at run time: `${order.total}`.
     fn template(&self, expr: &Expression<'_>) -> Lowered<String> {
-        Ok(format!("${{{}}}", self.path(expr)?.join(".")))
+        let mut read = String::new();
+        for (at, name) in self.path(expr)?.iter().enumerate() {
+            let Some(segment) = segment(name) else {
+                return refuse(expr.span(), "a workflow cannot read a field with this name");
+            };
+            if at > 0 && !segment.starts_with('[') {
+                read.push('.');
+            }
+            read.push_str(&segment);
+        }
+        Ok(format!("${{{read}}}"))
     }
 
     fn path(&self, expr: &Expression<'_>) -> Lowered<Vec<String>> {
@@ -1025,6 +1035,23 @@ fn number(value: f64) -> Option<Value> {
         .or_else(|| Number::from_f64(value).map(Value::Number))
 }
 
+/// A name of a path as a template writes it: as it is, or in brackets and quotes when it holds
+/// other characters (`req.query["page[size]"]` is `${request.query['page[size]']}`). None for a
+/// name no template can hold.
+fn segment(name: &str) -> Option<String> {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+    if name.is_empty() || name.contains('}') {
+        return None;
+    }
+    if name.bytes().all(plain) {
+        return Some(name.to_owned());
+    }
+    let quote = ['\'', '"']
+        .into_iter()
+        .find(|quote| !name.contains(*quote))?;
+    Some(format!("[{quote}{name}{quote}]"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1108,6 +1135,31 @@ mod tests {
 
     fn lower_ts(source: &str) -> Result<Value, String> {
         typescript(source, "checkout", &ids).map(|wf| wf.map_or(Value::Null, |wf| wf.ir))
+    }
+
+    #[test]
+    fn a_field_with_other_characters_is_read_in_brackets() -> Result<(), String> {
+        let returns = |read: &str| {
+            lower_ts(&format!(
+                r#"export default workflow({{ trigger: http.get("/runs") }}, async ({{ request }}) => {{ return {{ read: {read} }}; }});"#
+            ))
+        };
+        for (read, template) in [
+            (
+                r#"request.query["page[size]"]"#,
+                "${request.query['page[size]']}",
+            ),
+            (
+                r#"request.query["it's"].at"#,
+                r#"${request.query["it's"].at}"#,
+            ),
+            (r#"request.query["size"]"#, "${request.query.size}"),
+        ] {
+            assert_eq!(returns(read)?["result"]["read"], template, "{read}");
+        }
+        let refused = returns(r#"request.query["a}b"]"#).err().unwrap_or_default();
+        assert!(refused.contains("a field with this name"), "{refused}");
+        Ok(())
     }
 
     #[test]

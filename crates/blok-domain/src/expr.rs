@@ -124,10 +124,13 @@ impl Scope {
         self.entries.insert(key.into(), shared);
     }
 
-    /// Moves `key`'s value from another scope into this one (a branch's output), if it has one.
-    pub fn adopt(&mut self, key: &str, from: &mut Scope) {
-        if let Some(Some(value)) = from.entries.remove(key) {
-            self.entries.insert(key.to_owned(), Some(value));
+    /// Moves in every value `from`, a child of this scope, has and this one does not (a parallel
+    /// branch's steps, the ones their `if` skipped included), but not its `prev`.
+    pub fn adopt_new(&mut self, from: Scope) {
+        for (key, value) in from.entries {
+            if key != "prev" {
+                self.entries.entry(key).or_insert(value);
+            }
         }
     }
 
@@ -169,15 +172,66 @@ fn is_word(text: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// Parses the inside of `${...}` into dot-separated path segments.
+/// Parses the inside of `${...}` into path segments: names joined by dots, and a name with other
+/// characters in brackets and quotes, as in `request.query['page[size]']` (BLOK-305).
 pub fn parse_path(inside: &str) -> Result<Vec<String>, String> {
     let trimmed = inside.trim();
-    if !trimmed.split('.').all(is_word) {
-        return Err(format!(
-            "\"${{{inside}}}\" is not a path. Only a path such as ${{order.items}} can go inside ${{ }}."
-        ));
+    if trimmed.split('.').all(is_word) {
+        return Ok(trimmed.split('.').map(str::to_owned).collect());
     }
-    Ok(trimmed.split('.').map(str::to_owned).collect())
+    quoted_path(trimmed).ok_or_else(|| {
+        format!(
+            "\"${{{inside}}}\" is not a path. Only a path such as ${{order.items}} can go inside ${{ }}; a name that is not only letters, digits, - and _ goes in brackets and quotes, as in ${{request.query['page[size]']}}."
+        )
+    })
+}
+
+/// A path with names in brackets: `root.name['any text']["more"].name`.
+fn quoted_path(text: &str) -> Option<Vec<String>> {
+    let word = |text: &str| {
+        let len = text.find(['.', '[']).unwrap_or(text.len());
+        is_word(&text[..len]).then_some(len)
+    };
+    let len = word(text)?;
+    let mut path = vec![text[..len].to_owned()];
+    let mut rest = &text[len..];
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix('.') {
+            let len = word(after)?;
+            path.push(after[..len].to_owned());
+            rest = &after[len..];
+            continue;
+        }
+        let quoted = rest.strip_prefix('[')?;
+        let quote = quoted.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+        let (name, after) = quoted[1..].split_once(quote)?;
+        // A plain name has one spelling, after a dot, so a workflow's text says what it reads.
+        if name.is_empty() || is_word(name) {
+            return None;
+        }
+        path.push(name.to_owned());
+        rest = after.strip_prefix(']')?;
+    }
+    Some(path)
+}
+
+/// `path` as [`parse_path`] reads it, without the `${ }`.
+pub fn path_text(path: &[String]) -> String {
+    let mut out = String::new();
+    for (at, name) in path.iter().enumerate() {
+        if !is_word(name) {
+            let quote = if name.contains('\'') { '"' } else { '\'' };
+            out.extend(['[', quote]);
+            out.push_str(name);
+            out.extend([quote, ']']);
+            continue;
+        }
+        if at > 0 {
+            out.push('.');
+        }
+        out.push_str(name);
+    }
+    out
 }
 
 /// Splits a string into literal pieces and `${...}` paths (`$${` becomes literal `${`).
@@ -464,7 +518,7 @@ fn read_path_in(
         return Err(BlokError::workflow_ref(
             format!(
                 "\"${{{}}}\" is not available at this point.",
-                path.join(".")
+                path_text(path)
             ),
             workflow_id,
         ));
@@ -484,7 +538,7 @@ fn read_path_in(
             Value::Null if nothing_is_absent => return Ok(Lookup::Absent),
             _ => {
                 return Err(BlokError::workflow_ref(
-                    format!("\"${{{}}}\" has nothing at \"{field}\".", path.join(".")),
+                    format!("\"${{{}}}\" has nothing at \"{field}\".", path_text(path)),
                     workflow_id,
                 ));
             }
@@ -513,7 +567,7 @@ fn missing_or_absent(
     Err(BlokError::workflow_ref(
         format!(
             "\"${{{}}}\" has nothing at \"{next_field}\".",
-            path.join(".")
+            path_text(path)
         ),
         workflow_id,
     ))
@@ -716,6 +770,8 @@ mod tests {
     struct Grammar {
         token: Regex,
         path: Regex,
+        name: Regex,
+        quoted_word: Regex,
         comparison: Regex,
     }
 
@@ -724,16 +780,22 @@ mod tests {
             let of = |text| Regex::new(text).unwrap();
             Self {
                 token: of(r"\$\$\{|\$\{([^}]*)\}"),
-                path: of(r"^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$"),
+                path: of(r#"^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+|\['[^']+'\]|\["[^"]+"\])*$"#),
+                name: of(r#"\['([^']+)'\]|\["([^"]+)"\]|([A-Za-z0-9_-]+)"#),
+                quoted_word: of(r#"\['[A-Za-z0-9_-]+'\]|\["[A-Za-z0-9_-]+"\]"#),
                 comparison: of(r"^\s*\$\{([^}]*)\}\s*(?:(==|!=|>=|<=|>|<)\s*(.+?))?\s*$"),
             }
         }
 
         fn path(&self, inside: &str) -> Option<Vec<String>> {
             let inside = inside.trim();
-            self.path
-                .is_match(inside)
-                .then(|| inside.split('.').map(str::to_owned).collect())
+            let name = |caps: regex::Captures<'_>| {
+                let part = caps.iter().skip(1).flatten().next();
+                part.map_or_else(String::new, |part| part.as_str().to_owned())
+            };
+            let quoted_word = self.quoted_word.is_match(inside);
+            (self.path.is_match(inside) && !quoted_word)
+                .then(|| self.name.captures_iter(inside).map(name).collect())
         }
 
         fn template(&self, text: &str) -> Option<Vec<TemplatePart>> {
@@ -796,6 +858,19 @@ mod tests {
                 "{text:?}"
             );
         }
+        for inside in every(&["a", ".", "[", "]", "'", "\"", " "], 6) {
+            let text = format!("${{{inside}}}");
+            let read = parse_template(&text).ok();
+            assert_eq!(read, grammar.template(&text), "{text:?}");
+            // What a path is shown as reads back as the same path.
+            if let Some([TemplatePart::Path(path)]) = read.as_deref()
+                && !path
+                    .iter()
+                    .any(|name| name.contains('\'') && name.contains('"'))
+            {
+                assert_eq!(parse_path(&path_text(path)).as_ref(), Ok(path), "{text:?}");
+            }
+        }
         let pieces = [
             "${a}", "${a.b}", "=", "!", ">", "<", " ", "7", "'x y'", "\n",
         ];
@@ -821,11 +896,12 @@ mod tests {
         assert_eq!(held(&branch, "out"), held(&scope, "out"));
         branch.set("side", serde_json::json!("b"));
         let side = held(&branch, "side");
-        scope.adopt("side", &mut branch);
-        scope.adopt("never-set", &mut branch);
+        branch.skip("skipped");
+        branch.set("prev", serde_json::json!("side"));
+        scope.adopt_new(branch);
         assert_eq!(held(&scope, "side"), side);
-        assert_eq!(branch.get_root("side"), None);
-        assert_eq!(scope.get_root("never-set"), None);
+        assert_eq!(held(&scope, "prev"), held(&scope, "out"));
+        assert_eq!(scope.entries.get("skipped"), Some(&None));
 
         // Still held by another scope (an undo's): the value comes out as a copy, unchanged.
         let undo = scope.child();
@@ -938,5 +1014,37 @@ mod tests {
         }
         assert!(eval_condition("${x.name.field} == null", &scope, "wf").is_err());
         assert!(eval_condition("${nowhere} == null", &scope, "wf").is_err());
+    }
+
+    /// BLOK-305: a query of Trigger.dev's API.
+    #[test]
+    fn a_name_with_other_characters_is_read_in_brackets() {
+        let mut scope = Scope::new();
+        scope.set(
+            "request",
+            json!({ "query": { "page[size]": "7", "filter[it's]": "x" }, "body": { "a b": [{ "c.d": 1 }] } }),
+        );
+        let read = |text: &str| match render_json(&json!(text), &scope, "wf") {
+            Ok(Lookup::Present(value)) => Some(value),
+            _ => None,
+        };
+        assert_eq!(read("${request.query['page[size]']}"), Some(json!("7")));
+        assert_eq!(
+            read("n=${request.query[\"filter[it's]\"]}"),
+            Some(json!("n=x"))
+        );
+        assert_eq!(read("${request.body['a b'].0['c.d']}"), Some(json!(1)));
+        let holds = |text: &str| eval_condition(text, &scope, "wf").ok();
+        assert_eq!(
+            holds("${request.query['page[size]']} == '7' && ${request.query['a == b']} == null"),
+            Some(true)
+        );
+        assert_eq!(
+            path_text(&["a".into(), "it's".into(), "b".into()]),
+            "a[\"it's\"].b"
+        );
+        let refused = parse_path("request.query[page]").unwrap_err();
+        assert!(refused.contains("brackets and quotes"), "{refused}");
+        assert!(parse_path("request['query']").is_err());
     }
 }

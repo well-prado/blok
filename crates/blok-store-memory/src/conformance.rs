@@ -1232,6 +1232,7 @@ where
                 node: "chaos/s1@1".to_owned(),
                 inputs: OrderedInputs::new(),
                 connect: BTreeMap::new(),
+                sealed: BTreeMap::new(),
                 condition: None,
                 each: None,
                 concurrency: None,
@@ -1246,6 +1247,7 @@ where
                 node: "chaos/s2@1".to_owned(),
                 inputs: OrderedInputs::new(),
                 connect: BTreeMap::new(),
+                sealed: BTreeMap::new(),
                 condition: None,
                 each: None,
                 concurrency: None,
@@ -1260,6 +1262,7 @@ where
                 node: "chaos/s3@1".to_owned(),
                 inputs: OrderedInputs::new(),
                 connect: BTreeMap::new(),
+                sealed: BTreeMap::new(),
                 condition: None,
                 each: None,
                 concurrency: None,
@@ -1387,6 +1390,7 @@ where
                 node: "wait/before@1".to_owned(),
                 inputs: OrderedInputs::new(),
                 connect: BTreeMap::new(),
+                sealed: BTreeMap::new(),
                 condition: None,
                 each: None,
                 concurrency: None,
@@ -1398,6 +1402,7 @@ where
                     node: "wait/undo@1".to_owned(),
                     inputs: OrderedInputs::new(),
                     connect: BTreeMap::new(),
+                    sealed: BTreeMap::new(),
                     condition: None,
                     each: None,
                     concurrency: None,
@@ -1423,6 +1428,7 @@ where
                 node: "wait/after@1".to_owned(),
                 inputs: OrderedInputs::new(),
                 connect: BTreeMap::new(),
+                sealed: BTreeMap::new(),
                 condition: None,
                 each: None,
                 concurrency: None,
@@ -1561,6 +1567,7 @@ where
                 node: "saga/reserve@1".to_owned(),
                 inputs: OrderedInputs::new(),
                 connect: BTreeMap::new(),
+                sealed: BTreeMap::new(),
                 condition: None,
                 each: None,
                 concurrency: None,
@@ -1572,6 +1579,7 @@ where
                     node: "saga/release@1".to_owned(),
                     inputs: OrderedInputs::new(),
                     connect: BTreeMap::new(),
+                    sealed: BTreeMap::new(),
                     condition: None,
                     each: None,
                     concurrency: None,
@@ -1588,6 +1596,7 @@ where
                 node: "saga/hold@1".to_owned(),
                 inputs: OrderedInputs::new(),
                 connect: BTreeMap::new(),
+                sealed: BTreeMap::new(),
                 condition: None,
                 each: None,
                 concurrency: None,
@@ -1599,6 +1608,7 @@ where
                     node: "saga/unhold@1".to_owned(),
                     inputs: OrderedInputs::new(),
                     connect: BTreeMap::new(),
+                    sealed: BTreeMap::new(),
                     condition: None,
                     each: None,
                     concurrency: None,
@@ -1625,6 +1635,7 @@ where
                 node: "saga/capture@1".to_owned(),
                 inputs: OrderedInputs::new(),
                 connect: BTreeMap::new(),
+                sealed: BTreeMap::new(),
                 condition: None,
                 each: None,
                 concurrency: None,
@@ -1819,6 +1830,7 @@ fn plain_step(name: &str, node: &str) -> Entry {
         node: node.to_owned(),
         inputs: OrderedInputs::new(),
         connect: BTreeMap::new(),
+        sealed: BTreeMap::new(),
         condition: None,
         each: None,
         concurrency: None,
@@ -1928,8 +1940,12 @@ where
             ..CallOptions::default()
         };
         let run = engine.call_with_options("workflows/deferred-steps@1", json!({}), options);
-        let died = tokio::time::timeout(std::time::Duration::from_millis(300), run).await;
-        assert!(died.is_err(), "the stalled step should never return");
+        // Once `last` was called, however slow the database: a death before it would leave the
+        // stall for process 2, whose run would then never end (BLOK-255).
+        tokio::select! {
+            out = run => panic!("the stalled step should never return: {out:?}"),
+            () = wait_until(|| calls[3].load(Ordering::SeqCst) == 1) => {}
+        }
     }
 
     // The dead process held the run: it is resumed once that lease runs out, as the journal

@@ -7,6 +7,7 @@
 // (`local_worker::die_with_host`).
 #![deny(unsafe_code)]
 
+pub mod channel;
 pub mod cron;
 pub mod http_axum;
 pub mod local_worker;
@@ -18,6 +19,7 @@ pub mod stream;
 pub mod stream_source;
 pub mod syntax_check;
 
+pub use channel::ChannelWorker;
 pub use cron::{CronJob, CronScheduler, CronTickOutcome};
 pub use http_axum::{AxumHttpConfig, build_http_router, openapi_router, path_shape};
 pub use local_worker::{

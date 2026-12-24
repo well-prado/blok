@@ -15,7 +15,7 @@ use crate::stdlib::{Call, contract as parse, decode, encodings, node, opt_text, 
 
 pub const ID: &str = "crypto/hmac-verify@1";
 
-/// Input `{value, signature, algorithm?, encoding?, prefix?}` and connection `key`; output
+/// Input `{value, signature, secret?, algorithm?, encoding?, prefix?}` and connection `key`; output
 /// `{valid}`.
 pub fn contract() -> NodeContract {
     parse(
@@ -26,15 +26,16 @@ pub fn contract() -> NodeContract {
                 "properties": {
                     "value": { "type": "string" },
                     "signature": { "type": "string" },
+                    "secret": { "type": "string", "minLength": 1, "description": "The secret as text, when the app keeps one per customer (read from its database); checks instead of the key connection, which may then be unbound." },
                     "algorithm": { "type": "string", "enum": ["sha256", "sha512"], "default": "sha256" },
                     "encoding": encodings(),
                     "prefix": { "type": "string", "default": "", "description": "Taken off the signature first, like \"sha256=\"." }
                 } },
             "output": { "type": "object", "additionalProperties": false, "required": ["valid"],
                 "properties": { "valid": { "type": "boolean" } } },
-            "connections": { "key": { "provider": "secret" } },
+            "connections": { "key": { "provider": "secret", "optional": true } },
             "errors": ["key_missing"],
-            "errorMeanings": { "key_missing": "The step's `key` connection has no `secret` field." }
+            "errorMeanings": { "key_missing": "No `secret` input and the step's `key` connection has no `secret` field." }
         }),
     )
 }

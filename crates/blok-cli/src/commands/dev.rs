@@ -460,6 +460,7 @@ pub async fn cmd_dev(
     probe: &dyn HostBinaryProbe,
 ) -> Result<String, BlokError> {
     let project = BlokProjectConfig::load(project_dir)?;
+    super::local_env::load(project_dir);
     // The edit loop: a contract whose packages changed relocks its language (ADR 0042).
     blok_triggers::polyglot::deps::set_auto_lock(true);
     let (vm, probed) = dev_runtimes(project_dir, &project, opts.vm).await?;
@@ -731,12 +732,12 @@ pub fn spawn_background_workers(
         .into_iter()
         .map(|(worker, limit)| spawn_queue(worker, limit, period, shutdown.clone()))
         .collect();
-    if crons_on(std::env::var("BLOK_CRONS").ok().as_deref()) {
+    if background_starts() {
         for cron in build_cron_schedulers(&engine, (leases, marks), &clock, workflows, &worker_id) {
             tasks.push(spawn_cron(cron, &clock, period, shutdown.clone()));
         }
     } else {
-        eprintln!("blok: BLOK_CRONS=off, so this process fires no cron");
+        eprintln!("blok: BLOK_CRONS=off, so this process fires no cron and no channel trigger");
     }
     tasks.push(spawn_run_claimer(engine, max_runs, period, shutdown));
     tokio::spawn(async move {
@@ -750,6 +751,11 @@ pub fn spawn_background_workers(
 /// replica that only takes jobs. Ticks nobody fired are caught up later as after a downtime.
 fn crons_on(raw: Option<&str>) -> bool {
     !matches!(raw.map(str::trim), Some("off" | "0" | "false"))
+}
+
+/// Whether crons and channel triggers start runs in this process.
+fn background_starts() -> bool {
+    crons_on(std::env::var("BLOK_CRONS").ok().as_deref())
 }
 
 /// Ticks one cron every `period` in its own task, so no queue job nor other cron delays it.
@@ -781,9 +787,9 @@ fn idle_workers_line(workflows: &[(String, Workflow)]) -> String {
     let idle: Vec<&str> = workflows
         .iter()
         .filter(|(_, wf)| {
-            wf.trigger
-                .as_ref()
-                .is_some_and(|t| t.cron.is_some() || t.queue.is_some() || t.stream.is_some())
+            wf.trigger.as_ref().is_some_and(|t| {
+                t.cron.is_some() || t.queue.is_some() || t.stream.is_some() || t.channel.is_some()
+            })
         })
         .map(|(id, _)| id.as_str())
         .collect();
@@ -1049,7 +1055,7 @@ fn build_cron_schedulers(
 
 /// The crons this process fires itself.
 fn served_crons(opts: &ServeOptions, workflows: &[(String, Workflow)]) -> Vec<CronJob> {
-    if opts.enable_workers && crons_on(std::env::var("BLOK_CRONS").ok().as_deref()) {
+    if opts.enable_workers && background_starts() {
         cron_jobs(workflows)
     } else {
         Vec::new()
@@ -1101,26 +1107,10 @@ async fn run_http_server(
     let engine = Arc::clone(&app.engine);
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let (alerts_line, alert_handle) = start_alerts(&mut app, workers_enabled, &shutdown_rx)?;
-    let stream_handle = workers_enabled.then(|| {
-        super::stream_workers::spawn_stream_workers(
-            &app.engine,
-            Arc::clone(&app.streams),
-            &app.workflows,
-            poll_ms,
-            shutdown_rx.clone(),
-        )
-    });
-    let worker_handle = workers_enabled.then(|| {
-        spawn_background_workers(
-            Arc::clone(&app.engine),
-            &app.dispatch,
-            &app.leases,
-            &app.marks,
-            &app.workflows,
-            (poll_ms, max_runs),
-            shutdown_rx,
-        )
-    });
+    let mut workers = Vec::new();
+    if workers_enabled {
+        workers = spawn_workers(&app, (poll_ms, max_runs), shutdown_rx);
+    }
 
     let studio_line = studio_enabled.then(|| format!("\n  Studio:  http://{addr}/__blok"));
     let studio_line = studio_line.unwrap_or_default();
@@ -1148,13 +1138,46 @@ async fn run_http_server(
     .await
     .map_err(|e| BlokError::unexpected(format!("server exited: {e}"), "cli.serve"))?;
 
-    if let Some(handle) = worker_handle {
-        let _ = handle.await;
-    }
-    for handle in [stream_handle, alert_handle].into_iter().flatten() {
+    for handle in workers.into_iter().chain(alert_handle) {
         let _ = handle.await;
     }
     Ok(format!("Blok 3 server ({mode}) stopped gracefully.\n"))
+}
+
+/// Starts what `--workers` runs: queues, crons and durable runs, streams, and channel triggers.
+/// Each handle ends once its work in flight did, after `shutdown`.
+fn spawn_workers(
+    app: &ServeApp,
+    (poll_ms, max_runs): (u64, usize),
+    shutdown: tokio::sync::watch::Receiver<bool>,
+) -> Vec<tokio::task::JoinHandle<()>> {
+    let mut handles = vec![super::stream_workers::spawn_stream_workers(
+        &app.engine,
+        Arc::clone(&app.streams),
+        &app.workflows,
+        poll_ms,
+        shutdown.clone(),
+    )];
+    if background_starts() {
+        handles.push(super::channel_workers::spawn_channel_workers(
+            &app.engine,
+            &app.leases,
+            &app.realtime.live_host(),
+            &app.workflows,
+            &worker_id("blok-channel"),
+            &shutdown,
+        ));
+    }
+    handles.push(spawn_background_workers(
+        Arc::clone(&app.engine),
+        &app.dispatch,
+        &app.leases,
+        &app.marks,
+        &app.workflows,
+        (poll_ms, max_runs),
+        shutdown,
+    ));
+    handles
 }
 
 /// Starts the alert loop with the workers, and the banner's line about it.
@@ -1643,7 +1666,7 @@ pub(crate) fn with_inertia(
     let project = BlokProjectConfig::load(project_dir).ok();
     let env: serde_json::Map<String, serde_json::Value> = project
         .as_ref()
-        .map(|p| p.workflow_env(std::env::vars()))
+        .map(|p| p.workflow_env(super::local_env::vars()))
         .unwrap_or_default()
         .into_iter()
         .map(|(k, v)| (k, serde_json::Value::String(v)))

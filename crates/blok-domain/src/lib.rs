@@ -6,6 +6,7 @@
 
 pub mod access;
 pub mod capability;
+mod channel_trigger;
 pub mod checker;
 pub mod contract;
 pub mod cron;
@@ -29,6 +30,7 @@ pub mod runtime;
 pub mod schema;
 pub mod schema_format;
 pub mod schemas;
+mod sealed;
 pub mod shape;
 pub mod verify;
 
@@ -38,6 +40,7 @@ pub use capability::{
     CapabilityIdempotency, CapabilityManifestV1, CapabilityMaturity, CapabilityResourceBounds,
     WasiComponentArtifact, WasiComponentLimits, WasiComponentManifestV1, WasiComponentWorld,
 };
+pub use channel_trigger::ChannelTrigger;
 pub use checker::{
     CheckResult, MAX_NESTED_WORKFLOW_CALLS, NodeShape, Recheck, ShapeParts, WorkflowShape,
     check_workflow, check_workflows, recheck_workflows, referenced_units, unfit_access_rule,
@@ -56,7 +59,7 @@ pub use error::{
 };
 pub use expr::{
     Condition, ConditionExpr, ConditionOp, ConditionRhs, Lookup, Scope, TemplatePart,
-    eval_condition, parse_condition, parse_path, parse_template, read_path, render_json,
+    eval_condition, parse_condition, parse_path, parse_template, path_text, read_path, render_json,
     render_string, render_with_nulls,
 };
 pub use family::{
@@ -99,6 +102,7 @@ pub use schema::{
     unchecked_keywords, validate_and_apply_defaults, validate_fields,
 };
 pub use schemas::http_trigger_schema;
+pub use sealed::Sealed;
 pub use shape::{ConnectionShape, FieldShape, NodeTypes, ObjectShape, Shape};
 pub use verify::{
     Finding, RULE_BLOCKED_STREAM, RULE_KEPT_WRITES, RULE_MONEY_GUARD, RULE_NO_UNDO,

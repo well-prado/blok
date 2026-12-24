@@ -106,7 +106,7 @@ Options every command takes:
   - [`blokctl cloud logout`](#blokctl-cloud-logout): Sign the CLI out of BLOK Cloud (ends the session in the panel too)
   - [`blokctl cloud whoami`](#blokctl-cloud-whoami): Print who the CLI is signed in as, and to which panel
   - [`blokctl cloud run`](#blokctl-cloud-run): Run one command against the published app, with its image, secrets and variables (`blokctl cloud run forge -- blokctl migrate status`); allowed: blokctl migrate, run, check, doctor and openapi. Needs `blokctl cloud login` (or `BLOK_CLOUD_TOKEN`)
-  - [`blokctl cloud domains`](#blokctl-cloud-domains): The project's own domains, like `vercel domains`: `add` prints the DNS records to create (CNAME, or A for an apex such as example.com, and a TXT), the panel checks them every few minutes and issues the HTTPS certificate by itself. Needs Always-on and `blokctl cloud login`
+  - [`blokctl cloud domains`](#blokctl-cloud-domains): The project's own domains, like `vercel domains`: `add` prints the DNS records to create (CNAME, or A for an apex such as example.com, and a TXT), the panel checks them every few minutes and issues the HTTPS certificate by itself. An apex needs Always-on; a subdomain works on Hibernate too where the panel's edge serves customer domains. Needs `blokctl cloud login`
     - [`blokctl cloud domains ls`](#blokctl-cloud-domains-ls): List the project's domains, with the records of those not live yet (the default)
     - [`blokctl cloud domains add`](#blokctl-cloud-domains-add): Add a domain (`app.example.com`, or an apex such as `example.com`) and print its DNS records
     - [`blokctl cloud domains verify`](#blokctl-cloud-domains-verify): Check the domain's DNS records now (the panel also checks them every few minutes)
@@ -127,10 +127,11 @@ Options every command takes:
     - [`blokctl cloud env ls`](#blokctl-cloud-env-ls): List the environments, production first
     - [`blokctl cloud env add`](#blokctl-cloud-env-add): Create an environment (its own app, database and URL); a GitHub project deploys its branch
     - [`blokctl cloud env rm`](#blokctl-cloud-env-rm): Delete an environment with its app, domains and database
-  - [`blokctl cloud vars`](#blokctl-cloud-vars): The project's environment variables: `ls` (the default), `set KEY=VALUE..`, `unset KEY..`. Changes are staged and reach the app on its next deploy (`--apply` redeploys now)
+  - [`blokctl cloud vars`](#blokctl-cloud-vars): The project's environment variables: `ls` (the default), `set KEY=VALUE..`, `unset KEY..`, `pull` (into `.env.local`, for `blokctl dev`). Changes are staged and reach the app on its next deploy (`--apply` redeploys now)
     - [`blokctl cloud vars ls`](#blokctl-cloud-vars-ls): List the live variables (secrets show as set) and the staged changes
     - [`blokctl cloud vars set`](#blokctl-cloud-vars-set): Stage variables: `KEY=VALUE` (repeatable)
     - [`blokctl cloud vars unset`](#blokctl-cloud-vars-unset): Stage the removal of variables
+    - [`blokctl cloud vars pull`](#blokctl-cloud-vars-pull): Write the variables, staged changes included, into `.env.local`, which `blokctl dev` reads. Secrets are never downloaded; lines of yours in the file stay
   - [`blokctl cloud backups`](#blokctl-cloud-backups): The project's database backups: `ls` (the default), `create`, `restore <backup>`, `switch <restore>`
     - [`blokctl cloud backups ls`](#blokctl-cloud-backups-ls): List the backups and the restores
     - [`blokctl cloud backups create`](#blokctl-cloud-backups-create): Back the database up now
@@ -711,6 +712,7 @@ blokctl run [OPTIONS] <ID>
 | `--input <INPUT>` | The node's input; for a workflow, its request body (`${request.body.*}`), or the whole request when every key is one of `body`, `query`, `params`, `headers`, `cookies`. Default: `{}`. |
 | `--run-id <RUN_ID>` |  |
 | `--db <DB>` | Run it on this database (defaults to `DATABASE_URL`), journaled as a run of `blokctl serve` there: an operator's one-off sweep against the served app. Without one, on `.blok/dev.sqlite` and not journaled. |
+| `--connect <HANDLE=NAME>` | The connection a node's handle uses, `handle=name` (repeatable). Each handle takes the connection of its own name by itself; an optional `sql` one only from here. |
 
 ## blokctl dev
 
@@ -1332,7 +1334,7 @@ blokctl cloud run [OPTIONS] [NAME] -- <ARGV>...
 
 ## blokctl cloud domains
 
-The project's own domains, like `vercel domains`: `add` prints the DNS records to create (CNAME, or A for an apex such as example.com, and a TXT), the panel checks them every few minutes and issues the HTTPS certificate by itself. Needs Always-on and `blokctl cloud login`
+The project's own domains, like `vercel domains`: `add` prints the DNS records to create (CNAME, or A for an apex such as example.com, and a TXT), the panel checks them every few minutes and issues the HTTPS certificate by itself. An apex needs Always-on; a subdomain works on Hibernate too where the panel's edge serves customer domains. Needs `blokctl cloud login`
 
 ```text
 blokctl cloud domains [OPTIONS] [COMMAND]
@@ -1598,7 +1600,7 @@ blokctl cloud env rm [OPTIONS] <ENV>
 
 ## blokctl cloud vars
 
-The project's environment variables: `ls` (the default), `set KEY=VALUE..`, `unset KEY..`. Changes are staged and reach the app on its next deploy (`--apply` redeploys now)
+The project's environment variables: `ls` (the default), `set KEY=VALUE..`, `unset KEY..`, `pull` (into `.env.local`, for `blokctl dev`). Changes are staged and reach the app on its next deploy (`--apply` redeploys now)
 
 ```text
 blokctl cloud vars [OPTIONS] [COMMAND]
@@ -1639,6 +1641,19 @@ blokctl cloud vars unset [OPTIONS] <KEYS>...
 | --- | --- |
 | `<KEYS>` |  |
 | `--apply` |  |
+
+## blokctl cloud vars pull
+
+Write the variables, staged changes included, into `.env.local`, which `blokctl dev` reads. Secrets are never downloaded; lines of yours in the file stay
+
+```text
+blokctl cloud vars pull [OPTIONS]
+```
+
+| Argument | Description |
+| --- | --- |
+| `--env <ENVIRONMENT>` | Another environment's variables (`staging`, ...) |
+| `--file <FILE>` | Default: `.env.local`. |
 
 ## blokctl cloud backups
 

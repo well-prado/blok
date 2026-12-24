@@ -5,6 +5,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use blok_domain::error::RETRY_AFTER_MS;
 use blok_domain::{
     BlokError, Branch, CODE_LEASE_LOST, CODE_WORKFLOW_SUSPENDED, ConnectionBudget, Entry,
     ErrorCategory, Lookup, NodeContract, NodeShape, Principal, Scope, Span, Step, UnitKind,
@@ -2204,22 +2205,15 @@ impl Engine {
                         .await
                     }
                 };
-                (one, branch_scope, branch_undos, res)
+                (branch_scope, branch_undos, res)
             }
         });
 
         let outcomes = join_all(futures).await;
         let mut first_error: Option<BlokError> = None;
-        for (one, mut branch_scope, branch_undos, res) in outcomes {
+        for (branch_scope, branch_undos, res) in outcomes {
             undos.extend(branch_undos);
-            let name = match one {
-                Entry::Step(step) => Some(&step.name),
-                Entry::Wait(wait) => wait.name.as_ref(),
-                _ => None,
-            };
-            if let Some(name) = name {
-                scope.adopt(name, &mut branch_scope);
-            }
+            scope.adopt_new(branch_scope);
             if let Err(err) = res {
                 first_error = Some(reported(first_error, err));
             }
@@ -2482,6 +2476,7 @@ impl Engine {
             idempotency_key,
             runtime_kind: parent_options.runtime_kind.clone(),
             connect: step.connect.clone(),
+            sealed: crate::sealed::render(step, scope, wf_id)?,
             auth: parent_options.auth.clone(),
             plan: parent_options.plan.clone(),
             fence: parent_options.fence.clone(),
@@ -2868,6 +2863,10 @@ fn error_as_scope_value(err: &BlokError) -> Value {
     map.insert("code".to_owned(), Value::String(err.code.clone()));
     map.insert("message".to_owned(), Value::String(err.message.clone()));
     map.insert("node".to_owned(), Value::String(err.node.clone()));
+    let wait = err.retry_after_ms().map_or(Value::Null, Value::from);
+    map.insert(RETRY_AFTER_MS.to_owned(), wait);
+    let details = err.extra.as_ref().and_then(|extra| extra.details.clone());
+    map.insert("details".to_owned(), details.unwrap_or_default());
     Value::Object(map)
 }
 

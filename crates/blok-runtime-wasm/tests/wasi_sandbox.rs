@@ -221,6 +221,7 @@ async fn wasi_component_executes_logs_caches_and_runs_inside_engine() {
             node: "wasm/ok@1".to_owned(),
             inputs: OrderedInputs::new(),
             connect: BTreeMap::new(),
+            sealed: BTreeMap::new(),
             condition: None,
             each: None,
             concurrency: None,

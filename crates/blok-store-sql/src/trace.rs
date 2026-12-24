@@ -5,6 +5,7 @@
 //! first, so it sees every run saved before it. A writer that falls behind drops new rows rather
 //! than holding them all in memory, as an OpenTelemetry batch processor does.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -15,7 +16,7 @@ use blok_engine::{ExternalSpan, TraceQuery, TraceRun, TraceSpan, TraceStore};
 use sqlx::AssertSqlSafe;
 use sqlx::{AnyConnection, Connection, Row};
 
-use crate::store::{SqlStore, from_i64, map_json_err, map_sql_err, to_i64};
+use crate::store::{SqlStore, from_i64, map_json_err, map_sql_err, now_ms, to_i64};
 
 /// How long the background writer waits for more rows, so one transaction carries many runs.
 const BATCH_WINDOW: Duration = Duration::from_millis(10);
@@ -32,6 +33,23 @@ const MAX_QUEUED: usize = 50_000;
 
 /// A run this slow keeps its trace whatever the load.
 const SLOW_MS: f64 = 1000.0;
+
+/// The runs left out are counted in the database by workflow and by this window, so a count of runs
+/// adds `total` to the rows of `blok_trace_runs`: a row of `blok_counters` under this key.
+pub const LEFT_OUT_KEY: &str = "blok.trace.left_out:";
+pub const LEFT_OUT_WINDOW_MS: u64 = 600_000;
+/// Those counts go after this, with retention.
+const LEFT_OUT_KEPT_MS: u64 = 8 * 86_400_000;
+/// How often a busy process adds its counts: replicas share the rows.
+const LEFT_OUT_EVERY_MS: u64 = 5_000;
+
+const ADD_LEFT_OUT: &str = "INSERT INTO blok_counters
+        (counter_key, window_start_ms, total, expires_at_ms) VALUES ($1, $2, $3, $4)
+    ON CONFLICT (counter_key, window_start_ms)
+    DO UPDATE SET total = blok_counters.total + excluded.total";
+
+/// Runs left out, by workflow and window start.
+type LeftOut = BTreeMap<(String, u64), u64>;
 
 /// Trace rows waiting for the background writer.
 #[derive(Debug, Default)]
@@ -52,9 +70,31 @@ pub(crate) struct TraceQueue {
     /// The second being counted in the high half, the plain runs kept in it in the low one.
     plain_kept: AtomicU64,
     left_out_total: AtomicU64,
+    /// Left out and not in the database yet, and when the last ones were written.
+    left_out: Mutex<LeftOut>,
+    left_out_at_ms: AtomicU64,
 }
 
 impl TraceQueue {
+    fn leave_out(&self, run: TraceRun) {
+        self.left_out_total.fetch_add(1, Ordering::Relaxed);
+        let window = run.started_at_ms - run.started_at_ms % LEFT_OUT_WINDOW_MS;
+        *lock(&self.left_out)
+            .entry((run.workflow_id, window))
+            .or_default() += 1;
+    }
+
+    /// The counts to write now: all of them when `every`, else once each few seconds.
+    fn take_left_out(&self, every: bool) -> LeftOut {
+        let now = now_ms();
+        let last = self.left_out_at_ms.load(Ordering::Relaxed);
+        if !every && now < last.saturating_add(LEFT_OUT_EVERY_MS) {
+            return LeftOut::new();
+        }
+        self.left_out_at_ms.store(now, Ordering::Relaxed);
+        std::mem::take(&mut *lock(&self.left_out))
+    }
+
     /// Takes one of the second's places for a plain run, if there is one left.
     fn has_place(&self, at_ms: u64) -> bool {
         let most = self.plain_per_second.load(Ordering::Relaxed);
@@ -123,15 +163,54 @@ impl SqlStore {
             let store = self.clone();
             tokio::spawn(async move {
                 tokio::time::sleep(BATCH_WINDOW).await;
-                if let Err(err) = store.write_queued_traces().await {
+                if let Err(err) = store.write_queued_traces(false).await {
                     *lock(&store.traces.failed) = Some(err);
                 }
             });
         }
     }
 
-    async fn write_queued_traces(&self) -> Result<(), BlokError> {
+    /// Adds the runs left out to the database's counts; ones it does not take wait for the next time.
+    async fn write_left_out(&self, every: bool) -> Result<(), BlokError> {
+        let counts = self.traces.take_left_out(every);
+        if counts.is_empty() {
+            return Ok(());
+        }
+        let written = self.add_left_out(&counts).await;
+        if written.is_err() {
+            let mut waiting = lock(&self.traces.left_out);
+            for (at, runs) in counts {
+                *waiting.entry(at).or_default() += runs;
+            }
+        }
+        written
+    }
+
+    async fn add_left_out(&self, counts: &LeftOut) -> Result<(), BlokError> {
+        let fail = |e: sqlx::Error| map_sql_err("trace.left_out", &e);
+        let mut conn = self.conn().await?;
+        let mut tx = conn.begin().await.map_err(fail)?;
+        // In the map's order, the same in every replica, so two of them never deadlock.
+        for ((workflow, window), runs) in counts {
+            sqlx::query(ADD_LEFT_OUT)
+                .bind(format!("{LEFT_OUT_KEY}{workflow}"))
+                .bind(to_i64(*window))
+                .bind(to_i64(*runs))
+                .bind(to_i64(window + LEFT_OUT_KEPT_MS))
+                .execute(&mut *tx)
+                .await
+                .map_err(fail)?;
+        }
+        tx.commit().await.map_err(fail)
+    }
+
+    async fn write_queued_traces(&self, every_count: bool) -> Result<(), BlokError> {
         let _writer = self.traces.writer.lock().await;
+        let counted = self.write_left_out(every_count).await;
+        self.write_rows().await.and(counted)
+    }
+
+    async fn write_rows(&self) -> Result<(), BlokError> {
         let rows = std::mem::take(&mut *lock(&self.traces.rows));
         if rows.is_empty() {
             return Ok(());
@@ -488,7 +567,7 @@ impl TraceStore for SqlStore {
 
     async fn save_whole_run(&self, run: TraceRun, spans: Vec<TraceSpan>) -> Result<(), BlokError> {
         if !stands_out(&run) && !self.traces.has_place(run.started_at_ms) {
-            self.traces.left_out_total.fetch_add(1, Ordering::Relaxed);
+            self.traces.leave_out(run);
             return Ok(());
         }
         let spans = spans
@@ -500,7 +579,7 @@ impl TraceStore for SqlStore {
     }
 
     async fn flush(&self) -> Result<(), BlokError> {
-        self.write_queued_traces().await?;
+        self.write_queued_traces(true).await?;
         lock(&self.traces.failed).take().map_or(Ok(()), Err)
     }
 
@@ -738,7 +817,9 @@ fn run_gauge(row: &sqlx::any::AnyRow) -> Result<RunGauge, BlokError> {
 mod tests {
     use blok_domain::{Span, UnitKind};
     use blok_engine::{TraceQuery, TraceRun, TraceSpan, TraceStore};
+    use sqlx::Row;
 
+    use super::{LEFT_OUT_KEY, LEFT_OUT_WINDOW_MS, to_i64};
     use crate::SqlStore;
 
     fn span(run_id: &str, id: &str) -> TraceSpan {
@@ -837,6 +918,106 @@ mod tests {
         assert_eq!(store.trace_writer_stats().left_out_total, 1);
         assert_eq!(store.get_spans("slow").await.unwrap().len(), 1);
         assert_eq!(store.get_spans("three").await.unwrap(), []);
+    }
+
+    /// The counts of `workflow`: a Postgres database is shared with the other tests.
+    async fn left_out(store: &SqlStore, workflow: &str) -> Vec<(i64, i64)> {
+        store.flush().await.unwrap();
+        let sql = "SELECT window_start_ms, total FROM blok_counters
+            WHERE counter_key = $1 ORDER BY window_start_ms";
+        let rows = sqlx::query(sql)
+            .bind(format!("{LEFT_OUT_KEY}{workflow}"))
+            .fetch_all(&mut *store.conn().await.unwrap())
+            .await
+            .unwrap();
+        let row = |r: &sqlx::any::AnyRow| (r.get(0), r.get(1));
+        rows.iter().map(row).collect()
+    }
+
+    /// CLOUD-270: rows kept plus counts are every run, so nobody who counts them counts low.
+    async fn check_left_out_counts(store: &SqlStore, workflow: &str) {
+        let run = |id: &str, at_ms| TraceRun {
+            workflow_id: workflow.to_owned(),
+            ..plain(&format!("{workflow}:{id}"), at_ms)
+        };
+        let mine = TraceQuery {
+            workflow_id: Some(workflow.to_owned()),
+            ..TraceQuery::default()
+        };
+        store.keep_plain_runs(1);
+        for at_ms in [1_000, LEFT_OUT_WINDOW_MS + 1_000] {
+            for i in 0..5 {
+                let run = run(&format!("r{i}_{at_ms}"), at_ms);
+                store.save_whole_run(run, Vec::new()).await.unwrap();
+            }
+        }
+        let window = to_i64(LEFT_OUT_WINDOW_MS);
+        let first = left_out(store, workflow).await;
+        let kept = store.query_runs(&mine).await.unwrap();
+        assert_eq!(first.iter().map(|row| row.1).collect::<Vec<_>>(), [4, 4]);
+        assert_eq!(kept.len(), 2);
+        // A second write adds to the same rows.
+        for id in ["a", "b", "c"] {
+            let run = run(id, 1_500);
+            store.save_whole_run(run, Vec::new()).await.unwrap();
+        }
+        let again = left_out(store, workflow).await;
+        assert_eq!([again[0].0, again[1].0], [0, window]);
+        let kept = store.query_runs(&mine).await.unwrap();
+        let counted = usize::try_from(again[0].1 + again[1].1).unwrap();
+        assert_eq!(kept.len() + counted, 13);
+    }
+
+    #[tokio::test]
+    async fn the_runs_left_out_are_counted_by_workflow_and_window() {
+        let store = SqlStore::in_memory_sqlite().await.unwrap();
+        check_left_out_counts(&store, "workflows/read@1").await;
+    }
+
+    #[tokio::test]
+    async fn the_runs_left_out_are_counted_on_postgres() {
+        let Ok(dsn) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+            return;
+        };
+        let store = SqlStore::connect(&dsn).await.unwrap();
+        let workflow = "workflows/left-out-on-postgres@1";
+        clear_left_out(&store, workflow).await;
+        check_left_out_counts(&store, workflow).await;
+        clear_left_out(&store, workflow).await;
+    }
+
+    async fn clear_left_out(store: &SqlStore, workflow: &str) {
+        for (sql, of) in [
+            (
+                "DELETE FROM blok_counters WHERE counter_key = $1",
+                format!("{LEFT_OUT_KEY}{workflow}"),
+            ),
+            (
+                "DELETE FROM blok_trace_runs WHERE workflow_id = $1",
+                workflow.to_owned(),
+            ),
+        ] {
+            let mut conn = store.conn().await.unwrap();
+            sqlx::query(sql).bind(of).execute(&mut *conn).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn counts_the_database_refused_wait_for_the_next_write() {
+        let store = SqlStore::in_memory_sqlite().await.unwrap();
+        store.keep_plain_runs(1);
+        for id in ["one", "two", "three"] {
+            let run = plain(id, 5_000);
+            store.save_whole_run(run, Vec::new()).await.unwrap();
+        }
+        let rename = async |sql: &'static str| {
+            let mut conn = store.conn().await.unwrap();
+            sqlx::query(sql).execute(&mut *conn).await.unwrap();
+        };
+        rename("ALTER TABLE blok_counters RENAME TO away").await;
+        assert!(store.flush().await.is_err());
+        rename("ALTER TABLE away RENAME TO blok_counters").await;
+        assert_eq!(left_out(&store, "workflows/read@1").await[0].1, 2);
     }
 
     #[tokio::test]

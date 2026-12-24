@@ -245,6 +245,76 @@ async fn postgres_replicas_share_values_counters_and_publishes_when_dsn_configur
     assert!(heard, "B never heard the publish");
 }
 
+/// BLOK-302: a replica that dies after a commit, before its note, leaves the others the value they
+/// have in their caches; they ask the table again within seconds.
+#[tokio::test]
+async fn a_write_nobody_told_of_is_read_within_seconds_when_dsn_configured() {
+    let Ok(dsn) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let store = Arc::new(SqlStore::connect(&dsn).await.unwrap());
+    let kv = Arc::new(SqlKv::new(Arc::clone(&store), None, 100));
+    kv.start(Some(&dsn));
+    let key = format!("{}:untold", unique("pg"));
+    kv.call(set(&key, json!("old"), None)).await.unwrap();
+    let write = |value: &str| SqlStatement {
+        sql: "UPDATE blok_kv SET value_json = $1 WHERE kv_key = $2".to_owned(),
+        params: vec![json!(value), json!(key)],
+        expect: None,
+    };
+    // The cache serves once its `LISTEN` holds: a value written behind it is not seen at once.
+    let mut turn = 0;
+    loop {
+        let before = kv.call(get(&key)).await.unwrap();
+        turn += 1;
+        let next = format!("\"v{turn}\"");
+        store.run(&[write(&next)]).await.unwrap();
+        if kv.call(get(&key)).await.unwrap() == before {
+            break;
+        }
+        assert!(turn < 200, "the cache never served");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let started = std::time::Instant::now();
+    while kv.call(get(&key)).await.unwrap() != json!(format!("v{turn}")) {
+        assert!(
+            started.elapsed() < Duration::from_secs(8),
+            "still the old value"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// BLOK-302: writes made at once share the wait for the disk. Every commit here waits 100 ms before
+/// its flush, so 30 writes that go one at a time take 3 s.
+#[tokio::test]
+async fn writes_at_once_do_not_wait_for_each_other_when_dsn_configured() {
+    let Ok(dsn) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let sep = if dsn.contains('?') { '&' } else { '?' };
+    let slow = format!("{dsn}{sep}options=-c%20commit_delay%3D100000%20-c%20commit_siblings%3D0");
+    let kv = Arc::new(SqlKv::new(
+        Arc::new(SqlStore::connect(&slow).await.unwrap()),
+        None,
+        100,
+    ));
+    let p = unique("pg");
+    let started = std::time::Instant::now();
+    let writes = (0..30).map(|i| {
+        let (kv, key) = (Arc::clone(&kv), format!("{p}:{i}"));
+        tokio::spawn(async move { kv.call(set(&key, json!(i), None)).await.unwrap() })
+    });
+    for write in writes.collect::<Vec<_>>() {
+        write.await.unwrap();
+    }
+    let took = started.elapsed();
+    assert!(
+        took < Duration::from_millis(1500),
+        "30 writes took {took:?}"
+    );
+}
+
 /// ADR 0064: what `realtime/publish@1` sends goes out with its transaction, and only then.
 async fn publishes_at_commit(store: &SqlStore, hub: &Hub, channel: &str) {
     let write = SqlStatement {

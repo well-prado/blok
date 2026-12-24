@@ -26,7 +26,6 @@ use serde_json::{Value, json};
 use tokio::sync::{broadcast, watch};
 
 pub use access::ChannelRules;
-pub(crate) use live::LiveRooms;
 pub use routes::{RealtimeRouterConfig, realtime_router};
 pub(crate) use socketio::{Beat, SocketIo, socketio_router};
 pub use socketio::{SocketIoConfig, SocketNamespace};

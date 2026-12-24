@@ -25,6 +25,21 @@ fn answer(method: &Method, path: &str) -> Value {
             "y": "T-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU"
         }}),
         ("PATCH", "/v1/projects/prj_1/pending") => json!({ "project_id": "prj_1", "env": [] }),
+        ("GET", "/v1/projects/prj_1/environments") => json!({ "environments": [
+            { "name": "production", "project_id": "prj_1" }, { "name": "staging", "project_id": "prj_9" }
+        ]}),
+        ("GET", "/v1/projects/prj_9/settings") => json!({
+            "env": [
+                { "key": "API_URL", "kind": "variable", "value": "https://old" },
+                { "key": "GONE", "kind": "variable", "value": "x" },
+                { "key": "TOKEN", "kind": "secret", "set": true }
+            ],
+            "pending": { "env": [
+                { "key": "API_URL", "kind": "variable", "value": "https://new", "team": true },
+                { "key": "GONE", "remove": true },
+                { "key": "BLOK_PUBLIC_NAME", "kind": "public", "value": "Two words" }
+            ] }
+        }),
         ("GET", "/v1/projects/prj_1/logs") => json!({ "lines": [
             { "t": "2026-12-22T10:00:00Z", "level": "info", "source": "stdout", "text": "one" },
             { "t": "2026-12-22T10:00:01Z", "level": "info", "source": "stderr", "text": "two" }
@@ -107,6 +122,7 @@ async fn vars_set_stages_plain_values_and_seals_secrets() {
     let pairs = vec!["MODE=fast".to_owned()];
     vars(
         &mut api,
+        Path::new("."),
         "forge",
         VarsAction::Set {
             pairs,
@@ -125,7 +141,9 @@ async fn vars_set_stages_plain_values_and_seals_secrets() {
         public: false,
         apply: true,
     };
-    let out = vars(&mut api, "forge", set, false).await.unwrap();
+    let out = vars(&mut api, Path::new("."), "forge", set, false)
+        .await
+        .unwrap();
     assert!(out.contains("deploy #44 applies them"), "{out}");
     let calls = calls(&seen);
     let patches: Vec<&Value> = calls
@@ -151,6 +169,38 @@ async fn vars_set_stages_plain_values_and_seals_secrets() {
 }
 
 #[tokio::test]
+async fn vars_pull_writes_what_the_next_deploy_has_and_never_a_secret() {
+    let (mut api, _) = panel().await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(".env.local"), "TOKEN=mine\nAPI_URL=x\n").unwrap();
+    std::fs::write(
+        dir.path().join("blok.json"),
+        r#"{ "name": "forge", "version": "0.1.0" }"#,
+    )
+    .unwrap();
+    let pull = |environment: Option<&str>| VarsAction::Pull {
+        environment: environment.map(str::to_owned),
+        file: ".env.local".into(),
+    };
+    let out = vars(&mut api, dir.path(), "forge", pull(Some("staging")), false)
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join(".env.local")).unwrap(),
+        "TOKEN=mine\nAPI_URL=https://new\nBLOK_PUBLIC_NAME=\"Two words\"\n"
+    );
+    assert!(out.contains("not downloaded: TOKEN"), "{out}");
+    assert!(out.contains("lists them: API_URL.\n"), "{out}");
+    let missing = vars(&mut api, dir.path(), "forge", pull(Some("qa")), false).await;
+    assert!(
+        missing
+            .unwrap_err()
+            .to_string()
+            .contains("no qa environment")
+    );
+}
+
+#[tokio::test]
 async fn vars_set_refuses_a_pair_without_equals_and_unset_stages_removals() {
     let (mut api, seen) = panel().await;
     let set = VarsAction::Set {
@@ -159,12 +209,18 @@ async fn vars_set_refuses_a_pair_without_equals_and_unset_stages_removals() {
         public: false,
         apply: false,
     };
-    assert!(vars(&mut api, "forge", set, false).await.is_err());
+    assert!(
+        vars(&mut api, Path::new("."), "forge", set, false)
+            .await
+            .is_err()
+    );
     let unset = VarsAction::Unset {
         keys: vec!["OLD".to_owned()],
         apply: false,
     };
-    vars(&mut api, "forge", unset, false).await.unwrap();
+    vars(&mut api, Path::new("."), "forge", unset, false)
+        .await
+        .unwrap();
     let calls = calls(&seen);
     let patch = calls.iter().find(|c| c.0.starts_with("PATCH")).unwrap();
     assert_eq!(

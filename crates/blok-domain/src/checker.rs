@@ -1,5 +1,6 @@
 //! Static workflow and project checker (`PATTERN.md` + Wave 1 Auth, Connections, and Transaction gates).
 
+mod join;
 mod socket;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,7 +14,7 @@ use crate::contract::{AuthMode, ConnectionRequirement, NodeContract, Verifier};
 use crate::cron::{ScheduleError, next_run, parse_schedule, parse_time_zone};
 use crate::expr::{
     Condition, ConditionExpr, ConditionOp, ConditionRhs, TemplatePart, parse_condition,
-    parse_template, whole_placeholder,
+    parse_template, path_text, whole_placeholder,
 };
 use crate::guard::{add_null, implies, proven_present, strip_null};
 use crate::ids::{ErrorCode, StepName};
@@ -241,6 +242,7 @@ fn only_http(trigger: &crate::ir::Trigger) -> bool {
         && trigger.cron.is_none()
         && trigger.queue.is_none()
         && trigger.stream.is_none()
+        && trigger.channel.is_none()
 }
 
 /// The ids in `changed` that are workflows, and every workflow that calls one, transitively.
@@ -524,6 +526,8 @@ struct WorkflowChecker<'a> {
     /// The conditions known to hold where the checker is: the `if` of the step it checks, the
     /// branch it is in, the earlier parts of an `&&` (BLOK-141, 145, 151).
     context: Vec<ConditionExpr>,
+    /// Steps every branch of a `conditions` block makes, with outputs that have nothing in common.
+    mixed: BTreeSet<String>,
     /// Set while an object `result` is checked: its keys may read a skipped step.
     skip_ok: bool,
     /// The sign-in of the route whose body this workflow takes: it has no trigger of its own.
@@ -569,6 +573,7 @@ impl<'a> WorkflowChecker<'a> {
             route,
             route_params,
             names: BTreeSet::new(),
+            mixed: BTreeSet::new(),
             fails: BTreeMap::new(),
             returns: None,
             guards: BTreeMap::new(),
@@ -915,6 +920,8 @@ impl<'a> WorkflowChecker<'a> {
         let had_prev = visible.contains_key("prev");
         let mut ends = Vec::with_capacity(branches.len());
         let mut exhaustive = false;
+        let mut going_on = Vec::new();
+        let mut skippable = BTreeSet::new();
         // The first branch whose condition holds runs: a later one, `else` included, also knows
         // that every earlier condition failed (BLOK-180).
         let mut failed: Vec<ConditionExpr> = Vec::new();
@@ -936,7 +943,12 @@ impl<'a> WorkflowChecker<'a> {
             // A branch's steps are read only inside it, so are their guards: another branch may
             // use the same names.
             let guards = self.guards.clone();
-            ends.push(self.walk(steps, visible.clone(), false, counts, in_tx, lookup));
+            let end = self.walk(steps, visible.clone(), false, counts, in_tx, lookup);
+            if join::goes_on(branch) {
+                going_on.push(end.clone());
+                skippable.extend(self.guards.keys().cloned());
+            }
+            ends.push(end);
             self.guards = guards;
             self.context.truncate(depth);
             if let Some(parsed) = guard.and_then(|c| parse_condition(c).ok()) {
@@ -951,6 +963,11 @@ impl<'a> WorkflowChecker<'a> {
                 .all(|end| end.get("prev").and_then(Option::as_ref) == first_prev.as_ref());
         if covered || had_prev {
             visible.insert("prev".to_owned(), if same { first_prev } else { None });
+        }
+        if exhaustive {
+            let joined = join::join_ends(&going_on, visible, |step| skippable.contains(step));
+            visible.extend(joined.steps);
+            self.mixed.extend(joined.mixed);
         }
     }
 
@@ -1000,6 +1017,7 @@ impl<'a> WorkflowChecker<'a> {
         self.assume(step.condition.as_deref());
         let inside = self.resolve_each_scope(step, visible, certain, &at);
         let given = self.check_step_inputs(step, shape.as_ref(), &inside, certain, &at);
+        self.check_sealed_reads(step, &inside, certain, &at);
 
         if let Some(on_error) = &step.on_error {
             let mut err_scope = visible.clone();
@@ -1131,8 +1149,21 @@ impl<'a> WorkflowChecker<'a> {
         step: &Step,
         required: &BTreeMap<String, ConnectionRequirement>,
     ) {
+        for (handle, sealed) in &step.sealed {
+            let why = match required.get(handle) {
+                Some(req) => sealed.problem(&req.provider),
+                None => Some("is no connection of its contract"),
+            };
+            if let Some(why) = why {
+                self.problems.push(format!(
+                    "{at}: \"{}\", sealed \"{handle}\" {why}.",
+                    step.node
+                ));
+            }
+        }
         for (handle, req) in required {
-            if !req.optional && !step.connect.contains_key(handle) {
+            let bound = step.connect.contains_key(handle) || step.sealed.contains_key(handle);
+            if !req.optional && !bound {
                 self.problems.push(format!(
                     "{at}: \"{}\" requires connection \"{handle}\" (provider \"{}\"). Bind it with `connect` or run: blokctl connection add {}",
                     step.node, req.provider, req.provider
@@ -1174,6 +1205,32 @@ impl<'a> WorkflowChecker<'a> {
         let mut inside = visible.clone();
         inside.insert("item".to_owned(), list_shape.items.map(|b| *b));
         inside
+    }
+
+    /// Checks what a step's `sealed` reads: each template is a text.
+    fn check_sealed_reads(&mut self, step: &Step, inside: &Visible, certain: bool, at: &str) {
+        for (handle, sealed) in &step.sealed {
+            let read = [
+                ("value", Some(&sealed.value), &["string"][..]),
+                ("aad", sealed.aad.as_ref(), &["string", "integer"][..]),
+            ];
+            for (name, template, kinds) in read {
+                let Some(template) = template else { continue };
+                let mut expected = JsonSchema::any();
+                let kinds = kinds.iter().map(|k| (*k).to_owned()).collect();
+                expected.schema_type = Some(SchemaType::Multiple(kinds));
+                self.check_value(
+                    &Value::String(template.clone()),
+                    Some(&expected),
+                    inside,
+                    &format!("{at}, sealed \"{handle}\" {name}"),
+                    UseContext {
+                        certain: certain && step.condition.is_none() && step.each.is_none(),
+                        required: true,
+                    },
+                );
+            }
+        }
     }
 
     /// Checks a step's inputs against its node's; returns the type of what they render to.
@@ -1393,7 +1450,7 @@ impl<'a> WorkflowChecker<'a> {
         presence: bool,
     ) -> Option<JsonSchema> {
         let (root, rest) = target.split_first()?;
-        let shown = format!("${{{}}}", target.join("."));
+        let shown = format!("${{{}}}", path_text(target));
         if visible.contains_key(root) && !presence && !self.skip_ok {
             self.check_ran(root, &shown, at);
         }
@@ -1451,8 +1508,7 @@ impl<'a> WorkflowChecker<'a> {
                 return None;
             }
             narrow(depth + 1, &mut current);
-            walked.push('.');
-            walked.push_str(field);
+            walked = path_text(&target[..=depth + 1]);
         }
         if through_null && let Some(shape) = current.as_mut() {
             add_null(shape);
@@ -1478,6 +1534,10 @@ impl<'a> WorkflowChecker<'a> {
             self.problems.push(format!(
                 "{at}: {shown} has no single previous step here. Use the step's name."
             ));
+        } else if self.mixed.contains(root) {
+            self.problems.push(format!(
+                "{at}: {shown} reads step \"{root}\", whose outputs have different kinds (a list in one branch, an object in another). Give them one kind to read it after the block."
+            ));
         } else if self.names.contains(root) {
             self.problems.push(format!(
                 "{at}: {shown} reads step \"{root}\", which may not have run at this point."
@@ -1499,7 +1559,7 @@ impl<'a> WorkflowChecker<'a> {
         if target.first().map(String::as_str) != Some("request") {
             return;
         }
-        let shown = format!("${{{}}}", target.join("."));
+        let shown = format!("${{{}}}", path_text(target));
         self.check_request_text(target, expected, &shown, at);
         if target.get(1).map(String::as_str) == Some("params")
             && let Some(param) = target.get(2)
@@ -1856,7 +1916,7 @@ impl<'a> WorkflowChecker<'a> {
         let needed = required_paths(&self.request);
         // What each trigger hands the workflow: an MCP call also brings its HTTP request's headers.
         let body_only: &[&str] = &["body"];
-        let non_http: [(&str, bool, &[&str]); 4] = [
+        let non_http: [(&str, bool, &[&str]); 5] = [
             (
                 "a schedule, which hands it a body and nothing else",
                 trigger.cron.is_some(),
@@ -1871,6 +1931,11 @@ impl<'a> WorkflowChecker<'a> {
                 "a stream record, which hands it a body and params (stream, group, partition, offset, key)",
                 trigger.stream.is_some(),
                 &["body", "params"],
+            ),
+            (
+                "a channel, which hands it a body and nothing else",
+                trigger.channel.is_some(),
+                body_only,
             ),
             (
                 "an agent calling it as a tool, which hands it a body and the request's headers and cookies",
@@ -1903,6 +1968,10 @@ impl<'a> WorkflowChecker<'a> {
         }
         if let Some(stream) = &trigger.stream {
             self.problems.extend(stream.problems());
+        }
+        if let Some(channel) = &trigger.channel {
+            self.problems.extend(channel.problems(self.workflow));
+            self.check_written_body(&channel.body(), &needed, ("channel", "The channel"));
         }
         if let Some(mcp) = &trigger.mcp {
             self.check_mcp_trigger(mcp);
@@ -1949,6 +2018,16 @@ impl<'a> WorkflowChecker<'a> {
             .body
             .clone()
             .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
+        self.check_written_body(&body, needed, ("cron", "The schedule"));
+    }
+
+    /// The body a `trigger` writes for its runs holds what the steps read.
+    fn check_written_body(
+        &mut self,
+        body: &Value,
+        needed: &[Vec<String>],
+        (trigger, starter): (&str, &str),
+    ) {
         let mut root = serde_json::Map::new();
         root.insert("body".to_owned(), body.clone());
         let root_val = Value::Object(root);
@@ -1962,15 +2041,15 @@ impl<'a> WorkflowChecker<'a> {
         if !absent.is_empty() {
             let pronoun = if absent.len() == 1 { "it" } else { "them" };
             self.problems.push(format!(
-                "The schedule starts it with a body that lacks: {}. Write {pronoun} in the cron trigger's body.",
+                "{starter} starts it with a body that lacks: {}. Write {pronoun} in the {trigger} trigger's body.",
                 absent.join(", ")
             ));
         } else if let Some(body_schema) =
             self.request.properties.as_ref().and_then(|p| p.get("body"))
-            && let Some(why) = misfit(Some(&written_shape(&body)), Some(body_schema), "")
+            && let Some(why) = misfit(Some(&written_shape(body)), Some(body_schema), "")
         {
             self.problems.push(format!(
-                "The cron trigger's body does not fit what the steps read. In it, {why}."
+                "The {trigger} trigger's body does not fit what the steps read. In it, {why}."
             ));
         }
     }
@@ -1990,6 +2069,10 @@ fn error_shape() -> JsonSchema {
     props.insert("code".to_owned(), JsonSchema::kind("string"));
     props.insert("message".to_owned(), JsonSchema::kind("string"));
     props.insert("node".to_owned(), JsonSchema::kind("string"));
+    let mut wait = JsonSchema::kind("integer");
+    crate::guard::add_null(&mut wait);
+    props.insert(crate::error::RETRY_AFTER_MS.to_owned(), wait);
+    props.insert("details".to_owned(), JsonSchema::any());
     JsonSchema::object(props, Vec::new()).closed()
 }
 
