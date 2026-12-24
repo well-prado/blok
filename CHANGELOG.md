@@ -13,6 +13,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **A connection for each customer (BLOK-323, ADR 0068).** `"sealed": { "slack": { "value": "${team.rows.0.token}", "key": "token-key",
+  "field": "botToken", "aad": "${team.rows.0.id}" } }` on a step fills a node's connection from a row that `crypto/encrypt@1`
+  encrypted. The host opens it right before the call, so any catalog connector works with customers' own accounts, and the journal
+  never holds a token. Guide: [A connection for each customer](docs/guides/customer-connections.md).
 - `${error.retryAfterMs}` and `${error.details}` in a step's `onError` and `undo`: how long the service asked to wait, and what the
   node said besides (`http/request@1`: the `{ status, body }` it was answered). Both are null when the error has none (BLOK-324).
 

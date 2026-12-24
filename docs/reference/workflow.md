@@ -131,6 +131,11 @@ A step: one call of a node, or of a workflow of the project.
 | `onError` | [entries](#entries) |  | Entries that run once the step failed for good (after its last retry), before the run fails with the same error. They read ${error.code}, ${error.message}, ${error.node}, ${error.retryAfterMs} (how long the service asked to wait, else null) and ${error.details} (what the node said besides, else null: http/request@1 gives the { status, body } it was answered). |
 | `output` | object |  | What the node returns at this step, narrower than its contract (a query's rows): later steps are checked against it, and the output is validated against it. A JSON Schema: BLOK reads type, properties, required, items, enum, additionalProperties, anyOf, oneOf, allOf, description, default, format, pattern, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems and maxItems, and a $ref to a file under the project's schemas/ folder. |
 | `retries` | integer |  | How many times a durable run retries this step's retryable error, at most (its node's contract allows retries + 1 attempts, else 5). 0 fails the run on the first error: an http route answers it at once instead of 202 retrying. |
+| `sealed` | map of object |  | The node's connection handle to a secret kept in a row, one per customer (ADR 0068). The host opens it right before the call, over the fields connect binds, and the run never holds it. |
+| `sealed.<key>.aad` | string |  | The aad the text was encrypted with: the id of the row it belongs to, so one customer's text never opens for another. |
+| `sealed.<key>.field` | string |  | The connection's field the text is (botToken; for http/request@1's auth, the header). Without it the text is a JSON object of fields. |
+| `sealed.<key>.key` | string | yes | The connection that holds the key, the one crypto/encrypt@1 used (fields secret, kid and previous). |
+| `sealed.<key>.value` | string | yes | The encrypted text, a crypto/encrypt@1 ciphertext the run read (${team.rows.0.slack_token}). |
 | `undo` | [entries](#entries) |  | Entries that undo the step's effect when a later step fails the run for good, last done first undone. |
 
 ## `transaction`

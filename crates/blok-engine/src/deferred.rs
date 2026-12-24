@@ -724,6 +724,7 @@ mod tests {
                 node: "t/slow@1".to_owned(),
                 inputs: OrderedInputs::new(),
                 connect: std::collections::BTreeMap::new(),
+                sealed: std::collections::BTreeMap::new(),
                 condition: None,
                 each: None,
                 concurrency: None,

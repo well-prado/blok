@@ -79,6 +79,7 @@ fn step(name: &str, node: &str, inputs: &[(&str, &str)]) -> Entry {
         node: node.to_owned(),
         inputs: ordered,
         connect: BTreeMap::new(),
+        sealed: BTreeMap::new(),
         condition: None,
         each: None,
         concurrency: None,

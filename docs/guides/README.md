@@ -30,6 +30,7 @@ the others can be read in any order.
 | [Socket.IO clients](socketio.md) | `realtime.socketio`: a node lets a Socket.IO client in, others answer its events, channels reach it as events. |
 | [Long and binary bodies](streaming.md) | `lines` on an http trigger: an NDJSON body of any length, taken while it arrives; `${request.rawBase64}`. |
 | [Requests that talk both ways](two-way-requests.md) | `frames` on an http trigger: a client that keeps its request open and waits for the answer to each message. |
+| [A connection for each customer](customer-connections.md) | `sealed`: customers connect their own Slack, Stripe or Google, and each call gets the right token. |
 | [Edge](edge.md) | HTTPS in front of your apps: `blok.json` `"edge"`, `blokctl edge`, certificates, ACME, upgrades without downtime. |
 | [OpenID Connect provider](oidc-provider.md) | One sign-in for all your apps: `@blok/auth --with provider` and `--with oidc`. |
 | [Query builders](query-builders.md) | A builder such as Kysely that renders SQL for `ctx.sql`, when a fixed query is not enough. |

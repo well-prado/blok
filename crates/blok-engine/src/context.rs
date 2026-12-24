@@ -118,6 +118,8 @@ pub struct CallOptions {
     pub idempotency_key: Option<String>,
     pub runtime_kind: Option<String>,
     pub connect: BTreeMap<String, String>,
+    /// The step's `sealed` connection fields (ADR 0068), still encrypted.
+    pub sealed: BTreeMap<String, crate::sealed::SealedFields>,
     pub auth: Option<Principal>,
     /// The plan the run executes; the engine sets it when a workflow run starts or resumes.
     pub plan: Option<Arc<RunPlan>>,

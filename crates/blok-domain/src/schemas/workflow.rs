@@ -83,6 +83,12 @@ fn step() -> Value {
             "node": string("The node to call (domain/name@1), or a workflow of this project (workflows/<name>@1): its steps run in this run, keyed under this step, and its result is the step's output."),
             "inputs": { "type": "object", "description": "The node's input, field by field; values are JSON whose strings are ${} templates." },
             "connect": map_of(json!({ "type": "string" }), "The node's connection handle to the name of a managed connection (blokctl connection add), when the two differ."),
+            "sealed": map_of(closed("Fields of one connection that a row holds encrypted.", json!({
+                "value": string("The encrypted text, a crypto/encrypt@1 ciphertext the run read (${team.rows.0.slack_token})."),
+                "key": string("The connection that holds the key, the one crypto/encrypt@1 used (fields secret, kid and previous)."),
+                "field": string("The connection's field the text is (botToken; for http/request@1's auth, the header). Without it the text is a JSON object of fields."),
+                "aad": string("The aad the text was encrypted with: the id of the row it belongs to, so one customer's text never opens for another.")
+            }), &["value", "key"]), "The node's connection handle to a secret kept in a row, one per customer (ADR 0068). The host opens it right before the call, over the fields connect binds, and the run never holds it."),
             "if": string("Runs the step only when this condition holds (${a.b} == 1, &&, ||, !); otherwise it is skipped."),
             "each": string("Runs the step once for every item of this list (${request.body.items}), each reading ${item}; the output is the list of outputs."),
             "concurrency": { "type": "integer", "minimum": 0, "description": "With each: how many items run at once." },

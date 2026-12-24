@@ -61,6 +61,7 @@ fn consumer() -> Workflow {
             node: "noop@1".to_owned(),
             inputs: OrderedInputs::new(),
             connect: BTreeMap::new(),
+            sealed: BTreeMap::new(),
             condition: None,
             each: None,
             concurrency: None,

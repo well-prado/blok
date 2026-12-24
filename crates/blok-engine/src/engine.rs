@@ -2483,6 +2483,7 @@ impl Engine {
             idempotency_key,
             runtime_kind: parent_options.runtime_kind.clone(),
             connect: step.connect.clone(),
+            sealed: crate::sealed::render(step, scope, wf_id)?,
             auth: parent_options.auth.clone(),
             plan: parent_options.plan.clone(),
             fence: parent_options.fence.clone(),
