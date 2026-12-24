@@ -40,7 +40,8 @@ workflow against:
 - **Errors**: every business error the handler may throw; a route maps each to an HTTP status.
   Errors that mean nothing was done (an outage, a rate limit) go in `"retryable"` too. A node that sends only on
   its first start (`ctx.stepStarts` 1) also lists in `"nothingDone"` those that mean the call never acted, so
-  that a refused start is not counted and the retry sends.
+  that a refused start is not counted and the retry sends. A retryable error may say how long the service
+  asked to wait (`err.retryAfterMs`, a 429's `Retry-After`): the run tries again only after it.
   A step that fails rolls back what it wrote; errors after which the write must stay (a
   counted login try) go in `"keepsWrites"`.
 - **Connections**: secrets reach a handler as `ctx.connections.<handle>`, bound with

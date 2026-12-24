@@ -132,6 +132,20 @@ async fn a_closed_port_never_left_and_a_slow_answer_is_lost() {
     assert!(matches!(lost, Err(HttpFault::Lost(_))), "{lost:?}");
 }
 
+/// BLOK-263: the first receiver answered with a redirect, so it had the request; a next hop that
+/// does not connect is not "never left", or a POST the receiver took would be sent again.
+#[tokio::test]
+async fn a_hop_that_fails_after_a_redirect_is_lost_not_unsent() {
+    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = closed.local_addr().unwrap().port();
+    drop(closed);
+    let base = serve().await;
+    let mut bounced = call(format!("{base}/bounce"), 2_000);
+    bounced.query = vec![("to".to_owned(), format!("http://127.0.0.1:{port}/"))];
+    let lost = ReqwestHttpClient::new().send(bounced).await;
+    assert!(matches!(lost, Err(HttpFault::Lost(_))), "{lost:?}");
+}
+
 #[tokio::test]
 async fn a_guarded_client_only_reaches_the_projects_own_services_inside_its_network() {
     let base = serve().await;

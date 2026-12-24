@@ -285,9 +285,7 @@ impl QueueWorker {
         // run's own attempts (ADR 0022), so a claim that only waited above never uses one up.
         if error.code == CODE_RUN_RETRYING || (error.retryable && item.attempts < self.max_attempts)
         {
-            self.dispatch
-                .release_claim(&item.id, &self.worker_id)
-                .await?;
+            self.give_back(&item, &error).await?;
             return Ok(QueueJobOutcome::Retried {
                 job_id: item.id,
                 error,
@@ -298,6 +296,24 @@ impl QueueWorker {
             job_id: item.id,
             error,
         })
+    }
+
+    /// Gives the job back for its next try: at once, or after the wait its error asked for (a
+    /// 429's Retry-After, a spent budget), so the tries are not spent while the service still
+    /// refuses (BLOK-262).
+    async fn give_back(&self, item: &DispatchItem, error: &BlokError) -> Result<(), BlokError> {
+        let Some(wait) = error.retry_after_ms() else {
+            self.dispatch
+                .release_claim(&item.id, &self.worker_id)
+                .await?;
+            return Ok(());
+        };
+        let at = self.clock.now_ms().saturating_add(wait.min(MAX_WAIT_MS));
+        let detail = serde_json::json!({ "code": error.code, "message": error.message });
+        self.dispatch
+            .retry_later(&item.id, &self.worker_id, at, &detail)
+            .await?;
+        Ok(())
     }
 
     /// Queue model 2: a retryable error with attempts left waits for its backoff; any other
@@ -311,7 +327,10 @@ impl QueueWorker {
         let detail = serde_json::json!({ "code": error.code, "message": error.message });
         let max = item.max_attempts.unwrap_or(self.max_attempts).max(1);
         if error.retryable && item.attempts < max {
-            let at = now.saturating_add(backoff_ms(item.attempts));
+            let wait = error
+                .retry_after_ms()
+                .map_or(0, |wait| wait.min(MAX_WAIT_MS));
+            let at = now.saturating_add(backoff_ms(item.attempts).max(wait));
             self.dispatch
                 .retry_later(&item.id, &self.worker_id, at, &detail)
                 .await?;
@@ -351,6 +370,9 @@ impl Drop for HeldJob<'_> {
         self.0.holding().remove(&self.1);
     }
 }
+
+/// The longest a job waits because its error asked it to: a day.
+const MAX_WAIT_MS: u64 = 86_400_000;
 
 /// `min(2^attempt × 1 s, 5 min)`, times a random half to whole so retries of one outage spread.
 fn backoff_ms(attempt: u32) -> u64 {
@@ -430,6 +452,32 @@ mod tests {
         let early = store.claim_next("q", "w2", LEASE_MS, 2_000).await.unwrap();
         assert!(early.is_none(), "the claim holds until it runs out");
         let back = store.claim_next("q", "w2", LEASE_MS, 31_000).await.unwrap();
+        assert_eq!(back.map(|j| j.id).as_deref(), Some("job_1"));
+    }
+
+    /// BLOK-262: a job whose run was released after a 429 that asked to wait is not handed out
+    /// again before that, so its tries are not spent while the service still refuses.
+    #[tokio::test]
+    async fn a_job_refused_with_a_wait_comes_back_after_it() {
+        let store = Arc::new(MemoryStore::new());
+        let (worker, item) = claimed(&store).await;
+        let error = BlokError::new(CODE_RUN_RETRYING, "busy", "engine", ErrorCategory::Conflict)
+            .with_details(json!({ "runId": "job:job_1", "cause": "rate_limited" }))
+            .with_retry_after_ms(120_000);
+        let outcome = worker.settle(item, Err(error)).await.unwrap();
+        assert!(
+            matches!(outcome, QueueJobOutcome::Retried { .. }),
+            "{outcome:?}"
+        );
+        let early = store
+            .claim_next("q", "w1", LEASE_MS, 120_999)
+            .await
+            .unwrap();
+        assert!(early.is_none(), "not before the wait is over");
+        let back = store
+            .claim_next("q", "w1", LEASE_MS, 121_000)
+            .await
+            .unwrap();
         assert_eq!(back.map(|j| j.id).as_deref(), Some("job_1"));
     }
 

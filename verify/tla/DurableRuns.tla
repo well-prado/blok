@@ -15,7 +15,8 @@
 (*  - the handler runs with ctx.stepStarts = earlier starts + 1;           *)
 (*  - a handler that ends with an error its contract lists in nothingDone  *)
 (*    (a 429) sent nothing: its fenced `failed` event settles the start,   *)
-(*    which later counts leave out (BLOK-259);                             *)
+(*    which later counts leave out (BLOK-259); so does the `not_run` of a  *)
+(*    start the host stopped before the handler was called (BLOK-261);     *)
 (*  - save_step is fenced and first-write-wins.                            *)
 (*                                                                         *)
 (* FencedStart = TRUE models the fence check and the insert as one atomic  *)
@@ -135,7 +136,9 @@ Fail(w) ==
     /\ IF Mutation = "settle_any" THEN Settle(w) ELSE UNCHANGED settled
     /\ UNCHANGED <<gen, held, seen, starts, effects, stored>>
 
-\* The service refuses the call (a 429) and the handler raises a code in nothingDone: no effect.
+\* The start ends before any effect, and a fenced event says so: the service refuses the call (a
+\* 429) and the handler raises a code in nothingDone (`failed`), or the host stops the step before
+\* it calls the handler, as a spent budget does (`not_run`, BLOK-261).
 Refused(w) ==
     /\ pc[w] = "started"
     /\ pc' = [pc EXCEPT ![w] = "ran"]

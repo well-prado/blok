@@ -17,11 +17,27 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   only when `ctx.stepStarts` is 1, and a refused call counted as a start, so a durable run gave up on a send that never
   happened. The contract's new `"nothingDone": ["rate_limited"]` names the errors that mean the call never acted: a start
   that ended with one is not counted. `http/request@1` does it for `http_busy` and `http_unreachable`.
+- **A call the app's own budget refused is sent on the retry (BLOK-261).** When blok.json `budgets` (or any refusal by
+  the host before the handler runs) stopped a step, the start still counted, so `http/request@1` answered `http_lost`
+  and a node without `nothingDone` answered `maybe_sent`, with nothing sent. A start whose handler was never called
+  is not counted (run event `not_run`), whatever the contract lists.
+- **A retry waits what the service asked (BLOK-262).** A durable run retried after about 1, 2, 4 and 8 s and gave up
+  in half a minute, while a 429 asked for a minute and a spent budget for hours. An error can carry `retryAfterMs`:
+  the budget sets it, `http/request@1` reads a 429's `Retry-After`, and a JavaScript or Python handler sets
+  `err.retryAfterMs` (`err.retry_after_ms`) on the retryable error it throws. The run, the queue job or the stream
+  record tries again only after it (up to a day).
+- **`http/request@1` no longer takes two unsure answers for "nothing was done" (BLOK-263).** A 408 to a POST without
+  `idempotencyHeader` is `http_lost` (some services answer it after starting the work), and so is a redirect whose
+  next hop does not connect, or too many redirects: the first receiver had the request. Before, both let the POST
+  go out again.
 
 ### Upgrade
 
 - A node of yours that checks `ctx.stepStarts` keeps counting every start until its contract lists `nothingDone`. List only
   errors that mean nothing was sent on every path that raises them, never one a second call of the same handler can raise.
+- A node of yours that gets a 429 can pass the service's wait on: `throw Object.assign(new Error(..), { code:
+  "rate_limited", retryAfterMs })`. Without it the run retries on its own backoff, as before.
+- A workflow that mapped `http_busy` for a 408 on a POST without `idempotencyHeader` now gets `http_lost` there.
 
 ## [3.0.0-beta.25] — 2026-12-24
 

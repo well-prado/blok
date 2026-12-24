@@ -30,7 +30,10 @@ separately deployed services.
   this step only, in its run and this one included: a step first reached on a retried run sees 1,
   and a start that may have reached the outside world (a crash or timeout after it began) makes
   every later one 2 or more. A start that ended with an error the contract lists in
-  `"nothingDone"` is not counted (ADR 0022, BLOK-259). A handler passes `stepKey` to an outside service as the idempotency
+  `"nothingDone"` is not counted (ADR 0022, BLOK-259), nor is one the host stopped before it called the
+  handler (a spent budget, BLOK-261). A JavaScript or Python handler may set `retryAfterMs` (Python
+  `retry_after_ms`) on a retryable error it throws: the worker sends it in the error frame
+  (`"retryAfterMs"`), and the run does not try again before it (BLOK-262). A handler passes `stepKey` to an outside service as the idempotency
   key of an effect, and sends an effect whose receiver takes no such key only when `stepStarts` is
   1. The engine reads the count from the run's `started` events only once the run is past its
   first generation, so a first run pays no read for it. `now` is the time in unix ms: the instant a

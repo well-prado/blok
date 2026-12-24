@@ -413,10 +413,12 @@ impl RunJournal for DeferredJournal {
         fence: &Fence,
         error: &str,
         updated_at_ms: u64,
+        not_before_ms: Option<u64>,
     ) -> Result<(), BlokError> {
         self.flush(fence).await?;
         retried(&fence.run_id, self.patience, || {
-            self.inner.release_run(fence, error, updated_at_ms)
+            self.inner
+                .release_run(fence, error, updated_at_ms, not_before_ms)
         })
         .await
     }

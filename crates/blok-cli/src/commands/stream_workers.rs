@@ -183,7 +183,9 @@ async fn consume(
                     ..
                 }) => {
                     log_failure(&worker, (partition, offset, attempts), &error);
-                    let wait = Duration::from_millis(retry_after_ms(attempts));
+                    // At least what the error asked to wait (a 429's Retry-After), up to a day.
+                    let asked = error.retry_after_ms().unwrap_or(0).min(86_400_000);
+                    let wait = Duration::from_millis(retry_after_ms(attempts).max(asked));
                     retry_at = Some(Instant::now() + wait);
                     pause = wait.min(period);
                 }

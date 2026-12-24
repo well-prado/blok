@@ -45,7 +45,7 @@ pub use kv::{
 };
 pub use layers::{
     ConnectionInjectionLayer, IdempotencyLayer, JournalLayer, Next, RetryTimeoutLayer, SpanLayer,
-    SqlCapabilityLayer, StepCall, StepLayer, StepOutcome, ValidationLayer,
+    SqlCapabilityLayer, StepCall, StepFailure, StepLayer, StepOutcome, ValidationLayer,
 };
 pub use nodes::contracts as system_contracts;
 pub use nodes::system_node_tests;
