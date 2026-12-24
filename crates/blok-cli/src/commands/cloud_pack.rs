@@ -23,8 +23,13 @@ pub fn macos_junk(rel: &str) -> bool {
     name == ".DS_Store" || name.starts_with("._")
 }
 
-/// The gzipped tar of `files` (paths relative to `dir`, `/`-separated), skipping macOS junk.
-pub fn tar_gz(dir: &Path, files: &[String]) -> Result<Vec<u8>, BlokError> {
+/// The gzipped tar of `files` (paths relative to `dir`, `/`-separated), skipping macOS junk, with
+/// one `extra` file (its path and text) that is not in the folder.
+pub fn tar_gz(
+    dir: &Path,
+    files: &[String],
+    extra: Option<(&str, &str)>,
+) -> Result<Vec<u8>, BlokError> {
     let mut gz = GzEncoder::new(Vec::new(), Compression::default());
     for rel in files.iter().filter(|f| !macos_junk(f)) {
         let path = dir.join(rel);
@@ -32,6 +37,12 @@ pub fn tar_gz(dir: &Path, files: &[String]) -> Result<Vec<u8>, BlokError> {
         let mode = file_mode(&path);
         let mut out = Vec::with_capacity(data.len() + 3 * BLOCK);
         append_entry(&mut out, rel, mode, &data);
+        gz.write_all(&out)
+            .map_err(|e| cli_io("pack the project", &e))?;
+    }
+    if let Some((rel, text)) = extra {
+        let mut out = Vec::new();
+        append_entry(&mut out, rel, 0o644, text.as_bytes());
         gz.write_all(&out)
             .map_err(|e| cli_io("pack the project", &e))?;
     }
@@ -143,7 +154,11 @@ mod tests {
             std::fs::write(&path, format!("body of {f}"))?;
         }
         let list: Vec<String> = files.iter().map(|f| (*f).to_owned()).collect();
-        let bytes = tar_gz(&dir, &list)?;
+        let bytes = tar_gz(
+            &dir,
+            &list,
+            Some(("client/.env.production.local", "VITE_A='1'\n")),
+        )?;
         let mut raw = Vec::new();
         std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&bytes[..]), &mut raw)?;
         let text = String::from_utf8_lossy(&raw);
@@ -170,7 +185,11 @@ mod tests {
             .map(ToOwned::to_owned)
             .collect();
         names.sort();
-        let mut want = vec!["Dockerfile".to_owned(), long.clone()];
+        let mut want = vec![
+            "Dockerfile".to_owned(),
+            "client/.env.production.local".to_owned(),
+            long.clone(),
+        ];
         want.sort();
         assert_eq!(names, want);
         let x = Command::new("tar")

@@ -7,6 +7,7 @@ pub mod blueprint_resources;
 pub mod build;
 pub mod catalog;
 pub mod client;
+mod client_env;
 pub mod cloud;
 pub mod cloud_api;
 pub mod cloud_bootstrap;

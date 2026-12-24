@@ -661,6 +661,32 @@ fn link_body(project_dir: &Path, opts: &ApiDeploy<'_>) -> Value {
     body
 }
 
+/// The `VITE_*` variables this deploy will have, as the file the page app's build reads (CLOUD-315).
+async fn client_file(
+    project_dir: &Path,
+    api: &mut Api,
+    project_id: &str,
+    sent: &[(String, String)],
+) -> Result<Option<String>, BlokError> {
+    if !super::client::has_client(project_dir) {
+        return Ok(None);
+    }
+    let settings = api
+        .get(
+            &format!("/v1/projects/{project_id}/settings"),
+            "read the project's variables",
+        )
+        .await?;
+    let (mut vars, secrets) = super::client_env::next_deploy(&settings);
+    vars.extend(sent.iter().cloned());
+    for key in secrets.iter().filter(|k| k.starts_with("VITE_")) {
+        eprintln!(
+            "blok cloud: {key} is a secret, so the page's build does not get it: everyone who opens the app could read it"
+        );
+    }
+    super::client_env::vite_file(&vars)
+}
+
 /// Packs and uploads the folder; the deploy request with its sealed connections.
 async fn deploy_body(
     project_dir: &Path,
@@ -668,7 +694,8 @@ async fn deploy_body(
     project_id: &str,
     opts: &ApiDeploy<'_>,
 ) -> Result<Value, BlokError> {
-    let (bytes, count) = pack_context(project_dir)?;
+    let client = client_file(project_dir, api, project_id, opts.env).await?;
+    let (bytes, count) = pack_context(project_dir, client.as_deref())?;
     eprintln!(
         "blok cloud: uploading {count} files ({} KiB)",
         bytes.len() / 1024
@@ -995,13 +1022,17 @@ fn walk(root: &Path, dir: &Path) -> Result<Vec<String>, BlokError> {
 }
 
 /// The project folder as a `.tar.gz` (written in Rust: no `AppleDouble` files, no xattrs), and
-/// how many files it holds.
-pub fn pack_context(dir: &Path) -> Result<(Vec<u8>, usize), BlokError> {
+/// how many files it holds; `client` is the text of the client's own variables, if it has some.
+pub fn pack_context(dir: &Path, client: Option<&str>) -> Result<(Vec<u8>, usize), BlokError> {
     let files = context_files(dir)?;
     if !files.iter().any(|f| f == "Dockerfile") {
         return Err(cloud_error("the project has no Dockerfile to build"));
     }
-    let bytes = crate::commands::cloud_pack::tar_gz(dir, &files)?;
+    let bytes = crate::commands::cloud_pack::tar_gz(
+        dir,
+        &files,
+        client.map(|text| (super::client_env::FILE, text)),
+    )?;
     Ok((bytes, files.len()))
 }
 

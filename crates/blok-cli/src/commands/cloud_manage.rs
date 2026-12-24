@@ -486,26 +486,7 @@ async fn pull(
     let settings = api
         .get(&format!("/v1/projects/{id}/settings"), "read the settings")
         .await?;
-    let mut all: BTreeMap<String, &Value> = BTreeMap::new();
-    let staged = items(&settings["pending"], "env");
-    for e in items(&settings, "env").iter().chain(staged) {
-        if e["remove"] == true {
-            all.remove(&text(e, "key"));
-        } else {
-            all.insert(text(e, "key"), e);
-        }
-    }
-    let (secrets, plain): (Vec<_>, Vec<_>) = all.iter().partition(|(_, e)| e["kind"] == "secret");
-    let secrets: Vec<&String> = secrets.into_iter().map(|(k, _)| k).collect();
-    let values: BTreeMap<String, String> = plain
-        .into_iter()
-        .map(|(k, e)| {
-            (
-                k.clone(),
-                e["value"].as_str().unwrap_or_default().to_owned(),
-            )
-        })
-        .collect();
+    let (values, secrets) = super::client_env::next_deploy(&settings);
     super::local_env::write(dir, file, &values)?;
     let done =
         json!({ "file": file, "written": values.keys().collect::<Vec<_>>(), "secrets": secrets });
@@ -518,7 +499,7 @@ fn describe_pull(
     dir: &Path,
     file: &Path,
     values: &BTreeMap<String, String>,
-    secrets: &[&String],
+    secrets: &[String],
 ) -> String {
     let mut out = format!(
         "Wrote {} variable(s) to {}.\n",
@@ -526,11 +507,10 @@ fn describe_pull(
         file.display()
     );
     if !secrets.is_empty() {
-        let names: Vec<&str> = secrets.iter().map(|s| s.as_str()).collect();
         let _ = writeln!(
             out,
             "Secrets are not downloaded: {}. Give them a value of your own if the app needs one here.",
-            names.join(", ")
+            secrets.join(", ")
         );
     }
     if let Ok(project) = crate::project::BlokProjectConfig::load(dir) {

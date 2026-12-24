@@ -17,6 +17,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   staged changes included, keeps the lines you wrote there and adds the file to `.gitignore`; `--env staging` takes another
   environment's. Secrets are named, never downloaded. `blokctl dev` reads the file for what `${env.*}` may use (`BLOK_PUBLIC_*`
   and blok.json `"env"`) when the process does not set it; `serve`, `check` and `test` never do.
+- **The page app's build gets the project's `VITE_*` variables (CLOUD-315).** `blokctl cloud deploy` sends the plain ones
+  this deploy will have as `client/.env.production.local`, which Vite reads by itself. A secret never goes, and a line says so.
 
 ## [3.0.0-beta.29] — 2026-12-24
 
