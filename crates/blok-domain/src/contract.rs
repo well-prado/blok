@@ -315,6 +315,10 @@ pub struct AuthPolicy {
     /// before `rateLimit` and `idempotency`; an error it declares answers 401 with no run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify: Option<String>,
+    /// The rule of blok.json `access` the caller must pass (ADR 0060). Loading the project turns
+    /// it into the workflow's first step and empties this; the checker refuses one still here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<String>,
 }
 
 /// Execution telemetry span emitted for every node or workflow call (`PATTERN.md` step 8).

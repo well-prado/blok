@@ -66,6 +66,12 @@ are stopped with `sign_in_loop`.
     request a journaled run. A route whose only change is one `db` step, or one `transaction` block, runs
     without the journal by itself ([ADR 0059](../architecture/adr-0059-fast-runs-chosen-by-the-engine.md)).
 
+### Access
+
+15. **Who may use a route is a named rule**, in `blok.json` `access`, and the route picks it in
+    `auth.access` ([ADR 0060](../architecture/adr-0060-access-rules-on-the-route.md)). The check is
+    not a step copied into each workflow, and a route that names no rule does not load.
+
 ### How these map to SOLID
 
 | Principle | Where BLOK puts it |

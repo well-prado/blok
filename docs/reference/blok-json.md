@@ -13,6 +13,11 @@ The project's manifest at its root: its name, the BLOK release it is on, its run
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `$schema` | string |  | The schema this file follows, for editors: the published URL of this schema or a path to a copy (a workflow uses .blok/project-workflow.schema.json, which blokctl writes). BLOK ignores the value. |
+| `access` | map of object |  | Who may use a route, by name (ADR 0060): { "project": { "node": "teams/access@1", "inputs": { "userId": "${auth.subject}" } }, "own": { "open": "Reads only the caller's own rows." } }. A route picks one in auth.access; with any rule here, a route that names none does not load. |
+| `access.<key>.allow` | string |  | The condition over the node's answer that lets the caller in (${access.rows.0.admin} == true); otherwise the run fails with forbidden (403 unless mapped). Without it, a node that answers lets the caller in and one that fails refuses. |
+| `access.<key>.inputs` | object |  | The node's input, as in a step: ${} templates over the request and auth. |
+| `access.<key>.node` | string |  | The node that decides: it only reads (db.read, db.touch, kv.read, http.read, network.read) and fails with one of its errors when the caller may not go on, unless allow reads its answer. |
+| `access.<key>.open` | string |  | Instead of node: the reason the routes that name this rule need no check here (they read only the caller's own rows, they are public). |
 | `blok` | string |  | The BLOK release the project was created or last upgraded with (3.x.y); blokctl upgrade reads it to show the notes of every release since, and writes it. Pattern: `^3\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`. |
 | `budgets` | map of object |  | Calls all replicas together may make with a connection, by the name steps bind it with: { "asaas": { "limit": 25000, "per": "12h" } }. A call over it is not made: the step fails with the retryable rate_limited (503 over http). |
 | `budgets.<key>.limit` | integer | yes | Calls allowed per window. |

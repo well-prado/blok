@@ -270,6 +270,10 @@ pub struct BlokProjectConfig {
     /// rooms that reach every replica (BLOK-137) and who may use them (BLOK-233).
     #[serde(default, skip_serializing_if = "ProjectRealtimeConfig::is_empty")]
     pub realtime: ProjectRealtimeConfig,
+    /// Who may use a route, by name (ADR 0060); a route picks one in `auth.access`. With any rule,
+    /// a route that names none does not load.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub access: BTreeMap<String, blok_domain::AccessRule>,
     /// `"edge"`: `blokctl serve` listens on :443 and :80 in front of the app (P1-7), kept as
     /// written; `commands::edge::config::ProjectEdge` reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -559,10 +563,75 @@ pub fn load_project_units(project_dir: &Path) -> Result<LoadedProject, BlokError
     }
 
     loaded.interfaces = load_interfaces(project_dir)?;
+    check_access_rules(project_dir, &loaded.contracts)?;
     load_workflows(project_dir, &mut loaded)?;
     loaded.queries = load_queries(project_dir)?;
     loaded.templates = load_named_files(&project_dir.join("templates"), "")?;
     Ok(loaded)
+}
+
+/// blok.json's access rules, read on their own: a config that lacks something else still loads its
+/// workflows (with no defaults), and must not lose its rules without a word. None without a file.
+fn read_access_rules(
+    project_dir: &Path,
+) -> Result<BTreeMap<String, blok_domain::AccessRule>, BlokError> {
+    #[derive(Deserialize)]
+    struct Rules {
+        #[serde(default)]
+        access: BTreeMap<String, blok_domain::AccessRule>,
+    }
+    let path = project_dir.join("blok.json");
+    if !path.exists() {
+        return Ok(BTreeMap::new());
+    }
+    let raw = std::fs::read_to_string(&path).map_err(|e| cli_io("read blok.json", &e))?;
+    let rules: Rules = serde_json::from_str(&raw).map_err(|e| {
+        BlokError::new(
+            CODE_ACCESS,
+            format!("Invalid blok.json: {e}"),
+            "cli.project",
+            ErrorCategory::Configuration,
+        )
+    })?;
+    Ok(rules.access)
+}
+
+/// Each access rule of blok.json is a node of the project that only reads, or a reason (ADR 0060).
+fn check_access_rules(
+    project_dir: &Path,
+    contracts: &BTreeMap<String, NodeContract>,
+) -> Result<(), BlokError> {
+    let rules = read_access_rules(project_dir)?;
+    if rules.is_empty() {
+        return Ok(());
+    }
+    let contracts = with_system_contracts(contracts);
+    let problems: Vec<String> = rules
+        .iter()
+        .filter_map(|(name, rule)| {
+            let why = match rule.step() {
+                Err(why) => why.to_owned(),
+                Ok(None) => return None,
+                Ok(Some(step)) => {
+                    let why = contracts.get(&step.node).map_or_else(
+                        || Some("is not a known node".to_owned()),
+                        |c| blok_domain::unfit_access_rule(&blok_domain::NodeShape::from(c)),
+                    )?;
+                    format!("node \"{}\" {why}", step.node)
+                }
+            };
+            Some(format!("blok.json access \"{name}\": {why}."))
+        })
+        .collect();
+    if problems.is_empty() {
+        return Ok(());
+    }
+    Err(BlokError::new(
+        CODE_ACCESS,
+        problems.join("\n"),
+        "cli.project",
+        ErrorCategory::Configuration,
+    ))
 }
 
 /// The core's family interfaces, with the project's own `interfaces/**/*.json` on top.
@@ -705,6 +774,7 @@ fn load_named_files(root: &Path, suffix: &str) -> Result<BTreeMap<String, String
 fn load_workflows(project_dir: &Path, loaded: &mut LoadedProject) -> Result<(), BlokError> {
     let mut reader = WorkflowReader::new(project_dir, loaded.contracts.keys());
     let mut pending = workflow_files(project_dir)?;
+    let mut refused: Vec<String> = Vec::new();
     // A workflow file that names one not loaded yet waits for the next round; a round that
     // loads nothing leaves only real errors (an unknown path, or workflows that name each other).
     loop {
@@ -715,6 +785,11 @@ fn load_workflows(project_dir: &Path, loaded: &mut LoadedProject) -> Result<(), 
             let (id, wf) = match reader.read(&path) {
                 Ok(Some(found)) => found,
                 Ok(None) => continue,
+                // Every route without a rule is named at once, not one per run.
+                Err(err) if err.code == CODE_ACCESS => {
+                    refused.push(err.message);
+                    continue;
+                }
                 Err(err) if path.extension().is_none_or(|e| e != "json") => {
                     errors.push(err);
                     waiting.push(path);
@@ -733,12 +808,13 @@ fn load_workflows(project_dir: &Path, loaded: &mut LoadedProject) -> Result<(), 
         }
         if errors.is_empty() || loaded.workflows.len() == before {
             loaded.workflow_reader = reader;
-            if errors.is_empty() {
+            if errors.is_empty() && refused.is_empty() {
                 return Ok(());
             }
             let message = errors
                 .iter()
                 .map(|e| e.message.as_str())
+                .chain(refused.iter().map(String::as_str))
                 .collect::<Vec<_>>();
             return Err(BlokError::invalid_input(message.join("\n"), "cli.project"));
         }
@@ -765,6 +841,9 @@ pub(crate) fn is_workflow_test_file(path: &Path) -> bool {
     path.to_string_lossy().ends_with(".test.json")
 }
 
+/// A route whose access rule is missing or does not run (ADR 0060).
+const CODE_ACCESS: &str = "access_rule";
+
 /// Reads one workflow file with what `blok.json` adds to it (providers, default headers and
 /// HTTP errors, shared page props), as [`load_project_units`] does for each.
 #[derive(Debug, Clone, Default)]
@@ -776,6 +855,10 @@ pub struct WorkflowReader {
     defaults: ProjectDefaultsConfig,
     shared: BTreeMap<String, String>,
     providers: BTreeMap<String, String>,
+    access: BTreeMap<String, blok_domain::AccessRule>,
+    /// Why blok.json's access rules do not read, when they are there and do not: no workflow loads
+    /// without knowing them.
+    unread_access: Option<BlokError>,
 }
 
 impl WorkflowReader {
@@ -785,6 +868,10 @@ impl WorkflowReader {
         let (defaults, shared, providers) = config
             .map(|p| (p.defaults, p.inertia.share, p.providers))
             .unwrap_or_default();
+        let (access, unread_access) = match read_access_rules(project_dir) {
+            Ok(rules) => (rules, None),
+            Err(err) => (BTreeMap::new(), Some(err)),
+        };
         // A node's Rust path and TypeScript path never collide. shortcut: two ids with the same
         // path (`a/b-c@1`, `a/b_c@1`): the later one wins.
         let node_paths = contract_ids
@@ -801,6 +888,8 @@ impl WorkflowReader {
             defaults,
             shared,
             providers,
+            access,
+            unread_access,
         }
     }
 
@@ -822,8 +911,20 @@ impl WorkflowReader {
         else {
             return Ok(None);
         };
-        blok_domain::resolve_providers(&mut wf, &self.providers);
+        if let Some(err) = &self.unread_access {
+            return Err(err.clone());
+        }
         self.apply_defaults(&mut wf);
+        blok_domain::apply_access(&mut wf, &self.access).map_err(|why| {
+            let message = format!("{}: {why}", path.display());
+            BlokError::new(
+                CODE_ACCESS,
+                message,
+                "cli.project",
+                ErrorCategory::Configuration,
+            )
+        })?;
+        blok_domain::resolve_providers(&mut wf, &self.providers);
         let wf_root = self.project_dir.join("workflows");
         let id =
             given_id.unwrap_or_else(|| workflow_id(&workflow_key_from_path(&wf_root, path), &wf));
