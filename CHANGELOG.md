@@ -11,6 +11,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.30] — 2026-12-24
+
+A client can keep one request open and talk both ways over it, a sign-in node reads the headers it needs, `@blok/auth` keeps
+each tenant's users apart, and an app that wakes from a freeze keeps the runs it had under way. No host migration.
+
 ### Added
 
 - **Requests that talk both ways (BLOK-319, ADR 0067).** `"frames": { "run": "workflows/chats/take@1", "prefix": { "bytes": 3 },
@@ -2667,7 +2672,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.29...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.30...HEAD
+[3.0.0-beta.30]: https://github.com/well-prado/blok/compare/v3.0.0-beta.29...v3.0.0-beta.30
 [3.0.0-beta.29]: https://github.com/well-prado/blok/compare/v3.0.0-beta.28...v3.0.0-beta.29
 [3.0.0-beta.28]: https://github.com/well-prado/blok/compare/v3.0.0-beta.27...v3.0.0-beta.28
 [3.0.0-beta.27]: https://github.com/well-prado/blok/compare/v3.0.0-beta.26...v3.0.0-beta.27
