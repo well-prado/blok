@@ -2443,7 +2443,7 @@
                         },
                         {
                           "additionalProperties": false,
-                          "description": "The node and the connections it reads its secrets from.",
+                          "description": "The node, the connections it reads its secrets from and the headers it reads.",
                           "properties": {
                             "connect": {
                               "additionalProperties": {
@@ -2451,6 +2451,13 @@
                               },
                               "description": "The node's connection handles to the project's connections, as a step's connect.",
                               "type": "object"
+                            },
+                            "headers": {
+                              "description": "Request headers the node gets beside the credential, as { credential, headers }, by lowercase name; one the request does not carry is absent.",
+                              "items": {
+                                "type": "string"
+                              },
+                              "type": "array"
                             },
                             "node": {
                               "description": "The node's id.",
@@ -2463,7 +2470,7 @@
                           "type": "object"
                         }
                       ],
-                      "description": "A node that checks the app's own credentials (API keys): called with { credential }, the request's Bearer token, when the host's sign-in does not know it. Its output { subject, tenantId?, roles?, scopes?, claims? } is ${auth}, and rateLimit and idempotency count by that subject; an error it declares answers 401 before any run. Its effects may only read (db.read, db.touch, kv.read, http.read, network.read). One that reads a secret is { \"node\": \"keys/verify@1\", \"connect\": { \"key\": \"signing\" } }."
+                      "description": "A node that checks the app's own credentials (API keys): called with { credential }, the request's Bearer token, when the host's sign-in does not know it. Its output { subject, tenantId?, roles?, scopes?, claims? } is ${auth}, and rateLimit and idempotency count by that subject; an error it declares answers 401 before any run. Its effects may only read (db.read, db.touch, kv.read, http.read, network.read). One that reads a secret is { \"node\": \"keys/verify@1\", \"connect\": { \"key\": \"signing\" } }. When the caller is known only with more of the request (the project it names in a header), add \"headers\": [\"x-project\"]. errorBody gives an error of the node a status of its own."
                     }
                   },
                   "type": "object"
@@ -2817,7 +2824,7 @@
                         },
                         {
                           "additionalProperties": false,
-                          "description": "The node and the connections it reads its secrets from.",
+                          "description": "The node, the connections it reads its secrets from and the headers it reads.",
                           "properties": {
                             "connect": {
                               "additionalProperties": {
@@ -2825,6 +2832,13 @@
                               },
                               "description": "The node's connection handles to the project's connections, as a step's connect.",
                               "type": "object"
+                            },
+                            "headers": {
+                              "description": "Request headers the node gets beside the credential, as { credential, headers }, by lowercase name; one the request does not carry is absent.",
+                              "items": {
+                                "type": "string"
+                              },
+                              "type": "array"
                             },
                             "node": {
                               "description": "The node's id.",
@@ -2837,7 +2851,7 @@
                           "type": "object"
                         }
                       ],
-                      "description": "A node that checks the app's own credentials (API keys): called with { credential }, the request's Bearer token, when the host's sign-in does not know it. Its output { subject, tenantId?, roles?, scopes?, claims? } is ${auth}, and rateLimit and idempotency count by that subject; an error it declares answers 401 before any run. Its effects may only read (db.read, db.touch, kv.read, http.read, network.read). One that reads a secret is { \"node\": \"keys/verify@1\", \"connect\": { \"key\": \"signing\" } }."
+                      "description": "A node that checks the app's own credentials (API keys): called with { credential }, the request's Bearer token, when the host's sign-in does not know it. Its output { subject, tenantId?, roles?, scopes?, claims? } is ${auth}, and rateLimit and idempotency count by that subject; an error it declares answers 401 before any run. Its effects may only read (db.read, db.touch, kv.read, http.read, network.read). One that reads a secret is { \"node\": \"keys/verify@1\", \"connect\": { \"key\": \"signing\" } }. When the caller is known only with more of the request (the project it names in a header), add \"headers\": [\"x-project\"]. errorBody gives an error of the node a status of its own."
                     }
                   },
                   "type": "object"

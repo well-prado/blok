@@ -175,6 +175,12 @@ A program that calls your app has a key, not a session. Write a node that looks 
   `header`, and on a request that does not carry it, the key is the Bearer token.
 - BLOK hides that header's value from logs, Studio and stored runs. A step that reads it after a retry or a `wait` gets
   `"[REDACTED]"`.
+- When the key says who calls and a header says for which project, name that header too:
+  `"verify": { "node": "keys/verify@1", "headers": ["x-project"] }`. The node then gets
+  `{ "credential": "..", "headers": { "x-project": ".." } }` (lowercase names; one the request does not carry is absent), so
+  the subject it returns, and with it `access`, `rateLimit` and `idempotency`, can be the project's.
+- An error of the node answers another status when the route's `errorBody` says so:
+  `"errorBody": { "codes": { "project_required": { "status": 400 }, "project_not_found": { "status": 404 } } }`.
 
 ## Tokens in development and production
 
