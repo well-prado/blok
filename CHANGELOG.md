@@ -11,6 +11,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **An `auth.verify` node reads the headers its trigger names (BLOK-316).** `"verify": { "node": "keys/verify@1", "headers":
+  ["x-project"] }` on an http route or MCP tool gives it `{ credential, headers }`, when the key says who calls and a header for
+  which project. The caller it returns is then the project's, for `access`, `rateLimit` and `idempotency` too. `errorBody.codes`
+  gives one of its errors another status than 401. Guide: [Sign-in](docs/guides/auth.md#callers-with-an-api-key).
+- blok.json `realtime.socketio.namespaces.<name>.maxChannels`: how many channels one Socket.IO connection may join there, 1,000
+  unless set (BLOK-315). It is counted per namespace; it was one count for the whole connection.
+
 ## [3.0.0-beta.29] — 2026-12-24
 
 Traces, logs and metrics of outside services come in as OpenTelemetry sends them, an API key may have a header of its own, and the
