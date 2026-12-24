@@ -375,6 +375,9 @@ pub enum RunEventKind {
     DeadlineMissed,
     /// A step that missed its deadline finished after all.
     DeadlineResolved,
+    /// The host refused the step before its handler was called (a spent budget, a connection
+    /// that is missing): this generation's `started` is not a start (BLOK-261). Detail: the code.
+    NotRun,
 }
 
 impl RunEventKind {
@@ -388,6 +391,7 @@ impl RunEventKind {
             Self::UndoFailed => "undo_failed",
             Self::DeadlineMissed => "deadline_missed",
             Self::DeadlineResolved => "deadline_resolved",
+            Self::NotRun => "not_run",
         }
     }
 
@@ -401,6 +405,7 @@ impl RunEventKind {
             "undo_failed" => Self::UndoFailed,
             "deadline_missed" => Self::DeadlineMissed,
             "deadline_resolved" => Self::DeadlineResolved,
+            "not_run" => Self::NotRun,
             _ => return None,
         })
     }
@@ -538,13 +543,15 @@ pub trait RunJournal: Send + Sync {
         Ok(None)
     }
     /// Drops the lease of a run that will try again, recording the error that stopped this
-    /// attempt. `next_at_ms` stays: the retry the claim wrote, or none for a caller's retries.
+    /// attempt. `next_at_ms` stays (the retry the claim wrote, or none for a caller's retries),
+    /// unless the error asked to wait until `not_before_ms` and that is later (BLOK-262).
     /// A store without it lets the lease expire.
     async fn release_run(
         &self,
         _fence: &Fence,
         _error: &str,
         _updated_at_ms: u64,
+        _not_before_ms: Option<u64>,
     ) -> Result<(), BlokError> {
         Ok(())
     }
@@ -583,8 +590,9 @@ pub trait RunJournal: Send + Sync {
     }
     /// How many generations of the run started step `step_key` and may have acted: its `started`
     /// events, each committed apart from the step (ADR 0022), without those whose generation
-    /// recorded a failure named in `settled` (the contract's `nothingDone`, BLOK-259). Read from
-    /// `list_events` unless the store counts.
+    /// recorded a failure named in `settled` (the contract's `nothingDone`, BLOK-259) or that
+    /// its handler was never called (`not_run`, BLOK-261). Read from `list_events` unless the
+    /// store counts.
     async fn count_step_starts(
         &self,
         run_id: &str,
@@ -595,9 +603,9 @@ pub trait RunJournal: Send + Sync {
         let of_step = || events.iter().filter(|e| e.step_key == step_key);
         let did_nothing = |generation: u64| {
             of_step().any(|e| {
-                e.generation == generation
-                    && e.kind == RunEventKind::Failed
-                    && e.detail.as_ref().is_some_and(|code| settled.contains(code))
+                let refused = e.kind == RunEventKind::Failed
+                    && e.detail.as_ref().is_some_and(|code| settled.contains(code));
+                e.generation == generation && (refused || e.kind == RunEventKind::NotRun)
             })
         };
         let started = of_step()

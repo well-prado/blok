@@ -24,9 +24,10 @@ use blok_domain::{
 use blok_engine::{
     CODE_RUN_KEY_BUSY, CODE_RUN_RETRYING, CallOptions, Clock, ConcurrencyLeaseStore, DeadReason,
     DispatchItem, DispatchStatus, DispatchStore, EngineBuilder, Fence, FixedClock, HttpCall,
-    HttpClient, HttpFault, HttpReply, IdempotencyStore, MetadataRecord, NodeContext, NodeHandler,
-    RUN_LEASE_MS, RunEvent, RunEventKind, RunJournal, RunLease, RunRecord, RunStatus, SignalTarget,
-    StudioMetadataStore, TraceQuery, TraceRun, TraceSpan, TraceStore,
+    HttpClient, HttpFault, HttpReply, IdempotencyStore, MetadataRecord, Next, NodeContext,
+    NodeHandler, RUN_LEASE_MS, RunEvent, RunEventKind, RunJournal, RunLease, RunRecord, RunStatus,
+    SignalTarget, StepCall, StepFailure, StepLayer, StepOutcome, StudioMetadataStore, TraceQuery,
+    TraceRun, TraceSpan, TraceStore,
 };
 use serde_json::{Value, json};
 
@@ -1174,6 +1175,7 @@ where
         assert_retryable_errors_retry_with_backoff,
         assert_retries_zero_never_retries,
         assert_a_refused_start_is_not_a_start,
+        assert_a_start_the_host_refused_is_not_a_start,
         assert_a_refused_request_is_sent_again,
         assert_waits_resume_at_their_own_time,
         assert_signals_reach_waiting_runs,
@@ -2493,6 +2495,61 @@ where
         assert_eq!(run.status, RunStatus::Completed, "{run:?}");
         assert_eq!(*seen.lock().unwrap(), expected, "{nothing_done:?}");
     }
+}
+
+/// Refuses the calls whose number (from 1) it lists before the handler runs, as a spent budget
+/// does, asking to wait two hours.
+struct RefusingLayer {
+    refused: Vec<u32>,
+    calls: AtomicU32,
+}
+
+#[async_trait]
+impl StepLayer for RefusingLayer {
+    async fn call(&self, req: StepCall, next: Next<'_>) -> Result<StepOutcome, StepFailure> {
+        let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+        if !self.refused.contains(&call) {
+            return next.run(req).await;
+        }
+        let error = BlokError::business("rate_limited", "the budget is spent", "host")
+            .with_retryable(true)
+            .with_retry_after_ms(7_200_000);
+        Err(StepFailure { error, attempts: 0 })
+    }
+}
+
+/// BLOK-261: a start the host stopped before the handler was called is not counted, whatever the
+/// contract lists; a start whose handler ran and failed stays counted through later refusals.
+/// BLOK-262: the retry of a refusal that asked to wait is not claimed before that.
+async fn assert_a_start_the_host_refused_is_not_a_start<F, Fut, S>(open_store: &F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+    S: RunJournal + 'static,
+{
+    let mut contract = effect_contract("chat/post@1", vec!["upstream_down"]);
+    contract.retryable = contract.errors.clone();
+    let seen: Arc<Mutex<Vec<u32>>> = Arc::default();
+    let builder = EngineBuilder::new()
+        .node(Arc::new(ScriptedNode {
+            contract,
+            codes: vec!["upstream_down"],
+            seen: Arc::clone(&seen),
+        }))
+        .layer(Arc::new(RefusingLayer {
+            refused: vec![1, 3],
+            calls: AtomicU32::new(0),
+        }));
+    let steps = json!([{ "name": "post", "node": "chat/post@1" }]);
+    // Refused, ran and failed, refused, ran: the claims an hour apart that came before a
+    // refusal's two hours were over found nothing to run, so the run ends on its fourth attempt.
+    let run = run_until_it_ends(open_store().await, builder, &steps, "run_host_refused").await;
+    assert_eq!(
+        (run.status, run.lease.attempt),
+        (RunStatus::Completed, 4),
+        "{run:?}"
+    );
+    assert_eq!(*seen.lock().unwrap(), vec![1, 2]);
 }
 
 /// Answers each request with the next scripted reply.

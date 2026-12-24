@@ -20,6 +20,15 @@ String _codeOf(Object error) {
   return 'node_runtime_error';
 }
 
+/// The wait an error's `retryAfterMs` gives, when it is a positive number.
+num? _retryAfterOf(Object error) {
+  try {
+    final wait = (error as dynamic).retryAfterMs;
+    if (wait is num && wait.isFinite && wait > 0) return wait;
+  } catch (_) {}
+  return null;
+}
+
 /// The exception's own `message` field when it has one; `toString()` would print
 /// "Instance of 'NodeError'" for a class that does not override it.
 String _messageOf(Object error) {
@@ -91,7 +100,8 @@ Future<Map<String, Object?>> _handle(String line) async {
     return {'ok': true, 'output': out ?? <String, Object?>{}};
   } catch (error) {
     await _pending;
-    return {'ok': false, 'code': _codeOf(error), 'message': _messageOf(error)};
+    final wait = _retryAfterOf(error);
+    return {'ok': false, 'code': _codeOf(error), 'message': _messageOf(error), if (wait != null) 'retryAfterMs': wait};
   }
 }
 

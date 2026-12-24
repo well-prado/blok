@@ -20,7 +20,7 @@ const MAX_REDIRECTS: usize = 10;
 ///
 /// A thaw replaces the client (BLOK-241): its idle connections may be gone without a word, and a
 /// request sent on one would hang, or fail as one that may have been received.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct ReqwestHttpClient {
     /// The thaw the client was made after, and the client.
     client: Arc<RwLock<(u64, reqwest::Client)>>,
@@ -30,10 +30,22 @@ pub struct ReqwestHttpClient {
     proxied: bool,
 }
 
+impl Default for ReqwestHttpClient {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ReqwestHttpClient {
     /// A client that sends anywhere (`blokctl dev`, tests).
     pub fn new() -> Self {
-        Self::default()
+        let made = Self {
+            client: Arc::default(),
+            guard: None,
+            proxied: false,
+        };
+        made.replace(freeze().thaws());
+        made
     }
 
     /// A client that refuses loopback, private, link-local and metadata addresses, in the URL,
@@ -66,8 +78,11 @@ impl ReqwestHttpClient {
 
     fn replace(&self, thaws: u64) -> reqwest::Client {
         let fresh = match &self.guard {
-            Some(guard) => guarded_client(guard, self.proxied),
-            None => reqwest::Client::new(),
+            Some(guard) => guarded_client(guard),
+            None => reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap_or_default(),
         };
         let mut held = self.client.write().unwrap_or_else(PoisonError::into_inner);
         *held = (thaws, fresh.clone());
@@ -103,9 +118,11 @@ impl ReqwestHttpClient {
         req
     }
 
-    /// Behind a proxy, a guarded call follows redirects here, checking each hop's name as DNS
-    /// answers it, as reqwest would: 303 (and 301/302 after a POST) turns into a GET without its
-    /// body, and a hop to another host drops the credentials.
+    /// Follows redirects here, as reqwest would: 303 (and 301/302 after a POST) turns into a GET
+    /// without its body, and a hop to another host drops the credentials. Hop by hop, so a
+    /// guarded call checks each one (behind a proxy, its name as DNS answers it; BLOK-175), and a
+    /// failure after the first answer is known for one the first receiver may have acted on
+    /// (BLOK-263).
     async fn send_hops(
         &self,
         method: reqwest::Method,
@@ -113,7 +130,7 @@ impl ReqwestHttpClient {
         call: &HttpCall,
     ) -> Result<reqwest::Response, HttpFault> {
         let (mut method, mut body, mut call) = (method, call.body.clone(), call.clone());
-        for _ in 0..=MAX_REDIRECTS {
+        for hop in 0..=MAX_REDIRECTS {
             if let Some(why) = self.refuse(&url).await {
                 return Err(HttpFault::Refused(why));
             }
@@ -121,7 +138,7 @@ impl ReqwestHttpClient {
             if let Some(body) = &body {
                 req = req.body(body.clone());
             }
-            let res = req.send().await.map_err(|e| fault(&e))?;
+            let res = req.send().await.map_err(|e| after_hops(fault(&e), hop))?;
             let Some(next) = redirect_to(&res, &url) else {
                 return Ok(res);
             };
@@ -136,29 +153,16 @@ impl ReqwestHttpClient {
             }
             url = next;
         }
-        Err(HttpFault::NotSent("too many redirects".to_owned()))
+        // Every hop was answered: the first receiver had the request.
+        Err(HttpFault::Lost("too many redirects".to_owned()))
     }
 }
 
-/// A client that refuses internal addresses in what DNS answers and, without a proxy, on every
-/// redirect.
-fn guarded_client(guard: &OutboundGuard, proxied: bool) -> reqwest::Client {
-    let hop_guard = guard.clone();
-    let redirects = if proxied {
-        reqwest::redirect::Policy::none()
-    } else {
-        reqwest::redirect::Policy::custom(move |attempt| {
-            if attempt.previous().len() >= MAX_REDIRECTS {
-                return attempt.error("too many redirects");
-            }
-            match hop_guard.refuse_url(attempt.url()) {
-                Some(why) => attempt.error(why),
-                None => attempt.follow(),
-            }
-        })
-    };
+/// A client that refuses internal addresses in what DNS answers; `send_hops` follows the
+/// redirects and checks each hop.
+fn guarded_client(guard: &OutboundGuard) -> reqwest::Client {
     reqwest::Client::builder()
-        .redirect(redirects)
+        .redirect(reqwest::redirect::Policy::none())
         .dns_resolver(Arc::new(GuardedResolver {
             guard: guard.clone(),
         }))
@@ -211,18 +215,7 @@ impl HttpClient for ReqwestHttpClient {
         if !call.query.is_empty() {
             url.query_pairs_mut().extend_pairs(&call.query);
         }
-        let res = if self.guard.is_some() && self.proxied {
-            self.send_hops(method, url, &call).await?
-        } else {
-            if let Some(why) = self.refuse(&url).await {
-                return Err(HttpFault::Refused(why));
-            }
-            let mut req = self.request(method, url, &call);
-            if let Some(body) = call.body {
-                req = req.body(body);
-            }
-            req.send().await.map_err(|e| fault(&e))?
-        };
+        let res = self.send_hops(method, url, &call).await?;
         read(res).await
     }
 }
@@ -268,6 +261,15 @@ fn fault(e: &reqwest::Error) -> HttpFault {
         HttpFault::NotSent(e.to_string())
     } else {
         HttpFault::Lost(e.to_string())
+    }
+}
+
+/// A hop that could not connect after a redirect is not "never sent": the first receiver answered
+/// the request (a POST answered 303 was taken), so it may have acted (BLOK-263).
+fn after_hops(fault: HttpFault, hops: usize) -> HttpFault {
+    match fault {
+        HttpFault::NotSent(why) if hops > 0 => HttpFault::Lost(why),
+        other => other,
     }
 }
 

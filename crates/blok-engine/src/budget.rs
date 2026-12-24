@@ -138,4 +138,5 @@ fn spent(name: &str, node: &str, wait_ms: i64) -> BlokError {
     )
     .with_retryable(true)
     .with_http_status(503)
+    .with_retry_after_ms(u64::try_from(wait_ms.max(1)).unwrap_or(1))
 }

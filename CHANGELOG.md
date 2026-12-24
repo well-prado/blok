@@ -18,17 +18,44 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   workflow's first step and reads as `${access.<field>}`. In a project with rules, a route that names none does not load; one that
   needs no check names an `open` rule, which says why. `doctor --reuse` counts a rule once, where it is written.
 
+## [3.0.0-beta.26] — 2026-12-24
+
+A send the service or the host refused is sent later, and one that may have gone out is never sent twice. No migration.
+
 ### Fixed
 
 - **A message refused with a 429 is sent on the retry (BLOK-259).** A node whose service takes no idempotency key sends
   only when `ctx.stepStarts` is 1, and a refused call counted as a start, so a durable run gave up on a send that never
   happened. The contract's new `"nothingDone": ["rate_limited"]` names the errors that mean the call never acted: a start
   that ended with one is not counted. `http/request@1` does it for `http_busy` and `http_unreachable`.
+- **A call the app's own budget refused is sent on the retry (BLOK-261).** When blok.json `budgets` (or any refusal by
+  the host before the handler runs) stopped a step, the start still counted, so `http/request@1` answered `http_lost`
+  and a node without `nothingDone` answered `maybe_sent`, with nothing sent. A start whose handler was never called
+  is not counted (run event `not_run`), whatever the contract lists.
+- **A retry waits what the service asked (BLOK-262).** A durable run retried after about 1, 2, 4 and 8 s and gave up
+  in half a minute, while a 429 asked for a minute and a spent budget for hours. An error can carry `retryAfterMs`:
+  the budget sets it, `http/request@1` reads a 429's `Retry-After`, and a JavaScript or Python handler sets
+  `err.retryAfterMs` (`err.retry_after_ms`) on the retryable error it throws. The run, the queue job or the stream
+  record tries again only after it (up to a day).
+- **Every handler language can pass the service's wait on (BLOK-266).** Only JavaScript and Python could set
+  `retryAfterMs` on a retryable error. Go (`blok.NewRetryError(code, msg, ms)`), Rust
+  (`BlokError::new(code, msg).retry_after_ms(ms)`), Ruby (`retry_after_ms:`), PHP, Dart and Swift (`retryAfterMs:`),
+  Elixir (`retry_after_ms:`), Java, Kotlin and C# (`BlokError(code, msg, ms)`) now do too (ADR 0019). And
+  `http/request@1` reads a `Retry-After` that is a date, counted from the answer's own `Date`.
+- **`http/request@1` no longer takes two unsure answers for "nothing was done" (BLOK-263).** A 408 to a POST without
+  `idempotencyHeader` is `http_lost` (some services answer it after starting the work), and so is a redirect whose
+  next hop does not connect, or too many redirects: the first receiver had the request. Before, both let the POST
+  go out again.
 
 ### Upgrade
 
 - A node of yours that checks `ctx.stepStarts` keeps counting every start until its contract lists `nothingDone`. List only
   errors that mean nothing was sent on every path that raises them, never one a second call of the same handler can raise.
+- A node of yours that gets a 429 can pass the service's wait on: `throw Object.assign(new Error(..), { code:
+  "rate_limited", retryAfterMs })`. Without it the run retries on its own backoff, as before.
+- A Rust handler that builds `NodeError { code, message }` by its fields gets a third one, `retry_after_ms`: use
+  `NodeError::new(code, message)`.
+- A workflow that mapped `http_busy` for a 408 on a POST without `idempotencyHeader` now gets `http_lost` there.
 
 ## [3.0.0-beta.25] — 2026-12-24
 
@@ -2451,7 +2478,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.25...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.26...HEAD
+[3.0.0-beta.26]: https://github.com/well-prado/blok/compare/v3.0.0-beta.25...v3.0.0-beta.26
 [3.0.0-beta.25]: https://github.com/well-prado/blok/compare/v3.0.0-beta.24...v3.0.0-beta.25
 [3.0.0-beta.24]: https://github.com/well-prado/blok/compare/v3.0.0-beta.23...v3.0.0-beta.24
 [3.0.0-beta.23]: https://github.com/well-prado/blok/compare/v3.0.0-beta.22...v3.0.0-beta.23

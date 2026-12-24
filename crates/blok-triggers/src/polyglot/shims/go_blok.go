@@ -20,6 +20,9 @@ import "fmt"
 type Error struct {
 	ErrCode string
 	Message string
+	// RetryAfter is how long the service asked to wait, in ms (a 429's Retry-After): on a retryable
+	// error the run, queue job or stream record tries again only after it. 0: the usual backoff.
+	RetryAfter int64
 }
 
 func (e *Error) Error() string { return e.Message }
@@ -29,6 +32,14 @@ func (e *Error) Code() string { return e.ErrCode }
 
 // NewError returns a business error with a code declared in the contract.
 func NewError(code, message string) error { return &Error{ErrCode: code, Message: message} }
+
+// RetryAfterMs is what the worker reports as the wait the service asked for.
+func (e *Error) RetryAfterMs() int64 { return e.RetryAfter }
+
+// NewRetryError returns a retryable business error that says how long the service asked to wait.
+func NewRetryError(code, message string, retryAfterMs int64) error {
+	return &Error{ErrCode: code, Message: message, RetryAfter: retryAfterMs}
+}
 
 // Ctx is the request's ctx, typed.
 type Ctx struct {

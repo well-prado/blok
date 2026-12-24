@@ -488,16 +488,20 @@ impl RunJournal for SqlStore {
         fence: &Fence,
         error: &str,
         updated_at_ms: u64,
+        not_before_ms: Option<u64>,
     ) -> Result<(), BlokError> {
+        // A run its caller retries has no `next_at_ms`, and keeps none.
         let done = sqlx::query(
             "UPDATE blok_runs SET owner = NULL, lease_until_ms = NULL, error_text = $1,
-                 updated_at_ms = $2
+                 updated_at_ms = $2,
+                 next_at_ms = CASE WHEN next_at_ms < $5 THEN $5 ELSE next_at_ms END
              WHERE run_id = $3 AND generation = $4",
         )
         .bind(error)
         .bind(to_i64(updated_at_ms))
         .bind(&fence.run_id)
         .bind(to_i64(fence.generation))
+        .bind(not_before_ms.map(to_i64))
         .execute(&mut *self.conn().await?)
         .await
         .map_err(|e| map_sql_err("release_run", &e))?;
@@ -681,9 +685,13 @@ impl RunJournal for SqlStore {
                 codes.join(", ")
             )
         };
+        // A generation the host stopped before the handler was called (BLOK-261).
+        let not_run = " AND NOT EXISTS (SELECT 1 FROM blok_run_events n
+                    WHERE n.run_id = s.run_id AND n.step_key = s.step_key
+                      AND n.generation = s.generation AND n.kind = 'not_run')";
         let sql = format!(
             "SELECT COUNT(*) AS n FROM blok_run_events s
-             WHERE s.run_id = $1 AND s.step_key = $2 AND s.kind = 'started'{did_nothing}"
+             WHERE s.run_id = $1 AND s.step_key = $2 AND s.kind = 'started'{did_nothing}{not_run}"
         );
         let mut query = sqlx::query(AssertSqlSafe(sql)).bind(run_id).bind(step_key);
         for code in settled {

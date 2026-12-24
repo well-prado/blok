@@ -30,7 +30,16 @@ separately deployed services.
   this step only, in its run and this one included: a step first reached on a retried run sees 1,
   and a start that may have reached the outside world (a crash or timeout after it began) makes
   every later one 2 or more. A start that ended with an error the contract lists in
-  `"nothingDone"` is not counted (ADR 0022, BLOK-259). A handler passes `stepKey` to an outside service as the idempotency
+  `"nothingDone"` is not counted (ADR 0022, BLOK-259), nor is one the host stopped before it called the
+  handler (a spent budget, BLOK-261). A handler may say on a retryable error how long the service asked to
+  wait: the worker sends it in the error frame (`"retryAfterMs"`), and the run does not try again
+  before it (BLOK-262, BLOK-266). JavaScript sets `err.retryAfterMs`, Python `err.retry_after_ms`,
+  Ruby `BlokError.new(code, msg, retry_after_ms: 7000)`, PHP `new BlokError($code, $msg,
+  retryAfterMs: 7000)`, Elixir `raise Blok.Error, code: .., message: .., retry_after_ms: 7000`, Go
+  `blok.NewRetryError(code, msg, 7000)` (or an error with `RetryAfterMs() int64`), Rust
+  `BlokError::new(code, msg).retry_after_ms(7000)`, Java, Kotlin and C# `BlokError(code, msg, 7000)`
+  (or an exception with `getRetryAfterMs()`, `val retryAfterMs`, a `RetryAfterMs` property), Dart
+  and Swift `BlokError(code, msg, retryAfterMs: 7000)` (or an error with that field). A handler passes `stepKey` to an outside service as the idempotency
   key of an effect, and sends an effect whose receiver takes no such key only when `stepStarts` is
   1. The engine reads the count from the run's `started` events only once the run is past its
   first generation, so a first run pays no read for it. `now` is the time in unix ms: the instant a

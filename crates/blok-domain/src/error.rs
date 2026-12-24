@@ -83,6 +83,9 @@ pub struct BlokError {
     pub extra: Option<Box<BlokErrorExtra>>,
 }
 
+/// The details key of [`BlokError::with_retry_after_ms`].
+pub const RETRY_AFTER_MS: &str = "retryAfterMs";
+
 /// Kernel-reserved error codes defined by `PATTERN.md`.
 pub const CODE_INVALID_INPUT: &str = "invalid_input";
 pub const CODE_INVALID_OUTPUT: &str = "invalid_output";
@@ -131,6 +134,35 @@ impl BlokError {
     pub fn with_details(mut self, details: Value) -> Self {
         self.extra.get_or_insert_with(Default::default).details = Some(details);
         self
+    }
+
+    /// How long the receiver asked to wait before the next try (a 429's `Retry-After`, a spent
+    /// budget's window): kept as `retryAfterMs` in the details, beside what they already hold. A
+    /// durable run does not try again before it (BLOK-262).
+    #[must_use]
+    pub fn with_retry_after_ms(mut self, wait_ms: u64) -> Self {
+        let extra = self.extra.get_or_insert_with(Default::default);
+        let wait = Value::from(wait_ms);
+        match &mut extra.details {
+            Some(Value::Object(map)) => {
+                map.insert(RETRY_AFTER_MS.to_owned(), wait);
+            }
+            // Details that are not an object stay as they are: the wait is advice, not the error.
+            Some(_) => {}
+            none @ None => {
+                let mut map = serde_json::Map::new();
+                map.insert(RETRY_AFTER_MS.to_owned(), wait);
+                *none = Some(Value::Object(map));
+            }
+        }
+        self
+    }
+
+    /// The wait [`Self::with_retry_after_ms`] recorded, if any.
+    #[must_use]
+    pub fn retry_after_ms(&self) -> Option<u64> {
+        let details = self.extra.as_ref()?.details.as_ref()?;
+        details.get(RETRY_AFTER_MS)?.as_u64()
     }
 
     pub fn with_remediation(mut self, remediation: impl Into<String>) -> Self {
