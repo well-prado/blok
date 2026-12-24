@@ -1928,8 +1928,12 @@ where
             ..CallOptions::default()
         };
         let run = engine.call_with_options("workflows/deferred-steps@1", json!({}), options);
-        let died = tokio::time::timeout(std::time::Duration::from_millis(300), run).await;
-        assert!(died.is_err(), "the stalled step should never return");
+        // Once `last` was called, however slow the database: a death before it would leave the
+        // stall for process 2, whose run would then never end (BLOK-255).
+        tokio::select! {
+            out = run => panic!("the stalled step should never return: {out:?}"),
+            () = wait_until(|| calls[3].load(Ordering::SeqCst) == 1) => {}
+        }
     }
 
     // The dead process held the run: it is resumed once that lease runs out, as the journal
