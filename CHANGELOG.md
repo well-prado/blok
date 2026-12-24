@@ -11,6 +11,21 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **Log lines counted and added up (BLOK-329).** `GET /__blok/api/logs/count?level=error&by=app&step=3600` answers errors per hour and app
+  from the app's own log store, with no other database: by any field or label, over time or in total, and `sum=durationMs` adds up a
+  number. A dashboard panel draws it with `"options": { "source": "logs", "by": "app", "every": "1h" }`. Lines by hour and level over 5
+  million lines take 30 ms on 4 cores, also on the days already stored.
+
+### Fixed
+
+- **A trace write that failed is reported once.** When two in a row failed, Studio's list of runs still answered with the first error
+  after the database was back (BLOK-333).
+- **Two tests no longer fail because the machine was slow.** The fair queue's backlog test counts the rows a claim reads (593 of
+  200,000 waiting) instead of its milliseconds (BLOK-325), and the test of apps that sleep takes a wake again when the machine itself
+  paused during it, with the same limit of 1 s (BLOK-277).
+
 ## [3.0.0-beta.31] — 2026-12-24
 
 A workflow starts when a channel speaks, a step uses the connection each customer gave, names in brackets and repeated form fields are read as they were sent, `ctx.kv`

@@ -10,9 +10,10 @@
 mod resilience_common;
 
 use std::collections::BTreeMap;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -384,6 +385,74 @@ fn lines_of(program: &str, args: &[&str]) -> usize {
     String::from_utf8_lossy(&out.stdout).lines().count()
 }
 
+/// Notices when the machine itself stops for a moment, as a CI runner sometimes does (BLOK-277): a
+/// thread that does next to nothing, a 20 ms sleep and a few bytes put on the disk, over and over.
+/// When even that takes [`Pulse::LATE`], a wake measured meanwhile says nothing about BLOK.
+struct Pulse(Arc<Mutex<Beats>>);
+
+struct Beats {
+    /// When the beat under way began.
+    began: Instant,
+    /// When the last late beat ended.
+    late: Option<Instant>,
+}
+
+impl Pulse {
+    /// Far over a beat of a busy machine, far under the wakes this test refuses.
+    const LATE: Duration = Duration::from_millis(400);
+
+    fn start() -> Self {
+        let beats = Arc::new(Mutex::new(Beats {
+            began: Instant::now(),
+            late: None,
+        }));
+        let kept = Arc::downgrade(&beats);
+        let path = resilience_common::fresh_dir("pulse").join("beat");
+        std::thread::spawn(move || {
+            while let Some(beats) = kept.upgrade() {
+                let began = Instant::now();
+                beats.lock().unwrap().began = began;
+                drop(beats);
+                std::thread::sleep(Duration::from_millis(20));
+                let mut file = std::fs::File::create(&path).unwrap();
+                file.write_all(b"beat").unwrap();
+                file.sync_all().unwrap();
+                if began.elapsed() >= Self::LATE {
+                    let Some(beats) = kept.upgrade() else { break };
+                    beats.lock().unwrap().late = Some(Instant::now());
+                }
+            }
+        });
+        Self(beats)
+    }
+
+    /// Whether a beat was late at any moment since `from`, the one under way included.
+    fn missed_since(&self, from: Instant) -> bool {
+        let beats = self.0.lock().unwrap();
+        beats.began.elapsed() >= Self::LATE || beats.late.is_some_and(|at| at >= from)
+    }
+}
+
+#[test]
+fn a_pause_of_the_machine_is_noticed() {
+    let pulse = Pulse::start();
+    let calm = || {
+        let from = Instant::now();
+        std::thread::sleep(Duration::from_millis(100));
+        !pulse.missed_since(from)
+    };
+    // Once in twenty is enough: this machine may pause too.
+    assert!((0..20).any(|_| calm()));
+    let from = Instant::now();
+    // Stopped whole, as every process of a paused machine is.
+    let me = std::process::id();
+    let pause = format!("kill -STOP {me}; sleep 1; kill -CONT {me}");
+    let done = Command::new("sh").args(["-c", &pause]).status().unwrap();
+    assert!(done.success());
+    assert!(pulse.missed_since(from));
+    assert!((0..20).any(|_| calm()));
+}
+
 /// The whole of it on a host: Quadlet units, gVisor, the app's own network and users, a read-only
 /// root. The image is made by the script, which also runs the database at `BLOK_SLEEP_PG`.
 #[tokio::test(flavor = "multi_thread")]
@@ -396,15 +465,22 @@ async fn on_podman_and_gvisor() {
     let dir = resilience_common::fresh_dir("sleep-podman");
     let host = Host::start_on(dir, Arc::new(PodmanRuntime::default()), &url, 1).await;
     let client = resilience_common::client();
-    let mut took = Vec::new();
-    for _ in 0..30 {
+    let pulse = Pulse::start();
+    let (mut took, mut paused) = (Vec::new(), Vec::new());
+    while took.len() < 30 {
         host.wait_state(InstanceState::Asleep, 20).await;
+        let from = Instant::now();
         let (status, text, ms) = flag(&client).await;
         assert_eq!(status, 200, "{text}");
-        took.push(ms);
+        if pulse.missed_since(from) {
+            paused.push(ms);
+            assert!(paused.len() <= 5, "the machine keeps pausing: {paused:.0?}");
+        } else {
+            took.push(ms);
+        }
     }
     let (p50, p95) = (percentile(&took, 50.0), percentile(&took, 95.0));
-    println!("RESULT sleep_podman wakes=30 p50_ms={p50:.0} p95_ms={p95:.0}");
+    println!("RESULT sleep_podman wakes=30 p50_ms={p50:.0} p95_ms={p95:.0} paused_ms={paused:.0?}");
     // The app reaches this machine at its network's gateway.
     let local = url.replace("10.91.49.217", "127.0.0.1");
     race(&host, &Db::connect(&local).await, 60).await;

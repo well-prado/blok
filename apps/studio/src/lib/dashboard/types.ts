@@ -33,6 +33,14 @@ export interface Threshold {
 }
 
 export interface PanelOptions {
+	/** `logs`: a metric panel counts log lines; its queries are search texts. */
+	source?: "logs";
+	/** With `source: "logs"`: one series per value of this field or label. */
+	by?: string;
+	/** With `source: "logs"`: adds up this label's number instead of counting lines. */
+	sum?: string;
+	/** With `source: "logs"`: the time each point covers (`1h`). */
+	every?: string;
 	level?: string;
 	app?: string;
 	workflow?: string;

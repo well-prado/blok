@@ -11,6 +11,7 @@ use blok_otlp::{Encoding, Signal};
 use serde::{Deserialize, Serialize};
 
 use crate::Error;
+use crate::count::{Count, Counted};
 use crate::index::{DayIndex, DayMeta, DayWriter};
 use crate::limits::{LimitEvent, LimitKind, Limits};
 use crate::line::{Hit, LogLine};
@@ -422,6 +423,15 @@ impl LogStore {
             return Ok(Vec::new());
         };
         search::run(&team.day_list()?, query, built.as_ref())
+    }
+
+    /// Counts one team's indexed lines, or sums a number in them, by a field or label and by
+    /// time step. Like [`LogStore::search`], it never names a team in the query.
+    pub fn count(&self, team: &str, count: &Count) -> Result<Counted, Error> {
+        match self.existing_team(team)? {
+            Some(team) => crate::count::run(&team.day_list()?, count),
+            None => Ok(Counted::default()),
+        }
     }
 
     /// The team's day indexes, oldest first.
