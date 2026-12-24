@@ -3,6 +3,10 @@ name: Security Advisories (daily)
 # A new RustSec advisory (e.g. the wasmtime ones) fails cargo-deny on whatever PR runs next,
 # even when that PR touched nothing related. This job checks main every day instead, and opens
 # (or comments on) one issue labelled `ci-failure` so the advisory is fixed on its own.
+#
+# The other workflows pin their Rust version, since a new stable brings new lints that would turn
+# every PR red. The second job tries main on the newest stable and reports what it refuses: fix
+# that, then raise the pin (`dtolnay/rust-toolchain@<version>`) in every workflow.
 on:
   schedule:
     - cron: "17 9 * * *"
@@ -31,6 +35,36 @@ jobs:
         run: |
           title="cargo-deny: new RustSec advisory on main"
           body="The daily advisory check failed on main: $RUN_URL. Bump the affected crate (cargo update -p <crate>) or record a justified ignore in deny.toml."
+          gh label create ci-failure --color B60205 --description "CI broke without a code change" 2>/dev/null || true
+          num=$(gh issue list --state open --label ci-failure --search "$title in:title" --json number --jq '.[0].number')
+          if [ -n "$num" ]; then
+            gh issue comment "$num" --body "Still failing: $RUN_URL"
+          else
+            gh issue create --title "$title" --label ci-failure --body "$body"
+          fi
+          exit 1
+
+  newest-rust:
+    name: Strict Clippy of main on the newest stable Rust
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - id: clippy
+        continue-on-error: true
+        run: cargo clippy --workspace --all-targets --keep-going -- -D warnings
+      - name: Open or update the ci-failure issue
+        if: steps.clippy.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="clippy: the newest stable Rust refuses main"
+          body="The daily check failed on main with $(rustc --version): $RUN_URL. PRs are not affected (their Rust is pinned). Fix the lints, then raise the pinned version in .github/workflows."
           gh label create ci-failure --color B60205 --description "CI broke without a code change" 2>/dev/null || true
           num=$(gh issue list --state open --label ci-failure --search "$title in:title" --json number --jq '.[0].number')
           if [ -n "$num" ]; then

@@ -13,6 +13,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **A host of sandboxes (CLOUD-273, CLOUD-276).** `blokctl agent run --sandboxes` runs containers of any image for BLOK
+  Cloud, each under gVisor with its own network, users, memory, processor, disk and time limit, and nothing private in
+  reach. One can be frozen to disk and go on later with its memory. Its process starts at most once: a failed restore, a
+  lost host or a lost data folder ends it, with the reason. For machines that run nothing else.
 - **A queue shared by many customers takes turns between them (BLOK-271, ADR 0063).** `queue/enqueue@1` takes `group`,
   `lane` and `key`; claims go round them, whatever each has waiting. `queue/limit@1` caps the queue, a group, a lane or a key
   while jobs run, over every replica, with no restart. `"fair": true` on a `queue` trigger runs such a queue, and
@@ -29,7 +33,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **A route that answers as things happen (BLOK-269, ADR 0064).** `"live": { "on": ["run:${request.params.id}"] }` on an http
   trigger runs its workflow again each time a channel speaks, and streams what it finds (`text/event-stream`, or NDJSON) from the client's
   `Last-Event-ID`. `"as": "answer"` holds one answer back while `response.wait` is true (a long poll). Waiting holds no
-  database connection and no worker, and it ends when the client leaves and at SIGTERM. `cutUnlessDone` serves a client that takes a clean end as the last of the stream (BLOK-300). Guide:
+  database connection and no worker, and it ends when the client leaves and at SIGTERM. `cutUnlessDone` serves a client that takes a clean end as the last of the stream, and
+  `idleSeconds` in the result ends one that fell silent (BLOK-300). Guide:
   [Routes that answer as things happen](docs/guides/live-routes.md).
 - **`realtime/publish@1`** tells channels from a workflow, at the commit when it is in a `transaction`; **`stream/read@1`** reads a stream after a
   cursor, with no consumer group; `response.status` picks the status from what the steps found (BLOK-269).

@@ -17,6 +17,7 @@ use crate::jobs::Jobs;
 use crate::ledger::{Ledger, Stored};
 use crate::reconcile::Reconciler;
 use crate::runtime::now_rfc3339;
+use crate::sandbox::Sandboxes;
 use crate::{AgentError, Result, note};
 
 /// The default heartbeat interval.
@@ -30,6 +31,7 @@ pub struct Agent {
     reconciler: Arc<Reconciler>,
     builder: Option<Arc<Builder>>,
     jobs: Option<Arc<Jobs>>,
+    sandboxes: Option<Arc<Sandboxes>>,
     control: Arc<dyn Control>,
     config: watch::Sender<Option<HostConfig>>,
     last_error: StdMutex<Option<String>>,
@@ -61,6 +63,7 @@ impl Agent {
             reconciler,
             builder,
             jobs: None,
+            sandboxes: None,
             control,
             config,
             last_error: StdMutex::new(None),
@@ -71,6 +74,13 @@ impl Agent {
     #[must_use]
     pub fn with_jobs(mut self, jobs: Arc<Jobs>) -> Self {
         self.jobs = Some(jobs);
+        self
+    }
+
+    /// Answers log requests for sandboxes too.
+    #[must_use]
+    pub fn with_sandboxes(mut self, sandboxes: Arc<Sandboxes>) -> Self {
+        self.sandboxes = Some(sandboxes);
         self
     }
 
@@ -173,11 +183,14 @@ impl Agent {
     async fn answer_logs(&self, request: &LogRequest) -> Result<()> {
         crate::check_id("instance", &request.instance)?;
         let tail = request.tail.min(10_000);
-        let lines = self
-            .reconciler
-            .runtime()
-            .logs(&request.instance, tail)
-            .await?;
+        let sandboxes = self.sandboxes.as_ref();
+        let of_sandbox = sandboxes.and_then(|s| s.logs(&request.instance, tail));
+        let lines = if let Some(lines) = of_sandbox {
+            lines
+        } else {
+            let runtime = self.reconciler.runtime();
+            runtime.logs(&request.instance, tail).await?
+        };
         self.control.post_logs(&request.id, &lines).await
     }
 

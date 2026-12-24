@@ -133,7 +133,7 @@ impl Home {
     }
 }
 
-fn parse_log(line: &str) -> Option<LogLine> {
+pub(crate) fn parse_log(line: &str) -> Option<LogLine> {
     let mut parts = line.splitn(4, ' ');
     let (at, stream, _whole) = (parts.next()?, parts.next()?, parts.next()?);
     Some(LogLine {

@@ -4,6 +4,7 @@
 
 pub mod generation;
 pub mod render;
+pub mod sandbox;
 pub mod templates;
 pub mod types;
 

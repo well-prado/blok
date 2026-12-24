@@ -197,7 +197,7 @@ fn report(status: &mut JobStatus, run: JobRun, lines: Vec<OutputLine>) {
 }
 
 /// The newest lines that fit [`TAIL_BYTES`].
-fn newest(mut lines: Vec<OutputLine>) -> Vec<OutputLine> {
+pub(crate) fn newest(mut lines: Vec<OutputLine>) -> Vec<OutputLine> {
     let mut left = TAIL_BYTES;
     let kept = lines
         .iter()
