@@ -508,7 +508,7 @@ impl<'a> WorkflowChecker<'a> {
         self.check_verify(lookup);
     }
 
-    /// `auth.verify` names a node that takes a credential, only reads, and names the caller.
+    /// No `auth.access` is left unresolved, and `auth.verify` names a node that takes a credential, only reads, and names the caller.
     fn check_verify<F: Fn(&str) -> Option<NodeShape>>(&mut self, lookup: &F) {
         let trigger = self.workflow.trigger.as_ref();
         let policies = [
@@ -516,6 +516,11 @@ impl<'a> WorkflowChecker<'a> {
             trigger.and_then(|t| t.mcp.as_ref()?.auth.as_ref()),
         ];
         for policy in policies.into_iter().flatten() {
+            if let Some(rule) = &policy.access {
+                self.problems.push(format!(
+                    "auth.access \"{rule}\" was not resolved, so nothing would check it. Load the project with blokctl, or apply its rules first (blok_domain::apply_access)."
+                ));
+            }
             let Some(node) = &policy.verify else {
                 continue;
             };
@@ -1904,6 +1909,12 @@ const VERIFY_EFFECTS: [&str; 5] = [
     "http.read",
     "network.read",
 ];
+
+/// Why a node cannot be an access rule (blok.json `access`), if it cannot: it only reads. What it
+/// takes and returns is checked at each route, where it is a step.
+pub fn unfit_access_rule(shape: &NodeShape) -> Option<String> {
+    unfit_guard(shape, "an access rule")
+}
 
 /// Why a node cannot decide who uses a realtime channel (blok.json `realtime.authorize`), if it
 /// cannot.
