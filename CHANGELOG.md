@@ -24,6 +24,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   gives one of its errors another status than 401. Guide: [Sign-in](docs/guides/auth.md#callers-with-an-api-key).
 - blok.json `realtime.socketio.namespaces.<name>.maxChannels`: how many channels one Socket.IO connection may join there, 1,000
   unless set (BLOK-315). It is counted per namespace; it was one count for the whole connection.
+- **Users per tenant (BLOK-317).** `blokctl add block @blok/auth --db sql --with tenants`: the same e-mail in two resellers, shops or
+  companies is two accounts, and a password, session, code, link, key or passkey of one opens nothing in the other. The tenant is the
+  site that was called (`blok_auth_tenant_hosts`), checked by three access rules the command writes to blok.json. An app that opts in
+  keeps its users, in the tenant `main`; one that does not changes nothing. Not together with `provider`.
+  Guide: [Users per tenant](docs/guides/auth-tenants.md).
 
 ### Fixed
 

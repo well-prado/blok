@@ -22,7 +22,7 @@ use crate::layer2::{BlockFile, BlockTemplate};
 /// Built-in modular block catalog (12 official blocks).
 pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
     vec![
-        auth_block_template("3.4.2"),
+        auth_block_template("3.5.0"),
         billing_block_template("3.0.1"),
         notifications_block_template("4.0.1"),
         storage_block_template("1.2.1"),
@@ -95,6 +95,7 @@ fn block(
         required_runtimes: vec![RUNTIME_NODEJS.to_owned(), RUNTIME_BUN.to_owned()],
         files: to_files(files),
         adapter_files: BTreeMap::new(),
+        feature_files: BTreeMap::new(),
     }
 }
 
@@ -129,7 +130,7 @@ macro_rules! auth_files {
 
 /// What `@blok/auth` ejects with the `sql` and `drizzle` adapters: rows in the project database
 /// (`ctx.sql`), tables from its migrations. The optional modes' files are listed in
-/// `block_features` (`--with code,magic-link,api-keys,totp,oidc,passkeys,provider`).
+/// `block_features` (`--with code,magic-link,api-keys,totp,oidc,passkeys,provider,tenants`).
 const AUTH_FILES: &[(&str, &str)] = auth_files![
     "migrations/blok_auth.sql",
     "migrations/blok_auth_3.sql",
@@ -139,6 +140,7 @@ const AUTH_FILES: &[(&str, &str)] = auth_files![
     "migrations/blok_auth_3_4.sql",
     "nodes/v1/auth/lib/module.json",
     "nodes/v1/auth/lib/lib.mjs",
+    "nodes/v1/auth/lib/tenancy.mjs",
     "nodes/v1/auth/verify-credentials/verify-credentials.contract.json",
     "nodes/v1/auth/verify-credentials/verify-credentials.mjs",
     "nodes/v1/auth/verify-credentials/verify-credentials.test.json",
@@ -297,6 +299,83 @@ const AUTH_FILES: &[(&str, &str)] = auth_files![
     "workflows/v1/auth/oauth-revoke/oauth-revoke.json",
     "workflows/v1/auth/oauth-client-add/oauth-client-add.json",
     "workflows/v1/auth/oauth-rotate-keys/oauth-rotate-keys.json",
+    // --with tenants (each tenant has its own users); its other files are AUTH_TENANT_FILES
+    "migrations/blok_auth_tenants.sql",
+    "migrations/blok_auth_tenants_unique.postgres.sql",
+    "migrations/blok_auth_tenants_unique.sqlite.sql",
+    "queries/auth/tenant.sql",
+    "queries/auth/tenant-user.sql",
+];
+
+/// What `--with tenants` puts in place of (or beside) the files of the parts a project has: the
+/// same nodes and routes, each saying which tenant it works with (`blocks/auth/tenants/`).
+macro_rules! auth_tenant_files {
+    ($($path:literal),* $(,)?) => {
+        &[$(($path, include_str!(concat!("../blocks/auth/tenants/", $path)))),*]
+    };
+}
+
+const AUTH_TENANT_FILES: &[(&str, &str)] = auth_tenant_files![
+    "nodes/v1/auth/api-key-verify/api-key-verify.contract.json",
+    "nodes/v1/auth/api-key-verify/api-key-verify.test.json",
+    "nodes/v1/auth/issue-session/issue-session.contract.json",
+    "nodes/v1/auth/issue-session/issue-session.test.json",
+    "nodes/v1/auth/lib/tenancy.mjs",
+    "nodes/v1/auth/magic-link-verify/magic-link-verify.contract.json",
+    "nodes/v1/auth/magic-link-verify/magic-link-verify.test.json",
+    "nodes/v1/auth/magic-link/magic-link.contract.json",
+    "nodes/v1/auth/magic-link/magic-link.test.json",
+    "nodes/v1/auth/mfa-pending/mfa-pending.contract.json",
+    "nodes/v1/auth/mfa-pending/mfa-pending.test.json",
+    "nodes/v1/auth/mfa-verify/mfa-verify.contract.json",
+    "nodes/v1/auth/mfa-verify/mfa-verify.test.json",
+    "nodes/v1/auth/oidc-exchange/oidc-exchange.contract.json",
+    "nodes/v1/auth/oidc-exchange/oidc-exchange.test.json",
+    "nodes/v1/auth/oidc-link/oidc-link.contract.json",
+    "nodes/v1/auth/oidc-link/oidc-link.test.json",
+    "nodes/v1/auth/oidc-start/oidc-start.contract.json",
+    "nodes/v1/auth/oidc-start/oidc-start.test.json",
+    "nodes/v1/auth/refresh/refresh.contract.json",
+    "nodes/v1/auth/refresh/refresh.test.json",
+    "nodes/v1/auth/request-code/request-code.contract.json",
+    "nodes/v1/auth/request-code/request-code.test.json",
+    "nodes/v1/auth/verify-code/verify-code.contract.json",
+    "nodes/v1/auth/verify-code/verify-code.test.json",
+    "nodes/v1/auth/verify-credentials/verify-credentials.contract.json",
+    "nodes/v1/auth/verify-credentials/verify-credentials.test.json",
+    "nodes/v2/auth/verify-credentials/verify-credentials.contract.json",
+    "nodes/v2/auth/verify-credentials/verify-credentials.test.json",
+    "workflows/v1/auth/api-key-create/api-key-create.json",
+    "workflows/v1/auth/api-key-revoke/api-key-revoke.json",
+    "workflows/v1/auth/api-keys/api-keys.json",
+    "workflows/v1/auth/code-request/code-request.json",
+    "workflows/v1/auth/code-verify/code-verify.json",
+    "workflows/v1/auth/code-verify/code-verify.test.json",
+    "workflows/v1/auth/deliver-code/deliver-code.json",
+    "workflows/v1/auth/deliver-link/deliver-link.json",
+    "workflows/v1/auth/login/login.json",
+    "workflows/v1/auth/login/login.test.json",
+    "workflows/v1/auth/magic-link-verify/magic-link-verify.json",
+    "workflows/v1/auth/magic-link-verify/magic-link-verify.test.json",
+    "workflows/v1/auth/magic-link/magic-link.json",
+    "workflows/v1/auth/me/me.json",
+    "workflows/v1/auth/me/me.test.json",
+    "workflows/v1/auth/mfa-verify/mfa-verify.json",
+    "workflows/v1/auth/mfa-verify/mfa-verify.test.json",
+    "workflows/v1/auth/oidc-callback/oidc-callback.json",
+    "workflows/v1/auth/oidc-start/oidc-start.json",
+    "workflows/v1/auth/passkey-delete/passkey-delete.json",
+    "workflows/v1/auth/passkey-login-options/passkey-login-options.json",
+    "workflows/v1/auth/passkey-login/passkey-login.json",
+    "workflows/v1/auth/passkey-register-options/passkey-register-options.json",
+    "workflows/v1/auth/passkey-register/passkey-register.json",
+    "workflows/v1/auth/passkeys/passkeys.json",
+    "workflows/v1/auth/refresh/refresh.json",
+    "workflows/v1/auth/refresh/refresh.test.json",
+    "workflows/v1/auth/totp-confirm/totp-confirm.json",
+    "workflows/v1/auth/totp-disable/totp-disable.json",
+    "workflows/v1/auth/totp-enroll/totp-enroll.json",
+    "workflows/v1/auth/totp-recovery-codes/totp-recovery-codes.json",
 ];
 
 /// The `memory` adapter's files: handlers that open their own SQLite file (`.blok/blocks.sqlite`).
@@ -368,17 +447,21 @@ const AUTH_MEMORY_EMPTY: &[&str] = &[
 ];
 
 fn auth_block_template(version: &str) -> BlockTemplate {
-    data_block(
+    let mut template = data_block(
         (
             "@blok/auth",
             "auth",
             version,
-            "Authentication modular block: login, refresh, /auth/me and auth/issue-session@1; --with code,magic-link,api-keys,totp,oidc,passkeys adds those sign-in modes; --with provider makes the app an OpenID Connect provider for other apps (SSO).",
+            "Authentication modular block: login, refresh, /auth/me and auth/issue-session@1; --with code,magic-link,api-keys,totp,oidc,passkeys adds those sign-in modes; --with provider makes the app an OpenID Connect provider for other apps (SSO); --with tenants gives each tenant (reseller, store, company) its own users.",
         ),
         &["memory", "sql", "drizzle"],
         AUTH_FILES,
         &auth_memory_files(),
-    )
+    );
+    template
+        .feature_files
+        .insert("tenants".to_owned(), to_files(AUTH_TENANT_FILES));
+    template
 }
 
 fn billing_block_template(version: &str) -> BlockTemplate {
@@ -1329,23 +1412,28 @@ mod tests {
             .collect()
     }
 
-    /// Every block with every adapter it supports, with every optional feature that adapter takes.
+    /// Every block with every adapter it supports, with every optional feature that adapter takes
+    /// (`provider` and `tenants` never go together, so `auth` comes once with each).
     fn variants() -> Vec<(BlockTemplate, String)> {
-        builtin_block_catalog()
-            .into_iter()
-            .flat_map(|b| {
-                let adapters = b.supported_adapters.clone();
-                adapters.into_iter().map(move |a| {
-                    let all: Vec<String> = crate::block_features::block_features(&b.slug)
+        let mut out = Vec::new();
+        for block in builtin_block_catalog() {
+            for adapter in &block.supported_adapters {
+                for without in ["tenants", "provider"] {
+                    let all: Vec<String> = crate::block_features::block_features(&block.slug)
                         .iter()
-                        .filter(|_| a != "memory")
+                        .filter(|f| adapter != "memory" && f.name != without)
                         .map(|f| f.name.to_owned())
                         .collect();
-                    let selected = crate::block_features::with_features(&b, &a, &all).unwrap();
-                    (selected, a)
-                })
-            })
-            .collect()
+                    let selected =
+                        crate::block_features::with_features(&block, adapter, &all).unwrap();
+                    out.push((selected, adapter.clone()));
+                    if block.slug != "auth" || adapter == "memory" {
+                        break;
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// The `(path, content)` ejected with `adapter`, rendered, for paths ending in `suffix`.
@@ -1454,10 +1542,11 @@ mod tests {
                 }
             }
         }
-        // sql + drizzle: auth 34 nodes x2 (10 of them the OpenID Connect provider's); sql: billing, webhooks; notifications 5 nodes;
+        // sql + drizzle: auth 34 nodes x2 (10 of them the OpenID Connect provider's), and the other
+        // 24 again x2 with tenants; sql: billing, webhooks; notifications 5 nodes;
         // sql + nats: queue x2; sql + drizzle: teams x2; ledger 5 nodes x2; audit 5 nodes x2;
         // flags 3 nodes x2; privacy 3 nodes x2.
-        assert_eq!(host_sql_variants, 68 + 2 + 5 + 2 + 2 + 10 + 10 + 6 + 6);
+        assert_eq!(host_sql_variants, 68 + 48 + 2 + 5 + 2 + 2 + 10 + 10 + 6 + 6);
     }
 
     #[test]
@@ -1999,7 +2088,7 @@ mod tests {
         assert!(!report.added.iter().any(|p| p.contains("request-code")));
         assert_eq!(
             (report.from_version.as_str(), report.to_version.as_str()),
-            ("1.0.0", "3.4.2")
+            ("1.0.0", "3.5.0")
         );
         assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
         let merged = std::fs::read_to_string(&login).unwrap();

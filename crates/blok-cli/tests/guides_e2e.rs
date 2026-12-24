@@ -22,6 +22,7 @@ const GUIDE_TIMEOUT: Duration = Duration::from_mins(6);
 /// Every guide, by file stem. `guides_are_all_tested` fails when a guide is missing here.
 const GUIDES: &[&str] = &[
     "auth",
+    "auth-tenants",
     "database",
     "queues",
     "mail",
@@ -310,6 +311,7 @@ macro_rules! guide_tests {
 
 guide_tests! {
     guide_auth => "auth",
+    guide_auth_tenants => "auth-tenants",
     guide_database => "database",
     guide_queues => "queues",
     guide_mail => "mail",

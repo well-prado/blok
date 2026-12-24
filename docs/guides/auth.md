@@ -27,6 +27,9 @@ Every node comes with its `<name>.test.json`. `--with code,magic-link,api-keys,t
 adds sign-in by e-mailed code, magic link, API keys or an authenticator app
 (`blokctl blocks list` describes each).
 
+An e-mail is one account in the whole app. When the app serves many shops or resellers, each with its own
+people, add `--with tenants`: [users per tenant](auth-tenants.md).
+
 ## Example: sign up, log in, call a protected route
 
 Start a project and add the block:

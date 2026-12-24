@@ -1,0 +1,100 @@
+{
+  "node": "auth/request-code@1",
+  "cases": [
+    {
+      "name": "makes a 6-digit code for 10 minutes and stores only its hash",
+      "input": {
+        "tenantId": "main",
+        "email": "Ana@Example.com"
+      },
+      "expect": {
+        "output": {
+          "email": "ana@example.com",
+          "expiresIn": 600
+        },
+        "sql": [
+          {
+            "sql": "SELECT email, attempts, max_attempts, expires_at - created_at AS ttl, used_at, length(code_hash) AS hash_len FROM blok_auth_codes",
+            "rows": [
+              {
+                "email": "ana@example.com",
+                "attempts": 0,
+                "max_attempts": 5,
+                "ttl": 600,
+                "used_at": null,
+                "hash_len": 64
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a new code spends the e-mail's older one",
+      "input": {
+        "tenantId": "main",
+        "email": "ana@example.com",
+        "digits": 8,
+        "ttlSeconds": 300,
+        "maxAttempts": 3
+      },
+      "expect": {
+        "output": {
+          "expiresIn": 300
+        },
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS live FROM blok_auth_codes WHERE used_at IS NULL",
+            "rows": [
+              {
+                "live": 1
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "an e-mail that is not one answers invalid_input",
+      "input": {
+        "tenantId": "main",
+        "email": "ana"
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    },
+    {
+      "name": "a code asked for in one tenant leaves another tenant's code alive",
+      "setup": [
+        {
+          "sql": "INSERT INTO blok_auth_codes (id, email, code_hash, attempts, max_attempts, expires_at, created_at, tenant_id) VALUES ('lc_in_a', 'twin@example.com', 'x', 0, 5, 4102444800, 1, 'a')"
+        }
+      ],
+      "input": {
+        "tenantId": "b",
+        "email": "twin@example.com"
+      },
+      "expect": {
+        "output": {
+          "email": "twin@example.com"
+        },
+        "sql": [
+          {
+            "sql": "SELECT tenant_id, COUNT(*) AS live FROM blok_auth_codes WHERE email = 'twin@example.com' AND used_at IS NULL GROUP BY tenant_id ORDER BY tenant_id",
+            "rows": [
+              {
+                "tenant_id": "a",
+                "live": 1
+              },
+              {
+                "tenant_id": "b",
+                "live": 1
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "auth/refresh",
+  "description": "Renews a session: a new access token and a new refresh token ({{ADAPTER}}).",
+  "version": "1.0.0",
+  "trigger": {
+    "http": { "method": "POST", "path": "/auth/refresh", "auth": { "mode": "public", "access": "site" }, "body": { "type": "object", "properties": { "refreshToken": { "type": "string" } }, "required": ["refreshToken"] }, "status": 200, "rateLimit": { "limit": 10, "per": "1m", "by": "ip" }, "errors": { "invalid_refresh_token": 401 } }
+  },
+  "steps": [
+    {
+      "name": "session",
+      "node": "auth/refresh@1",
+      "inputs": { "tenantId": "${access.rows.0.tenantId}", "refreshToken": "${request.body.refreshToken}" },
+      "connect": { "jwt": "jwt" }
+    }
+  ]
+}

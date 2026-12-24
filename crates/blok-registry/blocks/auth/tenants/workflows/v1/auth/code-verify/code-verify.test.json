@@ -1,0 +1,67 @@
+{
+  "setup": [
+    {
+      "sql": "INSERT INTO blok_auth_tenant_hosts (host, tenant_id) VALUES ('shop-a.example', 'a'), ('shop-b.example', 'b')"
+    },
+    {
+      "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at, tenant_id) VALUES ('usr_a', 'ana@example.com', $1, '{{ADAPTER}}', '2026-01-01T00:00:00Z', 'a'), ('usr_b', 'ana@example.com', $2, '{{ADAPTER}}', '2026-01-01T00:00:00Z', 'b')",
+      "params": [
+        "scrypt$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa$d82469554b70e97a46eb8e4b959c76b3cf849cd115c8b68dc65502a78d9ef3d4",
+        "scrypt$bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb$d5c78a6fe054536bf4e41ebbd43d4752fe43c4b76e61b641e4d4b9d61b257815"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_codes (id, email, code_hash, attempts, max_attempts, expires_at, created_at, tenant_id) VALUES ($1, $2, $3, 0, 5, 4102444800, 1, 'a')",
+      "params": [
+        "lc_a",
+        "ana@example.com",
+        "33f4c6a371788acbf9dda1d2535fec2a7fb10e41a47ce4250734e1ea0b91edc5"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "name": "a code sent by one tenant opens nothing in another, and keeps its tries",
+      "request": {
+        "body": {
+          "email": "ana@example.com",
+          "code": "123456"
+        },
+        "headers": {
+          "host": "shop-b.example"
+        }
+      },
+      "expect": {
+        "status": 401,
+        "sql": [
+          {
+            "sql": "SELECT attempts FROM blok_auth_codes WHERE id = 'lc_a'",
+            "rows": [
+              {
+                "attempts": 0
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "and signs in the user of its own tenant",
+      "request": {
+        "body": {
+          "email": "ana@example.com",
+          "code": "123456"
+        },
+        "headers": {
+          "host": "shop-a.example"
+        }
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "userId": "usr_a"
+        }
+      }
+    }
+  ]
+}

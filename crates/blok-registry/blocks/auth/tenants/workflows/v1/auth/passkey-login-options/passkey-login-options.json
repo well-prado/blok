@@ -1,0 +1,47 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "auth/passkey-login-options",
+  "description": "Passkey sign-in, step one: caps requests (30 per IP in 10 minutes; 429 after) and answers the options for navigator.credentials.get() with a single-use challenge (5 minutes). It takes no e-mail, so it never says whether an account exists.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/auth/passkeys/login/options", "auth": { "mode": "public", "access": "site" },
+      "status": 200,
+      "rateLimit": {
+        "limit": 10,
+        "per": "1m",
+        "by": "ip"
+      },
+      "errors": {
+        "too_many_requests": 429,
+        "not_configured": 500,
+        "invalid_input": 400
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "perIp",
+      "node": "limit/check@1",
+      "inputs": {
+        "key": "auth-passkey:options-ip:${request.ip}",
+        "limit": 30,
+        "windowMs": 600000
+      }
+    },
+    {
+      "fail": "too_many_requests",
+      "message": "Too many sign-ins; wait a few minutes.",
+      "if": "${perIp.allowed} == false"
+    },
+    {
+      "name": "options",
+      "node": "auth/passkey-login-options@1",
+      "inputs": {
+        "rpId": "${env.BLOK_PUBLIC_WEBAUTHN_RP_ID}"
+      }
+    }
+  ],
+  "result": "${options.options}"
+}
