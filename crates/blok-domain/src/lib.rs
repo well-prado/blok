@@ -4,6 +4,7 @@
 //! shared by `blok-engine`, `blok-http`, `blok-proto`, `blok-cli`, `blok-napi`,
 //! `blok-pyo3`, `blok-server`, and the Rust SDK.
 
+pub mod access;
 pub mod capability;
 pub mod checker;
 pub mod contract;
@@ -26,6 +27,7 @@ pub mod schemas;
 pub mod shape;
 pub mod verify;
 
+pub use access::{ACCESS_STEP, AccessRule, apply_access};
 pub use capability::{
     CapabilityAssessment, CapabilityClassification, CapabilityDeterminism, CapabilityEffect,
     CapabilityIdempotency, CapabilityManifestV1, CapabilityMaturity, CapabilityResourceBounds,
@@ -33,7 +35,7 @@ pub use capability::{
 };
 pub use checker::{
     CheckResult, MAX_NESTED_WORKFLOW_CALLS, NodeShape, Recheck, ShapeParts, WorkflowShape,
-    check_workflow, check_workflows, recheck_workflows, unfit_channel_rule,
+    check_workflow, check_workflows, recheck_workflows, unfit_access_rule, unfit_channel_rule,
 };
 pub use contract::{
     AuthMode, AuthPolicy, ConnectionRequirement, DB_READ, DB_TOUCH, KV_READ, NodeContract,

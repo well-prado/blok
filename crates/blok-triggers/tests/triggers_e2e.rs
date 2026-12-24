@@ -177,6 +177,7 @@ async fn axum_http_and_mcp_routers_serve_workflows_and_enforce_auth() {
                     roles: vec!["admin".to_owned()],
                     scopes: vec![],
                     verify: None,
+                    access: None,
                 }),
             }),
             mcp: Some(McpTrigger {
@@ -187,6 +188,7 @@ async fn axum_http_and_mcp_routers_serve_workflows_and_enforce_auth() {
                     roles: vec!["admin".to_owned()],
                     scopes: vec!["tools:run".to_owned()],
                     verify: None,
+                    access: None,
                 }),
                 rate_limit: None,
                 idempotent: false,

@@ -155,6 +155,7 @@ What starts the workflow. A workflow without one runs only as a step of another 
 | `http.aliases[].method` | `"GET"` \| `"POST"` \| `"PUT"` \| `"PATCH"` \| `"DELETE"` |  | The http method (the trigger's when absent). |
 | `http.aliases[].path` | string |  | The path (the trigger's when absent). It names every :param of the trigger's own path. Pattern: `^/`. |
 | `http.auth` | object |  | Who may call: public (anyone, the default), optional (anyone; ${auth} is null for an anonymous caller) or required (a signed-in caller, else 401). Never read ${auth.*} unless mode is required or optional. |
+| `http.auth.access` | string |  | The rule of blok.json access the caller must pass (ADR 0060). It runs as the workflow's first step, before anything else, and its output reads as ${access.&lt;field&gt;}. In a project with access rules every http route and MCP tool names one. |
 | `http.auth.mode` | `"required"` \| `"optional"` \| `"public"` |  | public when absent. |
 | `http.auth.roles` | array of string |  | The caller needs one of these roles, else 403. |
 | `http.auth.scopes` | array of string |  | The caller needs all of these scopes, else 403. |
@@ -183,6 +184,7 @@ What starts the workflow. A workflow without one runs only as a step of another 
 | `http.status` | integer |  | The status of a successful answer (200 when absent). |
 | `mcp` | object |  | Serves the workflow as a tool for agents on POST /mcp; the tool's arguments are ${request.body.*}. |
 | `mcp.auth` | object |  | Who may call: public (anyone, the default), optional (anyone; ${auth} is null for an anonymous caller) or required (a signed-in caller, else 401). Never read ${auth.*} unless mode is required or optional. |
+| `mcp.auth.access` | string |  | The rule of blok.json access the caller must pass (ADR 0060). It runs as the workflow's first step, before anything else, and its output reads as ${access.&lt;field&gt;}. In a project with access rules every http route and MCP tool names one. |
 | `mcp.auth.mode` | `"required"` \| `"optional"` \| `"public"` |  | public when absent. |
 | `mcp.auth.roles` | array of string |  | The caller needs one of these roles, else 403. |
 | `mcp.auth.scopes` | array of string |  | The caller needs all of these scopes, else 403. |
