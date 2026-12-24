@@ -21,7 +21,7 @@ pub use credential::{CredentialError, verify_credential};
 pub use handler::{
     AnswerOptions, Authenticator, HeaderValue, HttpAnswer, HttpBinding, HttpRequest, answer,
     build_request_payload, cross_site_cookie_use, cross_site_cookie_write, http_binding,
-    parse_cookie_header, validate_auth_bindings,
+    parse_cookie_header, shape_error, validate_auth_bindings,
 };
 pub use idempotency::{
     IdempotencyKeys, IdempotencyPolicy, KeySlot, REPLAYED_HEADER, validate_idempotency_bindings,

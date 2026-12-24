@@ -20,10 +20,10 @@ use blok_engine::{Clock, Engine, Logger, NoopLogger, RunJournal, SystemClock};
 use blok_http::{
     AnswerOptions, Authenticator, BodySource, HeaderValue, HttpAnswer, HttpBinding, HttpRequest,
     IdempotencyKeys, Inertia, answer, client_addr, join_forwarded_for, parse_multipart_form_data,
-    rate_limit_key, too_large,
+    rate_limit_key, shape_error, too_large,
 };
+use bytes::BytesMut;
 use futures::StreamExt;
-use http_body_util::{BodyExt, LengthLimitError, Limited};
 use serde_json::{Map, Value, json};
 
 /// Configuration injected into the Axum HTTP adapter (DIP — zero globals).
@@ -171,7 +171,7 @@ async fn handle_request(
 ) -> Response {
     let (raw_body, lines) = match take_body(&state.binding, &headers, body).await {
         Ok(taken) => taken,
-        Err(refused) => return into_response(refused),
+        Err(refused) => return into_response(shape_error(&state.binding, refused)),
     };
     let req_headers = build_headers_map(&headers);
     let content_type = headers
@@ -260,18 +260,28 @@ async fn take_body(
     let declared = headers
         .get(CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
-    if declared.is_some_and(|bytes| bytes > max) {
-        return Err(too_large(max));
+    let mut source = Chunks(body.into_data_stream());
+    let mut whole = BytesMut::new();
+    let mut fits = declared.is_none_or(|bytes| bytes <= max);
+    while fits && let Some(next) = StreamExt::next(&mut source.0).await {
+        let bytes = next.map_err(|err| broken_off(&err))?;
+        fits = (whole.len() + bytes.len()) as u64 <= max;
+        whole.extend_from_slice(&bytes);
     }
-    let limit = usize::try_from(max).unwrap_or(usize::MAX);
-    match Limited::new(body, limit).collect().await {
-        Ok(whole) => Ok((whole.to_bytes(), None)),
-        Err(err) if err.is::<LengthLimitError>() => Err(too_large(max)),
-        Err(err) => Err(HttpAnswer::json(
-            400,
-            json!({ "error": "invalid_request", "message": format!("The body broke off before its end: {err}.") }),
-        )),
+    if fits {
+        return Ok((whole.freeze(), None));
     }
+    drop(whole);
+    drain(Box::new(source)).await;
+    Err(too_large(max))
+}
+
+fn broken_off(err: &axum::Error) -> HttpAnswer {
+    let message = format!("The body broke off before its end: {err}.");
+    HttpAnswer::json(
+        400,
+        json!({ "error": "invalid_request", "message": message }),
+    )
 }
 
 struct Chunks(BodyDataStream);
@@ -287,8 +297,8 @@ impl BodySource for Chunks {
 /// Reads on a little after an early refusal: a connection closed on bytes nobody read is reset, and
 /// the sender would see that instead of the answer.
 async fn drain(mut source: Box<dyn BodySource>) {
-    const MOST: usize = 1024 * 1024;
-    let _ = tokio::time::timeout(Duration::from_millis(500), async {
+    const MOST: usize = 16 * 1024 * 1024;
+    let _ = tokio::time::timeout(Duration::from_secs(1), async {
         let mut read = 0;
         while let Some(Ok(bytes)) = source.next().await {
             read += bytes.len();

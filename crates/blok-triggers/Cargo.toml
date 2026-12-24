@@ -17,7 +17,6 @@ async-trait.workspace = true
 axum.workspace = true
 bytes.workspace = true
 futures.workspace = true
-http-body-util = "0.1"
 chrono.workspace = true
 chrono-tz.workspace = true
 serde.workspace = true

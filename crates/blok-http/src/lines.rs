@@ -214,18 +214,14 @@ impl Taker<'_> {
         intake: &mut Intake,
     ) -> Result<Option<Vec<u8>>, HttpAnswer> {
         let mut next = source.next();
-        let chunk = match timeout(LINGER, &mut next).await {
-            Ok(chunk) => chunk,
-            Err(_) => {
-                self.run(lines, intake).await?;
-                timeout(IDLE, next).await.map_err(|_| {
-                    refusal(
-                        408,
-                        "request_timeout",
-                        "The body stopped arriving before its end.",
-                    )
-                })?
-            }
+        let chunk = if let Ok(chunk) = timeout(LINGER, &mut next).await {
+            chunk
+        } else {
+            self.run(lines, intake).await?;
+            let why = "The body stopped arriving before its end.";
+            timeout(IDLE, next)
+                .await
+                .map_err(|_| refusal(408, "request_timeout", why))?
         };
         chunk
             .transpose()

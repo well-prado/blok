@@ -152,9 +152,10 @@ mod tests {
     use crate::checker::check_workflows;
 
     fn found(trigger: Value, items: Value) -> String {
-        let route = json!({
-            "name": "items", "trigger": { "http": trigger }, "steps": [step()], "result": "${request.body.lines}"
+        let mut route = json!({
+            "name": "items", "trigger": {}, "steps": [step()], "result": "${request.body.lines}"
         });
+        route["trigger"]["http"] = trigger;
         let mut set = vec![(
             "workflows/items@1".to_owned(),
             serde_json::from_value(route).unwrap(),
@@ -182,9 +183,9 @@ mod tests {
     fn route(more: Value) -> Value {
         let mut http =
             json!({ "method": "POST", "path": "/items", "lines": { "run": "workflows/take@1" } });
-        http.as_object_mut()
-            .unwrap()
-            .extend(more.as_object().unwrap().clone());
+        if let (Value::Object(http), Value::Object(more)) = (&mut http, more) {
+            http.extend(more);
+        }
         http
     }
 

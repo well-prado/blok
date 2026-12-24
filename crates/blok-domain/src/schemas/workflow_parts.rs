@@ -50,7 +50,27 @@ pub(crate) fn http_trigger_props() -> Value {
             }),
             &["run"],
         ),
-        "maxBodyBytes": { "type": "integer", "minimum": 1, "description": "A longer body answers 413 payload_too_large (10 MiB when absent, which is also the most a route without lines may take; no limit with lines)." }
+        "maxBodyBytes": { "type": "integer", "minimum": 1, "description": "A longer body answers 413 payload_too_large (10 MiB when absent, which is also the most a route without lines may take; no limit with lines)." },
+        "errorBody": closed(
+            "The shape of this route's errors on the wire, for an app that keeps another server's API (over blok.json defaults.errorBody). It covers every error BLOK writes: a step's, the body schema's, auth's, the rate limit's. An answer the workflow itself gives keeps its own.",
+            error_body_props(),
+            &[],
+        )
+    })
+}
+
+/// The properties of an `errorBody`, on a route or under a prefix in blok.json.
+pub(crate) fn error_body_props() -> Value {
+    let body = "Any JSON, with ${code}, ${message}, ${status}, ${fields} (the body schema's problems by field) and ${retryAfter} (seconds); a field whose name has no value is left out. { \"error\": \"${message}\" }";
+    json!({
+        "body": { "description": body },
+        "codes": map_of(
+            closed("What is different for this error code.", json!({
+                "body": { "description": body },
+                "status": { "type": "integer", "minimum": 400, "maximum": 599, "description": "The status it answers with." }
+            }), &[]),
+            "An error code (invalid_request, unauthenticated, rate_limited, one of your own) to its own body or status. Two more precise ones come first: invalid_json (a body that is not JSON, else invalid_request) and the code of the error your auth.verify node refused the credential with (else unauthenticated), whose message ${message} then is.",
+        )
     })
 }
 

@@ -42,6 +42,49 @@
       "additionalProperties": false,
       "description": "Project-wide defaults for every http workflow.",
       "properties": {
+        "errorBody": {
+          "description": "The shape of errors on the wire by route prefix; the longest prefix wins, and a route's own errorBody wins over it.",
+          "items": {
+            "additionalProperties": false,
+            "description": "The shape of the errors of every route under a prefix.",
+            "properties": {
+              "body": {
+                "description": "Any JSON, with ${code}, ${message}, ${status}, ${fields} (the body schema's problems by field) and ${retryAfter} (seconds); a field whose name has no value is left out. { \"error\": \"${message}\" }"
+              },
+              "codes": {
+                "additionalProperties": {
+                  "additionalProperties": false,
+                  "description": "What is different for this error code.",
+                  "properties": {
+                    "body": {
+                      "description": "Any JSON, with ${code}, ${message}, ${status}, ${fields} (the body schema's problems by field) and ${retryAfter} (seconds); a field whose name has no value is left out. { \"error\": \"${message}\" }"
+                    },
+                    "status": {
+                      "description": "The status it answers with.",
+                      "maximum": 599,
+                      "minimum": 400,
+                      "type": "integer"
+                    }
+                  },
+                  "type": "object"
+                },
+                "description": "An error code (invalid_request, unauthenticated, rate_limited, one of your own) to its own body or status. Two more precise ones come first: invalid_json (a body that is not JSON, else invalid_request) and the code of the error your auth.verify node refused the credential with (else unauthenticated), whose message ${message} then is.",
+                "type": "object"
+              },
+              "prefix": {
+                "description": "The start of the routes' paths (/api/).",
+                "pattern": "^/",
+                "type": "string"
+              }
+            },
+            "required": [
+              "prefix",
+              "body"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
         "httpErrors": {
           "additionalProperties": {
             "maximum": 599,

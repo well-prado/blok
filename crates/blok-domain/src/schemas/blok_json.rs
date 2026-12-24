@@ -24,6 +24,8 @@ pub fn blok_json_v1() -> Value {
 }
 
 fn manifest_basics() -> Value {
+    let mut error_body = super::workflow_parts::error_body_props();
+    error_body["prefix"] = json!({ "type": "string", "pattern": "^/", "description": "The start of the routes' paths (/api/)." });
     let headers = map_of(
         json!({ "type": "string" }),
         "Header name to a ${} template.",
@@ -63,7 +65,8 @@ fn manifest_basics() -> Value {
             "Project-wide defaults for every http workflow.",
             json!({
                 "httpErrors": map_of(json!({ "type": "integer", "minimum": 100, "maximum": 599 }), "An error code to the http status it answers with, unless the workflow's trigger.http.errors maps it."),
-                "response": closed("What every http route answers with.", json!({ "headers": headers }), &[])
+                "response": closed("What every http route answers with.", json!({ "headers": headers }), &[]),
+                "errorBody": { "type": "array", "items": closed("The shape of the errors of every route under a prefix.", error_body, &["prefix", "body"]), "description": "The shape of errors on the wire by route prefix; the longest prefix wins, and a route's own errorBody wins over it." }
             }),
             &[],
         ),

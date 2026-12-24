@@ -11,8 +11,8 @@ use blok_domain::error::{
     CODE_WORKER_LOST,
 };
 use blok_domain::{
-    AuthMode, AuthPolicy, BlokError, HttpLines, HttpMethod, HttpTrigger, JsonSchema, PageProps,
-    Principal, SignatureConfig, Workflow,
+    AuthMode, AuthPolicy, BlokError, ErrorBody, ErrorCause, HttpLines, HttpMethod, HttpTrigger,
+    JsonSchema, PageProps, Principal, SignatureConfig, Workflow,
 };
 use blok_engine::{CallOptions, Clock, Engine, Logger, NoopLogger, RunJournal, SystemClock};
 use serde::{Deserialize, Serialize};
@@ -67,6 +67,10 @@ pub struct HttpAnswer {
     pub headers: Vec<(String, String)>,
     pub body: Value,
     pub raw_body: Option<Vec<u8>>,
+    /// The workflow's own answer, which `errorBody` leaves as it is whatever its status.
+    pub from_app: bool,
+    /// The more precise error behind a host refusal, which only `errorBody` shows.
+    pub cause: Option<Box<ErrorCause>>,
 }
 
 impl HttpAnswer {
@@ -77,6 +81,8 @@ impl HttpAnswer {
             headers: Vec::new(),
             body,
             raw_body: None,
+            from_app: false,
+            cause: None,
         }
     }
 }
@@ -117,6 +123,8 @@ pub struct HttpBinding {
     pub lines: Option<HttpLines>,
     /// The longest body the route takes (`"maxBodyBytes"`), when the trigger says.
     pub max_body_bytes: Option<u64>,
+    /// The shape of the route's errors on the wire (`"errorBody"`, BLOK-276).
+    pub error_body: Option<ErrorBody>,
 }
 
 /// Host-provided authentication port (JWT, session cookie, `BetterAuth`, Clerk, etc.).
@@ -199,15 +207,13 @@ fn alias_routes(http: &HttpTrigger) -> Vec<(HttpMethod, String)> {
         .collect()
 }
 
-/// Extracts an `HttpBinding` from a workflow, resolving any webhook secret from `env` (fail-closed).
-pub fn http_binding(
+/// A trigger's signature check with its secret read from `env`, and the one with the secret a
+/// rotation replaced, while `<NAME>_PREVIOUS` is set.
+fn signatures(
     workflow_id: &str,
-    workflow: &Workflow,
+    http: &HttpTrigger,
     env: &BTreeMap<String, String>,
-) -> Result<Option<HttpBinding>, String> {
-    let Some(http) = workflow.trigger.as_ref().and_then(|t| t.http.as_ref()) else {
-        return Ok(None);
-    };
+) -> Result<(Option<SignatureConfig>, Option<SignatureConfig>), String> {
     let signature = if let Some(sig) = &http.signature {
         let Some(secret) = env.get(&sig.secret).filter(|s| !s.is_empty()) else {
             return Err(format!(
@@ -229,7 +235,19 @@ pub fn http_binding(
             ..sig.clone()
         })
     });
+    Ok((signature, previous_signature))
+}
 
+/// Extracts an `HttpBinding` from a workflow, resolving any webhook secret from `env` (fail-closed).
+pub fn http_binding(
+    workflow_id: &str,
+    workflow: &Workflow,
+    env: &BTreeMap<String, String>,
+) -> Result<Option<HttpBinding>, String> {
+    let Some(http) = workflow.trigger.as_ref().and_then(|t| t.http.as_ref()) else {
+        return Ok(None);
+    };
+    let (signature, previous_signature) = signatures(workflow_id, http, env)?;
     let idempotency = http
         .idempotency
         .as_ref()
@@ -274,6 +292,7 @@ pub fn http_binding(
         reads_raw_base64: reads_request(workflow, "request.rawBase64"),
         lines: http.lines.clone(),
         max_body_bytes: http.max_body_bytes,
+        error_body: http.error_body.clone(),
     }))
 }
 
@@ -352,6 +371,26 @@ pub async fn answer(
     if options.log_refusals && ans.status >= 400 {
         log_refusal(binding, &ans, caller.get(), options.log.as_ref());
     }
+    shape_error(binding, ans)
+}
+
+/// `ans` as the route's `errorBody` writes it, when it is an error of the host's; the workflow's own
+/// answer, a page and a redirect stay as they are.
+#[must_use]
+pub fn shape_error(binding: &HttpBinding, mut ans: HttpAnswer) -> HttpAnswer {
+    let Some(shape) = &binding.error_body else {
+        return ans;
+    };
+    if ans.status < 400 || ans.from_app || ans.raw_body.is_some() || !ans.body["error"].is_string()
+    {
+        return ans;
+    }
+    let retry_after = ans
+        .headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("retry-after"))
+        .map(|(_, value)| value.as_str());
+    (ans.status, ans.body) = shape.render(ans.status, &ans.body, ans.cause.as_deref(), retry_after);
     ans
 }
 
@@ -425,28 +464,32 @@ async fn answer_verified(
     }
     let checked = match check_raw_body(binding, options).and_then(|()| {
         let q = check_query(binding, request)?;
-        let body = check_body(binding, q.as_ref().unwrap_or(request))?;
+        let body = check_body(binding, q.as_ref().unwrap_or(request))
+            .map_err(|refused| not_json(refused, request, options))?;
         Ok(body.or(q))
     }) {
         Ok(checked) => checked,
         Err(refused) => return invalid_form(refused, request, options),
     };
-    let mut request = checked.as_ref().unwrap_or(request);
-    let counted;
-    if let Some(lines) = &binding.lines {
-        let taker = Taker {
-            binding,
-            engine,
-            request,
-            options,
-            principal: principal.as_ref(),
+    let request = checked.as_ref().unwrap_or(request);
+    if binding.lines.is_some() {
+        let took = take_lines(binding, engine, request, options, principal.as_ref());
+        return match Box::pin(took).await {
+            Ok(counted) => run_route(binding, engine, &counted, options, principal).await,
+            Err(ended) => ended,
         };
-        match Box::pin(taker.take(lines)).await {
-            Ok(summary) => counted = summary,
-            Err(ended) => return ended,
-        }
-        request = &counted;
     }
+    run_route(binding, engine, request, options, principal).await
+}
+
+/// Runs the route's workflow for a request that passed every check, once per idempotency key.
+async fn run_route(
+    binding: &HttpBinding,
+    engine: &Engine,
+    request: &HttpRequest,
+    options: &AnswerOptions,
+    principal: Option<Principal>,
+) -> HttpAnswer {
     if let Some(policy) = &binding.idempotency
         && let Some(ans) = Box::pin(answer_once(
             binding,
@@ -483,6 +526,27 @@ async fn answer_verified(
         Some(setup) => inertia::server_render(ans, setup, options.log.as_ref()).await,
         None => ans,
     }
+}
+
+/// Runs the lines of the body of a route with `lines`; the request its own workflow then gets.
+async fn take_lines(
+    binding: &HttpBinding,
+    engine: &Engine,
+    request: &HttpRequest,
+    options: &AnswerOptions,
+    principal: Option<&Principal>,
+) -> Result<HttpRequest, HttpAnswer> {
+    let Some(lines) = &binding.lines else {
+        return Ok(request.clone());
+    };
+    let taker = Taker {
+        binding,
+        engine,
+        request,
+        options,
+        principal,
+    };
+    taker.take(lines).await
 }
 
 /// A failed run's answer; on a page app, a form goes back with its errors and a page renders
@@ -592,6 +656,7 @@ pub(crate) fn respond(
     let encrypt = take_http_bool(&mut out, "encryptHistory");
     let clear = take_http_bool(&mut out, "clearHistory") == Some(true);
     let mut ans = unwrap_http_response(success, out);
+    ans.from_app = true;
     let leaves = redirect.is_some() || location.is_some();
     let mut saved = Map::new();
     if let Some(flash) = flash {
@@ -684,6 +749,8 @@ pub(crate) fn unwrap_http_response(default_status: u16, out: Value) -> HttpAnswe
                 status,
                 headers,
                 body,
+                from_app: false,
+                cause: None,
                 raw_body,
             };
         }
@@ -919,6 +986,24 @@ fn check_body(
     }
 }
 
+/// `refused`, a body its route's schema did not take, with its cause when the body was sent as JSON
+/// and is not JSON (it then reached the schema as text).
+fn not_json(refused: HttpAnswer, request: &HttpRequest, options: &AnswerOptions) -> HttpAnswer {
+    let sent_as_json = header_first(&request.headers, "content-type")
+        .is_some_and(|kind| kind.to_ascii_lowercase().contains("json"));
+    let parses = |raw: &[u8]| serde_json::from_slice::<serde::de::IgnoredAny>(raw).is_ok();
+    let cause = match options.raw.as_deref() {
+        Some(raw) if sent_as_json && request.body.is_string() && !parses(raw) => {
+            Some(Box::new(ErrorCause {
+                code: "invalid_json".to_owned(),
+                message: "The body is not valid JSON.".to_owned(),
+            }))
+        }
+        _ => None,
+    };
+    HttpAnswer { cause, ..refused }
+}
+
 /// A Precognition request (`Precognition: true`, Inertia's live form validation): the body is
 /// checked against the route's `body` schema and the workflow never runs. 204 with
 /// `Precognition-Success` when it passes, else 422 with `errors`, each field's problem, narrowed
@@ -953,6 +1038,8 @@ fn precognition(binding: &HttpBinding, request: &HttpRequest) -> HttpAnswer {
             headers,
             body: Value::Null,
             raw_body: Some(Vec::new()),
+            from_app: false,
+            cause: None,
         };
     }
     let message = errors
@@ -965,6 +1052,8 @@ fn precognition(binding: &HttpBinding, request: &HttpRequest) -> HttpAnswer {
         headers,
         body: json!({ "message": message, "errors": errors }),
         raw_body: None,
+        from_app: false,
+        cause: None,
     }
 }
 
@@ -1042,9 +1131,11 @@ fn check_signature(
 
 /// The answer to a credential the route's `auth.verify` did not accept; no run starts.
 fn unverified(binding: &HttpBinding, why: CredentialError) -> HttpAnswer {
+    let mut cause = None;
     let (status, code, message) = match why {
-        CredentialError::Refused => {
+        CredentialError::Refused(of_node) => {
             crate::guard_metrics::count(binding, "credential_refused");
+            cause = of_node.map(Box::new);
             (401, "unauthenticated", "The credential was refused.")
         }
         CredentialError::Unavailable => (
@@ -1053,10 +1144,11 @@ fn unverified(binding: &HttpBinding, why: CredentialError) -> HttpAnswer {
             "The credential could not be checked. Try again.",
         ),
     };
-    HttpAnswer::json(
-        status,
-        json!({ "error": code, "message": message, "node": binding.workflow_id }),
-    )
+    let body = json!({ "error": code, "message": message, "node": binding.workflow_id });
+    HttpAnswer {
+        cause,
+        ..HttpAnswer::json(status, body)
+    }
 }
 
 async fn check_auth(
@@ -1150,6 +1242,7 @@ mod tests {
             reads_raw_base64: false,
             lines: None,
             max_body_bytes: None,
+            error_body: None,
         }
     }
 

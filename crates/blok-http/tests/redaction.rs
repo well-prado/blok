@@ -100,6 +100,9 @@ fn workflow(name: &str, path: &str, steps: Vec<Entry>) -> Workflow {
         version: Some("1.0.0".to_owned()),
         trigger: Some(Trigger {
             http: Some(HttpTrigger {
+                lines: None,
+                max_body_bytes: None,
+                error_body: None,
                 aliases: vec![],
                 query: None,
                 body: None,

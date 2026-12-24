@@ -251,6 +251,49 @@
           "additionalProperties": false,
           "description": "Project-wide defaults for every http workflow.",
           "properties": {
+            "errorBody": {
+              "description": "The shape of errors on the wire by route prefix; the longest prefix wins, and a route's own errorBody wins over it.",
+              "items": {
+                "additionalProperties": false,
+                "description": "The shape of the errors of every route under a prefix.",
+                "properties": {
+                  "body": {
+                    "description": "Any JSON, with ${code}, ${message}, ${status}, ${fields} (the body schema's problems by field) and ${retryAfter} (seconds); a field whose name has no value is left out. { \"error\": \"${message}\" }"
+                  },
+                  "codes": {
+                    "additionalProperties": {
+                      "additionalProperties": false,
+                      "description": "What is different for this error code.",
+                      "properties": {
+                        "body": {
+                          "description": "Any JSON, with ${code}, ${message}, ${status}, ${fields} (the body schema's problems by field) and ${retryAfter} (seconds); a field whose name has no value is left out. { \"error\": \"${message}\" }"
+                        },
+                        "status": {
+                          "description": "The status it answers with.",
+                          "maximum": 599,
+                          "minimum": 400,
+                          "type": "integer"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "description": "An error code (invalid_request, unauthenticated, rate_limited, one of your own) to its own body or status. Two more precise ones come first: invalid_json (a body that is not JSON, else invalid_request) and the code of the error your auth.verify node refused the credential with (else unauthenticated), whose message ${message} then is.",
+                    "type": "object"
+                  },
+                  "prefix": {
+                    "description": "The start of the routes' paths (/api/).",
+                    "pattern": "^/",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "prefix",
+                  "body"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
             "httpErrors": {
               "additionalProperties": {
                 "maximum": 599,
@@ -2226,6 +2269,36 @@
                   "description": "The request body's schema, or { \"$ref\": \"../../../schemas/<name>.json\" }: a form's text becomes the integer, number or boolean its property declares (an empty input for a field that is not text counts as left out), its defaults fill what the body left out, and a body it refuses answers 422 invalid_request with an error per field (a page app's form goes back with them as errors.<field>). A JSON Schema: BLOK reads type, properties, required, items, enum, additionalProperties, anyOf, oneOf, allOf, description, default, format, pattern, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems and maxItems, and a $ref to a file under the project's schemas/ folder.",
                   "type": "object"
                 },
+                "errorBody": {
+                  "additionalProperties": false,
+                  "description": "The shape of this route's errors on the wire, for an app that keeps another server's API (over blok.json defaults.errorBody). It covers every error BLOK writes: a step's, the body schema's, auth's, the rate limit's. An answer the workflow itself gives keeps its own.",
+                  "properties": {
+                    "body": {
+                      "description": "Any JSON, with ${code}, ${message}, ${status}, ${fields} (the body schema's problems by field) and ${retryAfter} (seconds); a field whose name has no value is left out. { \"error\": \"${message}\" }"
+                    },
+                    "codes": {
+                      "additionalProperties": {
+                        "additionalProperties": false,
+                        "description": "What is different for this error code.",
+                        "properties": {
+                          "body": {
+                            "description": "Any JSON, with ${code}, ${message}, ${status}, ${fields} (the body schema's problems by field) and ${retryAfter} (seconds); a field whose name has no value is left out. { \"error\": \"${message}\" }"
+                          },
+                          "status": {
+                            "description": "The status it answers with.",
+                            "maximum": 599,
+                            "minimum": 400,
+                            "type": "integer"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "description": "An error code (invalid_request, unauthenticated, rate_limited, one of your own) to its own body or status. Two more precise ones come first: invalid_json (a body that is not JSON, else invalid_request) and the code of the error your auth.verify node refused the credential with (else unauthenticated), whose message ${message} then is.",
+                      "type": "object"
+                    }
+                  },
+                  "type": "object"
+                },
                 "errors": {
                   "additionalProperties": {
                     "maximum": 599,
@@ -2279,7 +2352,7 @@
                       "type": "integer"
                     },
                     "run": {
-                      "description": "The workflow that takes the lines (workflows/batches/items@1). It gets this request (params, query, headers, auth) with ${request.body.lines}: [{ index, value }], or { index, error: line_too_large, bytes, head } for a line over maxLineBytes. The whole numbers it answers with add up in ${request.body.totals} of this workflow; if it fails, the request ends with that error.",
+                      "description": "The workflow that takes the lines (workflows/batches/items@1). It gets this request (params, query, headers, auth) with ${request.body.lines}: [{ index, value }], or { index, value: null, error: line_too_large, bytes, head } for a line over maxLineBytes. The whole numbers it answers with add up in ${request.body.totals} of this workflow; if it fails, the request ends with that error.",
                       "type": "string"
                     }
                   },

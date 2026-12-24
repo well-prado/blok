@@ -153,11 +153,14 @@ pub struct ProjectDefaultsConfig {
     /// What every HTTP workflow's `response` gets (its own value wins).
     #[serde(default, skip_serializing_if = "ProjectResponseDefaults::is_empty")]
     pub response: ProjectResponseDefaults,
+    /// The shape of errors on the wire, by route prefix (a route's own `errorBody` wins).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub error_body: Vec<blok_domain::ErrorBodyOfPrefix>,
 }
 
 impl ProjectDefaultsConfig {
     pub fn is_empty(&self) -> bool {
-        self.http_errors.is_empty() && self.response.is_empty()
+        self.http_errors.is_empty() && self.response.is_empty() && self.error_body.is_empty()
     }
 }
 
@@ -836,6 +839,11 @@ impl WorkflowReader {
             for (code, status) in &self.defaults.http_errors {
                 http.errors.entry(code.clone()).or_insert(*status);
             }
+            let base = blok_domain::error_body_for(&self.defaults.error_body, &http.path);
+            http.error_body = match (http.error_body.take(), base) {
+                (Some(own), Some(base)) => Some(own.over(base)),
+                (own, base) => own.or(base),
+            };
             if !self.defaults.response.is_empty() {
                 let own = &mut wf.response.get_or_insert_default().headers;
                 for (name, value) in &self.defaults.response.headers {
@@ -1403,12 +1411,12 @@ mod tests {
         std::fs::create_dir_all(dir.join("workflows")).unwrap();
         std::fs::write(
             dir.join("blok.json"),
-            r#"{"name":"demo","version":"0.1.0","defaults":{"httpErrors":{"not_found":404,"forbidden":403}}}"#,
+            r#"{"name":"demo","version":"0.1.0","defaults":{"httpErrors":{"not_found":404,"forbidden":403},"errorBody":[{"prefix":"/it","body":{"error":"${message}"}}]}}"#,
         )
         .unwrap();
         std::fs::write(
             dir.join("workflows/item.json"),
-            r#"{"name":"Item","version":"1.0.0","trigger":{"http":{"method":"GET","path":"/item","errors":{"forbidden":401}}},"steps":[]}"#,
+            r#"{"name":"Item","version":"1.0.0","trigger":{"http":{"method":"GET","path":"/item","errors":{"forbidden":401},"errorBody":{"codes":{"not_found":{"status":410}}}}},"steps":[]}"#,
         )
         .unwrap();
 
@@ -1423,6 +1431,9 @@ mod tests {
             .unwrap();
         assert_eq!(http.errors.get("not_found"), Some(&404));
         assert_eq!(http.errors.get("forbidden"), Some(&401));
+        let shape = http.error_body.as_ref().unwrap();
+        assert_eq!(shape.body.as_ref().unwrap()["error"], "${message}");
+        assert_eq!(shape.codes["not_found"].status, Some(410));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

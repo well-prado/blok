@@ -311,7 +311,7 @@ impl McpServer {
         if principal.is_none() {
             principal = verify_credential(policy, &self.engine, req)
                 .await
-                .map_err(unverified)?;
+                .map_err(|why| unverified(&why))?;
         }
         let Some(p) = principal else {
             return if policy.mode == AuthMode::Required {
@@ -331,9 +331,9 @@ impl McpServer {
 }
 
 /// The JSON-RPC error of a credential the tool's `auth.verify` did not accept; no run starts.
-fn unverified(why: CredentialError) -> (i64, String) {
+fn unverified(why: &CredentialError) -> (i64, String) {
     match why {
-        CredentialError::Refused => (-32001, "The credential was refused.".to_owned()),
+        CredentialError::Refused(_) => (-32001, "The credential was refused.".to_owned()),
         CredentialError::Unavailable => (
             -32004,
             "The credential could not be checked. Try again.".to_owned(),

@@ -18,6 +18,12 @@ The project's manifest at its root: its name, the BLOK release it is on, its run
 | `budgets.<key>.limit` | integer | yes | Calls allowed per window. |
 | `budgets.<key>.per` | string | yes | The window: 1m, 12h, at most 31d. |
 | `defaults` | object |  | Project-wide defaults for every http workflow. |
+| `defaults.errorBody` | array of object |  | The shape of errors on the wire by route prefix; the longest prefix wins, and a route's own errorBody wins over it. |
+| `defaults.errorBody[].body` | any | yes | Any JSON, with ${code}, ${message}, ${status}, ${fields} (the body schema's problems by field) and ${retryAfter} (seconds); a field whose name has no value is left out. { "error": "${message}" } |
+| `defaults.errorBody[].codes` | map of object |  | An error code (invalid_request, unauthenticated, rate_limited, one of your own) to its own body or status. Two more precise ones come first: invalid_json (a body that is not JSON, else invalid_request) and the code of the error your auth.verify node refused the credential with (else unauthenticated), whose message ${message} then is. |
+| `defaults.errorBody[].codes.<key>.body` | any |  | Any JSON, with ${code}, ${message}, ${status}, ${fields} (the body schema's problems by field) and ${retryAfter} (seconds); a field whose name has no value is left out. { "error": "${message}" } |
+| `defaults.errorBody[].codes.<key>.status` | integer |  | The status it answers with. |
+| `defaults.errorBody[].prefix` | string | yes | The start of the routes' paths (/api/). Pattern: `^/`. |
 | `defaults.httpErrors` | map of integer |  | An error code to the http status it answers with, unless the workflow's trigger.http.errors maps it. |
 | `defaults.response` | object |  | What every http route answers with. |
 | `defaults.response.headers` | map of string |  | Header name to a ${} template. |

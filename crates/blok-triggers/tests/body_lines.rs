@@ -144,7 +144,8 @@ async fn post(app: &App, body: Body) -> (u16, Value) {
 #[tokio::test]
 async fn lines_go_to_the_taker_in_batches_and_the_route_answers_once_with_the_totals() {
     let app = app(&json!({}), Duration::ZERO);
-    let mut body: String = (0..24).map(|n| format!("{{\"n\":{n}}}\n")).collect();
+    let items: Vec<String> = (0..24).map(|n| format!("{{\"n\":{n}}}\n")).collect();
+    let mut body = items.concat();
     body.push_str(&"x".repeat(65)); // Over maxLineBytes, and the last line has no newline.
     let (status, out) = post(&app, body.into()).await;
     assert_eq!(status, 200, "{out}");
@@ -260,11 +261,11 @@ async fn a_sender_that_dies_never_seals_its_batch() {
     assert_eq!(sealed.load(Ordering::SeqCst), 0);
 
     // The same body, whole this time.
-    let mut lives = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let mut whole = tokio::net::TcpStream::connect(addr).await.unwrap();
     let chunk = format!("{chunk}0\r\n\r\n");
-    lives.write_all(chunk.as_bytes()).await.unwrap();
+    whole.write_all(chunk.as_bytes()).await.unwrap();
     let mut answer = vec![0; 4096];
-    let n = lives.read(&mut answer).await.unwrap();
+    let n = whole.read(&mut answer).await.unwrap();
     assert!(String::from_utf8_lossy(&answer[..n]).starts_with("HTTP/1.1 200"));
     assert_eq!(sealed.load(Ordering::SeqCst), 1);
 }

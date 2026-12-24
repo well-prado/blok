@@ -192,6 +192,9 @@ pub struct HttpTrigger {
     /// A longer body answers 413 `payload_too_large` (10 MiB when absent, no limit with `lines`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_body_bytes: Option<u64>,
+    /// The shape of this route's errors on the wire (`{ error, message }` when absent).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_body: Option<crate::http_error_body::ErrorBody>,
 }
 
 impl HttpTrigger {

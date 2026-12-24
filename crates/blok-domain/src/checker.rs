@@ -1588,6 +1588,9 @@ impl<'a> WorkflowChecker<'a> {
         }
         self.problems.extend(alias_problems(http));
         self.problems.extend(crate::http_lines::problems(http));
+        if let Some(shape) = &http.error_body {
+            self.problems.extend(shape.problems());
+        }
         for (code, who) in &self.fails {
             if !http.errors.contains_key(code) {
                 self.problems.push(format!(

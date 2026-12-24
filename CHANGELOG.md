@@ -19,6 +19,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   memory stays flat. Guide: [Long and binary bodies](docs/guides/streaming.md).
 - **A route reads a body that is not text (BLOK-273).** `${request.rawBase64}` is its exact bytes in base64.
 - **A route has its own body limit (BLOK-273).** `"maxBodyBytes"` on an `http` trigger answers 413 `payload_too_large` past it.
+- **An app chooses the shape of its errors (BLOK-276).** blok.json `"defaults": { "errorBody": [{ "prefix": "/api/", "body": {
+  "error": "${message}" }, "codes": { "invalid_request": { "status": 400 } } }] }`
+  writes every error BLOK answers with, a step's, the body schema's, auth's and the rate limit's, as another server's API
+  did; `"errorBody"` on one `http` trigger says only what differs there. A body that is not JSON (`invalid_json`) and the
+  error an `auth.verify` node refused a credential with have their own code and message there. An answer the workflow
+  itself gives is not touched.
 - **A workflow test sends NDJSON or exact bytes (BLOK-273).** `"lines"` or `"rawBase64"` in a case's `request`, in place of `"body"`.
 
 ### Changed

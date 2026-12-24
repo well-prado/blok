@@ -849,7 +849,6 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "futures",
- "http-body-util",
  "libc",
  "serde",
  "serde_json",
