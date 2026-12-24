@@ -23,6 +23,10 @@ that needs no check from one where somebody forgot it.
 }
 ```
 
+A node decides by failing with one of its errors. A query cannot fail with a code of its own, so a rule may also carry
+`allow`, a condition over the answer (`"allow": "${access.rows.0.admin} == true"`): when it does not hold, the run fails
+with `forbidden`, 403 unless mapped. With that, most rules need no node of the app's own.
+
 A rule is a node with its inputs, or `open` with the reason no check is needed. A node that is a rule only reads, as an
 `auth.verify` does, and binds no required connection.
 
@@ -33,7 +37,7 @@ rule's inputs from the route: a variation is another rule, with its own name.
 
 ### The rule becomes the first step
 
-Loading the project puts the rule in front of the workflow's steps, named `access`, and removes the name from the
+Loading the project puts the rule in front of the workflow's steps, named `access` (and the `fail` of its `allow` after it), and removes the name from the
 trigger. The result is the same workflow somebody would have written by hand. So nothing after loading had to change:
 the checker follows its types, `${access.role}` reads what it returned, its errors map to statuses, a trace shows it, and
 a durable run that started before the change finds the same steps.

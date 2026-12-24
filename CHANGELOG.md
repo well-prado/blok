@@ -14,7 +14,7 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 ### Added
 
 - **Who may use a route is written once (BLOK-268, ADR 0060).** blok.json `"access"` names the app's rules, each a node
-  that only reads and fails when the caller may not go on, and a route or MCP tool picks one in `auth.access`. The rule runs as the
+  that only reads and fails when the caller may not go on (or whose answer an `allow` condition judges, else 403), and a route or MCP tool picks one in `auth.access`. The rule runs as the
   workflow's first step and reads as `${access.<field>}`. In a project with rules, a route that names none does not load; one that
   needs no check names an `open` rule, which says why. `doctor --reuse` counts a rule once, where it is written.
 

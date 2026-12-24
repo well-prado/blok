@@ -11,13 +11,14 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::contract::AuthPolicy;
-use crate::ir::{Entry, OrderedInputs, Step, Workflow};
+use crate::error::CODE_FORBIDDEN;
+use crate::ir::{Entry, FailEntry, OrderedInputs, Step, Workflow};
 
 /// The step a rule becomes: what the rule's node returned reads as `${access.<field>}`.
 pub const ACCESS_STEP: &str = "access";
 
-/// One rule of blok.json `access`: a node that fails unless the caller may go on, or `open`, the
-/// reason a route that names it needs no check here.
+/// One rule of blok.json `access`: a node that fails unless the caller may go on (or, with `allow`,
+/// whose answer decides), or `open`, the reason a route that names it needs no check here.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AccessRule {
@@ -25,6 +26,11 @@ pub struct AccessRule {
     pub node: Option<String>,
     #[serde(default, skip_serializing_if = "OrderedInputs::is_empty")]
     pub inputs: OrderedInputs,
+    /// The condition over the node's answer that lets the caller in
+    /// (`${access.rows.0.admin} == true`); anything else fails with `forbidden`. Without it, a node
+    /// that answers lets the caller in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open: Option<String>,
 }
@@ -48,11 +54,28 @@ impl AccessRule {
                 undo: None,
                 output: None,
             })),
-            (None, Some(reason)) if !reason.is_empty() && self.inputs.is_empty() => Ok(None),
+            (None, Some(reason))
+                if !reason.is_empty() && self.inputs.is_empty() && self.allow.is_none() =>
+            {
+                Ok(None)
+            }
             _ => Err(
-                "needs either a \"node\" (with its \"inputs\") or \"open\", the reason its routes need no check",
+                "needs either a \"node\" (with its \"inputs\" and \"allow\") or \"open\", the reason its routes need no check",
             ),
         }
+    }
+
+    /// The entry after the step: the refusal of a caller `allow` does not let in.
+    fn refusal(&self, name: &str) -> Option<Entry> {
+        let allow = self.allow.as_ref()?;
+        Some(Entry::Fail(FailEntry {
+            fail: CODE_FORBIDDEN.to_owned(),
+            message: Some(format!(
+                "The access rule \"{name}\" does not let you do this."
+            )),
+            field: None,
+            condition: Some(format!("!({allow})")),
+        }))
     }
 }
 
@@ -103,7 +126,14 @@ pub fn apply_access(
                 "auth.access \"{name}\" checks a caller, and its cron, queue or stream trigger has none. Give that trigger a workflow of its own."
             ));
         }
-        workflow.steps.insert(0, Entry::Step(step));
+        let refusal = rule.refusal(&name);
+        if refusal.is_some()
+            && let Some(http) = trigger.http.as_mut()
+        {
+            http.errors.entry(CODE_FORBIDDEN.to_owned()).or_insert(403);
+        }
+        let first = std::iter::once(Entry::Step(step)).chain(refusal);
+        workflow.steps.splice(0..0, first);
     }
     Ok(())
 }
@@ -176,6 +206,21 @@ mod tests {
     }
 
     #[test]
+    fn a_rule_with_allow_refuses_what_its_condition_does_not_let_in() {
+        let mut rules = rules();
+        let member = rules.get_mut("member").unwrap();
+        member.allow = Some("${access.role} == \"admin\"".to_owned());
+        let mut wf = http(&json!({ "mode": "required", "access": "member" }));
+        apply_access(&mut wf, &rules).unwrap();
+        let steps = serde_json::to_value(&wf.steps).unwrap();
+        assert_eq!(steps[1]["fail"], "forbidden");
+        assert_eq!(steps[1]["if"], "!(${access.role} == \"admin\")");
+        assert_eq!(steps[2]["name"], "run");
+        let errors = &wf.trigger.unwrap().http.unwrap().errors;
+        assert_eq!(errors["forbidden"], 403);
+    }
+
+    #[test]
     fn an_open_rule_adds_no_step() {
         let mut wf = http(&json!({ "mode": "required", "access": "own" }));
         apply_access(&mut wf, &rules()).unwrap();
@@ -221,6 +266,7 @@ mod tests {
             json!({ "open": "  " }),
             json!({ "node": "teams/member@1", "open": "why" }),
             json!({ "inputs": { "user": "x" }, "open": "why" }),
+            json!({ "allow": "${access.ok} == true", "open": "why" }),
         ] {
             let rules =
                 BTreeMap::from([("broken".to_owned(), serde_json::from_value(broken).unwrap())]);

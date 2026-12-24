@@ -39,7 +39,6 @@ fn set_rules(app: &Path, rules: &Value) {
     let file = app.join("blok.json");
     let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     config["access"] = rules.clone();
-    config["defaults"] = json!({ "httpErrors": { "sql_expect_failed": 403 } });
     std::fs::write(file, config.to_string()).unwrap();
 }
 
@@ -50,9 +49,9 @@ fn rules() -> Value {
             "node": "db/query@1",
             "inputs": {
                 "query": "access/member",
-                "params": { "shop": "${request.params.shop}", "person": "${auth.subject}" },
-                "expect": 1
-            }
+                "params": { "shop": "${request.params.shop}", "person": "${auth.subject}" }
+            },
+            "allow": "${access.rows.0.role} != null"
         },
         "own": { "open": "Answers only what the caller sent." }
     })

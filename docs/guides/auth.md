@@ -137,9 +137,9 @@ tables, and nearly every route asks it. Write it once in `blok.json`:
     "node": "db/query@1",
     "inputs": {
       "query": "access/member",
-      "params": { "shop": "${request.params.shop}", "person": "${auth.subject}" },
-      "expect": 1
-    }
+      "params": { "shop": "${request.params.shop}", "person": "${auth.subject}" }
+    },
+    "allow": "${access.rows.0.role} != null"
   },
   "own": { "open": "Reads only the caller's own rows, by ${auth.subject}." }
 }
@@ -151,9 +151,10 @@ and name it on the route:
 "auth": { "mode": "required", "access": "member" }
 ```
 
-- The rule's node runs as the workflow's first step. It only reads, and it fails when the caller
-  may not go on: map its error to 403 in `defaults.httpErrors`. What it returns reads as
+- The rule's node runs as the workflow's first step, and it only reads. What it returns reads as
   `${access.<field>}` (`${access.rows.0.role}` here).
+- `allow` is the condition that lets the caller in; anything else answers 403 `forbidden`. A node
+  of yours that fails by itself needs no `allow`: its own errors say why.
 - **A route nobody thought about does not open.** Once `blok.json` has a rule, an http route or MCP
   tool that names none is refused by `blokctl check`, `dev` and `serve`.
 - A route that needs no check names an `open` rule, and its text says why. Reading `blok.json` then

@@ -914,6 +914,7 @@ impl WorkflowReader {
         if let Some(err) = &self.unread_access {
             return Err(err.clone());
         }
+        self.apply_defaults(&mut wf);
         blok_domain::apply_access(&mut wf, &self.access).map_err(|why| {
             let message = format!("{}: {why}", path.display());
             BlokError::new(
@@ -924,7 +925,6 @@ impl WorkflowReader {
             )
         })?;
         blok_domain::resolve_providers(&mut wf, &self.providers);
-        self.apply_defaults(&mut wf);
         let wf_root = self.project_dir.join("workflows");
         let id =
             given_id.unwrap_or_else(|| workflow_id(&workflow_key_from_path(&wf_root, path), &wf));

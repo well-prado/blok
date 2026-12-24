@@ -116,10 +116,11 @@ fn manifest_checks() -> Value {
 
 fn access_rule() -> Value {
     closed(
-        "One access rule: a node that fails unless the caller may go on, or open.",
+        "One access rule: a node that decides, or open.",
         json!({
-            "node": string("The node that decides: it only reads (db.read, db.touch, kv.read, http.read, network.read) and fails with one of its errors when the caller may not go on."),
+            "node": string("The node that decides: it only reads (db.read, db.touch, kv.read, http.read, network.read) and fails with one of its errors when the caller may not go on, unless allow reads its answer."),
             "inputs": { "type": "object", "description": "The node's input, as in a step: ${} templates over the request and auth." },
+            "allow": string("The condition over the node's answer that lets the caller in (${access.rows.0.admin} == true); otherwise the run fails with forbidden (403 unless mapped). Without it, a node that answers lets the caller in and one that fails refuses."),
             "open": string("Instead of node: the reason the routes that name this rule need no check here (they read only the caller's own rows, they are public).")
         }),
         &[],

@@ -220,14 +220,18 @@
         "access": {
           "additionalProperties": {
             "additionalProperties": false,
-            "description": "One access rule: a node that fails unless the caller may go on, or open.",
+            "description": "One access rule: a node that decides, or open.",
             "properties": {
+              "allow": {
+                "description": "The condition over the node's answer that lets the caller in (${access.rows.0.admin} == true); otherwise the run fails with forbidden (403 unless mapped). Without it, a node that answers lets the caller in and one that fails refuses.",
+                "type": "string"
+              },
               "inputs": {
                 "description": "The node's input, as in a step: ${} templates over the request and auth.",
                 "type": "object"
               },
               "node": {
-                "description": "The node that decides: it only reads (db.read, db.touch, kv.read, http.read, network.read) and fails with one of its errors when the caller may not go on.",
+                "description": "The node that decides: it only reads (db.read, db.touch, kv.read, http.read, network.read) and fails with one of its errors when the caller may not go on, unless allow reads its answer.",
                 "type": "string"
               },
               "open": {
