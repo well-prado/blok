@@ -18,6 +18,13 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   reach. One can be frozen to disk and go on later with its memory. Its process starts at most once: a failed restore, a
   lost host or a lost data folder ends it, with the reason. For machines that run nothing else.
 
+### Fixed
+
+- **Queueing work no longer waits for other commits to reach the disk (BLOK-298).** On Postgres, the wake-up of the other
+  replicas went out inside the transaction that queued a job, a stream record or a due run, and Postgres lets one such commit
+  through at a time. It now goes out after the commit. With commits of 5 ms, 32 writers queue about 2,100 jobs a second
+  instead of 173. Host migration 23; other programs that insert into BLOK's tables still wake the workers.
+
 ## [3.0.0-beta.27] — 2026-12-24
 
 Who may use a route is written once, a workflow runs per broker message, and a route reads long and binary bodies. Host migration 21.
