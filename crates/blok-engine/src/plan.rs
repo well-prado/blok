@@ -109,6 +109,12 @@ impl RunPlan {
         self.keeps != Keeps::Nothing
     }
 
+    /// The most attempts a step's own `retries` gives a run of this plan; 0 when none sets it.
+    pub(crate) fn step_attempts(&self) -> u32 {
+        let own = |wf: &LoadedWorkflow| step_attempts(&wf.workflow.steps);
+        self.workflows.values().map(own).max().unwrap_or(0)
+    }
+
     /// Whether the run's only change is one commit on the project database (`Keeps::OneCommit`).
     pub(crate) fn one_commit(&self) -> bool {
         self.keeps == Keeps::OneCommit
@@ -307,11 +313,34 @@ fn only_database(entries: &[Entry], effects: &Effects<'_>) -> bool {
 fn plain(step: &Step, effects: &Effects<'_>) -> bool {
     step.undo.as_ref().is_none_or(Vec::is_empty)
         && step.deadline.is_none()
+        && step.catch.is_none()
         && !needs_journal(
             step.on_error.as_deref().unwrap_or_default(),
             &BTreeMap::new(),
             effects,
         )
+}
+
+/// The most attempts a step's own `retries` allows among the entries; 0 when none sets it.
+fn step_attempts(entries: &[Entry]) -> u32 {
+    let most = |entry: &Entry| match entry {
+        Entry::Step(step) => {
+            let own = step.retries.map_or(0, |n| n.saturating_add(1));
+            own.max(step.on_error.as_deref().map_or(0, step_attempts))
+        }
+        Entry::Conditions { conditions } => conditions
+            .iter()
+            .map(|branch| {
+                let (Branch::If { steps, .. } | Branch::Else { steps }) = branch;
+                step_attempts(steps)
+            })
+            .max()
+            .unwrap_or(0),
+        Entry::Parallel { parallel } => step_attempts(parallel),
+        Entry::Transaction(tx) => step_attempts(&tx.steps),
+        Entry::Fail(_) | Entry::Wait(_) => 0,
+    };
+    entries.iter().map(most).max().unwrap_or(0)
 }
 
 /// Every node id the entries call, nested ones included.

@@ -313,6 +313,7 @@ mod tests {
                 "stats": { "type": "integer" }, "chart": { "type": "string" } } });
         let shape = WorkflowShape::from(blok_domain::ShapeParts {
             streams: false,
+            undoes: false,
             input: blok_domain::JsonSchema::default(),
             output: Some(serde_json::from_value(output).unwrap()),
             request: blok_domain::JsonSchema::default(),

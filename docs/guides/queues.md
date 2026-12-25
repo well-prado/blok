@@ -158,10 +158,31 @@ kill %1
 
 A job is one durable run (`job:<id>`). When a step fails with a retryable error
 (a timeout, a dependency outage, or a code its node lists in `"retryable"`), the
-run is retried with backoff (2, 4, 8 ... seconds), up to the node contract's
-`retries` + 1 attempts, 5 by default. Steps it already finished are not run
-again. Pass `ctx.stepKey` to an outside service as the idempotency key, so a
-retried charge does not charge twice.
+job is tried again after a wait that grows (2, 4, 8 ... seconds, up to 5
+minutes, or longer when the service asked for it), up to the trigger's
+`"maxAttempts"` in all, 3 by default. A step may ask for its own number:
+`"retries": 8` retries it 8 times, whatever the queue allows, and `"retries": 0`
+never. Steps it already finished are not run again. Pass `ctx.stepKey` to an
+outside service as the idempotency key, so a retried charge does not charge twice.
+
+When a failure is a normal end, like a provider that refuses an address, take it
+as data with `"catch"`, so the job completes instead of going to the dead letters:
+
+```json
+[
+  { "name": "send", "node": "resend/send-email@1", "inputs": { "to": "${request.body.email}" },
+    "catch": { "as": "refused", "codes": ["provider_rejected"] } },
+  { "name": "note", "node": "db/write@1", "if": "${refused} != null",
+    "inputs": { "query": "sends/refused", "params": { "why": "${refused.message}" } } },
+  { "name": "sent", "node": "db/write@1", "if": "${refused} == null",
+    "inputs": { "query": "sends/sent", "params": { "id": "${send.id}" } } }
+]
+```
+
+`${refused}` has `code`, `message`, `node`, `retryAfterMs` and `details`, and is
+null when the step succeeded. A passing error is retried first, and without
+`codes` every failure of the step is taken. It works in any workflow, but not
+inside a `transaction` block, whose failure rolls back.
 
 To claim rows and queue a job for each, put both in one `transaction` block:
 the jobs are queued only if the claim commits (see the

@@ -83,7 +83,7 @@ pub use http_live::{HttpLive, LiveAs};
 pub use http_stream::{HttpStream, StepStream, StreamAs};
 pub use ids::{ErrorCode, Sha256Digest, StepName, UnitId};
 pub use ir::{
-    Branch, CronTrigger, Entry, FailEntry, HttpAlias, HttpMethod, HttpTrigger, McpTrigger,
+    Branch, Catch, CronTrigger, Entry, FailEntry, HttpAlias, HttpMethod, HttpTrigger, McpTrigger,
     OrderedInputs, QueueTrigger, SignatureConfig, SignatureEncoding, SignatureScheme, Step,
     StreamRetention, StreamSource, StreamStart, StreamTrigger, TransactionEntry, Trigger,
     WaitEntry, WaitSpec, Workflow, parse_duration_ms, parse_rfc3339_ms, tool_name, workflow_id,

@@ -100,7 +100,22 @@ pub(crate) fn implies(facts: &[ConditionExpr], goal: &ConditionExpr) -> bool {
                 if cmp.op == Some(ConditionOp::Ne)
                     && cmp.right == Some(ConditionRhs::Value(Value::Null))
                     && present.contains(&cmp.left))
+            || absent(part).is_some_and(|path| known.iter().any(|fact| absent(fact) == Some(path)))
     })
+}
+
+/// The path a condition proves is missing or null: `${a} == null`, `!(${a} != null)` (the `else` of
+/// the branch that has it).
+fn absent(expr: &ConditionExpr) -> Option<&Vec<String>> {
+    let (cmp, op) = match expr {
+        ConditionExpr::Compare(_, cmp) => (cmp, ConditionOp::Eq),
+        ConditionExpr::Not(inner) => match inner.as_ref() {
+            ConditionExpr::Compare(_, cmp) => (cmp, ConditionOp::Ne),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    (cmp.op == Some(op) && cmp.right == Some(ConditionRhs::Value(Value::Null))).then_some(&cmp.left)
 }
 
 /// Adds `null` to what a schema allows, when its `type` says what it allows.

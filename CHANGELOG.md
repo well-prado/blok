@@ -11,6 +11,14 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **A step's failure as data (BLOK-378).** `"catch": { "as": "refused", "codes": ["provider_rejected"] }` takes the step's final failure,
+  after its retries and its `onError`, and the run goes on: `${refused.code}` and the rest read under `"if": "${refused} != null"`, and the
+  step's own output under `"${refused} == null"`. A refused send no longer goes to a queue's dead letters.
+- **A step's `retries` may ask for more (BLOK-377).** It takes the place of its node's contract `retries` and of the queue's or stream's
+  `maxAttempts`; until now it only lowered them.
+
 ### Fixed
 
 - **`blokctl check` and `deploy init` write nothing outside the project (BLOK-369).** A generated file or folder that is a link out of the
@@ -22,11 +30,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   one that is missing, is an error at any depth; it failed each call with `invalid_input`.
 - **`blokctl check` refuses a field `${auth}` does not have (BLOK-372)**, such as `${auth.rateLimit.key}`. The caller has `subject`, `tenantId`,
   `roles`, `scopes` and `claims`; one of the last that a caller lacks is left out at run time.
+- **A queue job's tries are apart (BLOK-377).** One whose service was down was tried three times in 27 ms. Each try now waits as a durable
+  run's does (2, 4, 8 ... seconds, up to 5 minutes), and a job's own `maxAttempts` (`queue/enqueue@1`) counts for its run too.
+- **An `onError` in a workflow another one runs waits for the last retry**, as one of the outer workflow does; it ran on every try.
 
 ### Upgrade
 
 - `blokctl check` may refuse a workflow it accepted: an unknown or missing key in an object written in a step, or an unknown field of
   `${auth}`. Each failed when the step ran.
+- A step whose `"retries"` is above its node's contract or its queue's `maxAttempts` is now retried that many times.
 
 ## [3.0.0-beta.35] — 2026-12-25
 
