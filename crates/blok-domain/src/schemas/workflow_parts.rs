@@ -44,6 +44,7 @@ pub(crate) fn http_trigger_props() -> Value {
         "lines": lines(),
         "frames": frames(),
         "maxBodyBytes": { "type": "integer", "minimum": 1, "description": "A longer body answers 413 payload_too_large (10 MiB when absent, which is also the most a route without lines may take; no limit with lines; the messages of frames count one by one, by maxFrameBytes)." },
+        "requireBody": boolean("A request with no body, or whose body is the JSON null, answers 422 invalid_request (errorBody.codes may name it body_required). Without it both are read as {}, which a body schema with no required field takes."),
         "live": live(),
         "stream": closed("Sends the pieces its steps' nodes write while they work, as they come (ADR 0071): each step with a stream says what goes out. Then the result, { events: [{ data, id?, event? }] }, ends it. An error before the first piece is an ordinary answer; after it, an event named error.", json!({
             "as": { "enum": ["sse", "ndjson"], "description": "sse (text/event-stream, when absent) or ndjson (each event's data on a line)." }
@@ -132,7 +133,7 @@ pub(crate) fn error_body_props() -> Value {
                 "contentType": string(kind),
                 "status": { "type": "integer", "minimum": 400, "maximum": 599, "description": "The status it answers with." }
             }), &[]),
-            "An error code (invalid_request, unauthenticated, rate_limited, one of your own) to its own body or status. Two more precise ones come first: invalid_json (a body that is not JSON, else invalid_request) and the code of the error your auth.verify node refused the credential with (else unauthenticated), whose message ${message} then is.",
+            "An error code (invalid_request, unauthenticated, rate_limited, one of your own) to its own body or status. More precise ones come first: invalid_json (a body that is not JSON, else invalid_request), body_required (none sent to a route with requireBody, else invalid_request) and the code of the error your auth.verify node refused the credential with (else unauthenticated), whose message ${message} then is.",
         )
     })
 }

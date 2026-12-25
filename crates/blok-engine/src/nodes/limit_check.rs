@@ -16,9 +16,7 @@ use super::SystemDeps;
 use crate::context::NodeContext;
 use crate::ports::{NodeHandler, SqlGateway, SqlResult, SqlStatement};
 use crate::stdlib::contract as parse;
-use crate::stdlib_db::{
-    INVALID, MAX_MS, bounded, cell, database, db_node, iso_ms, key, statement,
-};
+use crate::stdlib_db::{INVALID, MAX_MS, bounded, cell, database, db_node, iso_ms, key, statement};
 
 pub const ID: &str = "limit/check@1";
 

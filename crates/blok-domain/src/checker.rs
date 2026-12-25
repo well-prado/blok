@@ -30,7 +30,7 @@ pub use socket::{unfit_socket_connect, unfit_socket_event};
 
 static ROUTE_PARAM_RE: LazyLock<Regex> = LazyLock::new(|| {
     #[allow(clippy::expect_used)]
-    Regex::new(r":([A-Za-z0-9_]+)").expect("static route param regex is valid")
+    Regex::new(r"([:*])([A-Za-z0-9_]+)").expect("static route param regex is valid")
 });
 
 static TOOL_NAME_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -151,6 +151,7 @@ pub fn check_workflows(
     let (mut problems, shapes) = check_in_order(workflows, all, BTreeMap::new(), &node);
     check_nesting(workflows, &mut problems);
     check_duplicate_triggers(workflows, &mut problems);
+    wildcard_clashes(workflows, &mut problems);
     crate::http_lines::check_targets(workflows, &shapes, &mut problems);
     crate::http_live::check_reads(workflows, &node, &mut problems);
     crate::http_stream::check_waits(workflows, &mut problems);
@@ -190,6 +191,7 @@ pub fn recheck_workflows(
     let (mut problems, shapes) = check_in_order(workflows, todo, done, node);
     check_nesting(workflows, &mut problems);
     check_duplicate_triggers(workflows, &mut problems);
+    wildcard_clashes(workflows, &mut problems);
     crate::http_lines::check_targets(workflows, &shapes, &mut problems);
     crate::http_live::check_reads(workflows, node, &mut problems);
     crate::http_stream::check_waits(workflows, &mut problems);
@@ -400,11 +402,11 @@ fn shape_of(result: CheckResult) -> WorkflowShape {
     })
 }
 
-/// The names of a path's `:name` segments.
+/// The names of a path's `:name` segments and of its `*name` at the end.
 pub fn route_params(path: &str) -> BTreeSet<&str> {
     ROUTE_PARAM_RE
         .captures_iter(path)
-        .filter_map(|c| c.get(1).map(|m| m.as_str()))
+        .filter_map(|c| c.get(2).map(|m| m.as_str()))
         .collect()
 }
 
@@ -433,6 +435,58 @@ fn alias_problems(http: &HttpTrigger) -> Vec<String> {
     problems
 }
 
+/// A wildcard (`*name`) is the whole last segment of a path, and takes the rest of an address.
+fn wildcard_problem(path: &str) -> Option<String> {
+    let parts: Vec<&str> = path.trim_end_matches('/').split('/').collect();
+    let (last, before) = parts.split_last()?;
+    let misplaced = before.iter().any(|part| part.contains('*'))
+        || (last.contains('*') && !(last.starts_with('*') && ROUTE_PARAM_RE.is_match(last)));
+    misplaced.then(|| {
+        format!(
+            "The trigger's path is \"{path}\". A wildcard has a name and is the whole last part, like \"/files/*name\"."
+        )
+    })
+}
+
+/// The path with each parameter's name left out: two paths of one shape take the same addresses.
+fn path_shape(path: &str) -> String {
+    ROUTE_PARAM_RE
+        .replace_all(path.trim_end_matches('/'), "$1")
+        .into_owned()
+}
+
+/// A wildcard and a parameter at one place (`/files/*name`, `/files/:id`): the router cannot tell
+/// which of the two an address is for, so the server would not start.
+fn wildcard_clashes(workflows: &[(String, Workflow)], problems: &mut Vec<String>) {
+    let routes = || {
+        workflows.iter().flat_map(|(id, wf)| {
+            let http = wf.trigger.iter().filter_map(|t| t.http.as_ref());
+            http.flat_map(HttpTrigger::routes)
+                .map(move |(_, path)| (id, path))
+        })
+    };
+    let wildcards: BTreeMap<String, (&String, &str)> = routes()
+        .filter_map(|(id, path)| {
+            let shape = path_shape(path);
+            Some((shape.strip_suffix('*')?.to_owned(), (id, path)))
+        })
+        .collect();
+    let mut told = BTreeSet::new();
+    for (id, path) in routes() {
+        let shape = path_shape(path);
+        let clash = shape
+            .match_indices("/:")
+            .find_map(|(at, _)| wildcards.get(&shape[..=at]));
+        if let Some((other, wildcard)) = clash
+            && told.insert((id, path))
+        {
+            problems.push(format!(
+                "{other} answers {wildcard} and {id} answers {path}: a wildcard and a parameter cannot share a place. Give one of them a fixed part before it."
+            ));
+        }
+    }
+}
+
 fn check_duplicate_triggers(workflows: &[(String, Workflow)], problems: &mut Vec<String>) {
     let mut taken: BTreeMap<String, String> = BTreeMap::new();
     let mut claim = |key: String, id: &str, msg: String| {
@@ -448,7 +502,7 @@ fn check_duplicate_triggers(workflows: &[(String, Workflow)], problems: &mut Vec
         };
         if let Some(http) = &trigger.http {
             for (method, path) in http.routes() {
-                let normalized = ROUTE_PARAM_RE.replace_all(path, ":");
+                let normalized = path_shape(path);
                 let method = method.as_str();
                 claim(
                     format!("http {method} {normalized}"),
@@ -592,12 +646,7 @@ impl<'a> WorkflowChecker<'a> {
             .and_then(|t| t.http.as_ref())
             .map(|h| h.path.as_str());
         let route_params = route
-            .map(|path| {
-                ROUTE_PARAM_RE
-                    .captures_iter(path)
-                    .filter_map(|c| c.get(1).map(|m| m.as_str().to_owned()))
-                    .collect()
-            })
+            .map(|path| route_params(path).into_iter().map(str::to_owned).collect())
             .unwrap_or_default();
         Self {
             workflow,
@@ -1979,6 +2028,8 @@ impl<'a> WorkflowChecker<'a> {
             ));
         }
         self.problems.extend(alias_problems(http));
+        self.problems
+            .extend(http.routes().filter_map(|(_, path)| wildcard_problem(path)));
         self.problems.extend(crate::http_lines::problems(http));
         self.problems.extend(crate::http_frames::problems(http));
         self.problems

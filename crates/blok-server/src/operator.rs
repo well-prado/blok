@@ -12,9 +12,10 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use axum::Router;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderName, HeaderValue as AxumHeaderValue, StatusCode, header};
-use axum::middleware::Next;
+use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use blok_http::{Authenticator, HeaderValue, HttpRequest};
 use serde_json::json;
@@ -211,7 +212,7 @@ pub async fn security_headers(req: Request, next: Next) -> Response {
 }
 
 /// `BLOK_DEPLOY_ID` as a header value: up to 64 letters, digits, `-` and `_`, else nothing.
-pub fn deploy_header(id: &str) -> Option<AxumHeaderValue> {
+fn deploy_header(id: &str) -> Option<AxumHeaderValue> {
     let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
     if id.is_empty() || id.len() > 64 || !id.bytes().all(plain) {
         return None;
@@ -219,8 +220,17 @@ pub fn deploy_header(id: &str) -> Option<AxumHeaderValue> {
     AxumHeaderValue::from_str(id).ok()
 }
 
-/// Middleware (`BLOK_DEPLOY_ID`): `x-blok-deploy` on every response, over whatever the app set.
-pub async fn name_deploy(State(id): State<AxumHeaderValue>, req: Request, next: Next) -> Response {
+/// `x-blok-deploy` on every response of `router`, over whatever the app set, when `id` is a deploy's
+/// (`BLOK_DEPLOY_ID`, see [`deploy_header`]). A process that puts routes of its own around the app
+/// (`/ready`) names them by calling this last.
+pub fn with_deploy_name(router: Router, id: Option<&str>) -> Router {
+    match id.and_then(deploy_header) {
+        Some(id) => crate::around(router, from_fn_with_state(id, name_deploy)),
+        None => router,
+    }
+}
+
+async fn name_deploy(State(id): State<AxumHeaderValue>, req: Request, next: Next) -> Response {
     let mut res = next.run(req).await;
     res.headers_mut()
         .insert(HeaderName::from_static("x-blok-deploy"), id);

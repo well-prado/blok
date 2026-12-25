@@ -147,7 +147,7 @@
                   },
                   "type": "object"
                 },
-                "description": "An error code (invalid_request, unauthenticated, rate_limited, one of your own) to its own body or status. Two more precise ones come first: invalid_json (a body that is not JSON, else invalid_request) and the code of the error your auth.verify node refused the credential with (else unauthenticated), whose message ${message} then is.",
+                "description": "An error code (invalid_request, unauthenticated, rate_limited, one of your own) to its own body or status. More precise ones come first: invalid_json (a body that is not JSON, else invalid_request), body_required (none sent to a route with requireBody, else invalid_request) and the code of the error your auth.verify node refused the credential with (else unauthenticated), whose message ${message} then is.",
                 "type": "object"
               },
               "contentType": {

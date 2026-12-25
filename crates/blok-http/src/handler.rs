@@ -138,6 +138,8 @@ pub struct HttpBinding {
     pub frames: Option<HttpFrames>,
     /// The longest body the route takes (`"maxBodyBytes"`), when the trigger says.
     pub max_body_bytes: Option<u64>,
+    /// Whether a request without a body is refused (`"requireBody"`).
+    pub require_body: bool,
     /// The shape of the route's errors on the wire (`"errorBody"`, BLOK-276).
     pub error_body: Option<ErrorBody>,
     /// Answers as its channels speak (`"live"` on the trigger, ADR 0064).
@@ -334,6 +336,7 @@ pub fn http_binding(
         lines: http.lines.clone(),
         frames: http.frames.clone(),
         max_body_bytes: http.max_body_bytes,
+        require_body: http.require_body,
         error_body: http.error_body.clone(),
         live: http.live.clone(),
         stream: http.stream.clone(),
@@ -627,6 +630,7 @@ async fn answer_verified(
     }
     let checked = match check_raw_body(binding, options).and_then(|()| {
         let q = check_query(binding, request)?;
+        check_body_sent(binding, request, options)?;
         let body = check_body(binding, q.as_ref().unwrap_or(request))
             .map_err(|refused| not_json(refused, request, options))?;
         Ok(body.or(q))
@@ -1205,6 +1209,26 @@ fn check_content_type(
     ))
 }
 
+/// A request with no body, or whose body is `null`, on a route with `requireBody`.
+fn check_body_sent(
+    binding: &HttpBinding,
+    request: &HttpRequest,
+    options: &AnswerOptions,
+) -> Result<(), HttpAnswer> {
+    let none = request.body.is_null() || options.raw.as_ref().is_some_and(Vec::is_empty);
+    if !(binding.require_body && none) {
+        return Ok(());
+    }
+    let message = "The request has no body.";
+    Err(HttpAnswer {
+        cause: Some(Box::new(ErrorCause {
+            code: "body_required".to_owned(),
+            message: message.to_owned(),
+        })),
+        ..refusal(422, CODE_INVALID_REQUEST, message)
+    })
+}
+
 /// The request with its body checked against the route's `body` schema (a form's text typed, its
 /// defaults filled in). JSON is checked as it came: in a form an empty input is no value, in an API
 /// `""` for a number is a mistake, and dropping it could turn "this amount" into "all of it"; a body it refuses answers 422 with each field's problem in `fields`.
@@ -1523,6 +1547,7 @@ mod tests {
             lines: None,
             frames: None,
             max_body_bytes: None,
+            require_body: false,
             error_body: None,
             cors: None,
             live: None,

@@ -314,7 +314,7 @@ fn error_response_schema() -> Value {
 fn express_to_openapi_path(path: &str) -> String {
     path.split('/')
         .map(|seg| {
-            seg.strip_prefix(':')
+            seg.strip_prefix([':', '*'])
                 .map_or_else(|| seg.to_owned(), |name| format!("{{{name}}}"))
         })
         .collect::<Vec<_>>()

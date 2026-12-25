@@ -198,6 +198,10 @@ pub struct HttpTrigger {
     /// A longer body answers 413 `payload_too_large` (10 MiB when absent, no limit with `lines`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_body_bytes: Option<u64>,
+    /// A request with no body, or with the JSON `null`, answers 422 `invalid_request`: without it
+    /// both are read as `{}`, which a schema with no `required` field takes (BLOK-360).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub require_body: bool,
     /// Runs the workflow again each time a channel speaks, and streams what it finds or answers
     /// once there is something (ADR 0064).
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -63,6 +63,7 @@ pub mod scaffold;
 pub mod scaffold_templates;
 pub(crate) mod self_update;
 pub mod services;
+pub(crate) mod sql_function_lint;
 pub mod stream;
 pub mod stream_workers;
 pub mod upgrade;

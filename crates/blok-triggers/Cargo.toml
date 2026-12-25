@@ -15,6 +15,7 @@ blok-engine.workspace = true
 blok-http.workspace = true
 async-trait.workspace = true
 axum.workspace = true
+matchit.workspace = true
 # A request body sent with `Content-Encoding: gzip`, expanded as it arrives.
 async-compression = { version = "0.4", default-features = false, features = ["tokio", "gzip"] }
 bytes.workspace = true

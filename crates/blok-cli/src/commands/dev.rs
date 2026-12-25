@@ -521,7 +521,7 @@ pub async fn cmd_dev(
     } else {
         ServeApp::from(bundle)
     };
-    app.router = Observability::mount(app.router, readiness);
+    app.router = named_deploy(Observability::mount(app.router, readiness));
     app.alerting = alerting;
     let client = super::client::start_dev(project_dir, opts.port);
     let out = run_http_server(
@@ -539,6 +539,12 @@ pub async fn cmd_dev(
     flush_traces(trace.as_ref()).await;
     Observability::close_stores(stores).await;
     out
+}
+
+/// `x-blok-deploy` on what the process answers around the app too: `/ready`, `/__blok/freeze`.
+pub(super) fn named_deploy(router: axum::Router) -> axum::Router {
+    let id = std::env::var("BLOK_DEPLOY_ID").ok();
+    blok_server::operator::with_deploy_name(router, id.as_deref())
 }
 
 /// Where the app listens: behind the edge when it is in front, else on `--host` and `--port`.

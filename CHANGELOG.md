@@ -18,6 +18,21 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   (`external` reads `BLOK_CLOUD_DATABASE_URL`, `--database-account <id>` picks among several accounts). `blokctl cloud databases
   [--region <id>] [--json]` lists them any time. An app that has a database deploys as before.
 
+- **A route can require a body (BLOK-360).** `"requireBody": true` on an `http` trigger answers 422 `invalid_request` to a request
+  with no body or whose body is `null`. Both are otherwise read as `{}`, which a `body` schema with no `required` field takes.
+  `errorBody.codes` can give the case, `body_required`, a status and a body of its own.
+- **`blokctl check` names the SQL functions Postgres plans on every call (BLOK-358).** A `LANGUAGE sql` function that Postgres
+  before 18 cannot inline is planned again each time a query calls it. The list says why for each, and the
+  [database guide](docs/guides/database.md#functions-in-postgres) what to write instead. It never fails the check.
+
+### Fixed
+
+- **A path may end in a wildcard (BLOK-361).** `/packets/*name` stopped `dev` and `serve` with a panic, and `check` did not know
+  `${request.params.name}`. It now takes the rest of the address, slashes included. A path the router cannot hold, such as
+  `/x/*name` beside `/x/:id`, is an error that names both routes, in `check` and at boot.
+- **`/ready` names the deploy that answered (BLOK-357).** With `BLOK_DEPLOY_ID` set, `x-blok-deploy` was on every response but
+  the ones `serve` gives around the app, `/ready` and `/__blok/freeze`.
+
 ## [3.0.0-beta.34] — 2026-12-25
 
 A route sends its answer while a node still writes it, and a shared request limit keeps up with a busy caller.
