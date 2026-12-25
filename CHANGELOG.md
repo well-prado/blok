@@ -54,6 +54,7 @@ The example apps' gaps: a step's failure can be data, an app can have a second M
   `roles`, `scopes` and `claims`; one of the last that a caller lacks is left out at run time.
 - **A queue job's tries are apart (BLOK-377).** One whose service was down was tried three times in 27 ms. Each try now waits as a durable
   run's does (2, 4, 8 ... seconds, up to 5 minutes), and a job's own `maxAttempts` (`queue/enqueue@1`) counts for its run too.
+  A queue of one job at a time without `deadLetter` still keeps its order: the jobs behind wait for that try.
 - **An `onError` in a workflow another one runs waits for the last retry**, as one of the outer workflow does; it ran on every try.
 
 ### Security

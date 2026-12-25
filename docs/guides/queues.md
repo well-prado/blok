@@ -162,7 +162,8 @@ job is tried again after a wait that grows (2, 4, 8 ... seconds, up to 5
 minutes, or longer when the service asked for it), up to the trigger's
 `"maxAttempts"` in all, 3 by default. A step may ask for its own number:
 `"retries": 8` retries it 8 times, whatever the queue allows, and `"retries": 0`
-never. Steps it already finished are not run again. Pass `ctx.stepKey` to an
+never. In a queue that runs one job at a time and has no dead letters, the jobs
+behind wait for that try, so the order holds. Steps it already finished are not run again. Pass `ctx.stepKey` to an
 outside service as the idempotency key, so a retried charge does not charge twice.
 
 When a failure is a normal end, like a provider that refuses an address, take it

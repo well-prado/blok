@@ -72,6 +72,10 @@ pub struct QueueWorker {
     dead_letter: bool,
     /// Fair claims (ADR 0063), over queue model 2.
     fair: bool,
+    /// Runs the queue's jobs one after the other: none goes ahead of one waiting for its next try.
+    in_order: bool,
+    /// In a queue in order, when the job that waits for its next try is due.
+    paused_until_ms: AtomicU64,
     last_expire_ms: AtomicU64,
     /// The jobs under way here, whose claims a thaw renews before another is claimed.
     holding: Mutex<BTreeSet<String>>,
@@ -108,6 +112,8 @@ impl QueueWorker {
             max_attempts: 3,
             dead_letter: false,
             fair: false,
+            in_order: false,
+            paused_until_ms: AtomicU64::new(0),
             last_expire_ms: AtomicU64::new(0),
             holding: Mutex::default(),
             renewed_at_thaw: AtomicU64::new(freeze().thaws()),
@@ -126,6 +132,13 @@ impl QueueWorker {
     pub fn with_fair(mut self, on: bool) -> Self {
         self.fair = on;
         self.dead_letter |= on;
+        self
+    }
+
+    /// Runs one job at a time in the order they were queued: while one waits for its next try,
+    /// this worker claims none behind it. Has no effect on a queue with dead letters.
+    pub fn with_in_order(mut self, on: bool) -> Self {
+        self.in_order = on;
         self
     }
 
@@ -180,6 +193,10 @@ impl QueueWorker {
         let now = self.clock.now_ms();
         let (queue, worker_id) = (&self.queue, &self.worker_id);
         if !self.dead_letter {
+            if now < self.paused_until_ms.load(Ordering::Relaxed) {
+                let jobs = Vec::new();
+                return Ok(Claimed { jobs, more: false });
+            }
             let next = self
                 .dispatch
                 .claim_next(queue, worker_id, self.lease_ms, now);
@@ -330,6 +347,10 @@ impl QueueWorker {
         self.dispatch
             .retry_later(&item.id, &self.worker_id, at, &detail)
             .await?;
+        // A longer wait, one the service asked for, holds nobody else: it may be hours.
+        if self.in_order && error.retry_after_ms().is_none() {
+            self.paused_until_ms.store(at, Ordering::Relaxed);
+        }
         Ok(())
     }
 

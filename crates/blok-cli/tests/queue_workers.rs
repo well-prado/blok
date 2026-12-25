@@ -390,8 +390,8 @@ async fn a_dead_letter_queue_drains_a_backlog_within_its_concurrency() {
 
 /// The gateway saw a second refund finish while the first was "still waiting" on a queue of
 /// `concurrency` 1. A job whose try fails retryably goes back to the queue ahead of the jobs
-/// behind it: its retry runs before the next job starts, and never two jobs at once, whether its
-/// run is durable (an effect) or not.
+/// behind it: they wait while it waits for its next try (BLOK-377), its retry runs before the next
+/// job starts, and never two jobs at once, whether its run is durable (an effect) or not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_job_that_retries_keeps_its_place_in_a_queue_of_one() {
     for effects in [&[][..], &["http"][..]] {
@@ -407,6 +407,10 @@ async fn a_job_that_retries_keeps_its_place_in_a_queue_of_one() {
         enqueue(&store, "refunds", "j2").await;
         let (shutdown, handle) = start(engine, &store, &workflows);
 
+        assert!(eventually(|| pay.runs().len() == 1).await, "{effects:?}");
+        tokio::time::sleep(Duration::from_millis(10 * POLL_MS)).await;
+        assert_eq!(pay.runs(), ["job:j1"], "{effects:?}: j2 did not wait");
+        clock.advance_ms(2_000);
         assert!(
             eventually(|| pay.runs().len() == 2).await,
             "{effects:?}: j1 was not retried: {:?}",
@@ -485,6 +489,9 @@ async fn a_step_that_will_retry_runs_no_on_error() {
     enqueue(&store, "deploys", "j1").await;
     let (shutdown, handle) = start(engine, &store, &workflows);
     pay.permits.add_permits(1);
+    assert!(eventually(|| pay.runs().len() == 1).await);
+    tokio::time::sleep(Duration::from_millis(5 * POLL_MS)).await;
+    clock.advance_ms(2_000);
     assert!(
         eventually(|| pay.runs().len() == 2).await,
         "the step was not retried: {:?}",

@@ -1053,6 +1053,7 @@ fn build_queue_workers(
         .iter()
         .filter_map(|(wf_id, wf)| {
             let q = wf.trigger.as_ref()?.queue.as_ref()?;
+            let slots = q.concurrency.unwrap_or(1).max(1);
             let worker = QueueWorker::new(
                 Arc::clone(engine),
                 Arc::clone(dispatch),
@@ -1062,12 +1063,13 @@ fn build_queue_workers(
                 worker_id.to_owned(),
             )
             .with_dead_letter(q.dead_letter)
-            .with_fair(q.fair);
+            .with_fair(q.fair)
+            .with_in_order(slots == 1);
             let worker = match q.max_attempts {
                 Some(max) => worker.with_max_attempts(max),
                 None => worker,
             };
-            Some((worker, q.concurrency.unwrap_or(1).max(1)))
+            Some((worker, slots))
         })
         .collect()
 }
