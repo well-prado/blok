@@ -45,6 +45,7 @@ async fn serve() -> String {
                 (StatusCode::FOUND, [(axum::http::header::LOCATION, to)], "")
             }),
         )
+        .route("/page", get(|| async { "hello" }))
         .route(
             "/slow",
             get(|| async {
@@ -66,6 +67,8 @@ fn call(url: String, timeout_ms: u64) -> HttpCall {
         headers: vec![],
         body: None,
         timeout_ms,
+        keep_redirect: false,
+        max_bytes: None,
     }
 }
 
@@ -110,6 +113,39 @@ async fn a_workflow_step_calls_a_real_server_and_reads_its_answer() {
     assert_eq!(
         err.extra.and_then(|x| x.details).unwrap_or_default()["body"],
         json!({ "why": "bad" })
+    );
+}
+
+/// BLOK-385: a step that fetches an address a stranger gave follows no redirect and reads no more
+/// than it said.
+#[tokio::test]
+async fn a_step_may_refuse_redirects_and_cap_the_answer() {
+    let base = serve().await;
+    let send = |inputs: Value| async move {
+        let wf: Workflow = serde_json::from_value(json!({ "name": "fetch", "version": "1.0.0",
+            "steps": [{ "name": "doc", "node": "http/request@1", "inputs": inputs }] }))
+        .unwrap();
+        let (engine, _) = EngineBuilder::new()
+            .http(Arc::new(ReqwestHttpClient::new()))
+            .workflow("workflows/fetch@1", wf)
+            .build()
+            .unwrap();
+        engine.call("workflows/fetch@1", json!({})).await
+    };
+    let bounce = format!("{base}/bounce?to=%2Fpage");
+    let page = format!("{base}/page");
+    let followed = send(json!({ "url": bounce, "maxBytes": 5 })).await.unwrap();
+    assert_eq!(followed["body"], "hello");
+    let kept = send(json!({ "url": bounce, "redirect": "error" })).await;
+    let err = kept.unwrap_err();
+    assert_eq!((err.code.as_str(), err.retryable), ("http_refused", false));
+    let status = err.extra.and_then(|x| x.details).unwrap_or_default()["status"].clone();
+    assert_eq!(status, 302);
+    let long = send(json!({ "url": page, "maxBytes": 4 })).await;
+    let err = long.unwrap_err();
+    assert_eq!(
+        (err.code.as_str(), err.retryable),
+        ("http_too_large", false)
     );
 }
 

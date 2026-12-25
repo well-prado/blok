@@ -1285,6 +1285,10 @@ pub struct HttpCall {
     pub headers: Vec<(String, String)>,
     pub body: Option<Vec<u8>>,
     pub timeout_ms: u64,
+    /// Answers a redirect as it came instead of following it.
+    pub keep_redirect: bool,
+    /// The most bytes of the answer's body to read, under the adapter's own limit.
+    pub max_bytes: Option<u64>,
 }
 
 /// A response, whatever its status.
@@ -1306,6 +1310,8 @@ pub enum HttpFault {
     /// The host refused to send it: the address is inside the server's own network (loopback,
     /// a private range, cloud metadata) and the project did not name it as one of its services.
     Refused(String),
+    /// The answer's body passed the call's `max_bytes`; reading stopped there.
+    TooLarge(u64),
 }
 
 /// Segregated Port: outbound HTTP, so the engine never links an HTTP client.

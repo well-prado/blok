@@ -11,6 +11,9 @@
 //! Secrets go in the optional connection `auth`, whose fields are sent as headers; never in
 //! `headers`, which the run's journal keeps.
 //!
+//! A step that calls an address somebody else gave may say `"redirect": "error"` (a redirect then
+//! fails with `http_refused`) and `maxBytes` (a longer answer fails with `http_too_large`).
+//!
 //! Another service of the project is named, not addressed: `"service": "payments", "path":
 //! "/charges"` goes to that service's base URL (`BLOK_SERVICE_PAYMENTS_URL`, set by `blokctl dev`
 //! and BLOK Cloud, else its `url` in `blok.json` `services`). Every request carries the run's
@@ -32,12 +35,17 @@ pub const CODE_REFUSED: &str = "http_refused";
 pub const CODE_BUSY: &str = "http_busy";
 pub const CODE_UNREACHABLE: &str = "http_unreachable";
 pub const CODE_LOST: &str = "http_lost";
+pub const CODE_TOO_LARGE: &str = "http_too_large";
 /// The connection whose fields are sent as headers.
 const AUTH: &str = "auth";
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 
 pub fn contract() -> NodeContract {
     let s = JsonSchema::kind;
+    let mut redirect = s("string").with_default(json!("follow"));
+    redirect.enum_values = Some(vec![json!("follow"), json!("error")]);
+    let mut max_bytes = s("integer");
+    max_bytes.minimum = Some(1.0);
     let input = BTreeMap::from([
         ("method".to_owned(), s("string").with_default(json!("GET"))),
         ("url".to_owned(), s("string")),
@@ -47,6 +55,8 @@ pub fn contract() -> NodeContract {
         ("query".to_owned(), s("object")),
         ("body".to_owned(), JsonSchema::any()),
         ("timeoutMs".to_owned(), s("integer")),
+        ("redirect".to_owned(), redirect),
+        ("maxBytes".to_owned(), max_bytes),
         ("idempotencyHeader".to_owned(), s("string")),
     ]);
     let output = BTreeMap::from([
@@ -61,9 +71,17 @@ pub fn contract() -> NodeContract {
         JsonSchema::object(output, required).closed(),
     );
     contract.effects = vec!["network".to_owned()];
-    contract.errors = [CODE_REFUSED, CODE_BUSY, CODE_UNREACHABLE, CODE_LOST]
-        .map(str::to_owned)
-        .to_vec();
+    contract.errors = [
+        CODE_REFUSED,
+        CODE_BUSY,
+        CODE_UNREACHABLE,
+        CODE_LOST,
+        CODE_TOO_LARGE,
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    contract.error_inputs =
+        BTreeMap::from([(CODE_TOO_LARGE.to_owned(), vec!["maxBytes".to_owned()])]);
     contract.nothing_done = vec![CODE_BUSY.to_owned(), CODE_UNREACHABLE.to_owned()];
     let auth = ConnectionRequirement {
         provider: "http".to_owned(),
@@ -151,6 +169,10 @@ impl NodeHandler for RequestNode {
             Err(HttpFault::NotSent(why)) => Err(fail(CODE_UNREACHABLE, &why, true)),
             Err(HttpFault::Lost(why)) => Err(fail(CODE_LOST, &why, repeatable)),
             Err(HttpFault::Refused(why)) => Err(fail(CODE_UNREACHABLE, &why, false)),
+            Err(HttpFault::TooLarge(max)) => {
+                let why = format!("The answer is over the step's maxBytes ({max}).");
+                Err(fail(CODE_TOO_LARGE, &why, false))
+            }
         }
     }
 }
@@ -217,6 +239,8 @@ fn build_call(input: &Value, url: String, ctx: &NodeContext) -> HttpCall {
             .get("timeoutMs")
             .and_then(Value::as_u64)
             .unwrap_or(DEFAULT_TIMEOUT_MS),
+        keep_redirect: input.get("redirect").and_then(Value::as_str) == Some("error"),
+        max_bytes: input.get("maxBytes").and_then(Value::as_u64),
     }
 }
 

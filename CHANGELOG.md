@@ -11,6 +11,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **`http/request@1` may refuse redirects and cap the answer (BLOK-385).** `"redirect": "error"` fails with `http_refused` instead of
+  following one, and an answer over `"maxBytes"` fails with `http_too_large`: for a step that fetches an address somebody else gave.
+
 ### Fixed
 
 - **A queue job whose run waits is no failure (BLOK-382).** In a queue with `"deadLetter": true`, a job that reached a `wait` or a
