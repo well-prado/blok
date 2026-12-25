@@ -894,6 +894,10 @@ pub enum HostsAction {
         /// The SSH private key that reaches it (default `~/.ssh/id_ed25519` when present).
         #[arg(long)]
         ssh_key: Option<PathBuf>,
+        /// Send no SSH key: print one command to paste on the machine, whose SSH then need not be
+        /// open to the control plane.
+        #[arg(long, conflicts_with = "ssh_key")]
+        no_ssh: bool,
         /// `edge`, `worker`, `builder`, comma separated (default: all three).
         #[arg(long, value_delimiter = ',')]
         roles: Vec<String>,
@@ -1433,6 +1437,7 @@ async fn dispatch_hosts(action: HostsAction) -> Result<String, BlokError> {
             ssh_user,
             ssh_port,
             ssh_key,
+            no_ssh,
             roles,
             team,
             json,
@@ -1443,6 +1448,7 @@ async fn dispatch_hosts(action: HostsAction) -> Result<String, BlokError> {
                 ssh_user,
                 ssh_port,
                 ssh_key,
+                no_ssh,
                 roles,
                 team,
             };

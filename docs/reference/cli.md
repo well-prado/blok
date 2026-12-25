@@ -1411,6 +1411,7 @@ blokctl cloud hosts add [OPTIONS] --address <ADDRESS> <NAME>
 | `--ssh-user <SSH_USER>` | Default: `root`. |
 | `--ssh-port <SSH_PORT>` | Default: `22`. |
 | `--ssh-key <SSH_KEY>` | The SSH private key that reaches it (default `~/.ssh/id_ed25519` when present) |
+| `--no-ssh` | Send no SSH key: print one command to paste on the machine, whose SSH then need not be open to the control plane. |
 | `--roles <ROLES>` | `edge`, `worker`, `builder`, comma separated (default: all three) |
 | `--team <TEAM>` | The team that owns it. |
 | `--json` |  |
