@@ -9,11 +9,14 @@ use serde_json::{Map, Value, json};
 use crate::named_limit::Allowance;
 
 /// The names a template may read.
-const NAMES: [&str; 8] = [
+const NAMES: [&str; 11] = [
     "code",
     "message",
     "status",
     "fields",
+    "problems",
+    "path",
+    "timestamp",
     "retryAfter",
     "limit",
     "remaining",
@@ -71,6 +74,10 @@ pub struct ErrorFacts<'a> {
     pub retry_after: Option<&'a str>,
     /// What a limit of blok.json `rateLimits` said.
     pub allowance: Option<&'a Allowance>,
+    /// The path asked for with its query; absent when the host does not know it.
+    pub url: Option<&'a str>,
+    /// When the error is answered, unix ms.
+    pub now_ms: u64,
 }
 
 /// An error as it goes out.
@@ -150,6 +157,9 @@ impl ErrorBody {
             "message": message,
             "status": status,
             "fields": was["fields"],
+            "problems": was["fields"].as_object().map(|f| f.values().collect::<Vec<_>>()),
+            "path": facts.url,
+            "timestamp": iso(facts.now_ms),
             "retryAfter": facts.retry_after.and_then(|s| s.parse::<u64>().ok()),
             "limit": facts.allowance.map(|a| a.limit),
             "remaining": facts.allowance.map(|a| a.remaining),
@@ -230,6 +240,12 @@ fn header_problems(headers: &BTreeMap<String, String>, out: &mut Vec<String>) {
         }
         unknown_names(&Value::String(template.clone()), out);
     }
+}
+
+/// Unix milliseconds as RFC 3339 in UTC.
+fn iso(ms: u64) -> Option<String> {
+    let at = chrono::DateTime::from_timestamp_millis(i64::try_from(ms).ok()?)?;
+    Some(at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
 }
 
 /// `template` with each `${name}` replaced: alone in its text it keeps the value's type, and a
@@ -346,6 +362,31 @@ mod tests {
         assert_eq!(
             sent(&to, 422, &fields, ErrorFacts::default()).1["details"],
             json!({ "a": "b" })
+        );
+    }
+
+    #[test]
+    fn an_error_says_when_it_was_which_path_was_asked_for_and_each_problem() {
+        let to = shape(json!({ "body": {
+            "at": "${timestamp}", "path": "${path}", "errors": { "messages": "${problems}" }
+        } }));
+        assert_eq!(to.problems(), Vec::<String>::new());
+        let was = json!({ "error": "invalid_request", "message": "m", "fields": { "a": "A?", "b": "B?" } });
+        let facts = ErrorFacts {
+            url: Some("/orders?page=2"),
+            now_ms: 1_767_225_600_123,
+            ..ErrorFacts::default()
+        };
+        assert_eq!(
+            sent(&to, 422, &was, facts).1,
+            json!({
+                "at": "2026-01-01T00:00:00.123Z", "path": "/orders?page=2", "errors": { "messages": ["A?", "B?"] }
+            })
+        );
+        let other = json!({ "error": "not_found", "message": "m" });
+        assert_eq!(
+            sent(&to, 404, &other, ErrorFacts::default()).1,
+            json!({ "at": "1970-01-01T00:00:00.000Z", "errors": {} })
         );
     }
 

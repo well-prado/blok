@@ -458,6 +458,24 @@ async fn a_key_in_its_own_header_is_the_caller() {
     assert_eq!(app.runs(), 4);
 }
 
+/// BLOK-366: a scheme of the client's own (`ApiKey ..`) reaches the check, with the whole header.
+#[tokio::test]
+async fn a_check_may_read_the_whole_authorization_header() {
+    let store = memory().await;
+    let auth = json!({ "mode": "required", "verify": "keys/verify@1", "header": "authorization" });
+    let app = server(&store, true, &auth, None);
+    let get = async |value: &str| {
+        let req = Request::builder()
+            .uri("/who")
+            .header("authorization", value);
+        send(&app.http, req, None, IP, Body::empty()).await
+    };
+    assert_eq!(get("hpk_alice").await.1["who"], "alice");
+    // The node is given the scheme too, and this one takes a bare key only.
+    assert_eq!(get("Bearer hpk_alice").await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(app.get(None, IP).await.0, StatusCode::UNAUTHORIZED);
+}
+
 /// BLOK-316: the key says who calls, a header for which project, and the node gets both.
 #[tokio::test]
 async fn a_check_reads_the_headers_the_trigger_names() {

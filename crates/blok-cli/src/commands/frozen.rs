@@ -68,7 +68,8 @@ pub(crate) fn mount(
         trace: Arc::clone(trace),
         crons: crons.into(),
     };
-    blok_server::around(router, axum::middleware::from_fn_with_state(host, gate))
+    let gated = blok_server::around(router, axum::middleware::from_fn_with_state(host, gate));
+    super::dev::named_deploy(gated)
 }
 
 async fn gate(State(host): State<Host>, req: Request, next: Next) -> Response {

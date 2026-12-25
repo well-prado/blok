@@ -62,6 +62,7 @@ pub async fn cmd_check_with(project_dir: &Path, db: Option<&str>) -> Result<Stri
         &mut problems,
     ));
     isolation.push_str(&migration_report(project_dir, &mut problems).await);
+    isolation.push_str(&function_report(project_dir));
     isolation.push_str(&profile_report(project_dir, &loaded)?);
     if !problems.is_empty() {
         return Err(BlokError::new(
@@ -137,9 +138,14 @@ fn socketio_problems(
     };
     let mut found = io.problems();
     for (name, namespace) in &io.namespaces {
-        let lets_in = |shape: &_| blok_domain::unfit_socket_connect(shape, namespace.ip);
-        if let Some(why) = why(&namespace.connect, &lets_in) {
-            let node = &namespace.connect;
+        let node = namespace.connect.id().to_owned();
+        let asked = blok_domain::SocketAsked {
+            ip: namespace.ip,
+            query: &namespace.query,
+            bound: &namespace.connect.connections(),
+        };
+        let lets_in = |shape: &_| blok_domain::unfit_socket_connect(shape, &asked);
+        if let Some(why) = why(&node, &lets_in) {
             found.push(format!("namespace \"{name}\" connect: \"{node}\" {why}"));
         }
         for (event, node) in &namespace.on {
@@ -323,6 +329,17 @@ async fn migration_report(project_dir: &Path, problems: &mut Vec<String>) -> Str
         let _ = writeln!(out, "  warning: {line}");
     }
     out
+}
+
+/// Functions Postgres plans again on every call: a matter of speed, so never an error.
+fn function_report(project_dir: &Path) -> String {
+    let verify = BlokProjectConfig::load(project_dir)
+        .ok()
+        .and_then(|p| p.verify);
+    if verify == Some(IsolationMode::Off) {
+        return String::new();
+    }
+    crate::commands::sql_function_lint::report(project_dir)
 }
 
 /// Proved nodes (ADR 0043) whose receipt in blok.lock is missing or stale, as warnings.

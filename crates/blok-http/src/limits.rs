@@ -13,7 +13,7 @@ use blok_domain::{
 use blok_engine::Engine;
 use serde_json::{Value, json};
 
-use crate::handler::{HttpAnswer, HttpRequest, bearer_token, reshape};
+use crate::handler::{Asked, HttpAnswer, HttpRequest, bearer_token, reshape};
 use crate::rate_limit::{FIRST_SWEEP, hashed, too_many, whole_seconds};
 use crate::shared_count::SharedCount;
 
@@ -171,16 +171,24 @@ impl NamedLimits {
         &self,
         engine: &Engine,
         request: &HttpRequest,
-        (path, ip): (&str, Option<&str>),
+        (url, ip): (&str, Option<&str>),
         now_ms: u64,
         mut not_found: HttpAnswer,
     ) -> Option<HttpAnswer> {
+        let path = url.split_once('?').map_or(url, |(path, _)| path);
         let name = self.at(path)?;
         let payer = bearer_token(request).map_or_else(|| Payer::address(ip), Payer::credential);
         let counted = self.count(engine, name, &payer, now_ms).await?;
         if let Some(refused) = counted.refusal() {
             not_found = match error_body_for(&self.shapes, path) {
-                Some(shape) => reshape(&shape, refused, Some(&counted)),
+                Some(shape) => {
+                    let asked = Asked {
+                        url: Some(url),
+                        now_ms,
+                        counted: Some(&counted),
+                    };
+                    reshape(&shape, refused, asked)
+                }
                 None => refused,
             };
         }

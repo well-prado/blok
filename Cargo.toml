@@ -125,6 +125,8 @@ wasmtime-wasi = "48"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "sqlite", "postgres", "any"] }
 # sqlx 0.9 no longer re-exports `TransactionManager`, which the db gateway drives by hand.
 sqlx-core = { version = "0.9", default-features = false }
+# axum 0.7's own route matcher, to ask it what it refuses before it panics.
+matchit = "0.7.3"
 axum = { version = "0.7.9", default-features = false, features = ["json", "query", "matched-path", "original-uri", "tokio", "http1", "http2", "ws"] }
 bytes = "1.12.2"
 http = "1.6.0"

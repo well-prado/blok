@@ -138,6 +138,8 @@ pub struct HttpBinding {
     pub frames: Option<HttpFrames>,
     /// The longest body the route takes (`"maxBodyBytes"`), when the trigger says.
     pub max_body_bytes: Option<u64>,
+    /// Whether a request without a body is refused (`"requireBody"`).
+    pub require_body: bool,
     /// The shape of the route's errors on the wire (`"errorBody"`, BLOK-276).
     pub error_body: Option<ErrorBody>,
     /// Answers as its channels speak (`"live"` on the trigger, ADR 0064).
@@ -334,6 +336,7 @@ pub fn http_binding(
         lines: http.lines.clone(),
         frames: http.frames.clone(),
         max_body_bytes: http.max_body_bytes,
+        require_body: http.require_body,
         error_body: http.error_body.clone(),
         live: http.live.clone(),
         stream: http.stream.clone(),
@@ -447,7 +450,12 @@ pub async fn answer(
     if options.log_refusals && ans.status >= 400 {
         log_refusal(binding, &ans, seen.caller.get(), options.log.as_ref());
     }
-    finish_counted(binding, &request.headers, ans, seen.counted.get())
+    finish_counted(
+        binding,
+        &request.headers,
+        ans,
+        Asked::of(options, seen.counted.get()),
+    )
 }
 
 /// What the guards learned of a request, for its answer and its log line.
@@ -459,25 +467,49 @@ struct Seen {
     counted: OnceLock<Counted>,
 }
 
+/// What the shape of an error says of the request that got it.
+#[derive(Clone, Copy)]
+pub(crate) struct Asked<'a> {
+    pub(crate) url: Option<&'a str>,
+    pub(crate) now_ms: u64,
+    pub(crate) counted: Option<&'a Counted>,
+}
+
+impl<'a> Asked<'a> {
+    pub(crate) fn of(options: &'a AnswerOptions, counted: Option<&'a Counted>) -> Self {
+        Self {
+            url: options.url.as_deref(),
+            now_ms: options.clock.now_ms(),
+            counted,
+        }
+    }
+}
+
 /// `ans` as it leaves the route: an error in the route's own shape, readable by the pages `cors`
-/// lets in. An adapter that refuses a request before [`answer`] sends its refusal through here.
+/// lets in. An adapter that refuses a request for `url` before [`answer`] sends its refusal through here.
 #[must_use]
 pub fn finish(
     binding: &HttpBinding,
     headers: &BTreeMap<String, HeaderValue>,
     ans: HttpAnswer,
+    (url, now_ms): (Option<&str>, u64),
 ) -> HttpAnswer {
-    finish_counted(binding, headers, ans, None)
+    let asked = Asked {
+        url,
+        now_ms,
+        counted: None,
+    };
+    finish_counted(binding, headers, ans, asked)
 }
 
 fn finish_counted(
     binding: &HttpBinding,
     headers: &BTreeMap<String, HeaderValue>,
     ans: HttpAnswer,
-    counted: Option<&Counted>,
+    asked: Asked<'_>,
 ) -> HttpAnswer {
-    let mut ans = shape_error(binding, ans, counted);
-    if let Some(counted) = counted {
+    let mut ans = shape_error(binding, ans, asked);
+    if let Some(counted) = asked.counted {
         counted.stamp(&mut ans);
     }
     if let Some(cors) = &binding.cors {
@@ -489,23 +521,15 @@ fn finish_counted(
 /// `ans` as the route's `errorBody` writes it, when it is an error of the host's; the workflow's own
 /// answer, a page and a redirect stay as they are.
 #[must_use]
-pub(crate) fn shape_error(
-    binding: &HttpBinding,
-    ans: HttpAnswer,
-    counted: Option<&Counted>,
-) -> HttpAnswer {
+pub(crate) fn shape_error(binding: &HttpBinding, ans: HttpAnswer, asked: Asked<'_>) -> HttpAnswer {
     match &binding.error_body {
-        Some(shape) => reshape(shape, ans, counted),
+        Some(shape) => reshape(shape, ans, asked),
         None => ans,
     }
 }
 
 /// `ans` as `shape` writes it, when it is an error of the host's.
-pub(crate) fn reshape(
-    shape: &ErrorBody,
-    mut ans: HttpAnswer,
-    counted: Option<&Counted>,
-) -> HttpAnswer {
+pub(crate) fn reshape(shape: &ErrorBody, mut ans: HttpAnswer, asked: Asked<'_>) -> HttpAnswer {
     if ans.status < 400 || ans.from_app || ans.raw_body.is_some() || !ans.body["error"].is_string()
     {
         return ans;
@@ -518,7 +542,9 @@ pub(crate) fn reshape(
     let facts = ErrorFacts {
         cause: ans.cause.as_deref(),
         retry_after,
-        allowance: counted.map(|c| &c.allowance),
+        allowance: asked.counted.map(|c| &c.allowance),
+        url: asked.url,
+        now_ms: asked.now_ms,
     };
     let out = shape.render(ans.status, &ans.body, facts);
     (ans.status, ans.body) = (out.status, out.body);
@@ -628,6 +654,7 @@ async fn answer_verified(
     }
     let checked = match check_raw_body(binding, options).and_then(|()| {
         let q = check_query(binding, request)?;
+        check_body_sent(binding, request, options)?;
         let body = check_body(binding, q.as_ref().unwrap_or(request))
             .map_err(|refused| not_json(refused, request, options))?;
         Ok(body.or(q))
@@ -1206,6 +1233,26 @@ fn check_content_type(
     ))
 }
 
+/// A request with no body, or whose body is `null`, on a route with `requireBody`.
+fn check_body_sent(
+    binding: &HttpBinding,
+    request: &HttpRequest,
+    options: &AnswerOptions,
+) -> Result<(), HttpAnswer> {
+    let none = request.body.is_null() || options.raw.as_ref().is_some_and(Vec::is_empty);
+    if !(binding.require_body && none) {
+        return Ok(());
+    }
+    let message = "The request has no body.";
+    Err(HttpAnswer {
+        cause: Some(Box::new(ErrorCause {
+            code: "body_required".to_owned(),
+            message: message.to_owned(),
+        })),
+        ..refusal(422, CODE_INVALID_REQUEST, message)
+    })
+}
+
 /// The request with its body checked against the route's `body` schema (a form's text typed, its
 /// defaults filled in). JSON is checked as it came: in a form an empty input is no value, in an API
 /// `""` for a number is a mistake, and dropping it could turn "this amount" into "all of it"; a body it refuses answers 422 with each field's problem in `fields`.
@@ -1527,6 +1574,7 @@ mod tests {
             lines: None,
             frames: None,
             max_body_bytes: None,
+            require_body: false,
             error_body: None,
             cors: None,
             live: None,

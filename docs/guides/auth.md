@@ -176,6 +176,8 @@ A program that calls your app has a key, not a session. Write a node that looks 
   workflow. An error it declares answers 401, and nothing runs.
 - `header` is the header the key comes in. A request that carries it signs in by it alone, even beside a session. Without
   `header`, and on a request that does not carry it, the key is the Bearer token.
+- For a client that writes a scheme of its own, such as `Authorization: ApiKey <key>`, set `"header": "authorization"`: the
+  node gets the whole header, scheme included (`Bearer <token>` too).
 - BLOK hides that header's value from logs, Studio and stored runs. A step that reads it after a retry or a `wait` gets
   `"[REDACTED]"`.
 - When the key says who calls and a header says for which project, name that header too:

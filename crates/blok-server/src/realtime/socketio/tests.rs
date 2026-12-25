@@ -31,6 +31,11 @@ impl NodeHandler for App {
         if self.0.id == "dev/connect-from@1" {
             return Ok(json!({ "join": [format!("run:{}", input["ip"].as_str().unwrap())] }));
         }
+        if self.0.id == "dev/connect-token@1" {
+            let names: Vec<&String> = input["query"].as_object().unwrap().keys().collect();
+            let token = input["query"]["token"].as_str().unwrap();
+            return Ok(json!({ "join": [format!("run:{token}:{}", names.len())] }));
+        }
         if self.0.id == "dev/connect@1" {
             return match input["headers"]["authorization"].as_str() {
                 Some("Bearer lost") => {
@@ -104,13 +109,15 @@ async fn serve_as(beat: Beat, peers: bool) -> Server {
     let (engine, _) = EngineBuilder::new()
         .node(node("dev/connect@1", &slow))
         .node(node("dev/connect-from@1", &slow))
+        .node(node("dev/connect-token@1", &slow))
         .node(node("dev/runs@1", &slow))
         .build()
         .unwrap();
     let config = serde_json::from_value(json!({ "namespaces": { "/dev-worker": {
         "connect": "dev/connect@1", "channels": ["run:"], "maxChannels": 3,
         "on": { "run:subscribe": "dev/runs@1", "run:unsubscribe": "dev/runs@1" }
-    }, "/from": { "connect": "dev/connect-from@1", "ip": true, "channels": ["run:"] } } }))
+    }, "/from": { "connect": "dev/connect-from@1", "ip": true, "channels": ["run:"] },
+    "/token": { "connect": { "node": "dev/connect-token@1" }, "query": ["token", "team"], "channels": ["run:"] } } }))
     .unwrap();
     let hub = Arc::new(RealtimeHub::new());
     let router = socketio_router(SocketIo {
@@ -135,7 +142,17 @@ struct Client(WebSocketStream<MaybeTlsStream<TcpStream>>);
 
 impl Client {
     async fn open(server: &Server, headers: &[(&'static str, &str)]) -> Result<Self, Error> {
-        let url = format!("ws://{}/socket.io/?EIO=4&transport=websocket", server.addr);
+        Self::open_with(server, "", headers).await
+    }
+
+    /// `query`: what the official client adds to the address for its `query` option.
+    async fn open_with(
+        server: &Server,
+        query: &str,
+        headers: &[(&'static str, &str)],
+    ) -> Result<Self, Error> {
+        let addr = &server.addr;
+        let url = format!("ws://{addr}/socket.io/?{query}EIO=4&transport=websocket");
         let mut request = url.into_client_request()?;
         for (name, value) in headers {
             request.headers_mut().insert(*name, value.parse().unwrap());
@@ -375,4 +392,15 @@ async fn the_connect_node_gets_the_address_or_is_not_asked() {
     let mut client = Client::open(&blind, &[]).await.unwrap();
     client.say("40/from,").await;
     assert_eq!(client.next().await, None);
+}
+
+#[tokio::test]
+async fn a_client_may_sign_in_with_its_query_and_the_node_gets_only_what_it_asked_for() {
+    let server = serve(Beat::default()).await;
+    let query = "token=a%2Db&other=1&";
+    let mut client = Client::open_with(&server, query, &[]).await.unwrap();
+    client.say("40/token,").await;
+    let answer = client.next().await.unwrap();
+    assert!(answer.starts_with("40/token,{\"sid\":"), "{answer}");
+    assert_eq!(server.hub.deliver_local("run:a-b:1", json!("hi")), 1);
 }

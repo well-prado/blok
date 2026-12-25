@@ -529,7 +529,7 @@
                   "type": "string"
                 },
                 "header": {
-                  "description": "The request header auth.verify's credential comes in (x-api-key), for clients that send no Authorization. A request that carries it signs in by it alone; one without it signs in as usual. No run, log or Studio page shows its value.",
+                  "description": "The request header auth.verify's credential comes in (x-api-key), for clients that send no Authorization. A request that carries it signs in by it alone; one without it signs in as usual. \"authorization\" gives the node the whole of it, scheme included, for a client that writes ApiKey <key>. No run, log or Studio page shows its value.",
                   "type": "string"
                 },
                 "mode": {
@@ -644,7 +644,7 @@
               "description": "The shape of this route's errors on the wire, for an app that keeps another server's API (over blok.json defaults.errorBody). It covers every error BLOK writes: a step's, the body schema's, auth's, the rate limit's. An answer the workflow itself gives keeps its own.",
               "properties": {
                 "body": {
-                  "description": "Any JSON, with ${code}, ${message}, ${status}, ${fields} (the body schema's problems by field), ${retryAfter} (seconds) and, where a limit of blok.json rateLimits counted, ${limit}, ${remaining} and ${reset} (unix ms); a field whose name has no value is left out. { \"error\": \"${message}\" }"
+                  "description": "Any JSON, with ${code}, ${message}, ${status}, ${fields} (the body schema's problems by field), ${problems} (the same as a list of sentences), ${path} (as it was asked for, with its query), ${timestamp} (ISO 8601), ${retryAfter} (seconds) and, where a limit of blok.json rateLimits counted, ${limit}, ${remaining} and ${reset} (unix ms); a field whose name has no value is left out. { \"error\": \"${message}\" }"
                 },
                 "codes": {
                   "additionalProperties": {
@@ -652,7 +652,7 @@
                     "description": "What is different for this error code.",
                     "properties": {
                       "body": {
-                        "description": "Any JSON, with ${code}, ${message}, ${status}, ${fields} (the body schema's problems by field), ${retryAfter} (seconds) and, where a limit of blok.json rateLimits counted, ${limit}, ${remaining} and ${reset} (unix ms); a field whose name has no value is left out. { \"error\": \"${message}\" }"
+                        "description": "Any JSON, with ${code}, ${message}, ${status}, ${fields} (the body schema's problems by field), ${problems} (the same as a list of sentences), ${path} (as it was asked for, with its query), ${timestamp} (ISO 8601), ${retryAfter} (seconds) and, where a limit of blok.json rateLimits counted, ${limit}, ${remaining} and ${reset} (unix ms); a field whose name has no value is left out. { \"error\": \"${message}\" }"
                       },
                       "contentType": {
                         "description": "The error's content type instead of application/json (application/problem+json).",
@@ -674,7 +674,7 @@
                     },
                     "type": "object"
                   },
-                  "description": "An error code (invalid_request, unauthenticated, rate_limited, one of your own) to its own body, status or headers. Two more precise ones come first: invalid_json (a body that is not JSON, else invalid_request) and the code of the error your auth.verify node refused the credential with (else unauthenticated), whose message ${message} then is.",
+                  "description": "An error code (invalid_request, unauthenticated, rate_limited, one of your own) to its own body, status or headers. More precise ones come first: invalid_json (a body that is not JSON, else invalid_request), body_required (none sent to a route with requireBody, else invalid_request) and the code of the error your auth.verify node refused the credential with (else unauthenticated), whose message ${message} then is.",
                   "type": "object"
                 },
                 "contentType": {
@@ -929,6 +929,10 @@
               ],
               "type": "object"
             },
+            "requireBody": {
+              "description": "A request with no body, or whose body is the JSON null, answers 422 invalid_request (errorBody.codes may name it body_required). Without it both are read as {}, which a body schema with no required field takes.",
+              "type": "boolean"
+            },
             "signature": {
               "additionalProperties": false,
               "description": "Checks a webhook's signature before the run; a request that fails it answers 401.",
@@ -1033,7 +1037,7 @@
                   "type": "string"
                 },
                 "header": {
-                  "description": "The request header auth.verify's credential comes in (x-api-key), for clients that send no Authorization. A request that carries it signs in by it alone; one without it signs in as usual. No run, log or Studio page shows its value.",
+                  "description": "The request header auth.verify's credential comes in (x-api-key), for clients that send no Authorization. A request that carries it signs in by it alone; one without it signs in as usual. \"authorization\" gives the node the whole of it, scheme included, for a client that writes ApiKey <key>. No run, log or Studio page shows its value.",
                   "type": "string"
                 },
                 "mode": {

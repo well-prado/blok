@@ -45,9 +45,9 @@ pub use capability::{
 };
 pub use channel_trigger::ChannelTrigger;
 pub use checker::{
-    CheckResult, MAX_NESTED_WORKFLOW_CALLS, NodeShape, Recheck, ShapeParts, WorkflowShape,
-    check_workflow, check_workflows, recheck_workflows, referenced_units, route_params,
-    unfit_access_rule, unfit_channel_rule, unfit_socket_connect, unfit_socket_event,
+    CheckResult, MAX_NESTED_WORKFLOW_CALLS, NodeShape, Recheck, ShapeParts, SocketAsked,
+    WorkflowShape, check_workflow, check_workflows, recheck_workflows, referenced_units,
+    route_params, unfit_access_rule, unfit_channel_rule, unfit_socket_connect, unfit_socket_event,
     unfit_verifier,
 };
 pub use contract::{

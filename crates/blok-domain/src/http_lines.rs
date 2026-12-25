@@ -110,6 +110,13 @@ pub(crate) fn problems(http: &HttpTrigger) -> Vec<String> {
     if http.max_body_bytes == Some(0) {
         out.push("The trigger's maxBodyBytes must be at least 1.".to_owned());
     }
+    let none_has_one = |(method, _)| matches!(method, HttpMethod::Get | HttpMethod::Delete);
+    if http.require_body && http.lines.is_none() && http.routes().any(none_has_one) {
+        out.push(
+            "The trigger has requireBody, and a GET or DELETE has no body. Take it out, or make the route a POST, PUT or PATCH."
+                .to_owned(),
+        );
+    }
     let one_type = http.accept.as_ref().filter(|kind| *kind != "*/*");
     out.extend(content_type_problems("accept", one_type));
     let Some(lines) = &http.lines else {
@@ -160,6 +167,7 @@ pub(crate) fn problems(http: &HttpTrigger) -> Vec<String> {
         ("signature", http.signature.is_some()),
         ("idempotency", http.idempotency.is_some()),
         ("body", http.body.is_some()),
+        ("requireBody", http.require_body),
     ] {
         if set {
             out.push(format!(
