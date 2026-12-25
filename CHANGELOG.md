@@ -11,6 +11,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.37] — 2026-12-25
+
+A queue job may wait, a small app keeps far less history, and an app hears of the requests BLOK refused for it.
+
+### Upgrade
+
+- The history of plain runs that succeeded is kept 7 days, not 30: an app that wants it as long as its runs sets
+  `"retention": { "age": "30d", "traces": "off" }` in blok.json.
+
 ### Changed
 
 - **A route that calls a workflow which only reads keeps no journal for its one commit (BLOK-383).** The called workflow, and the ones it
@@ -3025,7 +3034,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.36...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.37...HEAD
+[3.0.0-beta.37]: https://github.com/well-prado/blok/compare/v3.0.0-beta.36...v3.0.0-beta.37
 [3.0.0-beta.36]: https://github.com/well-prado/blok/compare/v3.0.0-beta.35...v3.0.0-beta.36
 [3.0.0-beta.35]: https://github.com/well-prado/blok/compare/v3.0.0-beta.34...v3.0.0-beta.35
 [3.0.0-beta.34]: https://github.com/well-prado/blok/compare/v3.0.0-beta.33...v3.0.0-beta.34
