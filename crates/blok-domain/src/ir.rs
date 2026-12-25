@@ -206,6 +206,10 @@ pub struct HttpTrigger {
     /// Which other sites' pages may call the route from the browser (ADR 0065).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cors: Option<crate::http_cors::HttpCors>,
+    /// Whether limits of blok.json `rateLimits` count every route of the trigger: set as the
+    /// project loads, never written in a workflow.
+    #[serde(skip)]
+    pub named_limit: bool,
 }
 
 impl HttpTrigger {

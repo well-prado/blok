@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use crate::handler::{AnswerOptions, HttpAnswer, HttpBinding};
 
 /// Callers kept before the first sweep of those whose allowance is full again.
-const FIRST_SWEEP: usize = 10_000;
+pub(crate) const FIRST_SWEEP: usize = 10_000;
 
 /// A route's limit and, per caller, the time its allowance is full again (GCRA's theoretical
 /// arrival time, in microseconds): one integer per caller, no timer, no background task.
@@ -32,7 +32,7 @@ pub struct RateLimiter {
 }
 
 /// The built-in node that counts a `shared` limit, in `blok_limits`.
-const LIMIT_NODE: &str = "limit/check@1";
+pub(crate) const LIMIT_NODE: &str = "limit/check@1";
 
 /// A limit every replica counts in the project database.
 #[derive(Debug)]
@@ -157,19 +157,23 @@ impl RateLimiter {
     }
 }
 
-const fn whole_seconds(wait_ms: u64) -> u64 {
+pub(crate) const fn whole_seconds(wait_ms: u64) -> u64 {
     let seconds = wait_ms.div_ceil(1_000);
     if seconds == 0 { 1 } else { seconds }
 }
 
 /// The caller's row on `route`: hashed, so no address or subject is kept in the table.
 fn shared_key(route: &str, caller: &str) -> String {
-    let digest = Sha256::digest(caller.as_bytes());
-    let mut key = format!("rateLimit:{route}:");
-    for byte in digest.iter().take(16) {
-        let _ = write!(key, "{byte:02x}");
+    format!("rateLimit:{route}:{}", hashed(caller))
+}
+
+/// 128 bits of `text`'s SHA-256, in hex.
+pub(crate) fn hashed(text: &str) -> String {
+    let mut hex = String::with_capacity(32);
+    for byte in Sha256::digest(text.as_bytes()).iter().take(16) {
+        let _ = write!(hex, "{byte:02x}");
     }
-    key
+    hex
 }
 
 /// 429 when the caller spent its allowance on this route; `None` lets the request through.
@@ -189,17 +193,19 @@ pub(crate) async fn limit(
             options.clock.now_ms(),
         )
         .await?;
-    Some(HttpAnswer {
-        status: 429,
+    Some(too_many(seconds))
+}
+
+/// The answer to a caller who may try again in `seconds`.
+pub(crate) fn too_many(seconds: u64) -> HttpAnswer {
+    let body = json!({
+        "error": "rate_limited",
+        "message": format!("Too many requests. Try again in {seconds} s."),
+    });
+    HttpAnswer {
         headers: vec![("retry-after".to_owned(), seconds.to_string())],
-        body: json!({
-            "error": "rate_limited",
-            "message": format!("Too many requests. Try again in {seconds} s."),
-        }),
-        raw_body: None,
-        from_app: false,
-        cause: None,
-    })
+        ..HttpAnswer::json(429, body)
+    }
 }
 
 /// The caller's address for `rateLimit`: the peer, or, when the peer is a proxy on a private

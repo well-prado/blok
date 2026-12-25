@@ -22,6 +22,7 @@ mod http_lines;
 mod http_live;
 pub mod ids;
 pub mod ir;
+mod named_limit;
 pub mod property;
 pub mod property_balance;
 pub mod property_gen;
@@ -80,6 +81,9 @@ pub use ir::{
     OrderedInputs, QueueTrigger, SignatureConfig, SignatureEncoding, SignatureScheme, Step,
     StreamRetention, StreamSource, StreamStart, StreamTrigger, TransactionEntry, Trigger,
     WaitEntry, WaitSpec, Workflow, parse_duration_ms, parse_rfc3339_ms, tool_name, workflow_id,
+};
+pub use named_limit::{
+    Allowance, Bucket, NamedLimit, RateLimitClaim, Refill, limit_for, limit_problems,
 };
 pub use property::{
     Answer, ErrorPolicy, NodeProperty, PropExpr, PropScope, Verdict, eval_bool, eval_property,

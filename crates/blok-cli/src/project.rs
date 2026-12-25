@@ -275,6 +275,10 @@ pub struct BlokProjectConfig {
     /// `{ "asaas": { "limit": 25000, "per": "12h" } }`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub budgets: BTreeMap<String, ConnectionBudget>,
+    /// Limits spent by every route under their paths, by name (ADR 0070):
+    /// `{ "api": { "paths": ["/api/*"], "limit": 750, "refill": 250, "per": "10s" } }`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rate_limits: BTreeMap<String, blok_domain::NamedLimit>,
     /// `"realtime": { "backplane": "postgres", "authorize": { "page:": "pages/channel@1" } }`:
     /// rooms that reach every replica (BLOK-137) and who may use them (BLOK-233).
     #[serde(default, skip_serializing_if = "ProjectRealtimeConfig::is_empty")]
@@ -865,6 +869,7 @@ pub struct WorkflowReader {
     /// (`shop.createOrder`), to its id.
     node_paths: BTreeMap<String, String>,
     defaults: ProjectDefaultsConfig,
+    rate_limits: BTreeMap<String, blok_domain::NamedLimit>,
     shared: BTreeMap<String, String>,
     providers: BTreeMap<String, String>,
     access: BTreeMap<String, blok_domain::AccessRule>,
@@ -877,8 +882,8 @@ impl WorkflowReader {
     /// A reader for the project's workflows, whose nodes are `contract_ids` and the system's.
     pub fn new<'a>(project_dir: &Path, contract_ids: impl Iterator<Item = &'a String>) -> Self {
         let config = BlokProjectConfig::load(project_dir).ok();
-        let (defaults, shared, providers) = config
-            .map(|p| (p.defaults, p.inertia.share, p.providers))
+        let (defaults, rate_limits, shared, providers) = config
+            .map(|p| (p.defaults, p.rate_limits, p.inertia.share, p.providers))
             .unwrap_or_default();
         let (access, unread_access) = match read_access_rules(project_dir) {
             Ok(rules) => (rules, None),
@@ -898,6 +903,7 @@ impl WorkflowReader {
             project_dir: project_dir.to_path_buf(),
             node_paths,
             defaults,
+            rate_limits,
             shared,
             providers,
             access,
@@ -949,6 +955,9 @@ impl WorkflowReader {
             for (code, status) in &self.defaults.http_errors {
                 http.errors.entry(code.clone()).or_insert(*status);
             }
+            let counted = |(_, path)| blok_domain::limit_for(&self.rate_limits, path).is_some();
+            let named_limit = http.routes().all(counted);
+            http.named_limit = named_limit;
             let base = blok_domain::error_body_for(&self.defaults.error_body, &http.path);
             http.error_body = match (http.error_body.take(), base) {
                 (Some(own), Some(base)) => Some(own.over(base)),

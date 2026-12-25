@@ -64,7 +64,7 @@ pub struct HttpRateLimit {
 }
 
 /// The longest window `limit/check@1` counts.
-const MAX_SHARED_MS: u64 = 31 * 24 * 3_600 * 1_000;
+pub(crate) const MAX_SHARED_MS: u64 = 31 * 24 * 3_600 * 1_000;
 
 impl HttpRateLimit {
     /// The window in milliseconds; an error for a zero limit or window.
@@ -104,9 +104,9 @@ impl ConnectionBudget {
 }
 
 /// The highest limit `limit/check@1` counts to.
-const MAX_LIMIT: u32 = 1_000_000_000;
+pub(crate) const MAX_LIMIT: u32 = 1_000_000_000;
 
-fn positive(raw: &str, field: &str) -> Result<u64, String> {
+pub(crate) fn positive(raw: &str, field: &str) -> Result<u64, String> {
     match parse_duration_ms(raw) {
         Ok(0) => Err(format!("{field} must be longer than 0.")),
         Ok(ms) => Ok(ms),

@@ -565,7 +565,7 @@ fn money_guard(id: &str, workflow: &Workflow, units: &Units<'_>) -> Vec<Finding>
         if !http.idempotency.as_ref().is_some_and(|i| i.required) {
             missing.push("\"idempotency\": { \"required\": true }");
         }
-        if http.rate_limit.is_none() {
+        if http.rate_limit.is_none() && !http.named_limit {
             missing.push("\"rateLimit\"");
         }
     }
@@ -728,6 +728,26 @@ mod tests {
             run(json!({ "name": "pay", "trigger": guarded(), "steps": steps })),
             NONE
         );
+    }
+
+    #[test]
+    fn a_named_limit_over_the_route_is_its_rate_limit() {
+        let mut trigger = guarded();
+        if let Some(http) = trigger["http"].as_object_mut() {
+            http.remove("rateLimit");
+        }
+        let steps = json!([{ "name": "charge", "node": "psp/charge@1" }]);
+        let mut workflow: Workflow =
+            serde_json::from_value(json!({ "name": "pay", "trigger": trigger, "steps": steps }))
+                .unwrap_or_else(|_| unreachable_workflow());
+        let found = |wf: &Workflow| {
+            verify_workflows(&[("workflows/pay@1".to_owned(), wf.clone())], &contracts())
+        };
+        assert_eq!(rules(&found(&workflow)), [RULE_MONEY_GUARD]);
+        if let Some(http) = workflow.trigger.as_mut().and_then(|t| t.http.as_mut()) {
+            http.named_limit = true;
+        }
+        assert_eq!(found(&workflow), NONE);
     }
 
     #[test]

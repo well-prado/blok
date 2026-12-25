@@ -22,12 +22,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
-use crate::commands::dev::{DevBearerAuthenticator, with_inertia};
+use crate::commands::dev::{DevBearerAuthenticator, with_inertia, with_limits};
 use crate::commands::node_test::{
     BenchSite, CaseReport, FileReport, NodeTestFile, SetupStatement, SqlCheck, TestBench,
     subset_mismatch,
 };
-use crate::project::{LoadedProject, cli_io};
+use crate::project::{BlokProjectConfig, LoadedProject, cli_io};
 
 /// One workflow's `<name>.test.json`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -257,6 +257,7 @@ fn http_bench(
         .trace_store(memory as Arc<dyn blok_engine::TraceStore>)
         .http_idempotency(database as Arc<dyn blok_http::IdempotencyKeys>);
     let builder = with_inertia(builder, project_dir, &bench.workflows, None)?;
+    let builder = with_limits(builder, &BlokProjectConfig::load(project_dir)?)?;
     let server = builder.build()?;
     // A live route answers with what is there now: nothing speaks on its channels during a case.
     server.realtime_hub().close();

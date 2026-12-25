@@ -14,6 +14,12 @@
     { "name": "a sliding window counts cost", "input": { "key": "card:c1", "limit": 5, "windowMs": 86400000, "cost": 4 }, "expect": { "output": { "allowed": true } } },
     { "name": "a cost above what is left is refused", "input": { "key": "card:c1", "limit": 5, "windowMs": 86400000, "cost": 2 }, "expect": { "output": { "allowed": false } } },
     { "name": "a cost that fits passes", "input": { "key": "card:c1", "limit": 5, "windowMs": 86400000 }, "expect": { "output": { "allowed": true } } },
+    { "name": "a bucket lets its whole limit through at once", "input": { "key": "api:e1", "limit": 5, "windowMs": 10000, "refill": 2, "cost": 5 }, "now": "2026-01-01T00:00:01Z", "expect": { "output": { "allowed": true, "remaining": 0, "resetAt": "2026-01-01T00:00:11.000Z", "retryAfterMs": 0 } } },
+    { "name": "an empty bucket refuses until the next step", "input": { "key": "api:e1", "limit": 5, "windowMs": 10000, "refill": 2 }, "now": "2026-01-01T00:00:10.999Z", "expect": { "output": { "allowed": false, "remaining": 0, "resetAt": "2026-01-01T00:00:11.000Z", "retryAfterMs": 1 } } },
+    { "name": "a step brings refill back, all together", "input": { "key": "api:e1", "limit": 5, "windowMs": 10000, "refill": 2 }, "now": "2026-01-01T00:00:11Z", "expect": { "output": { "allowed": true, "remaining": 1, "resetAt": "2026-01-01T00:00:21.000Z" } } },
+    { "name": "a cost above what is left waits for the steps it needs", "input": { "key": "api:e1", "limit": 5, "windowMs": 10000, "refill": 2, "cost": 4 }, "now": "2026-01-01T00:00:12Z", "expect": { "output": { "allowed": false, "remaining": 1, "retryAfterMs": 19000 } } },
+    { "name": "a long pause never brings more than the limit", "input": { "key": "api:e1", "limit": 5, "windowMs": 10000, "refill": 2 }, "now": "2026-01-01T01:00:00Z", "expect": { "output": { "allowed": true, "remaining": 4 } } },
+    { "name": "a refill above the limit is refused", "input": { "key": "k", "limit": 2, "windowMs": 1000, "refill": 3 }, "expect": { "error": "invalid_input" } },
     { "name": "a cost above the limit is refused", "input": { "key": "k", "limit": 2, "windowMs": 1000, "cost": 3 }, "expect": { "error": "invalid_input" } },
     { "name": "a blank key is refused", "input": { "key": "", "limit": 2, "windowMs": 1000 }, "expect": { "error": "invalid_input" } }
   ]
