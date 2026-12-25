@@ -11,6 +11,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.33] — 2026-12-25
+
+One request limit covers many routes, a refund always says how much, and a node can read the query string as it was written.
+
 ### Added
 
 - **`payment/refund@2`, a family interface that never guesses the amount (BLOK-341).** A call gives `amountCents` or `full: true`;
@@ -2812,7 +2816,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.32...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.33...HEAD
+[3.0.0-beta.33]: https://github.com/well-prado/blok/compare/v3.0.0-beta.32...v3.0.0-beta.33
 [3.0.0-beta.32]: https://github.com/well-prado/blok/compare/v3.0.0-beta.31...v3.0.0-beta.32
 [3.0.0-beta.31]: https://github.com/well-prado/blok/compare/v3.0.0-beta.30...v3.0.0-beta.31
 [3.0.0-beta.30]: https://github.com/well-prado/blok/compare/v3.0.0-beta.28...v3.0.0-beta.30
