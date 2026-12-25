@@ -26,6 +26,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - `errorBody` takes a `contentType` (whole, or for one code) and reads `${limit}`, `${remaining}` and `${reset}` (BLOK-342).
 - `limit/check@1` takes `refill`: `limit` calls at once, and that many back every `windowMs`, together (BLOK-342).
 
+### Fixed
+
+- `blokctl check` no longer says a route waits on an AI node that calls nothing: one of the `llm`, `openai`, ... families whose contract
+  has no connection and only effects on the app's own data (BLOK-344).
+
 ## [3.0.0-beta.32] — 2026-12-24
 
 A JSON body is checked as it came, a process takes only the runs it can open, the app's own log lines can be counted and added up, and a deploy
