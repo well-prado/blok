@@ -274,6 +274,13 @@ pub fn openapi_router(doc: Value) -> Router {
     )
 }
 
+/// Where a `live` route's answer goes on, when the host can follow channels.
+fn live_slot(state: &RouteState) -> Option<LiveSlot> {
+    state.binding.live.as_ref()?;
+    let host = state.config.live.as_ref()?;
+    Some(LiveSlot::new(Arc::clone(host)))
+}
+
 #[allow(clippy::too_many_arguments)] // each one is an axum extractor
 async fn handle_request(
     State(state): State<Arc<RouteState>>,
@@ -288,9 +295,11 @@ async fn handle_request(
 ) -> Response {
     let body = expanded(&mut headers, body);
     let req_headers = build_headers_map(&headers);
+    let url = uri.path_and_query().map(|p| p.as_str().to_owned());
+    let asked = (url.as_deref(), state.config.clock.now_ms());
     let (raw_body, lines) = match take_body(&state.binding, &headers, body).await {
         Ok(taken) => taken,
-        Err(refused) => return into_response(finish(&state.binding, &req_headers, refused)),
+        Err(refused) => return into_response(finish(&state.binding, &req_headers, refused, asked)),
     };
     let content_type = headers
         .get(axum::http::header::CONTENT_TYPE)
@@ -309,10 +318,7 @@ async fn handle_request(
         lines,
         frames: framed(&state.binding, Some(content_type))
             .map(|_| FrameSlot::new(state.config.live.clone())),
-        live: state.binding.live.as_ref().and_then(|_| {
-            let host = state.config.live.as_ref()?;
-            Some(LiveSlot::new(Arc::clone(host)))
-        }),
+        live: live_slot(&state),
         stream: state
             .binding
             .stream
@@ -330,7 +336,7 @@ async fn handle_request(
             .map(rate_limit_key),
         limits: state.config.limits.clone(),
         remote_ip: caller.map(|ip| ip.to_string()),
-        url: uri.path_and_query().map(|p| p.as_str().to_owned()),
+        url,
         inertia: state.config.inertia.clone(),
     };
     let ans = answer(&state.binding, &state.engine, &request, &options).await;
@@ -443,7 +449,10 @@ pub async fn count_unrouted(
         ..HttpRequest::default()
     };
     let ip = caller_addr(peer, headers).map(rate_limit_key);
-    let from = (uri.path(), ip.as_deref());
+    let url = uri
+        .path_and_query()
+        .map_or_else(|| uri.path(), |p| p.as_str());
+    let from = (url, ip.as_deref());
     let bare = HttpAnswer::json(404, Value::Null);
     let counted = limits
         .unrouted(engine, &request, from, clock.now_ms(), bare)

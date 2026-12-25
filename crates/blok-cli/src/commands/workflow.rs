@@ -119,9 +119,14 @@ fn socketio_problems(
     };
     let mut found = io.problems();
     for (name, namespace) in &io.namespaces {
-        let lets_in = |shape: &_| blok_domain::unfit_socket_connect(shape, namespace.ip);
-        if let Some(why) = why(&namespace.connect, &lets_in) {
-            let node = &namespace.connect;
+        let node = namespace.connect.id().to_owned();
+        let asked = blok_domain::SocketAsked {
+            ip: namespace.ip,
+            query: &namespace.query,
+            bound: &namespace.connect.connections(),
+        };
+        let lets_in = |shape: &_| blok_domain::unfit_socket_connect(shape, &asked);
+        if let Some(why) = why(&node, &lets_in) {
             found.push(format!("namespace \"{name}\" connect: \"{node}\" {why}"));
         }
         for (event, node) in &namespace.on {

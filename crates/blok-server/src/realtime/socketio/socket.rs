@@ -15,7 +15,7 @@ use tokio::time::{Instant, sleep_until, timeout};
 
 use super::packet::{self, Inbound};
 use super::rooms::Rooms;
-use super::{Caller, SocketIo, SocketNamespace};
+use super::{Caller, ConnectNode, SocketIo, SocketNamespace};
 use crate::realtime::access::refuses;
 use crate::realtime::live::closed;
 use crate::realtime::routes::{MAX_WS_MESSAGE_BYTES, valid_channel};
@@ -209,6 +209,14 @@ impl Line {
         };
         let headers: Map<String, Value> = config.headers.iter().filter_map(named).collect();
         let mut input = json!({ "namespace": namespace, "headers": headers, "auth": auth });
+        if !config.query.is_empty() {
+            let given = |name: &String| {
+                let value = self.caller.query.get(name)?;
+                Some((name.clone(), Value::from(value.as_str())))
+            };
+            let query: Map<String, Value> = config.query.iter().filter_map(given).collect();
+            input["query"] = json!(query);
+        }
         if config.ip {
             // Never left out: a node that allows some addresses must not take "unknown" for "any".
             let Some(ip) = &self.caller.ip else {
@@ -217,7 +225,7 @@ impl Line {
             input["ip"] = json!(ip);
         }
         let node = config.connect.clone();
-        self.ask(node, input, namespace, Asked::Connect);
+        self.ask(&node, input, namespace, Asked::Connect);
         Flow::Continue(())
     }
 
@@ -240,14 +248,16 @@ impl Line {
                 .await;
         };
         let input = json!({ "namespace": namespace, "event": name, "args": args, "session": space.session });
-        self.ask(node, input, namespace, Asked::Event { name, ack });
+        let node = ConnectNode::Node(node);
+        self.ask(&node, input, namespace, Asked::Event { name, ack });
         Flow::Continue(())
     }
 
-    fn ask(&mut self, node: String, input: Value, namespace: String, asked: Asked) {
+    fn ask(&mut self, node: &ConnectNode, input: Value, namespace: String, asked: Asked) {
+        let (node, connect) = (node.id().to_owned(), node.connections());
         let engine = Arc::clone(&self.io.engine);
         self.asked.push_back(Box::pin(async move {
-            let outcome = engine.call_guard(&node, input).await;
+            let outcome = engine.call_guard_with(&node, input, &connect).await;
             Answered {
                 namespace,
                 asked,

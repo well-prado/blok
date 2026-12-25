@@ -11,8 +11,8 @@ use serde_json::{Map, Value, json};
 use tokio::task::JoinHandle;
 
 use crate::handler::{
-    AnswerOptions, HttpAnswer, HttpBinding, HttpRequest, error_to_answer, failed, payload, respond,
-    shape_error, unwrap_http_response,
+    AnswerOptions, Asked, HttpAnswer, HttpBinding, HttpRequest, error_to_answer, failed, payload,
+    respond, shape_error, unwrap_http_response,
 };
 use crate::live::{
     EVENT_STREAM, KEEP_ALIVE, NDJSON, stream_headers, text, write_event, write_line,
@@ -218,7 +218,11 @@ fn end(binding: &HttpBinding, format: StreamAs, options: &AnswerOptions, ended: 
     match last {
         Ok(events) => written(format, &events),
         Err(err) => {
-            let ans = shape_error(binding, error_to_answer(binding, &err, options), None);
+            let ans = shape_error(
+                binding,
+                error_to_answer(binding, &err, options),
+                Asked::of(options, None),
+            );
             written(format, &[json!({ "event": "error", "data": ans.body })])
         }
     }

@@ -17,6 +17,14 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `database_required` and lists the databases you can use, each with its flag: `--database managed|neon|supabase|prisma|external`
   (`external` reads `BLOK_CLOUD_DATABASE_URL`, `--database-account <id>` picks among several accounts). `blokctl cloud databases
   [--region <id>] [--json]` lists them any time. An app that has a database deploys as before.
+- **`errorBody` can say when an error was, which path was asked for and each problem of a body as a list (BLOK-364).** Its templates
+  also read `${timestamp}` (ISO 8601), `${path}` (as it was asked for, with its query) and `${problems}` (the texts of `${fields}`), for
+  an app that keeps the API of a server whose clients require them.
+- **A Socket.IO client may sign in with a token in its `query`, checked with a secret (BLOK-365).** `realtime.socketio` namespaces take
+  `"query": ["token"]`, which gives the `connect` node those parameters as `query`, and `"connect": { "node", "connect" }`, which binds the
+  node's connections as `auth.verify` does.
+- **`auth.verify` may read a scheme that is not Bearer (BLOK-366).** `"header": "authorization"` gives the node the whole header, for a
+  client that writes `Authorization: ApiKey <key>`; `blokctl check` refused it.
 
 - **A route can require a body (BLOK-360).** `"requireBody": true` on an `http` trigger answers 422 `invalid_request` to a request
   with no body or whose body is `null`. Both are otherwise read as `{}`, which a `body` schema with no `required` field takes.

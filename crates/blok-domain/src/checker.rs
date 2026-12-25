@@ -26,7 +26,7 @@ use crate::ir::{
 };
 use crate::response::MaxAge;
 use crate::schema::{JsonSchema, SchemaType, dig_json, json_kind_name, required_paths};
-pub use socket::{unfit_socket_connect, unfit_socket_event};
+pub use socket::{SocketAsked, unfit_socket_connect, unfit_socket_event};
 
 static ROUTE_PARAM_RE: LazyLock<Regex> = LazyLock::new(|| {
     #[allow(clippy::expect_used)]
@@ -625,13 +625,12 @@ struct WorkflowChecker<'a> {
 
 /// What is wrong with `auth.header`.
 fn header_problem(header: &str, verified: bool) -> Option<String> {
-    let taken = ["authorization", "cookie"];
     let why = if !verified {
         "carries a credential nothing checks: name the node in auth.verify"
     } else if !crate::response::is_token(header) {
         "is not a header name"
-    } else if taken.iter().any(|name| header.eq_ignore_ascii_case(name)) {
-        "is read already: without auth.header, auth.verify gets the Bearer token"
+    } else if header.eq_ignore_ascii_case("cookie") {
+        "is read already: the host signs a person in with it"
     } else {
         return None;
     };

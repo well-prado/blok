@@ -11,8 +11,8 @@ use blok_domain::error::{
     CODE_WORKER_LOST,
 };
 use blok_domain::{
-    AuthMode, AuthPolicy, BlokError, ErrorBody, ErrorCause, HttpCors, HttpFrames, HttpLines,
-    HttpLive, HttpMethod, HttpStream, HttpTrigger, JsonSchema, PageProps, Principal,
+    AuthMode, AuthPolicy, BlokError, ErrorBody, ErrorCause, ErrorFacts, HttpCors, HttpFrames,
+    HttpLines, HttpLive, HttpMethod, HttpStream, HttpTrigger, JsonSchema, PageProps, Principal,
     SignatureConfig, Workflow,
 };
 use blok_engine::{CallOptions, Clock, Engine, Logger, NoopLogger, RunJournal, SystemClock};
@@ -450,7 +450,12 @@ pub async fn answer(
     if options.log_refusals && ans.status >= 400 {
         log_refusal(binding, &ans, seen.caller.get(), options.log.as_ref());
     }
-    finish_counted(binding, &request.headers, ans, seen.counted.get())
+    finish_counted(
+        binding,
+        &request.headers,
+        ans,
+        Asked::of(options, seen.counted.get()),
+    )
 }
 
 /// What the guards learned of a request, for its answer and its log line.
@@ -462,25 +467,49 @@ struct Seen {
     counted: OnceLock<Counted>,
 }
 
+/// What the shape of an error says of the request that got it.
+#[derive(Clone, Copy)]
+pub(crate) struct Asked<'a> {
+    pub(crate) url: Option<&'a str>,
+    pub(crate) now_ms: u64,
+    pub(crate) counted: Option<&'a Counted>,
+}
+
+impl<'a> Asked<'a> {
+    pub(crate) fn of(options: &'a AnswerOptions, counted: Option<&'a Counted>) -> Self {
+        Self {
+            url: options.url.as_deref(),
+            now_ms: options.clock.now_ms(),
+            counted,
+        }
+    }
+}
+
 /// `ans` as it leaves the route: an error in the route's own shape, readable by the pages `cors`
-/// lets in. An adapter that refuses a request before [`answer`] sends its refusal through here.
+/// lets in. An adapter that refuses a request for `url` before [`answer`] sends its refusal through here.
 #[must_use]
 pub fn finish(
     binding: &HttpBinding,
     headers: &BTreeMap<String, HeaderValue>,
     ans: HttpAnswer,
+    (url, now_ms): (Option<&str>, u64),
 ) -> HttpAnswer {
-    finish_counted(binding, headers, ans, None)
+    let asked = Asked {
+        url,
+        now_ms,
+        counted: None,
+    };
+    finish_counted(binding, headers, ans, asked)
 }
 
 fn finish_counted(
     binding: &HttpBinding,
     headers: &BTreeMap<String, HeaderValue>,
     ans: HttpAnswer,
-    counted: Option<&Counted>,
+    asked: Asked<'_>,
 ) -> HttpAnswer {
-    let mut ans = shape_error(binding, ans, counted);
-    if let Some(counted) = counted {
+    let mut ans = shape_error(binding, ans, asked);
+    if let Some(counted) = asked.counted {
         counted.stamp(&mut ans);
     }
     if let Some(cors) = &binding.cors {
@@ -492,23 +521,15 @@ fn finish_counted(
 /// `ans` as the route's `errorBody` writes it, when it is an error of the host's; the workflow's own
 /// answer, a page and a redirect stay as they are.
 #[must_use]
-pub(crate) fn shape_error(
-    binding: &HttpBinding,
-    ans: HttpAnswer,
-    counted: Option<&Counted>,
-) -> HttpAnswer {
+pub(crate) fn shape_error(binding: &HttpBinding, ans: HttpAnswer, asked: Asked<'_>) -> HttpAnswer {
     match &binding.error_body {
-        Some(shape) => reshape(shape, ans, counted),
+        Some(shape) => reshape(shape, ans, asked),
         None => ans,
     }
 }
 
 /// `ans` as `shape` writes it, when it is an error of the host's.
-pub(crate) fn reshape(
-    shape: &ErrorBody,
-    mut ans: HttpAnswer,
-    counted: Option<&Counted>,
-) -> HttpAnswer {
+pub(crate) fn reshape(shape: &ErrorBody, mut ans: HttpAnswer, asked: Asked<'_>) -> HttpAnswer {
     if ans.status < 400 || ans.from_app || ans.raw_body.is_some() || !ans.body["error"].is_string()
     {
         return ans;
@@ -524,8 +545,12 @@ pub(crate) fn reshape(
         ans.status,
         &ans.body,
         ans.cause.as_deref(),
-        retry_after,
-        counted.map(|c| &c.allowance),
+        ErrorFacts {
+            retry_after,
+            allowance: asked.counted.map(|c| &c.allowance),
+            url: asked.url,
+            now_ms: asked.now_ms,
+        },
     );
     if let Some(kind) = kind {
         ans.headers

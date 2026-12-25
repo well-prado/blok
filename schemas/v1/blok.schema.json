@@ -124,7 +124,7 @@
             "description": "The shape of the errors of every route under a prefix.",
             "properties": {
               "body": {
-                "description": "Any JSON, with ${code}, ${message}, ${status}, ${fields} (the body schema's problems by field), ${retryAfter} (seconds) and, where a limit of blok.json rateLimits counted, ${limit}, ${remaining} and ${reset} (unix ms); a field whose name has no value is left out. { \"error\": \"${message}\" }"
+                "description": "Any JSON, with ${code}, ${message}, ${status}, ${fields} (the body schema's problems by field), ${problems} (the same as a list of sentences), ${path} (as it was asked for, with its query), ${timestamp} (ISO 8601), ${retryAfter} (seconds) and, where a limit of blok.json rateLimits counted, ${limit}, ${remaining} and ${reset} (unix ms); a field whose name has no value is left out. { \"error\": \"${message}\" }"
               },
               "codes": {
                 "additionalProperties": {
@@ -132,7 +132,7 @@
                   "description": "What is different for this error code.",
                   "properties": {
                     "body": {
-                      "description": "Any JSON, with ${code}, ${message}, ${status}, ${fields} (the body schema's problems by field), ${retryAfter} (seconds) and, where a limit of blok.json rateLimits counted, ${limit}, ${remaining} and ${reset} (unix ms); a field whose name has no value is left out. { \"error\": \"${message}\" }"
+                      "description": "Any JSON, with ${code}, ${message}, ${status}, ${fields} (the body schema's problems by field), ${problems} (the same as a list of sentences), ${path} (as it was asked for, with its query), ${timestamp} (ISO 8601), ${retryAfter} (seconds) and, where a limit of blok.json rateLimits counted, ${limit}, ${remaining} and ${reset} (unix ms); a field whose name has no value is left out. { \"error\": \"${message}\" }"
                     },
                     "contentType": {
                       "description": "The error's content type instead of application/json (application/problem+json).",
@@ -557,8 +557,33 @@
                     "type": "array"
                   },
                   "connect": {
-                    "description": "The id of a node that lets a client in: called with { namespace, headers, auth } (auth: what the client gave in its auth option), it only reads, refuses with one of its errors and returns { session?, join?, expiresAt? }: session is what the event nodes get, join the channels to listen to from the start, expiresAt (unix ms) when the client is disconnected.",
-                    "type": "string"
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "additionalProperties": false,
+                        "description": "The node and the connections it reads its secrets from.",
+                        "properties": {
+                          "connect": {
+                            "additionalProperties": {
+                              "type": "string"
+                            },
+                            "description": "The node's connection handles to the project's connections, as a step's connect.",
+                            "type": "object"
+                          },
+                          "node": {
+                            "description": "The node's id.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "node"
+                        ],
+                        "type": "object"
+                      }
+                    ],
+                    "description": "The id of a node that lets a client in: called with { namespace, headers, auth } (auth: what the client gave in its auth option), it only reads, refuses with one of its errors and returns { session?, join?, expiresAt? }: session is what the event nodes get, join the channels to listen to from the start, expiresAt (unix ms) when the client is disconnected. One that reads a secret is { \"node\": \"dev/connect@1\", \"connect\": { \"key\": \"signing\" } }."
                   },
                   "headers": {
                     "description": "The request headers the node gets, by name in lower case; default [\"authorization\"].",
@@ -584,6 +609,13 @@
                     },
                     "description": "The events its clients send, by name: { \"run:subscribe\": \"runs/subscribe@1\" }.",
                     "type": "object"
+                  },
+                  "query": {
+                    "description": "The parameters of the client's query option the node gets, as query: [\"token\"] for io(url, { query: { token } }); one the client leaves out is absent.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
                   }
                 },
                 "required": [

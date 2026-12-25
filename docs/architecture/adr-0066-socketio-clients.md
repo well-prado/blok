@@ -41,3 +41,9 @@ blok.json `"realtime": { "socketio": { "path"?, "namespaces": { "/dev-worker": {
 - **The `socket.io` package in a sidecar.** A second process with a port, a login and a way to every replica of its own.
 - **A Rust crate (`socketioxide`).** It brings long polling and binary packets, which we would have to turn off, and its own rooms beside
   ours. The part we need is small: six packet types and a heartbeat.
+
+## Addendum: a token in the client's `query` (BLOK-365)
+
+Some clients we cannot change, such as `@novu/js`, sign in with `io(url, { query: { token } })`. A namespace names the parameters its
+`connect` node gets (`"query": ["token"]`), so nothing else of the address reaches the node, and may bind that node's connections
+(`"connect": { "node", "connect" }`), as `auth.verify` does, so it can check a signed token. The event nodes still bind none.
