@@ -11,6 +11,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.32] — 2026-12-24
+
+A JSON body is checked as it came, a process takes only the runs it can open, the app's own log lines can be counted and added up, and a deploy
+that stops says why.
+
 ### Added
 
 - **Log lines counted and added up (BLOK-329).** `GET /__blok/api/logs/count?level=error&by=app&step=3600` answers errors per hour and app
@@ -2787,7 +2792,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.31...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.32...HEAD
+[3.0.0-beta.32]: https://github.com/well-prado/blok/compare/v3.0.0-beta.31...v3.0.0-beta.32
 [3.0.0-beta.31]: https://github.com/well-prado/blok/compare/v3.0.0-beta.30...v3.0.0-beta.31
 [3.0.0-beta.30]: https://github.com/well-prado/blok/compare/v3.0.0-beta.28...v3.0.0-beta.30
 [3.0.0-beta.29]: https://github.com/well-prado/blok/compare/v3.0.0-beta.28...29dbfe77a61d63aaac09a4b122b5da06b554a496
