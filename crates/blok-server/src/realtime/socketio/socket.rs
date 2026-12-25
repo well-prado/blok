@@ -50,12 +50,13 @@ pub(super) async fn drive(socket: WebSocket, io: Arc<SocketIo>, caller: Caller) 
             () = at(expiry) => Wake::Expired,
             frame = line.socket.recv(), if line.asked.len() < MAX_ASKED => match frame {
                 Some(Ok(frame)) => Wake::Frame(frame),
-                Some(Err(_)) | None => return,
+                Some(Err(_)) | None => break,
             },
         };
         flow = line.on(wake).await;
     }
     let _ = line.say(Message::Close(None)).await;
+    line.leave_all().await;
 }
 
 /// Ends at `when`; never without one.
@@ -82,6 +83,8 @@ enum Wake {
 struct Space {
     session: Value,
     expires: Option<Instant>,
+    /// What [`Leaving`](super::gone::Leaving) knows it by, when its namespace asks.
+    row: Option<String>,
 }
 
 /// A node's answer, applied in the order the client asked.
@@ -188,8 +191,7 @@ impl Line {
         match sent {
             Inbound::Connect(auth) => self.connect(namespace, auth).await,
             Inbound::Disconnect => {
-                self.spaces.remove(&namespace);
-                self.rooms.leave_all(&namespace);
+                self.leave(&namespace);
                 Flow::Continue(())
             }
             Inbound::Event { name, args, ack } => self.event(namespace, name, args, ack).await,
@@ -292,15 +294,24 @@ impl Line {
         };
         let left =
             |at: i64| std::time::Duration::from_millis(u64::try_from(at - now_ms()).unwrap_or(0));
+        let sid = self.io.hub.next_client_id();
+        let row = match &self.io.leaving {
+            Some(leaving) => leaving.opened(&sid, namespace, &welcome.session).await,
+            None => Ok(None),
+        };
+        let row = match row {
+            Ok(row) => row,
+            Err(err) => return self.broken(namespace, "connect", err.code.as_str()),
+        };
         let space = Space {
             session: welcome.session,
             expires: welcome.expires_at.map(|at| Instant::now() + left(at)),
+            row,
         };
         // A client that connects twice starts again.
-        self.rooms.leave_all(namespace);
+        self.leave(namespace);
         self.spaces.insert(namespace.to_owned(), space);
         self.join(namespace, welcome.join.unwrap_or_default());
-        let sid = self.io.hub.next_client_id();
         self.send(packet::connected(namespace, &sid)).await
     }
 
@@ -397,6 +408,30 @@ impl Line {
         self.send(text).await
     }
 
+    /// Forgets a namespace the client is no longer in, and tells its `disconnect` node while the
+    /// connection goes on.
+    fn leave(&mut self, namespace: &str) {
+        self.rooms.leave_all(namespace);
+        let Some(space) = self.spaces.remove(namespace) else {
+            return;
+        };
+        let told = told(Arc::clone(&self.io), namespace.to_owned(), space);
+        tokio::spawn(async move {
+            let _work = blok_engine::freeze().work();
+            told.await;
+        });
+    }
+
+    /// The connection is over: so is every namespace it was in.
+    async fn leave_all(self) {
+        let Self {
+            io, spaces, rooms, ..
+        } = self;
+        drop(rooms);
+        let left = |(namespace, space)| told(Arc::clone(&io), namespace, space);
+        futures::future::join_all(spaces.into_iter().map(left)).await;
+    }
+
     fn next_expiry(&self) -> Option<Instant> {
         self.spaces.values().filter_map(|space| space.expires).min()
     }
@@ -407,8 +442,7 @@ impl Line {
         let gone = self.spaces.iter().filter(|(_, space)| over(space));
         let gone: Vec<String> = gone.map(|(namespace, _)| namespace.clone()).collect();
         for namespace in gone {
-            self.spaces.remove(&namespace);
-            self.rooms.leave_all(&namespace);
+            self.leave(&namespace);
             if self.send(packet::disconnected(&namespace)).await.is_break() {
                 return Flow::Break(());
             }
@@ -419,6 +453,13 @@ impl Line {
     fn log(&self, namespace: &str, what: &str) {
         let log = self.io.engine.logger();
         log.error(&format!("realtime.socketio {namespace}: {what}"));
+    }
+}
+
+/// Tells the namespace's `disconnect` node, if it has one, that the client left.
+async fn told(io: Arc<SocketIo>, namespace: String, space: Space) {
+    if let (Some(leaving), Some(row)) = (&io.leaving, space.row) {
+        leaving.left(row, namespace, space.session).await;
     }
 }
 

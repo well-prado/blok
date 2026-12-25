@@ -715,6 +715,35 @@
                     ],
                     "description": "The id of a node that lets a client in: called with { namespace, headers, auth } (auth: what the client gave in its auth option), it only reads, refuses with one of its errors and returns { session?, join?, expiresAt? }: session is what the event nodes get, join the channels to listen to from the start, expiresAt (unix ms) when the client is disconnected. One that reads a secret is { \"node\": \"dev/connect@1\", \"connect\": { \"key\": \"signing\" } }."
                   },
+                  "disconnect": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "additionalProperties": false,
+                        "description": "The node and the connections it reads its secrets from.",
+                        "properties": {
+                          "connect": {
+                            "additionalProperties": {
+                              "type": "string"
+                            },
+                            "description": "The node's connection handles to the project's connections, as a step's connect.",
+                            "type": "object"
+                          },
+                          "node": {
+                            "description": "The node's id.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "node"
+                        ],
+                        "type": "object"
+                      }
+                    ],
+                    "description": "The id of a node told that a client left, however it left (its server dying included, within about 40 s): called with { namespace, session, others }, others being how many connections with the same session are still open. It may write what may be repeated (effects db.touch, kv), since it can be told twice, and its answer is not read."
+                  },
                   "headers": {
                     "description": "The request headers the node gets, by name in lower case; default [\"authorization\"].",
                     "items": {

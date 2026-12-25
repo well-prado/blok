@@ -190,11 +190,16 @@ fn realtime() -> Value {
     )
 }
 
+/// A node by its id, or with its connections.
+fn node_form() -> Value {
+    json!([{ "type": "string" }, closed("The node and the connections it reads its secrets from.", json!({ "node": string("The node's id."), "connect": map_of(json!({ "type": "string" }), "The node's connection handles to the project's connections, as a step's connect.") }), &["node"])])
+}
+
 fn socketio() -> Value {
     let namespace = closed(
         "One namespace.",
         json!({
-            "connect": { "anyOf": [{ "type": "string" }, closed("The node and the connections it reads its secrets from.", json!({ "node": string("The node's id."), "connect": map_of(json!({ "type": "string" }), "The node's connection handles to the project's connections, as a step's connect.") }), &["node"])], "description": "The id of a node that lets a client in: called with { namespace, headers, auth } (auth: what the client gave in its auth option), it only reads, refuses with one of its errors and returns { session?, join?, expiresAt? }: session is what the event nodes get, join the channels to listen to from the start, expiresAt (unix ms) when the client is disconnected. One that reads a secret is { \"node\": \"dev/connect@1\", \"connect\": { \"key\": \"signing\" } }." },
+            "connect": { "anyOf": node_form(), "description": "The id of a node that lets a client in: called with { namespace, headers, auth } (auth: what the client gave in its auth option), it only reads, refuses with one of its errors and returns { session?, join?, expiresAt? }: session is what the event nodes get, join the channels to listen to from the start, expiresAt (unix ms) when the client is disconnected. One that reads a secret is { \"node\": \"dev/connect@1\", \"connect\": { \"key\": \"signing\" } }." },
             "query": { "type": "array", "items": { "type": "string" }, "description": "The parameters of the client's query option the node gets, as query: [\"token\"] for io(url, { query: { token } }); one the client leaves out is absent." },
             "headers": { "type": "array", "items": { "type": "string" }, "description": "The request headers the node gets, by name in lower case; default [\"authorization\"]." },
             "ip": boolean("The connect node also gets ip, the caller's address, as auth.verify's node does. When the host cannot tell it, the connection is closed instead of asking the node without it."),
@@ -203,7 +208,8 @@ fn socketio() -> Value {
             "on": map_of(
                 string("The id of a node called with { namespace, event, args, session } that only reads and returns { join?, leave?, ack? }: the channels to listen to and to leave, and the answer to a client that waits for one."),
                 "The events its clients send, by name: { \"run:subscribe\": \"runs/subscribe@1\" }.",
-            )
+            ),
+            "disconnect": { "anyOf": node_form(), "description": "The id of a node told that a client left, however it left (its server dying included, within about 40 s): called with { namespace, session, others }, others being how many connections with the same session are still open. It may write what may be repeated (effects db.touch, kv), since it can be told twice, and its answer is not read." }
         }),
         &["connect", "channels"],
     );

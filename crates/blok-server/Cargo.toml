@@ -32,5 +32,6 @@ tower.workspace = true
 
 [dev-dependencies]
 blok-store-memory.workspace = true
+blok-store-sql.workspace = true
 flate2.workspace = true
 tokio-tungstenite = "0.24"

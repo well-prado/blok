@@ -60,6 +60,37 @@ pub fn unfit_socket_event(shape: &NodeShape) -> Option<String> {
     unfit(shape, given.into(), &answers, &BTreeMap::new())
 }
 
+/// Why a node cannot be told that a client left (`disconnect`), if it cannot. It writes, unlike
+/// the others, but outside any run and maybe twice: what `db.touch` and `kv` allow.
+pub fn unfit_socket_disconnect(
+    shape: &NodeShape,
+    bound: &BTreeMap<String, String>,
+) -> Option<String> {
+    let given = JsonSchema::object(
+        BTreeMap::from([
+            ("namespace".to_owned(), JsonSchema::kind("string")),
+            ("session".to_owned(), JsonSchema::any()),
+            ("others".to_owned(), JsonSchema::kind("integer")),
+        ]),
+        ["namespace", "session", "others"].map(str::to_owned).into(),
+    )
+    .closed();
+    if let Some(why) = misfit(Some(&given), shape.input.as_ref(), "") {
+        return Some(format!(
+            "is called with {{ namespace, session, others }}, and its input does not take that: {why}"
+        ));
+    }
+    let mut left = shape.clone();
+    left.effects.retain(|effect| effect != "kv");
+    let writes = left.effects.iter().find(|effect| *effect == "db");
+    if writes.is_some() {
+        return Some(
+            "declares the effect \"db\": it is told outside any run and maybe twice, so its write is one that may be repeated; declare \"db.touch\"".to_owned(),
+        );
+    }
+    unfit_guard(&left, bound, "a socket node")
+}
+
 /// `answers`: what the host reads of the output, each with the type it must have, if any.
 fn unfit(
     shape: &NodeShape,
@@ -182,5 +213,18 @@ mod tests {
         let answer = json!({ "type": "object", "properties": { "join": { "type": "array" }, "leave": { "type": "array" }, "ack": {} } });
         assert_eq!(unfit_socket_event(&shape(&any, &answer, &read)), None);
         assert!(unfit_socket_event(&shape(&any, &output, &read)).is_some());
+    }
+
+    #[test]
+    fn a_disconnect_node_writes_what_may_be_repeated() {
+        let any = json!({ "type": "object" });
+        let why = |input: &Value, effects: Value| {
+            unfit_socket_disconnect(&shape(input, &any, &effects), &BTreeMap::new())
+        };
+        assert_eq!(why(&any, json!(["db.touch", "kv"])), None);
+        assert!(why(&any, json!(["db"])).unwrap().contains("\"db.touch\""));
+        assert!(why(&any, json!(["http"])).unwrap().contains("\"http\""));
+        let picky = json!({ "type": "object", "required": ["user"], "properties": { "user": {} } });
+        assert!(why(&picky, json!([])).unwrap().contains("has no \"user\""));
     }
 }

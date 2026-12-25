@@ -286,6 +286,33 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
         statements: &[],
         postgres: WAKE_AFTER_COMMIT,
     },
+    Migration {
+        version: 24,
+        name: "socket_presence",
+        statements: SOCKETS,
+        postgres: &[],
+    },
+];
+
+/// Version 24 (BLOK-373): the Socket.IO connections of a namespace with a `disconnect` node, and
+/// the processes that serve them. `session_key` is what connections of one session share.
+const SOCKETS: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS blok_socket_hosts (
+        id TEXT PRIMARY KEY,
+        until_ms BIGINT NOT NULL
+    )",
+    "CREATE TABLE IF NOT EXISTS blok_sockets (
+        id TEXT PRIMARY KEY,
+        host TEXT NOT NULL,
+        namespace TEXT NOT NULL,
+        session_key TEXT NOT NULL,
+        session_json TEXT NOT NULL,
+        opened_at_ms BIGINT NOT NULL,
+        closed_at_ms BIGINT,
+        attempts BIGINT NOT NULL DEFAULT 0
+    )",
+    "CREATE INDEX IF NOT EXISTS blok_sockets_host ON blok_sockets (host)",
+    "CREATE INDEX IF NOT EXISTS blok_sockets_session ON blok_sockets (namespace, session_key)",
 ];
 
 /// Version 22 (ADR 0063): what sets the jobs of a queue apart (`grp`, and lane and key in `slot`),

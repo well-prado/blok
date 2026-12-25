@@ -673,12 +673,12 @@ impl BlokServerBuilder {
                 ErrorCategory::Configuration,
             ));
         }
-        socketio_router(SocketIo {
+        socketio_router(SocketIo::new(
             config,
-            hub: Arc::clone(&self.realtime_hub),
-            engine: Arc::clone(&self.engine),
-            beat: Beat::default(),
-        })
+            Arc::clone(&self.realtime_hub),
+            Arc::clone(&self.engine),
+            Beat::default(),
+        ))
         .map(Some)
     }
 

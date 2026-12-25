@@ -34,7 +34,7 @@ blok.json `"realtime": { "socketio": { "path"?, "namespaces": { "/dev-worker": {
 - WebSocket only. Long polling needs every request of a client to reach the replica that holds it, which BLOK does not promise.
 - No binary packets, no connection state recovery, no request from the server that waits for the client's answer.
 - 64 KiB per message from a client and 1,000 channels per connection, unless the namespace sets `maxChannels` (BLOK-315).
-- No presence: a Socket.IO client is not listed in a channel, and nobody hears it come or go.
+- No presence: a Socket.IO client is not listed in a channel. Its going is heard by the `disconnect` node (addendum below).
 
 ## Alternatives
 
@@ -47,3 +47,16 @@ blok.json `"realtime": { "socketio": { "path"?, "namespaces": { "/dev-worker": {
 Some clients we cannot change, such as `@novu/js`, sign in with `io(url, { query: { token } })`. A namespace names the parameters its
 `connect` node gets (`"query": ["token"]`), so nothing else of the address reaches the node, and may bind that node's connections
 (`"connect": { "node", "connect" }`), as `auth.verify` does, so it can check a signed token. The event nodes still bind none.
+
+## Addendum: hearing a client go (BLOK-373)
+
+An app that shows who is on line (Novu keeps `isOnline` and `lastOnlineAt`) could not: nothing ran when a socket closed. A namespace may
+name a `disconnect` node, called with `{ namespace, session, others }`.
+
+- **The end of a server is the end of its connections.** A callback in the process that held the socket never runs after a `kill -9`. So a
+  namespace with `disconnect` writes one row per connection (`blok_sockets`), and each process keeps one row of its own fresh every 10 s
+  (`blok_socket_hosts`, good for 30 s): one write per process, not per connection. The others take the rows of a process whose own is old.
+- **At least once.** A row is closed first, then the node is told, then the row goes. The node therefore writes what may be repeated
+  (`db.touch`, `kv`), and `db` is refused by `blokctl check`.
+- **`others` counts the session's other open connections**, after the row was closed: of two tabs closed at once, one at least hears 0.
+- A process that cannot reach the database for 30 s counts as gone, and its clients are told of while they are still there.

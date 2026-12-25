@@ -924,6 +924,35 @@
                         ],
                         "description": "The id of a node that lets a client in: called with { namespace, headers, auth } (auth: what the client gave in its auth option), it only reads, refuses with one of its errors and returns { session?, join?, expiresAt? }: session is what the event nodes get, join the channels to listen to from the start, expiresAt (unix ms) when the client is disconnected. One that reads a secret is { \"node\": \"dev/connect@1\", \"connect\": { \"key\": \"signing\" } }."
                       },
+                      "disconnect": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "description": "The node and the connections it reads its secrets from.",
+                            "properties": {
+                              "connect": {
+                                "additionalProperties": {
+                                  "type": "string"
+                                },
+                                "description": "The node's connection handles to the project's connections, as a step's connect.",
+                                "type": "object"
+                              },
+                              "node": {
+                                "description": "The node's id.",
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "node"
+                            ],
+                            "type": "object"
+                          }
+                        ],
+                        "description": "The id of a node told that a client left, however it left (its server dying included, within about 40 s): called with { namespace, session, others }, others being how many connections with the same session are still open. It may write what may be repeated (effects db.touch, kv), since it can be told twice, and its answer is not read."
+                      },
                       "headers": {
                         "description": "The request headers the node gets, by name in lower case; default [\"authorization\"].",
                         "items": {
@@ -2524,6 +2553,27 @@
           "additionalProperties": false,
           "description": "A step: one call of a node, or of a workflow of the project.",
           "properties": {
+            "catch": {
+              "additionalProperties": false,
+              "description": "Takes the step's failure as data, once it failed for good (after its last retry and its onError), and goes on with the run instead of failing it (a provider that refused a message). The step then reads as one its if skipped.",
+              "properties": {
+                "as": {
+                  "description": "The name the error has for the steps after it: ${refused.code}, ${refused.message}, ${refused.node}, ${refused.retryAfterMs} and ${refused.details}. It is null when the step succeeded, so the step's own output is read under \"if\": \"${refused} == null\".",
+                  "type": "string"
+                },
+                "codes": {
+                  "description": "The error codes taken so; any other one fails the run. Every error of the step when absent.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "as"
+              ],
+              "type": "object"
+            },
             "concurrency": {
               "description": "With each: how many items run at once.",
               "minimum": 0,
@@ -2570,7 +2620,7 @@
               "type": "object"
             },
             "retries": {
-              "description": "How many times a durable run retries this step's retryable error, at most (its node's contract allows retries + 1 attempts, else 5). 0 fails the run on the first error: an http route answers it at once instead of 202 retrying.",
+              "description": "How many times a durable run, a queue's job or a stream's record retries this step's retryable error, with a wait that grows each time. It takes the place of its node's contract retries (4 when it has none) and of the trigger's maxAttempts. 0 fails the run on the first error: an http route answers it at once instead of 202 retrying.",
               "minimum": 0,
               "type": "integer"
             },

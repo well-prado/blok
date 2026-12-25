@@ -952,6 +952,16 @@ impl Engine {
         &self.env
     }
 
+    /// The project database, when the engine has one.
+    pub fn database(&self) -> Option<&Arc<dyn SqlGateway>> {
+        self.sql.as_ref()
+    }
+
+    /// What this engine calls itself on what it holds: no other engine has the same name.
+    pub fn worker(&self) -> &str {
+        &self.worker
+    }
+
     pub fn logger(&self) -> &Arc<dyn Logger> {
         &self.log
     }

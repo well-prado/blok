@@ -278,6 +278,7 @@ fn nodes_outside_steps(
     for namespace in sockets.into_iter().flat_map(BTreeMap::into_values) {
         nodes.insert(namespace.connect.id().to_owned());
         nodes.extend(namespace.on.into_values());
+        nodes.extend(namespace.disconnect.map(|node| node.id().to_owned()));
     }
     for trigger in workflows.iter().filter_map(|(_, wf)| wf.trigger.as_ref()) {
         let http = trigger.http.as_ref().and_then(|t| t.auth.as_ref());

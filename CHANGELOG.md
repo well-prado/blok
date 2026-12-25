@@ -18,6 +18,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   step's own output under `"${refused} == null"`. A refused send no longer goes to a queue's dead letters.
 - **A step's `retries` may ask for more (BLOK-377).** It takes the place of its node's contract `retries` and of the queue's or stream's
   `maxAttempts`; until now it only lowered them.
+- **A node that hears a Socket.IO client leave (BLOK-373).** `"disconnect": "inbox/leave@1"` in a namespace of blok.json `realtime.socketio`
+  is called with `{ namespace, session, others }` however the client left, the death of its server included; `others` counts the
+  connections of the same session still open. It adds the host tables `blok_sockets` and `blok_socket_hosts` (host migration 24).
 
 ### Fixed
 

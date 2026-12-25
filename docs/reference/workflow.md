@@ -120,6 +120,9 @@ A step: one call of a node, or of a workflow of the project.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `catch` | object |  | Takes the step's failure as data, once it failed for good (after its last retry and its onError), and goes on with the run instead of failing it (a provider that refused a message). The step then reads as one its if skipped. |
+| `catch.as` | string | yes | The name the error has for the steps after it: ${refused.code}, ${refused.message}, ${refused.node}, ${refused.retryAfterMs} and ${refused.details}. It is null when the step succeeded, so the step's own output is read under "if": "${refused} == null". |
+| `catch.codes` | array of string |  | The error codes taken so; any other one fails the run. Every error of the step when absent. |
 | `concurrency` | integer |  | With each: how many items run at once. |
 | `connect` | map of string |  | The node's connection handle to the name of a managed connection (blokctl connection add), when the two differ. |
 | `deadline` | string |  | How long after the run reaches this step it should have finished ("15m", "2h", "1d"). A durable run past it records deadline_missed once (a log line and a run event), and the step's late end deadline_resolved. |
@@ -130,7 +133,7 @@ A step: one call of a node, or of a workflow of the project.
 | `node` | string | yes | The node to call (domain/name@1), or a workflow of this project (workflows/&lt;name&gt;@1): its steps run in this run, keyed under this step, and its result is the step's output. |
 | `onError` | [entries](#entries) |  | Entries that run once the step failed for good (after its last retry), before the run fails with the same error, or with the error of a fail entry among them. They read ${error.code}, ${error.message}, ${error.node}, ${error.retryAfterMs} (how long the service asked to wait, else null) and ${error.details} (what the node said besides, else null: http/request@1 gives the { status, body } it was answered). |
 | `output` | object |  | What the node returns at this step, narrower than its contract (a query's rows): later steps are checked against it, and the output is validated against it. A JSON Schema: BLOK reads type, properties, required, items, enum, additionalProperties, anyOf, oneOf, allOf, description, default, format, pattern, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems and maxItems, and a $ref to a file under the project's schemas/ folder. |
-| `retries` | integer |  | How many times a durable run retries this step's retryable error, at most (its node's contract allows retries + 1 attempts, else 5). 0 fails the run on the first error: an http route answers it at once instead of 202 retrying. |
+| `retries` | integer |  | How many times a durable run, a queue's job or a stream's record retries this step's retryable error, with a wait that grows each time. It takes the place of its node's contract retries (4 when it has none) and of the trigger's maxAttempts. 0 fails the run on the first error: an http route answers it at once instead of 202 retrying. |
 | `sealed` | map of object |  | The node's connection handle to a secret kept in a row, one per customer (ADR 0068). The host opens it right before the call, over the fields connect binds, and the run never holds it. |
 | `sealed.<key>.aad` | string |  | The aad the text was encrypted with: the id of the row it belongs to, so one customer's text never opens for another. |
 | `sealed.<key>.field` | string |  | The connection's field the text is (botToken; for http/request@1's auth, the header). Without it the text is a JSON object of fields. |

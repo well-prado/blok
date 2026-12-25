@@ -148,6 +148,13 @@ fn socketio_problems(
         if let Some(why) = why(&node, &lets_in) {
             found.push(format!("namespace \"{name}\" connect: \"{node}\" {why}"));
         }
+        if let Some(told) = &namespace.disconnect {
+            let (node, bound) = (told.id().to_owned(), told.connections());
+            let fits = |shape: &_| blok_domain::unfit_socket_disconnect(shape, &bound);
+            if let Some(why) = why(&node, &fits) {
+                found.push(format!("namespace \"{name}\" disconnect: \"{node}\" {why}"));
+            }
+        }
         for (event, node) in &namespace.on {
             if let Some(why) = why(node, &blok_domain::unfit_socket_event) {
                 found.push(format!(
