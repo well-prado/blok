@@ -11,6 +11,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A refused query string says which parameter is wrong (BLOK-367).** Its 400 `invalid_request` carries `fields`, as a refused body's
+  answer does, so `${fields}` and `${problems}` of an `errorBody` are no longer empty for it.
+
 ## [3.0.0-beta.35] — 2026-12-25
 
 An agent signs in to an app's MCP server by itself, and error answers carry what the clients of another server's API expect.

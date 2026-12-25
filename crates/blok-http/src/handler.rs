@@ -1171,16 +1171,31 @@ pub(crate) fn check_query(
     };
     let mut query = request.query.clone();
     blok_domain::coerce_text_fields(&mut query, schema);
-    match blok_domain::validate_and_apply_defaults(schema, query) {
+    match blok_domain::validate_fields(schema, query) {
         Ok(query) => Ok(Some(HttpRequest {
             query,
             ..request.clone()
         })),
-        Err(why) => Err(HttpAnswer::json(
-            400,
-            json!({ "error": CODE_INVALID_REQUEST, "message": format!("The query string {why}") }),
-        )),
+        Err(problems) => Err(HttpAnswer::json(400, refused_query(&problems))),
     }
+}
+
+/// The `invalid_request` of a query string, with each parameter's problem in `fields`.
+fn refused_query(problems: &[(String, String)]) -> Value {
+    let mut whys = Vec::new();
+    let mut fields = Map::new();
+    for (path, msg) in problems {
+        if path.is_empty() {
+            whys.push(msg.clone());
+            fields.insert(path.clone(), json!(format!("The query string {msg}.")));
+        } else {
+            whys.push(format!("{path}: {msg}"));
+            let said = format!("The {path} parameter {}.", form_wording(msg));
+            fields.insert(path.clone(), json!(said));
+        }
+    }
+    let message = format!("The query string {}", whys.join("; "));
+    json!({ "error": CODE_INVALID_REQUEST, "message": message, "fields": fields })
 }
 
 /// The request with its query string and body as the route's schemas accepted them, `None` when
@@ -1687,6 +1702,13 @@ mod tests {
         assert_eq!(
             (refused.status, &refused.body["error"]),
             (400, &json!("invalid_request"))
+        );
+        let said = &refused.body["fields"]["status"];
+        assert!(said.as_str().unwrap().starts_with("The status parameter "));
+        let message = refused.body["message"].as_str().unwrap();
+        assert!(
+            message.starts_with("The query string status: "),
+            "{message}"
         );
         let Ok(Some(checked)) = check_query(&route, &request(json!({ "status": "paid" }))) else {
             panic!("a valid query was refused");
