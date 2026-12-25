@@ -328,6 +328,80 @@ async fn one_node_of_a_connector_comes_with_its_helpers_and_nothing_else() {
     assert_eq!(err.code, "node_version_not_found");
 }
 
+/// BLOK-387: a node comes with the shared modules it declares, whatever their major, and the ones
+/// those use; two nodes of one connector share them, and removing one leaves them to the other.
+#[tokio::test]
+async fn a_node_brings_the_modules_it_declares() {
+    let catalog = fresh_dir("modules");
+    let pack = catalog.join("connectors/ai/oracle/nodes");
+    let contract = |id: &str, modules: &[&str]| {
+        json!({ "id": id, "description": format!("{id}. Answers."), "input": { "type": "object" },
+        "output": { "type": "object", "additionalProperties": false, "properties": {} },
+        "errors": [], "effects": ["network"], "uses": { "modules": modules } })
+    };
+    let ask = contract("oracle/ask@2", &["oracle/lib@1"]);
+    let list = contract("oracle/list@1", &["oracle/lib@1"]);
+    let broken = contract("oracle/broken@1", &["oracle/nowhere@1"]);
+    let code = "export default async function execute() { return {}; }\n";
+    for (path, body) in [
+        ("v2/oracle/ask/ask.contract.json", ask.to_string()),
+        ("v2/oracle/ask/ask.ts", code.to_owned()),
+        ("v1/oracle/list/list.contract.json", list.to_string()),
+        ("v1/oracle/list/list.ts", code.to_owned()),
+        ("v1/oracle/broken/broken.contract.json", broken.to_string()),
+        ("v1/oracle/broken/broken.ts", code.to_owned()),
+        (
+            "v1/oracle/lib/module.json",
+            json!({ "id": "oracle/lib@1", "uses": { "modules": ["oracle/wire@1"] } }).to_string(),
+        ),
+        (
+            "v1/oracle/lib/client.ts",
+            "export const x = 1;\n".to_owned(),
+        ),
+        (
+            "v1/oracle/wire/module.json",
+            json!({ "id": "oracle/wire@1" }).to_string(),
+        ),
+        ("v1/oracle/wire/wire.ts", "export const y = 1;\n".to_owned()),
+    ] {
+        let file = pack.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, body).unwrap();
+    }
+    let index = json!({ "connectors": [{ "name": "oracle", "version": "1.0.0", "category": "ai",
+        "description": "Oracle.", "keywords": [], "path": "connectors/ai/oracle",
+        "nodes": [ask, list, broken] }] });
+    std::fs::write(catalog.join("index.json"), index.to_string()).unwrap();
+    let from = catalog.to_str().unwrap();
+    let app = fresh_dir("modules-app");
+    run(&app, &["init", "--runtimes", "runtime.bun"])
+        .await
+        .unwrap();
+
+    for id in ["oracle/ask@2", "oracle/list@1"] {
+        run(&app, &["node", "add", id, "--from", from])
+            .await
+            .unwrap();
+    }
+    let shared = ["lib/module.json", "lib/client.ts", "wire/wire.ts"];
+    let kept = || shared.map(|f| app.join("nodes/v1/oracle").join(f).exists());
+    assert_eq!(kept(), [true; 3]);
+    let err = run(&app, &["node", "add", "oracle/broken@1", "--from", from])
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "node_module_missing", "{err}");
+
+    run(&app, &["node", "remove", "oracle/ask@2"])
+        .await
+        .unwrap();
+    assert!(!app.join("nodes/v2/oracle/ask/ask.ts").exists());
+    assert_eq!(kept(), [true; 3], "the other node still uses them");
+    run(&app, &["node", "remove", "oracle/list@1"])
+        .await
+        .unwrap();
+    assert_eq!(kept(), [false; 3]);
+}
+
 /// BLOK-204/206: search lists a family interface before the nodes that implement it, and an
 /// app holding a provider lets its steps name the interface (ADR 0045).
 #[tokio::test]

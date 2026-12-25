@@ -4,7 +4,7 @@
 //! repository, tracking original file digests in `blocks/<slug>.block.json` and base snapshots
 //! in `.blok/blocks-base/<slug>/` so upgrades never clobber user customizations.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -143,21 +143,7 @@ pub fn add_block(
     let slug = validate_path_segment(&template.slug, "registry.layer2")?;
     let files = place_migrations(project_dir, template.files_for(adapter))?;
     if !force {
-        for file in &files {
-            let rel = safe_rel_path(&file.relative_path, "registry.layer2")?;
-            let dest = project_dir.join(&rel);
-            if dest.exists() {
-                return Err(BlokError::new(
-                    "block_file_exists",
-                    format!(
-                        "Refusing to overwrite existing file \"{}\" while adding {}. Pass --force to overwrite.",
-                        file.relative_path, template.name
-                    ),
-                    "registry.layer2",
-                    ErrorCategory::Conflict,
-                ));
-            }
-        }
+        refuse_overwrites(project_dir, slug, &template.name, (&files, adapter))?;
     }
 
     let mut digests = BTreeMap::new();
@@ -197,6 +183,38 @@ pub fn add_block(
         manifest_path,
         written_files: written,
     })
+}
+
+/// Fails with `block_file_exists` when adding `files` would replace one the project has. A file
+/// another block installed (the helpers of a connector's nodes) is shared as it is.
+fn refuse_overwrites(
+    project_dir: &Path,
+    slug: &str,
+    name: &str,
+    (files, adapter): (&[BlockFile], &str),
+) -> Result<(), BlokError> {
+    let shared = files_of_others(project_dir, slug);
+    for file in files {
+        let rel = safe_rel_path(&file.relative_path, "registry.layer2")?;
+        let dest = project_dir.join(&rel);
+        let rendered = file.content.replace("{{ADAPTER}}", adapter);
+        let same = || {
+            shared.contains(&file.relative_path)
+                && std::fs::read(&dest).is_ok_and(|now| now == rendered.as_bytes())
+        };
+        if dest.exists() && !same() {
+            return Err(BlokError::new(
+                "block_file_exists",
+                format!(
+                    "Refusing to overwrite existing file \"{}\" while adding {name}. Pass --force to overwrite.",
+                    file.relative_path
+                ),
+                "registry.layer2",
+                ErrorCategory::Conflict,
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Where `upgrade_block` writes the new version of a file the app deleted or moved.
@@ -328,10 +346,11 @@ pub fn remove_block(
 
     let mut removed_files = Vec::new();
     let mut kept_modified = Vec::new();
+    let shared = files_of_others(project_dir, slug);
 
     for (rel, original_digest) in &manifest.files {
         // The block's tables stay: its migrations are part of the project's history (ADR 0044).
-        if is_migration(rel) {
+        if is_migration(rel) || shared.contains(rel) {
             continue;
         }
         let safe_rel = safe_rel_path(rel, "registry.layer2")?;
@@ -358,6 +377,21 @@ pub fn remove_block(
         removed_files,
         kept_modified,
     })
+}
+
+/// The files the project's other blocks installed too, which outlive this one.
+fn files_of_others(project_dir: &Path, slug: &str) -> BTreeSet<String> {
+    let Ok(entries) = std::fs::read_dir(project_dir.join("blocks")) else {
+        return BTreeSet::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.to_string_lossy().ends_with(".block.json"))
+        .filter_map(|path| BlockInstallManifest::load(&path).ok())
+        .filter(|other| other.slug != slug)
+        .flat_map(|other| other.files.into_keys())
+        .collect()
 }
 
 /// Whether an ejected block already holds `template`'s files: each one `upgrade_block` would

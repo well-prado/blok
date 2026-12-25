@@ -16,6 +16,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **A queue job whose run waits is no failure (BLOK-382).** In a queue with `"deadLetter": true`, a job that reached a `wait` or a
   `run/start@1` with `"wait": true` went to the dead letters at once, while its run went on and completed. It now ends when its run does, and
   is a dead letter only if that run fails for good; `blokctl queue ls` counts it as running meanwhile. Without dead letters it was logged as failed.
+- **`blokctl node add` brings the shared modules a node declares (BLOK-387).** `anthropic/message@2` came without `anthropic/lib@1`, so it did
+  not load. The modules in its contract's `uses`, and the ones those use, come with it; a pack without one refuses the node. A second node
+  of the same connector no longer stops at the helpers the first one brought, and `blokctl node remove` leaves them while another uses them.
 
 ## [3.0.0-beta.36] — 2026-12-25
 
