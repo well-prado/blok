@@ -353,7 +353,7 @@ impl Worker {
 async fn boot(shared: &Arc<Shared>) -> Result<Arc<Worker>, BlokError> {
     let launch = &shared.launch;
     let node_id = launch.runtime_id.as_str();
-    let mut child = launch.command().spawn().map_err(|e| {
+    let mut child = super::launcher::spawn(launch.command()).await.map_err(|e| {
         BlokError::new(
             "missing_host_runtime",
             format!(
