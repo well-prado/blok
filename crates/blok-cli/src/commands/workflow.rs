@@ -112,13 +112,17 @@ fn mcp_problems(
     contracts: &BTreeMap<String, NodeContract>,
 ) -> Vec<String> {
     let mut found = project.mcp.problems(|name| project.exposes_env(name));
-    if let Some(verifier) = project.mcp.auth.as_ref().and_then(|a| a.verify.as_ref()) {
+    for (name, server) in project.mcp.all() {
+        let Some(verifier) = server.auth.as_ref().and_then(|a| a.verify.as_ref()) else {
+            continue;
+        };
+        let at = name.map_or_else(String::new, |name| format!("servers.{name}: "));
         let node = &verifier.node;
         let why = contracts.get(node).map_or_else(
             || Some("is not a known node".to_owned()),
             |c| blok_domain::unfit_verifier(&blok_domain::NodeShape::from(c), verifier),
         );
-        found.extend(why.map(|why| format!("auth.verify: \"{node}\" {why}")));
+        found.extend(why.map(|why| format!("{at}auth.verify: \"{node}\" {why}")));
     }
     let line = |why| format!("blok.json mcp: {why}.");
     found.into_iter().map(line).collect()

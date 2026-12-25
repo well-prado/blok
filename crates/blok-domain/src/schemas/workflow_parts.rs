@@ -122,7 +122,7 @@ pub(crate) fn cors_props() -> Value {
 
 /// The properties of an `errorBody`, on a route or under a prefix in blok.json.
 pub(crate) fn error_body_props() -> Value {
-    let body = "Any JSON, with ${code}, ${message}, ${status}, ${fields} (the body schema's problems by field), ${problems} (the same as a list of sentences), ${path} (as it was asked for, with its query), ${timestamp} (ISO 8601), ${retryAfter} (seconds) and, where a limit of blok.json rateLimits counted, ${limit}, ${remaining} and ${reset} (unix ms); a field whose name has no value is left out. { \"error\": \"${message}\" }";
+    let body = "Any JSON, with ${code}, ${message}, ${status}, ${details} (the error's own data), ${fields} (the body schema's problems by field), ${problems} (the same as a list of sentences), ${path} (as it was asked for, with its query), ${timestamp} (ISO 8601), ${retryAfter} (seconds) and, where a limit of blok.json rateLimits counted, ${limit}, ${remaining} and ${reset} (unix ms); a field whose name has no value is left out. { \"error\": \"${message}\" }";
     let headers = "Header name to a template as body has ({ \"x-should-retry\": \"false\" }); one that renders to nothing sends no header. They go";
     let kind = "The error's content type instead of application/json (application/problem+json).";
     json!({
@@ -195,6 +195,7 @@ pub(crate) fn mcp_trigger() -> Value {
     closed(
         "Serves the workflow as a tool for agents on POST /mcp; the tool's arguments are ${request.body.*}. It answers the JSON of result, or a text of its own with { \"$http\": { \"rawText\": \"..\", \"status\": 404 } }, where a status of 400 or more marks the answer as an error.",
         json!({
+            "server": string("The server that has the tool, by its name in blok.json mcp.servers: only that one lists it and calls it. Absent, POST /mcp has it."),
             "tool": string("The tool's name (the workflow file's name with _ for - when absent)."),
             "title": string("The tool's name for people."),
             "description": string("What the tool does, for the agent (the workflow's description when absent)."),

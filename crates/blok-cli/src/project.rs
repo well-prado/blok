@@ -930,6 +930,16 @@ impl WorkflowReader {
             return Err(err.clone());
         }
         self.apply_defaults(&mut wf);
+        if let Some(tool) = wf.trigger.as_mut().and_then(|t| t.mcp.as_mut()) {
+            self.mcp.lend_auth(tool).map_err(|why| {
+                BlokError::new(
+                    "invalid_mcp_trigger",
+                    format!("{}: {why}", path.display()),
+                    "cli.project",
+                    ErrorCategory::Configuration,
+                )
+            })?;
+        }
         blok_domain::apply_access(&mut wf, &self.access).map_err(|why| {
             let message = format!("{}: {why}", path.display());
             BlokError::new(
@@ -972,9 +982,6 @@ impl WorkflowReader {
                     }
                 }
             }
-        }
-        if let Some(tool) = wf.trigger.as_mut().and_then(|t| t.mcp.as_mut()) {
-            self.mcp.lend_auth(tool);
         }
         if let Some(response) = wf.response.as_mut().filter(|r| r.page.is_some()) {
             for (name, template) in &self.shared {

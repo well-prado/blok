@@ -406,6 +406,10 @@ pub struct StreamRetention {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpTrigger {
+    /// The server that has the tool, by its name in blok.json `mcp.servers`: only that server lists
+    /// and calls it. Absent, `POST /mcp` does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool: Option<String>,
     /// The tool's name for people.

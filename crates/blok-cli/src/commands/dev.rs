@@ -188,14 +188,14 @@ pub(crate) struct ServeApp {
     /// The realtime rooms, closed when the server stops: it would wait for their streams.
     pub realtime: Arc<RealtimeHub>,
     /// Whether `POST /mcp` answers.
-    pub serves_mcp: bool,
+    pub mcp_paths: Vec<String>,
 }
 
 impl From<BuiltServerBundle> for ServeApp {
     fn from(bundle: BuiltServerBundle) -> Self {
         Self {
             realtime: Arc::clone(bundle.server.realtime_hub()),
-            serves_mcp: bundle.server.serves_mcp(),
+            mcp_paths: bundle.server.mcp_paths().to_vec(),
             router: bundle.server.into_router(),
             loaded: watch::channel(Loaded::from(&bundle.generation)).1,
             dispatch: bundle.dispatch,
@@ -1156,11 +1156,9 @@ async fn run_http_server(
 
     let studio_line = studio_enabled.then(|| format!("\n  Studio:  http://{addr}/__blok"));
     let studio_line = studio_line.unwrap_or_default();
-    let mcp_line = if app.serves_mcp {
-        format!("\n  MCP:     http://{addr}/mcp")
-    } else {
-        String::new()
-    };
+    let mcp_line = app.mcp_paths.iter().fold(String::new(), |lines, path| {
+        lines + "\n  MCP:     http://" + &addr + path
+    });
     let workers_line = if workers_enabled {
         format!("\n  Workers: enabled (poll every {poll_ms}ms, up to {max_runs} runs at once)")
     } else {

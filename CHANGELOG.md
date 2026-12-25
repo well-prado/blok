@@ -21,9 +21,22 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **A node that hears a Socket.IO client leave (BLOK-373).** `"disconnect": "inbox/leave@1"` in a namespace of blok.json `realtime.socketio`
   is called with `{ namespace, session, others }` however the client left, the death of its server included; `others` counts the
   connections of the same session still open. It adds the host tables `blok_sockets` and `blok_socket_hosts` (host migration 24).
+- **More than one MCP server in an app (BLOK-381).** blok.json `"mcp": { "servers": { "admin": { "path": "/admin/mcp", "auth": {..} } } }`
+  adds a server with a path, an `auth` and tools of its own, and `"server": "admin"` in an `mcp` trigger puts the tool on it. `/mcp` listed every
+  tool to every caller, an operator's too. A tool that names a server blok.json does not have stops the app from loading.
+- **`http/request@1` trusts a company's own certificate authority (BLOK-380).** Name its PEM file in `NODE_EXTRA_CA_CERTS` or
+  `SSL_CERT_FILE`, as for a Bun or Node.js handler; it adds to the built-in ones, and the keys of `BLOK_JWT_JWKS_URL` are read with it too.
+  `http_unreachable` now says why, and that the certificate is not trusted when that is the cause.
+- **A realtime message may have up to 256 KiB (BLOK-374)**, up from 7 KiB, in `realtime/publish@1` and `ctx.kv.publish`. One too big for a
+  Postgres `NOTIFY` waits a minute in the database, where each replica reads it, in the order it was sent.
+- **`errorBody` reads `${details}` (BLOK-375)**, the error's own data.
 
 ### Fixed
 
+- **A path no route has answers in the shape of its prefix (BLOK-375).** blok.json `defaults.errorBody` covered the 404 of a route, and an
+  unknown path under the same prefix had BLOK's own body or none. A page the app has for its 404 stays.
+- **`blokctl dev --workers` on Postgres starts a queued job at once (BLOK-368).** A job queued in a transaction, or by another process,
+  waited for the next poll, up to a second.
 - **`blokctl check` and `deploy init` write nothing outside the project (BLOK-369).** A generated file or folder that is a link out of the
   project (`Dockerfile`, `.blok/node.d.ts`) is refused with `link_outside_project`, and a migration can no longer `ATTACH` another file
   while `check` describes the queries. A link to another place in the project works as before.
@@ -41,6 +54,7 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 - `blokctl check` may refuse a workflow it accepted: an unknown or missing key in an object written in a step, or an unknown field of
   `${auth}`. Each failed when the step ran.
+- During a rolling deploy from an older release, a replica of the older one does not deliver a realtime message over 7 KiB.
 - A step whose `"retries"` is above its node's contract or its queue's `maxAttempts` is now retried that many times.
 
 ## [3.0.0-beta.35] — 2026-12-25

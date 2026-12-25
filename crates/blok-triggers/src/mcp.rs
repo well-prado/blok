@@ -116,7 +116,7 @@ struct JsonRpcRequest {
 }
 
 impl McpServer {
-    /// One tool per workflow with `trigger.mcp`; an error names a workflow whose `rateLimit` is invalid.
+    /// One tool per workflow with `trigger.mcp` among `workflows` (the ones of this server); an error names a workflow whose `rateLimit` is invalid.
     pub fn from_workflows(
         engine: Arc<Engine>,
         workflows: &[(String, Workflow)],
@@ -457,10 +457,11 @@ fn listed(tool: &McpToolDef) -> Value {
 /// Most messages one JSON-RPC batch may hold.
 const MAX_BATCH: usize = 32;
 
-/// Mounts `McpServer` onto an `axum::Router` at `POST /mcp`.
+/// Mounts `McpServer` onto an `axum::Router` at `POST` its path (`/mcp`).
 pub fn mcp_axum_router(server: Arc<McpServer>) -> Router {
+    let path = server.config.server.path().to_owned();
     Router::new()
-        .route("/mcp", post(handle_mcp_http))
+        .route(&path, post(handle_mcp_http))
         .with_state(server)
 }
 

@@ -35,7 +35,7 @@ fn trusting(builder: ClientBuilder, roots: &[Certificate]) -> ClientBuilder {
     roots
         .iter()
         .cloned()
-        .fold(builder, |builder, root| builder.add_root_certificate(root))
+        .fold(builder, ClientBuilder::add_root_certificate)
 }
 
 fn read(path: &str) -> Result<Vec<Certificate>, String> {

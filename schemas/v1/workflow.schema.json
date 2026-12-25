@@ -665,7 +665,7 @@
               "description": "The shape of this route's errors on the wire, for an app that keeps another server's API (over blok.json defaults.errorBody). It covers every error BLOK writes: a step's, the body schema's, auth's, the rate limit's. An answer the workflow itself gives keeps its own.",
               "properties": {
                 "body": {
-                  "description": "Any JSON, with ${code}, ${message}, ${status}, ${fields} (the body schema's problems by field), ${problems} (the same as a list of sentences), ${path} (as it was asked for, with its query), ${timestamp} (ISO 8601), ${retryAfter} (seconds) and, where a limit of blok.json rateLimits counted, ${limit}, ${remaining} and ${reset} (unix ms); a field whose name has no value is left out. { \"error\": \"${message}\" }"
+                  "description": "Any JSON, with ${code}, ${message}, ${status}, ${details} (the error's own data), ${fields} (the body schema's problems by field), ${problems} (the same as a list of sentences), ${path} (as it was asked for, with its query), ${timestamp} (ISO 8601), ${retryAfter} (seconds) and, where a limit of blok.json rateLimits counted, ${limit}, ${remaining} and ${reset} (unix ms); a field whose name has no value is left out. { \"error\": \"${message}\" }"
                 },
                 "codes": {
                   "additionalProperties": {
@@ -673,7 +673,7 @@
                     "description": "What is different for this error code.",
                     "properties": {
                       "body": {
-                        "description": "Any JSON, with ${code}, ${message}, ${status}, ${fields} (the body schema's problems by field), ${problems} (the same as a list of sentences), ${path} (as it was asked for, with its query), ${timestamp} (ISO 8601), ${retryAfter} (seconds) and, where a limit of blok.json rateLimits counted, ${limit}, ${remaining} and ${reset} (unix ms); a field whose name has no value is left out. { \"error\": \"${message}\" }"
+                        "description": "Any JSON, with ${code}, ${message}, ${status}, ${details} (the error's own data), ${fields} (the body schema's problems by field), ${problems} (the same as a list of sentences), ${path} (as it was asked for, with its query), ${timestamp} (ISO 8601), ${retryAfter} (seconds) and, where a limit of blok.json rateLimits counted, ${limit}, ${remaining} and ${reset} (unix ms); a field whose name has no value is left out. { \"error\": \"${message}\" }"
                       },
                       "contentType": {
                         "description": "The error's content type instead of application/json (application/problem+json).",
@@ -1169,6 +1169,10 @@
                 "per"
               ],
               "type": "object"
+            },
+            "server": {
+              "description": "The server that has the tool, by its name in blok.json mcp.servers: only that one lists it and calls it. Absent, POST /mcp has it.",
+              "type": "string"
             },
             "title": {
               "description": "The tool's name for people.",

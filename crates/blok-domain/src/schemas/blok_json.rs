@@ -38,7 +38,7 @@ fn defaults() -> Value {
             "httpErrors": map_of(json!({ "type": "integer", "minimum": 100, "maximum": 599 }), "An error code to the http status it answers with, unless the workflow's trigger.http.errors maps it."),
             "response": closed("What every http route answers with.", json!({ "headers": headers }), &[]),
             "cors": { "type": "array", "items": closed("Which other sites' pages may call every route under a prefix.", cors, &["prefix", "origins"]), "description": "cors by route prefix; the longest prefix wins, and a route's own cors wins over it." },
-            "errorBody": { "type": "array", "items": closed("The shape of the errors of every route under a prefix.", error_body, &["prefix", "body"]), "description": "The shape of errors on the wire by route prefix; the longest prefix wins, and a route's own errorBody wins over it." }
+            "errorBody": { "type": "array", "items": closed("The shape of the errors of every route under a prefix.", error_body, &["prefix", "body"]), "description": "The shape of errors on the wire by route prefix; the longest prefix wins, and a route's own errorBody wins over it. A path under the prefix that no route has answers its 404 (not_found) in that shape too." }
         }),
         &[],
     )
@@ -127,19 +127,32 @@ fn manifest_checks() -> Value {
 }
 
 fn mcp() -> Value {
+    let mut named = mcp_server();
+    named["path"] = json!({ "type": "string", "pattern": "^/[^{}*:$?#\\s]*[^/{}*:$?#\\s]$", "description": "Where the server answers (/admin/mcp)." });
+    let mut first = mcp_server();
+    first["servers"] = json!({
+        "type": "object",
+        "additionalProperties": closed("A server with a path, auth and tools of its own.", named, &["path"]),
+        "description": "More servers, by the name a tool gives in its mcp trigger's \"server\". A tool is listed and called on its own server only, so an operator's tools never show to a customer's agent."
+    });
     closed(
         "The server of the workflows with an mcp trigger, on POST /mcp. Its texts may read ${env.NAME}.",
-        json!({
-            "enabled": { "anyOf": [{ "type": "boolean" }, { "type": "string", "pattern": "^\\$\\{env\\.[A-Za-z0-9_]+\\}$" }], "description": "false answers 404 on /mcp, true serves it even without a tool, \"${env.NAME}\" reads the choice at start (true or 1 is on). When absent, /mcp answers in an app with a tool." },
-            "name": string("The server's name for clients (the project's when absent)."),
-            "title": string("Its name for people."),
-            "version": string("Its version (the project's when absent)."),
-            "instructions": string("What an agent should know before it uses any tool: the client puts it in the model's context."),
-            "auth": super::workflow_parts::auth(),
-            "resourceMetadata": string("Where a client learns how to sign in by OAuth (RFC 9728): a path of this app (/.well-known/oauth-protected-resource/mcp, a route you write) or a URL. A refused caller gets HTTP 401 with WWW-Authenticate: Bearer resource_metadata=\"..\". A path is completed with the host the request asked for, so give the whole URL behind a proxy that changes it.")
-        }),
+        first,
         &[],
     )
+}
+
+/// What each MCP server says of itself and asks of its callers.
+fn mcp_server() -> Value {
+    json!({
+        "enabled": { "anyOf": [{ "type": "boolean" }, { "type": "string", "pattern": "^\\$\\{env\\.[A-Za-z0-9_]+\\}$" }], "description": "false answers 404 on its path, true serves it even without a tool, \"${env.NAME}\" reads the choice at start (true or 1 is on). When absent, it answers when it has a tool." },
+        "name": string("The server's name for clients (the project's when absent)."),
+        "title": string("Its name for people."),
+        "version": string("Its version (the project's when absent)."),
+        "instructions": string("What an agent should know before it uses any tool: the client puts it in the model's context."),
+        "auth": super::workflow_parts::auth(),
+        "resourceMetadata": string("Where a client learns how to sign in by OAuth (RFC 9728): a path of this app (/.well-known/oauth-protected-resource/mcp, a route you write) or a URL. A refused caller gets HTTP 401 with WWW-Authenticate: Bearer resource_metadata=\"..\". A path is completed with the host the request asked for, so give the whole URL behind a proxy that changes it.")
+    })
 }
 
 fn rate_limit() -> Value {

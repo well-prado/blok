@@ -13,6 +13,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_rustls::TlsAcceptor;
 
 /// An authority's PEM, and the port of an HTTPS server on `localhost` it signed for.
+#[allow(deprecated)] // ring: the provider the workspace builds rustls with.
 async fn private_service() -> (String, u16) {
     let ca_key = KeyPair::generate().unwrap();
     let mut ca = CertificateParams::new(Vec::<String>::new()).unwrap();

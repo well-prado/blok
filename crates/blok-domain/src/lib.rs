@@ -88,7 +88,7 @@ pub use ir::{
     StreamRetention, StreamSource, StreamStart, StreamTrigger, TransactionEntry, Trigger,
     WaitEntry, WaitSpec, Workflow, parse_duration_ms, parse_rfc3339_ms, tool_name, workflow_id,
 };
-pub use mcp::{McpServerConfig, McpSwitch, ToolAnnotations};
+pub use mcp::{MCP_PATH, McpServerConfig, McpSwitch, ToolAnnotations};
 pub use named_limit::{
     Allowance, Bucket, NamedLimit, RateLimitClaim, Refill, limit_for, limit_problems,
 };
