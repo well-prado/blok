@@ -195,10 +195,12 @@ async fn query_types_report(
     };
     match describe_project(project_dir, &loaded.queries, db).await {
         Ok(report) => {
-            let problems = check_query_steps(project_dir, &loaded.workflows, &report, db.is_some());
+            let mut problems =
+                check_query_steps(project_dir, &loaded.workflows, &report, db.is_some());
             type_query_steps(&mut loaded.workflows, &report.columns);
             if !report.columns.is_empty() {
-                write_query_types(project_dir, &report.columns).ok();
+                let written = write_query_types(project_dir, &report.columns);
+                problems.extend(written.err().map(|e| e.message));
             }
             (problems, String::new())
         }

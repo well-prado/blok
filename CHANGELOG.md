@@ -11,6 +11,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`blokctl check` and `deploy init` write nothing outside the project (BLOK-369).** A generated file or folder that is a link out of the
+  project (`Dockerfile`, `.blok/node.d.ts`) is refused with `link_outside_project`, and a migration can no longer `ATTACH` another file
+  while `check` describes the queries. A link to another place in the project works as before.
+
 ## [3.0.0-beta.35] — 2026-12-25
 
 An agent signs in to an app's MCP server by itself, and error answers carry what the clients of another server's API expect.

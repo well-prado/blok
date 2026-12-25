@@ -83,7 +83,7 @@ pub(crate) fn write_polyglot_types(
     project_dir: &Path,
     loaded: &LoadedProject,
 ) -> Result<(), BlokError> {
-    let root = project_dir.join(".blok/types");
+    let root = crate::inside::guard(project_dir, ".blok/types")?;
     if root.exists() {
         std::fs::remove_dir_all(&root).map_err(|e| cli_io("clean .blok/types", &e))?;
     }
@@ -113,10 +113,11 @@ pub(crate) fn write_node_types(
     project_dir: &Path,
     contracts: &BTreeMap<String, NodeContract>,
 ) -> Result<PathBuf, BlokError> {
-    let path = project_dir.join(".blok/node.d.ts");
-    std::fs::write(&path, declarations(contracts.values()))
-        .map_err(|e| cli_io("write node.d.ts", &e))?;
-    Ok(path)
+    crate::inside::write(
+        project_dir,
+        ".blok/node.d.ts",
+        &declarations(contracts.values()),
+    )
 }
 
 fn declarations<'c>(contracts: impl Iterator<Item = &'c NodeContract>) -> String {
