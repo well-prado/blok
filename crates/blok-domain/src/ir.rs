@@ -212,6 +212,9 @@ pub struct HttpTrigger {
     /// The shape of this route's errors on the wire (`{ error, message }` when absent).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_body: Option<crate::http_error_body::ErrorBody>,
+    /// Hands a request the host refused before the workflow ran to another one (BLOK-386).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<crate::http_refused::HttpRefused>,
     /// Which other sites' pages may call the route from the browser (ADR 0065).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cors: Option<crate::http_cors::HttpCors>,

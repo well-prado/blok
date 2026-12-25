@@ -5,6 +5,8 @@
 //!   services sent (CLOUD-15) received before it, counted with them;
 //! - with an age of their own (`RetentionAges::traces`), traces older than it of any run that ended,
 //!   while the run stays;
+//! - with `RetentionAges::plain`, traces older than it of runs that kept no journal and succeeded
+//!   (BLOK-384);
 //! - stored plans no run references, once a newer plan of their workflow exists;
 //! - queue jobs that ran, enqueued before the age, and leases past their end;
 //! - idempotency rows past their expiry, and the expired rows of the concurrency nodes' tables
@@ -43,6 +45,13 @@ const RUN_TABLES: &[&str] = &[
 const UNJOURNALED_TRACES: &str = "DELETE FROM blok_trace_runs WHERE run_id IN (
     SELECT t.run_id FROM blok_trace_runs t
     WHERE t.started_at_ms < $1
+      AND NOT EXISTS (SELECT 1 FROM blok_runs r WHERE r.run_id = t.run_id)
+    LIMIT $2) RETURNING run_id";
+
+/// The same, only of runs that succeeded: a failure is what one looks for later.
+const PLAIN_TRACES: &str = "DELETE FROM blok_trace_runs WHERE run_id IN (
+    SELECT t.run_id FROM blok_trace_runs t
+    WHERE t.started_at_ms < $1 AND t.ok = 1
       AND NOT EXISTS (SELECT 1 FROM blok_runs r WHERE r.run_id = t.run_id)
     LIMIT $2) RETURNING run_id";
 
@@ -119,6 +128,9 @@ pub struct RetentionAges {
     pub runs: Option<Duration>,
     /// Traces alone, when they go before their runs (BLOK-242); `None`: they go with their run.
     pub traces: Option<Duration>,
+    /// Traces of runs that kept no journal and succeeded, when they go before the others;
+    /// `None`: they go with the rest.
+    pub plain: Option<Duration>,
 }
 
 /// Rows one retention step or pass deleted.
@@ -214,6 +226,20 @@ impl SqlStore {
         })
     }
 
+    /// One batch of traces older than `cutoff_ms` of runs that kept no journal and succeeded.
+    pub async fn plain_trace_retention_step(
+        &self,
+        cutoff_ms: u64,
+    ) -> Result<RetentionReport, BlokError> {
+        let traces = self
+            .delete_batch(PLAIN_TRACES, to_i64(cutoff_ms), &["blok_trace_spans"])
+            .await?;
+        Ok(RetentionReport {
+            traces,
+            ..RetentionReport::default()
+        })
+    }
+
     /// Runs `delete` (which returns the run ids it deleted) and deletes their rows in
     /// `tables`, in one transaction.
     async fn delete_batch(
@@ -282,7 +308,7 @@ impl SqlStore {
     /// so replicas under `serve --workers` take turns; `None` with no age set. Aborting the task rolls back the batch in
     /// flight.
     pub fn spawn_retention(&self, ages: RetentionAges) -> Option<tokio::task::JoinHandle<()>> {
-        ages.runs.or(ages.traces)?;
+        ages.runs.or(ages.traces).or(ages.plain)?;
         let store = self.clone();
         let mut hasher = RandomState::new().build_hasher();
         hasher.write_u32(std::process::id());
@@ -323,6 +349,11 @@ impl SqlStore {
                 let traces = self.trace_retention_step(before(now, age)).await?;
                 more |= traces.full();
                 step.add(traces);
+            }
+            if let Some(age) = ages.plain {
+                let plain = self.plain_trace_retention_step(before(now, age)).await?;
+                more |= plain.full();
+                step.add(plain);
             }
             total.add(step);
             if !more {
@@ -395,7 +426,7 @@ mod tests {
 
     use super::{
         COMPLETED_JOBS, EXPIRED_IDEMPOTENCY, EXPIRED_KEYS, LEASE, LEASE_MS, OLD_OUTSIDE_SPANS,
-        RetentionAges, UNJOURNALED_TRACES, UNUSED_PLANS, finished_runs, old_traces,
+        PLAIN_TRACES, RetentionAges, UNJOURNALED_TRACES, UNUSED_PLANS, finished_runs, old_traces,
     };
     use crate::store::{SqlStore, now_ms};
 
@@ -430,6 +461,7 @@ mod tests {
         let ages = RetentionAges {
             runs: Some(std::time::Duration::from_hours(1)),
             traces: None,
+            plain: None,
         };
         store.leased_pass("me", ages).await.unwrap();
         assert_eq!(sql(&store, count).await, [json!({ "n": 1 })]);
@@ -480,6 +512,7 @@ mod tests {
         for (text, index) in [
             (finished_runs(false).as_str(), "blok_runs_finished"),
             (UNJOURNALED_TRACES, "idx_blok_trace_runs_started"),
+            (PLAIN_TRACES, "idx_blok_trace_runs_started"),
             (old_traces().as_str(), "idx_blok_trace_runs_started"),
             (OLD_OUTSIDE_SPANS, "blok_trace_external_spans_age"),
             (UNUSED_PLANS, "blok_runs_plan"),

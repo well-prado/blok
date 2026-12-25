@@ -140,7 +140,7 @@ The project's manifest at its root: its name, the BLOK release it is on, its run
 | `redact` | array of string |  | Key names the logs and the Studio run API hide, besides password, token, cardNumber and the other defaults (ADR 0030); matched at any depth, ignoring case, _ and -. |
 | `retention` | object |  | How long serve --workers keeps finished runs, their traces and unused plans (ADR 0029); BLOK_RETENTION_AGE wins. |
 | `retention.age` | string | yes | &lt;n&gt;d or &lt;n&gt;h, at least 1h (30d when absent), or off to keep everything. Pattern: `^\s*([0-9]+[dh]\|off)\s*$`. |
-| `retention.traces` | string |  | Deletes the traces of ended runs after this age, before the runs themselves (&lt;n&gt;d or &lt;n&gt;h); they go with their run when absent, off or longer than age. BLOK_TRACE_RETENTION_AGE wins. Pattern: `^\s*([0-9]+[dh]\|off)\s*$`. |
+| `retention.traces` | string |  | Deletes the traces of ended runs after this age, before the runs themselves (&lt;n&gt;d or &lt;n&gt;h); they go with their run when off or longer than age. Absent, only those of runs that kept no journal and succeeded go early, after 7d. BLOK_TRACE_RETENTION_AGE wins. Pattern: `^\s*([0-9]+[dh]\|off)\s*$`. |
 | `runtimes` | object |  | The runtimes the project's nodes run on. |
 | `runtimes.customPlugins` | array of object |  | Runtimes beyond the built-in catalog. |
 | `runtimes.customPlugins[].aliases` | array of string |  | Other names for the runtime. |

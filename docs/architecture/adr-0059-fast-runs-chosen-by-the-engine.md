@@ -22,7 +22,8 @@ this holds for the workflow:
 
 - exactly one step, or one `transaction` block, writes, and its only effects are on the project database;
 - the steps before it only compute or read the database, and what comes after it is only pure built-in nodes and `if`/`fail`;
-- it has no `each`, `undo`, `wait`, `deadline`, sub-workflow or parallel write, and the node binds no connection.
+- the write has no `each`, and there is no `undo`, `wait`, `deadline` or parallel write, and the node binds no connection;
+- a workflow it calls only reads or computes, all the way down: it counts as a step that reads (BLOK-383). One that writes makes the run durable.
 
 And all of this for the call:
 
@@ -64,6 +65,8 @@ Every run wrote its history (`blok_trace_runs`, `blok_trace_spans`): at thousand
 as answering them. A run that was never journaled is now written whole, in one statement for the batch.
 And past **200 a second per process** the *plain* ones leave no history: a run that succeeded, kept no journal, took under a second and
 came with no `traceparent`. Failed runs, slow runs, durable runs and runs inside a caller's trace are always kept.
+Of one workflow the second keeps at most a twentieth of the number, or 10 when that is more (BLOK-384): a route polled all day,
+well under the budget, was most of a small app's disk.
 
 `BLOK_TRACE_RUNS_PER_SECOND` changes the number, and `all` (or 0) keeps every run. `/metrics` counts every run whatever is
 kept, and `blok_trace_writer_runs_left_out_total` says how many were left out. The database counts them too (CLOUD-270), by workflow

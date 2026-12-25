@@ -127,6 +127,10 @@ chooses for you, because a database may cost money.
   and every database connection is closed; `409` means not now. After a restore the
   first request is served on new connections
   ([ADR 0057](../architecture/adr-0057-frozen-and-restored.md)).
+- **The history Studio shows takes disk.** `serve --workers` deletes finished runs after 30 days, and the
+  history of plain runs that succeeded after 7. A small database can keep less: `"retention": { "age": "7d", "traces": "1d" }`
+  in `blok.json` (or `BLOK_RETENTION_AGE` and `BLOK_TRACE_RETENTION_AGE`), and
+  `BLOK_TRACE_RUNS_PER_SECOND=20` keeps the history of fewer plain runs ([observability](observability.md)).
 - **Migrations run at boot.** A migration that fails stops the new version from
   starting; a rolling deploy then keeps the old one serving. Never edit an
   applied migration.

@@ -47,6 +47,22 @@ or a text (`rawBase64` instead of `rawText` for bytes, `body` for JSON):
 
 For JSON with a header or a cookie, use `"response"` next to `result` instead.
 
+#### Keeping the requests that were refused
+
+A body its schema refuses never reaches the workflow, so the workflow cannot write it down. An app that shows every
+request it was sent, the refused ones too, names a workflow for them:
+
+```json
+"trigger": { "http": { "method": "POST", "path": "/v1/events", "body": { "$ref": "event" },
+  "refused": { "run": "workflows/requests/refused@1" } } }
+```
+
+It runs with the same request (`params`, `query`, `headers`, and `${auth}` when the caller had signed in, null
+otherwise) and `${request.body}` = `{ status, code, answer, body }`: what the caller gets, and the body as it was sent.
+It hears of every 4xx BLOK gave before the workflow ran, but for a rate limit's, or a flood would write a row per
+request. The caller's answer never changes, and goes out once that run ended, so keep it to one write.
+Nobody checked what is in it: store it as text or JSON, never act on it.
+
 ### Errors
 
 An error stops, says what happened and leaves a way out. It never repeats without end.

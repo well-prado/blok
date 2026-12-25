@@ -102,8 +102,9 @@ file's own `BEGIN`/`COMMIT`. A migration is forward only; there are no down file
 - `BLOK_RETENTION_AGE` overrides `blok.json`, so operators change it without a new image.
 - `"traces": "3d"` next to `"age"` (`BLOK_TRACE_RETENTION_AGE`) deletes the traces of ended runs earlier
   than the runs (BLOK-242). In the 24-hour load test traces were half of the database, and an app may need
-  a run's journal for a month but its spans for a few days. Absent, `off` or longer than `age`, a trace goes
-  with its run; with `"age": "off"`, runs stay and only traces go. An open run always keeps its trace.
+  a run's journal for a month but its spans for a few days. `off` or longer than `age`, a trace goes
+  with its run; absent, so does a trace of a durable or failed run, while one of a run that kept no journal
+  and succeeded goes after 7 days (BLOK-384); with `"age": "off"`, runs stay and only traces go. An open run always keeps its trace.
 - A bad value stops `serve` at boot (`invalid_retention`).
 - **Default: 30 days.** A month covers a monthly billing cycle compared with the one before it, and the
   support questions about recent runs. Money and audit records belong in the app's own tables (the

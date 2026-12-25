@@ -5,7 +5,7 @@
 //! first, so it sees every run saved before it. A writer that falls behind drops new rows rather
 //! than holding them all in memory, as an OpenTelemetry batch processor does.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -33,6 +33,11 @@ const MAX_QUEUED: usize = 50_000;
 
 /// A run this slow keeps its trace whatever the load.
 const SLOW_MS: f64 = 1000.0;
+
+/// Of the plain runs a second keeps, one workflow takes at most one in this many...
+const WORKFLOW_SHARE: u64 = 20;
+/// ...or this many, when that is more.
+const WORKFLOW_LEAST: u64 = 10;
 
 /// The runs left out are counted in the database by workflow and by this window, so a count of runs
 /// adds `total` to the rows of `blok_trace_runs`: a row of `blok_counters` under this key.
@@ -67,8 +72,7 @@ pub(crate) struct TraceQueue {
     failed_total: AtomicU64,
     /// Most plain runs kept per second; 0 keeps them all (see [`SqlStore::keep_plain_runs`]).
     plain_per_second: AtomicU64,
-    /// The second being counted in the high half, the plain runs kept in it in the low one.
-    plain_kept: AtomicU64,
+    plain_kept: Mutex<PlainKept>,
     left_out_total: AtomicU64,
     /// Left out and not in the database yet, and when the last ones were written.
     left_out: Mutex<LeftOut>,
@@ -95,23 +99,46 @@ impl TraceQueue {
         std::mem::take(&mut *lock(&self.left_out))
     }
 
-    /// Takes one of the second's places for a plain run, if there is one left.
-    fn has_place(&self, at_ms: u64) -> bool {
+    /// Takes one of the second's places for a plain run of `workflow`, if it and the process have
+    /// one left.
+    fn has_place(&self, workflow: &str, at_ms: u64) -> bool {
         let most = self.plain_per_second.load(Ordering::Relaxed);
         if most == 0 {
             return true;
         }
-        let second = (at_ms / 1000) << 32;
-        self.plain_kept
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |kept| {
-                let count = if kept >> 32 == second >> 32 {
-                    kept & u64::from(u32::MAX)
-                } else {
-                    0
-                };
-                (count < most).then(|| second | (count + 1))
-            })
-            .is_ok()
+        lock(&self.plain_kept).take(workflow, at_ms / 1000, most)
+    }
+}
+
+/// The plain runs kept in one second, in all and of each workflow.
+#[derive(Debug, Default)]
+struct PlainKept {
+    second: u64,
+    total: u64,
+    of: HashMap<String, u64>,
+}
+
+impl PlainKept {
+    fn take(&mut self, workflow: &str, second: u64, most: u64) -> bool {
+        if self.second != second {
+            self.second = second;
+            self.total = 0;
+            self.of.clear();
+        }
+        if self.total >= most {
+            return false;
+        }
+        // One route polled all day must not fill the disk nor push the others out (BLOK-384).
+        let own = (most / WORKFLOW_SHARE).max(WORKFLOW_LEAST);
+        match self.of.get_mut(workflow) {
+            Some(kept) if *kept >= own => return false,
+            Some(kept) => *kept += 1,
+            None => {
+                self.of.insert(workflow.to_owned(), 1);
+            }
+        }
+        self.total += 1;
+        true
     }
 }
 
@@ -139,8 +166,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl SqlStore {
     /// Keeps the traces of at most `per_second` plain runs a second: ones that succeeded, were not
-    /// journaled, took under a second and belong to no caller's trace. Every other run keeps its
-    /// own. 0 keeps them all.
+    /// journaled, took under a second and belong to no caller's trace; of one workflow, at most a
+    /// twentieth of them, or 10 when that is more. Every other run keeps its own. 0 keeps them all.
     pub fn keep_plain_runs(&self, per_second: u32) {
         self.traces
             .plain_per_second
@@ -573,7 +600,7 @@ impl TraceStore for SqlStore {
     }
 
     async fn save_whole_run(&self, run: TraceRun, spans: Vec<TraceSpan>) -> Result<(), BlokError> {
-        if !stands_out(&run) && !self.traces.has_place(run.started_at_ms) {
+        if !stands_out(&run) && !self.traces.has_place(&run.workflow_id, run.started_at_ms) {
             self.traces.leave_out(run);
             return Ok(());
         }
@@ -928,6 +955,29 @@ mod tests {
         assert_eq!(store.trace_writer_stats().left_out_total, 1);
         assert_eq!(store.get_spans("slow").await.unwrap().len(), 1);
         assert_eq!(store.get_spans("three").await.unwrap(), []);
+    }
+
+    /// BLOK-384: a route polled all the time leaves the second's places to the others.
+    #[tokio::test]
+    async fn one_busy_workflow_takes_only_its_share_of_the_plain_runs() {
+        let store = SqlStore::in_memory_sqlite().await.unwrap();
+        store.keep_plain_runs(400);
+        let save = async |workflow: &str, i: u64| {
+            let run = TraceRun {
+                workflow_id: workflow.to_owned(),
+                ..plain(&format!("{workflow}:{i}"), 5_000 + i)
+            };
+            store.save_whole_run(run, Vec::new()).await.unwrap();
+        };
+        for i in 0..100 {
+            save("workflows/poll@1", i).await;
+        }
+        save("workflows/other@1", 0).await;
+        let kept = store.query_runs(&TraceQuery::default()).await.unwrap();
+        let of = |workflow: &str| kept.iter().filter(|r| r.workflow_id == workflow).count();
+        assert_eq!(of("workflows/poll@1"), 20);
+        assert_eq!(of("workflows/other@1"), 1);
+        assert_eq!(store.trace_writer_stats().left_out_total, 80);
     }
 
     /// The counts of `workflow`: a Postgres database is shared with the other tests.

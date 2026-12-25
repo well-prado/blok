@@ -11,7 +11,18 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Changed
+
+- **A route that calls a workflow which only reads keeps no journal for its one commit (BLOK-383).** The called workflow, and the ones it
+  calls, count as a step that reads (ADR 0059); until now any call made the whole run durable, about 9 KB of journal each time.
+- **The run history kept for Studio takes less disk (BLOK-384).** One workflow keeps the history of at most 10 plain runs a second (a twentieth
+  of `BLOK_TRACE_RUNS_PER_SECOND` when that is more), so a polled route does not fill the disk, and the history of plain runs that
+  succeeded goes after 7 days instead of 30. A `"retention": { "traces": .. }` of the app wins, `"off"` included.
+
 ### Added
+
+- **`"refused": { "run": .. }` on an `http` trigger hands a request BLOK refused to a workflow (BLOK-386).** It gets the answer's status, code and
+  body, and the body as it was sent, for an app that keeps every request; the caller's answer stays the same.
 
 - **`http/request@1` may refuse redirects and cap the answer (BLOK-385).** `"redirect": "error"` fails with `http_refused` instead of
   following one, and an answer over `"maxBytes"` fails with `http_too_large`: for a step that fetches an address somebody else gave.

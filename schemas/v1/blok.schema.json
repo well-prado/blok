@@ -944,7 +944,7 @@
           "type": "string"
         },
         "traces": {
-          "description": "Deletes the traces of ended runs after this age, before the runs themselves (<n>d or <n>h); they go with their run when absent, off or longer than age. BLOK_TRACE_RETENTION_AGE wins.",
+          "description": "Deletes the traces of ended runs after this age, before the runs themselves (<n>d or <n>h); they go with their run when off or longer than age. Absent, only those of runs that kept no journal and succeeded go early, after 7d. BLOK_TRACE_RETENTION_AGE wins.",
           "pattern": "^\\s*([0-9]+[dh]|off)\\s*$",
           "type": "string"
         }
