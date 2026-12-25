@@ -262,7 +262,7 @@ impl McpServer {
                 .unwrap_or_else(|| json!({})),
             ..HttpRequest::default()
         };
-        let principal = match self.authorize_tool(tool, &request).await {
+        let principal = match self.authorize_tool(tool, &request, client_ip).await {
             Ok(p) => p,
             Err((code, msg)) => return rpc_error(id, code, &msg),
         };
@@ -299,6 +299,7 @@ impl McpServer {
         &self,
         tool: &McpToolDef,
         req: &HttpRequest,
+        client_ip: Option<&str>,
     ) -> Result<Option<Principal>, (i64, String)> {
         let Some(policy) = &tool.auth else {
             return Ok(None);
@@ -311,7 +312,7 @@ impl McpServer {
             _ => None,
         };
         if principal.is_none() {
-            principal = verify_credential(policy, &self.engine, req)
+            principal = verify_credential(policy, &self.engine, req, client_ip)
                 .await
                 .map_err(|why| unverified(&why))?;
         }

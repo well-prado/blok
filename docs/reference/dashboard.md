@@ -27,14 +27,18 @@ A dashboard Studio draws without Grafana: panels on a 24-column grid, each with 
 | `panels[].max` | number |  | A gauge's highest value. |
 | `panels[].min` | number |  | A gauge's lowest value. |
 | `panels[].noValue` | string |  | Shown when a query returns no series (0 for a count). |
-| `panels[].options` | object |  | Filters of a logs or runs panel. |
+| `panels[].options` | object |  | Filters of a logs or runs panel, and what a metric panel draws from the logs. |
 | `panels[].options.app` | string |  | Logs: only this app. |
+| `panels[].options.by` | string |  | With source logs: one series per value of this field (level, app, environment, replica, source, run_id) or label. |
+| `panels[].options.every` | string |  | With source logs: the time each point of a timeseries covers (1h, 5m); by the shown range when absent. |
 | `panels[].options.level` | string |  | Logs: only this level (error, warn, info, debug). |
-| `panels[].options.limit` | integer |  | Lines or runs shown (50 when absent). |
+| `panels[].options.limit` | integer |  | Lines or runs shown (50 when absent); with source logs, the series shown, most lines first (20 when absent, at most 100). |
+| `panels[].options.source` | `"logs"` |  | logs: a timeseries, stat, gauge, bar or table panel counts the app's log lines instead of querying its metrics; each query's expr is then a search text. |
 | `panels[].options.status` | string |  | Runs: only this status. |
+| `panels[].options.sum` | string |  | With source logs: adds up this label's number (durationMs) instead of counting lines. |
 | `panels[].options.workflow` | string |  | Runs: only this workflow. |
-| `panels[].queries` | array of object |  | PromQL queries of a metric panel; a logs panel's first query is its search text. |
-| `panels[].queries[].expr` | string | yes | PromQL (the subset the metrics backend answers; anything else shows the backend's unsupported_query error in the panel), or a logs panel's search text. |
+| `panels[].queries` | array of object |  | PromQL queries of a metric panel; a logs panel's first query, and each query of a panel with the source logs, is a search text. |
+| `panels[].queries[].expr` | string | yes | PromQL (the subset the metrics backend answers; anything else shows the backend's unsupported_query error in the panel), or the search text of a panel that reads the logs. |
 | `panels[].queries[].legend` | string |  | Names each series from its labels: {{workflow}} {{status}}. |
 | `panels[].thresholds` | array of object |  | Colors by value: a value takes the color of the highest step at or below it. |
 | `panels[].thresholds[].color` | string | yes | A CSS color or a Grafana color name (green, red, dark-red). |

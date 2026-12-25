@@ -300,7 +300,7 @@ pub enum AuthMode {
     Public,
 }
 
-/// The node of `auth.verify`: its id, or `{ "node", "connect", "headers" }` when it reads a secret
+/// The node of `auth.verify`: its id, or `{ "node", "connect", "headers", "ip" }` when it reads a secret
 /// or more of the request than the credential.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(from = "VerifierForm", into = "VerifierForm")]
@@ -310,6 +310,8 @@ pub struct Verifier {
     pub connect: BTreeMap<String, String>,
     /// The request headers it gets beside the credential, as `headers`.
     pub headers: Vec<String>,
+    /// Whether it gets the caller's address beside the credential, as `ip`.
+    pub ip: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -327,6 +329,8 @@ struct BoundVerifier {
     connect: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     headers: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    ip: bool,
 }
 
 impl From<VerifierForm> for Verifier {
@@ -340,10 +344,12 @@ impl From<VerifierForm> for Verifier {
                 node,
                 connect,
                 headers,
+                ip,
             }) => Self {
                 node,
                 connect,
                 headers,
+                ip,
             },
         }
     }
@@ -355,14 +361,16 @@ impl From<Verifier> for VerifierForm {
             node,
             connect,
             headers,
+            ip,
         } = verifier;
-        if connect.is_empty() && headers.is_empty() {
+        if connect.is_empty() && headers.is_empty() && !ip {
             Self::Node(node)
         } else {
             Self::Bound(BoundVerifier {
                 node,
                 connect,
                 headers,
+                ip,
             })
         }
     }

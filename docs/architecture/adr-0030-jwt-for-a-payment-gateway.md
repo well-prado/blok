@@ -213,6 +213,8 @@ with the block, ADR 0027) and Studio read the values as before.
   (comma-separated) until the runs it sealed are past retention.
 - **A lost key:** `serve` refuses to boot (`journal_sealed`, naming the key's id) while a run that has not
   ended is sealed under a key it was not given; every replica would otherwise claim it and fail.
+- **While the old and the new process share the journal** (a rollout that sets or changes the key), a claim
+  leaves out the runs whose input, steps or signals are sealed under a key the process lacks (BLOK-331).
 - The keys never reach a worker's environment.
 - Not sealed: `error_text`, queue payloads (`blok_dispatch`, `queue/enqueue@1` writes them through the
   app's own transaction), stored http answers (`blok_idempotency`), `blok_kv` and the app's tables. Lines a

@@ -613,6 +613,19 @@ async fn a_flash_rides_a_signed_cookie_to_the_next_page_once() {
         header(&ans, "set-cookie"),
         Some("blok_flash=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax")
     );
+    // An object keeps its shape: what the form was sent with, to fill it again (BLOK-338).
+    let typed = route(
+        "POST",
+        &json!({ "redirect": "/orders/7", "flash": {
+            "form": { "id": "${request.params.id}", "tags": ["a", "${request.params.id}"], "n": 3 },
+            "gone": "${request.query.nothing}" } }),
+    );
+    let ans = call(&typed, &request("POST", &[], ""), Some(setup.clone())).await;
+    let ans = call(&page_route(), &show(&set_cookie(&ans)), Some(setup.clone())).await;
+    assert_eq!(
+        ans.body["flash"],
+        json!({ "form": { "id": "7", "tags": ["a", "7"], "n": 3 } })
+    );
     // A forged signature, or another app's key, shows nothing.
     let (body, _) = cookie.split_once('.').unwrap();
     let forged = format!("{body}.AAAA");
@@ -1222,7 +1235,8 @@ fn signup_form() -> Route {
 
 #[tokio::test]
 async fn a_body_schema_refuses_a_form_with_an_error_under_each_field() {
-    let mut req = request("POST", &[], "");
+    let form = ("content-type", "application/x-www-form-urlencoded");
+    let mut req = request("POST", &[form], "");
     req.body = json!({ "email": "nope", "name": "", "age": "16" });
     let ans = call(&signup_form(), &req, None).await;
     assert_eq!(
@@ -1257,11 +1271,11 @@ async fn a_body_schema_refuses_a_form_with_an_error_under_each_field() {
         json!({ "name": "The name field is required." })
     );
     // Form text is typed, and an empty input for a number is left out.
-    let mut req = request("POST", &[], "");
+    let mut req = request("POST", &[form], "");
     req.body = json!({ "email": "a@b.co", "name": "Ana", "age": "" });
     let ans = call(&signup_form(), &req, None).await;
     assert_eq!(ans.status, 302, "{}", ans.body);
-    let mut req = request("POST", &[], "");
+    let mut req = request("POST", &[form], "");
     req.body = json!({ "email": "a@b.co", "name": "Ana", "age": "20" });
     let ans = call(&signup_form(), &req, None).await;
     assert_eq!(ans.status, 302, "{}", ans.body);

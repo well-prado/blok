@@ -209,6 +209,11 @@ async fn an_app_keeps_its_metrics_and_logs_and_delivers_its_alerts() {
     .await;
     let failed = app.lines("q=exploded&level=error").await;
     assert_eq!(failed[0]["labels"]["source"], "blokctl", "{failed:?}");
+    let (status, counted) = app.get("/logs/count?q=greeting&by=source&step=3600").await;
+    assert_eq!(status, 200, "{counted}");
+    let handler = &counted["data"]["result"][0];
+    assert_eq!(handler["metric"]["source"], "handler", "{counted}");
+    assert_eq!(app.get("/logs/count?step=soon").await.0, 400);
 
     app.until("the alert is delivered", async || {
         !seen.lock().unwrap().is_empty()

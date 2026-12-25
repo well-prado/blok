@@ -163,9 +163,7 @@ impl SqlStore {
             let store = self.clone();
             tokio::spawn(async move {
                 tokio::time::sleep(BATCH_WINDOW).await;
-                if let Err(err) = store.write_queued_traces(false).await {
-                    *lock(&store.traces.failed) = Some(err);
-                }
+                store.write_traces_behind().await;
             });
         }
     }
@@ -204,8 +202,17 @@ impl SqlStore {
         tx.commit().await.map_err(fail)
     }
 
-    async fn write_queued_traces(&self, every_count: bool) -> Result<(), BlokError> {
+    /// The background write; its failure is kept before another write may begin, for that one to
+    /// report.
+    async fn write_traces_behind(&self) {
         let _writer = self.traces.writer.lock().await;
+        if let Err(err) = self.write_queued_traces(false).await {
+            *lock(&self.traces.failed) = Some(err);
+        }
+    }
+
+    /// The caller holds `writer`.
+    async fn write_queued_traces(&self, every_count: bool) -> Result<(), BlokError> {
         let counted = self.write_left_out(every_count).await;
         self.write_rows().await.and(counted)
     }
@@ -579,8 +586,11 @@ impl TraceStore for SqlStore {
     }
 
     async fn flush(&self) -> Result<(), BlokError> {
-        self.write_queued_traces(true).await?;
-        lock(&self.traces.failed).take().map_or(Ok(()), Err)
+        let _writer = self.traces.writer.lock().await;
+        let written = self.write_queued_traces(true).await;
+        // Taken also when this write failed: a database that is back must not answer with it.
+        let earlier = lock(&self.traces.failed).take();
+        written.and(earlier.map_or(Ok(()), Err))
     }
 
     async fn query_runs(&self, query: &TraceQuery) -> Result<Vec<TraceRun>, BlokError> {
@@ -819,7 +829,7 @@ mod tests {
     use blok_engine::{TraceQuery, TraceRun, TraceSpan, TraceStore};
     use sqlx::Row;
 
-    use super::{LEFT_OUT_KEY, LEFT_OUT_WINDOW_MS, to_i64};
+    use super::{LEFT_OUT_KEY, LEFT_OUT_WINDOW_MS, Ordering, to_i64};
     use crate::SqlStore;
 
     fn span(run_id: &str, id: &str) -> TraceSpan {
@@ -1006,16 +1016,24 @@ mod tests {
     async fn counts_the_database_refused_wait_for_the_next_write() {
         let store = SqlStore::in_memory_sqlite().await.unwrap();
         store.keep_plain_runs(1);
-        for id in ["one", "two", "three"] {
+        let save = async |id| {
             let run = plain(id, 5_000);
             store.save_whole_run(run, Vec::new()).await.unwrap();
-        }
+        };
+        // The one kept schedules a write, which this one leaves nothing to.
+        save("one").await;
+        store.flush().await.unwrap();
+        save("two").await;
+        save("three").await;
         let rename = async |sql: &'static str| {
             let mut conn = store.conn().await.unwrap();
             sqlx::query(sql).execute(&mut *conn).await.unwrap();
         };
         rename("ALTER TABLE blok_counters RENAME TO away").await;
+        store.traces.left_out_at_ms.store(0, Ordering::Relaxed);
+        store.write_traces_behind().await;
         assert!(store.flush().await.is_err());
+        // Neither failure is left for the first write that works.
         rename("ALTER TABLE away RENAME TO blok_counters").await;
         assert_eq!(left_out(&store, "workflows/read@1").await[0].1, 2);
     }

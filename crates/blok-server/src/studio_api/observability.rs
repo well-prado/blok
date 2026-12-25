@@ -24,6 +24,9 @@ use crate::studio_api::StudioState;
 const LOG_LIMIT: usize = 200;
 /// The most lines one log search returns.
 const LOG_MAX: usize = 5_000;
+/// The values of `by` a log count answers with when not told, and at most.
+const GROUPS: usize = 20;
+const GROUPS_MAX: usize = 100;
 /// How long a silence without `endsAt` lasts.
 const SILENCE_MS: i64 = 2 * 3_600_000;
 
@@ -57,9 +60,24 @@ pub struct LogSearch {
     pub limit: usize,
 }
 
-/// Searches the app's own logs, newest line first; blocking, as [`MetricsBackend`].
+/// What `/logs/count` was asked for: the lines of a search (its `limit` is the values of `by`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LogCount {
+    pub search: LogSearch,
+    /// The field or label to group by.
+    pub by: Option<String>,
+    /// The field or label to add up instead of counting.
+    pub sum: Option<String>,
+    /// One point per step; `None`: one value for the whole time.
+    pub step_ms: Option<i64>,
+}
+
+/// Reads the app's own logs; blocking, as [`MetricsBackend`].
 pub trait LogsBackend: Send + Sync {
+    /// The lines found, newest first.
     fn search(&self, search: &LogSearch) -> Answer;
+    /// How many lines, or the sum of a number in them, in the shapes of [`MetricsBackend`].
+    fn count(&self, count: &LogCount) -> Answer;
     /// Keeps the lines of an OTLP logs request, as [`MetricsBackend::ingest_otlp`].
     fn ingest_otlp(&self, request: &Value) -> Result<Taken, String>;
 }
@@ -88,6 +106,7 @@ pub fn router() -> Router<StudioState> {
         .route("/__blok/api/metrics/query", get(query))
         .route("/__blok/api/metrics/query_range", get(query_range))
         .route("/__blok/api/logs/search", get(search_logs))
+        .route("/__blok/api/logs/count", get(count_logs))
         .route("/__blok/api/alerts", get(list_alerts))
         .route(
             "/__blok/api/alerts/silences",
@@ -182,12 +201,12 @@ async fn query_range(State(state): State<StudioState>, Query(params): Query<Para
     blocking(move || metrics.query_range(&text, start, end, step)).await
 }
 
-fn log_search(params: &Params) -> Result<LogSearch, String> {
+fn log_search(params: &Params, (default, max): (usize, usize)) -> Result<LogSearch, String> {
     let text = |name: &str| params.get(name).filter(|v| !v.is_empty()).cloned();
     let limit = match text("limit") {
-        None => LOG_LIMIT,
+        None => default,
         Some(raw) => match raw.parse::<usize>() {
-            Ok(n) if n > 0 => n.min(LOG_MAX),
+            Ok(n) if n > 0 => n.min(max),
             _ => return Err("invalid parameter \"limit\": expected a whole number".to_owned()),
         },
     };
@@ -212,8 +231,30 @@ async fn search_logs(State(state): State<StudioState>, Query(params): Query<Para
     let Some(logs) = state.observability.logs.clone() else {
         return disabled("logging");
     };
-    match log_search(&params) {
+    match log_search(&params, (LOG_LIMIT, LOG_MAX)) {
         Ok(search) => blocking(move || logs.search(&search)).await,
+        Err(why) => bad_data(&why),
+    }
+}
+
+fn log_count(params: &Params) -> Result<LogCount, String> {
+    let text = |name: &str| params.get(name).filter(|v| !v.is_empty()).cloned();
+    Ok(LogCount {
+        search: log_search(params, (GROUPS, GROUPS_MAX))?,
+        by: text("by"),
+        sum: text("sum"),
+        step_ms: seconds(params, "step")?,
+    })
+}
+
+/// `GET /__blok/api/logs/count`: lines, or the sum of a number in them, by a field or label and
+/// by time step, in the shapes of the metrics queries.
+async fn count_logs(State(state): State<StudioState>, Query(params): Query<Params>) -> Response {
+    let Some(logs) = state.observability.logs.clone() else {
+        return disabled("logging");
+    };
+    match log_count(&params) {
+        Ok(count) => blocking(move || logs.count(&count)).await,
         Err(why) => bad_data(&why),
     }
 }
@@ -357,10 +398,30 @@ mod tests {
             ("start", "10"),
             ("limit", "999999"),
         ]);
-        let search = log_search(&p).unwrap();
+        let search = log_search(&p, (LOG_LIMIT, LOG_MAX)).unwrap();
         assert_eq!(search.levels, ["error", "warn"]);
         assert_eq!(search.start_ms, Some(10_000));
         assert_eq!((search.end_ms, search.limit), (None, LOG_MAX));
-        assert!(log_search(&params(&[("limit", "0")])).is_err());
+        assert!(log_search(&params(&[("limit", "0")]), (1, 1)).is_err());
+    }
+
+    #[test]
+    fn a_log_count_reads_its_group_sum_and_step() {
+        let p = params(&[
+            ("by", "level"),
+            ("sum", "ms"),
+            ("step", "3600"),
+            ("q", "card"),
+        ]);
+        let count = log_count(&p).unwrap();
+        assert_eq!(count.by.as_deref(), Some("level"));
+        assert_eq!(count.sum.as_deref(), Some("ms"));
+        assert_eq!(count.step_ms, Some(3_600_000));
+        assert_eq!(
+            (count.search.text.as_str(), count.search.limit),
+            ("card", GROUPS)
+        );
+        assert_eq!(log_count(&Params::new()).unwrap().step_ms, None);
+        assert!(log_count(&params(&[("step", "1h")])).is_err());
     }
 }

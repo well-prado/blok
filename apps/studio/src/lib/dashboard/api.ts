@@ -3,7 +3,8 @@
  * - `GET /__blok/api/dashboards` and `/__blok/api/dashboards/:name` (blok-server, read-only);
  * - `GET /__blok/api/metrics/query` and `/query_range` (Prometheus HTTP API; 422
  *   `unsupported_query`; 404/503 when no metrics backend runs);
- * - `GET /__blok/api/logs/search` (`{ lines }`; 404/503 when no logs backend runs).
+ * - `GET /__blok/api/logs/search` (`{ lines }`) and `/logs/count` (the shapes of the metrics
+ *   queries); 404/503 when no logs backend runs.
  */
 
 import type { PromData, PromResponse } from "./promSeries";
@@ -88,12 +89,27 @@ export interface LogSearch {
 	limit?: number;
 }
 
-export function searchLogs(params: LogSearch, signal?: AbortSignal): Promise<BackendResult<LogLine[]>> {
+function searchParams(params: LogSearch | LogCount): URLSearchParams {
 	const qs = new URLSearchParams();
 	for (const [k, v] of Object.entries(params)) {
 		if (v !== undefined && v !== "") qs.set(k, String(v));
 	}
-	return getBackend(`/logs/search?${qs}`, (b) => (Array.isArray(b.lines) ? (b.lines as LogLine[]) : []), signal);
+	return qs;
+}
+
+export function searchLogs(params: LogSearch, signal?: AbortSignal): Promise<BackendResult<LogLine[]>> {
+	return getBackend(`/logs/search?${searchParams(params)}`, (b) => (Array.isArray(b.lines) ? (b.lines as LogLine[]) : []), signal);
+}
+
+/** A search counted: per value of `by`, per `step` seconds; `limit` is the number of values. */
+export interface LogCount extends LogSearch {
+	by?: string;
+	sum?: string;
+	step?: number;
+}
+
+export function countLogs(params: LogCount, signal?: AbortSignal): Promise<BackendResult<PromData>> {
+	return getBackend(`/logs/count?${searchParams(params)}`, promData, signal);
 }
 
 export async function fetchDashboardList(): Promise<DashboardSummary[]> {

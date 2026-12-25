@@ -22,6 +22,7 @@ use crate::ir::{
     Branch, Entry, HttpMethod, HttpTrigger, SignatureScheme, Step, Workflow, parse_duration_ms,
     parse_rfc3339_ms, tool_name,
 };
+use crate::response::MaxAge;
 use crate::schema::{JsonSchema, SchemaType, dig_json, json_kind_name, required_paths};
 pub use socket::{unfit_socket_connect, unfit_socket_event};
 
@@ -372,7 +373,7 @@ fn shape_of(result: CheckResult) -> WorkflowShape {
 }
 
 /// The names of a path's `:name` segments.
-fn route_params(path: &str) -> BTreeSet<&str> {
+pub fn route_params(path: &str) -> BTreeSet<&str> {
     ROUTE_PARAM_RE
         .captures_iter(path)
         .filter_map(|c| c.get(1).map(|m| m.as_str()))
@@ -1640,7 +1641,8 @@ impl<'a> WorkflowChecker<'a> {
         cursor.additional_properties = Some(crate::schema::AdditionalProperties::Bool(false));
     }
 
-    /// `${request.ip}` is the caller's address as text (an http route's peer, or the entry a
+    /// `${request.path}` is the path asked for, without its query; `${request.ip}` is the
+    /// caller's address as text (an http route's peer, or the entry a
     /// private-network proxy added to `X-Forwarded-For`), and `${request.rawBody}` the exact
     /// bytes of the body as text (`${request.rawBase64}` in base64): none has fields or is a number.
     fn check_request_text(
@@ -1652,6 +1654,7 @@ impl<'a> WorkflowChecker<'a> {
     ) {
         let (name, what) = match target.get(1).map(String::as_str) {
             Some(name @ "ip") => (name, "the caller's address as text"),
+            Some(name @ "path") => (name, "the path the request asked for as text"),
             Some(name @ "rawBody") => (name, "the exact bytes of the body as text"),
             Some(name @ "rawBase64") => (name, "the exact bytes of the body in base64"),
             _ => return,
@@ -1801,6 +1804,10 @@ impl<'a> WorkflowChecker<'a> {
             }
             self.check_value(&Value::String(value.clone()), None, visible, &at, LOOSE);
         }
+        self.check_cookies(response, visible);
+    }
+
+    fn check_cookies(&mut self, response: &crate::HttpResponse, visible: &Visible) {
         for (name, cookie) in &response.cookies {
             let at = format!("response cookie \"{name}\"");
             if !crate::response::is_token(name) {
@@ -1816,6 +1823,10 @@ impl<'a> WorkflowChecker<'a> {
                 &at,
                 LOOSE,
             );
+            if let Some(MaxAge::From(template)) = &cookie.max_age {
+                let at = format!("{at} maxAge");
+                self.check_value(&Value::String(template.clone()), None, visible, &at, LOOSE);
+            }
         }
     }
 
@@ -1837,11 +1848,13 @@ impl<'a> WorkflowChecker<'a> {
                     .to_owned(),
             );
         }
-        for (kind, map) in [("share", &response.share), ("flash", &response.flash)] {
-            for (name, value) in map {
-                let at = format!("response {kind} \"{name}\"");
-                self.check_value(&Value::String(value.clone()), None, visible, &at, LOOSE);
-            }
+        for (name, value) in &response.share {
+            let at = format!("response share \"{name}\"");
+            self.check_value(&Value::String(value.clone()), None, visible, &at, LOOSE);
+        }
+        for (name, value) in &response.flash {
+            let at = format!("response flash \"{name}\"");
+            self.check_value(value, None, visible, &at, LOOSE);
         }
     }
 
@@ -2270,8 +2283,9 @@ pub fn unfit_channel_rule(shape: &NodeShape) -> Option<String> {
 }
 
 /// Why the input of an `auth.verify` node does not take what the host gives it: the credential
-/// and, when the trigger names some, the `headers` the request may carry.
-fn unfit_input(shape: &NodeShape, headers: &[String]) -> Option<String> {
+/// and, when the trigger asks for them, the caller's `ip` and the `headers` the request may carry.
+fn unfit_input(shape: &NodeShape, verifier: &Verifier) -> Option<String> {
+    let headers = &verifier.headers;
     if let Some(name) = headers.iter().find(|name| !crate::response::is_token(name)) {
         return Some(format!("reads \"{name}\", which is not a header name"));
     }
@@ -2283,6 +2297,9 @@ fn unfit_input(shape: &NodeShape, headers: &[String]) -> Option<String> {
             names.iter().map(text).collect::<BTreeMap<_, _>>()
         };
         let mut given = texts(&["credential".to_owned()]);
+        if verifier.ip {
+            given.insert("ip".to_owned(), JsonSchema::kind("string"));
+        }
         if !all.is_empty() {
             let named = JsonSchema::object(texts(&all), carried).closed();
             given.insert("headers".to_owned(), named);
@@ -2318,7 +2335,7 @@ fn unfit_verifier(shape: &NodeShape, verifier: &Verifier) -> Option<String> {
             "has no connection \"{handle}\" to bind; its contract names what it takes"
         ));
     }
-    if let Some(why) = unfit_input(shape, &verifier.headers) {
+    if let Some(why) = unfit_input(shape, verifier) {
         return Some(why);
     }
     let subject = shape.output.as_ref().is_some_and(|out| {

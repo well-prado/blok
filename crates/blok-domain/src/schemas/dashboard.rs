@@ -77,7 +77,7 @@ fn panel() -> Value {
             "title": string("The panel's title."),
             "type": { "type": "string", "enum": DASHBOARD_PANEL_TYPES, "description": "timeseries: lines over the range; stat, gauge, bar and table: each series' value at the end of the range; logs: a search of the app's logs; runs: the app's latest runs; text: content alone." },
             "description": string("Shown under the title."),
-            "queries": { "type": "array", "items": query(), "description": "PromQL queries of a metric panel; a logs panel's first query is its search text." },
+            "queries": { "type": "array", "items": query(), "description": "PromQL queries of a metric panel; a logs panel's first query, and each query of a panel with the source logs, is a search text." },
             "unit": string("The values' unit, as Grafana names them: short, none, percent, percentunit, ms, s, bytes, reqps, ops."),
             "decimals": { "type": "integer", "minimum": 0, "maximum": 10, "description": "Decimals shown." },
             "min": { "type": "number", "description": "A gauge's lowest value." },
@@ -86,13 +86,17 @@ fn panel() -> Value {
             "thresholds": { "type": "array", "items": threshold(), "description": "Colors by value: a value takes the color of the highest step at or below it." },
             "content": string("A text panel's markdown."),
             "options": closed(
-                "Filters of a logs or runs panel.",
+                "Filters of a logs or runs panel, and what a metric panel draws from the logs.",
                 json!({
+                    "source": { "type": "string", "enum": ["logs"], "description": "logs: a timeseries, stat, gauge, bar or table panel counts the app's log lines instead of querying its metrics; each query's expr is then a search text." },
+                    "by": string("With source logs: one series per value of this field (level, app, environment, replica, source, run_id) or label."),
+                    "sum": string("With source logs: adds up this label's number (durationMs) instead of counting lines."),
+                    "every": string("With source logs: the time each point of a timeseries covers (1h, 5m); by the shown range when absent."),
                     "level": string("Logs: only this level (error, warn, info, debug)."),
                     "app": string("Logs: only this app."),
                     "workflow": string("Runs: only this workflow."),
                     "status": string("Runs: only this status."),
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "Lines or runs shown (50 when absent)." }
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "Lines or runs shown (50 when absent); with source logs, the series shown, most lines first (20 when absent, at most 100)." }
                 }),
                 &[],
             ),
@@ -115,7 +119,7 @@ fn query() -> Value {
     closed(
         "One query.",
         json!({
-            "expr": string("PromQL (the subset the metrics backend answers; anything else shows the backend's unsupported_query error in the panel), or a logs panel's search text."),
+            "expr": string("PromQL (the subset the metrics backend answers; anything else shows the backend's unsupported_query error in the panel), or the search text of a panel that reads the logs."),
             "legend": string("Names each series from its labels: {{workflow}} {{status}}.")
         }),
         &["expr"],

@@ -182,6 +182,8 @@ A program that calls your app has a key, not a session. Write a node that looks 
   `"verify": { "node": "keys/verify@1", "headers": ["x-project"] }`. The node then gets
   `{ "credential": "..", "headers": { "x-project": ".." } }` (lowercase names; one the request does not carry is absent), so
   the subject it returns, and with it `access`, `rateLimit` and `idempotency`, can be the project's.
+- When a key works from some addresses only, add `"ip": true`: the node gets `{ "credential": "..", "ip": "203.0.113.9" }`,
+  the same address `${request.ip}` reads. If the host cannot tell the address, the call answers 503 and the node is not asked.
 - An error of the node answers another status when the route's `errorBody` says so:
   `"errorBody": { "codes": { "project_required": { "status": 400 }, "project_not_found": { "status": 404 } } }`.
 
