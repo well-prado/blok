@@ -542,7 +542,7 @@ pub async fn cmd_dev(
 }
 
 /// `x-blok-deploy` on what the process answers around the app too: `/ready`, `/__blok/freeze`.
-fn named_deploy(router: axum::Router) -> axum::Router {
+pub(super) fn named_deploy(router: axum::Router) -> axum::Router {
     let id = std::env::var("BLOK_DEPLOY_ID").ok();
     blok_server::operator::with_deploy_name(router, id.as_deref())
 }
@@ -587,7 +587,6 @@ pub async fn cmd_serve(
     app.alerting = parts.alerting();
     let crons = served_crons(opts, &app.loaded.borrow().workflows);
     app.router = super::frozen::mount(app.router, &parts.stores.sql, &trace, crons);
-    app.router = named_deploy(app.router);
     let draining = drain_on_signal(readiness);
     let wake = spawn_wake_hints(&parts.stores.sql, opts.memory, draining)?;
     let _listen = wake_listen::start(parts.stores.postgres_dsn.as_deref(), opts.enable_workers);
