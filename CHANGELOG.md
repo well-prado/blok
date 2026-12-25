@@ -39,6 +39,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   workflow called as a step too: only that `fail`'s code reaches the caller (BLOK-351).
 - `blokctl doctor --reuse` counts a node that `blokctl node add` brought as ready-made; it asked the app why the catalog's own node
   existed (BLOK-352).
+- `blokctl check` no longer warns that a route which answers in pieces holds its request open, and names a `stream` as a way out for the
+  ones that do (BLOK-350).
 
 ### Upgrade
 
