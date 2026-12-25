@@ -157,6 +157,7 @@ pub fn first_host(opts: &Bootstrap) -> Result<HostAdd, BlokError> {
         ssh_user,
         ssh_port: opts.ssh_port,
         ssh_key: Some(opts.ssh_key.clone()),
+        no_ssh: false,
         roles: Vec::new(),
         team: None,
     })

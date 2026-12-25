@@ -114,6 +114,7 @@ fn add(key: Option<PathBuf>, roles: &[&str]) -> HostAdd {
         ssh_user: "root".into(),
         ssh_port: 22,
         ssh_key: key,
+        no_ssh: false,
         roles: roles.iter().map(|r| (*r).to_owned()).collect(),
         team: Some("team_1".into()),
     }
@@ -139,6 +140,25 @@ fn the_host_body_has_the_api_shape() -> Result<(), BlokError> {
     );
     assert!(host_body(&add(None, &["router"]), None).is_err());
     Ok(())
+}
+
+#[test]
+fn a_host_without_ssh_prints_what_to_run_on_it() {
+    let host = json!({ "name": "edge-1", "id": "hst_1", "state": "bootstrapping" });
+    let by_hand = added(
+        &json!({ "host": host, "enroll_token": "bke_x", "install_command": "curl .. | sh blok-host.sh" }),
+    );
+    assert!(
+        by_hand.contains("\n\n  curl .. | sh blok-host.sh\n\n"),
+        "{by_hand}"
+    );
+    let older = added(&json!({ "host": host, "enroll_token": "bke_x" }));
+    assert!(
+        older.contains("blokctl agent enroll") && older.contains("bke_x"),
+        "{older}"
+    );
+    let ssh = added(&json!({ "host": host, "enroll_token": null, "install_command": null }));
+    assert!(ssh.contains("over SSH now"), "{ssh}");
 }
 
 #[test]
