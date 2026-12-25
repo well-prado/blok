@@ -101,7 +101,7 @@ pub use runtime::{
     builtin_runtime_catalog, extract_semver_triple, normalize_runtime_id, version_meets_min,
 };
 pub use schema::{
-    JsonSchema, coerce_form_fields, coerce_request, coerce_text_fields, dig_json,
+    JsonSchema, bad_patterns, coerce_form_fields, coerce_request, coerce_text_fields, dig_json,
     format_json_value, normalize_json_in_place, normalize_json_value, required_paths,
     unchecked_keywords, validate_and_apply_defaults, validate_fields,
 };

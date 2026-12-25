@@ -11,6 +11,17 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Changed
+
+- **`blokctl check` names a `pattern` the host cannot use (BLOK-355).** One that does not compile (a look-ahead like `^(?!no)`, a
+  backreference, a mistake) lets every value pass, and nothing said so. The warning, like the one for keywords the host does not check,
+  now also covers the workflows: a route's `body` and `query` and a step's `output`.
+
+### Fixed
+
+- `blokctl test --properties` no longer lists nodes that only read an outside service (`http.read`, `network.read`) as changing state
+  without a property (BLOK-356).
+
 ## [3.0.0-beta.33] — 2026-12-25
 
 One request limit covers many routes, a money route can refuse a form whose amount came empty, and a node can read the query string as it was written.

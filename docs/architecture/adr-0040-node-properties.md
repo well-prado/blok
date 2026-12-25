@@ -79,7 +79,8 @@ against the real handler on many inputs.
 
 6. `blokctl check` (and every command that loads the project) refuses a property whose `holds` or
    `when` does not parse, or two properties with one name. With `--properties`, the report also
-   lists the nodes in `nodes/` that change state (an effect other than `db.read`) and declare no
+   lists the nodes in `nodes/` that change state (an effect that does more than read:
+   not `db.read`, `http.read`, `db.touch`, ...) and declare no
    property. The rule for authors (`AGENTS.md`, `CLAUDE.md`, the `blok-builder` skill): **a node
    that moves money or changes state declares at least one property.**
 

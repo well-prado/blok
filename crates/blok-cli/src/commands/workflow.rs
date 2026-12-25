@@ -73,7 +73,7 @@ pub async fn cmd_check_with(project_dir: &Path, db: Option<&str>) -> Result<Stri
     }
     let note = stale_runs_note(project_dir, &loaded.workflows).await
         + &outside_writes_note(&loaded.workflows)
-        + &crate::project::unchecked_keywords_note(&loaded);
+        + &crate::schema_notes::note(&loaded);
     Ok(format!(
         "Check OK: {} workflow(s) validated against {} contract(s). Schema written to {}.\n{note}{isolation}",
         shapes.len(),
