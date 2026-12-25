@@ -5,7 +5,8 @@
 //! `WireGuard`, nftables, Caddy and a pinned `blokctl` over SSH from frozen templates, and starts
 //! `blokctl agent` with a one-time enrollment token. The CLI only sends the request: the SSH
 //! private key goes in the body (the control plane hands it to a short-lived `ssh-agent`, never
-//! argv or a file) and is never printed.
+//! argv or a file) and is never printed. With `--no-ssh` no key is sent, and the answer's
+//! `install_command` is printed for its owner to run on the machine (CLOUD-438).
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -29,6 +30,7 @@ pub struct HostAdd {
     pub ssh_user: String,
     pub ssh_port: u16,
     pub ssh_key: Option<PathBuf>,
+    pub no_ssh: bool,
     pub roles: Vec<String>,
     pub team: Option<String>,
 }
@@ -97,13 +99,38 @@ pub fn host_body(opts: &HostAdd, ssh_key: Option<&str>) -> Result<Value, BlokErr
     }))
 }
 
-/// Creates the host; the answer is the host as the control plane has it (`state: bootstrapping`),
-/// out of `{ "host": {..}, "enroll_token", .. }`.
-pub async fn add_host(api: &mut Api, opts: &HostAdd) -> Result<Value, BlokError> {
-    let key = ssh_key_text(opts.ssh_key.as_deref())?;
+/// Creates the host: `{ "host": {..}, "enroll_token", "install_command", .. }`.
+async fn create_host(api: &mut Api, opts: &HostAdd) -> Result<Value, BlokError> {
+    let key = if opts.no_ssh {
+        None
+    } else {
+        ssh_key_text(opts.ssh_key.as_deref())?
+    };
     let body = host_body(opts, key.as_deref())?;
-    let mut answer = api.post("/v1/hosts", &body, "add the host").await?;
-    Ok(answer["host"].take())
+    api.post("/v1/hosts", &body, "add the host").await
+}
+
+/// Creates the host; the answer is the host as the control plane has it (`state: bootstrapping`).
+pub async fn add_host(api: &mut Api, opts: &HostAdd) -> Result<Value, BlokError> {
+    Ok(create_host(api, opts).await?["host"].take())
+}
+
+/// What `hosts add` prints. A host sent without a key waits for its owner to run the command; an
+/// older control plane answers only the token, for `blokctl agent enroll`.
+pub fn added(answer: &Value) -> String {
+    let host = &answer["host"];
+    let (name, id, state) = (text(host, "name"), text(host, "id"), text(host, "state"));
+    let next = if let Some(command) = answer["install_command"].as_str() {
+        format!("run this on the machine within 30 minutes (it works once):\n\n  {command}\n\n")
+    } else if let Some(token) = answer["enroll_token"].as_str() {
+        format!(
+            "this control plane has no install command. With blokctl on the machine, give this token\n\
+             on stdin to `blokctl agent enroll` within 30 minutes: {token}\n"
+        )
+    } else {
+        "the control plane installs it over SSH now.\n".to_owned()
+    };
+    format!("Added host {name} ({id}), {state}: {next}Follow it with: blokctl cloud hosts ls\n")
 }
 
 /// The hosts list, from either `[..]` or `{ "hosts": [..] }`.
@@ -158,17 +185,16 @@ fn pretty(v: &Value) -> String {
 /// `blokctl cloud hosts add`.
 pub async fn cmd_hosts_add(opts: &HostAdd, as_json: bool) -> Result<String, BlokError> {
     let mut api = Api::signed_in().await?;
-    let host = add_host(&mut api, opts).await?;
+    let mut answer = create_host(&mut api, opts).await?;
     if as_json {
-        return Ok(pretty(&host));
+        // The host alone, as ever; without SSH also what its owner must run.
+        return Ok(pretty(&if opts.no_ssh {
+            answer
+        } else {
+            answer["host"].take()
+        }));
     }
-    Ok(format!(
-        "Added host {} ({}), {}: the control plane installs it over SSH now.\n\
-         Follow it with: blokctl cloud hosts ls\n",
-        text(&host, "name"),
-        text(&host, "id"),
-        text(&host, "state"),
-    ))
+    Ok(added(&answer))
 }
 
 /// `blokctl cloud hosts ls`.

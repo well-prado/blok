@@ -11,6 +11,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **`blokctl cloud hosts add --no-ssh` (CLOUD-438).** It sends no SSH key and prints one command to paste on the machine, whose SSH then need not
+  be open to the control plane.
+
 ### Fixed
 
 - **A handler's worker is no longer killed with requests in flight in an app that evaluates its own alerts (BLOK-391).** Since
