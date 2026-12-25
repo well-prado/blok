@@ -278,6 +278,33 @@ is queued only if the block commits (see the [queues guide](queues.md)).
   connection, never a driver in a handler
   ([ADR 0032](../architecture/adr-0032-other-databases-through-db-query.md)).
 
+## Functions in Postgres
+
+A query may call a function of your migrations. Postgres before 18 plans the body of a
+`LANGUAGE sql` function again on every call, unless it can put the body in the place of the call
+(inline it). For a function called often this can be most of the database's CPU: moving 22 of them to
+PL/pgSQL took the route that starts an app's jobs from 236 to 618 requests per second. Postgres inlines:
+
+- a function of one value whose body is a single `SELECT` of an expression, with no `FROM` and no
+  subquery;
+- a function that returns a set (`SETOF`, `TABLE`), called in a `FROM`, whose body is one `SELECT`,
+  and which is `STABLE` or `IMMUTABLE` and not `STRICT`.
+
+Neither when it has a `SET` or is `SECURITY DEFINER`, nor when its body does something its
+declaration does not allow, such as an `IMMUTABLE` function that calls a `STABLE` one. Write the
+others in `LANGUAGE plpgsql`, which keeps the plans of its statements for the connection:
+
+```sql
+CREATE OR REPLACE FUNCTION open_total(who text) RETURNS bigint LANGUAGE plpgsql STABLE AS $$
+BEGIN
+  RETURN (SELECT coalesce(sum(cents), 0) FROM orders WHERE customer_id = who AND paid_at IS NULL);
+END $$;
+```
+
+`blokctl check` lists the functions your queries reach that cannot be inlined, under `SQL functions`.
+It reads the text of the migrations, so it does not see the case of the declaration. One called a few
+times a minute can stay as it is.
+
 ## Reference
 
 - [ADR 0020: block SQL on the host database](../architecture/adr-0020-block-sql-on-host-database.md),

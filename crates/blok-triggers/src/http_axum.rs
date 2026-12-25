@@ -1,6 +1,6 @@
 //! Thin Axum HTTP transport adapter delegating 100% of protocol logic to `blok_http::answer`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
@@ -78,8 +78,8 @@ impl Default for AxumHttpConfig {
 
 struct RouteState {
     binding: Arc<HttpBinding>,
-    /// The path's own parameter names, in order: the router may hold the path under another
-    /// route's names (see [`build_http_router`]).
+    /// The path's own parameter names, in order: the router holds them by their place
+    /// (see [`mounted_path`]).
     params: Arc<[String]>,
     engine: Arc<Engine>,
     config: AxumHttpConfig,
@@ -103,31 +103,117 @@ pub fn path_shape(path: &str) -> (String, Vec<String>) {
     (segments.join("/"), names)
 }
 
-/// Builds an `axum::Router` from validated `HttpBinding`s.
-///
-/// The router refuses (panics on) a second path of the same shape with other parameter names, so
-/// such routes, one per method, share the first one's path and each reads its parameters by its
-/// own names.
+/// The path as the router holds it: a parameter goes by its place (`/orders/:p2`), so two routes may
+/// name the one at the same place as they like, and each reads it by its own name.
+fn mounted_path(path: &str) -> String {
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return "/".to_owned();
+    }
+    let segments =
+        trimmed
+            .split('/')
+            .enumerate()
+            .map(|(place, segment)| match segment.find([':', '*']) {
+                Some(at) => format!("{}p{place}", &segment[..=at]),
+                None => segment.to_owned(),
+            });
+    segments.collect::<Vec<_>>().join("/")
+}
+
+/// The paths one route answers: with and without a trailing slash, but under a wildcard, whose
+/// value holds it.
+fn with_slash(path: &str) -> Vec<String> {
+    if path == "/" || path.contains('*') {
+        return vec![path.to_owned()];
+    }
+    vec![path.to_owned(), format!("{path}/")]
+}
+
+/// A route the server cannot take, and whose it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RouteProblem {
+    pub workflow_id: String,
+    /// `duplicate_http_route` or `invalid_http_route`.
+    pub code: &'static str,
+    pub message: String,
+}
+
+/// The first route [`build_http_router`] could not take: one another workflow has, or a path the
+/// router refuses (a wildcard before the end, a parameter where another route has a wildcard).
+/// Ask before building: axum panics on them.
+pub fn check_routes(bindings: &[HttpBinding]) -> Result<(), RouteProblem> {
+    let mut paths = matchit::Router::new();
+    let mut seen = BTreeSet::new();
+    let mut held: BTreeMap<String, String> = BTreeMap::new();
+    for binding in bindings {
+        let own = std::iter::once((binding.method, binding.path.as_str()));
+        let aliases = binding.aliases.iter().map(|(m, path)| (*m, path.as_str()));
+        for (method, path) in own.chain(aliases) {
+            let route = format!("{} {path}", method.as_str());
+            let problem = |code, message| RouteProblem {
+                workflow_id: binding.workflow_id.clone(),
+                code,
+                message,
+            };
+            let mounted = mounted_path(path);
+            if !seen.insert((method.as_str(), mounted.clone())) {
+                return Err(problem(
+                    "duplicate_http_route",
+                    format!(
+                        "Duplicate HTTP route {route} declared by workflow \"{}\".",
+                        binding.workflow_id
+                    ),
+                ));
+            }
+            if held.contains_key(&mounted) {
+                continue;
+            }
+            for path in with_slash(&mounted) {
+                paths.insert(path, ()).map_err(|why| {
+                    let why = refusal(&why, &held);
+                    let id = &binding.workflow_id;
+                    problem(
+                        "invalid_http_route",
+                        format!("Workflow \"{id}\" cannot answer {route}: {why}."),
+                    )
+                })?;
+            }
+            held.insert(mounted, route);
+        }
+    }
+    Ok(())
+}
+
+/// Why the router refuses a path, naming the route it holds as its workflow wrote it.
+fn refusal(why: &matchit::InsertError, held: &BTreeMap<String, String>) -> String {
+    match why {
+        matchit::InsertError::Conflict { with } => {
+            let other = held.get(with.trim_end_matches('/')).unwrap_or(with);
+            format!("{other} takes the same addresses")
+        }
+        matchit::InsertError::InvalidCatchAll => {
+            "a wildcard is the whole last part of a path, like \"/files/*name\"".to_owned()
+        }
+        other => other.to_string(),
+    }
+}
+
+/// Builds an `axum::Router` from `HttpBinding`s [`check_routes`] accepted.
 pub fn build_http_router(
     bindings: Vec<HttpBinding>,
     engine: &Arc<Engine>,
     config: &AxumHttpConfig,
 ) -> Router {
     let mut router = Router::new();
-    let mut registered: HashMap<String, String> = HashMap::new();
     let mut asked: BTreeMap<String, Vec<(HttpMethod, Option<HttpCors>)>> = BTreeMap::new();
     for binding in bindings {
         let binding = Arc::new(binding);
         let own = std::iter::once((binding.method, binding.path.as_str()));
         let aliases = binding.aliases.iter().map(|(m, path)| (*m, path.as_str()));
         for (method, path) in own.chain(aliases) {
-            let trimmed = path.trim_end_matches('/');
-            let clean_path = if trimmed.is_empty() { "/" } else { trimmed };
-            let (shape, params) = path_shape(clean_path);
-            let clean_path = registered
-                .entry(shape)
-                .or_insert_with(|| clean_path.to_owned())
-                .clone();
+            let (_, params) = path_shape(path.trim_end_matches('/'));
+            let clean_path = mounted_path(path);
             let state = Arc::new(RouteState {
                 binding: Arc::clone(&binding),
                 params: params.into(),
@@ -139,7 +225,7 @@ pub fn build_http_router(
                 .entry(clean_path.clone())
                 .or_default()
                 .push((method, cors));
-            router = mount(router, &clean_path, handler(method).with_state(state));
+            router = mount(router, &clean_path, &handler(method).with_state(state));
         }
     }
     for (path, routes) in asked {
@@ -147,7 +233,7 @@ pub fn build_http_router(
             router = mount(
                 router,
                 &path,
-                options(answer_preflight).with_state(routes.into()),
+                &options(answer_preflight).with_state(routes.into()),
             );
         }
     }
@@ -171,14 +257,9 @@ fn handler(method: HttpMethod) -> MethodRouter<Arc<RouteState>> {
     }
 }
 
-/// Adds one route, with and without a trailing slash.
-fn mount(router: Router, path: &str, handler: MethodRouter) -> Router {
-    if path == "/" {
-        return router.route("/", handler);
-    }
-    router
-        .route(path, handler.clone())
-        .route(&format!("{path}/"), handler)
+fn mount(router: Router, path: &str, handler: &MethodRouter) -> Router {
+    let paths = with_slash(path).into_iter();
+    paths.fold(router, |router, path| router.route(&path, handler.clone()))
 }
 
 /// Serves a generated `OpenAPI` 3.1 document at `GET /openapi.json`.

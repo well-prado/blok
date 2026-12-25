@@ -1,6 +1,6 @@
 //! Composition Root uniting `Engine`, `RuntimeManager`, HTTP, `OpenAPI`, MCP, and Studio API.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -23,8 +23,8 @@ use blok_http::{
     validate_auth_bindings, validate_idempotency_bindings,
 };
 use blok_triggers::{
-    AxumHttpConfig, McpConfig, McpServer, SystemBinaryProbe, build_http_router, count_unrouted,
-    mcp_axum_router, path_shape,
+    AxumHttpConfig, McpConfig, McpServer, RouteProblem, SystemBinaryProbe, build_http_router,
+    check_routes, count_unrouted, mcp_axum_router,
 };
 use serde_json::json;
 
@@ -548,7 +548,6 @@ impl BlokServerBuilder {
 
     fn resolve_http_bindings(&self) -> Result<Vec<HttpBinding>, BlokError> {
         let mut bindings = Vec::new();
-        let mut seen = BTreeSet::new();
         let by_id: BTreeMap<&str, &Workflow> = self
             .workflows
             .iter()
@@ -563,28 +562,12 @@ impl BlokServerBuilder {
                     ErrorCategory::Configuration,
                 )
             })? {
-                if is_reserved_path(&binding.path) {
+                let aliases = binding.aliases.iter().map(|(_, path)| path);
+                let mut paths = std::iter::once(&binding.path).chain(aliases);
+                if let Some(path) = paths.find(|path| is_reserved_path(path)) {
                     return Err(BlokError::new(
                         "reserved_http_path",
-                        format!(
-                            "Workflow \"{wf_id}\" cannot bind reserved path \"{}\".",
-                            binding.path
-                        ),
-                        wf_id,
-                        ErrorCategory::Configuration,
-                    ));
-                }
-                let norm_path = {
-                    let t = binding.path.trim_end_matches('/');
-                    if t.is_empty() { "/" } else { t }
-                };
-                if !seen.insert((format!("{:?}", binding.method), path_shape(norm_path).0)) {
-                    return Err(BlokError::new(
-                        "duplicate_http_route",
-                        format!(
-                            "Duplicate HTTP route {:?} \"{}\" declared by workflow \"{wf_id}\".",
-                            binding.method, binding.path
-                        ),
+                        format!("Workflow \"{wf_id}\" cannot bind reserved path \"{path}\"."),
                         wf_id,
                         ErrorCategory::Configuration,
                     ));
@@ -592,6 +575,14 @@ impl BlokServerBuilder {
                 bindings.push(binding.reading_for(&by_id));
             }
         }
+        check_routes(&bindings).map_err(|problem| {
+            let RouteProblem {
+                workflow_id,
+                code,
+                message,
+            } = problem;
+            BlokError::new(code, message, workflow_id, ErrorCategory::Configuration)
+        })?;
         validate_auth_bindings(&bindings, self.authenticator.as_ref()).map_err(|msg| {
             BlokError::new(
                 "missing_authenticator",

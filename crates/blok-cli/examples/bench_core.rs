@@ -91,6 +91,7 @@ async fn main() {
                 lines: None,
                 frames: None,
                 max_body_bytes: None,
+                require_body: false,
                 error_body: None,
                 live: None,
                 stream: None,
