@@ -37,6 +37,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   refused a caller whose value may be null, though the run took it (BLOK-346).
 - `blokctl check` no longer asks a trigger for a status for the errors of a step whose `onError` always ends in a `fail`, in a
   workflow called as a step too: only that `fail`'s code reaches the caller (BLOK-351).
+- `blokctl doctor --reuse` counts a node that `blokctl node add` brought as ready-made; it asked the app why the catalog's own node
+  existed (BLOK-352).
 
 ### Upgrade
 
