@@ -173,7 +173,7 @@ What starts the workflow. A workflow without one runs only as a step of another 
 | `http.aliases[].path` | string |  | The path (the trigger's when absent). It names every :param of the trigger's own path. Pattern: `^/`. |
 | `http.auth` | object |  | Who may call: public (anyone, the default), optional (anyone; ${auth} is null for an anonymous caller) or required (a signed-in caller, else 401). Never read ${auth.*} unless mode is required or optional. |
 | `http.auth.access` | string |  | The rule of blok.json access the caller must pass (ADR 0060). It runs as the workflow's first step, before anything else, and its output reads as ${access.&lt;field&gt;}. In a project with access rules every http route and MCP tool names one. |
-| `http.auth.header` | string |  | The request header auth.verify's credential comes in (x-api-key), for clients that send no Authorization. A request that carries it signs in by it alone; one without it signs in as usual. No run, log or Studio page shows its value. |
+| `http.auth.header` | string |  | The request header auth.verify's credential comes in (x-api-key), for clients that send no Authorization. A request that carries it signs in by it alone; one without it signs in as usual. "authorization" gives the node the whole of it, scheme included, for a client that writes ApiKey &lt;key&gt;. No run, log or Studio page shows its value. |
 | `http.auth.mode` | `"required"` \| `"optional"` \| `"public"` |  | public when absent. |
 | `http.auth.roles` | array of string |  | The caller needs one of these roles, else 403. |
 | `http.auth.scopes` | array of string |  | The caller needs all of these scopes, else 403. |
@@ -241,7 +241,7 @@ What starts the workflow. A workflow without one runs only as a step of another 
 | `mcp` | object |  | Serves the workflow as a tool for agents on POST /mcp; the tool's arguments are ${request.body.*}. |
 | `mcp.auth` | object |  | Who may call: public (anyone, the default), optional (anyone; ${auth} is null for an anonymous caller) or required (a signed-in caller, else 401). Never read ${auth.*} unless mode is required or optional. |
 | `mcp.auth.access` | string |  | The rule of blok.json access the caller must pass (ADR 0060). It runs as the workflow's first step, before anything else, and its output reads as ${access.&lt;field&gt;}. In a project with access rules every http route and MCP tool names one. |
-| `mcp.auth.header` | string |  | The request header auth.verify's credential comes in (x-api-key), for clients that send no Authorization. A request that carries it signs in by it alone; one without it signs in as usual. No run, log or Studio page shows its value. |
+| `mcp.auth.header` | string |  | The request header auth.verify's credential comes in (x-api-key), for clients that send no Authorization. A request that carries it signs in by it alone; one without it signs in as usual. "authorization" gives the node the whole of it, scheme included, for a client that writes ApiKey &lt;key&gt;. No run, log or Studio page shows its value. |
 | `mcp.auth.mode` | `"required"` \| `"optional"` \| `"public"` |  | public when absent. |
 | `mcp.auth.roles` | array of string |  | The caller needs one of these roles, else 403. |
 | `mcp.auth.scopes` | array of string |  | The caller needs all of these scopes, else 403. |

@@ -23,6 +23,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **A Socket.IO client may sign in with a token in its `query`, checked with a secret (BLOK-365).** `realtime.socketio` namespaces take
   `"query": ["token"]`, which gives the `connect` node those parameters as `query`, and `"connect": { "node", "connect" }`, which binds the
   node's connections as `auth.verify` does.
+- **`auth.verify` may read a scheme that is not Bearer (BLOK-366).** `"header": "authorization"` gives the node the whole header, for a
+  client that writes `Authorization: ApiKey <key>`; `blokctl check` refused it.
 
 ## [3.0.0-beta.34] — 2026-12-25
 

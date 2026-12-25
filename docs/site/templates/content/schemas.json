@@ -2622,7 +2622,7 @@
                       "type": "string"
                     },
                     "header": {
-                      "description": "The request header auth.verify's credential comes in (x-api-key), for clients that send no Authorization. A request that carries it signs in by it alone; one without it signs in as usual. No run, log or Studio page shows its value.",
+                      "description": "The request header auth.verify's credential comes in (x-api-key), for clients that send no Authorization. A request that carries it signs in by it alone; one without it signs in as usual. \"authorization\" gives the node the whole of it, scheme included, for a client that writes ApiKey <key>. No run, log or Studio page shows its value.",
                       "type": "string"
                     },
                     "mode": {
@@ -3089,7 +3089,7 @@
                       "type": "string"
                     },
                     "header": {
-                      "description": "The request header auth.verify's credential comes in (x-api-key), for clients that send no Authorization. A request that carries it signs in by it alone; one without it signs in as usual. No run, log or Studio page shows its value.",
+                      "description": "The request header auth.verify's credential comes in (x-api-key), for clients that send no Authorization. A request that carries it signs in by it alone; one without it signs in as usual. \"authorization\" gives the node the whole of it, scheme included, for a client that writes ApiKey <key>. No run, log or Studio page shows its value.",
                       "type": "string"
                     },
                     "mode": {

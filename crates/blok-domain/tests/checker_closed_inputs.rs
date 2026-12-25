@@ -234,10 +234,11 @@ fn a_credential_header_is_checked_by_a_node_and_is_a_header_name() {
     let header =
         |name: &str| found(json!({ "mode": "required", "verify": "k/verify@1", "header": name }));
     assert_eq!(header("X-Api-Key"), Vec::<String>::new());
+    // BLOK-366: the whole of it, for a scheme that is not Bearer.
+    assert_eq!(header("Authorization"), Vec::<String>::new());
     for (name, why) in [
         ("", "is not a header name"),
         ("x api key", "is not a header name"),
-        ("Authorization", "is read already"),
         ("cookie", "is read already"),
     ] {
         let problems = header(name);
