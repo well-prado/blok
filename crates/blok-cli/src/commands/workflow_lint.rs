@@ -252,7 +252,8 @@ mod tests {
                 "lines": { "run": "workflows/orders/items@1" } } },
             "result": "${request.body.lines}"
         });
-        assert!(codes(&[wf("orders/import", "/e", &lines)]).is_empty());
+        let import = [wf("orders/import", "/e", &lines)];
+        assert_eq!(codes(&import), Vec::new());
         let found = codes(&[
             ("workflows/orders/list@1".to_owned(), renamed),
             numbered,
