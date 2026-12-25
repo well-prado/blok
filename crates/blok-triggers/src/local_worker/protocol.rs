@@ -3,7 +3,7 @@
 use blok_domain::{BlokError, ErrorCategory, KV_READ};
 use blok_engine::streams_source::{CODE_SOURCE_LOST, SourceMessage};
 use blok_engine::{
-    CODE_KV_INVALID, CODE_KV_NOT_A_NUMBER, CODE_KV_UNAVAILABLE, CODE_SQL_BUSY,
+    CODE_CLIENT_CLOSED, CODE_KV_INVALID, CODE_KV_NOT_A_NUMBER, CODE_KV_UNAVAILABLE, CODE_SQL_BUSY,
     CODE_SQL_EXPECT_FAILED, KV_EFFECT, KvOp, NodeContext, ResolvedConnections, SqlResult,
     SqlStatement,
 };
@@ -64,6 +64,10 @@ pub(super) struct WorkerCtx<'a> {
     /// Where a stream's source left off (`stream.source`, ADR 0061); absent for any other call.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<&'a Value>,
+    /// Whether `ctx.write` is lent to this call (ADR 0071): its bootstrap then puts the function
+    /// here, and a handler tests for it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub write: bool,
     /// Now in unix ms: the bench's fixed instant (`NodeContext::now_ms`), else the host clock.
     /// A handler reads `ctx.now` instead of its language's clock so a test can fix the time.
     pub now: u64,
@@ -84,6 +88,7 @@ impl<'a> WorkerCtx<'a> {
             step_starts: ctx.step_starts,
             traceparent: ctx.traceparent.as_deref(),
             cursor: ctx.source.as_ref().map(|feed| &feed.cursor),
+            write: ctx.write.is_some(),
             now: ctx.now_ms.unwrap_or_else(host_now_ms),
         }
     }
@@ -158,6 +163,9 @@ pub(super) struct WorkerResponse {
     #[serde(default)]
     pub messages: Vec<SourceMessage>,
     pub cursor: Option<Value>,
+    /// A `write` call's piece of the answer (ADR 0071).
+    #[serde(default)]
+    pub chunk: Value,
     /// In the probe's answer: `"calls"` when the worker takes more requests only at their calls.
     pub yields: Option<String>,
 }
@@ -400,6 +408,9 @@ pub(super) async fn answer_call(frame: &WorkerResponse, ctx: &NodeContext, id: u
     if frame.call.as_deref() == Some("deliver") {
         return answer_deliver(frame, ctx, id).await;
     }
+    if frame.call.as_deref() == Some("write") {
+        return answer_write(frame, ctx, id).await;
+    }
     if frame.call.as_deref() != Some("sql") {
         let call = frame.call.as_deref().unwrap_or_default();
         let message = format!("The Blok host has no \"{call}\" call.");
@@ -491,6 +502,29 @@ async fn answer_deliver(frame: &WorkerResponse, ctx: &NodeContext, id: u64) -> C
         }
         Err(err) if err.retryable => CallReply::refused(id, CODE_SQL_BUSY, err.message),
         Err(err) => CallReply::refused(id, "deliver_failed", err.message),
+    }
+}
+
+/// Answers a `write` call once there is room for the next piece, so a handler that awaits it goes
+/// at its caller's pace.
+async fn answer_write(frame: &WorkerResponse, ctx: &NodeContext, id: u64) -> CallReply {
+    let Some(writer) = &ctx.write else {
+        let message = format!(
+            "Nobody listens to the pieces of {}: call ctx.write only when it is there, and declare \"writes\" in the contract.",
+            ctx.contract.id
+        );
+        return CallReply::refused(id, "capability_denied", message);
+    };
+    match writer.write(frame.chunk.clone()).await {
+        Ok(()) => CallReply::Kv {
+            id,
+            ok: true,
+            value: Value::Null,
+        },
+        Err(err) if err.code == CODE_CLIENT_CLOSED => {
+            CallReply::refused(id, CODE_CLIENT_CLOSED, err.message)
+        }
+        Err(err) => CallReply::refused(id, "invalid_output", err.message),
     }
 }
 

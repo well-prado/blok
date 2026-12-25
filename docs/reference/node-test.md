@@ -28,6 +28,7 @@ A node's own tests, beside its contract: blokctl test calls the node in its lang
 | `cases[].expect.sql[].params` | array |  | Its parameters, in order. |
 | `cases[].expect.sql[].rows` | array | yes | The rows, in order, each matched as a subset (a row may hold more columns). |
 | `cases[].expect.sql[].sql` | string | yes | The query. |
+| `cases[].expect.written` | array |  | The pieces the node handed ctx.write while it worked, in order, each matched as a subset ([] for none). Only a case with it has a caller that listens; in any other ctx.write is not there. |
 | `cases[].input` | any |  | The node's input. |
 | `cases[].name` | string | yes | The case's name, shown when it fails. |
 | `cases[].now` | string |  | Replaces the file's now for this case. |

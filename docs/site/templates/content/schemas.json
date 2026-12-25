@@ -1258,6 +1258,10 @@
             }
           },
           "type": "object"
+        },
+        "writes": {
+          "description": "One piece the node hands ctx.write while it works (a model's text as it comes; ADR 0071). ctx.write is there only while a caller listens, so the handler tests for it and returns its whole output either way. JavaScript, TypeScript and Python handlers. A JSON Schema: BLOK reads type, properties, required, items, enum, additionalProperties, anyOf, oneOf, allOf, description, default, format, pattern, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems and maxItems, and a $ref to a file under the project's schemas/ folder.",
+          "type": "object"
         }
       },
       "required": [
@@ -1877,6 +1881,10 @@
                       "type": "object"
                     },
                     "type": "array"
+                  },
+                  "written": {
+                    "description": "The pieces the node handed ctx.write while it worked, in order, each matched as a subset ([] for none). Only a case with it has a caller that listens; in any other ctx.write is not there.",
+                    "type": "array"
                   }
                 },
                 "type": "object"
@@ -2389,7 +2397,7 @@
             },
             "onError": {
               "$ref": "#/$defs/entries",
-              "description": "Entries that run once the step failed for good (after its last retry), before the run fails with the same error. They read ${error.code}, ${error.message}, ${error.node}, ${error.retryAfterMs} (how long the service asked to wait, else null) and ${error.details} (what the node said besides, else null: http/request@1 gives the { status, body } it was answered)."
+              "description": "Entries that run once the step failed for good (after its last retry), before the run fails with the same error, or with the error of a fail entry among them. They read ${error.code}, ${error.message}, ${error.node}, ${error.retryAfterMs} (how long the service asked to wait, else null) and ${error.details} (what the node said besides, else null: http/request@1 gives the { status, body } it was answered)."
             },
             "output": {
               "description": "What the node returns at this step, narrower than its contract (a query's rows): later steps are checked against it, and the output is validated against it. A JSON Schema: BLOK reads type, properties, required, items, enum, additionalProperties, anyOf, oneOf, allOf, description, default, format, pattern, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems and maxItems, and a $ref to a file under the project's schemas/ folder.",
@@ -2429,6 +2437,28 @@
                 "type": "object"
               },
               "description": "The node's connection handle to a secret kept in a row, one per customer (ADR 0068). The host opens it right before the call, over the fields connect binds, and the run never holds it.",
+              "type": "object"
+            },
+            "stream": {
+              "additionalProperties": false,
+              "description": "Sends each piece the step's node writes (ctx.write; its contract has writes) to the caller of a route with stream, as it comes (ADR 0071). On a step that runs a workflow, the pieces are the events its own steps send. Templates read what the step reads, and ${chunk}.",
+              "properties": {
+                "data": {
+                  "description": "The event's data, any JSON with ${} templates (${chunk.text}); the piece itself when absent."
+                },
+                "event": {
+                  "description": "The event's name (delta).",
+                  "type": "string"
+                },
+                "id": {
+                  "description": "The event's id.",
+                  "type": "string"
+                },
+                "if": {
+                  "description": "Sends only the pieces this holds for (${chunk.text} != null).",
+                  "type": "string"
+                }
+              },
               "type": "object"
             },
             "undo": {
@@ -2869,7 +2899,7 @@
                       "type": "string"
                     },
                     "on": {
-                      "description": "The channels that make it look again, templates over request and auth: [\"run:${request.params.id}\"]. realtime/publish@1, ctx.kv.publish and the realtime API speak on them; what they send is not passed on, only that something happened.",
+                      "description": "The channels that make it look again, templates over request, auth and the output of the route's access rule: [\"run:${request.params.id}\"], [\"env:${access.id}\"]. realtime/publish@1, ctx.kv.publish and the realtime API speak on them; what they send is not passed on, only that something happened.",
                       "items": {
                         "type": "string"
                       },
@@ -2988,6 +3018,20 @@
                   "maximum": 599,
                   "minimum": 100,
                   "type": "integer"
+                },
+                "stream": {
+                  "additionalProperties": false,
+                  "description": "Sends the pieces its steps' nodes write while they work, as they come (ADR 0071): each step with a stream says what goes out. Then the result, { events: [{ data, id?, event? }] }, ends it. An error before the first piece is an ordinary answer; after it, an event named error.",
+                  "properties": {
+                    "as": {
+                      "description": "sse (text/event-stream, when absent) or ndjson (each event's data on a line).",
+                      "enum": [
+                        "sse",
+                        "ndjson"
+                      ]
+                    }
+                  },
+                  "type": "object"
                 }
               },
               "required": [

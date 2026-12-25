@@ -87,6 +87,11 @@ pub struct NodeContract {
     /// node folder can be copied into another project with exactly what it lists.
     #[serde(default, skip_serializing_if = "NodeUses::is_empty")]
     pub uses: NodeUses,
+    /// The shape of one piece the node hands `ctx.write` while it works (ADR 0071): a model's text
+    /// as it comes. The host lends `ctx.write` only to a node that declares it, and only while a
+    /// caller listens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub writes: Option<JsonSchema>,
     /// Claims about every call (ADR 0040), checked by `blokctl test --properties` against
     /// generated inputs: `{ "name", "holds": "sum(output.parts[*]) == input.total" }`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -227,6 +232,7 @@ impl NodeContract {
             connections: BTreeMap::new(),
             capability_manifest: None,
             uses: NodeUses::default(),
+            writes: None,
             properties: Vec::new(),
             proof: None,
         }

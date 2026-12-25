@@ -114,7 +114,8 @@ fn expectation() -> Value {
             "output": { "description": "The output, matched as a subset: objects may hold more keys; arrays and scalars must be equal." },
             "error": string("A code the contract declares: the call must fail with it."),
             "sql": { "type": "array", "items": check, "description": "Queries run after the case." },
-            "delivered": { "type": "array", "description": "What a stream's source handed to ctx.deliver, in order, each message matched as a subset." }
+            "delivered": { "type": "array", "description": "What a stream's source handed to ctx.deliver, in order, each message matched as a subset." },
+            "written": { "type": "array", "description": "The pieces the node handed ctx.write while it worked, in order, each matched as a subset ([] for none). Only a case with it has a caller that listens; in any other ctx.write is not there." }
         }),
         &[],
     )

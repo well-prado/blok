@@ -27,6 +27,7 @@ use blok_triggers::{
     CronJob, CronScheduler, CronTickOutcome, PolyglotWorkers, QueueJobOutcome, QueueWorker,
     SystemBinaryProbe,
 };
+use tokio::sync::watch;
 
 use crate::commands::dev_generation::{Generation, Settings};
 use crate::commands::dev_reload::{self, DevReloader};
@@ -145,11 +146,35 @@ pub(crate) struct BuiltServerBundle {
     pub polyglot: Option<Arc<PolyglotWorkers>>,
 }
 
+/// The engine served now and its workflows.
+#[derive(Clone)]
+pub struct Loaded {
+    pub engine: Arc<Engine>,
+    pub workflows: Arc<Vec<(String, Workflow)>>,
+}
+
+impl std::fmt::Debug for Loaded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Loaded")
+            .field("workflows", &self.workflows.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl From<&Generation> for Loaded {
+    fn from(generation: &Generation) -> Self {
+        Self {
+            engine: Arc::clone(&generation.engine),
+            workflows: Arc::new(generation.workflows.clone()),
+        }
+    }
+}
+
 /// What [`run_http_server`] serves: the router, plus what the background workers run on.
 pub(crate) struct ServeApp {
     pub router: Router,
-    pub engine: Arc<Engine>,
-    pub workflows: Vec<(String, Workflow)>,
+    /// What the background workers run; `dev` sends the next one on each engine reload.
+    pub loaded: watch::Receiver<Loaded>,
     pub dispatch: Arc<dyn DispatchStore>,
     pub leases: Arc<dyn ConcurrencyLeaseStore>,
     /// Where each cron keeps the last tick it handled.
@@ -159,7 +184,7 @@ pub(crate) struct ServeApp {
     /// The rules BLOK evaluates (`obs add alerting --backend blok`).
     pub alerting: Option<Alerting>,
     /// Turns true once the edge in front has drained: the app takes its requests until then.
-    pub front_drained: Option<tokio::sync::watch::Receiver<bool>>,
+    pub front_drained: Option<watch::Receiver<bool>>,
     /// The realtime rooms, closed when the server stops: it would wait for their streams.
     pub realtime: Arc<RealtimeHub>,
 }
@@ -169,8 +194,7 @@ impl From<BuiltServerBundle> for ServeApp {
         Self {
             realtime: Arc::clone(bundle.server.realtime_hub()),
             router: bundle.server.into_router(),
-            engine: bundle.generation.engine,
-            workflows: bundle.generation.workflows,
+            loaded: watch::channel(Loaded::from(&bundle.generation)).1,
             dispatch: bundle.dispatch,
             leases: bundle.leases,
             marks: bundle.marks,
@@ -426,8 +450,6 @@ pub struct DevOptions {
     /// Node.js, Bun and Python workers in a microVM (ADR 0026).
     pub vm: bool,
     /// Queue, cron and durable-retry workers, as `serve --workers`.
-    // shortcut: they keep the engine dev booted with (a reload swaps only the router); restart dev
-    // after editing a queue or cron workflow, until the reloader restarts them too.
     pub workers: bool,
 }
 
@@ -557,7 +579,7 @@ pub async fn cmd_serve(
     let readiness = parts.obs.readiness();
     app.router = Observability::mount(app.router, readiness.clone());
     app.alerting = parts.alerting();
-    let crons = served_crons(opts, &app.workflows);
+    let crons = served_crons(opts, &app.loaded.borrow().workflows);
     app.router = super::frozen::mount(app.router, &parts.stores.sql, &trace, crons);
     let draining = drain_on_signal(readiness);
     let wake = spawn_wake_hints(&parts.stores.sql, opts.memory, draining)?;
@@ -626,13 +648,13 @@ fn serve_parts(
 struct Front {
     /// Where the app listens instead of `--host` and `--port`, which the edge took.
     app: Option<std::net::SocketAddr>,
-    drained: tokio::sync::watch::Receiver<bool>,
+    drained: watch::Receiver<bool>,
     task: tokio::task::JoinHandle<()>,
 }
 
 /// On the stop signal the edge stops accepting and drains; the app serves until it has.
 fn stop_edge_on_signal(edge: super::edge::ServeEdge) -> Front {
-    let (tx, drained) = tokio::sync::watch::channel(false);
+    let (tx, drained) = watch::channel(false);
     Front {
         app: edge.app,
         drained,
@@ -657,8 +679,8 @@ async fn finish_edge(edge: Option<Front>, clean: bool) {
 
 /// `/ready` answers 503 from the first SIGTERM while in-flight requests finish; the receiver
 /// turns true then too.
-fn drain_on_signal(readiness: Readiness) -> tokio::sync::watch::Receiver<bool> {
-    let (tx, rx) = tokio::sync::watch::channel(false);
+fn drain_on_signal(readiness: Readiness) -> watch::Receiver<bool> {
+    let (tx, rx) = watch::channel(false);
     tokio::spawn(async move {
         shutdown_signal().await;
         readiness.drain();
@@ -677,7 +699,7 @@ type WakeTask = (
 fn spawn_wake_hints(
     sql: &Arc<SqlStore>,
     memory: bool,
-    draining: tokio::sync::watch::Receiver<bool>,
+    draining: watch::Receiver<bool>,
 ) -> Result<Option<WakeTask>, BlokError> {
     let Some(target) = super::wake::WakeTarget::from_env().filter(|_| !memory) else {
         return Ok(None);
@@ -723,7 +745,7 @@ pub fn spawn_background_workers(
     marks: &Arc<dyn StudioMetadataStore>,
     workflows: &[(String, Workflow)],
     (poll_ms, max_runs): (u64, usize),
-    shutdown: tokio::sync::watch::Receiver<bool>,
+    shutdown: watch::Receiver<bool>,
 ) -> tokio::task::JoinHandle<()> {
     let clock = Arc::clone(engine.clock());
     let worker_id = worker_id("blok-worker");
@@ -763,7 +785,7 @@ fn spawn_cron(
     cron: CronScheduler,
     clock: &Arc<dyn Clock>,
     period: Duration,
-    mut shutdown: tokio::sync::watch::Receiver<bool>,
+    mut shutdown: watch::Receiver<bool>,
 ) -> tokio::task::JoinHandle<()> {
     let clock = Arc::clone(clock);
     tokio::spawn(async move {
@@ -843,7 +865,7 @@ fn spawn_queue(
     worker: QueueWorker,
     limit: usize,
     period: Duration,
-    mut shutdown: tokio::sync::watch::Receiver<bool>,
+    mut shutdown: watch::Receiver<bool>,
 ) -> tokio::task::JoinHandle<()> {
     let slot = QueueSlot {
         worker: Arc::new(worker),
@@ -887,7 +909,7 @@ struct QueueSlot {
     /// Jobs may be waiting, so a slot that ends one claims the next. Only a hint: the queue's loop
     /// claims again after a slot stops.
     backlog: Arc<AtomicBool>,
-    shutdown: tokio::sync::watch::Receiver<bool>,
+    shutdown: watch::Receiver<bool>,
 }
 
 impl QueueSlot {
@@ -950,7 +972,7 @@ fn spawn_run_claimer(
     engine: Arc<Engine>,
     max_runs: usize,
     period: Duration,
-    mut shutdown: tokio::sync::watch::Receiver<bool>,
+    mut shutdown: watch::Receiver<bool>,
 ) -> tokio::task::JoinHandle<()> {
     let mut wake = blok_engine::wakeups().runs();
     tokio::spawn(async move {
@@ -1104,20 +1126,28 @@ async fn run_http_server(
             ErrorCategory::Configuration,
         )
     })?;
-    let engine = Arc::clone(&app.engine);
-    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-    let (alerts_line, alert_handle) = start_alerts(&mut app, workers_enabled, &shutdown_rx)?;
-    let mut workers = Vec::new();
-    if workers_enabled {
-        workers = spawn_workers(&app, (poll_ms, max_runs), shutdown_rx);
-    }
+    let loaded = app.loaded.clone();
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let first = loaded.borrow().clone();
+    let (alerts_line, alerts) = start_alerts(&mut app, workers_enabled, &shutdown_rx)?;
+    let workers = workers_enabled.then(|| {
+        let host = WorkerHost {
+            dispatch: app.dispatch,
+            leases: app.leases,
+            marks: app.marks,
+            streams: app.streams,
+            live: app.realtime.live_host(),
+            poll: (poll_ms, max_runs),
+        };
+        tokio::spawn(host.run(app.loaded, shutdown_rx))
+    });
 
     let studio_line = studio_enabled.then(|| format!("\n  Studio:  http://{addr}/__blok"));
     let studio_line = studio_line.unwrap_or_default();
     let workers_line = if workers_enabled {
         format!("\n  Workers: enabled (poll every {poll_ms}ms, up to {max_runs} runs at once)")
     } else {
-        idle_workers_line(&app.workflows)
+        idle_workers_line(&first.workflows)
     };
     eprintln!(
         "Blok 3 server ({mode}) listening on http://{addr}\n  Store:   {store_label}{studio_line}{workers_line}{alerts_line}\n  Health:  http://{addr}/health\n  OpenAPI: http://{addr}/openapi.json\n  MCP:     http://{addr}/mcp\n  Live:    ws://{addr}/__blok/realtime/ws/:channel (SSE: /__blok/realtime/sse/:channel)"
@@ -1130,7 +1160,7 @@ async fn run_http_server(
     )
     .with_graceful_shutdown(async move {
         shutdown_signal().await;
-        engine.stopping();
+        loaded.borrow().engine.stopping();
         let _ = shutdown_tx.send(true);
         app.realtime.close();
         wait_drained(app.front_drained).await;
@@ -1138,46 +1168,92 @@ async fn run_http_server(
     .await
     .map_err(|e| BlokError::unexpected(format!("server exited: {e}"), "cli.serve"))?;
 
-    for handle in workers.into_iter().chain(alert_handle) {
+    for handle in workers.into_iter().chain(alerts) {
         let _ = handle.await;
     }
     Ok(format!("Blok 3 server ({mode}) stopped gracefully.\n"))
 }
 
-/// Starts what `--workers` runs: queues, crons and durable runs, streams, and channel triggers.
-/// Each handle ends once its work in flight did, after `shutdown`.
-fn spawn_workers(
-    app: &ServeApp,
-    (poll_ms, max_runs): (u64, usize),
-    shutdown: tokio::sync::watch::Receiver<bool>,
-) -> Vec<tokio::task::JoinHandle<()>> {
-    let mut handles = vec![super::stream_workers::spawn_stream_workers(
-        &app.engine,
-        Arc::clone(&app.streams),
-        &app.workflows,
-        poll_ms,
-        shutdown.clone(),
-    )];
-    if background_starts() {
-        handles.push(super::channel_workers::spawn_channel_workers(
-            &app.engine,
-            &app.leases,
-            &app.realtime.live_host(),
-            &app.workflows,
-            &worker_id("blok-channel"),
-            &shutdown,
+/// What `--workers` runs beside the engine: queues, crons and durable runs, streams, and channel
+/// triggers.
+struct WorkerHost {
+    dispatch: Arc<dyn DispatchStore>,
+    leases: Arc<dyn ConcurrencyLeaseStore>,
+    marks: Arc<dyn StudioMetadataStore>,
+    streams: Arc<dyn SqlGateway>,
+    live: Arc<dyn blok_http::live::LiveHost>,
+    poll: (u64, usize),
+}
+
+/// The workers of one engine. Each task ends once its work in flight did, after `stop`.
+struct WorkerSet {
+    stop: watch::Sender<bool>,
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+}
+
+impl WorkerHost {
+    fn start(&self, loaded: &Loaded) -> WorkerSet {
+        let (engine, workflows) = (&loaded.engine, &loaded.workflows);
+        let (stop, stopped) = watch::channel(false);
+        let mut tasks = vec![super::stream_workers::spawn_stream_workers(
+            engine,
+            Arc::clone(&self.streams),
+            workflows,
+            self.poll.0,
+            stopped.clone(),
+        )];
+        if background_starts() {
+            tasks.push(super::channel_workers::spawn_channel_workers(
+                engine,
+                &self.leases,
+                &self.live,
+                workflows,
+                &worker_id("blok-channel"),
+                &stopped,
+            ));
+        }
+        tasks.push(spawn_background_workers(
+            Arc::clone(engine),
+            &self.dispatch,
+            &self.leases,
+            &self.marks,
+            workflows,
+            self.poll,
+            stopped,
         ));
+        WorkerSet { stop, tasks }
     }
-    handles.push(spawn_background_workers(
-        Arc::clone(&app.engine),
-        &app.dispatch,
-        &app.leases,
-        &app.marks,
-        &app.workflows,
-        (poll_ms, max_runs),
-        shutdown,
-    ));
-    handles
+
+    /// Keeps the workers on the engine served now, until `shutdown`: a reload starts new ones and
+    /// stops the old, which take nothing more and finish what they run on the version it started
+    /// with. Ends once every one of them did.
+    async fn run(self, mut loaded: watch::Receiver<Loaded>, mut shutdown: watch::Receiver<bool>) {
+        let first = loaded.borrow_and_update().clone();
+        let mut current = self.start(&first);
+        let mut ending = tokio::task::JoinSet::new();
+        loop {
+            tokio::select! {
+                Ok(()) = loaded.changed() => {},
+                Some(_) = ending.join_next(), if !ending.is_empty() => continue,
+                _ = shutdown.changed() => break,
+            }
+            let next = loaded.borrow_and_update().clone();
+            current.stop.send_replace(true);
+            ending.spawn(current.end());
+            current = self.start(&next);
+        }
+        ending.spawn(current.end());
+        while ending.join_next().await.is_some() {}
+    }
+}
+
+impl WorkerSet {
+    async fn end(self) {
+        self.stop.send_replace(true);
+        for task in self.tasks {
+            let _ = task.await;
+        }
+    }
 }
 
 /// Starts the alert loop with the workers, and the banner's line about it.
@@ -1185,7 +1261,7 @@ fn spawn_workers(
 fn start_alerts(
     app: &mut ServeApp,
     workers_enabled: bool,
-    shutdown: &tokio::sync::watch::Receiver<bool>,
+    shutdown: &watch::Receiver<bool>,
 ) -> Result<(&'static str, Option<tokio::task::JoinHandle<()>>), BlokError> {
     match app.alerting.take() {
         Some(alerting) if workers_enabled => {
@@ -1208,13 +1284,13 @@ fn alert_loop(alerting: Alerting, app: &ServeApp) -> Result<AlertLoop, BlokError
         alerts: alerting.store,
         leases: Arc::clone(&app.leases),
         journal: alerting.journal,
-        engine: Arc::clone(&app.engine),
+        loaded: app.loaded.clone(),
         owner: worker_id("blok-alerts"),
     })
 }
 
 /// Waits until the edge in front has drained, when there is one.
-async fn wait_drained(front: Option<tokio::sync::watch::Receiver<bool>>) {
+async fn wait_drained(front: Option<watch::Receiver<bool>>) {
     if let Some(mut drained) = front {
         let _ = drained.wait_for(|done| *done).await;
     }

@@ -13,6 +13,7 @@ pub mod freeze;
 pub mod kv;
 pub mod layers;
 pub mod nodes;
+pub mod pieces;
 mod plan;
 pub mod ports;
 pub mod queries;
@@ -54,6 +55,7 @@ pub use layers::{
 };
 pub use nodes::contracts as system_contracts;
 pub use nodes::system_node_tests;
+pub use pieces::{CODE_CLIENT_CLOSED, PieceWriter, Pieces, StreamOut};
 pub use plan::RunPlan;
 pub use ports::{
     BlockJournal, CODE_EXTERNAL_SPANS_UNSUPPORTED, CODE_RUN_KEY_BUSY, CODE_RUN_NEVER_ENDED,

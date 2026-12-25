@@ -197,10 +197,10 @@ fn every_stdlib_node_has_a_test_file_and_a_closed_contract() {
     // 6 files, 4 Brazil), stream/append@1 (CLOUD-8) and stream/append-batch@1 (CLOUD-9)
     // and jwt/revoke@1 (BLOK-222), and the nodes of a fair queue (BLOK-270, BLOK-271)
     // and of schedules kept in a table (BLOK-272), and what a live route reads and hears (BLOK-269)
-    // and otlp/decode@1 (BLOK-275).
+    // and otlp/decode@1 (BLOK-275) and answer/write@1 (BLOK-350).
     assert_eq!(
         checked,
-        18 + 13 + 9 + 6 + 11 + 6 + 6 + 4 + 2 + 1 + 7 + 2 + 2 + 1
+        18 + 13 + 9 + 6 + 11 + 6 + 6 + 4 + 2 + 1 + 7 + 2 + 2 + 1 + 1
     );
 }
 

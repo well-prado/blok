@@ -245,6 +245,10 @@
         }
       },
       "type": "object"
+    },
+    "writes": {
+      "description": "One piece the node hands ctx.write while it works (a model's text as it comes; ADR 0071). ctx.write is there only while a caller listens, so the handler tests for it and returns its whole output either way. JavaScript, TypeScript and Python handlers. A JSON Schema: BLOK reads type, properties, required, items, enum, additionalProperties, anyOf, oneOf, allOf, description, default, format, pattern, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems and maxItems, and a $ref to a file under the project's schemas/ folder.",
+      "type": "object"
     }
   },
   "required": [

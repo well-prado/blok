@@ -63,6 +63,7 @@ fn consumer() -> Workflow {
             inputs: OrderedInputs::new(),
             connect: BTreeMap::new(),
             sealed: BTreeMap::new(),
+            stream: None,
             condition: None,
             each: None,
             concurrency: None,

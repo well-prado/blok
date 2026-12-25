@@ -4,7 +4,7 @@
 //! raise (BLOK-144).
 #![allow(clippy::unwrap_used)]
 
-use blok_domain::{NodeContract, NodeShape, Workflow, check_workflow};
+use blok_domain::{NodeContract, NodeShape, Workflow, check_workflow, check_workflows};
 use serde_json::{Value, json};
 
 fn contract(raw: &Value) -> NodeContract {
@@ -13,7 +13,7 @@ fn contract(raw: &Value) -> NodeContract {
 
 /// `t/give@1` answers `{id: string | null, n: integer}`; `t/take@1` needs `{id: string}`;
 /// `t/tz@1` fails with `unknown_timezone` only when given `timezone`.
-fn lookup(id: &str) -> Option<NodeShape> {
+fn node(id: &str) -> Option<NodeContract> {
     let raw = match id {
         "t/give@1" => json!({
             "id": id,
@@ -49,7 +49,11 @@ fn lookup(id: &str) -> Option<NodeShape> {
         }),
         _ => return None,
     };
-    Some(NodeShape::from(&contract(&raw)))
+    Some(contract(&raw))
+}
+
+fn lookup(id: &str) -> Option<NodeShape> {
+    node(id).as_ref().map(NodeShape::from)
 }
 
 fn problems(steps: &Value) -> Vec<String> {
@@ -314,4 +318,84 @@ fn a_step_every_branch_makes_is_read_after_a_block_with_an_else() {
     let list = json!([named("made", "t/list@1")]);
     let mixed = after(&give, Some(&list), "${made.id}");
     assert!(mixed[0].contains("different kinds"), "{mixed:?}");
+}
+
+/// BLOK-346: a workflow whose every read of a value tests it for null takes null, so a step that
+/// calls it may hand over one that may be null.
+#[test]
+fn a_called_workflow_takes_null_where_it_tests_for_it() {
+    let found = |inner: &Value| {
+        let of = |raw: Value| serde_json::from_value::<Workflow>(raw).unwrap();
+        let inside = of(json!({ "name": "inner", "steps": inner, "result": { "ok": true } }));
+        let outside = of(json!({ "name": "outer", "steps": [give(),
+            { "name": "c", "node": "workflows/inner@1", "inputs": { "key": "${g.id}" } }],
+            "result": { "ok": true } }));
+        let both = [
+            ("workflows/inner@1".to_owned(), inside),
+            ("workflows/outer@1".to_owned(), outside),
+        ];
+        let nodes = ["t/give@1", "t/take@1"].map(|id| (id.to_owned(), node(id).unwrap()));
+        check_workflows(&both, &nodes.into()).0
+    };
+    let step = |name: &str, guard: Option<&str>| {
+        let inputs = json!({ "id": "${request.body.key}" });
+        let mut step = json!({ "name": name, "node": "t/take@1", "inputs": inputs });
+        if let Some(guard) = guard {
+            step["if"] = json!(guard);
+        }
+        step
+    };
+    let tested = "${request.body.key} != null";
+    for fine in [
+        json!([step("a", Some(tested))]),
+        json!([
+            step("a", Some(tested)),
+            step("b", Some("${request.body.key} == 'x'"))
+        ]),
+        json!([{ "conditions": [{ "if": tested, "steps": [step("a", None)] }] }]),
+    ] {
+        assert_eq!(found(&fine), [] as [&str; 0], "{fine}");
+    }
+    for fails_on_null in [
+        json!([step("a", None)]),
+        json!([step("a", Some(tested)), step("b", None)]),
+        json!([step("a", Some("${request.body.other} != null"))]),
+        json!([step(
+            "a",
+            Some("${request.body.key} != null || ${request.body.other} == 1")
+        )]),
+    ] {
+        let problems = found(&fails_on_null);
+        assert!(
+            problems.iter().any(|p| p.contains("may be null")),
+            "{fails_on_null}: {problems:?}"
+        );
+    }
+}
+
+#[test]
+fn an_on_error_that_always_fails_leaves_only_its_own_code() {
+    let ending = |on_error: Value| {
+        let inner = json!({ "name": "inner", "steps": [
+            { "name": "at", "node": "t/tz@1", "inputs": {}, "onError": on_error }
+        ] });
+        let outer = json!({ "name": "outer", "result": { "ok": true },
+            "trigger": { "http": { "method": "POST", "path": "/x" } },
+            "steps": [{ "name": "call", "node": "workflows/inner@1", "inputs": {} }] });
+        let set = [("workflows/inner@1", inner), ("workflows/outer@1", outer)]
+            .map(|(id, wf)| (id.to_owned(), serde_json::from_value(wf).unwrap()));
+        let nodes = [("t/tz@1".to_owned(), node("t/tz@1").unwrap())];
+        let said = check_workflows(&set, &nodes.into()).0.join(" | ");
+        ["boom", "swapped", "other"].map(|code| said.contains(&format!("with \"{code}\"")))
+    };
+    let swap = json!({ "fail": "swapped" });
+    assert_eq!(ending(json!([swap])), [false, true, false]);
+    let when = json!({ "fail": "swapped", "if": "${error.code} == \"boom\"" });
+    assert_eq!(ending(json!([when])), [true, true, false]);
+    let either = json!({ "conditions": [
+        { "if": "${error.retryable} == true", "steps": [swap] }, { "else": [{ "fail": "other" }] }
+    ] });
+    assert_eq!(ending(json!([either])), [false, true, true]);
+    let half = json!({ "conditions": [{ "if": "${error.code} == \"x\"", "steps": [swap] }] });
+    assert_eq!(ending(json!([half])), [true, true, false]);
 }

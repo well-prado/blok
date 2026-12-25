@@ -54,6 +54,8 @@ export interface Ctx<Connections = Record<string, Record<string, string>>> {
   connections: Connections;
   sql: Sql;
   kv: Kv;
+  /** Sends a piece of the answer to the caller while the node still works, for a contract with `writes` (ADR 0071). There only while a caller listens: test for it (`await ctx.write?.({ text })`), and return the whole output either way. */
+  write?(chunk: unknown): Promise<void>;
   /** Only for a node with `effects: ["stream.source"]` that a `stream` trigger names as its source: stores the messages in the stream, with the cursor past them, and answers how many were new. Acknowledge them to the broker only after it. */
   deliver(messages: SourceMessage[], cursor?: unknown): Promise<number>;
   /** The cursor of a source's last delivery; null before the first. */

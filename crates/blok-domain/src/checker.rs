@@ -1,6 +1,7 @@
 //! Static workflow and project checker (`PATTERN.md` + Wave 1 Auth, Connections, and Transaction gates).
 
 mod join;
+mod optional;
 mod socket;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -10,6 +11,7 @@ use chrono::DateTime;
 use regex::Regex;
 use serde_json::Value;
 
+use crate::access::{ACCESS_STEP, access_step};
 use crate::contract::{AuthMode, ConnectionRequirement, NodeContract, Verifier};
 use crate::cron::{ScheduleError, next_run, parse_schedule, parse_time_zone};
 use crate::expr::{
@@ -49,6 +51,8 @@ pub struct NodeShape {
     pub error_inputs: BTreeMap<String, Vec<String>>,
     pub effects: Vec<String>,
     pub connections: BTreeMap<String, ConnectionRequirement>,
+    /// One piece the node writes while it works (the contract's `writes`).
+    pub writes: Option<JsonSchema>,
 }
 
 impl From<&NodeContract> for NodeShape {
@@ -60,6 +64,7 @@ impl From<&NodeContract> for NodeShape {
             error_inputs: contract.error_inputs.clone(),
             effects: contract.effects.clone(),
             connections: contract.connections.clone(),
+            writes: contract.writes.clone(),
         }
     }
 }
@@ -76,6 +81,8 @@ pub struct ShapeParts {
     pub output: Option<JsonSchema>,
     pub request: JsonSchema,
     pub errors: Vec<String>,
+    /// A step of it sends its node's pieces (ADR 0071).
+    pub streams: bool,
 }
 
 impl From<ShapeParts> for WorkflowShape {
@@ -99,6 +106,8 @@ pub struct CheckResult {
     pub returns: Option<JsonSchema>,
     pub request: JsonSchema,
     pub errors: Vec<String>,
+    /// A step of it sends its node's pieces (ADR 0071).
+    pub streams: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -144,6 +153,7 @@ pub fn check_workflows(
     check_duplicate_triggers(workflows, &mut problems);
     crate::http_lines::check_targets(workflows, &shapes, &mut problems);
     crate::http_live::check_reads(workflows, &node, &mut problems);
+    crate::http_stream::check_waits(workflows, &mut problems);
     check_called_requests(workflows, &shapes, &mut problems);
     (problems, shapes)
 }
@@ -182,6 +192,7 @@ pub fn recheck_workflows(
     check_duplicate_triggers(workflows, &mut problems);
     crate::http_lines::check_targets(workflows, &shapes, &mut problems);
     crate::http_live::check_reads(workflows, node, &mut problems);
+    crate::http_stream::check_waits(workflows, &mut problems);
     check_called_requests(workflows, &shapes, &mut problems);
     Recheck {
         problems,
@@ -308,6 +319,7 @@ fn check_in_order(
                     error_inputs: BTreeMap::new(),
                     effects: Vec::new(),
                     connections: BTreeMap::new(),
+                    writes: shape.streams.then(JsonSchema::any),
                 }),
                 None => node(target),
             });
@@ -356,6 +368,21 @@ fn check_nesting(workflows: &[(String, Workflow)], problems: &mut Vec<String>) {
     }
 }
 
+/// Whether running `entries` to their end always meets a `fail` of their own.
+fn always_fails(entries: &[Entry]) -> bool {
+    entries.iter().any(|entry| match entry {
+        Entry::Fail(fail) => fail.condition.is_none(),
+        Entry::Transaction(tx) => always_fails(&tx.steps),
+        Entry::Conditions { conditions } => {
+            conditions.iter().any(|b| matches!(b, Branch::Else { .. }))
+                && conditions.iter().all(|branch| match branch {
+                    Branch::If { steps, .. } | Branch::Else { steps } => always_fails(steps),
+                })
+        }
+        Entry::Step(_) | Entry::Wait(_) | Entry::Parallel { .. } => false,
+    })
+}
+
 fn shape_of(result: CheckResult) -> WorkflowShape {
     let body_input = result
         .request
@@ -369,6 +396,7 @@ fn shape_of(result: CheckResult) -> WorkflowShape {
         output: result.returns,
         request: result.request,
         errors: result.errors,
+        streams: result.streams,
     })
 }
 
@@ -519,6 +547,8 @@ struct WorkflowChecker<'a> {
     route_params: BTreeSet<String>,
     names: BTreeSet<String>,
     fails: BTreeMap<String, String>,
+    /// A step sends its node's pieces.
+    streams: bool,
     returns: Option<JsonSchema>,
     /// Steps an `if` may skip, by name, with that `if`: only what runs under the same or a
     /// stronger condition reads one, or an `== null` / `!= null` test, or a key of an object
@@ -535,6 +565,8 @@ struct WorkflowChecker<'a> {
     given_auth: AuthMode,
     /// The route that sign-in is of.
     given_by: Option<String>,
+    /// What of the request may be null, as every read of it tests that first.
+    optional: optional::Optional,
 }
 
 /// What is wrong with `auth.header`.
@@ -576,12 +608,14 @@ impl<'a> WorkflowChecker<'a> {
             names: BTreeSet::new(),
             mixed: BTreeSet::new(),
             fails: BTreeMap::new(),
+            streams: false,
             returns: None,
             guards: BTreeMap::new(),
             context: Vec::new(),
             skip_ok: false,
             given_auth: AuthMode::Public,
             given_by: None,
+            optional: optional::Optional::default(),
         }
     }
 
@@ -597,7 +631,7 @@ impl<'a> WorkflowChecker<'a> {
         let mut visible = Visible::new();
         visible.insert("request".to_owned(), request_visible_schema(self.workflow));
         visible.insert("env".to_owned(), None);
-        self.check_live_templates(&visible);
+        self.check_live_templates(&visible, lookup);
         if self.auth_mode() != AuthMode::Public {
             visible.insert("auth".to_owned(), Some(auth_principal_schema()));
         }
@@ -624,8 +658,12 @@ impl<'a> WorkflowChecker<'a> {
         self.check_stream_source(lookup);
     }
 
-    /// What a live route's channels and first cursor read of the request.
-    fn check_live_templates(&mut self, request: &Visible) {
+    /// What a live route's channels and first cursor read of the request and its access rule.
+    fn check_live_templates<F: Fn(&str) -> Option<NodeShape>>(
+        &mut self,
+        request: &Visible,
+        lookup: &F,
+    ) {
         let http = self.workflow.trigger.as_ref().and_then(|t| t.http.as_ref());
         let Some(live) = http.and_then(|h| h.live.as_ref()) else {
             return;
@@ -633,6 +671,10 @@ impl<'a> WorkflowChecker<'a> {
         let mut visible = request.clone();
         if self.auth_mode() != AuthMode::Public {
             visible.insert("auth".to_owned(), Some(auth_principal_schema()));
+        }
+        if let Some(rule) = access_step(self.workflow) {
+            let output = lookup(&rule.node).and_then(|shape| shape.output);
+            visible.insert(ACCESS_STEP.to_owned(), output);
         }
         for text in live.on.iter().chain(&live.cursor) {
             let text = Value::String(text.clone());
@@ -1000,7 +1042,8 @@ impl<'a> WorkflowChecker<'a> {
                     step.node
                 ));
             }
-            if counts {
+            // An `onError` that always ends in a `fail` answers with that code instead.
+            if counts && !step.on_error.as_deref().is_some_and(always_fails) {
                 self.note_step_errors(&at, step, found);
             }
             if in_tx {
@@ -1019,6 +1062,7 @@ impl<'a> WorkflowChecker<'a> {
         let inside = self.resolve_each_scope(step, visible, certain, &at);
         let given = self.check_step_inputs(step, shape.as_ref(), &inside, certain, &at);
         self.check_sealed_reads(step, &inside, certain, &at);
+        self.check_step_stream(step, shape.as_ref(), &inside, in_tx, &at);
 
         if let Some(on_error) = &step.on_error {
             let mut err_scope = visible.clone();
@@ -1230,6 +1274,48 @@ impl<'a> WorkflowChecker<'a> {
                         required: true,
                     },
                 );
+            }
+        }
+    }
+
+    /// Checks what a step makes of each piece its node writes (ADR 0071).
+    fn check_step_stream(
+        &mut self,
+        step: &Step,
+        shape: Option<&NodeShape>,
+        inside: &Visible,
+        in_tx: bool,
+        at: &str,
+    ) {
+        let Some(stream) = &step.stream else {
+            return;
+        };
+        self.streams = true;
+        if in_tx {
+            self.problems.push(format!(
+                "{at}: a step in a \"transaction\" block cannot \"stream\": a rollback does not take back what the caller got."
+            ));
+        }
+        let writes = shape.and_then(|shape| shape.writes.as_ref());
+        if shape.is_some() && writes.is_none() {
+            self.problems.push(format!(
+                "{at}: has a \"stream\", and \"{}\" sends nothing while it works: a node declares \"writes\" in its contract and calls ctx.write, a workflow has a step with a \"stream\".",
+                step.node
+            ));
+        }
+        let piece = writes.cloned().unwrap_or_else(JsonSchema::any);
+        let mut visible = inside.clone();
+        visible.insert("chunk".to_owned(), Some(piece));
+        if let Some(cond) = &stream.condition {
+            self.check_if(cond, &visible, &format!("{at}, stream if"));
+        }
+        if let Some(data) = &stream.data {
+            self.check_value(data, None, &visible, &format!("{at}, stream data"), LOOSE);
+        }
+        for (name, text) in [("event", &stream.event), ("id", &stream.id)] {
+            if let Some(text) = text {
+                let at = format!("{at}, stream {name}");
+                self.check_value(&Value::String(text.clone()), None, &visible, &at, LOOSE);
             }
         }
     }
@@ -1550,7 +1636,23 @@ impl<'a> WorkflowChecker<'a> {
         }
     }
 
+    /// Notes a read of the request by something that takes `expected`.
     fn note_request(
+        &mut self,
+        target: &[String],
+        expected: Option<&JsonSchema>,
+        need: bool,
+        at: &str,
+    ) {
+        let kinds = expected.and_then(JsonSchema::kinds);
+        if kinds.is_some_and(|kinds| !kinds.contains(&"null")) {
+            self.optional.read(target, &self.context);
+        }
+        self.note_request_shape(target, expected, need, at);
+    }
+
+    /// [`Self::note_request`] by an `==` or `!=`, which takes null too.
+    fn note_request_shape(
         &mut self,
         target: &[String],
         expected: Option<&JsonSchema>,
@@ -1721,17 +1823,23 @@ impl<'a> WorkflowChecker<'a> {
             }
             return;
         };
+        if op.is_ordered() {
+            self.optional.read(&parsed.left, &self.context);
+        }
         let b_shape = match rhs {
             ConditionRhs::Path(path) => {
-                self.note_request(&parsed.left, None, false, at);
-                self.note_request(path, None, false, at);
+                if op.is_ordered() {
+                    self.optional.read(path, &self.context);
+                }
+                self.note_request_shape(&parsed.left, None, false, at);
+                self.note_request_shape(path, None, false, at);
                 self.shape_of_in(path, visible, at, presence)
             }
             ConditionRhs::Value(val) => {
                 let lit = literal_shape(val);
                 // `== null` asks whether the value is there, not what it is: it types nothing.
                 let typed = (!val.is_null()).then_some(&lit);
-                self.note_request(&parsed.left, typed, false, at);
+                self.note_request_shape(&parsed.left, typed, false, at);
                 Some(lit)
             }
         };
@@ -1875,6 +1983,8 @@ impl<'a> WorkflowChecker<'a> {
         self.problems.extend(crate::http_frames::problems(http));
         self.problems
             .extend(crate::http_live::problems(self.workflow, http));
+        self.problems
+            .extend(crate::http_stream::problems(self.workflow, http));
         if let Some(shape) = &http.error_body {
             self.problems.extend(shape.problems());
         }
@@ -2069,12 +2179,14 @@ impl<'a> WorkflowChecker<'a> {
         }
     }
 
-    fn finish(self) -> CheckResult {
+    fn finish(mut self) -> CheckResult {
+        self.optional.apply(&mut self.request);
         CheckResult {
             problems: self.problems,
             returns: self.returns,
             request: self.request,
             errors: self.fails.into_keys().collect(),
+            streams: self.streams,
         }
     }
 }

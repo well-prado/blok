@@ -11,6 +11,42 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **A route sends its answer while a node still writes it (BLOK-350).** The node's contract declares `writes` and its handler calls
+  `await ctx.write?.({ text })` (Python `ctx["write"]`), its step says what goes out (`"stream": { "data": "${chunk.text}" }`), and
+  the trigger's `"stream": { "as": "sse" }` sends it, as `text/event-stream` or NDJSON. A caller that leaves stops the step. The built-in
+  `answer/write@1` sends one piece by itself, and a node's test checks `"expect": { "written": [..] }`
+  ([guide](docs/guides/streamed-answers.md), [ADR 0071](docs/architecture/adr-0071-streamed-answers.md)).
+- **A live route's channel may come from its access rule (BLOK-349).** `"live": { "on": ["env:${access.id}"] }` reads what the
+  rule named in `auth.access` returned, and so may `live.cursor`. The rule's node runs once more before the route listens, so
+  nothing that changes meanwhile is missed.
+
+### Changed
+
+- `blokctl dev --workers` runs an edited queue, cron, stream or channel workflow at once; it kept the old version until a restart. A
+  job in progress finishes on the version it started with (BLOK-348).
+- `blokctl check` warns (`money-guard`) about a number a form may leave empty on every route that requires an `Idempotency-Key`, not
+  only where a node declares `payment` or `money`: a refund may be queued, or sent by a node with effect `http`. It also warns when the
+  number is required but may be null, and no longer when it has a `default` (BLOK-347).
+- The OpenAPI document shows a route's `accept` as its body's content type, and its 415 answer (BLOK-347).
+
+### Fixed
+
+- A workflow called as a step takes null for what each of its reads tests first (`"if": "${request.body.key} != null"`): `blokctl check`
+  refused a caller whose value may be null, though the run took it (BLOK-346).
+- `blokctl check` no longer asks a trigger for a status for the errors of a step whose `onError` always ends in a `fail`, in a
+  workflow called as a step too: only that `fail`'s code reaches the caller (BLOK-351).
+- `blokctl doctor --reuse` counts a node that `blokctl node add` brought as ready-made; it asked the app why the catalog's own node
+  existed (BLOK-352).
+- `blokctl check` no longer warns that a route which answers in pieces holds its request open, and names a `stream` as a way out for the
+  ones that do (BLOK-350).
+
+### Upgrade
+
+- With `"verify": "strict"`, a route that requires an `Idempotency-Key` and has an optional or nullable number in its body needs
+  `"accept": "application/json"`, or the number in `required` and not null, or `money-guard` in `verifyAllow`.
+
 ## [3.0.0-beta.33] — 2026-12-25
 
 One request limit covers many routes, a money route can refuse a form whose amount came empty, and a node can read the query string as it was written.

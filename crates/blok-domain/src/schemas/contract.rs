@@ -60,6 +60,7 @@ fn contract_extras() -> Value {
             }),
             &[],
         ),
+        "writes": user_schema("One piece the node hands ctx.write while it works (a model's text as it comes; ADR 0071). ctx.write is there only while a caller listens, so the handler tests for it and returns its whole output either way. JavaScript, TypeScript and Python handlers."),
         "properties": { "type": "array", "items": property(), "description": "Claims about every call (ADR 0040), checked by blokctl test --properties on generated inputs." },
         "proof": proof(),
         "reuse": closed(

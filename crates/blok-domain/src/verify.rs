@@ -16,8 +16,9 @@
 //!   is not counted.
 //! - `money-guard`: a workflow that moves money (a node with effect `payment` or `money`, here
 //!   or in a workflow it calls) is served by an `http` trigger without `idempotency.required`
-//!   and `rateLimit`, or by an `mcp` trigger that is not `idempotent` (ADR 0028); or its body has
-//!   an optional number while the route takes forms, where an empty one counts as not sent.
+//!   and `rateLimit`, or by an `mcp` trigger that is not `idempotent` (ADR 0028); or such a
+//!   route, or one that requires an `Idempotency-Key`, has a number in its body that an empty
+//!   form input leaves out or makes null, while it takes forms.
 //! - `wait-forever`: a `wait` for an event without `timeout`: that path may never end.
 //! - `blocked-stream`: a `stream` trigger without `maxAttempts`: a record that always fails holds
 //!   every record after it in its partition, for good.
@@ -104,6 +105,7 @@ pub fn verify_workflows(
         walker.walk(&workflow.steps, &Trail::default(), Vec::new());
         findings.extend(walker.finish());
         findings.extend(money_guard(id, workflow, &units));
+        findings.extend(empty_amount(id, workflow, &units));
         findings.extend(blocked_stream(id, workflow));
     }
     findings.sort();
@@ -593,37 +595,60 @@ fn money_guard(id: &str, workflow: &Workflow, units: &Units<'_>) -> Vec<Finding>
         );
         out.push(finding("trigger", message));
     }
-    let numbers = trigger.http.as_ref().map(numbers_a_form_may_drop);
-    if let Some(numbers) = numbers.filter(|names| !names.is_empty()) {
-        let message = format!(
-            "this workflow moves money, and a form that sends {} empty runs as if it had not sent it: \
-             \"this amount\" could become \"all of it\". Set \"accept\": \"application/json\" on the trigger, \
-             or make it required",
-            numbers.join(" or ")
-        );
-        out.push(finding("trigger.http.body", message));
-    }
     out
 }
 
-/// The optional number fields of a route's body, when the route takes forms: an empty input of a
-/// form is no value (`coerce_form_fields`).
+/// A money route where a form's empty input passes as a number that was not sent (BLOK-345). A
+/// route that requires an `Idempotency-Key` is one too, whatever its nodes' effects: it may queue
+/// the refund, or send it with a node that declares `http` (BLOK-347).
+fn empty_amount(id: &str, workflow: &Workflow, units: &Units<'_>) -> Option<Finding> {
+    let http = workflow.trigger.as_ref()?.http.as_ref()?;
+    let keyed = http.idempotency.as_ref().is_some_and(|i| i.required);
+    let mut info = UnitInfo::default();
+    units.collect(&workflow.steps, &mut info);
+    let numbers = numbers_a_form_may_drop(http);
+    if numbers.is_empty() || !(keyed || info.moves_money) {
+        return None;
+    }
+    let why = if info.moves_money {
+        "this workflow moves money"
+    } else {
+        "this route requires an Idempotency-Key, as one that moves money does"
+    };
+    Some(Finding {
+        workflow: id.to_owned(),
+        rule: RULE_MONEY_GUARD,
+        path: "trigger.http.body".to_owned(),
+        message: format!(
+            "{why}, and a form that sends {} empty runs as if it had not sent it: \
+             \"this amount\" could become \"all of it\". Set \"accept\": \"application/json\" on the trigger, \
+             or make it required and not null",
+            numbers.join(" or ")
+        ),
+    })
+}
+
+/// The number fields of a route's body that an empty input of a form leaves without a value
+/// (`coerce_form_fields`: left out, or null where the field takes null), when the route takes
+/// forms. One with a `default` says itself what no value means.
 fn numbers_a_form_may_drop(http: &HttpTrigger) -> Vec<String> {
     let takes_forms = http.accept.as_deref().is_none_or(|kind| kind == "*/*");
     let Some(body) = http.body.as_ref().filter(|_| takes_forms) else {
         return Vec::new();
     };
-    let is_number = |field: &JsonSchema| {
+    let may_drop = |name: &str, field: &JsonSchema| {
         let kinds = field.schema_type.as_ref().map(SchemaType::kinds);
-        kinds.is_some_and(|k| {
-            !k.contains(&"string") && (k.contains(&"integer") || k.contains(&"number"))
-        })
+        let kinds = kinds.unwrap_or_default();
+        let number = kinds.contains(&"integer") || kinds.contains(&"number");
+        let nullable = kinds.contains(&"null");
+        let required = body.required.iter().flatten().any(|r| r == name);
+        // The default fills a field that was left out, never one that is null.
+        let filled = required || field.default.is_some();
+        number && !kinds.contains(&"string") && (nullable || !filled)
     };
     let fields = body.properties.iter().flatten();
     fields
-        .filter(|(name, field)| {
-            is_number(field) && !body.required.iter().flatten().any(|r| r == *name)
-        })
+        .filter(|(name, field)| may_drop(name, field))
         .map(|(name, _)| format!("\"{name}\""))
         .collect()
 }
@@ -791,7 +816,32 @@ mod tests {
         }
         assert_eq!(found(number(), json!(["amount"]), None), NONE);
         assert_eq!(found(number(), json!([]), Some("application/json")), NONE);
+        // An empty input of a field that takes null is null, required or not.
+        let nullable = json!({ "type": ["integer", "null"] });
+        assert_eq!(
+            rules(&found(nullable, json!(["amount"]), None)),
+            [RULE_MONEY_GUARD]
+        );
+        let one = json!({ "type": "integer", "default": 1 });
+        assert_eq!(found(one, json!([]), None), NONE);
         assert_eq!(found(json!({ "type": "string" }), json!([]), None), NONE);
+    }
+
+    /// Hybrid Pay's refund route: its nodes write rows and send with `http`, never `payment`.
+    #[test]
+    fn a_route_that_requires_a_key_is_a_money_route_for_an_empty_amount() {
+        let found = |required: bool| {
+            let mut trigger = guarded();
+            trigger["http"]["idempotency"]["required"] = json!(required);
+            trigger["http"]["body"] = json!({ "type": "object",
+                "properties": { "amount": { "type": "integer" } } });
+            let steps = json!([{ "name": "open", "node": "shop/reserve@1" }]);
+            run(json!({ "name": "refund", "trigger": trigger, "steps": steps }))
+        };
+        let warned = found(true);
+        assert_eq!(rules(&warned), [RULE_MONEY_GUARD]);
+        assert!(warned[0].message.contains("Idempotency-Key"));
+        assert_eq!(found(false), NONE);
     }
 
     #[test]

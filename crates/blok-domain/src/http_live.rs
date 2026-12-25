@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::access::{ACCESS_STEP, access_step};
 use crate::checker::NodeShape;
 use crate::expr::{TemplatePart, parse_template};
 use crate::http_lines::waits;
@@ -37,7 +38,8 @@ pub enum LiveAs {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HttpLive {
-    /// The channels that make the workflow look again (templates over `request` and `auth`).
+    /// The channels that make the workflow look again (templates over `request`, `auth` and
+    /// the `access` rule's output).
     pub on: Vec<String>,
     #[serde(default, rename = "as")]
     pub format: LiveAs,
@@ -96,7 +98,7 @@ pub(crate) fn problems(workflow: &Workflow, http: &HttpTrigger) -> Vec<String> {
             .into_iter()
             .collect();
     };
-    let mut out = template_problems(live);
+    let mut out = template_problems(live, access_step(workflow).is_some());
     out.extend(duration_problems(live));
     if live.on.is_empty() {
         out.push(
@@ -152,8 +154,9 @@ pub(crate) fn problems(workflow: &Workflow, http: &HttpTrigger) -> Vec<String> {
     out
 }
 
-/// A channel's name and the first cursor read the request and the caller, and nothing a step made.
-fn template_problems(live: &HttpLive) -> Vec<String> {
+/// A channel's name and the first cursor read the request, the caller and what the route's access
+/// rule returned, and nothing another step made.
+fn template_problems(live: &HttpLive, access: bool) -> Vec<String> {
     let mut out = Vec::new();
     for name in live.on.iter().filter(|name| name.starts_with("${")) {
         out.push(format!(
@@ -170,11 +173,17 @@ fn template_problems(live: &HttpLive) -> Vec<String> {
             Err(why) => out.push(format!("The trigger's {at} \"{text}\": {why}")),
             Ok(parts) => {
                 for part in parts {
-                    if let TemplatePart::Path(path) = part
-                        && !matches!(path.first().map(String::as_str), Some("request" | "auth"))
-                    {
+                    let TemplatePart::Path(path) = part else {
+                        continue;
+                    };
+                    let known = match path.first().map(String::as_str) {
+                        Some("request" | "auth") => true,
+                        Some(ACCESS_STEP) => access,
+                        _ => false,
+                    };
+                    if !known {
                         out.push(format!(
-                            "The trigger's {at} \"{text}\" reads ${{{}}}. Only the request and auth are known before the workflow runs.",
+                            "The trigger's {at} \"{text}\" reads ${{{}}}. Only the request, auth and the output of the route's access rule are known before the workflow runs.",
                             crate::expr::path_text(&path)
                         ));
                     }
@@ -310,6 +319,21 @@ mod tests {
             "db.read",
         );
         assert!(param.contains("no \":nope\""), "{param}");
+    }
+
+    #[test]
+    fn channels_read_what_the_access_rule_returned() {
+        let live = json!({ "on": ["env:${access.id}"], "cursor": "${access.seen}" });
+        let ruled = json!({ "steps": [
+            { "name": "access", "node": "test/n@1", "inputs": {} }, { "name": "n", "node": "test/n@1" }
+        ] });
+        assert_eq!(found(&live, ruled, "db.read"), "");
+        let said = found(&live, json!({}), "db.read");
+        assert!(said.contains("reads ${access.id}"), "{said}");
+        let later = json!({ "steps": [
+            { "name": "n", "node": "test/n@1" }, { "name": "access", "node": "test/n@1" }
+        ] });
+        assert!(found(&live, later, "db.read").contains("reads ${access.id}"));
     }
 
     #[test]

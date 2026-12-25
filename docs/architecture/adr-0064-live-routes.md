@@ -62,3 +62,11 @@ with fixed text, which is what tells it from the open ones.
 
 - One look per reader per change. A thousand readers of one channel are a thousand small queries.
 - An adapter without the hub (the Node.js and Python embeddings) answers with the first look.
+
+## Addendum: a channel named by the access rule (BLOK-349)
+
+A route opened by names (`/orgs/:org/projects/:project/runs`) knows the id its channel carries only after its access rule
+(ADR 0060) ran. `live.on` and `live.cursor` may read `${access.<field>}`. The request then calls the rule's node once before it
+listens, with the workflow's own inputs, and again in each look as before: listening after the first look would miss what
+changed in between. A caller the rule refuses gets its error and hears nothing. Routes that do not read `access` make no such
+call.
