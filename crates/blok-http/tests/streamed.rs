@@ -33,7 +33,7 @@ async fn asked(steps: Value) -> HttpAnswer {
         url: Some("/ask".to_owned()),
         ..AnswerOptions::default()
     };
-    answer(&binding, &engine, &request, &options).await
+    Box::pin(answer(&binding, &engine, &request, &options)).await
 }
 
 fn wrote(skipped: bool) -> Value {
