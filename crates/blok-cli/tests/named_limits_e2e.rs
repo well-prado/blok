@@ -29,7 +29,7 @@ fn set(dir: &Path, key: &str, value: Value) {
 }
 
 fn api(limit: u32, refill: u32, shared: bool) -> Value {
-    json!({ "api": { "paths": ["/api/*"], "limit": limit, "refill": refill, "per": "1h",
+    json!({ "api": { "paths": ["/api/*", "/logo.txt"], "limit": limit, "refill": refill, "per": "1h",
         "headers": "x-ratelimit", "shared": shared } })
 }
 
@@ -52,7 +52,8 @@ async fn project(tag: &str, limits: Value) -> PathBuf {
         let path = format!("workflows/v1/{name}/list/list.json");
         write(&dir, &path, &wf.to_string());
     }
-    write(&dir, "public/api/logo.txt", "logo");
+    write(&dir, "public/index.html", "<p>home</p>");
+    write(&dir, "public/logo.txt", "logo");
     set(&dir, "rateLimits", limits);
     set(
         &dir,
@@ -133,7 +134,7 @@ async fn routes_and_unknown_paths_spend_one_limit() {
     assert_eq!(left(&server.get("/api/orders").await), (200, Some("3")));
     assert_eq!(left(&server.get("/api/items/").await), (200, Some("2")));
     // Files, and what is not under the limit, are not counted.
-    assert_eq!(left(&server.get("/api/logo.txt").await), (200, None));
+    assert_eq!(left(&server.get("/logo.txt").await), (200, None));
     assert_eq!(left(&server.get("/nothing").await), (404, None));
     assert_eq!(left(&server.get("/health").await), (200, None));
     assert_eq!(left(&server.get("/api/nothing").await), (404, Some("1")));

@@ -30,10 +30,12 @@ The project's manifest at its root: its name, the BLOK release it is on, its run
 | `defaults.cors[].origins` | array of string | yes | The sites whose pages may call (https://app.example.com: a scheme and a host, no path), or ["*"] for any. |
 | `defaults.cors[].prefix` | string | yes | The start of the routes' paths (/api/). Pattern: `^/`. |
 | `defaults.errorBody` | array of object |  | The shape of errors on the wire by route prefix; the longest prefix wins, and a route's own errorBody wins over it. |
-| `defaults.errorBody[].body` | any | yes | Any JSON, with ${code}, ${message}, ${status}, ${fields} (the body schema's problems by field) and ${retryAfter} (seconds); a field whose name has no value is left out. { "error": "${message}" } |
+| `defaults.errorBody[].body` | any | yes | Any JSON, with ${code}, ${message}, ${status}, ${fields} (the body schema's problems by field), ${retryAfter} (seconds) and, where a limit of blok.json rateLimits counted, ${limit}, ${remaining} and ${reset} (unix ms); a field whose name has no value is left out. { "error": "${message}" } |
 | `defaults.errorBody[].codes` | map of object |  | An error code (invalid_request, unauthenticated, rate_limited, one of your own) to its own body or status. Two more precise ones come first: invalid_json (a body that is not JSON, else invalid_request) and the code of the error your auth.verify node refused the credential with (else unauthenticated), whose message ${message} then is. |
-| `defaults.errorBody[].codes.<key>.body` | any |  | Any JSON, with ${code}, ${message}, ${status}, ${fields} (the body schema's problems by field) and ${retryAfter} (seconds); a field whose name has no value is left out. { "error": "${message}" } |
+| `defaults.errorBody[].codes.<key>.body` | any |  | Any JSON, with ${code}, ${message}, ${status}, ${fields} (the body schema's problems by field), ${retryAfter} (seconds) and, where a limit of blok.json rateLimits counted, ${limit}, ${remaining} and ${reset} (unix ms); a field whose name has no value is left out. { "error": "${message}" } |
+| `defaults.errorBody[].codes.<key>.contentType` | string |  | The error's content type instead of application/json (application/problem+json). |
 | `defaults.errorBody[].codes.<key>.status` | integer |  | The status it answers with. |
+| `defaults.errorBody[].contentType` | string |  | The error's content type instead of application/json (application/problem+json). |
 | `defaults.errorBody[].prefix` | string | yes | The start of the routes' paths (/api/). Pattern: `^/`. |
 | `defaults.httpErrors` | map of integer |  | An error code to the http status it answers with, unless the workflow's trigger.http.errors maps it. |
 | `defaults.response` | object |  | What every http route answers with. |
@@ -82,6 +84,14 @@ The project's manifest at its root: its name, the BLOK release it is on, its run
 | `observability.otlpEndpoint` | string |  | Where traces go (OTEL_EXPORTER_OTLP_ENDPOINT wins). |
 | `observability.stackTier` | `"lite"` \| `"full"` |  | The tier of the stack module. |
 | `providers` | map of string |  | Which node runs each family interface a step names (ADR 0045): { "email/send@1": "resend/send-email@1" }. |
+| `rateLimits` | map of object |  | Limits by name, each spent by every route under its paths (ADR 0070): { "api": { "paths": ["/api/*"], "limit": 750, "refill": 250, "per": "10s", "headers": "x-ratelimit" } }. Where several take a path, the one that names it most closely counts; a route with a rateLimit of its own keeps only that one. A caller counts by its subject, by the key its auth.verify node gives (rateLimit: { key?, name? } beside subject; name picks another limit), by its hash when the credential is refused, or by address when it is anonymous. |
+| `rateLimits.<key>.except` | array of string |  | Paths among them that do not: /api/v1/me, /api/v1/runs/:id (one segment) or /api/* (all under it). |
+| `rateLimits.<key>.headers` | string |  | The start of three header names: x-ratelimit gives x-ratelimit-limit, x-ratelimit-remaining and x-ratelimit-reset (unix ms) on every counted answer, errors too. No headers when absent. |
+| `rateLimits.<key>.limit` | integer | yes | The most requests a caller may send at once. |
+| `rateLimits.<key>.paths` | array of string |  | Whose requests spend it: /api/v1/me, /api/v1/runs/:id (one segment) or /api/* (all under it). Without any, only an auth.verify node picks it. |
+| `rateLimits.<key>.per` | string | yes | How often requests come back: 10s, 1m, 12h. |
+| `rateLimits.<key>.refill` | integer |  | How many come back every per, all together (at most limit). Without it the whole limit is back at each per of the clock: 60 per 1m, at the start of each minute. |
+| `rateLimits.<key>.shared` | boolean |  | Count in the project database, for all replicas together (one round trip per request). Without it each replica counts alone. |
 | `realtime` | object |  | The realtime rooms (/__blok/realtime/*). |
 | `realtime.authorize` | map of string |  | Who may use a channel, by the prefix of its name (the longest that fits decides): { "page:": "pages/channel@1" }. A channel no prefix fits is open to every caller; a user: or tenant: channel stays its owner's alone. |
 | `realtime.backplane` | `"local"` \| `"postgres"` |  | How rooms reach other replicas: local (default) keeps each replica's events to itself; postgres sends them through the project database's LISTEN/NOTIFY (an event of 8000 bytes or more stays local), so a message published on one replica reaches every replica's subscribers (BLOK-137). |

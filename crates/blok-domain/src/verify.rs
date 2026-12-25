@@ -731,6 +731,26 @@ mod tests {
     }
 
     #[test]
+    fn a_named_limit_over_the_route_is_its_rate_limit() {
+        let mut trigger = guarded();
+        if let Some(http) = trigger["http"].as_object_mut() {
+            http.remove("rateLimit");
+        }
+        let steps = json!([{ "name": "charge", "node": "psp/charge@1" }]);
+        let mut workflow: Workflow =
+            serde_json::from_value(json!({ "name": "pay", "trigger": trigger, "steps": steps }))
+                .unwrap_or_else(|_| unreachable_workflow());
+        let found = |wf: &Workflow| {
+            verify_workflows(&[("workflows/pay@1".to_owned(), wf.clone())], &contracts())
+        };
+        assert_eq!(rules(&found(&workflow)), [RULE_MONEY_GUARD]);
+        if let Some(http) = workflow.trigger.as_mut().and_then(|t| t.http.as_mut()) {
+            http.named_limit = true;
+        }
+        assert_eq!(found(&workflow), NONE);
+    }
+
+    #[test]
     fn a_wait_without_timeout_and_code_after_a_fail_are_reported() {
         let steps = json!([
             { "name": "approval", "wait": { "event": "approved" } },

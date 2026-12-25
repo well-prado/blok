@@ -11,6 +11,16 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **One request limit for many routes (BLOK-342, ADR 0070).** blok.json `"rateLimits": { "api": { "paths": ["/api/*"], "limit": 750,
+  "refill": 250, "per": "10s", "headers": "x-ratelimit", "shared": true } }` gives a caller one allowance over every route under its
+  paths, and each counted answer says `x-ratelimit-limit`, `-remaining` and `-reset`. Unknown paths and wrong keys count too. An
+  `auth.verify` node may answer `"rateLimit": { "key"?, "name"? }`: keys that share an allowance, or another limit
+  ([guide](docs/guides/request-limits.md)).
+- `errorBody` takes a `contentType` (whole, or for one code) and reads `${limit}`, `${remaining}` and `${reset}` (BLOK-342).
+- `limit/check@1` takes `refill`: `limit` calls at once, and that many back every `windowMs`, together (BLOK-342).
+
 ## [3.0.0-beta.32] — 2026-12-24
 
 A JSON body is checked as it came, a process takes only the runs it can open, the app's own log lines can be counted and added up, and a deploy

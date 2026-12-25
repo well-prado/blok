@@ -91,7 +91,7 @@ pub fn contract() -> NodeContract {
                 } },
             "effects": ["db"],
             "errors": [INVALID],
-            "errorMeanings": { "invalid_input": "The key is blank or longer than 512 characters, or limit, windowMs cost or refill is out of range (cost or refill above limit)." }
+            "errorMeanings": { "invalid_input": "The key is blank or longer than 512 characters, or limit, windowMs, cost or refill is out of range (cost or refill above limit)." }
         }),
     )
 }
