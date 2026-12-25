@@ -11,6 +11,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.36] — 2026-12-25
+
+The example apps' gaps: a step's failure can be data, an app can have a second MCP server, and `check` finds more before a call fails.
+
 ### Added
 
 - **A step's failure as data (BLOK-378).** `"catch": { "as": "refused", "codes": ["provider_rejected"] }` takes the step's final failure,
@@ -2993,7 +2997,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.35...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.36...HEAD
+[3.0.0-beta.36]: https://github.com/well-prado/blok/compare/v3.0.0-beta.35...v3.0.0-beta.36
 [3.0.0-beta.35]: https://github.com/well-prado/blok/compare/v3.0.0-beta.34...v3.0.0-beta.35
 [3.0.0-beta.34]: https://github.com/well-prado/blok/compare/v3.0.0-beta.33...v3.0.0-beta.34
 [3.0.0-beta.33]: https://github.com/well-prado/blok/compare/v3.0.0-beta.32...v3.0.0-beta.33
