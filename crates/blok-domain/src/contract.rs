@@ -194,6 +194,18 @@ impl NodeContract {
             .any(|e| ![DB_READ, KV_READ, DB_TOUCH, STREAM_SOURCE].contains(&e.as_str()))
     }
 
+    /// Whether running this node leaves something behind, in the project or outside it: what
+    /// [`Self::changes_state`] says, less the effects that only read an outside service
+    /// (`http.read`, `network.read`; ADR 0041). A run with one of those stays durable: a retry may
+    /// read another answer.
+    pub fn leaves_a_change(&self) -> bool {
+        self.changes_state()
+            && self.effects.iter().any(|e| {
+                ![DB_TOUCH, STREAM_SOURCE].contains(&e.as_str())
+                    && e.rsplit_once('.').is_none_or(|(_, kind)| kind != "read")
+            })
+    }
+
     /// Whether it listens to a broker for a stream (`stream.source`).
     pub fn is_stream_source(&self) -> bool {
         self.effects.iter().any(|e| e == STREAM_SOURCE)
@@ -465,5 +477,22 @@ mod tests {
         assert!(changes(&["kv"]));
         assert!(changes(&["db"]));
         assert!(changes(&[DB_READ, "http"]));
+    }
+
+    // BLOK-356: `blokctl test --properties` asked nodes that only read for a property.
+    #[test]
+    fn reading_an_outside_service_leaves_no_change() {
+        let schema = || JsonSchema::object(BTreeMap::new(), vec![]);
+        let leaves = |effects: &[&str]| {
+            let mut contract = NodeContract::new("n/a@1", schema(), schema());
+            contract.effects = effects.iter().map(|e| (*e).to_owned()).collect();
+            (contract.leaves_a_change(), contract.changes_state())
+        };
+        assert_eq!(leaves(&["http.read"]), (false, true));
+        assert_eq!(leaves(&["network.read", DB_READ, DB_TOUCH]), (false, true));
+        assert_eq!(leaves(&[DB_READ]), (false, false));
+        assert_eq!(leaves(&["http.read", "http"]), (true, true));
+        assert_eq!(leaves(&["kv"]), (true, true));
+        assert_eq!(leaves(&["db"]), (true, true));
     }
 }

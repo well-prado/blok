@@ -32,6 +32,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   only where a node declares `payment` or `money`: a refund may be queued, or sent by a node with effect `http`. It also warns when the
   number is required but may be null, and no longer when it has a `default` (BLOK-347).
 - The OpenAPI document shows a route's `accept` as its body's content type, and its 415 answer (BLOK-347).
+- **`blokctl check` names a `pattern` the host cannot use (BLOK-355).** One that does not compile (a look-ahead like `^(?!no)`, a
+  backreference, a mistake) lets every value pass, and nothing said so. The warning, like the one for keywords the host does not check,
+  now also covers the workflows: a route's `body` and `query` and a step's `output`.
 
 ### Fixed
 
@@ -47,6 +50,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `rateLimits` or in a trigger's `rateLimit`, 32 clients of one key got about 2,800 requests per second, and 390 on a disk 2 ms slower. What
   arrives during a count is now counted together by the next one, without waiting for the disk: 22,700 and 23,600 on a route with one
   query. The limit stays exact over all replicas (ADR 0070, addendum).
+- `blokctl test --properties` no longer lists nodes that only read an outside service (`http.read`, `network.read`) as changing state
+  without a property (BLOK-356).
 
 ### Upgrade
 

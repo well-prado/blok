@@ -495,8 +495,9 @@ pub struct LoadedProject {
     pub templates: BTreeMap<String, String>,
     /// Family interfaces by id: the core's, then the project's `interfaces/<family>/<verb>@N.json`.
     pub interfaces: BTreeMap<String, blok_domain::Interface>,
-    /// Keywords of a contract's `input`/`output` schema that the host does not check
-    /// (`not`, `if`, ...), one line each, for `blokctl check` to warn about (BLOK-141).
+    /// What the host does not check in the schemas of contracts and workflows: keywords (`not`,
+    /// `if`, ...; BLOK-141) and patterns that do not compile (BLOK-355), one line each, for
+    /// `blokctl check` to warn about.
     pub unchecked_keywords: Vec<String>,
 }
 
@@ -552,13 +553,9 @@ pub fn load_project_units(project_dir: &Path) -> Result<LoadedProject, BlokError
         };
         let mut doc: Value = serde_json::from_str(&raw).map_err(invalid)?;
         crate::contract_refs::resolve_refs(&mut doc, &path, project_dir)?;
-        for side in ["input", "output"] {
-            for found in blok_domain::unchecked_keywords(&doc[side]) {
-                loaded.unchecked_keywords.push(format!(
-                    "{}: {side} {found} is not checked by the host; values it would refuse pass.",
-                    path.display()
-                ));
-            }
+        for side in ["input", "output", "writes"] {
+            let found = crate::schema_notes::unchecked(&path, side, &doc[side]);
+            loaded.unchecked_keywords.extend(found);
         }
         let contract: NodeContract = serde_json::from_value(doc).map_err(invalid)?;
         check_error_lists(&contract).map_err(|e| {
@@ -581,6 +578,8 @@ pub fn load_project_units(project_dir: &Path) -> Result<LoadedProject, BlokError
     loaded.interfaces = load_interfaces(project_dir)?;
     check_access_rules(project_dir, &loaded.contracts)?;
     load_workflows(project_dir, &mut loaded)?;
+    let found = crate::schema_notes::in_workflows(project_dir, &loaded);
+    loaded.unchecked_keywords.extend(found);
     loaded.queries = load_queries(project_dir)?;
     loaded.templates = load_named_files(&project_dir.join("templates"), "")?;
     Ok(loaded)
@@ -738,25 +737,6 @@ fn check_error_inputs(contract: &NodeContract) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-/// The warning block `blokctl check` prints for contract schema keywords the host does not
-/// check (empty when there are none).
-pub fn unchecked_keywords_note(loaded: &LoadedProject) -> String {
-    if loaded.unchecked_keywords.is_empty() {
-        return String::new();
-    }
-    let mut out = format!(
-        "\nSchemas: {} warning(s). Contracts use JSON Schema keywords the host does not check; \
-         express them with the keywords it does (type, enum, const, ...) or check them in the node.\n",
-        loaded.unchecked_keywords.len()
-    );
-    for line in &loaded.unchecked_keywords {
-        out.push_str("  warning: ");
-        out.push_str(line);
-        out.push('\n');
-    }
-    out
 }
 
 /// `queries/**/*.sql` by name (`portal/sales` for `queries/portal/sales.sql`).
@@ -987,6 +967,22 @@ impl WorkflowReader {
     }
 }
 
+/// Resolves the `$ref`s in a workflow file's schemas: a route's `query` and `body`, and every
+/// step's `output`.
+pub(crate) fn resolve_schema_refs(
+    doc: &mut Value,
+    path: &Path,
+    project_dir: &Path,
+) -> Result<(), BlokError> {
+    resolve_output_refs(doc, path, project_dir)?;
+    for part in ["/trigger/http/query", "/trigger/http/body"] {
+        if let Some(schema) = doc.pointer_mut(part) {
+            crate::contract_refs::resolve_refs(schema, path, project_dir)?;
+        }
+    }
+    Ok(())
+}
+
 /// Resolves the `$ref`s in every step's `output` schema, as in a contract; nowhere else, since
 /// inputs are data and may hold a `$ref` key of their own.
 fn resolve_output_refs(doc: &mut Value, path: &Path, project_dir: &Path) -> Result<(), BlokError> {
@@ -1036,12 +1032,7 @@ fn read_workflow(
                 )
             };
             let mut doc: Value = serde_json::from_str(raw).map_err(bad)?;
-            resolve_output_refs(&mut doc, path, project_dir)?;
-            for part in ["/trigger/http/query", "/trigger/http/body"] {
-                if let Some(schema) = doc.pointer_mut(part) {
-                    crate::contract_refs::resolve_refs(schema, path, project_dir)?;
-                }
-            }
+            resolve_schema_refs(&mut doc, path, project_dir)?;
             return Ok(Some((None, serde_json::from_value(doc).map_err(bad)?)));
         }
     };

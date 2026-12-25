@@ -229,8 +229,8 @@ pub struct TestReport {
     pub failed: usize,
     /// Nodes in `nodes/` without a test file.
     pub untested: Vec<String>,
-    /// With `--properties`: nodes in `nodes/` that change state (an effect other than
-    /// `db.read`) but declare no property.
+    /// With `--properties`: nodes in `nodes/` that change something (an effect that does
+    /// more than read) but declare no property.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub without_properties: Vec<String>,
     pub files: Vec<FileReport>,
@@ -303,7 +303,7 @@ pub async fn cmd_test_with(
         if properties.is_some()
             && in_nodes
             && !has_properties
-            && contract.is_some_and(NodeContract::changes_state)
+            && contract.is_some_and(NodeContract::leaves_a_change)
         {
             report.without_properties.push(id.clone());
         }
