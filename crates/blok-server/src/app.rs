@@ -387,6 +387,15 @@ impl BlokServerBuilder {
         }
     }
 
+    fn fallback(&self) -> Fallback {
+        let limits = self.limits.clone().map(|limits| Unrouted {
+            limits,
+            engine: Arc::clone(&self.engine),
+            clock: Arc::clone(&self.clock),
+        });
+        (self.public_dir.clone(), self.inertia.clone(), limits)
+    }
+
     pub fn build(self) -> Result<BlokServer, BlokError> {
         if self.config.enforce_runtime_readiness {
             self.runtime_manager
@@ -427,13 +436,7 @@ impl BlokServerBuilder {
             router = router.merge(self.guarded(metrics_router(metrics_reg), true, true));
         }
 
-        let public_dir = self.public_dir.clone();
-        let pages = self.inertia.clone();
-        let limits = self.limits.clone().map(|limits| Unrouted {
-            limits,
-            engine: Arc::clone(&self.engine),
-            clock: Arc::clone(&self.clock),
-        });
+        let fallback = self.fallback();
         let cors_origins = self.cors_origins.clone();
         let realtime_hub = Arc::clone(&self.realtime_hub);
 
@@ -458,7 +461,7 @@ impl BlokServerBuilder {
             router = router.merge(studio_router(self.into_studio_state()));
         }
 
-        router = attach_public_and_cors(router, public_dir, pages, limits, cors_origins);
+        router = attach_public_and_cors(router, fallback, cors_origins);
 
         Ok(BlokServer {
             router: with_edge(router, edge),
@@ -862,11 +865,16 @@ struct Unrouted {
     clock: Arc<dyn Clock>,
 }
 
+/// What answers a path no route has: `public/`, the page app, the limits.
+type Fallback = (
+    Option<PathBuf>,
+    Option<Arc<blok_http::Inertia>>,
+    Option<Unrouted>,
+);
+
 fn attach_public_and_cors(
     mut router: Router,
-    public_dir: Option<PathBuf>,
-    pages: Option<Arc<blok_http::Inertia>>,
-    limits: Option<Unrouted>,
+    (public_dir, pages, limits): Fallback,
     cors_origins: Vec<String>,
 ) -> Router {
     if pages.is_some() {
@@ -897,11 +905,7 @@ fn attach_public_and_cors(
 
 /// A file of `public/`, or the 404 of a path nothing answers, counted by its limit.
 async fn answer_unrouted(
-    (dir, pages, limits): (
-        Option<PathBuf>,
-        Option<Arc<blok_http::Inertia>>,
-        Option<Unrouted>,
-    ),
+    (dir, pages, limits): Fallback,
     peer: Option<ConnectInfo<SocketAddr>>,
     (method, headers, uri): (Method, HeaderMap, Uri),
 ) -> Response {

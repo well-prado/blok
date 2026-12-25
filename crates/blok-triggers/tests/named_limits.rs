@@ -353,8 +353,12 @@ async fn one_count_for_two_replicas(store: SqlStore) {
         (200, Some("0"))
     );
     assert_eq!(a.get("/api/runs", Some(&key)).await.status, 429);
+    one_window_for_two_replicas(&a, &b).await;
+}
 
-    let token = format!("pub_{tag}");
+/// A public token's window, spent over both.
+async fn one_window_for_two_replicas(a: &App, b: &App) {
+    let token = format!("pub_{}", std::process::id());
     assert_eq!(
         a.get("/api/runs", Some(&token)).await.left(),
         (200, Some("1"))

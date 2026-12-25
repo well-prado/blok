@@ -51,4 +51,6 @@ MCP tools keep their own `rateLimit`. A path pattern has no wildcard in the midd
 
 ## Measured
 
-COSTS
+A route that does nothing else, called in the process in a release build on 4 cores: 11 to 12 µs per request without a limit, 11 to 12 µs with
+a trigger's `rateLimit`, 12 to 16 µs with a named one and its three headers. Shared, on a local Postgres, one request after the other: 290 to
+400 µs with either (three rounds; the difference between the two is smaller than between rounds).

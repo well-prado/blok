@@ -252,13 +252,12 @@ mod tests {
                 "lines": { "run": "workflows/orders/items@1" } } },
             "result": "${request.body.lines}"
         });
-        let lines = wf("orders/import", "/e", &lines);
+        assert!(codes(&[wf("orders/import", "/e", &lines)]).is_empty());
         let found = codes(&[
             ("workflows/orders/list@1".to_owned(), renamed),
             numbered,
             filler,
             open,
-            lines,
         ]);
         let found: Vec<&str> = found.iter().map(|(_, code)| *code).collect();
         assert_eq!(

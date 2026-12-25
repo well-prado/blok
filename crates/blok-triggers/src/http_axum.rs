@@ -362,7 +362,8 @@ pub async fn count_unrouted(
                 into_response(ans)
                     .headers()
                     .iter()
-                    .filter_map(|(k, v)| (k != CONTENT_TYPE).then(|| (k.clone(), v.clone()))),
+                    .filter(|(k, _)| *k != CONTENT_TYPE)
+                    .map(|(k, v)| (k.clone(), v.clone())),
             );
             res
         }
