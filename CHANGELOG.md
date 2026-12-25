@@ -13,6 +13,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **A route sends its answer while a node still writes it (BLOK-350).** The node's contract declares `writes` and its handler calls
+  `await ctx.write?.({ text })` (Python `ctx["write"]`), its step says what goes out (`"stream": { "data": "${chunk.text}" }`), and
+  the trigger's `"stream": { "as": "sse" }` sends it, as `text/event-stream` or NDJSON. A caller that leaves stops the step. The built-in
+  `answer/write@1` sends one piece by itself, and a node's test checks `"expect": { "written": [..] }`
+  ([guide](docs/guides/streamed-answers.md), [ADR 0071](docs/architecture/adr-0071-streamed-answers.md)).
 - **A live route's channel may come from its access rule (BLOK-349).** `"live": { "on": ["env:${access.id}"] }` reads what the
   rule named in `auth.access` returned, and so may `live.cursor`. The rule's node runs once more before the route listens, so
   nothing that changes meanwhile is missed.

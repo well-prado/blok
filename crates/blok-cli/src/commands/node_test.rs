@@ -32,7 +32,9 @@ use std::time::Instant;
 use async_trait::async_trait;
 use blok_domain::{BlokError, DB_READ, DB_TOUCH, ErrorCategory, NodeContract};
 use blok_engine::streams_source::{MessageSink, SourceFeed, SourceMessage};
-use blok_engine::{CallOptions, EngineBuilder, MemorySecretStore, SqlGateway, SqlStatement};
+use blok_engine::{
+    CallOptions, EngineBuilder, MemorySecretStore, Pieces, SqlGateway, SqlStatement, StreamOut,
+};
 use blok_store_sql::{ScratchDatabase, SqlStore};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -145,6 +147,10 @@ pub struct Expectation {
     /// What a stream's source handed to `ctx.deliver`, in order, each matched as a subset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivered: Option<Vec<Value>>,
+    /// The pieces the node handed `ctx.write`, in order, each matched as a subset. A case with it
+    /// has a caller that listens; any other has none, and `ctx.write` is not there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written: Option<Vec<Value>>,
 }
 
 /// A query run after the case, and the rows it must return (each row matched as a subset).
@@ -179,6 +185,17 @@ impl MessageSink for TestInbox {
         held.extend(messages.iter().map(|m| json!(m)));
         Ok(messages.len() as u64)
     }
+}
+
+/// Everything a node writes while it works.
+async fn all_pieces(pieces: Option<&mut Pieces>) -> Value {
+    let mut written = Vec::new();
+    if let Some(pieces) = pieces {
+        while let Some(piece) = pieces.next().await {
+            written.push(piece);
+        }
+    }
+    Value::Array(written)
 }
 
 /// The result of one case.
@@ -766,7 +783,9 @@ impl TestBench {
             .await
             .map_err(|e| format!("setup failed: [{}] {}", e.code, e.message))?;
         let inbox = Arc::new(TestInbox::default());
+        let (stream, mut pieces) = case.expect.written.is_some().then(StreamOut::new).unzip();
         let options = CallOptions {
+            stream,
             connect: case_bindings(file, index, case),
             now_ms: fixed_now(file, Some(case)),
             source: Some(Arc::new(SourceFeed {
@@ -776,11 +795,16 @@ impl TestBench {
             as_step: true,
             ..CallOptions::default()
         };
-        let answer = self
+        let call = self
             .engine
-            .call_with_options(node, case.input.clone(), options)
-            .await;
+            .call_with_options(node, case.input.clone(), options);
+        let (answer, written) = tokio::join!(call, all_pieces(pieces.as_mut()));
         check_answer(&case.expect, answer)?;
+        if let Some(want) = &case.expect.written
+            && let Some(why) = subset_mismatch(&json!(want), &written, "written")
+        {
+            return Err(format!("{why}\n  written: {written}"));
+        }
         if let Some(want) = &case.expect.delivered {
             let got = inbox.take();
             if let Some(why) = subset_mismatch(&json!(want), &got, "delivered") {

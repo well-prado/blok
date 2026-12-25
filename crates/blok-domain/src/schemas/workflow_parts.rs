@@ -45,6 +45,9 @@ pub(crate) fn http_trigger_props() -> Value {
         "frames": frames(),
         "maxBodyBytes": { "type": "integer", "minimum": 1, "description": "A longer body answers 413 payload_too_large (10 MiB when absent, which is also the most a route without lines may take; no limit with lines; the messages of frames count one by one, by maxFrameBytes)." },
         "live": live(),
+        "stream": closed("Sends the pieces its steps' nodes write while they work, as they come (ADR 0071): each step with a stream says what goes out. Then the result, { events: [{ data, id?, event? }] }, ends it. An error before the first piece is an ordinary answer; after it, an event named error.", json!({
+            "as": { "enum": ["sse", "ndjson"], "description": "sse (text/event-stream, when absent) or ndjson (each event's data on a line)." }
+        }), &[]),
         "errorBody": closed(
             "The shape of this route's errors on the wire, for an app that keeps another server's API (over blok.json defaults.errorBody). It covers every error BLOK writes: a step's, the body schema's, auth's, the rate limit's. An answer the workflow itself gives keeps its own.",
             error_body_props(),

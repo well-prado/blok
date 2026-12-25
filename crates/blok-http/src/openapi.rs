@@ -123,9 +123,14 @@ fn plain_body(http: &blok_domain::HttpTrigger, shape: Option<&WorkflowShape>) ->
     }))
 }
 
-/// The answer: JSON, or the stream of a live route.
+/// The answer: JSON, or the stream of a live or a streamed route.
 fn success_content(http: &blok_domain::HttpTrigger, out: &JsonSchema) -> Value {
     let text = json!({ "schema": { "type": "string" } });
+    match http.stream.as_ref().map(|stream| stream.format) {
+        Some(blok_domain::StreamAs::Sse) => return json!({ "text/event-stream": text }),
+        Some(blok_domain::StreamAs::Ndjson) => return json!({ "application/x-ndjson": text }),
+        None => {}
+    }
     match http.live.as_ref().map(|live| live.format) {
         Some(blok_domain::LiveAs::Sse) => json!({ "text/event-stream": text }),
         Some(blok_domain::LiveAs::Ndjson) => json!({ "application/x-ndjson": text }),

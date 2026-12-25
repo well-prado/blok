@@ -97,6 +97,12 @@ fn step() -> Value {
             "retries": { "type": "integer", "minimum": 0, "description": "How many times a durable run retries this step's retryable error, at most (its node's contract allows retries + 1 attempts, else 5). 0 fails the run on the first error: an http route answers it at once instead of 202 retrying." },
             "onError": { "$ref": "#/$defs/entries", "description": "Entries that run once the step failed for good (after its last retry), before the run fails with the same error, or with the error of a fail entry among them. They read ${error.code}, ${error.message}, ${error.node}, ${error.retryAfterMs} (how long the service asked to wait, else null) and ${error.details} (what the node said besides, else null: http/request@1 gives the { status, body } it was answered)." },
             "undo": { "$ref": "#/$defs/entries", "description": "Entries that undo the step's effect when a later step fails the run for good, last done first undone." },
+            "stream": closed("Sends each piece the step's node writes (ctx.write; its contract has writes) to the caller of a route with stream, as it comes (ADR 0071). On a step that runs a workflow, the pieces are the events its own steps send. Templates read what the step reads, and ${chunk}.", json!({
+                "data": { "description": "The event's data, any JSON with ${} templates (${chunk.text}); the piece itself when absent." },
+                "event": string("The event's name (delta)."),
+                "id": string("The event's id."),
+                "if": string("Sends only the pieces this holds for (${chunk.text} != null).")
+            }), &[]),
             "output": user_schema("What the node returns at this step, narrower than its contract (a query's rows): later steps are checked against it, and the output is validated against it.")
         }),
         &["name", "node"],

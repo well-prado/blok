@@ -80,6 +80,7 @@ fn step(name: &str, node: &str, inputs: &[(&str, &str)]) -> Entry {
         inputs: ordered,
         connect: BTreeMap::new(),
         sealed: BTreeMap::new(),
+        stream: None,
         condition: None,
         each: None,
         concurrency: None,

@@ -202,6 +202,9 @@ pub struct HttpTrigger {
     /// once there is something (ADR 0064).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live: Option<crate::http_live::HttpLive>,
+    /// Sends the pieces its steps' nodes write while they work, as they come (ADR 0071).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream: Option<crate::http_stream::HttpStream>,
     /// The shape of this route's errors on the wire (`{ error, message }` when absent).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_body: Option<crate::http_error_body::ErrorBody>,
@@ -467,6 +470,10 @@ pub struct Step {
     /// node's output is validated against it after the contract's.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output: Option<Box<JsonSchema>>,
+    /// Sends the pieces its node writes (`ctx.write`) to the caller of a route with `stream`, as
+    /// they come (ADR 0071).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream: Option<Box<crate::http_stream::StepStream>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

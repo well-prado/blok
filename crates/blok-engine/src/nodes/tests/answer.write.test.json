@@ -1,0 +1,7 @@
+{
+  "node": "answer/write@1",
+  "cases": [
+    { "name": "sends nothing when nobody listens", "input": { "data": { "state": "thinking" } }, "expect": { "output": { "written": false } } },
+    { "name": "needs a piece", "input": {}, "expect": { "error": "invalid_input" } }
+  ]
+}

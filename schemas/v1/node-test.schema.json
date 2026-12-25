@@ -92,6 +92,10 @@
                   "type": "object"
                 },
                 "type": "array"
+              },
+              "written": {
+                "description": "The pieces the node handed ctx.write while it worked, in order, each matched as a subset ([] for none). Only a case with it has a caller that listens; in any other ctx.write is not there.",
+                "type": "array"
               }
             },
             "type": "object"

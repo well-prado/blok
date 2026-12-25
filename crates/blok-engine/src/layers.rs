@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use crate::context::{CallOptions, NodeContext, ResolvedConnections};
 use crate::deferred::DeferredJournal;
+use crate::pieces::{PieceWriter, StreamOut};
 use crate::ports::{
     Clock, Fence, IdempotencyStore, Logger, NodeHandler, RUN_LEASE_MS, RunEvent, RunEventKind,
     RunJournal, SecretStore, SpanSink, SqlGateway, SqlResult, SqlStatement, SystemClock,
@@ -115,12 +116,18 @@ impl<'a> Next<'a> {
         ctx.sql = call.sql;
         ctx.kv = call.kv;
         ctx.source = call.options.source;
+        ctx.write = PieceWriter::lent(&ctx.contract, call.options.stream.as_ref());
         ctx.now_ms = call.options.now_ms;
         ctx.traceparent = crate::trace_context::current_segment().map(|seg| seg.header());
         if let Some(called) = &call.options.handler_called {
             called.store(true, std::sync::atomic::Ordering::SeqCst);
         }
-        match call.handler.run(call.input, &ctx).await {
+        let ran = call.handler.run(call.input, &ctx);
+        let ended = match &ctx.write {
+            Some(writer) => writer.watch(ran).await,
+            None => ran.await,
+        };
+        match ended {
             Ok(mut output) => {
                 normalize_json_in_place(&mut output);
                 Ok(StepOutcome {
@@ -643,6 +650,8 @@ impl StepLayer for RetryTimeoutLayer {
             .saturating_mul(max_retries.saturating_add(1))
             .saturating_add(1);
         let starts = req.options.step_starts;
+        let out = req.options.stream.clone();
+        let sent = || out.as_ref().is_some_and(StreamOut::sent);
 
         for retry in 0..max_retries {
             let mut result = one_try(req.copy(), &next, first, starts, retry).await;
@@ -653,11 +662,11 @@ impl StepLayer for RetryTimeoutLayer {
                 }
                 Err(failure) => {
                     failure.attempts = retry.saturating_add(1);
-                    failure.error.is_retryable_by_kernel()
+                    failure.error.is_retryable_by_kernel() && !sent()
                 }
             };
             if !again {
-                return result;
+                return result.map_err(|failure| final_once_sent(failure, sent()));
             }
         }
         // The last try takes the call itself: most nodes have no other, and copy nothing.
@@ -669,10 +678,19 @@ impl StepLayer for RetryTimeoutLayer {
             }),
             Err(failure) => Err(StepFailure {
                 attempts,
-                ..failure
+                ..final_once_sent(failure, sent())
             }),
         }
     }
+}
+
+/// The failure of a step whose caller already got a piece is not tried again, now or later: the
+/// caller would get the beginning twice.
+fn final_once_sent(mut failure: StepFailure, sent: bool) -> StepFailure {
+    if sent {
+        failure.error = failure.error.with_retryable(false);
+    }
+    failure
 }
 
 /// One try of a step, within its contract's `timeoutMs`.

@@ -26,7 +26,10 @@ const GAP: Duration = Duration::from_millis(50);
 
 /// A stream with nothing to send says so this often, so no proxy in between gives up on it, and a
 /// client that went away is noticed.
-const KEEP_ALIVE: Duration = Duration::from_secs(15);
+pub(crate) const KEEP_ALIVE: Duration = Duration::from_secs(15);
+
+pub(crate) const EVENT_STREAM: &str = "text/event-stream";
+pub(crate) const NDJSON: &str = "application/x-ndjson";
 
 /// The most a silent stream stays open: no stream lasts longer.
 const LONGEST: Duration = Duration::from_hours(1);
@@ -160,7 +163,11 @@ pub(crate) async fn answer_live(
         Err(err) => return refused(&err),
     }
     ans.body = Value::Null;
-    stream_headers(&mut ans, live.format);
+    let kind = match live.format {
+        LiveAs::Ndjson => NDJSON,
+        LiveAs::Sse | LiveAs::Answer => EVENT_STREAM,
+    };
+    stream_headers(&mut ans, kind);
     if let (Some(slot), false) = (&options.live, only) {
         *slot.stream.lock().unwrap_or_else(PoisonError::into_inner) = Some(stream);
     }
@@ -168,11 +175,7 @@ pub(crate) async fn answer_live(
 }
 
 /// The headers of a stream nothing in between may keep, join or compress; the route's own win.
-fn stream_headers(ans: &mut HttpAnswer, format: LiveAs) {
-    let kind = match format {
-        LiveAs::Ndjson => "application/x-ndjson",
-        LiveAs::Sse | LiveAs::Answer => "text/event-stream",
-    };
+pub(crate) fn stream_headers(ans: &mut HttpAnswer, kind: &str) {
     for (name, value) in [
         ("content-type", kind),
         ("cache-control", "no-store, no-transform"),
@@ -448,10 +451,7 @@ impl LiveStream {
         let mut out = String::new();
         for (event, id) in events.iter().zip(ids) {
             match self.live.format {
-                LiveAs::Ndjson => {
-                    out.push_str(&event.get("data").unwrap_or(&Value::Null).to_string());
-                    out.push('\n');
-                }
+                LiveAs::Ndjson => write_line(&mut out, event),
                 LiveAs::Sse | LiveAs::Answer => write_event(&mut out, event, id),
             }
         }
@@ -459,7 +459,13 @@ impl LiveStream {
     }
 }
 
-fn text(value: Option<&Value>) -> Option<String> {
+/// One event of `application/x-ndjson`: its data on a line.
+pub(crate) fn write_line(out: &mut String, event: &Value) {
+    out.push_str(&event.get("data").unwrap_or(&Value::Null).to_string());
+    out.push('\n');
+}
+
+pub(crate) fn text(value: Option<&Value>) -> Option<String> {
     match value? {
         Value::String(text) => Some(text.clone()),
         Value::Number(n) => Some(n.to_string()),
@@ -468,7 +474,7 @@ fn text(value: Option<&Value>) -> Option<String> {
 }
 
 /// One event of `text/event-stream`. Its data is JSON, or the text itself when it is a string.
-fn write_event(out: &mut String, event: &Value, id: Option<String>) {
+pub(crate) fn write_event(out: &mut String, event: &Value, id: Option<String>) {
     let mut field = |name: &str, value: &str| {
         out.push_str(name);
         out.push_str(": ");

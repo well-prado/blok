@@ -29,6 +29,7 @@ use crate::layers::{
 use crate::nodes::SystemDeps;
 use crate::nodes::parse_named_files;
 use crate::nodes::signal::fresh_dedupe_key;
+use crate::pieces::StreamOut;
 use crate::plan::{Does, LoadedWorkflow, RunPlan, reached, seal_plans};
 use crate::ports::{
     BlockJournal, CODE_RUN_NOT_FOUND, CODE_RUN_RETRYING, CODE_WAIT_TIMEOUT, Clock, Fence,
@@ -1386,6 +1387,8 @@ impl Engine {
             && options.parent.is_none()
             && options.fence.is_none()
             && options.run_key.is_none()
+            // It runs a passing failure again from the start, and so its caller would get pieces twice.
+            && options.stream.is_none()
             && options.caller_retries.is_none()
             && options.parent_run.is_none()
             && self.journal.is_some()
@@ -2526,6 +2529,7 @@ impl Engine {
             now_ms: parent_options.now_ms,
             unwinding: parent_options.unwinding.clone(),
             one_commit: parent_options.one_commit.clone(),
+            stream: Self::step_stream(wf_id, step, scope, parent_options)?,
             ..CallOptions::default()
         };
         let output = self
@@ -2537,6 +2541,26 @@ impl Engine {
                 .map_err(|msg| BlokError::invalid_output(msg, &step.node)),
             _ => Ok(output),
         }
+    }
+
+    /// Where a step's pieces go, when it has a `stream` and its caller listens. The first such step
+    /// of the run's own workflow settles how the answer begins: its status, headers and cookies.
+    fn step_stream(
+        wf_id: &str,
+        step: &Step,
+        scope: &Scope,
+        options: &CallOptions,
+    ) -> Result<Option<StreamOut>, BlokError> {
+        let (Some(stream), Some(out)) = (&step.stream, &options.stream) else {
+            return Ok(None);
+        };
+        if options.parent.is_none() && !out.opened() {
+            let wf = options.plan.as_ref().and_then(|plan| plan.workflow(wf_id));
+            if let Some(response) = wf.and_then(|wf| wf.workflow.response.as_ref()) {
+                out.open(crate::response::answer(response, scope, wf_id)?);
+            }
+        }
+        Ok(Some(out.through(stream, scope, wf_id)))
     }
 
     /// Undoes finished steps, newest first, recording each undo's start and end. Only a lost
