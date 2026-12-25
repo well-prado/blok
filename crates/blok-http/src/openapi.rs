@@ -94,6 +94,11 @@ fn request_body(http: &blok_domain::HttpTrigger, shape: Option<&WorkflowShape>) 
     body
 }
 
+/// The one content type a body may have, when the trigger names one.
+fn one_type(http: &blok_domain::HttpTrigger) -> Option<&str> {
+    http.accept.as_deref().filter(|kind| *kind != "*/*")
+}
+
 fn plain_body(http: &blok_domain::HttpTrigger, shape: Option<&WorkflowShape>) -> Option<Value> {
     if http.lines.is_some() {
         return Some(json!({
@@ -114,7 +119,7 @@ fn plain_body(http: &blok_domain::HttpTrigger, shape: Option<&WorkflowShape>) ->
         .filter(|b| has_fields(b))?;
     Some(json!({
         "required": true,
-        "content": { "application/json": { "schema": schema } }
+        "content": { one_type(http).unwrap_or("application/json"): { "schema": schema } }
     }))
 }
 
@@ -214,7 +219,7 @@ fn response_headers(response: &blok_domain::HttpResponse) -> Value {
 }
 
 fn document_guards(http: &blok_domain::HttpTrigger, op: &mut Map<String, Value>) {
-    let mut answers = Vec::new();
+    let mut answers: Vec<(&str, String)> = Vec::new();
     if let Some(idem) = &http.idempotency {
         let header = json!({
             "name": "Idempotency-Key",
@@ -229,15 +234,18 @@ fn document_guards(http: &blok_domain::HttpTrigger, op: &mut Map<String, Value>)
         }
         answers.push((
             "409",
-            "The first request with this Idempotency-Key has not finished",
+            "The first request with this Idempotency-Key has not finished".to_owned(),
         ));
         answers.push((
             "422",
-            "This Idempotency-Key was sent with a different request",
+            "This Idempotency-Key was sent with a different request".to_owned(),
         ));
     }
+    if let Some(kind) = one_type(http) {
+        answers.push(("415", format!("The body is not of type {kind}")));
+    }
     if http.rate_limit.is_some() {
-        answers.push(("429", "Too many requests; see Retry-After"));
+        answers.push(("429", "Too many requests; see Retry-After".to_owned()));
     }
     if let Some(responses) = op.get_mut("responses").and_then(Value::as_object_mut) {
         for (status, why) in answers {

@@ -11,6 +11,23 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Changed
+
+- `blokctl check` warns (`money-guard`) about a number a form may leave empty on every route that requires an `Idempotency-Key`, not
+  only where a node declares `payment` or `money`: a refund may be queued, or sent by a node with effect `http`. It also warns when the
+  number is required but may be null, and no longer when it has a `default` (BLOK-347).
+- The OpenAPI document shows a route's `accept` as its body's content type, and its 415 answer (BLOK-347).
+
+### Fixed
+
+- A workflow called as a step takes null for what each of its reads tests first (`"if": "${request.body.key} != null"`): `blokctl check`
+  refused a caller whose value may be null, though the run took it (BLOK-346).
+
+### Upgrade
+
+- With `"verify": "strict"`, a route that requires an `Idempotency-Key` and has an optional or nullable number in its body needs
+  `"accept": "application/json"`, or the number in `required` and not null, or `money-guard` in `verifyAllow`.
+
 ## [3.0.0-beta.33] — 2026-12-25
 
 One request limit covers many routes, a money route can refuse a form whose amount came empty, and a node can read the query string as it was written.

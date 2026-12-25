@@ -130,8 +130,9 @@ programs call says it takes JSON only:
 ```
 
 A form then answers 415 `unsupported_media_type`, and `""` for the amount answers 422 even when a
-page's form sent it as JSON. `money-guard` also warns about an optional number in the body of a money
-route that still takes forms.
+page's form sent it as JSON. `money-guard` also warns about an optional number, or one that may be null, in
+the body of a money route that still takes forms. For this a route that requires an `Idempotency-Key`
+is a money route too, whatever effects its nodes declare. A `default` says what no value means.
 
 ## Pitfalls
 

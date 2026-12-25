@@ -248,3 +248,25 @@ fn a_response_is_checked_before_any_run() {
         );
     }
 }
+
+/// BLOK-347: a reader of the document sees which type a body must have, and what another gets.
+#[test]
+fn the_document_names_the_one_content_type_a_route_takes() {
+    let post = |accept: &str| {
+        let wf: Workflow = serde_json::from_value(json!({
+            "name": "refund",
+            "trigger": { "http": { "method": "POST", "path": "/refunds", "accept": accept,
+                "body": { "type": "object", "properties": { "amount": { "type": "integer" } } } } },
+            "steps": [{ "name": "s", "node": "data/map@1", "inputs": { "ok": true } }]
+        }))
+        .unwrap();
+        let all = [("workflows/refund@1".to_owned(), wf)];
+        openapi_document("t", "1", &all, &BTreeMap::new())["paths"]["/refunds"]["post"].clone()
+    };
+    let one = post("application/vnd.api+json");
+    assert!(one["requestBody"]["content"]["application/vnd.api+json"].is_object());
+    assert!(one["responses"]["415"].is_object(), "{one}");
+    let any = post("*/*");
+    assert!(any["requestBody"]["content"]["application/json"].is_object());
+    assert!(any["responses"]["415"].is_null(), "{any}");
+}

@@ -1,6 +1,7 @@
 //! Static workflow and project checker (`PATTERN.md` + Wave 1 Auth, Connections, and Transaction gates).
 
 mod join;
+mod optional;
 mod socket;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -535,6 +536,8 @@ struct WorkflowChecker<'a> {
     given_auth: AuthMode,
     /// The route that sign-in is of.
     given_by: Option<String>,
+    /// What of the request may be null, as every read of it tests that first.
+    optional: optional::Optional,
 }
 
 /// What is wrong with `auth.header`.
@@ -582,6 +585,7 @@ impl<'a> WorkflowChecker<'a> {
             skip_ok: false,
             given_auth: AuthMode::Public,
             given_by: None,
+            optional: optional::Optional::default(),
         }
     }
 
@@ -1550,7 +1554,23 @@ impl<'a> WorkflowChecker<'a> {
         }
     }
 
+    /// Notes a read of the request by something that takes `expected`.
     fn note_request(
+        &mut self,
+        target: &[String],
+        expected: Option<&JsonSchema>,
+        need: bool,
+        at: &str,
+    ) {
+        let kinds = expected.and_then(JsonSchema::kinds);
+        if kinds.is_some_and(|kinds| !kinds.contains(&"null")) {
+            self.optional.read(target, &self.context);
+        }
+        self.note_request_shape(target, expected, need, at);
+    }
+
+    /// [`Self::note_request`] by an `==` or `!=`, which takes null too.
+    fn note_request_shape(
         &mut self,
         target: &[String],
         expected: Option<&JsonSchema>,
@@ -1721,17 +1741,23 @@ impl<'a> WorkflowChecker<'a> {
             }
             return;
         };
+        if op.is_ordered() {
+            self.optional.read(&parsed.left, &self.context);
+        }
         let b_shape = match rhs {
             ConditionRhs::Path(path) => {
-                self.note_request(&parsed.left, None, false, at);
-                self.note_request(path, None, false, at);
+                if op.is_ordered() {
+                    self.optional.read(path, &self.context);
+                }
+                self.note_request_shape(&parsed.left, None, false, at);
+                self.note_request_shape(path, None, false, at);
                 self.shape_of_in(path, visible, at, presence)
             }
             ConditionRhs::Value(val) => {
                 let lit = literal_shape(val);
                 // `== null` asks whether the value is there, not what it is: it types nothing.
                 let typed = (!val.is_null()).then_some(&lit);
-                self.note_request(&parsed.left, typed, false, at);
+                self.note_request_shape(&parsed.left, typed, false, at);
                 Some(lit)
             }
         };
@@ -2069,7 +2095,8 @@ impl<'a> WorkflowChecker<'a> {
         }
     }
 
-    fn finish(self) -> CheckResult {
+    fn finish(mut self) -> CheckResult {
+        self.optional.apply(&mut self.request);
         CheckResult {
             problems: self.problems,
             returns: self.returns,
