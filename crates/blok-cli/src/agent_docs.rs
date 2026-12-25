@@ -123,6 +123,7 @@ blokctl serve --port 8080  # Production/Serverless: JWT with exp (BLOK_JWT_SECRE
 blokctl edge --config edge.json  # BLOK's edge for several apps (TLS by SNI, routes by host, :80 -> https, watched file swapped atomically, SO_REUSEPORT + SIGTERM drain); blok.json "edge": { "domains", "certs" } puts it in front of `serve` (:443/:80), Studio shows it, `check` validates it
 blokctl migrate new <name> # Write migrations/NNNN_<name>.sql; `blokctl migrate up|status` applies or lists them
 blokctl build              # Compile polyglot workers into .blok/build/<lang>/ without serving
+blokctl cloud deploy [--database managed|neon|supabase|prisma|external]  # BLOK Cloud (after `blokctl cloud login`): `database_required` means nothing was created; show the person the choices it lists (one may cost) and deploy again with theirs
 blokctl deploy init --target keda|cloudrun|fly|aws-lambda|azure  # Multi-stage Dockerfile (workers prebuilt per language) + scale-to-zero manifests
 blokctl obs list && blokctl obs add metrics|logging|tracing|alerting|dashboards|stack [--tier lite|full]  # metrics|logging|alerting --backend blok: the app keeps its series and lines in .blok/observability (BLOK_OBSERVABILITY_DIR: a volume) and evaluates alerts/rules.json under serve --workers; dashboards --backend blok: dashboards/blok-overview.json drawn by Studio; `blokctl obs import-grafana <file.json>` converts a Grafana dashboard
 blokctl monitor --host http://127.0.0.1:3000 [--once]      # Live terminal monitor (runs, latency, Prometheus /metrics)
@@ -165,6 +166,7 @@ blokctl serve --port 8080                                # Production/Serverless
 blokctl migrate new <name> && blokctl migrate up|status  # App tables in migrations/NNNN_<name>.sql
 blokctl deps add <node id> <package>[@version] && blokctl deps lock|ls  # Go/Rust/Ruby/PHP/Java/Kotlin/Elixir/C#/Dart/Swift packages: uses.packages in the contract, locks in locks/<lang>/ (ADR 0042)
 blokctl build                                            # Compile polyglot workers ahead of time
+blokctl cloud deploy [--database managed|neon|supabase|prisma|external]  # BLOK Cloud (after `blokctl cloud login`): `database_required` means nothing was created; show the person the choices it lists (one may cost) and deploy again with theirs
 blokctl deploy init --target keda|cloudrun|fly|aws-lambda|azure # Generate Dockerfile (workers prebuilt) + scale-to-zero manifests
 blokctl obs add metrics|logging|tracing|alerting|dashboards|stack [--tier lite|full]  # `obs import-grafana <file.json>`: Grafana dashboard → dashboards/<name>.json for Studio
 blokctl monitor --host http://127.0.0.1:3000 [--once]     # Real-time terminal monitor

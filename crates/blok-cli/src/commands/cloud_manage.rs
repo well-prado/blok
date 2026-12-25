@@ -26,6 +26,15 @@ pub enum ManageAction {
         #[arg(long)]
         json: bool,
     },
+    /// List the databases a new app can use, each with its `blokctl cloud deploy` flag.
+    Databases {
+        /// The region the app will run in (default: the panel's own).
+        #[arg(long)]
+        region: Option<String>,
+        /// Print the panel's JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// List a project's last 100 deploys, newest first.
     Deploys {
         /// The project's name in the panel (defaults to the slug of `blok.json` `name`).
@@ -185,6 +194,9 @@ async fn run(api: &mut Api, dir: &Path, action: ManageAction) -> Result<String, 
     let app = |name: Option<String>| super::cloud::app_name(dir, name.as_deref());
     match action {
         ManageAction::Ls { json } => list_projects(api, json).await,
+        ManageAction::Databases { region, json } => {
+            super::cloud_database::list(api, region.as_deref(), json).await
+        }
         ManageAction::Deploys {
             app: name,
             environment,
