@@ -917,13 +917,15 @@ async fn answer_unrouted(
     (method, headers, uri): (Method, HeaderMap, Uri),
 ) -> Response {
     let res = match dir {
-        Some(dir) => serve_public_spa(dir, pages, method, headers.clone(), uri.clone()).await,
+        Some(dir) => {
+            serve_public_spa(dir, pages, method.clone(), headers.clone(), uri.clone()).await
+        }
         None => StatusCode::NOT_FOUND.into_response(),
     };
     match &limits {
         Some(on) if res.status() == StatusCode::NOT_FOUND => {
             let by = (on.limits.as_ref(), on.engine.as_ref(), on.clock.as_ref());
-            count_unrouted(by, (&uri, &headers, peer.as_ref()), res).await
+            count_unrouted(by, (&method, &uri, &headers), peer.as_ref(), res).await
         }
         _ => res,
     }

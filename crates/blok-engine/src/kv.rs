@@ -25,9 +25,9 @@ pub const CODE_KV_NOT_A_NUMBER: &str = "kv_not_a_number";
 pub const KV_MAX_KEY_BYTES: usize = 512;
 /// The largest value, as JSON text.
 pub const KV_MAX_VALUE_BYTES: usize = 64 * 1024;
-/// The largest published payload, as JSON text: it crosses replicas in one Postgres `NOTIFY`
-/// (under 8000 bytes with the channel and framing).
-pub const KV_MAX_PUBLISH_BYTES: usize = 7 * 1024;
+/// The largest published payload, as JSON text. One too big for a Postgres `NOTIFY` (8000 bytes)
+/// waits in the database for the other replicas to read it (BLOK-374).
+pub const KV_MAX_PUBLISH_BYTES: usize = 256 * 1024;
 
 /// One call of `ctx.kv`.
 #[derive(Debug, Clone, PartialEq)]

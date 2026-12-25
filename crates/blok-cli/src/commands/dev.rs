@@ -513,6 +513,7 @@ pub async fn cmd_dev(
     // The OTLP-wrapped store, so a shutdown flush also sends what the exporter holds.
     let trace = Arc::clone(&parts.stores.trace);
     let readiness = parts.obs.readiness();
+    let dsn = parts.stores.postgres_dsn.clone();
     let (alerting, stores) = (parts.alerting(), parts.obs.stores());
     let workers = SharedWorkers {
         vm,
@@ -526,6 +527,8 @@ pub async fn cmd_dev(
     };
     app.router = named_deploy(Observability::mount(app.router, readiness));
     app.alerting = alerting;
+    // Jobs another process puts on the same Postgres wake these workers too (BLOK-368).
+    let _listen = wake_listen::start(dsn.as_deref(), opts.workers);
     let client = super::client::start_dev(project_dir, opts.port);
     let out = run_http_server(
         &opts.host,
@@ -1678,12 +1681,12 @@ pub(crate) async fn serve_generation(
     })
 }
 
-/// The limits of blok.json `rateLimits`, when it has some.
+/// The limits of blok.json `rateLimits` and, for a path no route has, the shape of errors.
 pub(crate) fn with_limits(
     builder: BlokServerBuilder,
     project: &BlokProjectConfig,
 ) -> Result<BlokServerBuilder, BlokError> {
-    if project.rate_limits.is_empty() {
+    if project.rate_limits.is_empty() && project.defaults.error_body.is_empty() {
         return Ok(builder);
     }
     let shapes = project.defaults.error_body.clone();

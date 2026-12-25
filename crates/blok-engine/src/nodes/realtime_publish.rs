@@ -29,13 +29,13 @@ pub fn contract() -> NodeContract {
                 "properties": {
                     "channel": { "type": ["string", "null"], "description": "The channel (run:42)." },
                     "channels": { "type": ["array", "null"], "maxItems": 100, "items": { "type": "string" }, "description": "Several channels, instead of or beside channel." },
-                    "payload": { "description": "The message: any JSON, up to 7 KiB. Leave it out to say only that something changed." }
+                    "payload": { "description": "The message: any JSON, up to 256 KiB. Leave it out to say only that something changed." }
                 } },
             "output": { "type": "object", "additionalProperties": false, "required": ["published"],
                 "properties": { "published": { "type": "integer", "description": "How many channels it was sent to." } } },
             "effects": ["db"],
             "errors": [INVALID],
-            "errorMeanings": { "invalid_input": "No channel was given, a channel is empty or over 512 bytes, or the payload is over 7 KiB." }
+            "errorMeanings": { "invalid_input": "No channel was given, a channel is empty or over 512 bytes, or the payload is over 256 KiB." }
         }),
     )
 }

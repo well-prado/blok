@@ -473,6 +473,7 @@ impl StoredAnswer {
             raw_body: self.raw.and_then(|b64| B64.decode(b64).ok()),
             from_app: self.from_app,
             cause: None,
+            details: None,
         }
     }
 }
@@ -521,6 +522,7 @@ fn in_flight(run_id: &str) -> HttpAnswer {
         raw_body: None,
         from_app: false,
         cause: None,
+        details: None,
     }
 }
 
@@ -535,6 +537,7 @@ fn unavailable() -> HttpAnswer {
         raw_body: None,
         from_app: false,
         cause: None,
+        details: None,
     }
 }
 

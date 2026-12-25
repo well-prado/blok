@@ -474,6 +474,7 @@ dependencies = [
  "md-5",
  "mimalloc",
  "notify",
+ "rcgen",
  "regex",
  "reqwest",
  "ring",

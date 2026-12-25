@@ -137,7 +137,10 @@ async fn routes_and_unknown_paths_spend_one_limit() {
     assert_eq!(left(&server.get("/logo.txt").await), (200, None));
     assert_eq!(left(&server.get("/nothing").await), (404, None));
     assert_eq!(left(&server.get("/health").await), (200, None));
-    assert_eq!(left(&server.get("/api/nothing").await), (404, Some("1")));
+    let unknown = server.get("/api/nothing").await;
+    assert_eq!(left(&unknown), (404, Some("1")));
+    let body: Value = unknown.json().await.unwrap();
+    assert_eq!(body, json!({ "detail": "1 of 4" }));
     assert_eq!(left(&server.get("/api/orders").await), (200, Some("0")));
     for path in ["/api/nothing", "/api/orders"] {
         let refused = server.get(path).await;
@@ -150,6 +153,31 @@ async fn routes_and_unknown_paths_spend_one_limit() {
         let body: Value = refused.json().await.unwrap();
         assert_eq!(body, json!({ "detail": "0 of 4" }), "{path}");
     }
+}
+
+/// BLOK-375: without any limit, a path no route has still answers in the app's shape.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unknown_path_has_the_shape_of_its_prefix() {
+    let dir = project("shape", json!({})).await;
+    set(
+        &dir,
+        "defaults",
+        json!({ "errorBody": [{ "prefix": "/api/",
+            "body": { "message": "${message}", "code": "${code}", "path": "${path}" },
+            "codes": { "not_found": { "status": 410 } } }] }),
+    );
+    let server = Server::start(&dir, &sqlite(&dir)).await;
+    let unknown = server.get("/api/nothing?a=1").await;
+    assert_eq!(left(&unknown), (410, None));
+    let body: Value = unknown.json().await.unwrap();
+    assert_eq!(
+        body,
+        json!({ "message": "No route for GET /api/nothing.", "code": "not_found", "path": "/api/nothing?a=1" })
+    );
+    let elsewhere = server.get("/nothing").await;
+    assert_eq!(left(&elsewhere), (404, None));
+    let body: Value = elsewhere.json().await.unwrap();
+    assert_eq!(body["message"], "No route for GET /nothing.");
 }
 
 #[tokio::test(flavor = "multi_thread")]

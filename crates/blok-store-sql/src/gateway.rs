@@ -115,9 +115,12 @@ impl SqlGateway for SqlStore {
 /// `NOTIFY`s every replica, this one included, of a message: at once, or when the connection's
 /// transaction commits.
 async fn notify(conn: &mut AnyConnection, channel: &str, payload: &Value) -> Result<(), BlokError> {
+    let note = publish_note(conn, EVERYONE, channel, payload)
+        .await
+        .map_err(|e| map_sql_err("publish", &e))?;
     sqlx::query("SELECT 1 FROM pg_notify($1, $2)")
         .bind(KV_CHANNEL)
-        .bind(publish_note(EVERYONE, channel, payload))
+        .bind(note)
         .execute(conn)
         .await
         .map_err(|e| map_sql_err("publish", &e))?;

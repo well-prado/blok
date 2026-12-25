@@ -10,7 +10,8 @@
 //!   starts with an empty cache. A read that raced a write is not cached (see [`Cache::fill`]).
 //! - On SQLite the cache trusts this process: one server process per SQLite file.
 //! - `publish` reaches this replica's realtime subscribers at once and, on Postgres, every other
-//!   replica's through the same `NOTIFY` channel. Nothing is stored.
+//!   replica's through the same `NOTIFY` channel. Nothing is stored, but a message too big for a
+//!   `NOTIFY`, which waits a minute in `blok_kv` for the replicas to read it.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -22,20 +23,28 @@ use blok_domain::{BlokError, ErrorCategory};
 use blok_engine::{
     CODE_KV_NOT_A_NUMBER, CODE_KV_UNAVAILABLE, KvDeliver, KvOp, KvStore as KvPort, freeze,
 };
+use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{Value, json};
-use sqlx::AssertSqlSafe;
+use sqlx::{AnyConnection, AssertSqlSafe};
 
 use crate::realtime::{Heard, hear};
 use crate::store::{SqlStore, now_ms, to_i64};
 
 /// The `LISTEN`/`NOTIFY` channel of `ctx.kv`: `k <origin> <key>` drops a key from every other
-/// replica's cache, `p <origin> {"c": channel, "m": payload}` publishes.
+/// replica's cache, `p <origin> {"c": channel, "m": payload}` publishes, and `r <origin> <key>`
+/// publishes what that key holds, a message too big for a `NOTIFY` (BLOK-374).
 pub const KV_CHANNEL: &str = "blok_kv";
 /// How many values a process keeps (`BLOK_KV_CACHE_ENTRIES`, 0 turns the cache off).
 pub const KV_CACHE_ENTRIES: usize = 10_000;
 /// How long after it was read a value is served from the cache on Postgres: how long a replica can
 /// miss another's write (a revoked token) when that one dies before it tells (BLOK-302).
 pub(crate) const CACHE_MAX_AGE: Duration = Duration::from_secs(5);
+/// Postgres refuses a `NOTIFY` of 8000 bytes or more.
+const NOTE_MAX_BYTES: usize = 7_999;
+/// How long a message too big for a note waits in `blok_kv` for every replica to read it.
+const MESSAGE_TTL_MS: u64 = 60_000;
+/// How long a replica tries to read one before it goes on with the notes after it.
+const MESSAGE_WAIT: Duration = Duration::from_secs(5);
 /// How often expired rows are deleted.
 const SWEEP_EVERY: Duration = Duration::from_mins(1);
 /// The most expired rows one sweep statement deletes.
@@ -327,11 +336,14 @@ impl SqlKv {
 
     async fn publish(&self, channel: &str, payload: Value) -> Result<Value, BlokError> {
         if self.store.is_postgres {
-            let note = publish_note(&self.origin, channel, &payload);
+            let mut conn = self.store.app_conn().await?;
+            let note = publish_note(&mut conn, &self.origin, channel, &payload)
+                .await
+                .map_err(|e| unavailable("publish", &e))?;
             sqlx::query("SELECT 1 FROM pg_notify($1, $2)")
                 .bind(KV_CHANNEL)
                 .bind(note)
-                .execute(&mut *self.store.app_conn().await?)
+                .execute(&mut *conn)
                 .await
                 .map_err(|e| unavailable("publish", &e))?;
         }
@@ -353,7 +365,7 @@ impl SqlKv {
     }
 
     /// One note from [`KV_CHANNEL`]; this process's own are already applied.
-    fn heard(&self, note: &str) {
+    async fn heard(&self, note: &str) {
         let mut parts = note.splitn(3, ' ');
         let (Some(kind), Some(origin), Some(rest)) = (parts.next(), parts.next(), parts.next())
         else {
@@ -364,16 +376,37 @@ impl SqlKv {
         }
         match kind {
             "k" => self.cache.drop_key(rest),
-            "p" => {
-                let Ok(note) = serde_json::from_str::<Value>(rest) else {
-                    return;
-                };
-                if let (Some(channel), Some(hub)) = (note["c"].as_str(), &self.deliver) {
-                    hub.deliver(channel, note["m"].clone());
+            "p" => self.hand_over(rest),
+            // Read before the next note, so messages keep the order they were sent in.
+            "r" => match tokio::time::timeout(MESSAGE_WAIT, self.message(rest)).await {
+                Ok(Ok(Some(message))) => self.hand_over(&message),
+                Ok(Ok(None)) | Err(_) => {
+                    eprintln!("blok: a published message was gone before this replica read it");
                 }
-            }
+                Ok(Err(err)) => eprintln!("blok: reading a published message failed: {err}"),
+            },
             _ => {}
         }
+    }
+
+    /// Gives this replica's subscribers a message `{"c": channel, "m": payload}`.
+    fn hand_over(&self, message: &str) {
+        let Ok(message) = serde_json::from_str::<Value>(message) else {
+            return;
+        };
+        if let (Some(channel), Some(hub)) = (message["c"].as_str(), &self.deliver) {
+            hub.deliver(channel, message["m"].clone());
+        }
+    }
+
+    /// The message another replica left at `key`.
+    async fn message(&self, key: &str) -> Result<Option<String>, BlokError> {
+        let row: Option<(String, Option<i64>)> = sqlx::query_as(GET)
+            .bind(key)
+            .fetch_optional(&mut *self.store.conn().await?)
+            .await
+            .map_err(|e| unavailable("publish", &e))?;
+        Ok(row.map(|(text, _)| text))
     }
 }
 
@@ -405,9 +438,33 @@ fn alive(entry: Cached, now: i64) -> Value {
 /// transaction, which may still roll back.
 pub(crate) const EVERYONE: &str = "*";
 
-/// The note on [`KV_CHANNEL`] that publishes `payload`.
-pub(crate) fn publish_note(origin: &str, channel: &str, payload: &Value) -> String {
-    format!("p {origin} {}", json!({ "c": channel, "m": payload }))
+/// The note on [`KV_CHANNEL`] that publishes `payload`; one it has no room for is stored by `conn`
+/// (in its transaction, when it is in one) and the note says where.
+pub(crate) async fn publish_note(
+    conn: &mut AnyConnection,
+    origin: &str,
+    channel: &str,
+    payload: &Value,
+) -> Result<String, sqlx::Error> {
+    let message = json!({ "c": channel, "m": payload }).to_string();
+    let note = format!("p {origin} {message}");
+    if note.len() <= NOTE_MAX_BYTES {
+        return Ok(note);
+    }
+    let mut id = [0_u8; 16];
+    SystemRandom::new()
+        .fill(&mut id)
+        .map_err(|_| sqlx::Error::Protocol("no random bytes for the message's key".to_owned()))?;
+    let key = format!("blok:message:{:032x}", u128::from_be_bytes(id));
+    let now = now_ms();
+    sqlx::query(UPSERT)
+        .bind(&key)
+        .bind(message)
+        .bind(to_i64(now + MESSAGE_TTL_MS))
+        .bind(to_i64(now))
+        .execute(conn)
+        .await?;
+    Ok(format!("r {origin} {key}"))
 }
 
 fn origin() -> String {
@@ -488,7 +545,7 @@ async fn listen_loop(kv: Weak<SqlKv>, dsn: String) {
                 return;
             };
             match heard {
-                Heard::Note(note) => this.heard(note.payload()),
+                Heard::Note(note) => this.heard(note.payload()).await,
                 Heard::Frozen => {
                     this.cache.reset(None);
                     break;

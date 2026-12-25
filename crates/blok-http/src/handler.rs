@@ -77,6 +77,8 @@ pub struct HttpAnswer {
     pub from_app: bool,
     /// The more precise error behind a host refusal, which only `errorBody` shows.
     pub cause: Option<Box<ErrorCause>>,
+    /// The error's own data, which only `errorBody` shows (`${details}`).
+    pub details: Option<Box<Value>>,
 }
 
 impl HttpAnswer {
@@ -89,6 +91,7 @@ impl HttpAnswer {
             raw_body: None,
             from_app: false,
             cause: None,
+            details: None,
         }
     }
 }
@@ -541,6 +544,7 @@ pub(crate) fn reshape(shape: &ErrorBody, mut ans: HttpAnswer, asked: Asked<'_>) 
         .map(|(_, value)| value.as_str());
     let facts = ErrorFacts {
         cause: ans.cause.as_deref(),
+        details: ans.details.as_deref(),
         retry_after,
         allowance: asked.counted.map(|c| &c.allowance),
         url: asked.url,
@@ -999,6 +1003,7 @@ pub(crate) fn unwrap_http_response(
                 body,
                 from_app: false,
                 cause: None,
+                details: None,
                 raw_body,
             });
         }
@@ -1133,6 +1138,11 @@ pub(crate) fn error_to_answer(
                 "node": err.node,
             }),
         );
+        answer.details = err
+            .extra
+            .as_ref()
+            .and_then(|ex| ex.details.clone())
+            .map(Box::new);
         // As a refused body names its fields: an Inertia form gets it as `errors.<field>`.
         if let Some(field) = details().get("field").and_then(Value::as_str) {
             answer.body["fields"] = json!({ field: err.message });
@@ -1245,6 +1255,7 @@ fn check_body_sent(
     }
     let message = "The request has no body.";
     Err(HttpAnswer {
+        details: None,
         cause: Some(Box::new(ErrorCause {
             code: "body_required".to_owned(),
             message: message.to_owned(),
@@ -1350,6 +1361,7 @@ fn precognition(binding: &HttpBinding, request: &HttpRequest) -> HttpAnswer {
             raw_body: Some(Vec::new()),
             from_app: false,
             cause: None,
+            details: None,
         };
     }
     let message = errors
@@ -1364,6 +1376,7 @@ fn precognition(binding: &HttpBinding, request: &HttpRequest) -> HttpAnswer {
         raw_body: None,
         from_app: false,
         cause: None,
+        details: None,
     }
 }
 
