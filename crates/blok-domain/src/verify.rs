@@ -16,7 +16,8 @@
 //!   is not counted.
 //! - `money-guard`: a workflow that moves money (a node with effect `payment` or `money`, here
 //!   or in a workflow it calls) is served by an `http` trigger without `idempotency.required`
-//!   and `rateLimit`, or by an `mcp` trigger that is not `idempotent` (ADR 0028).
+//!   and `rateLimit`, or by an `mcp` trigger that is not `idempotent` (ADR 0028); or its body has
+//!   an optional number while the route takes forms, where an empty one counts as not sent.
 //! - `wait-forever`: a `wait` for an event without `timeout`: that path may never end.
 //! - `blocked-stream`: a `stream` trigger without `maxAttempts`: a record that always fails holds
 //!   every record after it in its partition, for good.
@@ -29,7 +30,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use crate::contract::NodeContract;
-use crate::ir::{Branch, Entry, Step, Workflow};
+use crate::ir::{Branch, Entry, HttpTrigger, Step, Workflow};
+use crate::schema::{JsonSchema, SchemaType};
 
 pub const RULE_NO_UNDO: &str = "no-undo";
 pub const RULE_MONEY_GUARD: &str = "money-guard";
@@ -565,7 +567,7 @@ fn money_guard(id: &str, workflow: &Workflow, units: &Units<'_>) -> Vec<Finding>
         if !http.idempotency.as_ref().is_some_and(|i| i.required) {
             missing.push("\"idempotency\": { \"required\": true }");
         }
-        if http.rate_limit.is_none() {
+        if http.rate_limit.is_none() && !http.named_limit {
             missing.push("\"rateLimit\"");
         }
     }
@@ -577,18 +579,53 @@ fn money_guard(id: &str, workflow: &Workflow, units: &Units<'_>) -> Vec<Finding>
             missing.push("mcp \"rateLimit\"");
         }
     }
-    if missing.is_empty() {
-        return Vec::new();
-    }
-    vec![Finding {
+    let finding = |path: &str, message: String| Finding {
         workflow: id.to_owned(),
         rule: RULE_MONEY_GUARD,
-        path: "trigger".to_owned(),
-        message: format!(
+        path: path.to_owned(),
+        message,
+    };
+    let mut out = Vec::new();
+    if !missing.is_empty() {
+        let message = format!(
             "this workflow moves money (a node with effect payment or money) but its trigger lacks {} (ADR 0028)",
             missing.join(" and ")
-        ),
-    }]
+        );
+        out.push(finding("trigger", message));
+    }
+    let numbers = trigger.http.as_ref().map(numbers_a_form_may_drop);
+    if let Some(numbers) = numbers.filter(|names| !names.is_empty()) {
+        let message = format!(
+            "this workflow moves money, and a form that sends {} empty runs as if it had not sent it: \
+             \"this amount\" could become \"all of it\". Set \"accept\": \"application/json\" on the trigger, \
+             or make it required",
+            numbers.join(" or ")
+        );
+        out.push(finding("trigger.http.body", message));
+    }
+    out
+}
+
+/// The optional number fields of a route's body, when the route takes forms: an empty input of a
+/// form is no value (`coerce_form_fields`).
+fn numbers_a_form_may_drop(http: &HttpTrigger) -> Vec<String> {
+    let takes_forms = http.accept.as_deref().is_none_or(|kind| kind == "*/*");
+    let Some(body) = http.body.as_ref().filter(|_| takes_forms) else {
+        return Vec::new();
+    };
+    let is_number = |field: &JsonSchema| {
+        let kinds = field.schema_type.as_ref().map(SchemaType::kinds);
+        kinds.is_some_and(|k| {
+            !k.contains(&"string") && (k.contains(&"integer") || k.contains(&"number"))
+        })
+    };
+    let fields = body.properties.iter().flatten();
+    fields
+        .filter(|(name, field)| {
+            is_number(field) && !body.required.iter().flatten().any(|r| r == *name)
+        })
+        .map(|(name, _)| format!("\"{name}\""))
+        .collect()
 }
 
 #[cfg(test)]
@@ -728,6 +765,53 @@ mod tests {
             run(json!({ "name": "pay", "trigger": guarded(), "steps": steps })),
             NONE
         );
+    }
+
+    #[test]
+    fn a_money_route_says_what_an_empty_amount_in_a_form_means() {
+        let found = |amount: Value, required: Value, accept: Option<&str>| {
+            let mut trigger = guarded();
+            trigger["http"]["body"] = json!({ "type": "object", "required": required,
+                "properties": { "amount": amount, "note": { "type": "string" } } });
+            if let Some(kind) = accept {
+                trigger["http"]["accept"] = json!(kind);
+            }
+            let steps = json!([{ "name": "charge", "node": "psp/charge@1" }]);
+            run(json!({ "name": "pay", "trigger": trigger, "steps": steps }))
+        };
+        let number = || json!({ "type": "integer" });
+        for amount in [number(), json!({ "type": ["integer", "null"] })] {
+            let warned = found(amount, json!([]), None);
+            assert_eq!(rules(&warned), [RULE_MONEY_GUARD]);
+            assert!(
+                warned[0].message.contains("\"amount\""),
+                "{}",
+                warned[0].message
+            );
+        }
+        assert_eq!(found(number(), json!(["amount"]), None), NONE);
+        assert_eq!(found(number(), json!([]), Some("application/json")), NONE);
+        assert_eq!(found(json!({ "type": "string" }), json!([]), None), NONE);
+    }
+
+    #[test]
+    fn a_named_limit_over_the_route_is_its_rate_limit() {
+        let mut trigger = guarded();
+        if let Some(http) = trigger["http"].as_object_mut() {
+            http.remove("rateLimit");
+        }
+        let steps = json!([{ "name": "charge", "node": "psp/charge@1" }]);
+        let mut workflow: Workflow =
+            serde_json::from_value(json!({ "name": "pay", "trigger": trigger, "steps": steps }))
+                .unwrap_or_else(|_| unreachable_workflow());
+        let found = |wf: &Workflow| {
+            verify_workflows(&[("workflows/pay@1".to_owned(), wf.clone())], &contracts())
+        };
+        assert_eq!(rules(&found(&workflow)), [RULE_MONEY_GUARD]);
+        if let Some(http) = workflow.trigger.as_mut().and_then(|t| t.http.as_mut()) {
+            http.named_limit = true;
+        }
+        assert_eq!(found(&workflow), NONE);
     }
 
     #[test]

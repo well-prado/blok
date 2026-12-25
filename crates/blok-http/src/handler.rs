@@ -19,11 +19,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::cors;
-use crate::credential::{CredentialError, header_credential, verify_credential};
+use crate::credential::{CredentialError, credential_of, header_credential, verify_payer};
 use crate::frames::{FrameSlot, answer_frames, framed};
 use crate::idempotency::{IdempotencyKeys, IdempotencyPolicy, answer_once};
 use crate::inertia::{self, Inertia};
-use crate::lines::{BodySource, Taker};
+use crate::limits::{Counted, NamedLimits, Payer};
+use crate::lines::{BodySource, Taker, refusal};
 use crate::live::{LiveSlot, answer_live};
 use crate::rate_limit::{RateLimiter, limit};
 use crate::signature::{header_first, verify_signature};
@@ -111,6 +112,8 @@ pub struct HttpBinding {
     pub rate_limit: Option<Arc<RateLimiter>>,
     /// The query string's schema (`"query"` on the trigger).
     pub query: Option<JsonSchema>,
+    /// The one content type a body may have (`"accept"` on the trigger), in lower case.
+    pub accept: Option<String>,
     /// The request body's schema (`"body"` on the trigger).
     pub body: Option<JsonSchema>,
     /// The Inertia page this route renders and how its props load, for `request.wants`.
@@ -120,6 +123,8 @@ pub struct HttpBinding {
     pub reads_ip: bool,
     /// Whether the workflow reads `${request.path}`, the path this request asked for.
     pub reads_path: bool,
+    /// Whether the workflow reads `${request.rawQuery}`, the query string as it was written.
+    pub reads_raw_query: bool,
     /// Whether the workflow reads `${request.rawBody}`: only then do the body's exact bytes go
     /// into the run's input, as text (a body that is not UTF-8 is refused with 400).
     pub reads_raw_body: bool,
@@ -175,6 +180,8 @@ pub struct AnswerOptions {
     pub idempotency: Option<Arc<dyn IdempotencyKeys>>,
     /// The run journal: how a key whose request died learns how its run ended.
     pub runs: Option<Arc<dyn RunJournal>>,
+    /// The limits of blok.json `rateLimits`, for a route without a `rateLimit` of its own.
+    pub limits: Option<Arc<NamedLimits>>,
     /// The client's address, for `rateLimit` (see `rate_limit::client_ip`).
     pub client_ip: Option<String>,
     /// The client's whole address (see `rate_limit::client_addr`), the run's `request.ip`.
@@ -210,6 +217,7 @@ impl Default for AnswerOptions {
             authenticate: None,
             idempotency: None,
             runs: None,
+            limits: None,
             client_ip: None,
             remote_ip: None,
             url: None,
@@ -301,6 +309,11 @@ pub fn http_binding(
         idempotency,
         rate_limit,
         query: http.query.clone(),
+        accept: http
+            .accept
+            .as_ref()
+            .filter(|kind| *kind != "*/*")
+            .map(|kind| kind.to_ascii_lowercase()),
         body: http.body.clone(),
         page: workflow
             .response
@@ -308,6 +321,7 @@ pub fn http_binding(
             .and_then(|r| Some((r.page.clone()?, r.props.clone()))),
         reads_ip: reads_request(workflow, "request.ip"),
         reads_path: reads_request(workflow, "request.path"),
+        reads_raw_query: reads_request(workflow, "request.rawQuery"),
         reads_raw_body: reads_request(workflow, "request.rawBody"),
         reads_raw_base64: reads_request(workflow, "request.rawBase64"),
         lines: http.lines.clone(),
@@ -420,12 +434,21 @@ pub async fn answer(
     request: &HttpRequest,
     options: &AnswerOptions,
 ) -> HttpAnswer {
-    let caller = OnceLock::new();
-    let ans = answer_checked(binding, engine, request, options, &caller).await;
+    let seen = Seen::default();
+    let ans = answer_checked(binding, engine, request, options, &seen).await;
     if options.log_refusals && ans.status >= 400 {
-        log_refusal(binding, &ans, caller.get(), options.log.as_ref());
+        log_refusal(binding, &ans, seen.caller.get(), options.log.as_ref());
     }
-    finish(binding, &request.headers, ans)
+    finish_counted(binding, &request.headers, ans, seen.counted.get())
+}
+
+/// What the guards learned of a request, for its answer and its log line.
+#[derive(Default)]
+struct Seen {
+    /// The subject, once the request signed in.
+    caller: OnceLock<String>,
+    /// What the limit of blok.json `rateLimits` at its path said.
+    counted: OnceLock<Counted>,
 }
 
 /// `ans` as it leaves the route: an error in the route's own shape, readable by the pages `cors`
@@ -436,7 +459,19 @@ pub fn finish(
     headers: &BTreeMap<String, HeaderValue>,
     ans: HttpAnswer,
 ) -> HttpAnswer {
-    let mut ans = shape_error(binding, ans);
+    finish_counted(binding, headers, ans, None)
+}
+
+fn finish_counted(
+    binding: &HttpBinding,
+    headers: &BTreeMap<String, HeaderValue>,
+    ans: HttpAnswer,
+    counted: Option<&Counted>,
+) -> HttpAnswer {
+    let mut ans = shape_error(binding, ans, counted);
+    if let Some(counted) = counted {
+        counted.stamp(&mut ans);
+    }
     if let Some(cors) = &binding.cors {
         cors::stamp(cors, headers, &mut ans);
     }
@@ -446,10 +481,23 @@ pub fn finish(
 /// `ans` as the route's `errorBody` writes it, when it is an error of the host's; the workflow's own
 /// answer, a page and a redirect stay as they are.
 #[must_use]
-pub(crate) fn shape_error(binding: &HttpBinding, mut ans: HttpAnswer) -> HttpAnswer {
-    let Some(shape) = &binding.error_body else {
-        return ans;
-    };
+pub(crate) fn shape_error(
+    binding: &HttpBinding,
+    ans: HttpAnswer,
+    counted: Option<&Counted>,
+) -> HttpAnswer {
+    match &binding.error_body {
+        Some(shape) => reshape(shape, ans, counted),
+        None => ans,
+    }
+}
+
+/// `ans` as `shape` writes it, when it is an error of the host's.
+pub(crate) fn reshape(
+    shape: &ErrorBody,
+    mut ans: HttpAnswer,
+    counted: Option<&Counted>,
+) -> HttpAnswer {
     if ans.status < 400 || ans.from_app || ans.raw_body.is_some() || !ans.body["error"].is_string()
     {
         return ans;
@@ -459,7 +507,19 @@ pub(crate) fn shape_error(binding: &HttpBinding, mut ans: HttpAnswer) -> HttpAns
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case("retry-after"))
         .map(|(_, value)| value.as_str());
-    (ans.status, ans.body) = shape.render(ans.status, &ans.body, ans.cause.as_deref(), retry_after);
+    let general = ans.body["error"].as_str().unwrap_or_default();
+    let kind = shape.content_type(general, ans.cause.as_deref());
+    (ans.status, ans.body) = shape.render(
+        ans.status,
+        &ans.body,
+        ans.cause.as_deref(),
+        retry_after,
+        counted.map(|c| &c.allowance),
+    );
+    if let Some(kind) = kind {
+        ans.headers
+            .push(("content-type".to_owned(), kind.to_owned()));
+    }
     ans
 }
 
@@ -483,13 +543,13 @@ fn log_refusal(binding: &HttpBinding, ans: &HttpAnswer, caller: Option<&String>,
     }
 }
 
-/// [`answer`] without its log line; `caller` gets the subject once the request signs in.
+/// [`answer`] without its log line; `seen` gets what the guards learn.
 async fn answer_checked(
     binding: &HttpBinding,
     engine: &Engine,
     request: &HttpRequest,
     options: &AnswerOptions,
-    caller: &OnceLock<String>,
+    seen: &Seen,
 ) -> HttpAnswer {
     // A page app takes writes from its own pages, and from the sites the route names.
     let lets_in = |cors| cors::lets_in(cors, &request.headers);
@@ -505,10 +565,10 @@ async fn answer_checked(
     match crate::webhook_once::delivery(binding, request, options) {
         // Boxed, as below: a plain request does not carry the room of what it does not use.
         Some(delivery) => {
-            Box::pin(delivery.once(|| answer_verified(binding, engine, request, options, caller)))
+            Box::pin(delivery.once(|| answer_verified(binding, engine, request, options, seen)))
                 .await
         }
-        None => answer_verified(binding, engine, request, options, caller).await,
+        None => answer_verified(binding, engine, request, options, seen).await,
     }
 }
 
@@ -518,18 +578,35 @@ async fn answer_verified(
     engine: &Engine,
     request: &HttpRequest,
     options: &AnswerOptions,
-    caller: &OnceLock<String>,
+    seen: &Seen,
 ) -> HttpAnswer {
-    let principal = match check_auth(binding, engine, request, options).await {
+    let payer = OnceLock::new();
+    let signed_in = check_auth(binding, engine, request, options, &payer).await;
+    if let Ok(Some(p)) = &signed_in {
+        let _ = seen.caller.set(p.subject.clone());
+    }
+    let payer = payer.into_inner().or_else(|| {
+        let anonymous = signed_in.is_ok();
+        anonymous.then(|| Payer::address(options.client_ip.as_deref()))
+    });
+    if let Some(counted) = count_named(binding, engine, options, payer).await {
+        let refusal = counted.refusal();
+        let _ = seen.counted.set(counted);
+        if let Some(limited) = refusal {
+            crate::guard_metrics::count(binding, "rate_limited");
+            return limited;
+        }
+    }
+    let principal = match signed_in {
         Ok(p) => p,
         Err(auth_err) => return refused(auth_err, binding, request, options).await,
     };
-    if let Some(p) = &principal {
-        let _ = caller.set(p.subject.clone());
-    }
     if let Some(limited) = limit(binding, engine, principal.as_ref(), options).await {
         crate::guard_metrics::count(binding, "rate_limited");
         return limited;
+    }
+    if let Err(refused) = check_content_type(binding, request, options) {
+        return refused;
     }
     if header_first(&request.headers, "precognition") == Some("true") {
         return precognition(binding, request);
@@ -565,6 +642,25 @@ async fn answer_verified(
         .await;
     }
     run_route(binding, engine, request, options, principal).await
+}
+
+/// Counts the request by the limit of blok.json `rateLimits` at its path, unless the route has a
+/// `rateLimit` of its own. Without a `payer` (no credential where one is required, or one that
+/// could not be checked) nothing is counted.
+async fn count_named(
+    binding: &HttpBinding,
+    engine: &Engine,
+    options: &AnswerOptions,
+    payer: Option<Payer>,
+) -> Option<Counted> {
+    let limits = options.limits.as_ref()?;
+    if binding.rate_limit.is_some() {
+        return None;
+    }
+    let url = options.url.as_deref().unwrap_or(&binding.path);
+    let name = limits.at(url.split('?').next().unwrap_or(url))?;
+    let now = options.clock.now_ms();
+    limits.count(engine, name, &payer?, now).await
 }
 
 /// Runs the route's workflow for a request that passed every check, once per idempotency key.
@@ -691,8 +787,8 @@ async fn refused(
     inertia::server_render(ans, setup, log).await
 }
 
-/// The run's `request`, with the caller's address as `ip`, the path asked for as `path` and the body's bytes as `rawBody` when
-/// they are known and the workflow reads them; a page route's also says which lazy props the
+/// The run's `request`, with the caller's address as `ip`, the path asked for as `path`, the query
+/// as it was written as `rawQuery` and the body's bytes as `rawBody` when they are known and the workflow reads them; a page route's also says which lazy props the
 /// visit asks for.
 pub(crate) fn payload(
     binding: &HttpBinding,
@@ -706,9 +802,16 @@ pub(crate) fn payload(
     if let (Some(ip), true) = (&options.remote_ip, binding.reads_ip) {
         map.insert("ip".to_owned(), Value::String(ip.clone()));
     }
-    if let (Some(url), true) = (&options.url, binding.reads_path) {
-        let path = url.split_once('?').map_or(url.as_str(), |(path, _)| path);
-        map.insert("path".to_owned(), Value::String(path.to_owned()));
+    if let Some(url) = &options.url {
+        let (path, query) = url.split_once('?').unwrap_or((url, ""));
+        for (name, text, read) in [
+            ("path", path, binding.reads_path),
+            ("rawQuery", query, binding.reads_raw_query),
+        ] {
+            if read {
+                map.insert(name.to_owned(), Value::String(text.to_owned()));
+            }
+        }
     }
     // `check_raw_body` refused a body that is not UTF-8 before the run.
     if let (Some(raw), true) = (&options.raw, binding.reads_raw_body) {
@@ -1056,6 +1159,38 @@ fn check_raw_body(binding: &HttpBinding, options: &AnswerOptions) -> Result<(), 
     ))
 }
 
+/// A body of another content type than the route's `accept` answers 415. One that names no type is
+/// read as JSON, and `lines` and `frames` name their own types.
+fn check_content_type(
+    binding: &HttpBinding,
+    request: &HttpRequest,
+    options: &AnswerOptions,
+) -> Result<(), HttpAnswer> {
+    let sent = header_first(&request.headers, "content-type");
+    let (Some(accept), Some(sent)) = (&binding.accept, sent) else {
+        return Ok(());
+    };
+    let empty = options.raw.as_ref().map_or_else(
+        || request.body.is_null() || request.body == json!({}),
+        Vec::is_empty,
+    );
+    if empty || binding.lines.is_some() || framed(binding, Some(sent)).is_some() {
+        return Ok(());
+    }
+    let kind = sent.split(';').next().unwrap_or_default().trim();
+    let kind = kind.to_ascii_lowercase();
+    let json_too =
+        accept == "application/json" && kind.starts_with("application/") && kind.ends_with("+json");
+    if kind == *accept || json_too {
+        return Ok(());
+    }
+    Err(refusal(
+        415,
+        "unsupported_media_type",
+        &format!("Send the body as {accept}."),
+    ))
+}
+
 /// The request with its body checked against the route's `body` schema (a form's text typed, its
 /// defaults filled in). JSON is checked as it came: in a form an empty input is no value, in an API
 /// `""` for a number is a mistake, and dropping it could turn "this amount" into "all of it"; a body it refuses answers 422 with each field's problem in `fields`.
@@ -1071,7 +1206,7 @@ fn check_body(
         Value::Null => Value::Object(Map::new()),
         other => other.clone(),
     };
-    if inertia::from_form(request) {
+    if binding.accept.is_none() && inertia::from_form(request) {
         blok_domain::coerce_form_fields(&mut body, schema);
     }
     match blok_domain::validate_fields(schema, body) {
@@ -1261,11 +1396,14 @@ fn unverified(binding: &HttpBinding, why: CredentialError) -> HttpAnswer {
     }
 }
 
+/// The caller, or the refusal of a request that may not go on; `payer` gets whose allowance it
+/// spends, as far as its credential says.
 async fn check_auth(
     binding: &HttpBinding,
     engine: &Engine,
     request: &HttpRequest,
     options: &AnswerOptions,
+    payer: &OnceLock<Payer>,
 ) -> Result<Option<Principal>, HttpAnswer> {
     let Some(policy) = &binding.auth else {
         return Ok(None);
@@ -1281,14 +1419,28 @@ async fn check_auth(
             .map_err(|_| unverified(binding, CredentialError::Unavailable))?,
         _ => None,
     };
-    if principal.is_none() {
-        principal = verify_credential(policy, engine, request, options.remote_ip.as_deref())
-            .await
-            .map_err(|why| unverified(binding, why))?;
+    let unknown = || credential_of(policy, request).map(Payer::credential);
+    if let Some(p) = &principal {
+        let _ = payer.set(Payer::principal(p));
+    } else {
+        match verify_payer(policy, engine, request, options.remote_ip.as_deref()).await {
+            Ok(None) => {}
+            Ok(Some((verified, pays))) => {
+                let _ = payer.set(pays);
+                principal = Some(verified);
+            }
+            Err(why) => {
+                if matches!(why, CredentialError::Refused(_)) {
+                    let _ = unknown().map(|pays| payer.set(pays));
+                }
+                return Err(unverified(binding, why));
+            }
+        }
     }
 
     let Some(principal) = principal else {
         if policy.mode == AuthMode::Required {
+            let _ = unknown().map(|pays| payer.set(pays));
             return Err(HttpAnswer::json(
                 401,
                 json!({
@@ -1346,10 +1498,12 @@ mod tests {
             idempotency: None,
             rate_limit: None,
             query: None,
+            accept: None,
             body: None,
             page: None,
             reads_ip: false,
             reads_path: false,
+            reads_raw_query: false,
             reads_raw_body: false,
             reads_raw_base64: false,
             lines: None,
@@ -1524,6 +1678,11 @@ mod tests {
             };
             assert_eq!(typed(json!({ "amount": "100" })), json!({ "amount": 100 }));
             assert_eq!(typed(json!({ "amount": "" })), json!({}));
+        }
+        route.accept = Some("application/json".to_owned());
+        for page in [("x-inertia", "true"), ("precognition", "true")] {
+            let empty = request(page, &json!({ "amount": "" }));
+            assert!(check_body(&route, &empty).is_err(), "{page:?}");
         }
     }
 

@@ -1575,6 +1575,7 @@ pub(crate) async fn serve_generation(
         builder = builder.authenticator(Arc::new(check));
     }
     let builder = with_inertia(builder, &parts.project_dir, &generation.workflows, secret)?;
+    let builder = with_limits(builder, project)?;
     let server = builder.build()?;
     Ok(BuiltServerBundle {
         server,
@@ -1585,6 +1586,27 @@ pub(crate) async fn serve_generation(
         streams: Arc::clone(&parts.stores.sql) as Arc<dyn SqlGateway>,
         polyglot,
     })
+}
+
+/// The limits of blok.json `rateLimits`, when it has some.
+pub(crate) fn with_limits(
+    builder: BlokServerBuilder,
+    project: &BlokProjectConfig,
+) -> Result<BlokServerBuilder, BlokError> {
+    if project.rate_limits.is_empty() {
+        return Ok(builder);
+    }
+    let shapes = project.defaults.error_body.clone();
+    blok_http::NamedLimits::new(project.rate_limits.clone(), shapes)
+        .map(|limits| builder.limits(limits))
+        .map_err(|why| {
+            BlokError::new(
+                "invalid_rate_limits",
+                why,
+                "blok.json",
+                ErrorCategory::Configuration,
+            )
+        })
 }
 
 fn server_config(project: &BlokProjectConfig, surface: &Surface) -> ServerConfig {

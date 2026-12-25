@@ -38,6 +38,8 @@ be found exactly, at no cost to a node's author, by walking the IR.
      directly or through a workflow it calls) is served by an `http` trigger without
      `"idempotency": { "required": true }` and `"rateLimit"`, or an `mcp` trigger without
      `"idempotent": true` and `"rateLimit"` (ADR 0028).
+     So is one whose `body` has an optional number and no `"accept": "application/json"` (BLOK-345):
+     a form's empty input counts as not sent, and "this amount" could become "all of it".
    - **`wait-forever`**: a `wait` for an event with no `timeout`: that path may never end.
    - **`blocked-stream`** (BLOK-251): a `stream` trigger with no `maxAttempts`: a record that always
      fails holds every record after it in its partition.

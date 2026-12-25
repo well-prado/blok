@@ -156,6 +156,8 @@ impl fmt::Debug for SignatureConfig {
 pub struct HttpTrigger {
     pub method: HttpMethod,
     pub path: String,
+    /// The one content type a body may have: another answers 415 `unsupported_media_type`, and a
+    /// JSON body is checked as it came, a page's form included (BLOK-345).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub accept: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -206,6 +208,10 @@ pub struct HttpTrigger {
     /// Which other sites' pages may call the route from the browser (ADR 0065).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cors: Option<crate::http_cors::HttpCors>,
+    /// Whether limits of blok.json `rateLimits` count every route of the trigger: set as the
+    /// project loads, never written in a workflow.
+    #[serde(skip)]
+    pub named_limit: bool,
 }
 
 impl HttpTrigger {

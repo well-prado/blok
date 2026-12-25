@@ -107,6 +107,7 @@ fn workflow(name: &str, path: &str, steps: Vec<Entry>) -> Workflow {
                 error_body: None,
                 live: None,
                 cors: None,
+                named_limit: false,
                 aliases: vec![],
                 query: None,
                 body: None,

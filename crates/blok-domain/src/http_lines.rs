@@ -104,12 +104,14 @@ pub(crate) fn content_type_problems<'a>(
     kinds.into_iter().filter(bad).map(told).collect()
 }
 
-/// What is wrong with a trigger's `lines` and `maxBodyBytes`, taken alone.
+/// What is wrong with a trigger's `accept`, `lines` and `maxBodyBytes`, taken alone.
 pub(crate) fn problems(http: &HttpTrigger) -> Vec<String> {
     let mut out = Vec::new();
     if http.max_body_bytes == Some(0) {
         out.push("The trigger's maxBodyBytes must be at least 1.".to_owned());
     }
+    let one_type = http.accept.as_ref().filter(|kind| *kind != "*/*");
+    out.extend(content_type_problems("accept", one_type));
     let Some(lines) = &http.lines else {
         if http.max_body_bytes.is_some_and(|max| max > MAX_BODY_BYTES) {
             out.push(format!(

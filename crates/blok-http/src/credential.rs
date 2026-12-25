@@ -7,6 +7,7 @@ use blok_engine::Engine;
 use serde_json::{Map, Value, json};
 
 use crate::handler::{HttpRequest, bearer_token};
+use crate::limits::{Payer, claim_of};
 use crate::signature::header_first;
 
 /// Why a request with a credential has no principal.
@@ -25,6 +26,11 @@ pub fn header_credential<'a>(policy: &AuthPolicy, request: &'a HttpRequest) -> O
     header_first(&request.headers, policy.header.as_ref()?).map(str::trim)
 }
 
+/// What the request signs in with: `auth.header`, or its Bearer token.
+pub(crate) fn credential_of<'a>(policy: &AuthPolicy, request: &'a HttpRequest) -> Option<&'a str> {
+    header_credential(policy, request).or_else(|| bearer_token(request))
+}
+
 /// The principal of the request's credential (`auth.header`, or its Bearer token) by the policy's
 /// `verify` node, which gets `remote_ip` (the address `${request.ip}` reads) when it asks for it: `None` without `verify` or without a credential (an anonymous caller).
 pub async fn verify_credential(
@@ -33,10 +39,19 @@ pub async fn verify_credential(
     request: &HttpRequest,
     remote_ip: Option<&str>,
 ) -> Result<Option<Principal>, CredentialError> {
-    let (Some(verifier), Some(credential)) = (
-        &policy.verify,
-        header_credential(policy, request).or_else(|| bearer_token(request)),
-    ) else {
+    let found = verify_payer(policy, engine, request, remote_ip).await?;
+    Ok(found.map(|(principal, _)| principal))
+}
+
+/// [`verify_credential`], with whose allowance the caller spends.
+pub(crate) async fn verify_payer(
+    policy: &AuthPolicy,
+    engine: &Engine,
+    request: &HttpRequest,
+    remote_ip: Option<&str>,
+) -> Result<Option<(Principal, Payer)>, CredentialError> {
+    let (Some(verifier), Some(credential)) = (&policy.verify, credential_of(policy, request))
+    else {
         return Ok(None);
     };
     let Verifier { node, connect, .. } = verifier;
@@ -69,8 +84,12 @@ pub async fn verify_credential(
             return Err(CredentialError::Unavailable);
         }
     };
+    let claim = claim_of(&output);
     match serde_json::from_value::<Principal>(output) {
-        Ok(principal) if !principal.subject.is_empty() => Ok(Some(principal)),
+        Ok(principal) if !principal.subject.is_empty() => {
+            let payer = Payer::verified(&principal, claim);
+            Ok(Some((principal, payer)))
+        }
         _ => {
             let log = engine.logger();
             log.error(&format!("auth.verify {node} returned no subject"));

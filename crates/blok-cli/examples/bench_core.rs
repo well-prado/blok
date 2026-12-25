@@ -94,6 +94,7 @@ async fn main() {
                 error_body: None,
                 live: None,
                 cors: None,
+                named_limit: false,
                 query: None,
                 body: None,
                 idempotency: None,

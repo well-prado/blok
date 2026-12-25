@@ -1507,6 +1507,74 @@
   ]
  },
  {
+  "id": "payment/refund@2",
+  "description": "Refunds amountCents of a charge, or all that is left with full: true. One of them must come: neither, or both, is refused, so an amount that did not arrive is never read as everything.",
+  "input": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "amountCents": {
+     "type": "integer"
+    },
+    "full": {
+     "type": "boolean",
+     "enum": [
+      true
+     ]
+    }
+   },
+   "required": [
+    "id"
+   ],
+   "additionalProperties": false,
+   "oneOf": [
+    {
+     "required": [
+      "amountCents"
+     ]
+    },
+    {
+     "required": [
+      "full"
+     ]
+    }
+   ]
+  },
+  "output": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "status": {
+     "type": "string"
+    },
+    "provider": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "id",
+    "status",
+    "provider"
+   ],
+   "additionalProperties": false
+  },
+  "errors": [
+   "invalid_input",
+   "unauthorized",
+   "forbidden",
+   "rate_limited",
+   "upstream_unavailable",
+   "timeout",
+   "not_found",
+   "provider_rejected",
+   "conflict"
+  ]
+ },
+ {
   "id": "payment/verify-webhook@1",
   "description": "Checks a payment webhook's signature and returns its event.",
   "input": {

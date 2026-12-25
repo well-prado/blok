@@ -19,6 +19,7 @@ the others can be read in any order.
 | [Webhooks](webhooks.md) | Receiving signed webhooks with a trigger `signature`; sending them with `@blok/webhooks`. |
 | [Teams](teams.md) | `@blok/teams`: teams, members, per-team roles checked in SQL. |
 | [Billing and money](billing.md) | `@blok/billing`, idempotency keys, rate limits, integer cents, `ctx.stepKey` for payment providers. |
+| [One limit for a whole API](request-limits.md) | blok.json `rateLimits`: one allowance over many routes, by key, with `x-ratelimit-*` on each answer. |
 | [Deploy](deploy.md) | `blokctl deploy init` for KEDA, Cloud Run, Fly.io and AWS Lambda; `blokctl serve` in production. |
 | [One server](vps.md) | A Linux machine with `systemd`, Postgres, HTTPS and a nightly backup you have restored. |
 | [Observability](observability.md) | `blokctl obs`: Prometheus metrics, JSON logs, OTLP traces, alerts, Grafana, `blokctl monitor`. |

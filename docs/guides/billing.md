@@ -117,6 +117,22 @@ warns (`money-guard`) on any route that reaches it without `idempotency` and
 List the errors that mean "nothing was charged" (an outage, a rate limit) in the
 contract's `"retryable"`; any other error fails the run at once.
 
+A form's empty input is no value, so `amount=` reaches the workflow as if the amount had not been
+sent. On a refund, where no amount means the whole sale, that gives everything back. A route that
+programs call says it takes JSON only:
+
+```json
+"trigger": { "http": {
+  "method": "POST", "path": "/payments/:id/refunds",
+  "accept": "application/json",
+  "body": { "type": "object", "properties": { "amount": { "type": "integer", "minimum": 1 } } }
+} }
+```
+
+A form then answers 415 `unsupported_media_type`, and `""` for the amount answers 422 even when a
+page's form sent it as JSON. `money-guard` also warns about an optional number in the body of a money
+route that still takes forms.
+
 ## Pitfalls
 
 - **Never use floats for money.** Amounts are integer minor units (cents); the

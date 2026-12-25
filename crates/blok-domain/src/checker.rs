@@ -1641,7 +1641,8 @@ impl<'a> WorkflowChecker<'a> {
         cursor.additional_properties = Some(crate::schema::AdditionalProperties::Bool(false));
     }
 
-    /// `${request.path}` is the path asked for, without its query; `${request.ip}` is the
+    /// `${request.path}` is the path asked for, without its query, which `${request.rawQuery}` is
+    /// as it was written; `${request.ip}` is the
     /// caller's address as text (an http route's peer, or the entry a
     /// private-network proxy added to `X-Forwarded-For`), and `${request.rawBody}` the exact
     /// bytes of the body as text (`${request.rawBase64}` in base64): none has fields or is a number.
@@ -1655,6 +1656,7 @@ impl<'a> WorkflowChecker<'a> {
         let (name, what) = match target.get(1).map(String::as_str) {
             Some(name @ "ip") => (name, "the caller's address as text"),
             Some(name @ "path") => (name, "the path the request asked for as text"),
+            Some(name @ "rawQuery") => (name, "the query string as it was written"),
             Some(name @ "rawBody") => (name, "the exact bytes of the body as text"),
             Some(name @ "rawBase64") => (name, "the exact bytes of the body in base64"),
             _ => return,

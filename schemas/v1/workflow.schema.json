@@ -469,7 +469,7 @@
           "description": "Serves the workflow as an http route.",
           "properties": {
             "accept": {
-              "description": "Reserved: the content type the route expects. BLOK parses it and does not act on it yet.",
+              "description": "The one content type a body may have, like `application/json` (which `application/*+json` is too). A body of another type, a form included, answers 415 `unsupported_media_type`; JSON is then checked as it came even when a page's form sent it, so an empty number is refused and never counts as not sent. A request with no body passes.",
               "type": "string"
             },
             "aliases": {
@@ -570,7 +570,7 @@
                       "type": "object"
                     }
                   ],
-                  "description": "A node that checks the app's own credentials (API keys): called with { credential }, the request's Bearer token, when the host's sign-in does not know it. Its output { subject, tenantId?, roles?, scopes?, claims? } is ${auth}, and rateLimit and idempotency count by that subject; an error it declares answers 401 before any run. Its effects may only read (db.read, db.touch, kv.read, http.read, network.read). One that reads a secret is { \"node\": \"keys/verify@1\", \"connect\": { \"key\": \"signing\" } }. When the caller is known only with more of the request (the project it names in a header), add \"headers\": [\"x-project\"]. errorBody gives an error of the node a status of its own."
+                  "description": "A node that checks the app's own credentials (API keys): called with { credential }, the request's Bearer token, when the host's sign-in does not know it. Its output { subject, tenantId?, roles?, scopes?, claims? } is ${auth}, and rateLimit and idempotency count by that subject (for blok.json rateLimits it may add rateLimit: { key?, name? }: whose allowance is spent, and which limit); an error it declares answers 401 before any run. Its effects may only read (db.read, db.touch, kv.read, http.read, network.read). One that reads a secret is { \"node\": \"keys/verify@1\", \"connect\": { \"key\": \"signing\" } }. When the caller is known only with more of the request (the project it names in a header), add \"headers\": [\"x-project\"]. errorBody gives an error of the node a status of its own."
                 }
               },
               "type": "object"
@@ -622,7 +622,7 @@
               "description": "The shape of this route's errors on the wire, for an app that keeps another server's API (over blok.json defaults.errorBody). It covers every error BLOK writes: a step's, the body schema's, auth's, the rate limit's. An answer the workflow itself gives keeps its own.",
               "properties": {
                 "body": {
-                  "description": "Any JSON, with ${code}, ${message}, ${status}, ${fields} (the body schema's problems by field) and ${retryAfter} (seconds); a field whose name has no value is left out. { \"error\": \"${message}\" }"
+                  "description": "Any JSON, with ${code}, ${message}, ${status}, ${fields} (the body schema's problems by field), ${retryAfter} (seconds) and, where a limit of blok.json rateLimits counted, ${limit}, ${remaining} and ${reset} (unix ms); a field whose name has no value is left out. { \"error\": \"${message}\" }"
                 },
                 "codes": {
                   "additionalProperties": {
@@ -630,7 +630,11 @@
                     "description": "What is different for this error code.",
                     "properties": {
                       "body": {
-                        "description": "Any JSON, with ${code}, ${message}, ${status}, ${fields} (the body schema's problems by field) and ${retryAfter} (seconds); a field whose name has no value is left out. { \"error\": \"${message}\" }"
+                        "description": "Any JSON, with ${code}, ${message}, ${status}, ${fields} (the body schema's problems by field), ${retryAfter} (seconds) and, where a limit of blok.json rateLimits counted, ${limit}, ${remaining} and ${reset} (unix ms); a field whose name has no value is left out. { \"error\": \"${message}\" }"
+                      },
+                      "contentType": {
+                        "description": "The error's content type instead of application/json (application/problem+json).",
+                        "type": "string"
                       },
                       "status": {
                         "description": "The status it answers with.",
@@ -643,6 +647,10 @@
                   },
                   "description": "An error code (invalid_request, unauthenticated, rate_limited, one of your own) to its own body or status. Two more precise ones come first: invalid_json (a body that is not JSON, else invalid_request) and the code of the error your auth.verify node refused the credential with (else unauthenticated), whose message ${message} then is.",
                   "type": "object"
+                },
+                "contentType": {
+                  "description": "The error's content type instead of application/json (application/problem+json).",
+                  "type": "string"
                 }
               },
               "type": "object"
@@ -1015,7 +1023,7 @@
                       "type": "object"
                     }
                   ],
-                  "description": "A node that checks the app's own credentials (API keys): called with { credential }, the request's Bearer token, when the host's sign-in does not know it. Its output { subject, tenantId?, roles?, scopes?, claims? } is ${auth}, and rateLimit and idempotency count by that subject; an error it declares answers 401 before any run. Its effects may only read (db.read, db.touch, kv.read, http.read, network.read). One that reads a secret is { \"node\": \"keys/verify@1\", \"connect\": { \"key\": \"signing\" } }. When the caller is known only with more of the request (the project it names in a header), add \"headers\": [\"x-project\"]. errorBody gives an error of the node a status of its own."
+                  "description": "A node that checks the app's own credentials (API keys): called with { credential }, the request's Bearer token, when the host's sign-in does not know it. Its output { subject, tenantId?, roles?, scopes?, claims? } is ${auth}, and rateLimit and idempotency count by that subject (for blok.json rateLimits it may add rateLimit: { key?, name? }: whose allowance is spent, and which limit); an error it declares answers 401 before any run. Its effects may only read (db.read, db.touch, kv.read, http.read, network.read). One that reads a secret is { \"node\": \"keys/verify@1\", \"connect\": { \"key\": \"signing\" } }. When the caller is known only with more of the request (the project it names in a header), add \"headers\": [\"x-project\"]. errorBody gives an error of the node a status of its own."
                 }
               },
               "type": "object"

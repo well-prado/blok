@@ -353,7 +353,7 @@ impl LiveStream {
                 Ok(bytes) => return Some(bytes),
                 Err(err) => {
                     self.done = true;
-                    let ans = shape_error(binding, error_to_answer(binding, &err, options));
+                    let ans = shape_error(binding, error_to_answer(binding, &err, options), None);
                     return (!err.retryable && !err.is_retryable_by_kernel())
                         .then(|| self.failed(&ans.body));
                 }

@@ -11,6 +11,43 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.33] — 2026-12-25
+
+One request limit covers many routes, a money route can refuse a form whose amount came empty, and a node can read the query string as it was written.
+
+### Added
+
+- **`payment/refund@2`, a family interface that never guesses the amount (BLOK-341).** A call gives `amountCents` or `full: true`;
+  with neither, or both, it is refused. `blokctl check` also asks a node to take every field its interface lets a caller choose
+  between. `payment/refund@1` stays as it was.
+- **`${request.rawQuery}`, the query string as it was written (BLOK-343)**: its order, encoding and repeated names, for a provider that
+  signs the address it calls (Twilio). It enters a run only when the workflow reads it, and logs and Studio show it redacted.
+- **One request limit for many routes (BLOK-342, ADR 0070).** blok.json `"rateLimits": { "api": { "paths": ["/api/*"], "limit": 750,
+  "refill": 250, "per": "10s", "headers": "x-ratelimit", "shared": true } }` gives a caller one allowance over every route under its
+  paths, and each counted answer says `x-ratelimit-limit`, `-remaining` and `-reset`. Unknown paths and wrong keys count too. An
+  `auth.verify` node may answer `"rateLimit": { "key"?, "name"? }`: keys that share an allowance, or another limit
+  ([guide](docs/guides/request-limits.md)).
+- `errorBody` takes a `contentType` (whole, or for one code) and reads `${limit}`, `${remaining}` and `${reset}` (BLOK-342).
+- **`"accept": "application/json"` on an `http` trigger (BLOK-345)** refuses a body of any other type, a form included, with 415
+  `unsupported_media_type`, and checks a page's JSON as it came too. In a form an empty number counts as not sent, which on a refund
+  could mean "all of it". `accept` was read and did nothing before.
+- `limit/check@1` takes `refill`: `limit` calls at once, and that many back every `windowMs`, together (BLOK-342).
+
+### Changed
+
+- `blokctl check` warns (`money-guard`) about a money route whose body has an optional number and that still takes forms (BLOK-345).
+
+### Fixed
+
+- `blokctl check` no longer says a route waits on an AI node that calls nothing: one of the `llm`, `openai`, ... families whose contract
+  has no connection and only effects on the app's own data (BLOK-344).
+
+### Upgrade
+
+- A trigger that already had an `accept` now refuses a body of another type with 415. Remove it from a route that takes forms.
+- With `"verify": "strict"`, a money route with an optional number in its body needs `"accept": "application/json"`, or the number in
+  `required`, or `money-guard` in `verifyAllow`.
+
 ## [3.0.0-beta.32] — 2026-12-24
 
 A JSON body is checked as it came, a process takes only the runs it can open, the app's own log lines can be counted and added up, and a deploy
@@ -2792,7 +2829,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.32...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.33...HEAD
+[3.0.0-beta.33]: https://github.com/well-prado/blok/compare/v3.0.0-beta.32...v3.0.0-beta.33
 [3.0.0-beta.32]: https://github.com/well-prado/blok/compare/v3.0.0-beta.31...v3.0.0-beta.32
 [3.0.0-beta.31]: https://github.com/well-prado/blok/compare/v3.0.0-beta.30...v3.0.0-beta.31
 [3.0.0-beta.30]: https://github.com/well-prado/blok/compare/v3.0.0-beta.28...v3.0.0-beta.30

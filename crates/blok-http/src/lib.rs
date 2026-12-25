@@ -10,6 +10,7 @@ pub mod handler;
 pub mod idempotency;
 pub mod inertia;
 pub mod jwt;
+pub mod limits;
 mod lines;
 pub mod live;
 pub mod multipart;
@@ -33,6 +34,7 @@ pub use idempotency::{
 };
 pub use inertia::{Inertia, PageRenderer, Rendered};
 pub use jwt::{JwtHs256Authenticator, sign_jwt_hs256};
+pub use limits::NamedLimits;
 pub use lines::{BodySource, CODE_PAYLOAD_TOO_LARGE, too_large};
 pub use multipart::{insert_or_append, parse_multipart_form_data};
 pub use openapi::openapi_document;

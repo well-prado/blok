@@ -34,7 +34,7 @@ members = [
 exclude = ["crates/vendor/sqlx-postgres", "crates/vendor/sqlx-sqlite"]
 
 [workspace.package]
-version = "3.0.0-beta.32"
+version = "3.0.0-beta.33"
 edition = "2024"
 rust-version = "1.95"
 license = "Apache-2.0"
@@ -42,30 +42,30 @@ repository = "https://github.com/deskree-inc/blok"
 
 [workspace.dependencies]
 # Internal crates (Clean Architecture rings)
-blok-domain = { path = "crates/blok-domain", version = "3.0.0-beta.32" }
-blok-engine = { path = "crates/blok-engine", version = "3.0.0-beta.32" }
-blok-http = { path = "crates/blok-http", version = "3.0.0-beta.32" }
-blok-proto = { path = "crates/blok-proto", version = "3.0.0-beta.32" }
-blok-runtime-wasm = { path = "crates/blok-runtime-wasm", version = "3.0.0-beta.32" }
-blok-runtime-grpc = { path = "crates/blok-runtime-grpc", version = "3.0.0-beta.32" }
-blok-store-memory = { path = "crates/blok-store-memory", version = "3.0.0-beta.32" }
-blok-store-sql = { path = "crates/blok-store-sql", version = "3.0.0-beta.32" }
-blok-triggers = { path = "crates/blok-triggers", version = "3.0.0-beta.32" }
-blok-server = { path = "crates/blok-server", version = "3.0.0-beta.32" }
-blok-ffi = { path = "crates/blok-ffi", version = "3.0.0-beta.32" }
-blok-registry = { path = "crates/blok-registry", version = "3.0.0-beta.32" }
-blok-macros = { path = "crates/blok-macros", version = "3.0.0-beta.32" }
-blok-lower = { path = "crates/blok-lower", version = "3.0.0-beta.32" }
-blok-tsdb = { path = "crates/blok-tsdb", version = "3.0.0-beta.32" }
-blok-promql = { path = "crates/blok-promql", version = "3.0.0-beta.32" }
-blok-logs = { path = "crates/blok-logs", version = "3.0.0-beta.32" }
-blok-otlp = { path = "crates/blok-otlp", version = "3.0.0-beta.32" }
-blok-alerting = { path = "crates/blok-alerting", version = "3.0.0-beta.32" }
-blok-router = { path = "crates/blok-router", version = "3.0.0-beta.32" }
-blok = { path = "crates/blok", version = "3.0.0-beta.32" }
-blok-cloud-core = { path = "crates/blok-cloud-core", version = "3.0.0-beta.32" }
-blok-agent = { path = "crates/blok-agent", version = "3.0.0-beta.32" }
-blok-objects = { path = "crates/blok-objects", version = "3.0.0-beta.32", default-features = false }
+blok-domain = { path = "crates/blok-domain", version = "3.0.0-beta.33" }
+blok-engine = { path = "crates/blok-engine", version = "3.0.0-beta.33" }
+blok-http = { path = "crates/blok-http", version = "3.0.0-beta.33" }
+blok-proto = { path = "crates/blok-proto", version = "3.0.0-beta.33" }
+blok-runtime-wasm = { path = "crates/blok-runtime-wasm", version = "3.0.0-beta.33" }
+blok-runtime-grpc = { path = "crates/blok-runtime-grpc", version = "3.0.0-beta.33" }
+blok-store-memory = { path = "crates/blok-store-memory", version = "3.0.0-beta.33" }
+blok-store-sql = { path = "crates/blok-store-sql", version = "3.0.0-beta.33" }
+blok-triggers = { path = "crates/blok-triggers", version = "3.0.0-beta.33" }
+blok-server = { path = "crates/blok-server", version = "3.0.0-beta.33" }
+blok-ffi = { path = "crates/blok-ffi", version = "3.0.0-beta.33" }
+blok-registry = { path = "crates/blok-registry", version = "3.0.0-beta.33" }
+blok-macros = { path = "crates/blok-macros", version = "3.0.0-beta.33" }
+blok-lower = { path = "crates/blok-lower", version = "3.0.0-beta.33" }
+blok-tsdb = { path = "crates/blok-tsdb", version = "3.0.0-beta.33" }
+blok-promql = { path = "crates/blok-promql", version = "3.0.0-beta.33" }
+blok-logs = { path = "crates/blok-logs", version = "3.0.0-beta.33" }
+blok-otlp = { path = "crates/blok-otlp", version = "3.0.0-beta.33" }
+blok-alerting = { path = "crates/blok-alerting", version = "3.0.0-beta.33" }
+blok-router = { path = "crates/blok-router", version = "3.0.0-beta.33" }
+blok = { path = "crates/blok", version = "3.0.0-beta.33" }
+blok-cloud-core = { path = "crates/blok-cloud-core", version = "3.0.0-beta.33" }
+blok-agent = { path = "crates/blok-agent", version = "3.0.0-beta.33" }
+blok-objects = { path = "crates/blok-objects", version = "3.0.0-beta.33", default-features = false }
 clap = { version = "4", features = ["derive"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 napi = { version = "2", default-features = false, features = ["napi8", "async", "tokio_rt", "serde-json"] }
