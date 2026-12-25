@@ -136,7 +136,7 @@ fn rate_limit() -> Value {
             "refill": { "type": "integer", "minimum": 1, "maximum": 1_000_000_000, "description": "How many come back every per, all together (at most limit). Without it the whole limit is back at each per of the clock: 60 per 1m, at the start of each minute." },
             "per": string("How often requests come back: 10s, 1m, 12h."),
             "headers": string("The start of three header names: x-ratelimit gives x-ratelimit-limit, x-ratelimit-remaining and x-ratelimit-reset (unix ms) on every counted answer, errors too. No headers when absent."),
-            "shared": { "type": "boolean", "description": "Count in the project database, for all replicas together (one round trip per request). Without it each replica counts alone." }
+            "shared": { "type": "boolean", "description": "Count in the project database, for all replicas together (one round trip, shared by the requests of a caller that arrive together). Without it each replica counts alone." }
         }),
         &["limit", "per"],
     )
@@ -179,6 +179,7 @@ fn socketio() -> Value {
         json!({
             "connect": string("The id of a node that lets a client in: called with { namespace, headers, auth } (auth: what the client gave in its auth option), it only reads, refuses with one of its errors and returns { session?, join?, expiresAt? }: session is what the event nodes get, join the channels to listen to from the start, expiresAt (unix ms) when the client is disconnected."),
             "headers": { "type": "array", "items": { "type": "string" }, "description": "The request headers the node gets, by name in lower case; default [\"authorization\"]." },
+            "ip": boolean("The connect node also gets ip, the caller's address, as auth.verify's node does. When the host cannot tell it, the connection is closed instead of asking the node without it."),
             "channels": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "How the channels its clients may listen to begin ([\"run:\"]). /__blok/realtime closes them, as a live route's, unless realtime.authorize opens them." },
             "maxChannels": { "type": "integer", "minimum": 1, "maximum": 100_000, "description": "How many of them one connection may listen to; default 1000." },
             "on": map_of(

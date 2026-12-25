@@ -14,10 +14,10 @@ use serde_json::{Value, json};
 
 use super::SystemDeps;
 use crate::context::NodeContext;
-use crate::ports::{NodeHandler, SqlGateway};
+use crate::ports::{NodeHandler, SqlGateway, SqlResult, SqlStatement};
 use crate::stdlib::contract as parse;
 use crate::stdlib_db::{
-    INVALID, MAX_MS, bounded, cell, database, db_node, first_row, iso_ms, key, statement,
+    INVALID, MAX_MS, bounded, cell, database, db_node, iso_ms, key, statement,
 };
 
 pub const ID: &str = "limit/check@1";
@@ -33,7 +33,8 @@ const HIT: &str = "INSERT INTO blok_limits (limit_key, window_start_ms, hits, ex
     ON CONFLICT (limit_key, window_start_ms) DO UPDATE SET hits = blok_limits.hits + excluded.hits
     WHERE (blok_limits.hits + excluded.hits) * $5 + COALESCE((SELECT p.hits FROM blok_limits p
         WHERE p.limit_key = $1 AND p.window_start_ms = $6), 0) * $7 <= $8
-    RETURNING hits";
+    RETURNING hits, COALESCE((SELECT p.hits FROM blok_limits p
+        WHERE p.limit_key = $1 AND p.window_start_ms = $6), 0) AS before";
 
 const COUNTS: &str = "SELECT window_start_ms, hits FROM blok_limits
     WHERE limit_key = $1 AND window_start_ms IN ($2, $3)";
@@ -60,7 +61,7 @@ const TAKE: &str = "INSERT INTO blok_limits (limit_key, window_start_ms, hits, e
             WHEN blok_limits.hits > ($7 - blok_limits.expires_at_ms + $6) / $5 * $4
                 THEN blok_limits.hits - ($7 - blok_limits.expires_at_ms + $6) / $5 * $4
             ELSE 0 END <= $3
-    RETURNING hits";
+    RETURNING hits, expires_at_ms";
 
 const BUCKET: &str = "SELECT hits, expires_at_ms FROM blok_limits
     WHERE limit_key = $1 AND window_start_ms = 0";
@@ -143,15 +144,20 @@ async fn check(input: &Value, ctx: &NodeContext, now: i64) -> Result<Value, Blok
     let cost = bounded(input, "cost", (1, limit), Some(1), ctx)?;
     let sliding = input.get("mode").and_then(Value::as_str) != Some("fixed");
     let db = database(ctx, ID)?;
+    let db = if ctx.run_id.is_none() {
+        Counts::Unflushed(db.as_ref())
+    } else {
+        Counts::Kept(db.as_ref())
+    };
     let counted = if input.get("refill").is_some_and(|v| !v.is_null()) {
         let refill = Refill {
             limit,
             refill: bounded(input, "refill", (1, limit), None, ctx)?,
             per_ms: length,
         };
-        take(db.as_ref(), &key, refill, cost, now).await?
+        take(db, &key, refill, cost, now).await?
     } else {
-        count(db.as_ref(), &key, (limit, length, sliding), cost, now).await?
+        count(db, &key, (limit, length, sliding), cost, now).await?
     };
     Ok(json!({
         "allowed": counted.allowed,
@@ -159,6 +165,34 @@ async fn check(input: &Value, ctx: &NodeContext, now: i64) -> Result<Value, Blok
         "resetAt": iso_ms(counted.reset_at),
         "retryAfterMs": counted.retry_after_ms,
     }))
+}
+
+/// The database, and how a count is written there.
+#[derive(Clone, Copy)]
+pub(crate) enum Counts<'a> {
+    /// As any write.
+    Kept(&'a dyn SqlGateway),
+    /// Without waiting for the disk: a request limit the host counts before a run. What a crash of
+    /// the database forgets lets a caller send that much again.
+    Unflushed(&'a dyn SqlGateway),
+}
+
+impl<'a> Counts<'a> {
+    const fn sql(self) -> &'a dyn SqlGateway {
+        match self {
+            Self::Kept(db) | Self::Unflushed(db) => db,
+        }
+    }
+
+    async fn write(self, statement: SqlStatement) -> Result<SqlResult, BlokError> {
+        match self {
+            Self::Kept(db) => {
+                let mut done = db.run(&[statement]).await?;
+                Ok(done.pop().unwrap_or_default())
+            }
+            Self::Unflushed(db) => db.run_unflushed(&statement).await,
+        }
+    }
 }
 
 /// What one count found.
@@ -173,7 +207,7 @@ pub(crate) struct Counted {
 /// Counts `cost` calls of `key` in a window of `(limit, length in ms, sliding)`, unless they
 /// would pass the limit: a refused count writes nothing.
 pub(crate) async fn count(
-    db: &dyn SqlGateway,
+    db: Counts<'_>,
     key: &str,
     (limit, length, sliding): (i64, i64, bool),
     cost: i64,
@@ -198,17 +232,24 @@ pub(crate) async fn count(
         json!(w.weight(now)),
         json!(w.cap()),
     ];
-    let counts = statement(COUNTS, vec![json!(key), json!(start), json!(previous)]);
-    let done = db.run(&[statement(HIT, params), counts]).await?;
-    let allowed = first_row(&done, 0).is_some();
-    let hits_in = |at: i64| {
-        let rows = done.get(1).map(|r| r.rows.as_slice()).unwrap_or_default();
-        rows.iter()
-            .find(|row| cell(row, "window_start_ms") == Some(at))
-            .and_then(|row| cell(row, "hits"))
-            .unwrap_or(0)
+    let counted = db.write(statement(HIT, params)).await?;
+    let allowed = !counted.rows.is_empty();
+    let (hits, before) = if allowed {
+        let read = |name: &str| counted.rows.first().and_then(|row| cell(row, name));
+        (read("hits").unwrap_or(cost), read("before").unwrap_or(0))
+    } else {
+        let counts = statement(COUNTS, vec![json!(key), json!(start), json!(previous)]);
+        let done = db.sql().run(&[counts]).await?;
+        let hits_in = |at: i64| {
+            let rows = done.first().map(|r| r.rows.as_slice()).unwrap_or_default();
+            rows.iter()
+                .find(|row| cell(row, "window_start_ms") == Some(at))
+                .and_then(|row| cell(row, "hits"))
+                .unwrap_or(0)
+        };
+        (hits_in(start), hits_in(previous))
     };
-    let (hits, before) = (hits_in(start), if sliding { hits_in(previous) } else { 0 });
+    let before = if sliding { before } else { 0 };
     Ok(Counted {
         allowed,
         remaining: remaining(&w, now, hits, before),
@@ -223,7 +264,7 @@ pub(crate) async fn count(
 
 /// Counts `cost` calls of `key` in its bucket, unless they would pass what is left.
 async fn take(
-    db: &dyn SqlGateway,
+    db: Counts<'_>,
     key: &str,
     of: Refill,
     cost: i64,
@@ -241,12 +282,13 @@ async fn take(
         json!(whole),
         json!(now),
     ];
-    let done = db
-        .run(&[statement(TAKE, params), statement(BUCKET, vec![key])])
-        .await?;
-    let allowed = first_row(&done, 0).is_some();
-    let row = first_row(&done, 1);
-    let read = |name: &str| row.and_then(|row| cell(row, name));
+    let mut done = db.write(statement(TAKE, params)).await?;
+    let allowed = !done.rows.is_empty();
+    if !allowed {
+        let bucket = db.sql().run(&[statement(BUCKET, vec![key])]).await?;
+        done = bucket.into_iter().next().unwrap_or_default();
+    }
+    let read = |name: &str| done.rows.first().and_then(|row| cell(row, name));
     let bucket = Bucket {
         used: read("hits").unwrap_or(cost),
         since: read("expires_at_ms").map_or(now, |at| at - whole),

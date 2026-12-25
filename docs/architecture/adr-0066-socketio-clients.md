@@ -16,7 +16,7 @@ what such a client speaks, and a route or a node cannot hold a WebSocket.
 
 blok.json `"realtime": { "socketio": { "path"?, "namespaces": { "/dev-worker": { "connect", "headers"?, "channels", "on"? } } } }`.
 
-- **Two kinds of node, both of which only read.** `connect` gets `{ namespace, headers, auth }` and returns
+- **Two kinds of node, both of which only read.** `connect` gets `{ namespace, headers, auth }` (and `ip` when the namespace sets `"ip": true`, BLOK-354) and returns
   `{ session?, join?, expiresAt? }`, or refuses with an error it declares. An event's node gets
   `{ namespace, event, args, session }` and returns `{ join?, leave?, ack? }`. They run as a channel rule does: outside any run,
   with no journal and no trace.

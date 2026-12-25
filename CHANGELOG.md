@@ -21,6 +21,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **A live route's channel may come from its access rule (BLOK-349).** `"live": { "on": ["env:${access.id}"] }` reads what the
   rule named in `auth.access` returned, and so may `live.cursor`. The rule's node runs once more before the route listens, so
   nothing that changes meanwhile is missed.
+- **`"ip": true` on a Socket.IO namespace** gives its `connect` node the caller's address, for keys that work from some addresses only, as in
+  `auth.verify` (BLOK-354).
 
 ### Changed
 
@@ -41,6 +43,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   existed (BLOK-352).
 - `blokctl check` no longer warns that a route which answers in pieces holds its request open, and names a `stream` as a way out for the
   ones that do (BLOK-350).
+- **A shared request limit no longer makes a caller's requests wait in line for the disk (BLOK-353).** With `"shared": true` in
+  `rateLimits` or in a trigger's `rateLimit`, 32 clients of one key got about 2,800 requests per second, and 390 on a disk 2 ms slower. What
+  arrives during a count is now counted together by the next one, without waiting for the disk: 22,700 and 23,600 on a route with one
+  query. The limit stays exact over all replicas (ADR 0070, addendum).
 
 ### Upgrade
 

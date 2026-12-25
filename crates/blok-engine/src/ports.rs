@@ -1205,6 +1205,14 @@ pub trait SqlGateway: Send + Sync {
     /// Runs `statements` in order; more than one run in a single transaction.
     async fn run(&self, statements: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError>;
 
+    /// Runs one statement that ends in its `RETURNING` list, without waiting for its commit to
+    /// reach the disk: a crash of the database may lose what it wrote in the last fraction of a
+    /// second. For a count nobody was promised, outside any transaction.
+    async fn run_unflushed(&self, statement: &SqlStatement) -> Result<SqlResult, BlokError> {
+        let mut done = self.run(std::slice::from_ref(statement)).await?;
+        Ok(done.pop().unwrap_or_default())
+    }
+
     /// Runs `statements` as `run` does, where the database refuses any write (`db.read` nodes).
     async fn read(&self, statements: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError>;
 

@@ -716,7 +716,7 @@
                 "type": "integer"
               },
               "shared": {
-                "description": "Count in the project database, for all replicas together (one round trip per request). Without it each replica counts alone.",
+                "description": "Count in the project database, for all replicas together (one round trip, shared by the requests of a caller that arrive together). Without it each replica counts alone.",
                 "type": "boolean"
               }
             },
@@ -775,6 +775,10 @@
                           "type": "string"
                         },
                         "type": "array"
+                      },
+                      "ip": {
+                        "description": "The connect node also gets ip, the caller's address, as auth.verify's node does. When the host cannot tell it, the connection is closed instead of asking the node without it.",
+                        "type": "boolean"
                       },
                       "maxChannels": {
                         "description": "How many of them one connection may listen to; default 1000.",

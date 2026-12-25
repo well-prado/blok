@@ -28,6 +28,9 @@ impl NodeHandler for App {
         let fail = |code: &str, message: &str| {
             BlokError::new(code, message, "test", ErrorCategory::Permission)
         };
+        if self.0.id == "dev/connect-from@1" {
+            return Ok(json!({ "join": [format!("run:{}", input["ip"].as_str().unwrap())] }));
+        }
         if self.0.id == "dev/connect@1" {
             return match input["headers"]["authorization"].as_str() {
                 Some("Bearer lost") => {
@@ -92,16 +95,22 @@ struct Server {
 }
 
 async fn serve(beat: Beat) -> Server {
+    serve_as(beat, true).await
+}
+
+/// `peers`: the host knows the address of who connects.
+async fn serve_as(beat: Beat, peers: bool) -> Server {
     let slow = Arc::new(AtomicU64::new(0));
     let (engine, _) = EngineBuilder::new()
         .node(node("dev/connect@1", &slow))
+        .node(node("dev/connect-from@1", &slow))
         .node(node("dev/runs@1", &slow))
         .build()
         .unwrap();
     let config = serde_json::from_value(json!({ "namespaces": { "/dev-worker": {
         "connect": "dev/connect@1", "channels": ["run:"], "maxChannels": 3,
         "on": { "run:subscribe": "dev/runs@1", "run:unsubscribe": "dev/runs@1" }
-    } } }))
+    }, "/from": { "connect": "dev/connect-from@1", "ip": true, "channels": ["run:"] } } }))
     .unwrap();
     let hub = Arc::new(RealtimeHub::new());
     let router = socketio_router(SocketIo {
@@ -113,7 +122,12 @@ async fn serve(beat: Beat) -> Server {
     .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
-    tokio::spawn(async move { axum::serve(listener, router).await });
+    if peers {
+        let router = router.into_make_service_with_connect_info::<SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, router).await });
+    } else {
+        tokio::spawn(async move { axum::serve(listener, router).await });
+    }
     Server { addr, hub, slow }
 }
 
@@ -338,4 +352,27 @@ async fn a_connection_joins_as_many_channels_as_its_namespace_allows() {
         a.next().await.unwrap();
     }
     assert_eq!([heard("r1"), heard("r2"), heard("r3")], [0, 1, 1]);
+}
+
+#[tokio::test]
+async fn the_connect_node_gets_the_address_or_is_not_asked() {
+    let server = serve(Beat::default()).await;
+    for (headers, channel) in [
+        (vec![], "run:127.0.0.1"),
+        // A proxy on this machine: the entry it added, not the one the client wrote.
+        (
+            vec![("x-forwarded-for", "10.9.9.9, 203.0.113.9")],
+            "run:203.0.113.9",
+        ),
+    ] {
+        let mut client = Client::open(&server, &headers).await.unwrap();
+        client.say("40/from,").await;
+        assert!(client.next().await.unwrap().starts_with("40/from,"));
+        assert_eq!(server.hub.deliver_local(channel, json!(1)), 1, "{channel}");
+    }
+
+    let blind = serve_as(Beat::default(), false).await;
+    let mut client = Client::open(&blind, &[]).await.unwrap();
+    client.say("40/from,").await;
+    assert_eq!(client.next().await, None);
 }

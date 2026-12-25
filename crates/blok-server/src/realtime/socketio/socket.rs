@@ -15,7 +15,7 @@ use tokio::time::{Instant, sleep_until, timeout};
 
 use super::packet::{self, Inbound};
 use super::rooms::Rooms;
-use super::{SocketIo, SocketNamespace};
+use super::{Caller, SocketIo, SocketNamespace};
 use crate::realtime::access::refuses;
 use crate::realtime::live::closed;
 use crate::realtime::routes::{MAX_WS_MESSAGE_BYTES, valid_channel};
@@ -25,7 +25,7 @@ use crate::realtime::{RealtimeEvent, now_ms};
 const MAX_ASKED: usize = 32;
 
 /// Speaks with one client until either side goes.
-pub(super) async fn drive(socket: WebSocket, io: Arc<SocketIo>, headers: Map<String, Value>) {
+pub(super) async fn drive(socket: WebSocket, io: Arc<SocketIo>, caller: Caller) {
     // An open socket would not live through a freeze.
     let _work = blok_engine::freeze().work();
     let mut closing = io.hub.closing();
@@ -36,7 +36,7 @@ pub(super) async fn drive(socket: WebSocket, io: Arc<SocketIo>, headers: Map<Str
         spaces: BTreeMap::new(),
         asked: FuturesOrdered::new(),
         socket,
-        headers,
+        caller,
         io,
     };
     let mut flow = line.greet().await;
@@ -118,7 +118,7 @@ struct Reply {
 struct Line {
     socket: WebSocket,
     io: Arc<SocketIo>,
-    headers: Map<String, Value>,
+    caller: Caller,
     spaces: BTreeMap<String, Space>,
     rooms: Rooms,
     asked: FuturesOrdered<BoxFuture<'static, Answered>>,
@@ -204,11 +204,18 @@ impl Line {
         };
         let named = |name: &String| {
             let name = name.to_ascii_lowercase();
-            let value = self.headers.get(&name)?.clone();
+            let value = self.caller.headers.get(&name)?.clone();
             Some((name, value))
         };
         let headers: Map<String, Value> = config.headers.iter().filter_map(named).collect();
-        let input = json!({ "namespace": namespace, "headers": headers, "auth": auth });
+        let mut input = json!({ "namespace": namespace, "headers": headers, "auth": auth });
+        if config.ip {
+            // Never left out: a node that allows some addresses must not take "unknown" for "any".
+            let Some(ip) = &self.caller.ip else {
+                return self.broken(&namespace, "connect", "the caller's address is not known");
+            };
+            input["ip"] = json!(ip);
+        }
         let node = config.connect.clone();
         self.ask(node, input, namespace, Asked::Connect);
         Flow::Continue(())

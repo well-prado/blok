@@ -52,6 +52,15 @@ impl SqlGateway for SqlStore {
         Ok(results)
     }
 
+    async fn run_unflushed(&self, statement: &SqlStatement) -> Result<SqlResult, BlokError> {
+        let mut statement = statement.clone();
+        if self.is_postgres {
+            statement.sql = format!("{}, {} AS no_flush", statement.sql, self.no_flush());
+        }
+        let mut done = self.run(&[statement]).await?;
+        Ok(done.pop().unwrap_or_default())
+    }
+
     async fn read(&self, statements: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError> {
         if let Some(pool) = &self.read_pool {
             freeze().open().await;
