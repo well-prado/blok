@@ -23,7 +23,6 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 - **`"refused": { "run": .. }` on an `http` trigger hands a request BLOK refused to a workflow (BLOK-386).** It gets the answer's status, code and
   body, and the body as it was sent, for an app that keeps every request; the caller's answer stays the same.
-
 - **`http/request@1` may refuse redirects and cap the answer (BLOK-385).** `"redirect": "error"` fails with `http_refused` instead of
   following one, and an answer over `"maxBytes"` fails with `http_too_large`: for a step that fetches an address somebody else gave.
 
@@ -35,6 +34,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **`blokctl node add` brings the shared modules a node declares (BLOK-387).** `anthropic/message@2` came without `anthropic/lib@1`, so it did
   not load. The modules in its contract's `uses`, and the ones those use, come with it; a pack without one refuses the node. A second node
   of the same connector no longer stops at the helpers the first one brought, and `blokctl node remove` leaves them while another uses them.
+- **A path with an encoded slash reaches its route on BLOK Cloud (CLOUD-422).** Azure turns `/files/a%2Fb` into `/files/a/b`, so a route with
+  a parameter there answered 404. An app behind an edge (`BLOK_ORIGIN_SECRET`) now takes the path as the caller wrote it from the edge's
+  `x-blok-path` header, only in a request with the edge's secret and only when the two differ in nothing but such slashes.
 
 ## [3.0.0-beta.36] — 2026-12-25
 

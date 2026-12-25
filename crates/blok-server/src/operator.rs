@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::{ConnectInfo, Request, State};
-use axum::http::{HeaderName, HeaderValue as AxumHeaderValue, StatusCode, header};
+use axum::http::{HeaderName, HeaderValue as AxumHeaderValue, StatusCode, Uri, header};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use blok_http::{Authenticator, HeaderValue, HttpRequest};
@@ -123,6 +123,10 @@ pub const ORIGIN_HEADER: &str = "x-blok-origin";
 /// The caller's address as Cloudflare saw it, sent on every request it forwards.
 pub const EDGE_CLIENT_HEADER: &str = "cf-connecting-ip";
 
+/// The path as the caller wrote it, which the edge sends when it has an encoded slash (CLOUD-422):
+/// a proxy between the edge and the app (Azure Container Apps' Envoy) turns `%2F` into `/`.
+pub const PATH_HEADER: &str = "x-blok-path";
+
 /// Middleware (`BLOK_ORIGIN_SECRET`): a request passes only with the edge's secret header, sent by a
 /// process of the same machine (not through a proxy on it, such as BLOK's own edge), or to `/health`, `/ready` and `/metrics` (probes and the in-network scraper,
 /// which `/metrics` guards itself). The header is removed before the app sees it, so no workflow
@@ -131,7 +135,8 @@ pub const EDGE_CLIENT_HEADER: &str = "cf-connecting-ip";
 ///
 /// A request that carried the secret came through the edge, so its `CF-Connecting-IP` is the
 /// caller: it replaces `X-Forwarded-For`, whose last entry would otherwise be the edge's own
-/// address, shared by every caller that edge serves (`rateLimit`, `${request.ip}`).
+/// address, shared by every caller that edge serves (`rateLimit`, `${request.ip}`). Its
+/// [`PATH_HEADER`] gives the path back its encoded slashes, before any route is chosen.
 pub async fn require_origin(
     State(secrets): State<Arc<Vec<Secret>>>,
     mut req: Request,
@@ -142,8 +147,12 @@ pub async fn require_origin(
             .iter()
             .any(|secret| bool::from(v.as_bytes().ct_eq(secret.0.as_bytes())))
     });
+    let written = req.headers_mut().remove(PATH_HEADER);
     if carried {
         trust_edge_client(req.headers_mut());
+        if let Some(uri) = written.and_then(|path| with_written_path(req.uri(), &path)) {
+            *req.uri_mut() = uri;
+        }
     }
     if carried || origin_exempt(req.uri().path()) || from_loopback(&req) {
         return next.run(req).await;
@@ -170,6 +179,22 @@ fn trust_edge_client(headers: &mut axum::http::HeaderMap) {
     {
         headers.insert("x-forwarded-for", value);
     }
+}
+
+/// `uri` with the path the caller wrote, when the two differ only in slashes that came encoded.
+/// Any other path is not taken: what the proxy in between saw and checked is what runs.
+fn with_written_path(uri: &Uri, written: &axum::http::HeaderValue) -> Option<Uri> {
+    let written = written.to_str().ok()?;
+    if written.replace("%2F", "/").replace("%2f", "/") != uri.path() {
+        return None;
+    }
+    let target = match uri.query() {
+        Some(query) => format!("{written}?{query}"),
+        None => written.to_owned(),
+    };
+    let mut parts = uri.clone().into_parts();
+    parts.path_and_query = Some(target.parse().ok()?);
+    Uri::from_parts(parts).ok()
 }
 
 fn origin_exempt(path: &str) -> bool {
@@ -277,8 +302,36 @@ fn without_secure(line: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Secret, trust_edge_client};
+    use super::{Secret, trust_edge_client, with_written_path};
     use axum::http::{HeaderMap, HeaderValue};
+
+    #[test]
+    fn a_written_path_is_taken_only_when_it_differs_in_encoded_slashes() {
+        let taken = |uri: &str, written: &str| {
+            with_written_path(
+                &uri.parse().unwrap(),
+                &HeaderValue::from_str(written).unwrap(),
+            )
+            .map(|u| u.to_string())
+        };
+        let back = |uri, written| taken(uri, written).unwrap();
+        assert_eq!(
+            back("/files/a/b%20c?x=%2F", "/files/a%2Fb%20c"),
+            "/files/a%2Fb%20c?x=%2F"
+        );
+        assert_eq!(back("/a/b", "/a%2fb"), "/a%2fb");
+        assert_eq!(back("http://app/a/b?q", "/a%2Fb"), "http://app/a%2Fb?q");
+        for other in [
+            "/files/b",
+            "/files/a",
+            "/files/a%252Fb",
+            "/files/a%2Fb?admin=1",
+            "files/a%2Fb",
+            "",
+        ] {
+            assert_eq!(taken("/files/a/b", other), None, "{other}");
+        }
+    }
 
     #[test]
     fn the_edges_client_address_replaces_the_forwarded_chain() {
