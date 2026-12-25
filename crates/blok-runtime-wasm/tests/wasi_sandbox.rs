@@ -229,6 +229,7 @@ async fn wasi_component_executes_logs_caches_and_runs_inside_engine() {
             retries: None,
             deadline: None,
             on_error: None,
+            catch: None,
             undo: None,
             output: None,
         })],

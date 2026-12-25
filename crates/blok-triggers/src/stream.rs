@@ -283,7 +283,9 @@ impl StreamWorker {
         });
         let run_id = run_id(h, record.offset);
         let never_ended = || run_never_ended(&run_id, attempts.into(), None);
-        let next = |max: u32| next_attempt(attempts.into(), max.into());
+        // A step's own `retries` may allow the run more (BLOK-377).
+        let starts = self.engine.step_attempts(&self.workflow_id);
+        let next = |max: u32| next_attempt(attempts.into(), max.max(starts).into());
         let unwinding = match self.trigger.max_attempts.map_or(NextAttempt::Run, next) {
             NextAttempt::Run => None,
             NextAttempt::Unwind => Some(never_ended().to_string()),

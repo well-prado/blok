@@ -406,6 +406,10 @@ pub struct StreamRetention {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpTrigger {
+    /// The server that has the tool, by its name in blok.json `mcp.servers`: only that server lists
+    /// and calls it. Absent, `POST /mcp` does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool: Option<String>,
     /// The tool's name for people.
@@ -448,6 +452,29 @@ pub struct Trigger {
     pub mcp: Option<Box<McpTrigger>>,
 }
 
+/// What a step's failure, once it is final, becomes instead of the run's: a value the steps after
+/// it read. The step itself then reads as one its `if` skipped, and its `onError` still runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Catch {
+    /// The name the error has after the step (`${refused.code}`); null when the step succeeded.
+    #[serde(rename = "as")]
+    pub name: String,
+    /// The error codes taken so; any other one still fails the run. All of them when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codes: Option<Vec<String>>,
+}
+
+impl Catch {
+    /// Whether an error with this code is taken as data.
+    #[must_use]
+    pub fn takes(&self, code: &str) -> bool {
+        self.codes
+            .as_ref()
+            .is_none_or(|codes| codes.iter().any(|c| c == code))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Step {
@@ -466,8 +493,9 @@ pub struct Step {
     pub each: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub concurrency: Option<usize>,
-    /// How many times a durable run retries this step's retryable error, at most: its node's
-    /// contract allows `retries` + 1 attempts (else 5), and this lowers that. `0` fails the run
+    /// How many times a durable run, a queue's job or a stream's record retries this step's
+    /// retryable error (BLOK-377), instead of its node's contract `retries` (else 4) or the
+    /// trigger's `maxAttempts`. `0` fails the run
     /// on the step's first error, so an http route answers that error at once, not 202.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retries: Option<u32>,
@@ -477,6 +505,9 @@ pub struct Step {
     pub deadline: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on_error: Option<Vec<Entry>>,
+    /// Takes the step's failure as data and goes on (BLOK-378).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catch: Option<Box<Catch>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub undo: Option<Vec<Entry>>,
     /// What this step's node returns here, narrower than its contract's `output` (a generic node:

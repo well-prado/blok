@@ -100,6 +100,9 @@ impl SqliteConnectOptions {
                         }
                     },
 
+                    // BLOK patch (BLOK-369)
+                    "attach" if value == "none" => options.attach = false,
+
                     "vfs" => options.vfs = Some(Cow::Owned(value.into_owned())),
 
                     _ => {

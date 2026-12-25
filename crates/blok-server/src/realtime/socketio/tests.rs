@@ -120,12 +120,12 @@ async fn serve_as(beat: Beat, peers: bool) -> Server {
     "/token": { "connect": { "node": "dev/connect-token@1" }, "query": ["token", "team"], "channels": ["run:"] } } }))
     .unwrap();
     let hub = Arc::new(RealtimeHub::new());
-    let router = socketio_router(SocketIo {
+    let router = socketio_router(SocketIo::new(
         config,
-        hub: Arc::clone(&hub),
-        engine: Arc::new(engine),
+        Arc::clone(&hub),
+        Arc::new(engine),
         beat,
-    })
+    ))
     .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
@@ -403,4 +403,76 @@ async fn a_client_may_sign_in_with_its_query_and_the_node_gets_only_what_it_aske
     let answer = client.next().await.unwrap();
     assert!(answer.starts_with("40/token,{\"sid\":"), "{answer}");
     assert_eq!(server.hub.deliver_local("run:a-b:1", json!("hi")), 1);
+}
+
+/// Hands what it is told to the test.
+struct Left(NodeContract, tokio::sync::mpsc::UnboundedSender<Value>);
+
+#[async_trait]
+impl NodeHandler for Left {
+    fn contract(&self) -> &NodeContract {
+        &self.0
+    }
+
+    async fn run(&self, input: Value, _ctx: &NodeContext) -> Result<Value, BlokError> {
+        self.1.send(input).unwrap();
+        Ok(json!({}))
+    }
+}
+
+/// BLOK-373: a client that says it leaves, one whose time is up and one that is just gone.
+#[tokio::test]
+async fn the_disconnect_node_is_told_however_the_client_left() {
+    let (heard, mut told) = tokio::sync::mpsc::unbounded_channel();
+    let object = || JsonSchema::kind("object");
+    let left = Left(NodeContract::new("dev/left@1", object(), object()), heard);
+    let db = blok_store_sql::SqlStore::in_memory_sqlite().await.unwrap();
+    let (engine, _) = EngineBuilder::new()
+        .node(node("dev/connect@1", &Arc::default()))
+        .node(Arc::new(left))
+        .sql(Arc::new(db))
+        .build()
+        .unwrap();
+    let config = serde_json::from_value(json!({ "namespaces": { "/dev-worker": {
+        "connect": "dev/connect@1", "disconnect": "dev/left@1", "channels": ["run:"]
+    } } }))
+    .unwrap();
+    let hub = Arc::new(RealtimeHub::new());
+    let io = SocketIo::new(config, Arc::clone(&hub), Arc::new(engine), Beat::default());
+    let router = socketio_router(io).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    let server = Server {
+        addr,
+        hub,
+        slow: Arc::default(),
+    };
+
+    let mut a = Client::worker(&server, "a", "").await;
+    let _expires = Client::worker(&server, "b", r#"{"ms":100}"#).await;
+    let c = Client::worker(&server, "c", "").await;
+    a.say("41/dev-worker,").await;
+    drop(c);
+    let mut names = Vec::new();
+    for _ in 0..3 {
+        let input = timeout(Duration::from_secs(5), told.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (&input["namespace"], &input["others"]),
+            (&json!("/dev-worker"), &json!(0))
+        );
+        names.push(input["session"]["env"].as_str().unwrap().to_owned());
+    }
+    names.sort();
+    assert_eq!(names, ["a", "b", "c"]);
+    // Out already: the end of the connection tells nothing more.
+    drop(a);
+    assert!(
+        timeout(Duration::from_millis(100), told.recv())
+            .await
+            .is_err()
+    );
 }

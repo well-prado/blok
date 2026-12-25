@@ -8,7 +8,7 @@ use std::path::Path;
 use blok_domain::BlokError;
 use blok_registry::merge_three_way;
 
-use crate::project::cli_io;
+use crate::inside;
 
 /// Where the generated copy of each managed file is kept (committed with the app).
 pub(crate) const BASE_DIR: &str = ".blok/managed-base";
@@ -50,13 +50,13 @@ impl Refresh {
 
 /// Writes a file `blokctl` generated and keeps its generated copy.
 pub(crate) fn write_managed(project_dir: &Path, rel: &str, content: &str) -> Result<(), BlokError> {
-    write(&project_dir.join(rel), content)?;
+    inside::write(project_dir, rel, content)?;
     record(project_dir, rel, content)
 }
 
 /// Keeps `content` as the generated copy of `rel`.
 pub(crate) fn record(project_dir: &Path, rel: &str, content: &str) -> Result<(), BlokError> {
-    write(&project_dir.join(BASE_DIR).join(rel), content)
+    inside::write(project_dir, &format!("{BASE_DIR}/{rel}"), content).map(drop)
 }
 
 /// Brings `rel` to `new`, keeping the app's edits; writes only when `apply`.
@@ -85,24 +85,17 @@ pub(crate) fn refresh(
         (outcome, Some(merged.content))
     } else {
         if apply {
-            write(&project_dir.join(PROPOSAL_DIR).join(rel), new)?;
+            inside::write(project_dir, &format!("{PROPOSAL_DIR}/{rel}"), new)?;
         }
         return Ok(Refresh::Proposed);
     };
     if apply {
         if let Some(content) = content {
-            write(&dest, &content)?;
+            inside::write(project_dir, rel, &content)?;
         }
         record(project_dir, rel, new)?;
     }
     Ok(outcome)
-}
-
-fn write(path: &Path, content: &str) -> Result<(), BlokError> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| cli_io("mkdir", &e))?;
-    }
-    std::fs::write(path, content).map_err(|e| cli_io("write managed file", &e))
 }
 
 /// A fresh empty folder for a test.

@@ -27,7 +27,8 @@ pub use http_axum::{
 };
 pub use local_worker::{
     LocalScriptNodeHandler, LocalWorkerKind, LocalWorkerPool, PersistentLocalWorker, Reload,
-    WorkerLaunch, WorkerOutputSink, discover_local_handler, set_worker_output_sink,
+    WorkerLaunch, WorkerOutputSink, discover_local_handler, hide_from_own_user,
+    set_worker_output_sink, without_server_secrets,
 };
 pub use mcp::{McpConfig, McpServer, McpToolDef, mcp_axum_router};
 pub use polyglot::{

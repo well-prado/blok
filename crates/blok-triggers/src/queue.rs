@@ -72,6 +72,10 @@ pub struct QueueWorker {
     dead_letter: bool,
     /// Fair claims (ADR 0063), over queue model 2.
     fair: bool,
+    /// Runs the queue's jobs one after the other: none goes ahead of one waiting for its next try.
+    in_order: bool,
+    /// In a queue in order, when the job that waits for its next try is due.
+    paused_until_ms: AtomicU64,
     last_expire_ms: AtomicU64,
     /// The jobs under way here, whose claims a thaw renews before another is claimed.
     holding: Mutex<BTreeSet<String>>,
@@ -108,6 +112,8 @@ impl QueueWorker {
             max_attempts: 3,
             dead_letter: false,
             fair: false,
+            in_order: false,
+            paused_until_ms: AtomicU64::new(0),
             last_expire_ms: AtomicU64::new(0),
             holding: Mutex::default(),
             renewed_at_thaw: AtomicU64::new(freeze().thaws()),
@@ -126,6 +132,13 @@ impl QueueWorker {
     pub fn with_fair(mut self, on: bool) -> Self {
         self.fair = on;
         self.dead_letter |= on;
+        self
+    }
+
+    /// Runs one job at a time in the order they were queued: while one waits for its next try,
+    /// this worker claims none behind it. Has no effect on a queue with dead letters.
+    pub fn with_in_order(mut self, on: bool) -> Self {
+        self.in_order = on;
         self
     }
 
@@ -180,6 +193,10 @@ impl QueueWorker {
         let now = self.clock.now_ms();
         let (queue, worker_id) = (&self.queue, &self.worker_id);
         if !self.dead_letter {
+            if now < self.paused_until_ms.load(Ordering::Relaxed) {
+                let jobs = Vec::new();
+                return Ok(Claimed { jobs, more: false });
+            }
             let next = self
                 .dispatch
                 .claim_next(queue, worker_id, self.lease_ms, now);
@@ -247,8 +264,10 @@ impl QueueWorker {
         // A job whose deliveries keep dying without a word (BLOK-250) undoes what it did and
         // fails; one that dies undoing too is not run again.
         let max = item.max_attempts.unwrap_or(self.max_attempts).max(1);
+        // A step's own `retries` may allow the run more (BLOK-377).
+        let starts = max.max(self.engine.step_attempts(&self.workflow_id));
         let never_ended = || run_never_ended(&item.id, item.attempts.into(), None);
-        let unwinding = match next_attempt(item.attempts.into(), max.into()) {
+        let unwinding = match next_attempt(item.attempts.into(), starts.into()) {
             NextAttempt::Run => None,
             NextAttempt::Unwind => Some(never_ended().to_string()),
             NextAttempt::GiveUp => {
@@ -259,7 +278,7 @@ impl QueueWorker {
         // One run per job: a retry replays it, so the steps it finished do not run again.
         let opts = CallOptions {
             run_id: Some(format!("job:{}", item.id)),
-            caller_retries: Some(self.max_attempts),
+            caller_retries: Some(max),
             unwinding,
             ..CallOptions::default()
         };
@@ -319,22 +338,28 @@ impl QueueWorker {
         })
     }
 
-    /// Gives the job back for its next try: at once, or after the wait its error asked for (a
-    /// 429's Retry-After, a spent budget), so the tries are not spent while the service still
-    /// refuses (BLOK-262).
+    /// Gives the job back for its next try, after a wait that grows with each one (BLOK-377), or
+    /// the one its error asked for when that is longer (a 429's Retry-After, a spent budget), so
+    /// the tries are not spent while the service is still down or refuses (BLOK-262).
     async fn give_back(&self, item: &DispatchItem, error: &BlokError) -> Result<(), BlokError> {
-        let Some(wait) = error.retry_after_ms() else {
-            self.dispatch
-                .release_claim(&item.id, &self.worker_id)
-                .await?;
-            return Ok(());
-        };
-        let at = self.clock.now_ms().saturating_add(wait.min(MAX_WAIT_MS));
+        let at = self.next_try(item, error);
         let detail = serde_json::json!({ "code": error.code, "message": error.message });
         self.dispatch
             .retry_later(&item.id, &self.worker_id, at, &detail)
             .await?;
+        // A longer wait, one the service asked for, holds nobody else: it may be hours.
+        if self.in_order && error.retry_after_ms().is_none() {
+            self.paused_until_ms.store(at, Ordering::Relaxed);
+        }
         Ok(())
+    }
+
+    /// When the job runs again.
+    fn next_try(&self, item: &DispatchItem, error: &BlokError) -> u64 {
+        let asked = error.retry_after_ms().unwrap_or(0).min(MAX_WAIT_MS);
+        self.clock
+            .now_ms()
+            .saturating_add(backoff_ms(item.attempts).max(asked))
     }
 
     /// Queue model 2: a retryable error with attempts left waits for its backoff; any other
@@ -348,10 +373,7 @@ impl QueueWorker {
         let detail = serde_json::json!({ "code": error.code, "message": error.message });
         let max = item.max_attempts.unwrap_or(self.max_attempts).max(1);
         if error.retryable && item.attempts < max {
-            let wait = error
-                .retry_after_ms()
-                .map_or(0, |wait| wait.min(MAX_WAIT_MS));
-            let at = now.saturating_add(backoff_ms(item.attempts).max(wait));
+            let at = self.next_try(&item, &error);
             self.dispatch
                 .retry_later(&item.id, &self.worker_id, at, &detail)
                 .await?;
@@ -519,10 +541,10 @@ mod tests {
         assert!(early.is_none(), "the claim holds until it runs out");
     }
 
-    /// A run its engine released for a retry (`run_retrying`) frees its job at once, even on the
-    /// job's last attempt: the engine counts the tries.
+    /// A run its engine released for a retry (`run_retrying`) gives its job back, even on the
+    /// job's last attempt: the engine counts the tries. It is free after a wait (BLOK-377).
     #[tokio::test]
-    async fn a_run_the_engine_retries_frees_its_job_at_once() {
+    async fn a_run_the_engine_retries_gives_its_job_back() {
         let store = Arc::new(MemoryStore::new());
         let (worker, item) = claimed(&store).await;
         let error = BlokError::new(
@@ -537,7 +559,7 @@ mod tests {
             matches!(outcome, QueueJobOutcome::Retried { .. }),
             "{outcome:?}"
         );
-        let back = store.claim_next("q", "w2", LEASE_MS, 1_000).await.unwrap();
+        let back = store.claim_next("q", "w2", LEASE_MS, 3_000).await.unwrap();
         assert_eq!(back.map(|j| j.id).as_deref(), Some("job_1"));
     }
 
@@ -651,6 +673,7 @@ mod tests {
         let mut outcomes = Vec::new();
         while let Some(outcome) = a.poll_once().await.unwrap() {
             outcomes.push(outcome);
+            clock.advance_ms(BACKOFF_CAP_MS);
         }
         assert_eq!(
             flaky.0.load(Ordering::SeqCst),
@@ -664,6 +687,121 @@ mod tests {
             ),
             "{outcomes:?}"
         );
+    }
+
+    /// A worker, allowing `MAX` attempts, of a queue whose workflow has one step on a node that
+    /// always fails with a retryable error, and how many times the node ran.
+    async fn failing(step: Value, dead_letter: bool) -> (QueueWorker, Arc<FixedClock>, Arc<Down>) {
+        let (store, clock) = (
+            Arc::new(MemoryStore::new()),
+            Arc::new(FixedClock::new(1_000)),
+        );
+        let mut contract = NodeContract::new("q/down@1", open(), open());
+        contract.errors.push("down".to_owned());
+        contract.effects = vec!["http".to_owned()];
+        let down = Arc::new(Down(AtomicU32::new(0), contract));
+        let mut entry = json!({ "name": "send", "node": "q/down@1" });
+        entry
+            .as_object_mut()
+            .unwrap()
+            .extend(step.as_object().unwrap().clone());
+        let workflow = serde_json::from_value(json!({
+            "name": "down", "steps": [entry], "result": "done"
+        }))
+        .unwrap();
+        let (engine, _) = EngineBuilder::new()
+            .node(Arc::clone(&down) as Arc<dyn NodeHandler>)
+            .workflow("workflows/down@1", workflow)
+            .clock(Arc::clone(&clock) as Arc<dyn Clock>)
+            .journal(Arc::clone(&store) as Arc<dyn RunJournal>)
+            .build()
+            .unwrap();
+        store.enqueue(&job()).await.unwrap();
+        let worker = QueueWorker::new(
+            Arc::new(engine),
+            store as Arc<dyn DispatchStore>,
+            Arc::clone(&clock) as Arc<dyn Clock>,
+            "q",
+            "workflows/down@1",
+            "w1",
+        )
+        .with_max_attempts(MAX)
+        .with_dead_letter(dead_letter);
+        (worker, clock, down)
+    }
+
+    struct Down(AtomicU32, NodeContract);
+
+    #[async_trait]
+    impl NodeHandler for Down {
+        fn contract(&self) -> &NodeContract {
+            &self.1
+        }
+
+        async fn run(&self, _input: Value, _ctx: &NodeContext) -> Result<Value, BlokError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Err(BlokError::new(
+                "down",
+                "refused",
+                "q/down@1",
+                ErrorCategory::Dependency,
+            ))
+        }
+    }
+
+    /// BLOK-377: the tries of a job whose service is down are apart, more each time, in a queue
+    /// with dead letters and in one without.
+    #[tokio::test]
+    async fn a_jobs_tries_wait_more_each_time() {
+        for dead_letter in [false, true] {
+            let (worker, clock, down) = failing(json!({}), dead_letter).await;
+            for (tries, wait) in [(1, 2_000), (2, 4_000)] {
+                let outcome = worker.poll_once().await.unwrap().unwrap();
+                assert!(
+                    matches!(outcome, QueueJobOutcome::Retried { .. }),
+                    "{outcome:?}"
+                );
+                assert_eq!(down.0.load(Ordering::SeqCst), tries);
+                clock.advance_ms(wait / 2 - 1);
+                assert!(worker.poll_once().await.unwrap().is_none(), "too soon");
+                clock.advance_ms(wait / 2 + 1);
+            }
+            let last = worker.poll_once().await.unwrap().unwrap();
+            let ended = matches!(
+                last,
+                QueueJobOutcome::FailedPermanent { .. } | QueueJobOutcome::DeadLettered { .. }
+            );
+            assert!(ended, "{last:?}");
+            assert_eq!(down.0.load(Ordering::SeqCst), MAX);
+        }
+    }
+
+    /// BLOK-377: a step's `retries` is how many times it is retried, over the queue's
+    /// `maxAttempts` and under it.
+    #[tokio::test]
+    async fn a_step_asks_for_more_tries_or_fewer_than_its_queue() {
+        for (retries, tries) in [(9, 10), (1, 2), (0, 1)] {
+            for dead_letter in [false, true] {
+                let (worker, clock, down) =
+                    failing(json!({ "retries": retries }), dead_letter).await;
+                let mut last = None;
+                while let Some(outcome) = worker.poll_once().await.unwrap() {
+                    last = Some(outcome);
+                    clock.advance_ms(BACKOFF_CAP_MS);
+                }
+                assert_eq!(down.0.load(Ordering::SeqCst), tries, "{last:?}");
+                let ended = match last {
+                    Some(QueueJobOutcome::FailedPermanent { error, .. }) => {
+                        !dead_letter && error.code == "down"
+                    }
+                    Some(QueueJobOutcome::DeadLettered { error, .. }) => {
+                        dead_letter && error.code == "down"
+                    }
+                    _ => false,
+                };
+                assert!(ended);
+            }
+        }
     }
 
     fn open() -> JsonSchema {

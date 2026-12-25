@@ -11,6 +11,68 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.36] — 2026-12-25
+
+The example apps' gaps: a step's failure can be data, an app can have a second MCP server, and `check` finds more before a call fails.
+
+### Added
+
+- **A step's failure as data (BLOK-378).** `"catch": { "as": "refused", "codes": ["provider_rejected"] }` takes the step's final failure,
+  after its retries and its `onError`, and the run goes on: `${refused.code}` and the rest read under `"if": "${refused} != null"`, and the
+  step's own output under `"${refused} == null"`. A refused send no longer goes to a queue's dead letters.
+- **A step's `retries` may ask for more (BLOK-377).** It takes the place of its node's contract `retries` and of the queue's or stream's
+  `maxAttempts`; until now it only lowered them.
+- **A node that hears a Socket.IO client leave (BLOK-373).** `"disconnect": "inbox/leave@1"` in a namespace of blok.json `realtime.socketio`
+  is called with `{ namespace, session, others }` however the client left, the death of its server included; `others` counts the
+  connections of the same session still open. It adds the host tables `blok_sockets` and `blok_socket_hosts` (host migration 24).
+- **More than one MCP server in an app (BLOK-381).** blok.json `"mcp": { "servers": { "admin": { "path": "/admin/mcp", "auth": {..} } } }`
+  adds a server with a path, an `auth` and tools of its own, and `"server": "admin"` in an `mcp` trigger puts the tool on it. `/mcp` listed every
+  tool to every caller, an operator's too. A tool that names a server blok.json does not have stops the app from loading.
+- **`http/request@1` trusts a company's own certificate authority (BLOK-380).** Name its PEM file in `NODE_EXTRA_CA_CERTS` or
+  `SSL_CERT_FILE`, as for a Bun or Node.js handler; it adds to the built-in ones, and the keys of `BLOK_JWT_JWKS_URL` are read with it too.
+  `http_unreachable` now says why, and that the certificate is not trusted when that is the cause.
+- **A realtime message may have up to 256 KiB (BLOK-374)**, up from 7 KiB, in `realtime/publish@1` and `ctx.kv.publish`. One too big for a
+  Postgres `NOTIFY` waits a minute in the database, where each replica reads it, in the order it was sent.
+- **`errorBody` reads `${details}` (BLOK-375)**, the error's own data.
+
+### Fixed
+
+- **A refused query string says which parameter is wrong (BLOK-367).** Its 400 `invalid_request` carries `fields`, as a refused body's
+  answer does, so `${fields}` and `${problems}` of an `errorBody` are no longer empty for it.
+- **A path no route has answers in the shape of its prefix (BLOK-375).** blok.json `defaults.errorBody` covered the 404 of a route, and an
+  unknown path under the same prefix had BLOK's own body or none. A page the app has for its 404 stays.
+- **`blokctl dev --workers` on Postgres starts a queued job at once (BLOK-368).** A job queued in a transaction, or by another process,
+  waited for the next poll, up to a second.
+- **`blokctl check` and `deploy init` write nothing outside the project (BLOK-369).** A generated file or folder that is a link out of the
+  project (`Dockerfile`, `.blok/node.d.ts`) is refused with `link_outside_project`, and a migration can no longer `ATTACH` another file
+  while `check` describes the queries. A link to another place in the project works as before.
+- **An `onError` never fails over what its error lacks (BLOK-379).** `${error.details.status}` of an error with no details stopped it with
+  `workflow_ref`, and the failure was not recorded. As an input it is now left out, and inside a text it is empty.
+- **`blokctl check` reads the keys of an object written in a step (BLOK-376).** One its node's contract does not take there, or a required
+  one that is missing, is an error at any depth; it failed each call with `invalid_input`.
+- **`blokctl check` refuses a field `${auth}` does not have (BLOK-372)**, such as `${auth.rateLimit.key}`. The caller has `subject`, `tenantId`,
+  `roles`, `scopes` and `claims`; one of the last that a caller lacks is left out at run time.
+- **A queue job's tries are apart (BLOK-377).** One whose service was down was tried three times in 27 ms. Each try now waits as a durable
+  run's does (2, 4, 8 ... seconds, up to 5 minutes), and a job's own `maxAttempts` (`queue/enqueue@1`) counts for its run too.
+  A queue of one job at a time without `deadLetter` still keeps its order: the jobs behind wait for that try.
+- **An `onError` in a workflow another one runs waits for the last retry**, as one of the outer workflow does; it ran on every try.
+
+### Security
+
+- **An app's code no longer reads the server's own secrets (BLOK-370).** Handlers never had `DATABASE_URL`, `BLOK_JWT_SECRET` and the
+  other server secrets in their environment, but on Linux they could read them from the `blokctl serve` process, which has the same
+  user. `serve` now closes its environment and memory to them. The SSR server starts without those variables too.
+
+### Upgrade
+
+- An SSR bundle or a handler that read one of the server's secrets from the environment or from `/proc` finds nothing: pass what the
+  page needs as a prop, and give a node its secret with a connection.
+- `blokctl serve` leaves no core dump, and a debugger needs root to attach to it. `blokctl dev` is unchanged.
+- `blokctl check` may refuse a workflow it accepted: an unknown or missing key in an object written in a step, or an unknown field of
+  `${auth}`. Each failed when the step ran.
+- During a rolling deploy from an older release, a replica of the older one does not deliver a realtime message over 7 KiB.
+- A step whose `"retries"` is above its node's contract or its queue's `maxAttempts` is now retried that many times.
+
 ## [3.0.0-beta.35] — 2026-12-25
 
 An agent signs in to an app's MCP server by itself, and error answers carry what the clients of another server's API expect.
@@ -2936,7 +2998,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.35...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.36...HEAD
+[3.0.0-beta.36]: https://github.com/well-prado/blok/compare/v3.0.0-beta.35...v3.0.0-beta.36
 [3.0.0-beta.35]: https://github.com/well-prado/blok/compare/v3.0.0-beta.34...v3.0.0-beta.35
 [3.0.0-beta.34]: https://github.com/well-prado/blok/compare/v3.0.0-beta.33...v3.0.0-beta.34
 [3.0.0-beta.33]: https://github.com/well-prado/blok/compare/v3.0.0-beta.32...v3.0.0-beta.33

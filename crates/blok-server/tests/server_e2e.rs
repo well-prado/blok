@@ -83,6 +83,7 @@ fn ping_workflow() -> Workflow {
             retries: None,
             deadline: None,
             on_error: None,
+            catch: None,
             undo: None,
             output: None,
         })],

@@ -9,7 +9,7 @@ use std::sync::{Arc, LazyLock};
 
 use chrono::DateTime;
 use regex::Regex;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::access::{ACCESS_STEP, access_step};
 use crate::contract::{AuthMode, ConnectionRequirement, NodeContract, Verifier};
@@ -21,12 +21,12 @@ use crate::expr::{
 use crate::guard::{add_null, implies, proven_present, strip_null};
 use crate::ids::{ErrorCode, StepName};
 use crate::ir::{
-    Branch, Entry, HttpMethod, HttpTrigger, SignatureScheme, Step, Workflow, parse_duration_ms,
-    parse_rfc3339_ms, tool_name,
+    Branch, Catch, Entry, HttpMethod, HttpTrigger, SignatureScheme, Step, Workflow,
+    parse_duration_ms, parse_rfc3339_ms, tool_name,
 };
 use crate::response::MaxAge;
 use crate::schema::{JsonSchema, SchemaType, dig_json, json_kind_name, required_paths};
-pub use socket::{SocketAsked, unfit_socket_connect, unfit_socket_event};
+pub use socket::{SocketAsked, unfit_socket_connect, unfit_socket_disconnect, unfit_socket_event};
 
 static ROUTE_PARAM_RE: LazyLock<Regex> = LazyLock::new(|| {
     #[allow(clippy::expect_used)]
@@ -41,6 +41,18 @@ static TOOL_NAME_RE: LazyLock<Regex> = LazyLock::new(|| {
 /// The only effects a `transaction` block allows: a rollback undoes nothing else (ADR 0027).
 const TRANSACTIONAL_EFFECTS: &[&str] = &["db", "db.read", "db.touch"];
 
+/// The errors the host itself ends any step with, which no contract lists.
+const HOST_ERRORS: [&str; 8] = [
+    "invalid_input",
+    "invalid_output",
+    "timeout",
+    "unexpected",
+    "worker_lost",
+    "input_too_large",
+    "output_too_large",
+    "rate_limited",
+];
+
 /// Summary shape of a node or sub-workflow consulted by the static checker.
 #[derive(Debug, Clone, Default)]
 pub struct NodeShape {
@@ -53,6 +65,8 @@ pub struct NodeShape {
     pub connections: BTreeMap<String, ConnectionRequirement>,
     /// One piece the node writes while it works (the contract's `writes`).
     pub writes: Option<JsonSchema>,
+    /// A sub-workflow with an `undo` of its own.
+    pub undoes: bool,
 }
 
 impl From<&NodeContract> for NodeShape {
@@ -65,6 +79,7 @@ impl From<&NodeContract> for NodeShape {
             effects: contract.effects.clone(),
             connections: contract.connections.clone(),
             writes: contract.writes.clone(),
+            undoes: false,
         }
     }
 }
@@ -83,6 +98,8 @@ pub struct ShapeParts {
     pub errors: Vec<String>,
     /// A step of it sends its node's pieces (ADR 0071).
     pub streams: bool,
+    /// A step of it, or of a workflow it runs, has an `undo`.
+    pub undoes: bool,
 }
 
 impl From<ShapeParts> for WorkflowShape {
@@ -322,12 +339,17 @@ fn check_in_order(
                     effects: Vec::new(),
                     connections: BTreeMap::new(),
                     writes: shape.streams.then(JsonSchema::any),
+                    undoes: shape.undoes,
                 }),
                 None => node(target),
             });
             let result = checker.finish();
             problems.extend(result.problems.iter().map(|p| format!("{id}: {p}")));
-            done.insert(id.clone(), shape_of(result));
+            let undoes = has_undo(&wf.steps)
+                || referenced_units(&wf.steps)
+                    .iter()
+                    .any(|unit| done.get(unit).is_some_and(|shape| shape.undoes));
+            done.insert(id.clone(), shape_of(result, undoes));
         }
         remaining = waiting;
     }
@@ -385,7 +407,21 @@ fn always_fails(entries: &[Entry]) -> bool {
     })
 }
 
-fn shape_of(result: CheckResult) -> WorkflowShape {
+/// Whether a step among the entries has an `undo`.
+fn has_undo(entries: &[Entry]) -> bool {
+    entries.iter().any(|entry| match entry {
+        Entry::Step(step) => step.undo.is_some() || step.on_error.as_deref().is_some_and(has_undo),
+        Entry::Conditions { conditions } => conditions.iter().any(|branch| {
+            let (Branch::If { steps, .. } | Branch::Else { steps }) = branch;
+            has_undo(steps)
+        }),
+        Entry::Parallel { parallel } => has_undo(parallel),
+        Entry::Transaction(tx) => has_undo(&tx.steps),
+        Entry::Fail(_) | Entry::Wait(_) => false,
+    })
+}
+
+fn shape_of(result: CheckResult, undoes: bool) -> WorkflowShape {
     let body_input = result
         .request
         .properties
@@ -399,6 +435,7 @@ fn shape_of(result: CheckResult) -> WorkflowShape {
         request: result.request,
         errors: result.errors,
         streams: result.streams,
+        undoes,
     })
 }
 
@@ -874,6 +911,17 @@ impl<'a> WorkflowChecker<'a> {
                         self.problems
                             .push(format!("Two steps are named \"{}\".", step.name));
                     }
+                    if let Some(catch) = &step.catch {
+                        if let Err(err) = StepName::parse(&catch.name) {
+                            self.problems.push(err.message);
+                        }
+                        if !self.names.insert(catch.name.clone()) {
+                            self.problems.push(format!(
+                                "step \"{}\": its \"catch\" is named \"{}\", a name another step has.",
+                                step.name, catch.name
+                            ));
+                        }
+                    }
                     if let Some(on_error) = &step.on_error {
                         self.collect_names(on_error);
                     }
@@ -1075,14 +1123,11 @@ impl<'a> WorkflowChecker<'a> {
         if let Some(cond) = &step.condition {
             self.check_if(cond, visible, &at);
         }
-        if let Some(deadline) = &step.deadline
-            && parse_duration_ms(deadline).is_err()
-        {
-            self.problems.push(format!(
-                "{at}: invalid \"deadline\" duration \"{deadline}\"."
-            ));
-        }
+        self.check_deadline(step, &at);
         let shape = lookup(&step.node);
+        if let Some(catch) = &step.catch {
+            self.check_catch(catch, shape.as_ref(), in_tx, &at);
+        }
         if let Some(found) = &shape {
             if found.effects.iter().any(|e| e == crate::STREAM_SOURCE) {
                 self.problems.push(format!(
@@ -1151,6 +1196,9 @@ impl<'a> WorkflowChecker<'a> {
     /// node, as before `errorInputs` (ADR 0027).
     fn note_step_errors(&mut self, at: &str, step: &Step, found: &NodeShape) {
         for code in &found.errors {
+            if step.catch.as_ref().is_some_and(|catch| catch.takes(code)) {
+                continue;
+            }
             let raised = match found.error_inputs.get(code) {
                 Some(inputs) => inputs.iter().any(|input| step.inputs.contains_key(input)),
                 None => code != "sql_expect_failed" || step.inputs.contains_key("expect"),
@@ -1163,9 +1211,75 @@ impl<'a> WorkflowChecker<'a> {
         }
     }
 
+    fn check_deadline(&mut self, step: &Step, at: &str) {
+        if let Some(deadline) = &step.deadline
+            && parse_duration_ms(deadline).is_err()
+        {
+            self.problems.push(format!(
+                "{at}: invalid \"deadline\" duration \"{deadline}\"."
+            ));
+        }
+    }
+
+    /// A step's `catch` (BLOK-378): codes the step can fail with, and nothing a failure leaves to
+    /// undo or roll back, since the run goes on.
+    fn check_catch(&mut self, catch: &Catch, found: Option<&NodeShape>, in_tx: bool, at: &str) {
+        if in_tx {
+            self.problems.push(format!(
+                "{at}: a step inside a \"transaction\" block takes no \"catch\": its failure rolls the block back."
+            ));
+        }
+        let Some(found) = found else {
+            return;
+        };
+        if found.undoes {
+            self.problems.push(format!(
+                "{at}: the workflow it runs has an \"undo\", so the step takes no \"catch\": the run would go on with work left to undo. Put the \"catch\" on the step inside it that may fail."
+            ));
+        }
+        for code in catch.codes.iter().flatten() {
+            if !found.errors.contains(code) && !HOST_ERRORS.contains(&code.as_str()) {
+                self.problems.push(format!(
+                    "{at}: its \"catch\" names \"{code}\", which it never fails with. It fails with: {}.",
+                    found.errors.join(", ")
+                ));
+            }
+        }
+    }
+
+    /// The error a `catch` names is read where the step failed, and the step where it did not:
+    /// each is guarded as a step its `if` may skip.
+    fn remember_caught(
+        &mut self,
+        step: &Step,
+        catch: &Catch,
+        visible: &mut Visible,
+        shape: Option<JsonSchema>,
+    ) {
+        let name = &catch.name;
+        let worked = match &step.condition {
+            Some(cond) => format!("({cond}) && ${{{name}}} == null"),
+            None => format!("${{{name}}} == null"),
+        };
+        for (read, guard) in [(&step.name, worked), (name, format!("${{{name}}} != null"))] {
+            if let Ok(parsed) = parse_condition(&guard) {
+                self.guards.insert(read.clone(), (guard, parsed));
+            }
+        }
+        visible.insert(step.name.clone(), shape);
+        visible.insert(name.clone(), Some(error_shape()));
+        if visible.contains_key("prev") {
+            visible.insert("prev".to_owned(), None);
+        }
+    }
+
     /// Makes a step's output readable after it; a step with an `if` keeps its guard, and is not
     /// `prev`.
     fn remember_step(&mut self, step: &Step, visible: &mut Visible, shape: Option<JsonSchema>) {
+        if let Some(catch) = &step.catch {
+            self.remember_caught(step, catch, visible, shape);
+            return;
+        }
         if let Some(cond) = &step.condition {
             if visible.contains_key("prev") {
                 visible.insert("prev".to_owned(), None);
@@ -1196,7 +1310,7 @@ impl<'a> WorkflowChecker<'a> {
         }
         let guard = self.guards.get(root).map_or("", |(text, _)| text.as_str());
         self.problems.push(format!(
-            "{at}: {shown} reads step \"{root}\", which may not have run at this point: its \"if\" ({guard}) may skip it. Give this an \"if\" that implies it, or test ${{{root}.<field>}} != null first."
+            "{at}: {shown} reads step \"{root}\", which may not have run at this point: its \"if\" or \"catch\" ({guard}) may leave it out. Give this an \"if\" that implies it, or test ${{{root}.<field>}} != null first."
         ));
     }
 
@@ -1429,6 +1543,37 @@ impl<'a> WorkflowChecker<'a> {
         JsonSchema::object(given, keys).closed()
     }
 
+    /// The keys an object written in a step against the closed object its node takes there
+    /// (BLOK-376): one it does not know, or lacks, fails every call.
+    fn check_literal_keys(
+        &mut self,
+        map: &Map<String, Value>,
+        expected: Option<&JsonSchema>,
+        at: &str,
+    ) {
+        let Some((want, props)) = expected.and_then(|e| Some((e, e.properties.as_ref()?))) else {
+            return;
+        };
+        if want.any_of.is_some() || want.one_of.is_some() || want.all_of.is_some() {
+            return;
+        }
+        if want.is_closed() {
+            for key in map.keys().filter(|key| !props.contains_key(*key)) {
+                let takes: Vec<&str> = props.keys().map(String::as_str).collect();
+                self.problems.push(format!(
+                    "{at}: has \"{key}\", which is not taken there. It takes: {}.",
+                    takes.join(", ")
+                ));
+            }
+        }
+        for key in want.required.iter().flatten() {
+            let filled = props.get(key).is_some_and(|p| p.default.is_some());
+            if !filled && !map.contains_key(key) {
+                self.problems.push(format!("{at}: needs \"{key}\"."));
+            }
+        }
+    }
+
     fn check_value(
         &mut self,
         value: &Value,
@@ -1457,6 +1602,7 @@ impl<'a> WorkflowChecker<'a> {
                 };
                 let mut properties = BTreeMap::new();
                 let mut required = Vec::new();
+                self.check_literal_keys(map, expected, at);
                 for (key, entry) in map {
                     let field_expected = expected
                         .and_then(|e| e.properties.as_ref())
@@ -2371,7 +2517,8 @@ fn auth_principal_schema() -> JsonSchema {
         "scopes".to_owned(),
         JsonSchema::array(JsonSchema::kind("string")),
     );
-    JsonSchema::object(props, vec!["subject".to_owned()])
+    props.insert("claims".to_owned(), JsonSchema::kind("object"));
+    JsonSchema::object(props, vec!["subject".to_owned()]).closed()
 }
 
 fn is_numeric_kind(kind: Option<&str>) -> bool {
@@ -2448,7 +2595,7 @@ pub fn unfit_access_rule(shape: &NodeShape) -> Option<String> {
 /// Why a node cannot decide who uses a realtime channel (blok.json `realtime.authorize`), if it
 /// cannot.
 pub fn unfit_channel_rule(shape: &NodeShape) -> Option<String> {
-    let caller = auth_principal_schema().closed();
+    let caller = auth_principal_schema();
     let given = JsonSchema::object(
         BTreeMap::from([
             ("channel".to_owned(), JsonSchema::kind("string")),

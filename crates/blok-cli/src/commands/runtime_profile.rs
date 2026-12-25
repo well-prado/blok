@@ -10,7 +10,7 @@ use blok_domain::{Branch, Entry};
 use chrono::{TimeZone, Utc};
 use serde::Serialize;
 
-use crate::project::{BlokProjectConfig, LoadedProject, cli_io};
+use crate::project::{BlokProjectConfig, LoadedProject};
 
 /// The profile's schema version; a change that removes or renames a field raises it.
 pub const VERSION: u32 = 1;
@@ -153,11 +153,8 @@ pub(crate) fn write(
     loaded: &LoadedProject,
 ) -> Result<Vec<String>, blok_domain::BlokError> {
     let profile = profile(project_dir, loaded);
-    let dir = project_dir.join(".blok");
-    std::fs::create_dir_all(&dir).map_err(|e| cli_io("mkdir .blok", &e))?;
     let text = serde_json::to_string_pretty(&profile).unwrap_or_default() + "\n";
-    std::fs::write(dir.join("runtime-profile.json"), text)
-        .map_err(|e| cli_io("write .blok/runtime-profile.json", &e))?;
+    crate::inside::write(project_dir, ".blok/runtime-profile.json", &text)?;
     Ok(profile
         .long_sync_routes
         .iter()

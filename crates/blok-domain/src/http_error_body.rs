@@ -9,10 +9,11 @@ use serde_json::{Map, Value, json};
 use crate::named_limit::Allowance;
 
 /// The names a template may read.
-const NAMES: [&str; 11] = [
+const NAMES: [&str; 12] = [
     "code",
     "message",
     "status",
+    "details",
     "fields",
     "problems",
     "path",
@@ -70,6 +71,8 @@ pub struct ErrorCause {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ErrorFacts<'a> {
     pub cause: Option<&'a ErrorCause>,
+    /// The error's own data (`with_details`, `err.details` in a handler).
+    pub details: Option<&'a Value>,
     /// The `Retry-After` it answers with.
     pub retry_after: Option<&'a str>,
     /// What a limit of blok.json `rateLimits` said.
@@ -156,6 +159,7 @@ impl ErrorBody {
             "code": code,
             "message": message,
             "status": status,
+            "details": facts.details,
             "fields": was["fields"],
             "problems": was["fields"].as_object().map(|f| f.values().collect::<Vec<_>>()),
             "path": facts.url,
@@ -362,6 +366,26 @@ mod tests {
         assert_eq!(
             sent(&to, 422, &fields, ErrorFacts::default()).1["details"],
             json!({ "a": "b" })
+        );
+    }
+
+    #[test]
+    fn an_error_gives_its_own_data() {
+        let to = shape(json!({ "body": { "error": "${message}", "data": "${details}" } }));
+        assert_eq!(to.problems(), Vec::<String>::new());
+        let was = json!({ "error": "plan_limit", "message": "m" });
+        let own = json!({ "limit": 5 });
+        let facts = ErrorFacts {
+            details: Some(&own),
+            ..ErrorFacts::default()
+        };
+        assert_eq!(
+            sent(&to, 402, &was, facts).1,
+            json!({ "error": "m", "data": { "limit": 5 } })
+        );
+        assert_eq!(
+            sent(&to, 402, &was, ErrorFacts::default()).1,
+            json!({ "error": "m" })
         );
     }
 

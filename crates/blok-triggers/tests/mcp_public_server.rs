@@ -61,7 +61,7 @@ fn app(mcp: &Value, tools: &[(&str, Value, Value)]) -> App {
                 "result": result
             });
             let mut wf: Workflow = serde_json::from_value(wf).unwrap();
-            server.lend_auth(wf.trigger.as_mut().unwrap().mcp.as_mut().unwrap());
+            server.lend_auth(wf.trigger.as_mut().unwrap().mcp.as_mut().unwrap()).unwrap();
             (format!("workflows/{name}@1"), wf)
         })
         .collect();

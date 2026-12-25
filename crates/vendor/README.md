@@ -6,7 +6,7 @@ Third-party crates BLOK patches in place through `[patch.crates-io]` in the work
 
 | Crate | Version | Why |
 |---|---|---|
-| `sqlx-sqlite` | 0.9.1 (MIT OR Apache-2.0) | `src/any.rs`: the `Any` driver refused SQLite columns declared `BOOLEAN`, `DATE`, `TIME`, `DATETIME` or `TIMESTAMP` (and `NUMERIC`-typed ones), failing the row after the statement ran (BLOK-71). They map to `Bool`, `Text` and `Double`, and each value is still read by the type it holds. |
+| `sqlx-sqlite` | 0.9.1 (MIT OR Apache-2.0) | `src/any.rs`: the `Any` driver refused SQLite columns declared `BOOLEAN`, `DATE`, `TIME`, `DATETIME` or `TIMESTAMP` (and `NUMERIC`-typed ones), failing the row after the statement ran (BLOK-71). They map to `Bool`, `Text` and `Double`, and each value is still read by the type it holds. `src/options/`: `attach=none` in the URL sets SQLite's limit of attached databases to zero, so a statement cannot write another file (BLOK-369). |
 | `sqlx-postgres` | 0.9.1 (MIT OR Apache-2.0) | `src/connection/mod.rs`: returning a connection to the pool cost a round trip to the server on every query (BLOK-257). `ping()` now looks at the socket, and asks the server only when an answer is still owed. |
 
 To move to a newer release: copy each from `~/.cargo/registry/src/*/<crate>-<version>/` (without

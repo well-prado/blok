@@ -12,6 +12,7 @@ blokctl init jobs --runtimes runtime.nodejs && cd jobs
 
 ```sql file=migrations/0001_jobs.sql
 CREATE TABLE worker_keys (key_hash TEXT PRIMARY KEY NOT NULL, team TEXT NOT NULL);
+CREATE TABLE teams_away (team TEXT PRIMARY KEY NOT NULL, since BIGINT NOT NULL);
 CREATE TABLE jobs (id TEXT PRIMARY KEY NOT NULL, team TEXT NOT NULL, status TEXT NOT NULL);
 -- The keys are key-red and key-blue.
 INSERT INTO worker_keys VALUES
@@ -112,7 +113,62 @@ export default async function execute({ event, args: [id], session }, ctx) {
 }
 ```
 
+A `disconnect` node hears that a client left: `{ namespace, session, others }`, where `others` is how many connections with the
+same `session` are still open (another tab, another worker of the team). Nothing reads its answer. It may be told twice, so
+it writes only what may be repeated and declares `db.touch`:
+
+```json file=nodes/v1/left/left.contract.json
+{
+  "id": "workers/left@1",
+  "description": "Notes when the last worker of a team left.",
+  "input": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["namespace", "session", "others"],
+    "properties": {
+      "namespace": { "type": "string" },
+      "session": { "type": "object" },
+      "others": { "type": "integer" }
+    }
+  },
+  "output": { "type": "object", "additionalProperties": false, "properties": {} },
+  "effects": ["db.touch"],
+  "reuse": { "checked": ["db/touch@1"], "why": "The host calls it with others, which decides whether to write." }
+}
+```
+
+```js file=nodes/v1/left/left.mjs
+export default async function execute({ session, others }, ctx) {
+  if (others === 0) {
+    await ctx.sql(
+      "INSERT INTO teams_away (team, since) VALUES ($1, $2) ON CONFLICT (team) DO UPDATE SET since = excluded.since",
+      [session.team, ctx.now],
+    );
+  }
+  return {};
+}
+```
+
 Each node has its test, as any other:
+
+```json file=nodes/v1/left/left.test.json
+{
+  "node": "workers/left@1",
+  "now": "2026-01-01T00:00:00Z",
+  "cases": [
+    {
+      "name": "the last one",
+      "input": { "namespace": "/workers", "session": { "team": "red" }, "others": 0 },
+      "expect": { "output": {}, "sql": [{ "sql": "SELECT team FROM teams_away", "rows": [{ "team": "red" }] }] }
+    },
+    {
+      "name": "another is still there",
+      "input": { "namespace": "/workers", "session": { "team": "blue" }, "others": 1 },
+      "expect": { "output": {}, "sql": [{ "sql": "SELECT team FROM teams_away WHERE team = 'blue'", "rows": [] }] }
+    }
+  ]
+}
+```
 
 ```json file=nodes/v1/connect/connect.test.json
 {
@@ -194,6 +250,7 @@ Then the endpoint. `blokctl check` refuses a node that does not fit:
 ```bash guide-test
 jq '.realtime = { "socketio": { "namespaces": { "/workers": {
   "connect": "workers/connect@1",
+  "disconnect": "workers/left@1",
   "channels": ["job:"],
   "on": { "job:follow": "jobs/follow@1", "job:unfollow": "jobs/follow@1" }
 } } } }' blok.json > next.json
@@ -254,6 +311,7 @@ kill %1
 | `namespaces.<name>.channels` | How the channels its clients may join begin. |
 | `namespaces.<name>.maxChannels` | How many channels one connection may join there (1,000). |
 | `namespaces.<name>.on` | A node per event: `{ namespace, event, args, session }` to `{ join?, leave?, ack? }`. `ack` answers a client that waits (`emitWithAck`). |
+| `namespaces.<name>.disconnect` | The node told that a client left: `{ namespace, session, others }`. It takes `{ "node", "connect" }` too. |
 
 Publish with `realtime/publish@1`, `ctx.kv.publish(channel, payload)` or, on Postgres, `pg_notify` in plain SQL
 ([live routes](live-routes.md#tell-the-channel)). On Postgres every replica's clients hear it.
@@ -262,9 +320,13 @@ Publish with `realtime/publish@1`, `ctx.kv.publish(channel, payload)` or, on Pos
 
 - **WebSocket only.** A client must connect with `transports: ["websocket"]`; long polling is answered with 400, since it would need
   each client to reach the same replica every time. Binary data closes the connection.
-- **The nodes only read** (`db.read`, `db.touch`, `kv.read`, `http.read`, `network.read`), and only `connect` may bind connections. A client
+- **The nodes only read** (`db.read`, `db.touch`, `kv.read`, `http.read`, `network.read`), and only `connect` and `disconnect` may bind connections. A client
   that wants to change something calls a route.
-- **Nothing is stored.** A client that was away missed what was said, so it must read the state again when it connects, as Socket.IO's
+- **`disconnect` runs however the client left:** it said so, its time was up, its line dropped (heard within 45 s) or its server died
+  (another replica tells the node within 40 s, or the app when it starts again). When the node fails for a passing reason it is
+  told again, up to 5 times. It may also `ctx.kv.publish` (`kv`), to say who left. The host keeps the `session` of an open connection
+  in `blok_sockets` until then, so keep secrets out of it, as `connect` should anyway.
+- **What is said is not stored.** A client that was away missed what was said, so it must read the state again when it connects, as Socket.IO's
   own documentation says. Subscribe again on each `connect`: a connection starts with no channels but those of `join`.
 - **A refused client does not try again by itself; one whose node could not answer does.** When the database is down, the host closes the
   connection instead of refusing.

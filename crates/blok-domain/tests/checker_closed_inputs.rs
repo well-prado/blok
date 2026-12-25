@@ -250,3 +250,46 @@ fn a_credential_header_is_checked_by_a_node_and_is_a_header_name() {
     let unchecked = found(json!({ "mode": "required", "header": "x-api-key" }));
     assert!(unchecked[0].contains("auth.verify"), "{unchecked:?}");
 }
+
+/// BLOK-376: the keys of an object written in a step, at any depth.
+#[test]
+fn an_object_written_in_a_step_has_the_keys_its_node_takes() {
+    let found = |charge: Value| {
+        let wf = workflow(json!({ "name": "pay", "steps": [
+            { "name": "t", "node": "a/take@1", "inputs": { "charge": charge } }
+        ] }));
+        check_workflows(&[("workflows/pay@1".to_owned(), wf)], &contracts()).0
+    };
+    assert_eq!(found(json!({ "id": "c1" })), Vec::<String>::new());
+    let extra = found(json!({ "id": "c1", "runId": "r1" }));
+    assert!(
+        extra.len() == 1 && extra[0].contains("has \"runId\"") && extra[0].contains("takes: id"),
+        "{extra:?}"
+    );
+    let missing = found(json!({}));
+    assert!(
+        missing.len() == 1 && missing[0].contains("needs \"id\""),
+        "{missing:?}"
+    );
+}
+
+/// BLOK-372: what a verify node says for the limits is not part of the caller.
+#[test]
+fn auth_has_the_callers_fields_only() {
+    let found = |text: &str| {
+        let wf = workflow(json!({
+            "name": "route",
+            "trigger": { "http": { "method": "GET", "path": "/r", "auth": { "mode": "required" } } },
+            "steps": [{ "name": "s", "node": "a/exact@1", "inputs": { "x": text } }]
+        }));
+        check_workflows(&[("workflows/route@1".to_owned(), wf)], &contracts()).0
+    };
+    for text in ["${auth.subject}", "${auth.tenantId}", "${auth.claims.plan}"] {
+        assert_eq!(found(text), Vec::<String>::new(), "{text}");
+    }
+    let refused = found("${auth.rateLimit.key}");
+    assert!(
+        refused.len() == 1 && refused[0].contains("rateLimit"),
+        "{refused:?}"
+    );
+}

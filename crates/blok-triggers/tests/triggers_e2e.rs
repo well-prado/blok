@@ -218,6 +218,7 @@ async fn axum_http_and_mcp_routers_serve_workflows_and_enforce_auth() {
             retries: None,
             deadline: None,
             on_error: None,
+            catch: None,
             undo: None,
             output: None,
         })],
@@ -418,6 +419,7 @@ async fn distributed_cron_executes_once_across_competing_replicas_and_queue_work
             retries: None,
             deadline: None,
             on_error: None,
+            catch: None,
             undo: None,
             output: None,
         })],
@@ -443,6 +445,7 @@ async fn distributed_cron_executes_once_across_competing_replicas_and_queue_work
             retries: None,
             deadline: None,
             on_error: None,
+            catch: None,
             undo: None,
             output: None,
         })],
@@ -538,6 +541,8 @@ async fn distributed_cron_executes_once_across_competing_replicas_and_queue_work
     );
     let first = worker.poll_once().await.unwrap().unwrap();
     assert!(matches!(first, QueueJobOutcome::Retried { .. }));
+    // The next try waits (BLOK-377).
+    clock.advance_ms(2_000);
     let second = worker.poll_once().await.unwrap().unwrap();
     assert!(matches!(second, QueueJobOutcome::Completed { .. }));
     assert!(worker.poll_once().await.unwrap().is_none());
@@ -567,6 +572,7 @@ async fn a_queue_job_longer_than_its_lease_is_not_claimed_twice() {
             retries: None,
             deadline: None,
             on_error: None,
+            catch: None,
             undo: None,
             output: None,
         })],
@@ -650,6 +656,7 @@ async fn a_queue_job_whose_second_step_fails_once_runs_its_first_step_once() {
             retries: None,
             deadline: None,
             on_error: None,
+            catch: None,
             undo: None,
             output: None,
         })
@@ -677,6 +684,7 @@ async fn a_queue_job_whose_second_step_fails_once_runs_its_first_step_once() {
         .journal(Arc::clone(&store) as Arc<dyn blok_engine::RunJournal>)
         .build()
         .unwrap();
+    let clock = Arc::new(FixedClock::new(1_000));
     store
         .enqueue(&DispatchItem {
             id: "job_two".to_owned(),
@@ -694,13 +702,14 @@ async fn a_queue_job_whose_second_step_fails_once_runs_its_first_step_once() {
     let worker = QueueWorker::new(
         Arc::new(engine),
         Arc::clone(&store) as Arc<dyn DispatchStore>,
-        Arc::new(SystemClock) as Arc<dyn Clock>,
+        Arc::clone(&clock) as Arc<dyn Clock>,
         "two",
         "workflows/two@1",
         "worker-1",
     );
     let retried = worker.poll_once().await.unwrap().unwrap();
     assert!(matches!(retried, QueueJobOutcome::Retried { .. }));
+    clock.advance_ms(2_000);
     let done = worker.poll_once().await.unwrap().unwrap();
     assert!(matches!(done, QueueJobOutcome::Completed { .. }));
     assert_eq!(

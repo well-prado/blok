@@ -436,6 +436,7 @@ fn empty(status: u16, headers: Vec<(String, String)>) -> HttpAnswer {
         body: Value::Null,
         from_app: false,
         cause: None,
+        details: None,
         raw_body: Some(Vec::new()),
     }
 }
@@ -735,6 +736,7 @@ pub(crate) fn page(
             raw_body: None,
             from_app: false,
             cause: None,
+            details: None,
         };
     }
     let assets = setup.asset_tags();
@@ -754,6 +756,7 @@ pub(crate) fn page(
         raw_body: Some(html.into_bytes()),
         from_app: false,
         cause: None,
+        details: None,
     }
 }
 
@@ -967,7 +970,9 @@ fn error_page(
 pub(crate) fn refused_form(ans: HttpAnswer, request: &HttpRequest, setup: &Inertia) -> HttpAnswer {
     let get = ["GET", "HEAD"].contains(&request.method.to_ascii_uppercase().as_str());
     let fields = match ans.body.get("fields") {
-        Some(Value::Object(fields)) if is_inertia(request) && !get => fields.clone(),
+        Some(Value::Object(fields)) if ans.status == 422 && is_inertia(request) && !get => {
+            fields.clone()
+        }
         _ => return ans,
     };
     back_with(ans.headers, fields, request, setup)
@@ -1068,6 +1073,7 @@ fn error_html(ans: HttpAnswer) -> HttpAnswer {
         raw_body: Some(html.into_bytes()),
         from_app: false,
         cause: None,
+        details: None,
     }
 }
 

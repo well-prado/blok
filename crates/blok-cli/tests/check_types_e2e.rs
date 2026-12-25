@@ -428,3 +428,39 @@ async fn check_catches_step_output_typo_unknown_query_field_and_sql_column_mista
             .starts_with("Check OK")
     );
 }
+
+/// Checking or preparing someone else's project never changes a file outside it (BLOK-369).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_project_cannot_make_check_or_deploy_init_write_outside_it() {
+    use std::os::unix::fs::symlink;
+    let dir = project("links").await;
+    let outside = fresh_dir("links-outside");
+    let mine = outside.join("mine");
+    std::fs::write(&mine, "mine").unwrap();
+
+    orders_query(&dir);
+    let attached = outside.join("attached.sqlite");
+    std::fs::write(
+        dir.join("migrations/0002_attach.sql"),
+        format!("ATTACH DATABASE '{}' AS other;", attached.display()),
+    )
+    .unwrap();
+    let out = run(&dir, &["check"]).await.unwrap();
+    assert!(out.contains("too many attached databases"), "{out}");
+    assert!(!attached.exists());
+
+    let types = dir.join(".blok/node.d.ts");
+    std::fs::remove_file(&types).unwrap();
+    symlink(&mine, &types).unwrap();
+    let err = run(&dir, &["check"]).await.unwrap_err();
+    assert_eq!(err.code, "link_outside_project", "{err:?}");
+
+    std::fs::remove_file(dir.join("Dockerfile")).ok();
+    symlink(&mine, dir.join("Dockerfile")).unwrap();
+    let err = run(&dir, &["deploy", "init", "--target", "azure"])
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "link_outside_project", "{err:?}");
+    assert_eq!(std::fs::read_to_string(&mine).unwrap(), "mine");
+}

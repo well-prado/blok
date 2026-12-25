@@ -130,7 +130,7 @@ pub struct BlokServer {
     realtime_hub: Arc<RealtimeHub>,
     bindings_count: usize,
     mcp_tools_count: usize,
-    serves_mcp: bool,
+    mcp_paths: Vec<String>,
 }
 
 impl std::fmt::Debug for BlokServer {
@@ -156,9 +156,10 @@ impl BlokServer {
         &self.realtime_hub
     }
 
-    /// Whether `POST /mcp` answers: there is a tool, or blok.json `mcp.enabled` says so.
-    pub fn serves_mcp(&self) -> bool {
-        self.serves_mcp
+    /// Where MCP answers: `/mcp` and the paths of blok.json `mcp.servers`, each when it has a tool
+    /// or its `enabled` says so.
+    pub fn mcp_paths(&self) -> &[String] {
+        &self.mcp_paths
     }
 }
 
@@ -412,10 +413,12 @@ impl BlokServerBuilder {
                 .assert_project_ready(&self.project_runtimes, self.binary_probe.as_ref())?;
         }
         let bindings = self.resolve_http_bindings()?;
+        let named_mcp = self.config.mcp.servers.values();
         let app_paths: Vec<String> = bindings
             .iter()
             .flat_map(|b| std::iter::once(&b.path).chain(b.aliases.iter().map(|(_, p)| p)))
             .cloned()
+            .chain(named_mcp.map(|server| server.path().to_owned()))
             .collect();
         let bindings_count = bindings.len();
         let own_channels = self.own_channels(&bindings);
@@ -434,9 +437,8 @@ impl BlokServerBuilder {
             ))
             .merge(self.guarded(self.openapi_router(), !self.config.public_openapi, false));
 
-        let (mcp, mcp_tools_count) = self.mcp_router()?;
-        let serves_mcp = mcp.is_some();
-        router = router.merge(mcp.unwrap_or_default());
+        let (mcp, mcp_paths, mcp_tools_count) = self.mcp_router()?;
+        router = router.merge(mcp);
 
         if let Some(metrics_reg) = self.metrics_registry.clone() {
             router = router.merge(self.guarded(metrics_router(metrics_reg), true, true));
@@ -474,19 +476,25 @@ impl BlokServerBuilder {
             realtime_hub,
             bindings_count,
             mcp_tools_count,
-            serves_mcp,
+            mcp_paths,
         })
     }
 
-    /// `POST /mcp`, when it answers (blok.json `mcp`), and how many tools the app has.
-    fn mcp_router(&self) -> Result<(Option<Router>, usize), BlokError> {
+    /// The MCP servers that answer (blok.json `mcp`), where, and how many tools the app has.
+    fn mcp_router(&self) -> Result<(Router, Vec<String>, usize), BlokError> {
+        let (mut router, mut paths, mut count) = (Router::new(), Vec::new(), 0);
         if !self.config.enable_mcp {
-            return Ok((None, 0));
+            return Ok((router, paths, count));
         }
-        let mcp = self.build_mcp_server()?;
-        let count = mcp.tools().len();
-        let answers = self.config.mcp.answers(count);
-        Ok((answers.then(|| mcp_axum_router(Arc::new(mcp))), count))
+        for (config, server) in self.build_mcp_servers()? {
+            let tools = server.tools().len();
+            count += tools;
+            if config.answers(tools) {
+                router = router.merge(mcp_axum_router(Arc::new(server)));
+                paths.push(config.path().to_owned());
+            }
+        }
+        Ok((router, paths, count))
     }
 
     /// `GET /openapi.json`, its document written on the first request: on a big project that
@@ -582,7 +590,7 @@ impl BlokServerBuilder {
             })? {
                 let aliases = binding.aliases.iter().map(|(_, path)| path);
                 let mut paths = std::iter::once(&binding.path).chain(aliases);
-                if let Some(path) = paths.find(|path| is_reserved_path(path)) {
+                if let Some(path) = paths.find(|path| self.is_reserved(path)) {
                     return Err(BlokError::new(
                         "reserved_http_path",
                         format!("Workflow \"{wf_id}\" cannot bind reserved path \"{path}\"."),
@@ -673,20 +681,65 @@ impl BlokServerBuilder {
                 ErrorCategory::Configuration,
             ));
         }
-        socketio_router(SocketIo {
+        socketio_router(SocketIo::new(
             config,
-            hub: Arc::clone(&self.realtime_hub),
-            engine: Arc::clone(&self.engine),
-            beat: Beat::default(),
-        })
+            Arc::clone(&self.realtime_hub),
+            Arc::clone(&self.engine),
+            Beat::default(),
+        ))
         .map(Some)
     }
 
-    fn build_mcp_server(&self) -> Result<McpServer, BlokError> {
+    /// Whether the host answers at `path`, itself or one of its MCP servers.
+    fn is_reserved(&self, path: &str) -> bool {
+        let mut named = self.config.mcp.servers.values();
+        is_reserved_path(path) || named.any(|server| server.path() == path)
+    }
+
+    /// The MCP servers of the app: the one on `/mcp`, and those of blok.json `mcp.servers`.
+    fn build_mcp_servers(&self) -> Result<Vec<(McpServerConfig, McpServer)>, BlokError> {
+        self.check_mcp_sign_in()?;
+        let invalid = |at: &str, why: String| {
+            BlokError::new("invalid_mcp_trigger", why, at, ErrorCategory::Configuration)
+        };
+        let problems = self.config.mcp.problems(|_| true);
+        if !problems.is_empty() {
+            return Err(invalid("blok.json", problems.join("; ")));
+        }
+        let mut tools: BTreeMap<Option<&str>, Vec<(String, Workflow)>> = BTreeMap::new();
+        for (wf_id, wf) in self.workflows.iter() {
+            let Some(tool) = wf.trigger.as_ref().and_then(|t| t.mcp.as_ref()) else {
+                continue;
+            };
+            let known = self.config.mcp.server_of(tool);
+            known.map_err(|why| invalid(wf_id, format!("{wf_id}: {why}.")))?;
+            let of_server = tools.entry(tool.server.as_deref()).or_default();
+            of_server.push((wf_id.clone(), wf.clone()));
+        }
+        let mut servers = Vec::new();
+        for (name, server) in self.config.mcp.all() {
+            let config = McpConfig {
+                server_name: self.config.title.clone(),
+                server_version: self.config.version.clone(),
+                authenticator: self.authenticator.clone(),
+                server: server.clone(),
+            };
+            let tools = tools.remove(&name).unwrap_or_default();
+            let engine = Arc::clone(&self.engine);
+            let built = McpServer::from_workflows(engine, &tools, &self.shapes, config)
+                .map_err(|why| invalid("trigger.mcp", why))?;
+            servers.push((server.clone(), built));
+        }
+        Ok(servers)
+    }
+
+    /// Refuses a server or a tool that asks for a sign-in the app cannot check.
+    fn check_mcp_sign_in(&self) -> Result<(), BlokError> {
         let unmet =
             |a: &blok_domain::AuthPolicy| a.mode == AuthMode::Required && a.verify.is_none();
         if self.authenticator.is_none() {
-            if self.config.mcp.auth.as_deref().is_some_and(unmet) {
+            let mut asks = self.config.mcp.all().filter_map(|(_, s)| s.auth.as_deref());
+            if asks.any(unmet) {
                 return Err(BlokError::new(
                     "missing_authenticator",
                     "blok.json mcp.auth requires sign-in, but no Authenticator is configured.",
@@ -713,25 +766,7 @@ impl BlokServerBuilder {
                 }
             }
         }
-        McpServer::from_workflows(
-            Arc::clone(&self.engine),
-            &self.workflows,
-            &self.shapes,
-            McpConfig {
-                server_name: self.config.title.clone(),
-                server_version: self.config.version.clone(),
-                authenticator: self.authenticator.clone(),
-                server: self.config.mcp.clone(),
-            },
-        )
-        .map_err(|why| {
-            BlokError::new(
-                "invalid_mcp_trigger",
-                why,
-                "trigger.mcp",
-                ErrorCategory::Configuration,
-            )
-        })
+        Ok(())
     }
 
     fn into_studio_state(self) -> StudioState {
@@ -917,13 +952,15 @@ async fn answer_unrouted(
     (method, headers, uri): (Method, HeaderMap, Uri),
 ) -> Response {
     let res = match dir {
-        Some(dir) => serve_public_spa(dir, pages, method, headers.clone(), uri.clone()).await,
+        Some(dir) => {
+            serve_public_spa(dir, pages, method.clone(), headers.clone(), uri.clone()).await
+        }
         None => StatusCode::NOT_FOUND.into_response(),
     };
     match &limits {
         Some(on) if res.status() == StatusCode::NOT_FOUND => {
             let by = (on.limits.as_ref(), on.engine.as_ref(), on.clock.as_ref());
-            count_unrouted(by, (&uri, &headers, peer.as_ref()), res).await
+            count_unrouted(by, (&method, &uri, &headers), peer.as_ref(), res).await
         }
         _ => res,
     }
