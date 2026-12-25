@@ -216,3 +216,40 @@ async fn a_workflow_reads_the_path_it_was_asked_by() {
         assert_eq!(seen, json!({ "ip": path }));
     }
 }
+
+/// BLOK-343: a provider signs the address it calls as it wrote it; parsed, order, encoding and
+/// repeats are gone.
+#[tokio::test]
+async fn a_workflow_reads_the_query_as_it_was_written() {
+    let echo: NodeContract = serde_json::from_value(json!({
+        "id": "test/echo@1", "output": { "type": "object" },
+        "input": { "type": "object", "properties": { "ip": { "type": "string" } } }
+    }))
+    .unwrap();
+    let wf: Workflow = serde_json::from_value(json!({
+        "name": "who",
+        "trigger": { "http": { "method": "GET", "path": "/hook" } },
+        "steps": [{ "name": "s", "node": "test/echo@1",
+            "inputs": { "ip": "${request.path}?${request.rawQuery}" } }],
+        "result": "${s}"
+    }))
+    .unwrap();
+    let (engine, _) = EngineBuilder::new()
+        .node(Arc::new(Echo(echo)))
+        .workflow(WHO, wf.clone())
+        .build()
+        .unwrap();
+    let binding = http_binding(WHO, &wf, &BTreeMap::new()).unwrap().unwrap();
+    let app = build_http_router(vec![binding], &Arc::new(engine), &AxumHttpConfig::default());
+    for (uri, seen) in [
+        ("/hook?b=2&a=%7e+x&b=1&&c", "/hook?b=2&a=%7e+x&b=1&&c"),
+        ("/hook?u=/a?b=c", "/hook?u=/a?b=c"),
+        ("/hook", "/hook?"),
+    ] {
+        let req = Request::builder().uri(uri).body(Body::empty()).unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        let got: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(got, json!({ "ip": seen }));
+    }
+}

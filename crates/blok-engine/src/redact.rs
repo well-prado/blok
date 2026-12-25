@@ -38,6 +38,8 @@ pub const DEFAULT_REDACT_KEYS: &[&str] = &[
     // `${request.rawBody}` holds the body's fields as text, `password` included.
     "rawBody",
     "rawBase64",
+    // And `${request.rawQuery}` the query's, a `token` included.
+    "rawQuery",
     // The session a route hands out, in the `$http` answer its run stores.
     "setCookie",
 ];

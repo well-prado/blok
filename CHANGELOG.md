@@ -16,6 +16,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **`payment/refund@2`, a family interface that never guesses the amount (BLOK-341).** A call gives `amountCents` or `full: true`;
   with neither, or both, it is refused. `blokctl check` also asks a node to take every field its interface lets a caller choose
   between. `payment/refund@1` stays as it was.
+- **`${request.rawQuery}`, the query string as it was written (BLOK-343)**: its order, encoding and repeated names, for a provider that
+  signs the address it calls (Twilio). It enters a run only when the workflow reads it, and logs and Studio show it redacted.
 
 ## [3.0.0-beta.32] — 2026-12-24
 

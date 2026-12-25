@@ -120,6 +120,8 @@ pub struct HttpBinding {
     pub reads_ip: bool,
     /// Whether the workflow reads `${request.path}`, the path this request asked for.
     pub reads_path: bool,
+    /// Whether the workflow reads `${request.rawQuery}`, the query string as it was written.
+    pub reads_raw_query: bool,
     /// Whether the workflow reads `${request.rawBody}`: only then do the body's exact bytes go
     /// into the run's input, as text (a body that is not UTF-8 is refused with 400).
     pub reads_raw_body: bool,
@@ -308,6 +310,7 @@ pub fn http_binding(
             .and_then(|r| Some((r.page.clone()?, r.props.clone()))),
         reads_ip: reads_request(workflow, "request.ip"),
         reads_path: reads_request(workflow, "request.path"),
+        reads_raw_query: reads_request(workflow, "request.rawQuery"),
         reads_raw_body: reads_request(workflow, "request.rawBody"),
         reads_raw_base64: reads_request(workflow, "request.rawBase64"),
         lines: http.lines.clone(),
@@ -691,8 +694,8 @@ async fn refused(
     inertia::server_render(ans, setup, log).await
 }
 
-/// The run's `request`, with the caller's address as `ip`, the path asked for as `path` and the body's bytes as `rawBody` when
-/// they are known and the workflow reads them; a page route's also says which lazy props the
+/// The run's `request`, with the caller's address as `ip`, the path asked for as `path`, the query
+/// as it was written as `rawQuery` and the body's bytes as `rawBody` when they are known and the workflow reads them; a page route's also says which lazy props the
 /// visit asks for.
 pub(crate) fn payload(
     binding: &HttpBinding,
@@ -706,9 +709,16 @@ pub(crate) fn payload(
     if let (Some(ip), true) = (&options.remote_ip, binding.reads_ip) {
         map.insert("ip".to_owned(), Value::String(ip.clone()));
     }
-    if let (Some(url), true) = (&options.url, binding.reads_path) {
-        let path = url.split_once('?').map_or(url.as_str(), |(path, _)| path);
-        map.insert("path".to_owned(), Value::String(path.to_owned()));
+    if let Some(url) = &options.url {
+        let (path, query) = url.split_once('?').unwrap_or((url, ""));
+        for (name, text, read) in [
+            ("path", path, binding.reads_path),
+            ("rawQuery", query, binding.reads_raw_query),
+        ] {
+            if read {
+                map.insert(name.to_owned(), Value::String(text.to_owned()));
+            }
+        }
     }
     // `check_raw_body` refused a body that is not UTF-8 before the run.
     if let (Some(raw), true) = (&options.raw, binding.reads_raw_body) {
@@ -1350,6 +1360,7 @@ mod tests {
             page: None,
             reads_ip: false,
             reads_path: false,
+            reads_raw_query: false,
             reads_raw_body: false,
             reads_raw_base64: false,
             lines: None,
