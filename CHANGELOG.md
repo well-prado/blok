@@ -11,6 +11,13 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **`blokctl cloud deploy` says a database is missing before it creates or uploads anything (BLOK-359).** It fails with
+  `database_required` and lists the databases you can use, each with its flag: `--database managed|neon|supabase|prisma|external`
+  (`external` reads `BLOK_CLOUD_DATABASE_URL`, `--database-account <id>` picks among several accounts). `blokctl cloud databases
+  [--region <id>] [--json]` lists them any time. An app that has a database deploys as before.
+
 ## [3.0.0-beta.34] — 2026-12-25
 
 A route sends its answer while a node still writes it, and a shared request limit keeps up with a busy caller.

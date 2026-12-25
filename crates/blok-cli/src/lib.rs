@@ -41,7 +41,9 @@ use crate::commands::catalog::{
     cmd_upgrade_connector,
 };
 use crate::commands::client::cmd_add_spa;
+
 use crate::commands::cloud::{CloudDeployOptions, Tier, cmd_cloud_deploy, cmd_cloud_logs};
+use crate::commands::cloud_database::DatabaseKind;
 use crate::commands::deploy::cmd_deploy_init;
 use crate::commands::deps::{cmd_deps_add, cmd_deps_lock, cmd_deps_ls};
 use crate::commands::dev::{DevOptions, ServeOptions, cmd_dev, cmd_serve};
@@ -742,6 +744,13 @@ pub enum CloudAction {
         /// A plain environment variable, `NAME=VALUE` (repeatable; secrets go in `--connections`).
         #[arg(long = "env", value_name = "NAME=VALUE")]
         env: Vec<String>,
+        /// The database of an app that has none, where a deploy stops before it makes anything and lists the
+        /// choices (`blokctl cloud databases`). An app that has one keeps it.
+        #[arg(long, value_enum, conflicts_with = "direct")]
+        database: Option<DatabaseKind>,
+        /// The connected account that makes the database, when you have several of that kind.
+        #[arg(long, value_name = "ID", requires = "database")]
+        database_account: Option<String>,
         /// Deploy with your own `az login` and install profile, outside the panel (v0).
         #[arg(long)]
         direct: bool,
@@ -1345,6 +1354,8 @@ async fn dispatch_cloud(dir: &Path, action: CloudAction) -> Result<String, BlokE
             local_docker,
             connections,
             env,
+            database,
+            database_account,
             direct,
         } => {
             let opts = CloudDeployOptions {
@@ -1355,6 +1366,8 @@ async fn dispatch_cloud(dir: &Path, action: CloudAction) -> Result<String, BlokE
                 local_docker,
                 connections,
                 env,
+                database,
+                database_account,
                 direct,
             };
             cmd_cloud_deploy(dir, &opts).await
