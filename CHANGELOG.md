@@ -17,6 +17,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `database_required` and lists the databases you can use, each with its flag: `--database managed|neon|supabase|prisma|external`
   (`external` reads `BLOK_CLOUD_DATABASE_URL`, `--database-account <id>` picks among several accounts). `blokctl cloud databases
   [--region <id>] [--json]` lists them any time. An app that has a database deploys as before.
+- **`errorBody` can say when an error was, which path was asked for and each problem of a body as a list (BLOK-364).** Its templates
+  also read `${timestamp}` (ISO 8601), `${path}` (as it was asked for, with its query) and `${problems}` (the texts of `${fields}`), for
+  an app that keeps the API of a server whose clients require them.
+- **A Socket.IO client may sign in with a token in its `query`, checked with a secret (BLOK-365).** `realtime.socketio` namespaces take
+  `"query": ["token"]`, which gives the `connect` node those parameters as `query`, and `"connect": { "node", "connect" }`, which binds the
+  node's connections as `auth.verify` does.
 
 ## [3.0.0-beta.34] — 2026-12-25
 

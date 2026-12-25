@@ -44,13 +44,16 @@ pub struct SocketIoConfig {
 pub struct SocketNamespace {
     /// The node that lets a client in: `{ namespace, headers, auth }` to
     /// `{ session?, join?, expiresAt? }`.
-    pub connect: String,
+    pub connect: ConnectNode,
     /// The node also gets `ip`, the caller's address.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ip: bool,
     /// The request headers the node gets.
     #[serde(default = "default_headers")]
     pub headers: Vec<String>,
+    /// The parameters of the client's `query` option the node gets, as `query`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub query: Vec<String>,
     /// How the channels its clients may listen to begin; the app keeps those for itself.
     pub channels: Vec<String>,
     /// How many channels one connection may listen to here.
@@ -60,6 +63,38 @@ pub struct SocketNamespace {
     /// `{ join?, leave?, ack? }`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub on: BTreeMap<String, String>,
+}
+
+/// The node of `connect`: its id, or `{ "node", "connect" }` when it reads a secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ConnectNode {
+    Node(String),
+    Bound(BoundNode),
+}
+
+/// A node and its connections, bound as a step's `connect` binds them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BoundNode {
+    pub node: String,
+    #[serde(default)]
+    pub connect: BTreeMap<String, String>,
+}
+
+impl ConnectNode {
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Node(node) | Self::Bound(BoundNode { node, .. }) => node,
+        }
+    }
+
+    pub fn connections(&self) -> BTreeMap<String, String> {
+        match self {
+            Self::Node(_) => BTreeMap::new(),
+            Self::Bound(bound) => bound.connect.clone(),
+        }
+    }
 }
 
 /// Paths the host answers itself.
@@ -171,6 +206,9 @@ struct Handshake {
     #[serde(rename = "EIO")]
     version: Option<String>,
     transport: Option<String>,
+    /// What the client gave in its `query` option.
+    #[serde(flatten)]
+    own: BTreeMap<String, String>,
 }
 
 /// The answer the official server gives a transport or protocol it does not speak.
@@ -200,14 +238,20 @@ async fn open(
     if foreign {
         return cross_site();
     }
+    let caller = Caller {
+        headers,
+        query: asked.own,
+        ip,
+    };
     ws.max_message_size(MAX_WS_MESSAGE_BYTES)
         .max_frame_size(MAX_WS_MESSAGE_BYTES)
-        .on_upgrade(move |socket| socket::drive(socket, io, Caller { headers, ip }))
+        .on_upgrade(move |socket| socket::drive(socket, io, caller))
 }
 
 /// Who opened a connection.
 pub(crate) struct Caller {
     headers: Map<String, Value>,
+    query: BTreeMap<String, String>,
     /// `None` when the host cannot tell.
     ip: Option<String>,
 }

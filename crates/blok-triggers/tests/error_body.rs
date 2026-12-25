@@ -213,3 +213,29 @@ async fn a_body_that_is_not_json_and_a_refused_key_say_what_they_are() {
         )
     );
 }
+
+#[tokio::test]
+async fn an_error_says_when_it_was_and_which_path_was_asked_for_with_its_query() {
+    let app = app(&json!({
+        "body": { "statusCode": "${status}", "timestamp": "${timestamp}", "path": "${path}", "problems": "${problems}" }
+    }));
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/orgs?page=2")
+        .header("authorization", "Bearer t")
+        .header("content-type", "application/json")
+        .body(Body::from("{}"))
+        .unwrap();
+    let res = app.oneshot(req).await.unwrap();
+    assert_eq!(res.status().as_u16(), 422);
+    let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["statusCode"], 422);
+    assert_eq!(body["path"], "/api/v1/orgs?page=2");
+    assert_eq!(body["problems"].as_array().unwrap().len(), 1, "{body}");
+    let at = body["timestamp"].as_str().unwrap();
+    assert!(
+        at.starts_with("20") && at.ends_with('Z') && at.len() == 24,
+        "{at}"
+    );
+}

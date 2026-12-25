@@ -121,7 +121,7 @@ pub(crate) fn cors_props() -> Value {
 
 /// The properties of an `errorBody`, on a route or under a prefix in blok.json.
 pub(crate) fn error_body_props() -> Value {
-    let body = "Any JSON, with ${code}, ${message}, ${status}, ${fields} (the body schema's problems by field), ${retryAfter} (seconds) and, where a limit of blok.json rateLimits counted, ${limit}, ${remaining} and ${reset} (unix ms); a field whose name has no value is left out. { \"error\": \"${message}\" }";
+    let body = "Any JSON, with ${code}, ${message}, ${status}, ${fields} (the body schema's problems by field), ${problems} (the same as a list of sentences), ${path} (as it was asked for, with its query), ${timestamp} (ISO 8601), ${retryAfter} (seconds) and, where a limit of blok.json rateLimits counted, ${limit}, ${remaining} and ${reset} (unix ms); a field whose name has no value is left out. { \"error\": \"${message}\" }";
     let kind = "The error's content type instead of application/json (application/problem+json).";
     json!({
         "body": { "description": body },

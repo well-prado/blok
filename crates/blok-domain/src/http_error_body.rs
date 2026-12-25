@@ -9,11 +9,14 @@ use serde_json::{Map, Value, json};
 use crate::named_limit::Allowance;
 
 /// The names a template may read.
-const NAMES: [&str; 8] = [
+const NAMES: [&str; 11] = [
     "code",
     "message",
     "status",
     "fields",
+    "problems",
+    "path",
+    "timestamp",
     "retryAfter",
     "limit",
     "remaining",
@@ -55,6 +58,19 @@ pub struct ErrorOfCode {
 pub struct ErrorCause {
     pub code: String,
     pub message: String,
+}
+
+/// What an error's templates read beside the error itself.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ErrorFacts<'a> {
+    /// The answer's `Retry-After`.
+    pub retry_after: Option<&'a str>,
+    /// What the limit of blok.json `rateLimits` that counted said.
+    pub allowance: Option<&'a Allowance>,
+    /// The path asked for with its query; absent when the host does not know it.
+    pub url: Option<&'a str>,
+    /// When the error is answered, unix ms.
+    pub now_ms: u64,
 }
 
 /// blok.json `defaults.errorBody`: the shape of every route whose path starts with `prefix`; the
@@ -108,8 +124,7 @@ impl ErrorBody {
         status: u16,
         was: &Value,
         cause: Option<&ErrorCause>,
-        retry_after: Option<&str>,
-        allowance: Option<&Allowance>,
+        facts: ErrorFacts<'_>,
     ) -> (u16, Value) {
         let general = was["error"].as_str().unwrap_or("unexpected");
         let code = cause.map_or(general, |c| c.code.as_str());
@@ -130,10 +145,13 @@ impl ErrorBody {
             "message": cause.map_or_else(|| was["message"].clone(), |c| json!(c.message)),
             "status": status,
             "fields": was["fields"],
-            "retryAfter": retry_after.and_then(|s| s.parse::<u64>().ok()),
-            "limit": allowance.map(|a| a.limit),
-            "remaining": allowance.map(|a| a.remaining),
-            "reset": allowance.map(|a| a.reset_ms),
+            "problems": was["fields"].as_object().map(|f| f.values().collect::<Vec<_>>()),
+            "path": facts.url,
+            "timestamp": iso(facts.now_ms),
+            "retryAfter": facts.retry_after.and_then(|s| s.parse::<u64>().ok()),
+            "limit": facts.allowance.map(|a| a.limit),
+            "remaining": facts.allowance.map(|a| a.remaining),
+            "reset": facts.allowance.map(|a| a.reset_ms),
         });
         (status, fill(body, &values))
     }
@@ -167,6 +185,12 @@ impl ErrorBody {
         }
         out
     }
+}
+
+/// Unix milliseconds as RFC 3339 in UTC.
+fn iso(ms: u64) -> Option<String> {
+    let at = chrono::DateTime::from_timestamp_millis(i64::try_from(ms).ok()?)?;
+    Some(at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
 }
 
 /// `template` with each `${name}` replaced: alone in its text it keeps the value's type, and a
@@ -239,6 +263,13 @@ fn unknown_names(template: &Value, out: &mut Vec<String>) {
 mod tests {
     use super::*;
 
+    const NONE: ErrorFacts<'_> = ErrorFacts {
+        retry_after: None,
+        allowance: None,
+        url: None,
+        now_ms: 0,
+    };
+
     fn shape(raw: Value) -> ErrorBody {
         serde_json::from_value(raw).unwrap()
     }
@@ -251,7 +282,7 @@ mod tests {
         let was =
             json!({ "error": "not_found", "message": "No such ${code}.", "node": "db/query@1" });
         assert_eq!(
-            to.render(404, &was, None, None, None),
+            to.render(404, &was, None, NONE),
             (
                 404,
                 json!({ "error": "No such ${code}.", "s": 404, "note": "not_found: No such ${code}.", "none": null })
@@ -259,8 +290,33 @@ mod tests {
         );
         let fields = json!({ "error": "invalid_request", "message": "m", "fields": { "a": "b" } });
         assert_eq!(
-            to.render(422, &fields, None, None, None).1["details"],
+            to.render(422, &fields, None, NONE).1["details"],
             json!({ "a": "b" })
+        );
+    }
+
+    #[test]
+    fn an_error_says_when_it_was_which_path_was_asked_for_and_each_problem() {
+        let to = shape(json!({ "body": {
+            "at": "${timestamp}", "path": "${path}", "errors": { "messages": "${problems}" }
+        } }));
+        assert_eq!(to.problems(), Vec::<String>::new());
+        let was = json!({ "error": "invalid_request", "message": "m", "fields": { "a": "A?", "b": "B?" } });
+        let facts = ErrorFacts {
+            url: Some("/orders?page=2"),
+            now_ms: 1_767_225_600_123,
+            ..NONE
+        };
+        assert_eq!(
+            to.render(422, &was, None, facts).1,
+            json!({
+                "at": "2026-01-01T00:00:00.123Z", "path": "/orders?page=2", "errors": { "messages": ["A?", "B?"] }
+            })
+        );
+        let other = json!({ "error": "not_found", "message": "m" });
+        assert_eq!(
+            to.render(404, &other, None, NONE).1,
+            json!({ "at": "1970-01-01T00:00:00.000Z", "errors": {} })
         );
     }
 
@@ -274,12 +330,16 @@ mod tests {
             }
         }));
         let of = |code: &str| json!({ "error": code, "message": "m" });
+        let after = ErrorFacts {
+            retry_after: Some("7"),
+            ..NONE
+        };
         assert_eq!(
-            to.render(422, &of("invalid_request"), None, None, None),
+            to.render(422, &of("invalid_request"), None, NONE),
             (400, json!({ "error": "m" }))
         );
         assert_eq!(
-            to.render(429, &of("rate_limited"), None, Some("7"), None).1,
+            to.render(429, &of("rate_limited"), None, after).1,
             json!({ "title": "Slow down", "secondsUntilReset": 7 })
         );
     }
@@ -300,8 +360,13 @@ mod tests {
             reset_ms: 1_767_225_600_123,
         };
         let was = json!({ "error": "rate_limited", "message": "m" });
+        let spent = ErrorFacts {
+            retry_after: Some("7"),
+            allowance: Some(&left),
+            ..NONE
+        };
         assert_eq!(
-            to.render(429, &was, None, Some("7"), Some(&left)).1,
+            to.render(429, &was, None, spent).1,
             json!({ "detail": "0/750, 7 s", "reset": 1_767_225_600_123_u64 })
         );
         let kind = |code| to.content_type(code, None);
@@ -321,7 +386,7 @@ mod tests {
                 message: "Why".to_owned(),
             };
             let was = json!({ "error": general, "message": "In general" });
-            to.render(422, &was, Some(&cause), None, None)
+            to.render(422, &was, Some(&cause), NONE)
         };
         assert_eq!(
             render("invalid_request", "invalid_json"),
@@ -340,18 +405,15 @@ mod tests {
         let of = |code: &str| json!({ "error": code, "message": "m" });
         // Alone, it changes the status and leaves the body as BLOK writes it.
         assert_eq!(
-            own.render(422, &of("invalid_request"), None, None, None),
+            own.render(422, &of("invalid_request"), None, NONE),
             (400, of("invalid_request"))
         );
         let both = own.over(base);
         assert_eq!(
-            both.render(422, &of("invalid_request"), None, None, None),
+            both.render(422, &of("invalid_request"), None, NONE),
             (400, json!({ "bad": "m" }))
         );
-        assert_eq!(
-            both.render(429, &of("rate_limited"), None, None, None).0,
-            503
-        );
+        assert_eq!(both.render(429, &of("rate_limited"), None, NONE).0, 503);
     }
 
     #[test]
