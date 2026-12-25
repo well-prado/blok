@@ -190,7 +190,7 @@ grep '401 Unauthorized' refused.txt
 grep -i 'www-authenticate: Bearer resource_metadata="http://127.0.0.1:3000/.well-known/oauth-protected-resource/mcp"' refused.txt
 mcp -H 'authorization: Bearer dev:ana' -d '{"jsonrpc": "2.0", "id": 2, "method": "tools/list"}' \
   | jq -e '.result.tools | length == 2'
-kill %1
+kill $!; wait
 ```
 
 The sign-in itself is routes of yours: the two documents a client reads
@@ -199,6 +199,56 @@ server's `/.well-known/oauth-authorization-server`) and its `register`, `authori
 `token` endpoints, or an identity provider you already have. `verify` then takes the access
 tokens. A path in `resourceMetadata` is completed with the `Host` the client asked for, so give
 a whole URL behind a proxy that changes it.
+
+## A second server
+
+An app may have tools for its customers and tools for its operators. `tools/list` shows
+every tool of a server to whoever may talk to that server, so give the operators' tools a server of
+their own, with a path and an `auth` of its own, in blok.json `mcp.servers`:
+
+```bash guide-test
+jq 'del(.mcp) + { "mcp": { "servers": { "admin": { "path": "/admin/mcp", "title": "Operators",
+  "auth": { "mode": "required", "roles": ["admin"] } } } } }' blok.json > next.json && mv next.json blok.json
+```
+
+A tool says which server has it with `"server"`. One that names no server is on `/mcp`, and one that
+names a server blok.json does not have stops the app from loading:
+
+```json file=workflows/v1/count-users/count-users.json
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "count-users",
+  "description": "Answers how many users the app has.",
+  "version": "1.0.0",
+  "trigger": {
+    "mcp": { "server": "admin", "tool": "count_users", "description": "Answers how many users the app has." }
+  },
+  "steps": [
+    { "name": "counted", "node": "data/map@1", "inputs": { "value": { "users": 3 } } }
+  ],
+  "result": "${counted.value}"
+}
+```
+
+```bash guide-test
+blokctl check
+blokctl dev --port 3000 > dev.log 2>&1 &
+curl -s --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:3000/health
+
+admin() { curl -s http://127.0.0.1:3000/admin/mcp -H 'content-type: application/json' "$@"; }
+list='{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}'
+call='{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "count_users", "arguments": {}}}'
+
+mcp -d "$list" | jq -r '.result.tools[].name' | sort | tr '\n' ' ' | grep -x 'convert_money whoami '
+mcp -d "$call" | jq -r '.error.message' | grep 'Unknown MCP tool'
+admin -o /dev/null -w '%{http_code}' -d "$list" | grep 401
+admin -H 'authorization: Bearer dev:ana' -d "$list" | jq -r '.result.tools[].name' | grep -x count_users
+admin -H 'authorization: Bearer dev:ana' -d "$call" | jq -r '.result.content[0].text' | grep '"users":3'
+kill $!
+```
+
+(Every user of `blokctl dev` has the role `admin`; in production the token says so.) Each server
+takes the fields of the table above. Neither lists nor calls the other's tools.
 
 ## Connecting an agent
 

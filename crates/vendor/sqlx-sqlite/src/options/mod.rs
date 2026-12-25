@@ -70,6 +70,9 @@ pub struct SqliteConnectOptions {
     pub(crate) log_settings: LogSettings,
     pub(crate) immutable: bool,
     pub(crate) vfs: Option<Cow<'static, str>>,
+    // BLOK patch (BLOK-369): `attach=none` in the URL refuses `ATTACH` and `VACUUM INTO`, which
+    // write files beside the database.
+    pub(crate) attach: bool,
     pub(crate) thread_stack_size: Option<usize>,
 
     pub(crate) pragmas: IndexMap<Cow<'static, str>, Option<Cow<'static, str>>>,
@@ -205,6 +208,7 @@ impl SqliteConnectOptions {
             log_settings: Default::default(),
             immutable: false,
             vfs: None,
+            attach: true,
             thread_stack_size: None,
             pragmas,
             #[cfg(feature = "load-extension")]

@@ -27,6 +27,7 @@ pub mod protection;
 pub mod realtime;
 pub mod studio_api;
 pub mod telemetry;
+mod trust;
 /// W3C Trace Context; lives in the engine, which hands it to nodes (ADR 0031).
 pub use blok_engine::trace_context;
 
@@ -45,3 +46,4 @@ pub use realtime::{
 };
 pub use telemetry::{JsonLogger, LineSink, OtlpSpanSink, build_otlp_payload, observe_request};
 pub use trace_context::TraceContext;
+pub use trust::with_extra_roots;

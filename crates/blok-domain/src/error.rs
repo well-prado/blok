@@ -65,6 +65,9 @@ pub struct BlokErrorExtra {
     pub details: Option<Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub causes: Vec<BlokError>,
+    /// How many attempts the failed step's own `retries` allows its run; never on the wire.
+    #[serde(skip)]
+    pub attempts: Option<u32>,
 }
 
 /// Canonical error carried across `blok-domain`, `blok-engine`, `blok-http`, gRPC, WASI, N-API, and `PyO3`.
@@ -163,6 +166,21 @@ impl BlokError {
     pub fn retry_after_ms(&self) -> Option<u64> {
         let details = self.extra.as_ref()?.details.as_ref()?;
         details.get(RETRY_AFTER_MS)?.as_u64()
+    }
+
+    /// Lets the run make `attempts` attempts on this error: a step's own `retries` (BLOK-377). A
+    /// step around it (a sub-workflow's) lowers it.
+    #[must_use]
+    pub fn with_attempts(mut self, attempts: u32) -> Self {
+        let extra = self.extra.get_or_insert_with(Default::default);
+        extra.attempts = Some(extra.attempts.map_or(attempts, |own| own.min(attempts)));
+        self
+    }
+
+    /// The attempts [`Self::with_attempts`] allows, if a step said so.
+    #[must_use]
+    pub fn attempts(&self) -> Option<u32> {
+        self.extra.as_ref()?.attempts
     }
 
     pub fn with_remediation(mut self, remediation: impl Into<String>) -> Self {

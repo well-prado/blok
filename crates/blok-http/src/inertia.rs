@@ -436,6 +436,7 @@ fn empty(status: u16, headers: Vec<(String, String)>) -> HttpAnswer {
         body: Value::Null,
         from_app: false,
         cause: None,
+        details: None,
         raw_body: Some(Vec::new()),
     }
 }
@@ -735,6 +736,7 @@ pub(crate) fn page(
             raw_body: None,
             from_app: false,
             cause: None,
+            details: None,
         };
     }
     let assets = setup.asset_tags();
@@ -754,6 +756,7 @@ pub(crate) fn page(
         raw_body: Some(html.into_bytes()),
         from_app: false,
         cause: None,
+        details: None,
     }
 }
 
@@ -1070,6 +1073,7 @@ fn error_html(ans: HttpAnswer) -> HttpAnswer {
         raw_body: Some(html.into_bytes()),
         from_app: false,
         cause: None,
+        details: None,
     }
 }
 

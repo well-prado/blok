@@ -80,6 +80,7 @@ hyper-util = { version = "0.1.22", features = ["tokio"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 blok-proto.workspace = true
+rcgen.workspace = true
 tokio-stream.workspace = true
 ring.workspace = true
 tonic.workspace = true

@@ -38,6 +38,18 @@ impl ConnectOptions for SqliteConnectOptions {
         // Execute PRAGMAs
         conn.execute(AssertSqlSafe(self.pragma_string())).await?;
 
+        // BLOK patch (BLOK-369)
+        if !self.attach {
+            let mut locked = conn.lock_handle().await?;
+            unsafe {
+                libsqlite3_sys::sqlite3_limit(
+                    locked.as_raw_handle().as_ptr(),
+                    libsqlite3_sys::SQLITE_LIMIT_ATTACHED,
+                    0,
+                );
+            }
+        }
+
         if !self.collations.is_empty() {
             let mut locked = conn.lock_handle().await?;
 

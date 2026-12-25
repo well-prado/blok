@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use blok_domain::schema::AdditionalProperties;
-use blok_domain::{Branch, Entry, JsonSchema, Step, Workflow};
+use blok_domain::{BlokError, Branch, Entry, JsonSchema, Step, Workflow};
 use blok_store_sql::{
     DescribedColumn, DescribedQueries, ScratchDatabase, SqlStore, describe_queries_report,
 };
@@ -49,7 +49,7 @@ pub(crate) async fn describe_project(
         return described;
     }
     let file = std::env::temp_dir().join(format!("{name}.sqlite"));
-    let url = format!("sqlite:{}?mode=rwc", file.display());
+    let url = format!("sqlite:{}?mode=rwc&attach=none", file.display());
     let described = migrate_and_describe(project_dir, &url, &queries).await;
     for suffix in ["", "-wal", "-shm"] {
         std::fs::remove_file(format!("{}{suffix}", file.display())).ok();
@@ -383,7 +383,7 @@ fn visit_mut(entries: &mut [Entry], each: &mut impl FnMut(&mut Step)) {
 pub(crate) fn write_query_types(
     project_dir: &Path,
     described: &BTreeMap<String, Vec<DescribedColumn>>,
-) -> std::io::Result<()> {
+) -> Result<(), BlokError> {
     let mut out = String::from(
         "// Written by `blokctl check` from the migrated database (ADR 0046). Do not edit.\n\
          export interface QueryRows {\n",
@@ -405,10 +405,9 @@ pub(crate) fn write_query_types(
         out.push_str("  };\n");
     }
     out.push_str("}\nexport type QueryRow<Q extends keyof QueryRows> = QueryRows[Q];\n");
-    let dir = project_dir.join(".blok");
-    std::fs::create_dir_all(&dir)?;
-    std::fs::write(dir.join("queries.d.ts"), out)?;
-    std::fs::write(dir.join(QUERIES_JSON), rows_json(described))
+    crate::inside::write(project_dir, ".blok/queries.d.ts", &out)?;
+    let rows = rows_json(described);
+    crate::inside::write(project_dir, &format!(".blok/{QUERIES_JSON}"), &rows).map(drop)
 }
 
 /// The file the compiled languages' row types come from (BLOK-215): written by `check`, read at

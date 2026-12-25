@@ -68,7 +68,17 @@ pub struct McpServerConfig {
     /// it in `WWW-Authenticate`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resource_metadata: Option<String>,
+    /// Where a server of `servers` answers (`/admin/mcp`); the first one is on `/mcp`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// More servers, by the name a tool's `"server"` gives (BLOK-381): each lists its own tools and
+    /// has its own `auth`, so an operator's tools are never shown to a customer's agent.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub servers: BTreeMap<String, Self>,
 }
+
+/// Where the app's first server answers.
+pub const MCP_PATH: &str = "/mcp";
 
 impl McpServerConfig {
     pub fn is_empty(&self) -> bool {
@@ -99,7 +109,39 @@ impl McpServerConfig {
         }
         self.texts().into_iter().for_each(read);
         self.resource_metadata = self.resource_metadata.filter(|url| !url.is_empty());
+        self.servers = self
+            .servers
+            .into_iter()
+            .map(|(name, server)| (name, server.with_env(env)))
+            .collect();
         self
+    }
+
+    /// The path it answers on.
+    pub fn path(&self) -> &str {
+        self.path.as_deref().unwrap_or(MCP_PATH)
+    }
+
+    /// Every server of the app and its name; the one on `/mcp` has none.
+    pub fn all(&self) -> impl Iterator<Item = (Option<&str>, &Self)> {
+        let named = self.servers.iter();
+        std::iter::once((None, self)).chain(named.map(|(name, s)| (Some(name.as_str()), s)))
+    }
+
+    /// The server that has a tool; an error when blok.json does not have the one it names, so an
+    /// operator's tool never falls to the open server by a slip of the pen.
+    pub fn server_of(&self, tool: &McpTrigger) -> Result<&Self, String> {
+        let Some(name) = &tool.server else {
+            return Ok(self);
+        };
+        self.servers.get(name).ok_or_else(|| {
+            let known: Vec<&str> = self.servers.keys().map(String::as_str).collect();
+            let known = match known.as_slice() {
+                [] => "it has none".to_owned(),
+                names => format!("it has {}", names.join(", ")),
+            };
+            format!("trigger.mcp names the server \"{name}\", which is not in blok.json mcp.servers ({known})")
+        })
     }
 
     fn texts(&mut self) -> Vec<&mut String> {
@@ -115,23 +157,56 @@ impl McpServerConfig {
         .collect()
     }
 
-    /// Gives a tool what its `auth` leaves out: all of it, or how a caller signs in.
-    pub fn lend_auth(&self, tool: &mut McpTrigger) {
-        let Some(server) = &self.auth else {
-            return;
+    /// Gives a tool what its `auth` leaves out: all of it, or how a caller signs in. An error when
+    /// it names a server the app does not have.
+    pub fn lend_auth(&self, tool: &mut McpTrigger) -> Result<(), String> {
+        let Some(server) = &self.server_of(tool)?.auth else {
+            return Ok(());
         };
         let Some(own) = &mut tool.auth else {
             tool.auth = Some(server.as_ref().clone());
-            return;
+            return Ok(());
         };
         if own.mode != AuthMode::Public && own.verify.is_none() && own.header.is_none() {
             own.verify.clone_from(&server.verify);
             own.header.clone_from(&server.header);
         }
+        Ok(())
     }
 
     /// What is wrong with it, `readable` telling which environment variables it may read.
     pub fn problems(&self, readable: impl Fn(&str) -> bool) -> Vec<String> {
+        let mut out = self.own_problems(&readable);
+        if self.path.is_some() {
+            out.push("path is for a server of mcp.servers; the first one is on /mcp".to_owned());
+        }
+        let mut taken = BTreeMap::from([(MCP_PATH, "the first server")]);
+        for (name, server) in &self.servers {
+            let mut found = server.own_problems(&readable);
+            if !server.servers.is_empty() {
+                found.push("a named server has no servers of its own".to_owned());
+            }
+            match server.path.as_deref() {
+                None => found.push("give the path it answers on (/admin/mcp)".to_owned()),
+                Some(path) if !plain_path(path) => found.push(format!(
+                    "path is \"{path}\". Give one with no parameters (/admin/mcp)"
+                )),
+                Some(path) => {
+                    if let Some(other) = taken.insert(path, name) {
+                        found.push(format!("path \"{path}\" is already {other}'s"));
+                    }
+                }
+            }
+            out.extend(
+                found
+                    .into_iter()
+                    .map(|why| format!("servers.{name}: {why}")),
+            );
+        }
+        out
+    }
+
+    fn own_problems(&self, readable: &impl Fn(&str) -> bool) -> Vec<String> {
         let mut out = Vec::new();
         if let Some(McpSwitch::Env(text)) = &self.enabled
             && env_name(text).is_none()
@@ -176,6 +251,14 @@ impl McpServerConfig {
         }
         out
     }
+}
+
+/// Whether `path` is one fixed path of the app.
+fn plain_path(path: &str) -> bool {
+    path.len() > 1
+        && path.starts_with('/')
+        && !path.ends_with('/')
+        && !path.contains(['{', '}', '*', ':', '$', '?', '#', ' '])
 }
 
 fn is_on(text: &str) -> bool {
@@ -266,7 +349,7 @@ mod tests {
         );
         let lend = |tool: Value| {
             let mut tool: McpTrigger = serde_json::from_value(tool).unwrap();
-            server.lend_auth(&mut tool);
+            server.lend_auth(&mut tool).unwrap();
             serde_json::to_value(tool.auth).unwrap()
         };
         assert_eq!(lend(json!({}))["scopes"], json!(["mcp"]));
@@ -282,6 +365,37 @@ mod tests {
             lend(json!({ "auth": { "mode": "public" } }))["verify"],
             Value::Null
         );
+    }
+
+    #[test]
+    fn a_tool_takes_the_auth_of_the_server_it_names() {
+        let config = config(json!({
+            "servers": { "admin": { "path": "/admin/mcp",
+                "auth": { "mode": "required", "roles": ["operator"] }, "title": "${env.ORIGIN}" } }
+        }));
+        assert_eq!(config.problems(|_| true), Vec::<String>::new());
+        let read = config.clone().with_env(&env("1"));
+        let title = read.servers["admin"].title.clone();
+        assert_eq!(title.unwrap(), "https://app.example");
+        let lend = |tool: Value| {
+            let mut tool: McpTrigger = serde_json::from_value(tool).unwrap();
+            config.lend_auth(&mut tool).map(|()| tool.auth)
+        };
+        let auth = lend(json!({ "server": "admin" })).unwrap().unwrap();
+        assert_eq!(auth.roles, ["operator"]);
+        assert_eq!(lend(json!({})).unwrap(), None);
+        let why = lend(json!({ "server": "adm" })).unwrap_err();
+        assert!(why.contains("\"adm\"") && why.contains("admin"), "{why}");
+    }
+
+    #[test]
+    fn a_named_server_needs_a_path_of_its_own() {
+        let said = config(json!({ "path": "/x", "servers": {
+            "a": {}, "b": { "path": "/mcp" }, "c": { "path": "/c/:id" },
+            "d": { "path": "/d", "servers": { "e": { "path": "/e" } } }, "f": { "path": "/d" }
+        } }))
+        .problems(|_| true);
+        assert_eq!(said.len(), 6, "{said:?}");
     }
 
     #[test]

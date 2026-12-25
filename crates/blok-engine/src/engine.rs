@@ -952,6 +952,16 @@ impl Engine {
         &self.env
     }
 
+    /// The project database, when the engine has one.
+    pub fn database(&self) -> Option<&Arc<dyn SqlGateway>> {
+        self.sql.as_ref()
+    }
+
+    /// What this engine calls itself on what it holds: no other engine has the same name.
+    pub fn worker(&self) -> &str {
+        &self.worker
+    }
+
     pub fn logger(&self) -> &Arc<dyn Logger> {
         &self.log
     }
@@ -1215,7 +1225,8 @@ impl Engine {
             .values()
             .filter_map(|node| node.contract().retries)
             .map(|retries| u64::from(retries) + 1)
-            .fold(RUN_MAX_ATTEMPTS, u64::max);
+            .fold(RUN_MAX_ATTEMPTS, u64::max)
+            .max(u64::from(self.step_attempts(&run.workflow_id)));
         let next = next_attempt(run.lease.attempt, max);
         let (Some(journal), true) = (&self.journal, next != NextAttempt::Run) else {
             return Ok(run);
@@ -1241,6 +1252,16 @@ impl Engine {
             run.error = Some(err.to_string());
         }
         Ok(run)
+    }
+
+    /// The most attempts a step's own `retries` gives a run of `workflow`, over the workflows it
+    /// runs too; 0 when no step sets one. A trigger that counts deliveries itself lets that many
+    /// through before it takes the run as one that never ends (BLOK-377).
+    #[must_use]
+    pub fn step_attempts(&self, workflow: &str) -> u32 {
+        self.plans
+            .get(workflow)
+            .map_or(0, |plan| plan.step_attempts())
     }
 
     /// A new lease held by this engine from `now`: the start of a run or a manual resume. A run
@@ -1769,7 +1790,8 @@ impl Engine {
     /// A retryable error with attempts left releases the run instead of failing it: the claim,
     /// or the caller for `caller_retries`, runs it again. The caller still gets the error.
     async fn retry_later(&self, options: &CallOptions, err: &BlokError) -> Result<bool, BlokError> {
-        let (Some(journal), Some(fence)) = (&self.journal, &options.fence) else {
+        let (Some(journal), Some(fence), None) = (&self.journal, &options.fence, &options.parent)
+        else {
             return Ok(false);
         };
         if !self.will_retry(options, err).await? {
@@ -1789,22 +1811,22 @@ impl Engine {
     /// Whether this error will run the durable run again rather than end it: retryable, at the
     /// top of the run, with attempts left (the failing node's contract `retries` + 1, else the
     /// ADR default). A step's `onError` waits for that last attempt: a worker lost to a restart
-    /// must not record a failure the retry then cannot undo.
+    /// must not record a failure the retry then cannot undo. A step of a sub-workflow is judged as
+    /// one of the run it is part of.
     async fn will_retry(&self, options: &CallOptions, err: &BlokError) -> Result<bool, BlokError> {
         if let Some(once) = &options.one_commit {
             // `run_one_commit` runs it again as a journaled run.
             return Ok(err.retryable && !once.committed());
         }
-        let (Some(journal), Some(fence), None) = (&self.journal, &options.fence, &options.parent)
-        else {
+        let (Some(journal), Some(fence)) = (&self.journal, &options.fence) else {
             return Ok(false);
         };
         if !err.retryable {
             return Ok(false);
         }
-        let max = match options.caller_retries {
-            Some(max) => u64::from(max),
-            None => self
+        let max = match (err.attempts(), options.caller_retries) {
+            (Some(max), _) | (None, Some(max)) => u64::from(max),
+            (None, None) => self
                 .nodes
                 .get(&err.node)
                 .and_then(|node| node.contract().retries)
@@ -2262,13 +2284,12 @@ impl Engine {
         Ok(())
     }
 
-    /// A failed step's `onError` entries, once its failure is final: not when the run stops
-    /// (suspended, lease lost) or will retry it (`will_retry`).
+    /// A failed step's `onError` entries; its failure is final.
     async fn run_on_error(
         &self,
         wf_id: &str,
         step: &Step,
-        err: &BlokError,
+        error: Value,
         scope: &Scope,
         undos: &mut Vec<UndoRecord>,
         options: &CallOptions,
@@ -2276,13 +2297,99 @@ impl Engine {
         let Some(on_error) = &step.on_error else {
             return Ok(());
         };
-        if err.stops_run() || self.will_retry(options, err).await? {
-            return Ok(());
-        }
         let mut err_scope = scope.child();
-        err_scope.set("error", error_as_scope_value(err));
+        err_scope.set("error", error);
         self.run_entries(wf_id, on_error, &mut err_scope, undos, options)
             .await
+    }
+
+    /// What a step's failure does: nothing yet when the run stops (suspended, lease lost) or will
+    /// retry it (`will_retry`), else its `onError`, and then the run fails with it, unless its
+    /// `catch` takes it. That is journaled first, so a run that stops after it never tries again
+    /// a step the entries after it already know as failed.
+    async fn step_failed(
+        &self,
+        wf_id: &str,
+        step: &Step,
+        err: BlokError,
+        scope: &mut Scope,
+        undos: &mut Vec<UndoRecord>,
+        options: &CallOptions,
+    ) -> Result<(), BlokError> {
+        let err = out_of_step_retries(step, options, err);
+        if err.stops_run() || self.will_retry(options, &err).await? {
+            return Err(err);
+        }
+        let error = error_as_scope_value(&err);
+        // An unwinding run goes nowhere: it only finds what to undo.
+        let caught = step
+            .catch
+            .as_ref()
+            .filter(|catch| catch.takes(&err.code) && options.unwinding.is_none());
+        let Some(catch) = caught else {
+            self.run_on_error(wf_id, step, error, scope, undos, options)
+                .await?;
+            return Err(err);
+        };
+        if let (Some(journal), Some(fence)) = (&self.journal, &options.fence) {
+            journal
+                .save_step(fence, &caught_key(options, step), &error)
+                .await?;
+        }
+        self.go_on(wf_id, step, &catch.name, error, scope, undos, options)
+            .await
+    }
+
+    /// Goes on after a step whose `catch` took `error`, read as `name` from here.
+    #[allow(clippy::too_many_arguments)]
+    async fn go_on(
+        &self,
+        wf_id: &str,
+        step: &Step,
+        name: &str,
+        error: Value,
+        scope: &mut Scope,
+        undos: &mut Vec<UndoRecord>,
+        options: &CallOptions,
+    ) -> Result<(), BlokError> {
+        self.run_on_error(wf_id, step, error.clone(), scope, undos, options)
+            .await?;
+        if step.deadline.is_some() {
+            self.close_step_deadline(options, undo_key(options, &step.name))
+                .await?;
+        }
+        scope.skip(&step.name);
+        scope.set(name, error);
+        Ok(())
+    }
+
+    /// The error an earlier attempt of the run took from this step by its `catch`.
+    async fn caught_before(
+        &self,
+        step: &Step,
+        options: &CallOptions,
+    ) -> Result<Option<Value>, BlokError> {
+        let (Some(_), Some(journal), Some(fence)) = (&step.catch, &self.journal, &options.fence)
+        else {
+            return Ok(None);
+        };
+        journal.done_step(fence, &caught_key(options, step)).await
+    }
+
+    /// Only a stored plan can name a node that is gone: loaded workflows are checked at build.
+    fn known_step(&self, wf_id: &str, step: &Step, options: &CallOptions) -> Result<(), BlokError> {
+        if !self.nodes.contains_key(&step.node) && !self.is_workflow(&step.node, options) {
+            return Err(BlokError::new(
+                "plan_node_missing",
+                format!(
+                    "Step \"{}\" uses \"{}\", which is not loaded.",
+                    step.name, step.node
+                ),
+                wf_id,
+                blok_domain::ErrorCategory::Configuration,
+            ));
+        }
+        Ok(())
     }
 
     async fn run_step(
@@ -2296,22 +2403,17 @@ impl Engine {
         if let Some(cond) = &step.condition
             && !eval_condition(cond, scope, wf_id)?
         {
-            scope.skip(&step.name);
+            skip_step(step, scope);
             return Ok(());
         }
-        // Only a stored plan can name a node that is gone: loaded workflows are checked at build.
-        if !self.nodes.contains_key(&step.node) && !self.is_workflow(&step.node, options) {
-            return Err(BlokError::new(
-                "plan_node_missing",
-                format!(
-                    "Step \"{}\" uses \"{}\", which is not loaded.",
-                    step.name, step.node
-                ),
-                wf_id,
-                blok_domain::ErrorCategory::Configuration,
-            ));
+        self.known_step(wf_id, step, options)?;
+        if let Some(catch) = &step.catch
+            && let Some(error) = self.caught_before(step, options).await?
+        {
+            return self
+                .go_on(wf_id, step, &catch.name, error, scope, undos, options)
+                .await;
         }
-
         let deadline = self.open_step_deadline(wf_id, step, options).await?;
         // A sub-workflow step takes on the undos of the steps its workflow finished (ADR 0035).
         let sink = SubUndos::default();
@@ -2327,10 +2429,9 @@ impl Engine {
         let output = match exec_res {
             Ok(out) => out,
             Err(err) => {
-                let err = out_of_step_retries(step, options, err);
-                self.run_on_error(wf_id, step, &err, scope, undos, options)
-                    .await?;
-                return Err(err);
+                return self
+                    .step_failed(wf_id, step, err, scope, undos, options)
+                    .await;
             }
         };
         if let Some(key) = deadline {
@@ -2350,6 +2451,9 @@ impl Engine {
             }
         }
         scope.set(&step.name, output);
+        if let Some(catch) = &step.catch {
+            scope.skip(&catch.name);
+        }
         if let Some(undo_steps) = &step.undo {
             undos.push(UndoRecord {
                 step_name: step.name.clone(),
@@ -2907,6 +3011,19 @@ fn undo_key(options: &CallOptions, step_name: &str) -> String {
     }
 }
 
+/// A step its `if` left out: neither its output nor the error of its `catch` is there.
+fn skip_step(step: &Step, scope: &mut Scope) {
+    scope.skip(&step.name);
+    if let Some(catch) = &step.catch {
+        scope.skip(&catch.name);
+    }
+}
+
+/// The journal key of the error a step's `catch` took: no step name holds a `~`.
+fn caught_key(options: &CallOptions, step: &Step) -> String {
+    format!("{}~caught", undo_key(options, &step.name))
+}
+
 fn child_prefix_options(options: &CallOptions, segment: &str) -> CallOptions {
     let mut cloned = options.clone();
     cloned.step_key_prefix = Some(match &options.step_key_prefix {
@@ -2957,13 +3074,18 @@ fn load_workflows(
         .collect()
 }
 
-/// A step's own `"retries": n` (BLOK-149): once the run has made `n` + 1 attempts, the step's
-/// error is no longer retryable, so the run fails now and its caller hears that error. It counts
-/// the run's attempts, as a contract's `retries` does.
+/// A step's own `"retries": n` (BLOK-149, BLOK-377): its retryable error allows the run `n` + 1
+/// attempts, whatever its node's contract or the run's trigger allow, and after them it is no
+/// longer retryable, so the run fails and its caller hears that error. It counts the run's
+/// attempts, as a contract's `retries` does.
 fn out_of_step_retries(step: &Step, options: &CallOptions, err: BlokError) -> BlokError {
     match step.retries {
-        Some(n) if err.retryable && !err.stops_run() && options.attempt > n => {
-            err.with_retryable(false)
+        Some(n) if err.retryable && !err.stops_run() => {
+            if options.attempt > n {
+                err.with_retryable(false)
+            } else {
+                err.with_attempts(n.saturating_add(1))
+            }
         }
         _ => err,
     }

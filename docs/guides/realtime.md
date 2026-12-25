@@ -14,7 +14,7 @@ else is there. Nothing is declared: a channel exists while somebody is in it.
 
 A browser cannot set headers on a WebSocket: it signs in with the app's session cookie or with
 `?token=<access token>`. `blokctl serve` asks every caller for a valid token; `blokctl dev` also lets
-anonymous ones in. A node publishes with `ctx.kv.publish(channel, payload)`. With more than one
+anonymous ones in. A node publishes with `ctx.kv.publish(channel, payload)`, up to 256 KiB of JSON. With more than one
 replica, `"realtime": { "backplane": "postgres" }` in `blok.json` carries events between them.
 
 ## Who may use a channel

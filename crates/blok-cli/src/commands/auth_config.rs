@@ -139,7 +139,7 @@ fn jwks_cache(url: &str) -> Result<JwksCache, BlokError> {
             "BLOK_JWT_JWKS_URL must be https:// (plain http only on localhost).",
         ));
     }
-    let client = reqwest::Client::builder()
+    let client = blok_server::with_extra_roots(reqwest::Client::builder())
         .timeout(JWKS_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
         .build()

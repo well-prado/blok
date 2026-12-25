@@ -47,8 +47,8 @@ pub use channel_trigger::ChannelTrigger;
 pub use checker::{
     CheckResult, MAX_NESTED_WORKFLOW_CALLS, NodeShape, Recheck, ShapeParts, SocketAsked,
     WorkflowShape, check_workflow, check_workflows, recheck_workflows, referenced_units,
-    route_params, unfit_access_rule, unfit_channel_rule, unfit_socket_connect, unfit_socket_event,
-    unfit_verifier,
+    route_params, unfit_access_rule, unfit_channel_rule, unfit_socket_connect,
+    unfit_socket_disconnect, unfit_socket_event, unfit_verifier,
 };
 pub use contract::{
     AuthMode, AuthPolicy, ConnectionRequirement, DB_READ, DB_TOUCH, KV_READ, NodeContract,
@@ -83,12 +83,12 @@ pub use http_live::{HttpLive, LiveAs};
 pub use http_stream::{HttpStream, StepStream, StreamAs};
 pub use ids::{ErrorCode, Sha256Digest, StepName, UnitId};
 pub use ir::{
-    Branch, CronTrigger, Entry, FailEntry, HttpAlias, HttpMethod, HttpTrigger, McpTrigger,
+    Branch, Catch, CronTrigger, Entry, FailEntry, HttpAlias, HttpMethod, HttpTrigger, McpTrigger,
     OrderedInputs, QueueTrigger, SignatureConfig, SignatureEncoding, SignatureScheme, Step,
     StreamRetention, StreamSource, StreamStart, StreamTrigger, TransactionEntry, Trigger,
     WaitEntry, WaitSpec, Workflow, parse_duration_ms, parse_rfc3339_ms, tool_name, workflow_id,
 };
-pub use mcp::{McpServerConfig, McpSwitch, ToolAnnotations};
+pub use mcp::{MCP_PATH, McpServerConfig, McpSwitch, ToolAnnotations};
 pub use named_limit::{
     Allowance, Bucket, NamedLimit, RateLimitClaim, Refill, limit_for, limit_problems,
 };

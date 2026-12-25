@@ -478,10 +478,9 @@ impl BlokProjectConfig {
     }
 
     pub fn save(&self, project_dir: &Path) -> Result<(), BlokError> {
-        let path = project_dir.join("blok.json");
         let content = serde_json::to_string_pretty(self)
             .map_err(|e| BlokError::unexpected(e.to_string(), "cli.project"))?;
-        std::fs::write(&path, format!("{content}\n")).map_err(|e| cli_io("write blok.json", &e))
+        crate::inside::write(project_dir, "blok.json", &format!("{content}\n")).map(drop)
     }
 }
 
@@ -931,6 +930,16 @@ impl WorkflowReader {
             return Err(err.clone());
         }
         self.apply_defaults(&mut wf);
+        if let Some(tool) = wf.trigger.as_mut().and_then(|t| t.mcp.as_mut()) {
+            self.mcp.lend_auth(tool).map_err(|why| {
+                BlokError::new(
+                    "invalid_mcp_trigger",
+                    format!("{}: {why}", path.display()),
+                    "cli.project",
+                    ErrorCategory::Configuration,
+                )
+            })?;
+        }
         blok_domain::apply_access(&mut wf, &self.access).map_err(|why| {
             let message = format!("{}: {why}", path.display());
             BlokError::new(
@@ -973,9 +982,6 @@ impl WorkflowReader {
                     }
                 }
             }
-        }
-        if let Some(tool) = wf.trigger.as_mut().and_then(|t| t.mcp.as_mut()) {
-            self.mcp.lend_auth(tool);
         }
         if let Some(response) = wf.response.as_mut().filter(|r| r.page.is_some()) {
             for (name, template) in &self.shared {
@@ -1157,20 +1163,21 @@ pub fn write_dynamic_workflow_schema(
         .map(|id| Value::String(id.clone()))
         .collect();
     let schema = project_workflow_schema(node_ids);
-    let out_dir = project_dir.join(".blok");
-    std::fs::create_dir_all(&out_dir).map_err(|e| cli_io("mkdir .blok", &e))?;
-    let out_path = out_dir.join("project-workflow.schema.json");
     let text = serde_json::to_string_pretty(&schema)
         .map_err(|e| BlokError::unexpected(e.to_string(), "cli.schema"))?;
-    std::fs::write(&out_path, format!("{text}\n")).map_err(|e| cli_io("write schema", &e))?;
+    let out_path = crate::inside::write(
+        project_dir,
+        ".blok/project-workflow.schema.json",
+        &format!("{text}\n"),
+    )?;
     // `dashboards/<name>.json` names it in `$schema` (Studio's dashboards, CLOUD-12).
     let dashboard = serde_json::to_string_pretty(&blok_domain::schemas::dashboard_v1())
         .map_err(|e| BlokError::unexpected(e.to_string(), "cli.schema"))?;
-    std::fs::write(
-        out_dir.join("dashboard.schema.json"),
-        format!("{dashboard}\n"),
-    )
-    .map_err(|e| cli_io("write dashboard schema", &e))?;
+    crate::inside::write(
+        project_dir,
+        ".blok/dashboard.schema.json",
+        &format!("{dashboard}\n"),
+    )?;
     crate::workflow_types::write_workflow_types(project_dir, contracts)?;
     crate::node_types::write_node_types(project_dir, contracts)?;
     Ok(out_path)
@@ -1303,11 +1310,7 @@ pub(crate) fn write_project_file(
     content: &str,
     written: &mut Vec<String>,
 ) -> Result<(), BlokError> {
-    let dest = root.join(rel);
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| cli_io("mkdir parent", &e))?;
-    }
-    std::fs::write(&dest, content).map_err(|e| cli_io("write file", &e))?;
+    crate::inside::write(root, rel, content)?;
     written.push(rel.to_owned());
     Ok(())
 }

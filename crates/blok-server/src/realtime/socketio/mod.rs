@@ -3,6 +3,7 @@
 //! events. A node says which channels the client listens to; what `realtime/publish@1` or
 //! `ctx.kv.publish` sends there reaches it as an event. WebSocket only, text only.
 
+mod gone;
 mod packet;
 mod rooms;
 mod socket;
@@ -63,6 +64,11 @@ pub struct SocketNamespace {
     /// `{ join?, leave?, ack? }`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub on: BTreeMap<String, String>,
+    /// The node told that a client left (BLOK-373): `{ namespace, session, others }`, `others`
+    /// being how many connections with the same session are still open. It may write, and may be
+    /// told twice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disconnect: Option<ConnectNode>,
 }
 
 /// The node of `connect`: its id, or `{ "node", "connect" }` when it reads a secret.
@@ -181,6 +187,24 @@ pub(crate) struct SocketIo {
     pub hub: Arc<RealtimeHub>,
     pub engine: Arc<Engine>,
     pub beat: Beat,
+    leaving: Option<gone::Leaving>,
+}
+
+impl SocketIo {
+    pub fn new(
+        config: SocketIoConfig,
+        hub: Arc<RealtimeHub>,
+        engine: Arc<Engine>,
+        beat: Beat,
+    ) -> Self {
+        Self {
+            leaving: gone::Leaving::of(&config, &engine),
+            config,
+            hub,
+            engine,
+            beat,
+        }
+    }
 }
 
 /// The endpoint at the configured path.
@@ -195,10 +219,16 @@ pub(crate) fn socketio_router(io: SocketIo) -> Result<Router, BlokError> {
         ));
     }
     let bare = io.config.bare_path().to_owned();
+    let io = Arc::new(io);
+    if io.leaving.is_some()
+        && let Ok(runtime) = tokio::runtime::Handle::try_current()
+    {
+        runtime.spawn(gone::watch(Arc::downgrade(&io)));
+    }
     Ok(Router::new()
         .route(&bare, get(open))
         .route(&format!("{bare}/"), get(open))
-        .with_state(Arc::new(io)))
+        .with_state(io))
 }
 
 #[derive(Debug, Deserialize)]

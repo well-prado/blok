@@ -228,6 +228,7 @@ fn step_errors(step: &Step, info: &UnitInfo) -> Vec<String> {
     info.errors
         .iter()
         .filter(|code| *code != "sql_expect_failed" || step.inputs.contains_key("expect"))
+        .filter(|code| !step.catch.as_ref().is_some_and(|catch| catch.takes(code)))
         .cloned()
         .collect()
 }

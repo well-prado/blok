@@ -227,8 +227,13 @@ async fn postgres_replicas_share_values_counters_and_publishes_when_dsn_configur
     };
     assert_eq!(a.call(fresh).await.unwrap(), json!(200));
 
-    // A publish on A reaches B's subscribers.
+    // A publish on A reaches B's subscribers, one too big for a `NOTIFY` too.
     let channel = format!("{p}:room");
+    let long = KvOp::Publish {
+        channel: channel.clone(),
+        payload: json!("x".repeat(50_000)),
+    };
+    a.call(long).await.unwrap();
     let sent = KvOp::Publish {
         channel: channel.clone(),
         payload: json!({"n": 7}),
@@ -236,13 +241,16 @@ async fn postgres_replicas_share_values_counters_and_publishes_when_dsn_configur
     assert_eq!(a.call(sent).await.unwrap(), json!(0));
     let mut heard = false;
     for _ in 0..200 {
-        heard = hub_b.0.lock().unwrap().iter().any(|(c, _)| *c == channel);
+        heard = {
+            let all = hub_b.0.lock().unwrap();
+            all.iter().filter(|(c, _)| *c == channel).count() == 2
+        };
         if heard {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert!(heard, "B never heard the publish");
+    assert!(heard, "B never heard both publishes");
 }
 
 /// BLOK-302: a replica that dies after a commit, before its note, leaves the others the value they
@@ -334,16 +342,18 @@ async fn publishes_at_commit(store: &SqlStore, hub: &Hub, channel: &str) {
         let mine = heard.iter().filter(|(c, _)| c == channel);
         mine.map(|(_, m)| m.clone()).collect::<Vec<_>>()
     };
+    // Too big for a `NOTIFY` (BLOK-374): it keeps its place among the others.
+    let long = |c: &str| json!(c.repeat(100_000));
     let undone = store.begin().await.unwrap();
     undone
         .run(std::slice::from_ref(&write), false)
         .await
         .unwrap();
-    undone.publish(channel, &json!("undone")).await.unwrap();
+    undone.publish(channel, &long("u")).await.unwrap();
     undone.rollback().await.unwrap();
     let done = store.begin().await.unwrap();
     done.run(&[write], false).await.unwrap();
-    done.publish(channel, &json!("kept")).await.unwrap();
+    done.publish(channel, &long("k")).await.unwrap();
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(heard().is_empty(), "sent before the commit");
     done.commit(None).await.unwrap();
@@ -351,14 +361,16 @@ async fn publishes_at_commit(store: &SqlStore, hub: &Hub, channel: &str) {
     let alone = store.begin().await.unwrap();
     alone.publish(channel, &json!("alone")).await.unwrap();
     alone.commit(None).await.unwrap();
-    store.publish(channel, &json!("outside")).await.unwrap();
+    store.publish(channel, &long("o")).await.unwrap();
+    store.publish(channel, &json!("last")).await.unwrap();
     for _ in 0..100 {
-        if heard().len() == 3 {
+        if heard().len() == 4 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert_eq!(heard(), [json!("kept"), json!("alone"), json!("outside")]);
+    let sent = [long("k"), json!("alone"), long("o"), json!("last")];
+    assert!(heard() == sent, "{} heard", heard().len());
 }
 
 #[tokio::test]

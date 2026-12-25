@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use blok_engine::{HttpCall, HttpClient, HttpFault, HttpReply, freeze};
 
 use crate::outbound::{GuardedResolver, OutboundGuard};
+use crate::trust::{advice, with_extra_roots};
 
 /// A response body past this is dropped as lost, so one call cannot fill the server's memory.
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
@@ -79,7 +80,7 @@ impl ReqwestHttpClient {
     fn replace(&self, thaws: u64) -> reqwest::Client {
         let fresh = match &self.guard {
             Some(guard) => guarded_client(guard),
-            None => reqwest::Client::builder()
+            None => with_extra_roots(reqwest::Client::builder())
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .unwrap_or_default(),
@@ -161,7 +162,7 @@ impl ReqwestHttpClient {
 /// A client that refuses internal addresses in what DNS answers; `send_hops` follows the
 /// redirects and checks each hop.
 fn guarded_client(guard: &OutboundGuard) -> reqwest::Client {
-    reqwest::Client::builder()
+    with_extra_roots(reqwest::Client::builder())
         .redirect(reqwest::redirect::Policy::none())
         .dns_resolver(Arc::new(GuardedResolver {
             guard: guard.clone(),
@@ -258,7 +259,11 @@ fn fault(e: &reqwest::Error) -> HttpFault {
     if refused_by_guard(e) {
         HttpFault::Refused(chain(e))
     } else if e.is_builder() || e.is_connect() {
-        HttpFault::NotSent(e.to_string())
+        let why = chain(e);
+        HttpFault::NotSent(match advice(&why) {
+            Some(advice) => format!("{why} ({advice})"),
+            None => why,
+        })
     } else {
         HttpFault::Lost(e.to_string())
     }

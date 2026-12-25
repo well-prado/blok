@@ -437,11 +437,13 @@ fn into_response(ans: HttpAnswer) -> Response {
     }
 }
 
-/// The answer to a path no route has, counted by the limit of blok.json `rateLimits` there: the 404
-/// says what is left, and becomes a 429 when nothing is.
+/// The answer to a path no route has, as blok.json `defaults.errorBody` writes it there (a page of
+/// the app's own stays) and counted by the limit of `rateLimits`: the 404 says what is left, and
+/// becomes a 429 when nothing is.
 pub async fn count_unrouted(
     (limits, engine, clock): (&NamedLimits, &Engine, &dyn Clock),
-    (uri, headers, peer): (&Uri, &HeaderMap, Option<&ConnectInfo<SocketAddr>>),
+    (method, uri, headers): (&Method, &Uri, &HeaderMap),
+    peer: Option<&ConnectInfo<SocketAddr>>,
     not_found: Response,
 ) -> Response {
     let request = HttpRequest {
@@ -453,12 +455,20 @@ pub async fn count_unrouted(
         .path_and_query()
         .map_or_else(|| uri.path(), |p| p.as_str());
     let from = (url, ip.as_deref());
-    let bare = HttpAnswer::json(404, Value::Null);
+    // A 404 that came with a page keeps it.
+    let kind = not_found.headers().get(CONTENT_TYPE);
+    let bare = if kind.is_some_and(|v| v.as_bytes().starts_with(b"text/html")) {
+        Value::Null
+    } else {
+        let message = format!("No route for {method} {}.", uri.path());
+        json!({ "error": "not_found", "message": message })
+    };
+    let bare = HttpAnswer::json(404, bare);
     let counted = limits
         .unrouted(engine, &request, from, clock.now_ms(), bare)
         .await;
     match counted {
-        Some(ans) if ans.status == 404 => {
+        Some(ans) if ans.body.is_null() => {
             let mut res = not_found;
             res.headers_mut().extend(
                 into_response(ans)

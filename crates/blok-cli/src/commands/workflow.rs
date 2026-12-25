@@ -112,13 +112,17 @@ fn mcp_problems(
     contracts: &BTreeMap<String, NodeContract>,
 ) -> Vec<String> {
     let mut found = project.mcp.problems(|name| project.exposes_env(name));
-    if let Some(verifier) = project.mcp.auth.as_ref().and_then(|a| a.verify.as_ref()) {
+    for (name, server) in project.mcp.all() {
+        let Some(verifier) = server.auth.as_ref().and_then(|a| a.verify.as_ref()) else {
+            continue;
+        };
+        let at = name.map_or_else(String::new, |name| format!("servers.{name}: "));
         let node = &verifier.node;
         let why = contracts.get(node).map_or_else(
             || Some("is not a known node".to_owned()),
             |c| blok_domain::unfit_verifier(&blok_domain::NodeShape::from(c), verifier),
         );
-        found.extend(why.map(|why| format!("auth.verify: \"{node}\" {why}")));
+        found.extend(why.map(|why| format!("{at}auth.verify: \"{node}\" {why}")));
     }
     let line = |why| format!("blok.json mcp: {why}.");
     found.into_iter().map(line).collect()
@@ -147,6 +151,13 @@ fn socketio_problems(
         let lets_in = |shape: &_| blok_domain::unfit_socket_connect(shape, &asked);
         if let Some(why) = why(&node, &lets_in) {
             found.push(format!("namespace \"{name}\" connect: \"{node}\" {why}"));
+        }
+        if let Some(told) = &namespace.disconnect {
+            let (node, bound) = (told.id().to_owned(), told.connections());
+            let fits = |shape: &_| blok_domain::unfit_socket_disconnect(shape, &bound);
+            if let Some(why) = why(&node, &fits) {
+                found.push(format!("namespace \"{name}\" disconnect: \"{node}\" {why}"));
+            }
         }
         for (event, node) in &namespace.on {
             if let Some(why) = why(node, &blok_domain::unfit_socket_event) {
@@ -195,10 +206,12 @@ async fn query_types_report(
     };
     match describe_project(project_dir, &loaded.queries, db).await {
         Ok(report) => {
-            let problems = check_query_steps(project_dir, &loaded.workflows, &report, db.is_some());
+            let mut problems =
+                check_query_steps(project_dir, &loaded.workflows, &report, db.is_some());
             type_query_steps(&mut loaded.workflows, &report.columns);
             if !report.columns.is_empty() {
-                write_query_types(project_dir, &report.columns).ok();
+                let written = write_query_types(project_dir, &report.columns);
+                problems.extend(written.err().map(|e| e.message));
             }
             (problems, String::new())
         }

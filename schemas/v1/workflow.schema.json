@@ -301,6 +301,27 @@
       "additionalProperties": false,
       "description": "A step: one call of a node, or of a workflow of the project.",
       "properties": {
+        "catch": {
+          "additionalProperties": false,
+          "description": "Takes the step's failure as data, once it failed for good (after its last retry and its onError), and goes on with the run instead of failing it (a provider that refused a message). The step then reads as one its if skipped.",
+          "properties": {
+            "as": {
+              "description": "The name the error has for the steps after it: ${refused.code}, ${refused.message}, ${refused.node}, ${refused.retryAfterMs} and ${refused.details}. It is null when the step succeeded, so the step's own output is read under \"if\": \"${refused} == null\".",
+              "type": "string"
+            },
+            "codes": {
+              "description": "The error codes taken so; any other one fails the run. Every error of the step when absent.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "as"
+          ],
+          "type": "object"
+        },
         "concurrency": {
           "description": "With each: how many items run at once.",
           "minimum": 0,
@@ -347,7 +368,7 @@
           "type": "object"
         },
         "retries": {
-          "description": "How many times a durable run retries this step's retryable error, at most (its node's contract allows retries + 1 attempts, else 5). 0 fails the run on the first error: an http route answers it at once instead of 202 retrying.",
+          "description": "How many times a durable run, a queue's job or a stream's record retries this step's retryable error, with a wait that grows each time. It takes the place of its node's contract retries (4 when it has none) and of the trigger's maxAttempts. 0 fails the run on the first error: an http route answers it at once instead of 202 retrying.",
           "minimum": 0,
           "type": "integer"
         },
@@ -644,7 +665,7 @@
               "description": "The shape of this route's errors on the wire, for an app that keeps another server's API (over blok.json defaults.errorBody). It covers every error BLOK writes: a step's, the body schema's, auth's, the rate limit's. An answer the workflow itself gives keeps its own.",
               "properties": {
                 "body": {
-                  "description": "Any JSON, with ${code}, ${message}, ${status}, ${fields} (the body schema's problems by field), ${problems} (the same as a list of sentences), ${path} (as it was asked for, with its query), ${timestamp} (ISO 8601), ${retryAfter} (seconds) and, where a limit of blok.json rateLimits counted, ${limit}, ${remaining} and ${reset} (unix ms); a field whose name has no value is left out. { \"error\": \"${message}\" }"
+                  "description": "Any JSON, with ${code}, ${message}, ${status}, ${details} (the error's own data), ${fields} (the body schema's problems by field), ${problems} (the same as a list of sentences), ${path} (as it was asked for, with its query), ${timestamp} (ISO 8601), ${retryAfter} (seconds) and, where a limit of blok.json rateLimits counted, ${limit}, ${remaining} and ${reset} (unix ms); a field whose name has no value is left out. { \"error\": \"${message}\" }"
                 },
                 "codes": {
                   "additionalProperties": {
@@ -652,7 +673,7 @@
                     "description": "What is different for this error code.",
                     "properties": {
                       "body": {
-                        "description": "Any JSON, with ${code}, ${message}, ${status}, ${fields} (the body schema's problems by field), ${problems} (the same as a list of sentences), ${path} (as it was asked for, with its query), ${timestamp} (ISO 8601), ${retryAfter} (seconds) and, where a limit of blok.json rateLimits counted, ${limit}, ${remaining} and ${reset} (unix ms); a field whose name has no value is left out. { \"error\": \"${message}\" }"
+                        "description": "Any JSON, with ${code}, ${message}, ${status}, ${details} (the error's own data), ${fields} (the body schema's problems by field), ${problems} (the same as a list of sentences), ${path} (as it was asked for, with its query), ${timestamp} (ISO 8601), ${retryAfter} (seconds) and, where a limit of blok.json rateLimits counted, ${limit}, ${remaining} and ${reset} (unix ms); a field whose name has no value is left out. { \"error\": \"${message}\" }"
                       },
                       "contentType": {
                         "description": "The error's content type instead of application/json (application/problem+json).",
@@ -1148,6 +1169,10 @@
                 "per"
               ],
               "type": "object"
+            },
+            "server": {
+              "description": "The server that has the tool, by its name in blok.json mcp.servers: only that one lists it and calls it. Absent, POST /mcp has it.",
+              "type": "string"
             },
             "title": {
               "description": "The tool's name for people.",

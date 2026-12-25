@@ -106,7 +106,7 @@ impl Counted {
 pub struct NamedLimits {
     limits: BTreeMap<String, NamedLimit>,
     counters: BTreeMap<String, Counter>,
-    /// blok.json `defaults.errorBody`, for the 429 of a path no route has.
+    /// blok.json `defaults.errorBody`, for the 404 and the 429 of a path no route has.
     shapes: Vec<ErrorBodyOfPrefix>,
 }
 
@@ -165,8 +165,8 @@ impl NamedLimits {
     }
 
     /// Counts a request to a path no route has, by its Bearer token's hash or else its address:
-    /// its `not_found` with what is left, or the 429 it gets instead. `None` when no limit counts
-    /// there.
+    /// its `not_found` with what is left, or the 429 it gets instead, each as `defaults.errorBody`
+    /// writes it. `None` when blok.json says nothing of that path.
     pub async fn unrouted(
         &self,
         engine: &Engine,
@@ -176,23 +176,34 @@ impl NamedLimits {
         mut not_found: HttpAnswer,
     ) -> Option<HttpAnswer> {
         let path = url.split_once('?').map_or(url, |(path, _)| path);
-        let name = self.at(path)?;
-        let payer = bearer_token(request).map_or_else(|| Payer::address(ip), Payer::credential);
-        let counted = self.count(engine, name, &payer, now_ms).await?;
-        if let Some(refused) = counted.refusal() {
-            not_found = match error_body_for(&self.shapes, path) {
-                Some(shape) => {
-                    let asked = Asked {
-                        url: Some(url),
-                        now_ms,
-                        counted: Some(&counted),
-                    };
-                    reshape(&shape, refused, asked)
-                }
-                None => refused,
-            };
+        let shape = error_body_for(&self.shapes, path);
+        let counted = match self.at(path) {
+            Some(name) => {
+                let payer =
+                    bearer_token(request).map_or_else(|| Payer::address(ip), Payer::credential);
+                self.count(engine, name, &payer, now_ms).await
+            }
+            None => None,
+        };
+        if shape.is_none() && counted.is_none() {
+            return None;
         }
-        counted.stamp(&mut not_found);
+        if let Some(refused) = counted.as_ref().and_then(Counted::refusal) {
+            not_found = refused;
+        }
+        if let Some(shape) = shape {
+            let asked = Asked {
+                url: Some(url),
+                now_ms,
+                counted: counted.as_ref(),
+            };
+            not_found = reshape(&shape, not_found, asked);
+        } else if not_found.status == 404 {
+            not_found.body = Value::Null;
+        }
+        if let Some(counted) = &counted {
+            counted.stamp(&mut not_found);
+        }
         Some(not_found)
     }
 }
