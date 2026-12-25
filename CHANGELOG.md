@@ -11,6 +11,18 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Security
+
+- **An app's code no longer reads the server's own secrets (BLOK-370).** Handlers never had `DATABASE_URL`, `BLOK_JWT_SECRET` and the
+  other server secrets in their environment, but on Linux they could read them from the `blokctl serve` process, which has the same
+  user. `serve` now closes its environment and memory to them. The SSR server starts without those variables too.
+
+### Upgrade
+
+- An SSR bundle or a handler that read one of the server's secrets from the environment or from `/proc` finds nothing: pass what the
+  page needs as a prop, and give a node its secret with a connection.
+- `blokctl serve` leaves no core dump, and a debugger needs root to attach to it. `blokctl dev` is unchanged.
+
 ## [3.0.0-beta.35] — 2026-12-25
 
 An agent signs in to an app's MCP server by itself, and error answers carry what the clients of another server's API expect.

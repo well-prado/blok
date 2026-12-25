@@ -418,6 +418,8 @@ fn listening(url: &str) -> Option<std::net::SocketAddr> {
 fn spawn_ssr(project_dir: &Path) -> Option<tokio::process::Child> {
     let mut bun = tokio::process::Command::new("bun");
     bun.arg(SSR_BUNDLE).current_dir(project_dir);
+    // The bundle is the app's code, as a handler is.
+    blok_triggers::without_server_secrets(&mut bun);
     spawn_group(&mut bun)
         .map_err(|e| eprintln!("  SSR:     not started; `bun {SSR_BUNDLE}`: {e}"))
         .ok()
