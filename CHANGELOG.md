@@ -11,6 +11,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.35] — 2026-12-25
+
+An agent signs in to an app's MCP server by itself, and error answers carry what the clients of another server's API expect.
+
 ### Added
 
 - **`blokctl cloud deploy` says a database is missing before it creates or uploads anything (BLOK-359).** It fails with
@@ -55,6 +59,13 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `/x/*name` beside `/x/:id`, is an error that names both routes, in `check` and at boot.
 - **`/ready` names the deploy that answered (BLOK-357).** With `BLOK_DEPLOY_ID` set, `x-blok-deploy` was on every response but
   the ones `serve` gives around the app, `/ready` and `/__blok/freeze`.
+
+### Upgrade
+
+- `blokctl check` now refuses two workflows whose routes the router cannot hold together: the same method on `/x` and `/x/`, or a
+  wildcard beside a parameter in the same place. Such an app already failed when it started.
+- `POST /mcp` answers 404 in an app with no tool. Set `"mcp": { "enabled": true }` in blok.json to keep it answering.
+- A workflow with both an `http` and an `mcp` trigger checks a tool call's arguments against the `body` schema of its `http` trigger.
 
 ## [3.0.0-beta.34] — 2026-12-25
 
@@ -2925,7 +2936,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.34...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.35...HEAD
+[3.0.0-beta.35]: https://github.com/well-prado/blok/compare/v3.0.0-beta.34...v3.0.0-beta.35
 [3.0.0-beta.34]: https://github.com/well-prado/blok/compare/v3.0.0-beta.33...v3.0.0-beta.34
 [3.0.0-beta.33]: https://github.com/well-prado/blok/compare/v3.0.0-beta.32...v3.0.0-beta.33
 [3.0.0-beta.32]: https://github.com/well-prado/blok/compare/v3.0.0-beta.31...v3.0.0-beta.32
