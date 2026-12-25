@@ -11,8 +11,16 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **A live route's channel may come from its access rule (BLOK-349).** `"live": { "on": ["env:${access.id}"] }` reads what the
+  rule named in `auth.access` returned, and so may `live.cursor`. The rule's node runs once more before the route listens, so
+  nothing that changes meanwhile is missed.
+
 ### Changed
 
+- `blokctl dev --workers` runs an edited queue, cron, stream or channel workflow at once; it kept the old version until a restart. A
+  job in progress finishes on the version it started with (BLOK-348).
 - `blokctl check` warns (`money-guard`) about a number a form may leave empty on every route that requires an `Idempotency-Key`, not
   only where a node declares `payment` or `money`: a refund may be queued, or sent by a node with effect `http`. It also warns when the
   number is required but may be null, and no longer when it has a `default` (BLOK-347).
@@ -22,6 +30,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 - A workflow called as a step takes null for what each of its reads tests first (`"if": "${request.body.key} != null"`): `blokctl check`
   refused a caller whose value may be null, though the run took it (BLOK-346).
+- `blokctl check` no longer asks a trigger for a status for the errors of a step whose `onError` always ends in a `fail`, in a
+  workflow called as a step too: only that `fail`'s code reaches the caller (BLOK-351).
 
 ### Upgrade
 

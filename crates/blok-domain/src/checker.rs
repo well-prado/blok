@@ -11,6 +11,7 @@ use chrono::DateTime;
 use regex::Regex;
 use serde_json::Value;
 
+use crate::access::{ACCESS_STEP, access_step};
 use crate::contract::{AuthMode, ConnectionRequirement, NodeContract, Verifier};
 use crate::cron::{ScheduleError, next_run, parse_schedule, parse_time_zone};
 use crate::expr::{
@@ -357,6 +358,21 @@ fn check_nesting(workflows: &[(String, Workflow)], problems: &mut Vec<String>) {
     }
 }
 
+/// Whether running `entries` to their end always meets a `fail` of their own.
+fn always_fails(entries: &[Entry]) -> bool {
+    entries.iter().any(|entry| match entry {
+        Entry::Fail(fail) => fail.condition.is_none(),
+        Entry::Transaction(tx) => always_fails(&tx.steps),
+        Entry::Conditions { conditions } => {
+            conditions.iter().any(|b| matches!(b, Branch::Else { .. }))
+                && conditions.iter().all(|branch| match branch {
+                    Branch::If { steps, .. } | Branch::Else { steps } => always_fails(steps),
+                })
+        }
+        Entry::Step(_) | Entry::Wait(_) | Entry::Parallel { .. } => false,
+    })
+}
+
 fn shape_of(result: CheckResult) -> WorkflowShape {
     let body_input = result
         .request
@@ -601,7 +617,7 @@ impl<'a> WorkflowChecker<'a> {
         let mut visible = Visible::new();
         visible.insert("request".to_owned(), request_visible_schema(self.workflow));
         visible.insert("env".to_owned(), None);
-        self.check_live_templates(&visible);
+        self.check_live_templates(&visible, lookup);
         if self.auth_mode() != AuthMode::Public {
             visible.insert("auth".to_owned(), Some(auth_principal_schema()));
         }
@@ -628,8 +644,12 @@ impl<'a> WorkflowChecker<'a> {
         self.check_stream_source(lookup);
     }
 
-    /// What a live route's channels and first cursor read of the request.
-    fn check_live_templates(&mut self, request: &Visible) {
+    /// What a live route's channels and first cursor read of the request and its access rule.
+    fn check_live_templates<F: Fn(&str) -> Option<NodeShape>>(
+        &mut self,
+        request: &Visible,
+        lookup: &F,
+    ) {
         let http = self.workflow.trigger.as_ref().and_then(|t| t.http.as_ref());
         let Some(live) = http.and_then(|h| h.live.as_ref()) else {
             return;
@@ -637,6 +657,10 @@ impl<'a> WorkflowChecker<'a> {
         let mut visible = request.clone();
         if self.auth_mode() != AuthMode::Public {
             visible.insert("auth".to_owned(), Some(auth_principal_schema()));
+        }
+        if let Some(rule) = access_step(self.workflow) {
+            let output = lookup(&rule.node).and_then(|shape| shape.output);
+            visible.insert(ACCESS_STEP.to_owned(), output);
         }
         for text in live.on.iter().chain(&live.cursor) {
             let text = Value::String(text.clone());
@@ -1004,7 +1028,8 @@ impl<'a> WorkflowChecker<'a> {
                     step.node
                 ));
             }
-            if counts {
+            // An `onError` that always ends in a `fail` answers with that code instead.
+            if counts && !step.on_error.as_deref().is_some_and(always_fails) {
                 self.note_step_errors(&at, step, found);
             }
             if in_tx {

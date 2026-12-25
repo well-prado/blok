@@ -13,11 +13,12 @@ use blok_alerting::{
     WorkflowNotifier, load_rules, rule_errors_to_blok,
 };
 use blok_domain::{BlokError, ErrorCategory};
-use blok_engine::{ConcurrencyLeaseStore, Engine, RunJournal, RunLease, RunRecord, RunStatus};
+use blok_engine::{ConcurrencyLeaseStore, RunJournal, RunLease, RunRecord, RunStatus};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use super::{MetricStore, now_ms};
+use crate::commands::dev::Loaded;
 
 /// The longest wait between two passes: how soon an edited rule file or a dead leader is noticed.
 const PASS_EVERY: Duration = Duration::from_secs(5);
@@ -30,7 +31,8 @@ pub struct AlertLoopParts {
     pub alerts: Arc<dyn AlertStore>,
     pub leases: Arc<dyn ConcurrencyLeaseStore>,
     pub journal: Arc<dyn RunJournal>,
-    pub engine: Arc<Engine>,
+    /// The engine served now: `dev` replaces it on each reload.
+    pub loaded: watch::Receiver<Loaded>,
     /// Names this process in the lease.
     pub owner: String,
 }
@@ -78,7 +80,7 @@ impl AlertLoop {
             alerts: parts.alerts,
             leases: parts.leases,
             notifier: WorkflowNotifier::new(JournalStarter {
-                engine: parts.engine,
+                loaded: parts.loaded,
                 journal: parts.journal,
             }),
             owner: parts.owner,
@@ -212,14 +214,14 @@ impl QueryEngine for OffThread<'_> {
 /// Starts a notification as a durable run any replica's workers may claim. The run id is the
 /// notification's, so one delivered twice runs once.
 struct JournalStarter {
-    engine: Arc<Engine>,
+    loaded: watch::Receiver<Loaded>,
     journal: Arc<dyn RunJournal>,
 }
 
 #[async_trait]
 impl RunStarter for JournalStarter {
     async fn start_run(&self, workflow: &str, run_id: &str, body: Value) -> Result<(), BlokError> {
-        if self.engine.workflow(workflow).is_none() {
+        if self.loaded.borrow().engine.workflow(workflow).is_none() {
             return Err(BlokError::new(
                 "unknown_workflow",
                 format!("the app has no workflow \"{workflow}\""),

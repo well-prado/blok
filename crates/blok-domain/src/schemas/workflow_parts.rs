@@ -95,7 +95,7 @@ fn live() -> Value {
     closed(
         "Runs this workflow, which only reads (db.read, kv.read, db.touch), again each time a channel speaks, and sends what it finds (ADR 0064). It reads ${request.live}: { cursor (null at first; then the last answer's, or the client's Last-Event-ID), look (from 1), last }.",
         json!({
-            "on": strings("The channels that make it look again, templates over request and auth: [\"run:${request.params.id}\"]. realtime/publish@1, ctx.kv.publish and the realtime API speak on them; what they send is not passed on, only that something happened."),
+            "on": strings("The channels that make it look again, templates over request, auth and the output of the route's access rule: [\"run:${request.params.id}\"], [\"env:${access.id}\"]. realtime/publish@1, ctx.kv.publish and the realtime API speak on them; what they send is not passed on, only that something happened."),
             "as": { "enum": ["sse", "ndjson", "answer"], "description": "sse (when absent) and ndjson stream events until done or timeout: result is { events: [{ data, id?, event? }], cursor?, done? }, and no events means nothing new. answer sends one ordinary answer, held back while response.wait is true (a long poll)." },
             "cursor": string("Where a client that sends no Last-Event-ID starts: a template, ${request.query.after}."),
             "every": duration("Looks again after this long with no channel speaking, since a notice can be lost (15s when absent, 1s to 1h)."),

@@ -9,9 +9,10 @@ use blok_domain::error::RETRY_AFTER_MS;
 use blok_domain::{
     BlokError, Branch, CODE_LEASE_LOST, CODE_WORKFLOW_SUSPENDED, ConnectionBudget, Entry,
     ErrorCategory, Lookup, NodeContract, NodeShape, Principal, Scope, Span, Step, UnitKind,
-    WaitEntry, Workflow, WorkflowShape, check_workflows, coerce_request, dig_json, eval_condition,
-    normalize_json_in_place, parse_duration_ms, parse_rfc3339_ms, recheck_workflows, render_json,
-    render_string, render_with_nulls, required_paths, validate_and_apply_defaults,
+    WaitEntry, Workflow, WorkflowShape, access_step, check_workflows, coerce_request, dig_json,
+    eval_condition, normalize_json_in_place, parse_duration_ms, parse_rfc3339_ms,
+    recheck_workflows, render_json, render_string, render_with_nulls, required_paths,
+    validate_and_apply_defaults,
 };
 use futures::future::join_all;
 use serde_json::{Map, Value, json};
@@ -755,6 +756,39 @@ impl Engine {
             ..CallOptions::default()
         };
         self.dispatch(node, input, options).await
+    }
+
+    /// What the access rule of workflow `id` (its first step, ADR 0060) returns for this request,
+    /// before the workflow runs: a live route's channels may name it. Outside any run, as a
+    /// guard; null when the workflow has no rule.
+    pub async fn call_access(
+        &self,
+        id: &str,
+        request: &Value,
+        auth: Option<Principal>,
+    ) -> Result<Value, BlokError> {
+        let loaded = self.plans.get(id).and_then(|plan| plan.workflow(id));
+        let Some((wf, step)) = loaded.and_then(|wf| Some((wf, access_step(&wf.workflow)?))) else {
+            return Ok(Value::Null);
+        };
+        let mut options = CallOptions {
+            auth,
+            connect: step.connect.clone(),
+            ..CallOptions::default()
+        };
+        let scope = self.workflow_scope(wf, request, &options)?;
+        let mut input = Map::new();
+        for (key, value) in step.inputs.iter() {
+            if let Lookup::Present(value) = render_json(value, &scope, id)? {
+                input.insert(key.clone(), value);
+            }
+        }
+        let mut input = Value::Object(input);
+        if self.is_workflow(&step.node, &options) {
+            input = called_request(input, &scope);
+            options.parent = Some(id.to_owned());
+        }
+        self.dispatch(&step.node, input, options).await
     }
 
     /// Runs a node as a stream's source (`trigger.stream.source`, ADR 0061): outside any run, with

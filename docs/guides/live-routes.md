@@ -200,9 +200,9 @@ however often the channel speaks, and a client that leaves ends the wait and any
 
 | `live` | |
 |---|---|
-| `on` | The channels, templates over `request` and `auth`. Each begins with fixed text. |
+| `on` | The channels, templates over `request`, `auth` and the output of the route's [access rule](../architecture/adr-0060-access-rules-on-the-route.md) (`env:${access.id}`). Each begins with fixed text. |
 | `as` | `sse` (when absent), `ndjson` or `answer`. |
-| `cursor` | Where a client that sends no `Last-Event-ID` starts: `${request.query.after}`. |
+| `cursor` | Where a client that sends no `Last-Event-ID` starts: `${request.query.after}`. It reads what `on` reads. |
 | `every` | Looks again after this long with no message (15 seconds). |
 | `timeout` | How long one request lasts (5 minutes; 25 seconds for `answer`; at most 1 hour). |
 | `cutUnlessDone` | Cuts a stream that ends before the result said `done`. |

@@ -372,3 +372,30 @@ fn a_called_workflow_takes_null_where_it_tests_for_it() {
         );
     }
 }
+
+#[test]
+fn an_on_error_that_always_fails_leaves_only_its_own_code() {
+    let ending = |on_error: Value| {
+        let inner = json!({ "name": "inner", "steps": [
+            { "name": "at", "node": "t/tz@1", "inputs": {}, "onError": on_error }
+        ] });
+        let outer = json!({ "name": "outer", "result": { "ok": true },
+            "trigger": { "http": { "method": "POST", "path": "/x" } },
+            "steps": [{ "name": "call", "node": "workflows/inner@1", "inputs": {} }] });
+        let set = [("workflows/inner@1", inner), ("workflows/outer@1", outer)]
+            .map(|(id, wf)| (id.to_owned(), serde_json::from_value(wf).unwrap()));
+        let nodes = [("t/tz@1".to_owned(), node("t/tz@1").unwrap())];
+        let said = check_workflows(&set, &nodes.into()).0.join(" | ");
+        ["boom", "swapped", "other"].map(|code| said.contains(&format!("with \"{code}\"")))
+    };
+    let swap = json!({ "fail": "swapped" });
+    assert_eq!(ending(json!([swap])), [false, true, false]);
+    let when = json!({ "fail": "swapped", "if": "${error.code} == \"boom\"" });
+    assert_eq!(ending(json!([when])), [true, true, false]);
+    let either = json!({ "conditions": [
+        { "if": "${error.retryable} == true", "steps": [swap] }, { "else": [{ "fail": "other" }] }
+    ] });
+    assert_eq!(ending(json!([either])), [false, true, true]);
+    let half = json!({ "conditions": [{ "if": "${error.code} == \"x\"", "steps": [swap] }] });
+    assert_eq!(ending(json!([half])), [true, true, false]);
+}

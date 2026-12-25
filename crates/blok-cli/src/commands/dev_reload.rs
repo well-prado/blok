@@ -6,6 +6,8 @@
 //!   on the old processes.
 //! - A workflow edit reloads only the edited workflows and the ones that call them: the rest of
 //!   the engine (nodes, checked shapes, plans) is kept, and the HTTP surface is swapped at once.
+//!   With `--workers`, queues, crons, streams and channel triggers then run the new version; a job
+//!   in progress finishes on the old one.
 //! - A contract edit, a handler file added or removed, or an edit in `schemas/`, `queries/` or
 //!   `templates/` rebuilds the engine (so does a workflow edit after `blok.json`, `blok.lock`
 //!   or the connections changed, or after a failed reload).
@@ -30,11 +32,12 @@ use axum::extract::Request;
 use axum::response::Response;
 use blok_domain::BlokError;
 use blok_triggers::{LocalWorkerKind, PolyLang, PolyglotWorkers, Reload};
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tower::ServiceExt;
 
 use crate::commands::dev::{
-    BuiltServerBundle, ServeApp, ServerParts, assemble_server, serve_generation,
+    BuiltServerBundle, Loaded, ServeApp, ServerParts, assemble_server, serve_generation,
 };
 use crate::commands::dev_generation::{Generation, Settings, WorkflowEdit};
 use crate::commands::workflow::SharedWorkers;
@@ -330,6 +333,8 @@ pub(crate) struct DevReloader {
     /// What is served now, when the last reload succeeded: a workflow edit reloads only itself
     /// on it. `None` after a failed reload, so the next one reads everything again.
     generation: Option<Generation>,
+    /// Tells the background workers (`--workers`) what to run from now on.
+    served: watch::Sender<Loaded>,
 }
 
 impl DevReloader {
@@ -343,6 +348,8 @@ impl DevReloader {
         workers.polyglot.clone_from(&bundle.polyglot);
         let generation = Some(bundle.generation.clone());
         let mut app = ServeApp::from(bundle);
+        let served = watch::Sender::new(app.loaded.borrow().clone());
+        app.loaded = served.subscribe();
         let router = HotRouter(Arc::new(RwLock::new(std::mem::take(&mut app.router))));
         app.router = router.service();
         let snapshot = scan(&parts.project_dir);
@@ -356,6 +363,7 @@ impl DevReloader {
             snapshot,
             hot: HotFiles::default(),
             generation,
+            served,
         };
         tokio::spawn(reloader.watch());
         app
@@ -471,6 +479,7 @@ impl DevReloader {
         };
         let workflows = bundle.generation.workflows.len();
         self.workers.polyglot.clone_from(&bundle.polyglot);
+        self.served.send_replace(Loaded::from(&bundle.generation));
         self.generation = Some(bundle.generation);
         self.router.replace(bundle.server.into_router());
         eprintln!(
@@ -498,6 +507,7 @@ impl DevReloader {
         let project = BlokProjectConfig::load(&self.parts.project_dir)?;
         let next = current.edited(edits)?;
         let bundle = serve_generation(&self.parts, &project, next, None).await?;
+        self.served.send_replace(Loaded::from(&bundle.generation));
         self.generation = Some(bundle.generation);
         self.router.replace(bundle.server.into_router());
         eprintln!(

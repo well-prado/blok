@@ -7,7 +7,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use blok_domain::{BlokError, HttpLive, LiveAs, Lookup, Principal, Scope, render_string};
+use blok_domain::expr::{TemplatePart, parse_template};
+use blok_domain::{
+    ACCESS_STEP, BlokError, HttpLive, LiveAs, Lookup, Principal, Scope, render_string,
+};
 use blok_engine::{CallOptions, Engine};
 use serde_json::{Map, Value, json};
 use tokio::time::{Instant, sleep_until, timeout_at};
@@ -132,7 +135,7 @@ pub(crate) async fn answer_live(
 ) -> HttpAnswer {
     let auth = principal.as_ref().map_or(Value::Null, Principal::to_json);
     let refused = |err: &BlokError| failed(binding, err, request, options, &auth);
-    let started = LiveStream::start(binding, live, request, options, principal);
+    let started = LiveStream::start(binding, live, engine, request, options, principal).await;
     let mut stream = match started {
         Ok(stream) => stream,
         Err(err) => return refused(&err),
@@ -185,7 +188,18 @@ fn stream_headers(ans: &mut HttpAnswer, format: LiveAs) {
     }
 }
 
-/// A template over the request and its caller; nothing when it renders to nothing or to "".
+/// Whether the channels or the first cursor read what the route's access rule returned.
+fn reads_access(live: &HttpLive) -> bool {
+    live.on.iter().chain(&live.cursor).any(|text| {
+        parse_template(text).is_ok_and(|parts| {
+            parts.iter().any(|part| {
+                matches!(part, TemplatePart::Path(path) if path.first().is_some_and(|p| p == ACCESS_STEP))
+            })
+        })
+    })
+}
+
+/// A template over the request, its caller and its access rule; nothing when it renders to nothing or to "".
 fn render(template: &str, scope: &Scope, id: &str) -> Result<Option<String>, BlokError> {
     Ok(match render_string(template, scope, id)? {
         Lookup::Absent | Lookup::Present(Value::Null) => None,
@@ -197,16 +211,23 @@ fn render(template: &str, scope: &Scope, id: &str) -> Result<Option<String>, Blo
 
 impl LiveStream {
     /// Starts to listen, before the first look: what changes after that look is heard.
-    fn start(
+    async fn start(
         binding: &HttpBinding,
         live: &HttpLive,
+        engine: &Engine,
         request: &HttpRequest,
         options: &AnswerOptions,
         principal: Option<Principal>,
     ) -> Result<Self, BlokError> {
         let id = binding.workflow_id.as_str();
         let mut scope = Scope::new();
-        scope.set("request", payload(binding, request, options));
+        let mut input = payload(binding, request, options);
+        if reads_access(live) {
+            input["live"] = json!({ "cursor": null, "look": 0, "last": false });
+            let found = engine.call_access(id, &input, principal.clone()).await?;
+            scope.set(ACCESS_STEP, found);
+        }
+        scope.set("request", input);
         let auth = principal.as_ref().map_or(Value::Null, Principal::to_json);
         scope.set("auth", auth);
         let sent = header_first(&request.headers, "last-event-id").filter(|id| !id.is_empty());

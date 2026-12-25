@@ -35,7 +35,7 @@ mod sealed;
 pub mod shape;
 pub mod verify;
 
-pub use access::{ACCESS_STEP, AccessRule, apply_access};
+pub use access::{ACCESS_STEP, AccessRule, access_step, apply_access};
 pub use capability::{
     CapabilityAssessment, CapabilityClassification, CapabilityDeterminism, CapabilityEffect,
     CapabilityIdempotency, CapabilityManifestV1, CapabilityMaturity, CapabilityResourceBounds,

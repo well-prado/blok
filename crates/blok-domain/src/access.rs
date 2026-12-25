@@ -80,6 +80,17 @@ impl AccessRule {
     }
 }
 
+/// The step an access rule became: the workflow's first.
+#[must_use]
+pub fn access_step(workflow: &Workflow) -> Option<&Step> {
+    match workflow.steps.first() {
+        Some(Entry::Step(step)) if step.name == ACCESS_STEP && step.condition.is_none() => {
+            Some(step)
+        }
+        _ => None,
+    }
+}
+
 /// Takes the access rule each trigger of `workflow` names and puts it first in its steps. With
 /// any rule in the project, every http route and MCP tool has to name one.
 pub fn apply_access(
