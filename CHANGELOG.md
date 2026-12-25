@@ -17,6 +17,22 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `database_required` and lists the databases you can use, each with its flag: `--database managed|neon|supabase|prisma|external`
   (`external` reads `BLOK_CLOUD_DATABASE_URL`, `--database-account <id>` picks among several accounts). `blokctl cloud databases
   [--region <id>] [--json]` lists them any time. An app that has a database deploys as before.
+- **An error answer may carry headers (BLOK-362).** `errorBody`, on a route or in blok.json `defaults`, takes `"headers"` for every
+  error and for one of its `codes`, with the templates of `body`: `"codes": { "oidc_off": { "headers": { "x-should-retry": "false" } } }`.
+- **An MCP server that agents connect to by themselves (BLOK-363).** blok.json `"mcp"` says who may talk to `/mcp` (`auth`, checked on every
+  message and lent to the tools that name none) and where a client learns to sign in (`resourceMetadata`). A refused caller then gets HTTP 401
+  with `WWW-Authenticate: Bearer resource_metadata="..."`, or 403 when a scope is missing, which starts the OAuth sign-in of clients such as
+  Claude Code. It also holds the server's `name`, `title`, `version` and `instructions`, and `enabled`, which may read `${env.NAME}`.
+  ([guide](docs/guides/mcp.md))
+- A tool (`trigger.mcp`) takes `title`, `annotations` and a `body` schema for its arguments, and answers a plain text, or a refusal in its own
+  words, with `"$http": { "rawText": "..", "status": 404 }` (BLOK-363).
+
+### Changed
+
+- `POST /mcp` answers 404 in an app without a tool; `"mcp": { "enabled": true }` in blok.json serves it anyway. `initialize` agrees on the
+  protocol version the client asks for (2025-03-26, 2025-06-18 or 2025-11-25) instead of always answering the first (BLOK-363).
+- A workflow with an `http` trigger that declares a `body` checks a tool call's arguments against it too, and a tool whose `response` or
+  `$http` gives a status of 400 or more answers `isError: true` (BLOK-363).
 
 ## [3.0.0-beta.34] — 2026-12-25
 

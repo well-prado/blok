@@ -1,5 +1,6 @@
 //! MCP (Model Context Protocol) JSON-RPC 2.0 adapter exposing Blok workflows as typed tools.
 //!
+//! `mcp/` holds what refuses a caller (`refusal.rs`) and what a tool answers (`answer.rs`).
 //! Enforces `AuthPolicy` and `rateLimit` when declared on `trigger.mcp` and returns structured
 //! JSON-RPC errors. A tool's workflow gets the same `request` an http route does (headers too).
 
@@ -7,24 +8,35 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{ConnectInfo, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use blok_domain::{
-    AuthMode, AuthPolicy, BlokError, CODE_LEASE_LOST, CODE_WORKFLOW_SUSPENDED, Principal, Workflow,
-    WorkflowShape, tool_name,
+    AuthMode, AuthPolicy, JsonSchema, McpServerConfig, McpTrigger, Principal, ToolAnnotations,
+    Workflow, WorkflowShape, tool_name,
 };
-use blok_engine::{CODE_RUN_KEY_BUSY, CODE_RUN_RETRYING, CallOptions, Clock, Engine, SystemClock};
+use blok_engine::{CallOptions, Clock, Engine, SystemClock};
 use blok_http::{
-    Authenticator, CredentialError, HeaderValue, HttpRequest, RateLimiter, build_request_payload,
-    header_credential, verify_credential,
+    Authenticator, HeaderValue, HttpRequest, RateLimiter, build_request_payload, check_fields,
+    credential_of, header_credential, verify_credential,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
+
+mod answer;
+mod refusal;
+
+use answer::{invalid_arguments, tool_result};
+use refusal::Refusal;
+
+/// The versions of the protocol it speaks, the newest first: an agent that asks for one of them
+/// gets it, and any other gets the newest to decide.
+const PROTOCOL_VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 
 /// Metadata for a single exposed MCP tool derived from a `Workflow`.
 #[derive(Debug, Clone, Serialize)]
@@ -32,8 +44,15 @@ use std::fmt::Write as _;
 pub struct McpToolDef {
     pub name: String,
     pub workflow_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     pub description: String,
     pub input_schema: Value,
+    #[serde(skip_serializing_if = "ToolAnnotations::is_empty")]
+    pub annotations: ToolAnnotations,
+    /// The schema its arguments are checked against, when the workflow declares one.
+    #[serde(skip)]
+    pub body: Option<JsonSchema>,
     #[serde(skip)]
     pub auth: Option<AuthPolicy>,
     #[serde(skip)]
@@ -48,6 +67,8 @@ pub struct McpConfig {
     pub server_name: String,
     pub server_version: String,
     pub authenticator: Option<Arc<dyn Authenticator>>,
+    /// blok.json `mcp`, its `${env.*}` read.
+    pub server: McpServerConfig,
 }
 
 impl std::fmt::Debug for McpConfig {
@@ -65,6 +86,7 @@ impl Default for McpConfig {
             server_name: "blok-mcp".to_owned(),
             server_version: "3.0.0".to_owned(),
             authenticator: None,
+            server: McpServerConfig::default(),
         }
     }
 }
@@ -106,36 +128,8 @@ impl McpServer {
             let Some(mcp) = wf.trigger.as_ref().and_then(|t| t.mcp.as_ref()) else {
                 continue;
             };
-            let name = tool_name(wf_id, wf);
-            let description = mcp
-                .description
-                .clone()
-                .or_else(|| wf.description.clone())
-                .unwrap_or_else(|| wf.name.clone());
-            let input_schema = shapes
-                .get(wf_id)
-                .and_then(|s| s.request.properties.as_ref()?.get("body"))
-                .and_then(|body| serde_json::to_value(body).ok())
-                .unwrap_or_else(|| json!({ "type": "object" }));
-            let rate_limit = mcp
-                .rate_limit
-                .as_ref()
-                .map(RateLimiter::new)
-                .transpose()
-                .map_err(|why| format!("{wf_id}: {why}"))?
-                .map(Arc::new);
-            tools.insert(
-                name.clone(),
-                McpToolDef {
-                    name,
-                    workflow_id: wf_id.clone(),
-                    description,
-                    input_schema,
-                    auth: mcp.auth.clone(),
-                    rate_limit,
-                    idempotent: mcp.idempotent,
-                },
-            );
+            let tool = tool_of(wf_id, wf, mcp, shapes.get(wf_id))?;
+            tools.insert(tool.name.clone(), tool);
         }
         Ok(Self {
             engine,
@@ -157,127 +151,166 @@ impl McpServer {
         headers: &BTreeMap<String, HeaderValue>,
         client_ip: Option<&str>,
     ) -> Option<Value> {
+        let call = match self.receive(headers, client_ip).await {
+            Ok(call) => call,
+            Err(refused) => return Some(refused.rpc(&id_of(&envelope))),
+        };
+        self.answer(envelope, &call).await.map(|reply| match reply {
+            Reply::Said(answer) => answer,
+            Reply::Refused(id, refused) => refused.rpc(&id),
+        })
+    }
+
+    /// The caller of one HTTP request, signed in as blok.json `mcp.auth` asks.
+    async fn receive<'a>(
+        &self,
+        headers: &BTreeMap<String, HeaderValue>,
+        client_ip: Option<&'a str>,
+    ) -> Result<Caller<'a>, Refusal> {
+        let request = HttpRequest {
+            method: "POST".to_owned(),
+            headers: headers.clone(),
+            ..HttpRequest::default()
+        };
+        let principal = match &self.config.server.auth {
+            Some(policy) => {
+                let found = self.sign_in(policy, &request, client_ip).await?;
+                admit(policy, found.as_ref(), "MCP server")?;
+                found
+            }
+            None => None,
+        };
+        Ok(Caller {
+            request,
+            ip: client_ip,
+            principal,
+        })
+    }
+
+    async fn answer(&self, envelope: Value, caller: &Caller<'_>) -> Option<Reply> {
         let Value::Array(batch) = envelope else {
-            return self.handle_one(envelope, headers, client_ip).await;
+            return self.handle_one(envelope, caller).await;
+        };
+        let invalid = |why: &str| {
+            let message = format!("Invalid JSON-RPC 2.0 request: {why}.");
+            Some(Reply::Said(rpc_error(&Value::Null, -32600, &message)))
         };
         if batch.is_empty() {
-            return Some(rpc_error(
-                &Value::Null,
-                -32600,
-                "Invalid JSON-RPC 2.0 request: the batch is empty.",
-            ));
+            return invalid("the batch is empty");
         }
         // One HTTP request must not start an unbounded number of runs.
         if batch.len() > MAX_BATCH {
-            return Some(rpc_error(
-                &Value::Null,
-                -32600,
-                &format!(
-                    "Invalid JSON-RPC 2.0 request: a batch holds at most {MAX_BATCH} messages."
-                ),
-            ));
+            return invalid(&format!("a batch holds at most {MAX_BATCH} messages"));
         }
         let mut answers = Vec::new();
         for message in batch {
-            answers.extend(self.handle_one(message, headers, client_ip).await);
+            answers.extend(
+                self.handle_one(message, caller)
+                    .await
+                    .map(|reply| match reply {
+                        Reply::Said(answer) => answer,
+                        // The other messages have answers: the status cannot speak for all.
+                        Reply::Refused(id, refused) => refused.rpc(&id),
+                    }),
+            );
         }
-        (!answers.is_empty()).then_some(Value::Array(answers))
+        (!answers.is_empty()).then_some(Reply::Said(Value::Array(answers)))
     }
 
-    async fn handle_one(
-        &self,
-        envelope: Value,
-        headers: &BTreeMap<String, HeaderValue>,
-        client_ip: Option<&str>,
-    ) -> Option<Value> {
+    async fn handle_one(&self, envelope: Value, caller: &Caller<'_>) -> Option<Reply> {
         if needs_no_answer(&envelope) {
             return None;
         }
         let Ok(req) = serde_json::from_value::<JsonRpcRequest>(envelope) else {
-            return Some(rpc_error(
-                &Value::Null,
-                -32600,
-                "Invalid JSON-RPC 2.0 request.",
-            ));
+            let why = "Invalid JSON-RPC 2.0 request.";
+            return Some(Reply::Said(rpc_error(&Value::Null, -32600, why)));
         };
-        Some(match req.method.as_str() {
-            "initialize" => json!({
-                "jsonrpc": "2.0",
-                "id": req.id,
-                "result": {
-                    "protocolVersion": "2025-03-26",
-                    "capabilities": { "tools": {} },
-                    "serverInfo": {
-                        "name": self.config.server_name,
-                        "version": self.config.server_version,
-                    }
-                }
-            }),
-            "ping" => json!({ "jsonrpc": "2.0", "id": req.id, "result": {} }),
+        let result = match req.method.as_str() {
+            "initialize" => self.introduction(&req.params),
+            "ping" => json!({}),
             "tools/list" => {
-                let list: Vec<Value> = self
-                    .tools
-                    .values()
-                    .map(|t| {
-                        json!({
-                            "name": t.name,
-                            "description": t.description,
-                            "inputSchema": t.input_schema,
-                        })
-                    })
-                    .collect();
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": req.id,
-                    "result": { "tools": list }
-                })
+                let tools: Vec<Value> = self.tools.values().map(listed).collect();
+                json!({ "tools": tools })
             }
             "tools/call" => {
-                self.handle_tool_call(&req.id, &req.params, headers, client_ip)
-                    .await
+                let answered = self.handle_tool_call(&req.id, &req.params, caller).await;
+                return Some(answered.map_or_else(|no| Reply::Refused(req.id, no), Reply::Said));
             }
-            other => rpc_error(&req.id, -32601, &format!("Method \"{other}\" not found.")),
-        })
+            other => {
+                let why = format!("Method \"{other}\" not found.");
+                return Some(Reply::Said(rpc_error(&req.id, -32601, &why)));
+            }
+        };
+        Some(Reply::Said(
+            json!({ "jsonrpc": "2.0", "id": req.id, "result": result }),
+        ))
+    }
+
+    /// What `initialize` answers: the protocol's version, and what the server says of itself.
+    fn introduction(&self, params: &Value) -> Value {
+        let asked = params["protocolVersion"].as_str();
+        let version = PROTOCOL_VERSIONS
+            .into_iter()
+            .find(|known| Some(*known) == asked)
+            .unwrap_or(PROTOCOL_VERSIONS[0]);
+        let about = &self.config.server;
+        let mut info = json!({
+            "name": about.name.as_ref().unwrap_or(&self.config.server_name),
+            "version": about.version.as_ref().unwrap_or(&self.config.server_version),
+        });
+        if let Some(title) = &about.title {
+            info["title"] = json!(title);
+        }
+        let mut out = json!({
+            "protocolVersion": version,
+            "capabilities": { "tools": {} },
+            "serverInfo": info,
+        });
+        if let Some(instructions) = &about.instructions {
+            out["instructions"] = json!(instructions);
+        }
+        out
     }
 
     async fn handle_tool_call(
         &self,
         id: &Value,
         params: &Value,
-        headers: &BTreeMap<String, HeaderValue>,
-        client_ip: Option<&str>,
-    ) -> Value {
+        caller: &Caller<'_>,
+    ) -> Result<Value, Refusal> {
         let Some(name) = params.get("name").and_then(Value::as_str) else {
-            return rpc_error(id, -32602, "Missing required parameter \"name\".");
+            let why = "Missing required parameter \"name\".";
+            return Ok(rpc_error(id, -32602, why));
         };
         let Some(tool) = self.tools.get(name) else {
-            return rpc_error(id, -32602, &format!("Unknown MCP tool \"{name}\"."));
+            let why = format!("Unknown MCP tool \"{name}\".");
+            return Ok(rpc_error(id, -32602, &why));
         };
-        let request = HttpRequest {
-            method: "POST".to_owned(),
-            headers: headers.clone(),
-            body: params
-                .get("arguments")
-                .cloned()
-                .unwrap_or_else(|| json!({})),
-            ..HttpRequest::default()
-        };
-        let principal = match self.authorize_tool(tool, &request, client_ip).await {
-            Ok(p) => p,
-            Err((code, msg)) => return rpc_error(id, code, &msg),
-        };
+        let principal = self.authorize_tool(tool, caller).await?;
         if let Some(limiter) = &tool.rate_limit
             && let Some(seconds) = limiter
                 .admit(
                     &self.engine,
                     &tool.workflow_id,
-                    (principal.as_ref(), client_ip),
+                    (principal.as_ref(), caller.ip),
                     SystemClock.now_ms(),
                 )
                 .await
         {
-            return rate_limited(id, seconds);
+            return Ok(rate_limited(id, seconds));
         }
+        let arguments = params.get("arguments").filter(|sent| !sent.is_null());
+        let mut body = arguments.cloned().unwrap_or_else(|| json!({}));
+        if let Some(schema) = &tool.body {
+            body = match check_fields(schema, body) {
+                Ok(body) => body,
+                Err(why) => return Ok(invalid_arguments(id, &why)),
+            };
+        }
+        let request = HttpRequest {
+            body,
+            ..caller.request.clone()
+        };
         let run_id = tool
             .idempotent
             .then(|| idempotent_run_id(tool, principal.as_ref(), &request));
@@ -292,21 +325,35 @@ impl McpServer {
             .engine
             .call_with_options(&tool.workflow_id, build_request_payload(&request), opts)
             .await;
-        tool_result(id, outcome, run_id.as_deref())
+        Ok(tool_result(id, outcome, run_id.as_deref()))
     }
 
     async fn authorize_tool(
         &self,
         tool: &McpToolDef,
-        req: &HttpRequest,
-        client_ip: Option<&str>,
-    ) -> Result<Option<Principal>, (i64, String)> {
-        let Some(policy) = &tool.auth else {
+        caller: &Caller<'_>,
+    ) -> Result<Option<Principal>, Refusal> {
+        let Some(policy) = tool.auth.as_ref().filter(|p| p.mode != AuthMode::Public) else {
             return Ok(None);
         };
-        if policy.mode == AuthMode::Public {
-            return Ok(None);
-        }
+        // The server already asked the same question of the same request.
+        let same =
+            |server: &&AuthPolicy| server.verify == policy.verify && server.header == policy.header;
+        let principal = match self.config.server.auth.as_deref().filter(same) {
+            Some(_) => caller.principal.clone(),
+            None => self.sign_in(policy, &caller.request, caller.ip).await?,
+        };
+        admit(policy, principal.as_ref(), "MCP tool")?;
+        Ok(principal)
+    }
+
+    /// Who sent the request, as `policy` tells; `None` for an anonymous caller.
+    async fn sign_in(
+        &self,
+        policy: &AuthPolicy,
+        req: &HttpRequest,
+        client_ip: Option<&str>,
+    ) -> Result<Option<Principal>, Refusal> {
         let mut principal = match &self.config.authenticator {
             Some(auth) if header_credential(policy, req).is_none() => auth.authenticate(req).await,
             _ => None,
@@ -314,34 +361,97 @@ impl McpServer {
         if principal.is_none() {
             principal = verify_credential(policy, &self.engine, req, client_ip)
                 .await
-                .map_err(|why| unverified(&why))?;
+                .map_err(|why| Refusal::unverified(&why, policy))?;
         }
-        let Some(p) = principal else {
-            return if policy.mode == AuthMode::Required {
-                Err((-32001, "Authentication is required.".to_owned()))
-            } else {
-                Ok(None)
-            };
-        };
-        if !p.has_any_role(&policy.roles) {
-            return Err((-32003, "Insufficient role for this MCP tool.".to_owned()));
+        if principal.is_none() && policy.mode == AuthMode::Required {
+            let sent = credential_of(policy, req).is_some();
+            return Err(Refusal::unauthenticated(policy, sent));
         }
-        if !p.has_all_scopes(&policy.scopes) {
-            return Err((-32003, "Insufficient scope for this MCP tool.".to_owned()));
-        }
-        Ok(Some(p))
+        Ok(principal)
     }
 }
 
-/// The JSON-RPC error of a credential the tool's `auth.verify` did not accept; no run starts.
-fn unverified(why: &CredentialError) -> (i64, String) {
-    match why {
-        CredentialError::Refused(_) => (-32001, "The credential was refused.".to_owned()),
-        CredentialError::Unavailable => (
-            -32004,
-            "The credential could not be checked. Try again.".to_owned(),
-        ),
+/// One HTTP request to the server, before any of its messages is read.
+struct Caller<'a> {
+    request: HttpRequest,
+    ip: Option<&'a str>,
+    /// Whom blok.json `mcp.auth` found.
+    principal: Option<Principal>,
+}
+
+/// What one message gets.
+enum Reply {
+    Said(Value),
+    /// The caller may not do it: over HTTP the status says so too (the message's id, and why).
+    Refused(Value, Refusal),
+}
+
+/// Whether `caller` has the roles and scopes `policy` asks of whoever signs in.
+fn admit(policy: &AuthPolicy, caller: Option<&Principal>, what: &str) -> Result<(), Refusal> {
+    match caller {
+        Some(p) if !p.has_any_role(&policy.roles) => Err(Refusal::role(what)),
+        Some(p) if !p.has_all_scopes(&policy.scopes) => Err(Refusal::scope(what, &policy.scopes)),
+        _ => Ok(()),
     }
+}
+
+/// The tool a workflow is; an error names the workflow whose `rateLimit` is invalid.
+fn tool_of(
+    wf_id: &str,
+    wf: &Workflow,
+    mcp: &McpTrigger,
+    shape: Option<&WorkflowShape>,
+) -> Result<McpToolDef, String> {
+    let route = wf.trigger.as_ref().and_then(|t| t.http.as_ref());
+    let body = mcp.body.as_ref().or_else(|| route?.body.as_ref()).cloned();
+    let read = || shape?.request.properties.as_ref()?.get("body");
+    let mut input_schema = body
+        .as_ref()
+        .or_else(read)
+        .and_then(|body| serde_json::to_value(body).ok())
+        .unwrap_or_else(|| json!({}));
+    if input_schema["type"].is_null() {
+        input_schema["type"] = json!("object");
+    }
+    let rate_limit = mcp
+        .rate_limit
+        .as_ref()
+        .map(RateLimiter::new)
+        .transpose()
+        .map_err(|why| format!("{wf_id}: {why}"))?
+        .map(Arc::new);
+    Ok(McpToolDef {
+        name: tool_name(wf_id, wf),
+        workflow_id: wf_id.to_owned(),
+        title: mcp.title.clone(),
+        description: mcp
+            .description
+            .clone()
+            .or_else(|| wf.description.clone())
+            .unwrap_or_else(|| wf.name.clone()),
+        input_schema,
+        annotations: mcp.annotations.clone(),
+        body,
+        auth: mcp.auth.clone(),
+        rate_limit,
+        idempotent: mcp.idempotent,
+    })
+}
+
+/// A tool as `tools/list` shows it.
+fn listed(tool: &McpToolDef) -> Value {
+    let mut out = json!({
+        "name": tool.name,
+        "description": tool.description,
+        "inputSchema": tool.input_schema,
+    });
+    if let Some(title) = &tool.title {
+        out["title"] = json!(title);
+    }
+    if !tool.annotations.is_empty() {
+        out["annotations"] = json!(tool.annotations);
+    }
+    out
 }
 
 /// Most messages one JSON-RPC batch may hold.
@@ -357,15 +467,36 @@ pub fn mcp_axum_router(server: Arc<McpServer>) -> Router {
 async fn handle_mcp_http(
     State(server): State<Arc<McpServer>>,
     peer: Option<ConnectInfo<SocketAddr>>,
+    uri: Uri,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    body: Result<Json<Value>, JsonRejection>,
 ) -> Response {
     let header_map = crate::http_axum::build_headers_map(&headers);
     let ip = crate::http_axum::caller_addr(peer.as_ref(), &headers).map(blok_http::rate_limit_key);
-    match server.handle_rpc(body, &header_map, ip.as_deref()).await {
-        Some(answer) => Json(answer).into_response(),
+    let refuse = |id: &Value, refused: &Refusal| {
+        refused.response(id, &server.config.server, (&uri, &headers))
+    };
+    let caller = match server.receive(&header_map, ip.as_deref()).await {
+        Ok(caller) => caller,
+        Err(refused) => {
+            let id = body.map_or(Value::Null, |Json(envelope)| id_of(&envelope));
+            return refuse(&id, &refused);
+        }
+    };
+    let envelope = match body {
+        Ok(Json(envelope)) => envelope,
+        Err(unread) => return unread.into_response(),
+    };
+    match server.answer(envelope, &caller).await {
+        Some(Reply::Said(answer)) => Json(answer).into_response(),
+        Some(Reply::Refused(id, refused)) => refuse(&id, &refused),
         None => StatusCode::ACCEPTED.into_response(),
     }
+}
+
+/// The `id` of a message, null for a batch.
+fn id_of(envelope: &Value) -> Value {
+    envelope.get("id").cloned().unwrap_or_default()
 }
 
 /// A notification (a method, no `id`) or a response (an `id` with `result` or `error`, no method):
@@ -380,63 +511,6 @@ fn needs_no_answer(envelope: &Value) -> bool {
     } else {
         has("id") && (has("result") || has("error"))
     }
-}
-
-/// A route's `response` wraps its result in the `$http` envelope; a tool answers with the result.
-fn body_of(mut output: Value) -> Value {
-    match output.get_mut("$http") {
-        Some(http) => http.get_mut("body").map(Value::take).unwrap_or_default(),
-        None => output,
-    }
-}
-
-/// A tool call's answer: the output, the run still under way (an http route's 202), or the error.
-fn tool_result(id: &Value, outcome: Result<Value, BlokError>, run_id: Option<&str>) -> Value {
-    let (text, is_error) = match outcome {
-        Ok(output) => (body_of(output), false),
-        Err(err) => {
-            pending(&err, run_id).map_or_else(|| (public_error(&err), true), |p| (p, false))
-        }
-    };
-    json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "result": {
-            "content": [{ "type": "text", "text": text.to_string() }],
-            "isError": is_error,
-        }
-    })
-}
-
-/// A run that goes on (waiting, released for a retry, or held by another call of the same
-/// arguments): the caller gets its id, never an error it would answer with a second run.
-fn pending(err: &BlokError, run_id: Option<&str>) -> Option<Value> {
-    let status = match err.code.as_str() {
-        CODE_WORKFLOW_SUSPENDED => "suspended",
-        CODE_RUN_RETRYING => "retrying",
-        CODE_LEASE_LOST | CODE_RUN_KEY_BUSY => "running",
-        _ => return None,
-    };
-    let details = err.extra.as_ref().and_then(|ex| ex.details.as_ref());
-    let run = details
-        .and_then(|d| d.get("runId"))
-        .cloned()
-        .or_else(|| run_id.map(Value::from))
-        .unwrap_or(Value::Null);
-    let mut out = json!({ "status": status, "runId": run });
-    if let Some(at) = details.and_then(|d| d.get("wakeupAtMs")) {
-        out["wakeupAtMs"] = at.clone();
-    }
-    Some(out)
-}
-
-fn public_error(err: &BlokError) -> Value {
-    let message = if err.category == blok_domain::ErrorCategory::Internal {
-        "Internal server error."
-    } else {
-        err.message.as_str()
-    };
-    json!({ "error": err.code, "message": message })
 }
 
 /// The run one call of an `idempotent` tool is: the tool, the caller and the arguments (and an

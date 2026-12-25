@@ -1,8 +1,8 @@
 # MCP: workflows as tools for AI agents
 
 The [Model Context Protocol](https://modelcontextprotocol.io) (MCP) is how AI
-agents (Claude, IDE assistants, your own agent) discover and call tools. Every
-BLOK app serves MCP at `POST /mcp`: a workflow with an `mcp` trigger becomes a
+agents (Claude, IDE assistants, your own agent) discover and call tools. A BLOK
+app with tools serves MCP at `POST /mcp`: a workflow with an `mcp` trigger becomes a
 tool, with a name, a description the agent reads, and an input schema BLOK
 derives from what the workflow reads in `${request.body.*}` and the contracts of
 its nodes. The same checks as an HTTP route apply: auth, rate limits, the
@@ -26,6 +26,9 @@ contracts' validation, and idempotency for tools that move money.
 |---|---|
 | `tool` | The tool's name; by default taken from the workflow id (`workflows/convert-money@1` is `convert_money`). |
 | `description` | What the agent reads to decide when to call it. Write it for a reader who sees nothing else. |
+| `title` | The tool's name for people. |
+| `annotations` | Hints a client uses to decide when to ask the person: `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`. They guard nothing. |
+| `body` | The JSON schema of the arguments, with a `description` for each. Without it, one is made of what the steps read. Arguments it refuses come back as a tool error, with no run. |
 | `auth` | `optional` or `required`, as on an http route; the agent sends `Authorization: Bearer ...`. |
 | `rateLimit` | Calls per caller; a call over it gets JSON-RPC error `-32029` with `data.retryAfter`. |
 | `idempotent` | `true` for a tool that moves money: the same caller with the same arguments gets the same run. |
@@ -136,6 +139,67 @@ mcp -H 'authorization: Bearer dev:ana' \
 kill %1
 ```
 
+## A text, or a refusal in your own words
+
+A tool answers the JSON of its `result`. For a text, or to tell the agent what to
+do about a call that cannot be answered, use the answer a route would give:
+
+```json
+"result": { "$http": { "status": "${found.status}", "rawText": "${found.text}" } }
+```
+
+A status of 400 or more marks the answer `isError: true`. A `fail` entry does too, with
+its code and message as JSON.
+
+## A server agents sign in to
+
+By default a refused call is a JSON-RPC error with status 200, and `tools/list` shows
+the tools to anyone. For a server on the internet, `blok.json` says who may talk to it:
+
+```json
+"mcp": {
+  "enabled": "${env.MCP_SERVER_ENABLED}",
+  "title": "Knowledge base",
+  "instructions": "Look things up before you answer. Never guess an id.",
+  "auth": { "mode": "required", "verify": "tokens/verify@1" },
+  "resourceMetadata": "/.well-known/oauth-protected-resource/mcp"
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `enabled` | `false`, or a variable that is not `true` or `1`, answers 404 on `/mcp`. When absent, `/mcp` answers in an app with a tool. A variable is listed in blok.json `env`. |
+| `name`, `title`, `version`, `instructions` | What the server says of itself. The client puts `instructions` in the model's context. |
+| `auth` | Checked on every message, `initialize` and `tools/list` too. A tool without `auth` takes it; one with an `auth` but no `verify` keeps the caller found here and adds its own `scopes`, `roles` or `access`. |
+| `resourceMetadata` | Where a client learns how to sign in: a path of the app or a URL. |
+
+With `auth` or `resourceMetadata`, a caller who is not signed in gets HTTP 401 with
+`WWW-Authenticate: Bearer resource_metadata="https://..."`, and one whose token lacks a scope
+gets 403 with `error="insufficient_scope"`. That is what makes a client such as Claude Code
+start the OAuth sign-in. In the example app:
+
+```bash guide-test
+jq '. + { "mcp": { "title": "Knowledge base", "auth": { "mode": "required" },
+  "resourceMetadata": "/.well-known/oauth-protected-resource/mcp" } }' blok.json > next.json && mv next.json blok.json
+blokctl check
+blokctl dev --port 3000 > dev.log 2>&1 &
+curl -s --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:3000/health
+
+mcp -i -d '{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}' > refused.txt
+grep '401 Unauthorized' refused.txt
+grep -i 'www-authenticate: Bearer resource_metadata="http://127.0.0.1:3000/.well-known/oauth-protected-resource/mcp"' refused.txt
+mcp -H 'authorization: Bearer dev:ana' -d '{"jsonrpc": "2.0", "id": 2, "method": "tools/list"}' \
+  | jq -e '.result.tools | length == 2'
+kill %1
+```
+
+The sign-in itself is routes of yours: the two documents a client reads
+(`/.well-known/oauth-protected-resource/mcp`, naming the authorization server, and that
+server's `/.well-known/oauth-authorization-server`) and its `register`, `authorize` and
+`token` endpoints, or an identity provider you already have. `verify` then takes the access
+tokens. A path in `resourceMetadata` is completed with the `Host` the client asked for, so give
+a whole URL behind a proxy that changes it.
+
 ## Connecting an agent
 
 Point any MCP client that speaks the streamable HTTP transport at
@@ -146,7 +210,8 @@ claude mcp add --transport http kb http://127.0.0.1:3000/mcp
 ```
 
 In production, give the agent a real token (`--header "Authorization: Bearer <jwt>"`)
-for tools with `auth`, exactly as for HTTP routes (see the [auth guide](auth.md)).
+for tools with `auth`, exactly as for HTTP routes (see the [auth guide](auth.md)). On a server
+that has a sign-in, leave the header out and run `claude mcp login kb`.
 
 ## A tool that moves money
 
@@ -168,7 +233,7 @@ agents; these guides are for you.
 - **Write descriptions for the agent.** Say what the tool does, its units
   (cents, ISO codes), and what it answers. The agent sees nothing else.
 - **Every tool is callable by anyone who reaches `/mcp`** unless its `auth`
-  says otherwise; treat a tool like a public route.
+  or blok.json `mcp.auth` says otherwise; treat a tool like a public route.
 - **Keep tools small and specific.** One tool per action, as one node per
   operation; an agent picks better from clear, narrow tools.
 - **Tools read `request.body` and `request.headers` only.** A workflow that also

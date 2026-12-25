@@ -658,6 +658,13 @@
                         "description": "The error's content type instead of application/json (application/problem+json).",
                         "type": "string"
                       },
+                      "headers": {
+                        "additionalProperties": {
+                          "type": "string"
+                        },
+                        "description": "Header name to a template as body has ({ \"x-should-retry\": \"false\" }); one that renders to nothing sends no header. They go on this error, over those of every error.",
+                        "type": "object"
+                      },
                       "status": {
                         "description": "The status it answers with.",
                         "maximum": 599,
@@ -667,12 +674,19 @@
                     },
                     "type": "object"
                   },
-                  "description": "An error code (invalid_request, unauthenticated, rate_limited, one of your own) to its own body or status. Two more precise ones come first: invalid_json (a body that is not JSON, else invalid_request) and the code of the error your auth.verify node refused the credential with (else unauthenticated), whose message ${message} then is.",
+                  "description": "An error code (invalid_request, unauthenticated, rate_limited, one of your own) to its own body, status or headers. Two more precise ones come first: invalid_json (a body that is not JSON, else invalid_request) and the code of the error your auth.verify node refused the credential with (else unauthenticated), whose message ${message} then is.",
                   "type": "object"
                 },
                 "contentType": {
                   "description": "The error's content type instead of application/json (application/problem+json).",
                   "type": "string"
+                },
+                "headers": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "description": "Header name to a template as body has ({ \"x-should-retry\": \"false\" }); one that renders to nothing sends no header. They go on every error.",
+                  "type": "object"
                 }
               },
               "type": "object"
@@ -985,8 +999,31 @@
         },
         "mcp": {
           "additionalProperties": false,
-          "description": "Serves the workflow as a tool for agents on POST /mcp; the tool's arguments are ${request.body.*}.",
+          "description": "Serves the workflow as a tool for agents on POST /mcp; the tool's arguments are ${request.body.*}. It answers the JSON of result, or a text of its own with { \"$http\": { \"rawText\": \"..\", \"status\": 404 } }, where a status of 400 or more marks the answer as an error.",
           "properties": {
+            "annotations": {
+              "additionalProperties": false,
+              "description": "Hints a client shows the person or uses to decide when to ask them. They guard nothing: auth and access do.",
+              "properties": {
+                "destructiveHint": {
+                  "description": "What it changes may be lost (a delete, an overwrite).",
+                  "type": "boolean"
+                },
+                "idempotentHint": {
+                  "description": "The same call twice does nothing more.",
+                  "type": "boolean"
+                },
+                "openWorldHint": {
+                  "description": "It reaches the outside world (the web, another service).",
+                  "type": "boolean"
+                },
+                "readOnlyHint": {
+                  "description": "It changes nothing.",
+                  "type": "boolean"
+                }
+              },
+              "type": "object"
+            },
             "auth": {
               "additionalProperties": false,
               "description": "Who may call: public (anyone, the default), optional (anyone; ${auth} is null for an anonymous caller) or required (a signed-in caller, else 401). Never read ${auth.*} unless mode is required or optional.",
@@ -1064,6 +1101,10 @@
               },
               "type": "object"
             },
+            "body": {
+              "description": "The arguments' schema, which the agent sees as written; without it, one is made of what the steps read. Arguments it refuses are answered as a tool error that names each field, with no run, and its defaults fill what the call left out. A workflow with an http trigger too declares it there. A JSON Schema: BLOK reads type, properties, required, items, enum, additionalProperties, anyOf, oneOf, allOf, description, default, format, pattern, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems and maxItems, and a $ref to a file under the project's schemas/ folder.",
+              "type": "object"
+            },
             "description": {
               "description": "What the tool does, for the agent (the workflow's description when absent).",
               "type": "string"
@@ -1103,6 +1144,10 @@
                 "per"
               ],
               "type": "object"
+            },
+            "title": {
+              "description": "The tool's name for people.",
+              "type": "string"
             },
             "tool": {
               "description": "The tool's name (the workflow file's name with _ for - when absent).",

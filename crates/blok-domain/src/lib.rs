@@ -23,6 +23,7 @@ mod http_live;
 mod http_stream;
 pub mod ids;
 pub mod ir;
+pub mod mcp;
 mod named_limit;
 pub mod property;
 pub mod property_balance;
@@ -47,6 +48,7 @@ pub use checker::{
     CheckResult, MAX_NESTED_WORKFLOW_CALLS, NodeShape, Recheck, ShapeParts, WorkflowShape,
     check_workflow, check_workflows, recheck_workflows, referenced_units, route_params,
     unfit_access_rule, unfit_channel_rule, unfit_socket_connect, unfit_socket_event,
+    unfit_verifier,
 };
 pub use contract::{
     AuthMode, AuthPolicy, ConnectionRequirement, DB_READ, DB_TOUCH, KV_READ, NodeContract,
@@ -69,7 +71,9 @@ pub use family::{
     standard_findings,
 };
 pub use http_cors::{CorsOfPrefix, HttpCors, cors_for};
-pub use http_error_body::{ErrorBody, ErrorBodyOfPrefix, ErrorCause, error_body_for};
+pub use http_error_body::{
+    ErrorBody, ErrorBodyOfPrefix, ErrorCause, ErrorFacts, RenderedError, error_body_for,
+};
 pub use http_frames::{FramePrefix, HttpFrames};
 pub use http_guard::{
     ConnectionBudget, HttpIdempotency, HttpRateLimit, IDEMPOTENCY_TTL_MS, RateLimitBy,
@@ -84,6 +88,7 @@ pub use ir::{
     StreamRetention, StreamSource, StreamStart, StreamTrigger, TransactionEntry, Trigger,
     WaitEntry, WaitSpec, Workflow, parse_duration_ms, parse_rfc3339_ms, tool_name, workflow_id,
 };
+pub use mcp::{McpServerConfig, McpSwitch, ToolAnnotations};
 pub use named_limit::{
     Allowance, Bucket, NamedLimit, RateLimitClaim, Refill, limit_for, limit_problems,
 };

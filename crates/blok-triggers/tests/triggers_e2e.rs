@@ -189,7 +189,7 @@ async fn axum_http_and_mcp_routers_serve_workflows_and_enforce_auth() {
                     header: None,
                 }),
             }),
-            mcp: Some(McpTrigger {
+            mcp: Some(Box::new(McpTrigger {
                 tool: Some("greet_user".to_owned()),
                 description: Some("Greet via MCP".to_owned()),
                 auth: Some(AuthPolicy {
@@ -200,9 +200,8 @@ async fn axum_http_and_mcp_routers_serve_workflows_and_enforce_auth() {
                     access: None,
                     header: None,
                 }),
-                rate_limit: None,
-                idempotent: false,
-            }),
+                ..McpTrigger::default()
+            })),
             ..Trigger::default()
         }),
         steps: vec![Entry::Step(Step {

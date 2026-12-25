@@ -122,17 +122,20 @@ pub(crate) fn cors_props() -> Value {
 /// The properties of an `errorBody`, on a route or under a prefix in blok.json.
 pub(crate) fn error_body_props() -> Value {
     let body = "Any JSON, with ${code}, ${message}, ${status}, ${fields} (the body schema's problems by field), ${retryAfter} (seconds) and, where a limit of blok.json rateLimits counted, ${limit}, ${remaining} and ${reset} (unix ms); a field whose name has no value is left out. { \"error\": \"${message}\" }";
+    let headers = "Header name to a template as body has ({ \"x-should-retry\": \"false\" }); one that renders to nothing sends no header. They go";
     let kind = "The error's content type instead of application/json (application/problem+json).";
     json!({
         "body": { "description": body },
         "contentType": string(kind),
+        "headers": map_of(json!({ "type": "string" }), &format!("{headers} on every error.")),
         "codes": map_of(
             closed("What is different for this error code.", json!({
                 "body": { "description": body },
                 "contentType": string(kind),
+                "headers": map_of(json!({ "type": "string" }), &format!("{headers} on this error, over those of every error.")),
                 "status": { "type": "integer", "minimum": 400, "maximum": 599, "description": "The status it answers with." }
             }), &[]),
-            "An error code (invalid_request, unauthenticated, rate_limited, one of your own) to its own body or status. Two more precise ones come first: invalid_json (a body that is not JSON, else invalid_request) and the code of the error your auth.verify node refused the credential with (else unauthenticated), whose message ${message} then is.",
+            "An error code (invalid_request, unauthenticated, rate_limited, one of your own) to its own body, status or headers. Two more precise ones come first: invalid_json (a body that is not JSON, else invalid_request) and the code of the error your auth.verify node refused the credential with (else unauthenticated), whose message ${message} then is.",
         )
     })
 }
@@ -189,10 +192,18 @@ pub(crate) fn rate_limit() -> Value {
 /// `trigger.mcp`: the workflow as a tool on `POST /mcp`.
 pub(crate) fn mcp_trigger() -> Value {
     closed(
-        "Serves the workflow as a tool for agents on POST /mcp; the tool's arguments are ${request.body.*}.",
+        "Serves the workflow as a tool for agents on POST /mcp; the tool's arguments are ${request.body.*}. It answers the JSON of result, or a text of its own with { \"$http\": { \"rawText\": \"..\", \"status\": 404 } }, where a status of 400 or more marks the answer as an error.",
         json!({
             "tool": string("The tool's name (the workflow file's name with _ for - when absent)."),
+            "title": string("The tool's name for people."),
             "description": string("What the tool does, for the agent (the workflow's description when absent)."),
+            "annotations": closed("Hints a client shows the person or uses to decide when to ask them. They guard nothing: auth and access do.", json!({
+                "readOnlyHint": boolean("It changes nothing."),
+                "destructiveHint": boolean("What it changes may be lost (a delete, an overwrite)."),
+                "idempotentHint": boolean("The same call twice does nothing more."),
+                "openWorldHint": boolean("It reaches the outside world (the web, another service).")
+            }), &[]),
+            "body": user_schema("The arguments' schema, which the agent sees as written; without it, one is made of what the steps read. Arguments it refuses are answered as a tool error that names each field, with no run, and its defaults fill what the call left out. A workflow with an http trigger too declares it there."),
             "auth": auth(),
             "rateLimit": rate_limit(),
             "idempotent": boolean("The same caller with the same arguments gets the same run (its answer, never a second charge). A tool that moves money sets it.")

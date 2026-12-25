@@ -161,6 +161,7 @@ fn init_project(
         access: BTreeMap::default(),
         verify_allow: BTreeMap::new(),
         providers: BTreeMap::new(),
+        mcp: blok_domain::McpServerConfig::default(),
         standard: None,
         services: BTreeMap::new(),
         budgets: BTreeMap::new(),
