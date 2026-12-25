@@ -27,7 +27,7 @@ blokctl dev
 ```
 
 `blokctl dev` serves the app on http://127.0.0.1:3000 with Studio at `/__blok`, OpenAPI at
-`/openapi.json` and MCP at `/mcp`, on a SQLite database in `.blok/dev.sqlite`, and reloads when
+`/openapi.json` and, once a workflow is a tool, MCP at `/mcp`, on a SQLite database in `.blok/dev.sqlite`, and reloads when
 `nodes/` or `workflows/` change. The starter has one route:
 
 ```bash

@@ -279,6 +279,12 @@ pub struct BlokProjectConfig {
     /// `{ "api": { "paths": ["/api/*"], "limit": 750, "refill": 250, "per": "10s" } }`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub rate_limits: BTreeMap<String, blok_domain::NamedLimit>,
+    /// The server behind `POST /mcp` (BLOK-363).
+    #[serde(
+        default,
+        skip_serializing_if = "blok_domain::McpServerConfig::is_empty"
+    )]
+    pub mcp: blok_domain::McpServerConfig,
     /// `"realtime": { "backplane": "postgres", "authorize": { "page:": "pages/channel@1" } }`:
     /// rooms that reach every replica (BLOK-137) and who may use them (BLOK-233).
     #[serde(default, skip_serializing_if = "ProjectRealtimeConfig::is_empty")]
@@ -371,11 +377,13 @@ impl BlokProjectConfig {
         I: IntoIterator<Item = (String, String)>,
     {
         vars.into_iter()
-            .filter(|(name, _)| {
-                name.starts_with(PUBLIC_ENV_PREFIX)
-                    || self.env.iter().any(|allowed| allowed == name)
-            })
+            .filter(|(name, _)| self.exposes_env(name))
             .collect()
+    }
+
+    /// Whether a workflow may read the environment variable `name`.
+    pub fn exposes_env(&self, name: &str) -> bool {
+        name.starts_with(PUBLIC_ENV_PREFIX) || self.env.iter().any(|allowed| allowed == name)
     }
 
     /// Base URL of every service a step may call by name: each `BLOK_SERVICE_<NAME>_URL` of the
@@ -852,6 +860,7 @@ pub struct WorkflowReader {
     rate_limits: BTreeMap<String, blok_domain::NamedLimit>,
     shared: BTreeMap<String, String>,
     providers: BTreeMap<String, String>,
+    mcp: blok_domain::McpServerConfig,
     access: BTreeMap<String, blok_domain::AccessRule>,
     /// Why blok.json's access rules do not read, when they are there and do not: no workflow loads
     /// without knowing them.
@@ -862,8 +871,16 @@ impl WorkflowReader {
     /// A reader for the project's workflows, whose nodes are `contract_ids` and the system's.
     pub fn new<'a>(project_dir: &Path, contract_ids: impl Iterator<Item = &'a String>) -> Self {
         let config = BlokProjectConfig::load(project_dir).ok();
-        let (defaults, rate_limits, shared, providers) = config
-            .map(|p| (p.defaults, p.rate_limits, p.inertia.share, p.providers))
+        let (defaults, rate_limits, shared, providers, mcp) = config
+            .map(|p| {
+                (
+                    p.defaults,
+                    p.rate_limits,
+                    p.inertia.share,
+                    p.providers,
+                    p.mcp,
+                )
+            })
             .unwrap_or_default();
         let (access, unread_access) = match read_access_rules(project_dir) {
             Ok(rules) => (rules, None),
@@ -886,6 +903,7 @@ impl WorkflowReader {
             rate_limits,
             shared,
             providers,
+            mcp,
             access,
             unread_access,
         }
@@ -956,6 +974,9 @@ impl WorkflowReader {
                 }
             }
         }
+        if let Some(tool) = wf.trigger.as_mut().and_then(|t| t.mcp.as_mut()) {
+            self.mcp.lend_auth(tool);
+        }
         if let Some(response) = wf.response.as_mut().filter(|r| r.page.is_some()) {
             for (name, template) in &self.shared {
                 response
@@ -967,7 +988,7 @@ impl WorkflowReader {
     }
 }
 
-/// Resolves the `$ref`s in a workflow file's schemas: a route's `query` and `body`, and every
+/// Resolves the `$ref`s in a workflow file's schemas: a route's `query` and `body`, a tool's `body` and every
 /// step's `output`.
 pub(crate) fn resolve_schema_refs(
     doc: &mut Value,
@@ -975,7 +996,11 @@ pub(crate) fn resolve_schema_refs(
     project_dir: &Path,
 ) -> Result<(), BlokError> {
     resolve_output_refs(doc, path, project_dir)?;
-    for part in ["/trigger/http/query", "/trigger/http/body"] {
+    for part in [
+        "/trigger/http/query",
+        "/trigger/http/body",
+        "/trigger/mcp/body",
+    ] {
         if let Some(schema) = doc.pointer_mut(part) {
             crate::contract_refs::resolve_refs(schema, path, project_dir)?;
         }

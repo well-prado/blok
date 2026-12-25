@@ -34,6 +34,9 @@ pub struct ErrorBody {
     /// The answer's content type instead of `application/json` (`application/problem+json`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_type: Option<String>,
+    /// Headers the error answers with, each a template as `body` has.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub codes: BTreeMap<String, ErrorOfCode>,
 }
@@ -49,6 +52,9 @@ pub struct ErrorOfCode {
     /// The answer's content type instead of `application/json` (`application/problem+json`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_type: Option<String>,
+    /// Headers only this code answers with, over those of every error.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
 }
 
 /// What an error is really about, when the host answers it with a more general code: the body that
@@ -60,17 +66,27 @@ pub struct ErrorCause {
     pub message: String,
 }
 
-/// What an error's templates read beside the error itself.
+/// What the host knows of an error beside its code and message.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ErrorFacts<'a> {
-    /// The answer's `Retry-After`.
+    pub cause: Option<&'a ErrorCause>,
+    /// The `Retry-After` it answers with.
     pub retry_after: Option<&'a str>,
-    /// What the limit of blok.json `rateLimits` that counted said.
+    /// What a limit of blok.json `rateLimits` said.
     pub allowance: Option<&'a Allowance>,
     /// The path asked for with its query; absent when the host does not know it.
     pub url: Option<&'a str>,
     /// When the error is answered, unix ms.
     pub now_ms: u64,
+}
+
+/// An error as it goes out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenderedError {
+    pub status: u16,
+    pub body: Value,
+    pub content_type: Option<String>,
+    pub headers: Vec<(String, String)>,
 }
 
 /// blok.json `defaults.errorBody`: the shape of every route whose path starts with `prefix`; the
@@ -83,6 +99,9 @@ pub struct ErrorBodyOfPrefix {
     /// The answer's content type instead of `application/json` (`application/problem+json`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_type: Option<String>,
+    /// Headers the error answers with, each a template as `body` has.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub codes: BTreeMap<String, ErrorOfCode>,
 }
@@ -97,6 +116,7 @@ pub fn error_body_for(shapes: &[ErrorBodyOfPrefix], path: &str) -> Option<ErrorB
         .map(|shape| ErrorBody {
             body: Some(shape.body.clone()),
             content_type: shape.content_type.clone(),
+            headers: shape.headers.clone(),
             codes: shape.codes.clone(),
         })
 }
@@ -107,42 +127,34 @@ impl ErrorBody {
     pub fn over(mut self, base: Self) -> Self {
         self.body = self.body.or(base.body);
         self.content_type = self.content_type.or(base.content_type);
+        add_headers(&mut self.headers, base.headers);
         for (code, under) in base.codes {
             let own = self.codes.entry(code).or_default();
             own.body = own.body.take().or(under.body);
             own.status = own.status.or(under.status);
             own.content_type = own.content_type.take().or(under.content_type);
+            add_headers(&mut own.headers, under.headers);
         }
         self
     }
 
-    /// The status and body on the wire of the host's error `was` (`{ error, message, fields? }`).
-    /// `codes` are looked up by its `cause` first.
+    /// The host's error `was` (`{ error, message, fields? }`) on the wire. `codes` are looked up by
+    /// its cause first.
     #[must_use]
-    pub fn render(
-        &self,
-        status: u16,
-        was: &Value,
-        cause: Option<&ErrorCause>,
-        facts: ErrorFacts<'_>,
-    ) -> (u16, Value) {
+    pub fn render(&self, status: u16, was: &Value, facts: ErrorFacts<'_>) -> RenderedError {
         let general = was["error"].as_str().unwrap_or("unexpected");
-        let code = cause.map_or(general, |c| c.code.as_str());
-        let of = |code: &str| self.codes.get(code);
-        let status = of(code)
-            .and_then(|o| o.status)
-            .or_else(|| of(general)?.status)
-            .unwrap_or(status);
-        let body = of(code)
-            .and_then(|o| o.body.as_ref())
-            .or_else(|| of(general)?.body.as_ref())
-            .or(self.body.as_ref());
-        let Some(body) = body else {
-            return (status, was.clone());
-        };
+        let code = facts.cause.map_or(general, |c| c.code.as_str());
+        let of: Vec<&ErrorOfCode> = [code, general]
+            .into_iter()
+            .filter_map(|code| self.codes.get(code))
+            .collect();
+        let status = of.iter().find_map(|o| o.status).unwrap_or(status);
+        let message = facts
+            .cause
+            .map_or_else(|| was["message"].clone(), |c| json!(c.message));
         let values = json!({
             "code": code,
-            "message": cause.map_or_else(|| was["message"].clone(), |c| json!(c.message)),
+            "message": message,
             "status": status,
             "fields": was["fields"],
             "problems": was["fields"].as_object().map(|f| f.values().collect::<Vec<_>>()),
@@ -153,17 +165,26 @@ impl ErrorBody {
             "remaining": facts.allowance.map(|a| a.remaining),
             "reset": facts.allowance.map(|a| a.reset_ms),
         });
-        (status, fill(body, &values))
-    }
-
-    /// The content type of an error with this code, looked up as its body is.
-    #[must_use]
-    pub fn content_type(&self, general: &str, cause: Option<&ErrorCause>) -> Option<&str> {
-        let of = |code: &str| self.codes.get(code)?.content_type.as_deref();
-        cause
-            .and_then(|c| of(&c.code))
-            .or_else(|| of(general))
-            .or(self.content_type.as_deref())
+        let body = of
+            .iter()
+            .find_map(|o| o.body.as_ref())
+            .or(self.body.as_ref());
+        let mut headers = BTreeMap::new();
+        for own in of.iter().map(|o| &o.headers).chain([&self.headers]) {
+            add_headers(&mut headers, own.clone());
+        }
+        RenderedError {
+            status,
+            body: body.map_or_else(|| was.clone(), |body| fill(body, &values)),
+            content_type: of
+                .iter()
+                .find_map(|o| o.content_type.clone())
+                .or_else(|| self.content_type.clone()),
+            headers: headers
+                .into_iter()
+                .filter_map(|(name, text)| Some((name, header_text(&fill_text(&text, &values))?)))
+                .collect(),
+        }
     }
 
     /// What is wrong with the templates and statuses.
@@ -173,7 +194,9 @@ impl ErrorBody {
         if let Some(body) = &self.body {
             unknown_names(body, &mut out);
         }
+        header_problems(&self.headers, &mut out);
         for (code, own) in &self.codes {
+            header_problems(&own.headers, &mut out);
             if let Some(body) = &own.body {
                 unknown_names(body, &mut out);
             }
@@ -184,6 +207,38 @@ impl ErrorBody {
             }
         }
         out
+    }
+}
+
+/// Adds the headers of `under` that `own` does not name, in any case.
+fn add_headers(own: &mut BTreeMap<String, String>, under: BTreeMap<String, String>) {
+    for (name, template) in under {
+        if !own.keys().any(|k| k.eq_ignore_ascii_case(&name)) {
+            own.insert(name, template);
+        }
+    }
+}
+
+/// What is wrong with the headers of an `errorBody`.
+fn header_problems(headers: &BTreeMap<String, String>, out: &mut Vec<String>) {
+    let token = |c: u8| c.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&c);
+    for (name, template) in headers {
+        if name.is_empty() || !name.bytes().all(token) {
+            out.push(format!(
+                "errorBody names a header \"{name}\", which is not a header name."
+            ));
+        } else if name.eq_ignore_ascii_case("content-type") {
+            out.push(
+                "errorBody sets the header \"content-type\". Give it as \"contentType\"."
+                    .to_owned(),
+            );
+        } else if name.eq_ignore_ascii_case("content-length") {
+            out.push(
+                "errorBody sets the header \"content-length\", which BLOK writes itself."
+                    .to_owned(),
+            );
+        }
+        unknown_names(&Value::String(template.clone()), out);
     }
 }
 
@@ -231,6 +286,16 @@ fn fill_text(text: &str, values: &Value) -> Value {
     Value::String(out)
 }
 
+/// A header's value; `None` when it rendered to nothing, which sends no header.
+fn header_text(value: &Value) -> Option<String> {
+    let text = match value {
+        Value::Null => return None,
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    };
+    (!text.is_empty()).then_some(text)
+}
+
 /// The text before the first `${name}`, the name, and the text after it.
 fn next_name(text: &str) -> Option<(&str, &str, &str)> {
     let (before, tail) = text.split_once("${")?;
@@ -263,15 +328,20 @@ fn unknown_names(template: &Value, out: &mut Vec<String>) {
 mod tests {
     use super::*;
 
-    const NONE: ErrorFacts<'_> = ErrorFacts {
-        retry_after: None,
-        allowance: None,
-        url: None,
-        now_ms: 0,
-    };
-
     fn shape(raw: Value) -> ErrorBody {
         serde_json::from_value(raw).unwrap()
+    }
+
+    fn sent(shape: &ErrorBody, status: u16, was: &Value, facts: ErrorFacts<'_>) -> (u16, Value) {
+        let out = shape.render(status, was, facts);
+        (out.status, out.body)
+    }
+
+    fn after(seconds: &str) -> ErrorFacts<'_> {
+        ErrorFacts {
+            retry_after: Some(seconds),
+            ..ErrorFacts::default()
+        }
     }
 
     #[test]
@@ -282,7 +352,7 @@ mod tests {
         let was =
             json!({ "error": "not_found", "message": "No such ${code}.", "node": "db/query@1" });
         assert_eq!(
-            to.render(404, &was, None, NONE),
+            sent(&to, 404, &was, ErrorFacts::default()),
             (
                 404,
                 json!({ "error": "No such ${code}.", "s": 404, "note": "not_found: No such ${code}.", "none": null })
@@ -290,7 +360,7 @@ mod tests {
         );
         let fields = json!({ "error": "invalid_request", "message": "m", "fields": { "a": "b" } });
         assert_eq!(
-            to.render(422, &fields, None, NONE).1["details"],
+            sent(&to, 422, &fields, ErrorFacts::default()).1["details"],
             json!({ "a": "b" })
         );
     }
@@ -305,17 +375,17 @@ mod tests {
         let facts = ErrorFacts {
             url: Some("/orders?page=2"),
             now_ms: 1_767_225_600_123,
-            ..NONE
+            ..ErrorFacts::default()
         };
         assert_eq!(
-            to.render(422, &was, None, facts).1,
+            sent(&to, 422, &was, facts).1,
             json!({
                 "at": "2026-01-01T00:00:00.123Z", "path": "/orders?page=2", "errors": { "messages": ["A?", "B?"] }
             })
         );
         let other = json!({ "error": "not_found", "message": "m" });
         assert_eq!(
-            to.render(404, &other, None, NONE).1,
+            sent(&to, 404, &other, ErrorFacts::default()).1,
             json!({ "at": "1970-01-01T00:00:00.000Z", "errors": {} })
         );
     }
@@ -330,16 +400,12 @@ mod tests {
             }
         }));
         let of = |code: &str| json!({ "error": code, "message": "m" });
-        let after = ErrorFacts {
-            retry_after: Some("7"),
-            ..NONE
-        };
         assert_eq!(
-            to.render(422, &of("invalid_request"), None, NONE),
+            sent(&to, 422, &of("invalid_request"), ErrorFacts::default()),
             (400, json!({ "error": "m" }))
         );
         assert_eq!(
-            to.render(429, &of("rate_limited"), None, after).1,
+            sent(&to, 429, &of("rate_limited"), after("7")).1,
             json!({ "title": "Slow down", "secondsUntilReset": 7 })
         );
     }
@@ -360,17 +426,27 @@ mod tests {
             reset_ms: 1_767_225_600_123,
         };
         let was = json!({ "error": "rate_limited", "message": "m" });
-        let spent = ErrorFacts {
-            retry_after: Some("7"),
-            allowance: Some(&left),
-            ..NONE
-        };
         assert_eq!(
-            to.render(429, &was, None, spent).1,
+            sent(
+                &to,
+                429,
+                &was,
+                ErrorFacts {
+                    allowance: Some(&left),
+                    ..after("7")
+                }
+            )
+            .1,
             json!({ "detail": "0/750, 7 s", "reset": 1_767_225_600_123_u64 })
         );
-        let kind = |code| to.content_type(code, None);
-        assert_eq!(kind("rate_limited"), Some("application/problem+json"));
+        let kind = |code: &str| {
+            let was = json!({ "error": code, "message": "m" });
+            to.render(429, &was, ErrorFacts::default()).content_type
+        };
+        assert_eq!(
+            kind("rate_limited"),
+            Some("application/problem+json".to_owned())
+        );
         assert_eq!(kind("not_found"), None);
     }
 
@@ -386,7 +462,15 @@ mod tests {
                 message: "Why".to_owned(),
             };
             let was = json!({ "error": general, "message": "In general" });
-            to.render(422, &was, Some(&cause), NONE)
+            sent(
+                &to,
+                422,
+                &was,
+                ErrorFacts {
+                    cause: Some(&cause),
+                    ..ErrorFacts::default()
+                },
+            )
         };
         assert_eq!(
             render("invalid_request", "invalid_json"),
@@ -405,15 +489,18 @@ mod tests {
         let of = |code: &str| json!({ "error": code, "message": "m" });
         // Alone, it changes the status and leaves the body as BLOK writes it.
         assert_eq!(
-            own.render(422, &of("invalid_request"), None, NONE),
+            sent(&own, 422, &of("invalid_request"), ErrorFacts::default()),
             (400, of("invalid_request"))
         );
         let both = own.over(base);
         assert_eq!(
-            both.render(422, &of("invalid_request"), None, NONE),
+            sent(&both, 422, &of("invalid_request"), ErrorFacts::default()),
             (400, json!({ "bad": "m" }))
         );
-        assert_eq!(both.render(429, &of("rate_limited"), None, NONE).0, 503);
+        assert_eq!(
+            sent(&both, 429, &of("rate_limited"), ErrorFacts::default()).0,
+            503
+        );
     }
 
     #[test]
@@ -437,6 +524,50 @@ mod tests {
         let said = bad.problems().join(" ");
         assert!(
             said.contains("${mesage}") && said.contains("400 to 599"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn an_error_answers_with_headers_of_its_own() {
+        let base = shape(json!({
+            "body": { "error": "${message}" },
+            "headers": { "Cache-Control": "no-store", "X-Code": "${code}" },
+            "codes": { "oidc_off": { "headers": { "x-should-retry": "true", "x-wait": "${retryAfter}" } } }
+        }));
+        let own = shape(json!({
+            "codes": { "oidc_off": { "headers": { "X-Should-Retry": "false", "cache-control": "private" } } }
+        }));
+        let to = own.over(base);
+        assert_eq!(to.problems(), Vec::<String>::new());
+        let headers = |code: &str, facts| {
+            let was = json!({ "error": code, "message": "m" });
+            to.render(503, &was, facts).headers
+        };
+        let pair = |(name, value): (&str, &str)| (name.to_owned(), value.to_owned());
+        // A header that renders to nothing is not sent.
+        assert_eq!(
+            headers("oidc_off", ErrorFacts::default()),
+            [
+                ("X-Code", "oidc_off"),
+                ("X-Should-Retry", "false"),
+                ("cache-control", "private")
+            ]
+            .map(pair)
+        );
+        assert!(headers("oidc_off", after("7")).contains(&pair(("x-wait", "7"))));
+        assert_eq!(
+            headers("not_found", ErrorFacts::default()),
+            [("Cache-Control", "no-store"), ("X-Code", "not_found")].map(pair)
+        );
+
+        let bad = shape(json!({
+            "headers": { "a b": "x", "Content-Type": "text/plain" },
+            "codes": { "x": { "headers": { "x-a": "${wat}" } } }
+        }));
+        let said = bad.problems().join(" ");
+        assert!(
+            said.contains("\"a b\"") && said.contains("contentType") && said.contains("${wat}"),
             "{said}"
         );
     }

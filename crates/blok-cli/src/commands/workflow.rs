@@ -83,7 +83,7 @@ pub async fn cmd_check_with(project_dir: &Path, db: Option<&str>) -> Result<Stri
     ))
 }
 
-/// What is wrong with blok.json `observability.metrics`, `budgets`, `rateLimits` and `realtime`.
+/// What is wrong with blok.json `observability.metrics`, `budgets`, `rateLimits`, `mcp` and `realtime`.
 fn config_problems(project_dir: &Path, loaded: &crate::project::LoadedProject) -> Vec<String> {
     let Ok(project) = BlokProjectConfig::load(project_dir) else {
         return Vec::new();
@@ -100,9 +100,28 @@ fn config_problems(project_dir: &Path, loaded: &crate::project::LoadedProject) -
         &project.realtime.authorize,
         &contracts,
     ));
+    found.extend(mcp_problems(&project, &contracts));
     let sockets = project.realtime.socketio.iter();
     found.extend(sockets.flat_map(|io| socketio_problems(io, &contracts)));
     found
+}
+
+/// What is wrong with blok.json `mcp`.
+fn mcp_problems(
+    project: &BlokProjectConfig,
+    contracts: &BTreeMap<String, NodeContract>,
+) -> Vec<String> {
+    let mut found = project.mcp.problems(|name| project.exposes_env(name));
+    if let Some(verifier) = project.mcp.auth.as_ref().and_then(|a| a.verify.as_ref()) {
+        let node = &verifier.node;
+        let why = contracts.get(node).map_or_else(
+            || Some("is not a known node".to_owned()),
+            |c| blok_domain::unfit_verifier(&blok_domain::NodeShape::from(c), verifier),
+        );
+        found.extend(why.map(|why| format!("auth.verify: \"{node}\" {why}")));
+    }
+    let line = |why| format!("blok.json mcp: {why}.");
+    found.into_iter().map(line).collect()
 }
 
 /// A Socket.IO endpoint (ADR 0066) that cannot be served, or whose nodes do not fit.

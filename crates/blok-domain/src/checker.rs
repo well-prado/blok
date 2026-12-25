@@ -2161,6 +2161,18 @@ impl<'a> WorkflowChecker<'a> {
                 "\"{tool}\" cannot be a tool name. Use letters, digits, \"_\" and \"-\", 64 at most."
             ));
         }
+        if mcp.title.as_deref().is_some_and(|t| t.trim().is_empty()) {
+            self.problems
+                .push("The tool's title is empty. Write one or leave it out.".to_owned());
+        }
+        let hints = &mcp.annotations;
+        if hints.read_only_hint == Some(true) && hints.destructive_hint == Some(true) {
+            self.problems.push(
+                "The tool's annotations say that it only reads and that it destroys. Set one of readOnlyHint and destructiveHint."
+                    .to_owned(),
+            );
+        }
+        self.check_tool_arguments(mcp);
         let desc = mcp
             .description
             .as_deref()
@@ -2170,6 +2182,25 @@ impl<'a> WorkflowChecker<'a> {
                 "It is a tool for agents and has no description, and the description is how an agent chooses a tool. Give the workflow a description."
                     .to_owned(),
             );
+        }
+    }
+
+    /// The arguments of a tool are one object, with one schema: the route's `body`, when the
+    /// workflow has a route too.
+    fn check_tool_arguments(&mut self, mcp: &crate::ir::McpTrigger) {
+        let Some(body) = &mcp.body else {
+            return;
+        };
+        let trigger = self.workflow.trigger.as_ref();
+        if trigger.is_some_and(|t| t.http.is_some()) {
+            self.problems.push(
+                "Its http and mcp triggers run the same steps, so they take the same body. Declare it in the http trigger; the tool uses that one."
+                    .to_owned(),
+            );
+        }
+        if body.single_type().is_some_and(|kind| kind != "object") {
+            self.problems
+                .push("The tool's body is not an object, and an agent sends one.".to_owned());
         }
     }
 
@@ -2253,18 +2284,20 @@ fn error_shape() -> JsonSchema {
     JsonSchema::object(props, Vec::new()).closed()
 }
 
-/// The `request` fields whose schema the http trigger declares (`query`, `body`): left open so
+/// The `request` fields whose schema the trigger declares (`query`, `body`): left open so
 /// `params`, `headers`, `cookies`, `ip` and undeclared parts still read as untyped.
 fn request_visible_schema(workflow: &Workflow) -> Option<JsonSchema> {
-    let http = workflow.trigger.as_ref()?.http.as_ref()?;
+    let trigger = workflow.trigger.as_ref()?;
+    let http = trigger.http.as_ref();
     let mut props = BTreeMap::new();
-    if let Some(query) = &http.query {
+    if let Some(query) = http.and_then(|h| h.query.as_ref()) {
         props.insert("query".to_owned(), query.clone());
     }
-    if let Some(body) = &http.body {
+    let of_tool = || trigger.mcp.as_ref()?.body.as_ref();
+    if let Some(body) = http.map_or_else(of_tool, |h| h.body.as_ref()) {
         props.insert("body".to_owned(), body.clone());
     }
-    if http.live.is_some() {
+    if http.is_some_and(|h| h.live.is_some()) {
         props.insert("live".to_owned(), live_schema());
     }
     (!props.is_empty()).then(|| JsonSchema::object(props, Vec::new()))
@@ -2479,7 +2512,7 @@ fn unfit_input(shape: &NodeShape, verifier: &Verifier) -> Option<String> {
 }
 
 /// Why a node cannot be an `auth.verify`, if it cannot.
-fn unfit_verifier(shape: &NodeShape, verifier: &Verifier) -> Option<String> {
+pub fn unfit_verifier(shape: &NodeShape, verifier: &Verifier) -> Option<String> {
     let connect = &verifier.connect;
     if let Some((handle, req)) = shape
         .connections

@@ -25,13 +25,28 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   node's connections as `auth.verify` does.
 - **`auth.verify` may read a scheme that is not Bearer (BLOK-366).** `"header": "authorization"` gives the node the whole header, for a
   client that writes `Authorization: ApiKey <key>`; `blokctl check` refused it.
-
 - **A route can require a body (BLOK-360).** `"requireBody": true` on an `http` trigger answers 422 `invalid_request` to a request
   with no body or whose body is `null`. Both are otherwise read as `{}`, which a `body` schema with no `required` field takes.
   `errorBody.codes` can give the case, `body_required`, a status and a body of its own.
 - **`blokctl check` names the SQL functions Postgres plans on every call (BLOK-358).** A `LANGUAGE sql` function that Postgres
   before 18 cannot inline is planned again each time a query calls it. The list says why for each, and the
   [database guide](docs/guides/database.md#functions-in-postgres) what to write instead. It never fails the check.
+- **An error answer may carry headers (BLOK-362).** `errorBody`, on a route or in blok.json `defaults`, takes `"headers"` for every
+  error and for one of its `codes`, with the templates of `body`: `"codes": { "oidc_off": { "headers": { "x-should-retry": "false" } } }`.
+- **An MCP server that agents connect to by themselves (BLOK-363).** blok.json `"mcp"` says who may talk to `/mcp` (`auth`, checked on every
+  message and lent to the tools that name none) and where a client learns to sign in (`resourceMetadata`). A refused caller then gets HTTP 401
+  with `WWW-Authenticate: Bearer resource_metadata="..."`, or 403 when a scope is missing, which starts the OAuth sign-in of clients such as
+  Claude Code. It also holds the server's `name`, `title`, `version` and `instructions`, and `enabled`, which may read `${env.NAME}`.
+  ([guide](docs/guides/mcp.md))
+- A tool (`trigger.mcp`) takes `title`, `annotations` and a `body` schema for its arguments, and answers a plain text, or a refusal in its own
+  words, with `"$http": { "rawText": "..", "status": 404 }` (BLOK-363).
+
+### Changed
+
+- `POST /mcp` answers 404 in an app without a tool; `"mcp": { "enabled": true }` in blok.json serves it anyway. `initialize` agrees on the
+  protocol version the client asks for (2025-03-26, 2025-06-18 or 2025-11-25) instead of always answering the first (BLOK-363).
+- A workflow with an `http` trigger that declares a `body` checks a tool call's arguments against it too, and a tool whose `response` or
+  `$http` gives a status of 400 or more answers `isError: true` (BLOK-363).
 
 ### Fixed
 

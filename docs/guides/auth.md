@@ -190,6 +190,7 @@ A program that calls your app has a key, not a session. Write a node that looks 
   [limits of blok.json](request-limits.md).
 - An error of the node answers another status when the route's `errorBody` says so:
   `"errorBody": { "codes": { "project_required": { "status": 400 }, "project_not_found": { "status": 404 } } }`.
+  A code may answer with `"headers"` of its own there, such as `{ "x-should-retry": "false" }`.
 
 ## Tokens in development and production
 

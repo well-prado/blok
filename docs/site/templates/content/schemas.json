@@ -347,6 +347,13 @@
                           "description": "The error's content type instead of application/json (application/problem+json).",
                           "type": "string"
                         },
+                        "headers": {
+                          "additionalProperties": {
+                            "type": "string"
+                          },
+                          "description": "Header name to a template as body has ({ \"x-should-retry\": \"false\" }); one that renders to nothing sends no header. They go on this error, over those of every error.",
+                          "type": "object"
+                        },
                         "status": {
                           "description": "The status it answers with.",
                           "maximum": 599,
@@ -356,12 +363,19 @@
                       },
                       "type": "object"
                     },
-                    "description": "An error code (invalid_request, unauthenticated, rate_limited, one of your own) to its own body or status. More precise ones come first: invalid_json (a body that is not JSON, else invalid_request), body_required (none sent to a route with requireBody, else invalid_request) and the code of the error your auth.verify node refused the credential with (else unauthenticated), whose message ${message} then is.",
+                    "description": "An error code (invalid_request, unauthenticated, rate_limited, one of your own) to its own body, status or headers. More precise ones come first: invalid_json (a body that is not JSON, else invalid_request), body_required (none sent to a route with requireBody, else invalid_request) and the code of the error your auth.verify node refused the credential with (else unauthenticated), whose message ${message} then is.",
                     "type": "object"
                   },
                   "contentType": {
                     "description": "The error's content type instead of application/json (application/problem+json).",
                     "type": "string"
+                  },
+                  "headers": {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "description": "Header name to a template as body has ({ \"x-should-retry\": \"false\" }); one that renders to nothing sends no header. They go on every error.",
+                    "type": "object"
                   },
                   "prefix": {
                     "description": "The start of the routes' paths (/api/).",
@@ -561,6 +575,122 @@
             "strict",
             "off"
           ]
+        },
+        "mcp": {
+          "additionalProperties": false,
+          "description": "The server of the workflows with an mcp trigger, on POST /mcp. Its texts may read ${env.NAME}.",
+          "properties": {
+            "auth": {
+              "additionalProperties": false,
+              "description": "Who may call: public (anyone, the default), optional (anyone; ${auth} is null for an anonymous caller) or required (a signed-in caller, else 401). Never read ${auth.*} unless mode is required or optional.",
+              "properties": {
+                "access": {
+                  "description": "The rule of blok.json access the caller must pass (ADR 0060). It runs as the workflow's first step, before anything else, and its output reads as ${access.<field>}. In a project with access rules every http route and MCP tool names one.",
+                  "type": "string"
+                },
+                "header": {
+                  "description": "The request header auth.verify's credential comes in (x-api-key), for clients that send no Authorization. A request that carries it signs in by it alone; one without it signs in as usual. \"authorization\" gives the node the whole of it, scheme included, for a client that writes ApiKey <key>. No run, log or Studio page shows its value.",
+                  "type": "string"
+                },
+                "mode": {
+                  "description": "public when absent.",
+                  "enum": [
+                    "required",
+                    "optional",
+                    "public"
+                  ]
+                },
+                "roles": {
+                  "description": "The caller needs one of these roles, else 403.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "scopes": {
+                  "description": "The caller needs all of these scopes, else 403.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "verify": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "description": "The node, the connections it reads its secrets from and the headers it reads.",
+                      "properties": {
+                        "connect": {
+                          "additionalProperties": {
+                            "type": "string"
+                          },
+                          "description": "The node's connection handles to the project's connections, as a step's connect.",
+                          "type": "object"
+                        },
+                        "headers": {
+                          "description": "Request headers the node gets beside the credential, as { credential, headers }, by lowercase name; one the request does not carry is absent.",
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "ip": {
+                          "description": "The node also gets the caller's address, as { credential, ip }: the one ${request.ip} reads. When the host cannot tell it, the call answers 503 instead of asking the node without it.",
+                          "type": "boolean"
+                        },
+                        "node": {
+                          "description": "The node's id.",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "node"
+                      ],
+                      "type": "object"
+                    }
+                  ],
+                  "description": "A node that checks the app's own credentials (API keys): called with { credential }, the request's Bearer token, when the host's sign-in does not know it. Its output { subject, tenantId?, roles?, scopes?, claims? } is ${auth}, and rateLimit and idempotency count by that subject (for blok.json rateLimits it may add rateLimit: { key?, name? }: whose allowance is spent, and which limit); an error it declares answers 401 before any run. Its effects may only read (db.read, db.touch, kv.read, http.read, network.read). One that reads a secret is { \"node\": \"keys/verify@1\", \"connect\": { \"key\": \"signing\" } }. When the caller is known only with more of the request (the project it names in a header), add \"headers\": [\"x-project\"]. errorBody gives an error of the node a status of its own."
+                }
+              },
+              "type": "object"
+            },
+            "enabled": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "pattern": "^\\$\\{env\\.[A-Za-z0-9_]+\\}$",
+                  "type": "string"
+                }
+              ],
+              "description": "false answers 404 on /mcp, true serves it even without a tool, \"${env.NAME}\" reads the choice at start (true or 1 is on). When absent, /mcp answers in an app with a tool."
+            },
+            "instructions": {
+              "description": "What an agent should know before it uses any tool: the client puts it in the model's context.",
+              "type": "string"
+            },
+            "name": {
+              "description": "The server's name for clients (the project's when absent).",
+              "type": "string"
+            },
+            "resourceMetadata": {
+              "description": "Where a client learns how to sign in by OAuth (RFC 9728): a path of this app (/.well-known/oauth-protected-resource/mcp, a route you write) or a URL. A refused caller gets HTTP 401 with WWW-Authenticate: Bearer resource_metadata=\"..\". A path is completed with the host the request asked for, so give the whole URL behind a proxy that changes it.",
+              "type": "string"
+            },
+            "title": {
+              "description": "Its name for people.",
+              "type": "string"
+            },
+            "version": {
+              "description": "Its version (the project's when absent).",
+              "type": "string"
+            }
+          },
+          "type": "object"
         },
         "name": {
           "description": "The app's name (BLOK Cloud names the app after it).",
@@ -2751,6 +2881,13 @@
                             "description": "The error's content type instead of application/json (application/problem+json).",
                             "type": "string"
                           },
+                          "headers": {
+                            "additionalProperties": {
+                              "type": "string"
+                            },
+                            "description": "Header name to a template as body has ({ \"x-should-retry\": \"false\" }); one that renders to nothing sends no header. They go on this error, over those of every error.",
+                            "type": "object"
+                          },
                           "status": {
                             "description": "The status it answers with.",
                             "maximum": 599,
@@ -2760,12 +2897,19 @@
                         },
                         "type": "object"
                       },
-                      "description": "An error code (invalid_request, unauthenticated, rate_limited, one of your own) to its own body or status. More precise ones come first: invalid_json (a body that is not JSON, else invalid_request), body_required (none sent to a route with requireBody, else invalid_request) and the code of the error your auth.verify node refused the credential with (else unauthenticated), whose message ${message} then is.",
+                      "description": "An error code (invalid_request, unauthenticated, rate_limited, one of your own) to its own body, status or headers. More precise ones come first: invalid_json (a body that is not JSON, else invalid_request), body_required (none sent to a route with requireBody, else invalid_request) and the code of the error your auth.verify node refused the credential with (else unauthenticated), whose message ${message} then is.",
                       "type": "object"
                     },
                     "contentType": {
                       "description": "The error's content type instead of application/json (application/problem+json).",
                       "type": "string"
+                    },
+                    "headers": {
+                      "additionalProperties": {
+                        "type": "string"
+                      },
+                      "description": "Header name to a template as body has ({ \"x-should-retry\": \"false\" }); one that renders to nothing sends no header. They go on every error.",
+                      "type": "object"
                     }
                   },
                   "type": "object"
@@ -3082,8 +3226,31 @@
             },
             "mcp": {
               "additionalProperties": false,
-              "description": "Serves the workflow as a tool for agents on POST /mcp; the tool's arguments are ${request.body.*}.",
+              "description": "Serves the workflow as a tool for agents on POST /mcp; the tool's arguments are ${request.body.*}. It answers the JSON of result, or a text of its own with { \"$http\": { \"rawText\": \"..\", \"status\": 404 } }, where a status of 400 or more marks the answer as an error.",
               "properties": {
+                "annotations": {
+                  "additionalProperties": false,
+                  "description": "Hints a client shows the person or uses to decide when to ask them. They guard nothing: auth and access do.",
+                  "properties": {
+                    "destructiveHint": {
+                      "description": "What it changes may be lost (a delete, an overwrite).",
+                      "type": "boolean"
+                    },
+                    "idempotentHint": {
+                      "description": "The same call twice does nothing more.",
+                      "type": "boolean"
+                    },
+                    "openWorldHint": {
+                      "description": "It reaches the outside world (the web, another service).",
+                      "type": "boolean"
+                    },
+                    "readOnlyHint": {
+                      "description": "It changes nothing.",
+                      "type": "boolean"
+                    }
+                  },
+                  "type": "object"
+                },
                 "auth": {
                   "additionalProperties": false,
                   "description": "Who may call: public (anyone, the default), optional (anyone; ${auth} is null for an anonymous caller) or required (a signed-in caller, else 401). Never read ${auth.*} unless mode is required or optional.",
@@ -3161,6 +3328,10 @@
                   },
                   "type": "object"
                 },
+                "body": {
+                  "description": "The arguments' schema, which the agent sees as written; without it, one is made of what the steps read. Arguments it refuses are answered as a tool error that names each field, with no run, and its defaults fill what the call left out. A workflow with an http trigger too declares it there. A JSON Schema: BLOK reads type, properties, required, items, enum, additionalProperties, anyOf, oneOf, allOf, description, default, format, pattern, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems and maxItems, and a $ref to a file under the project's schemas/ folder.",
+                  "type": "object"
+                },
                 "description": {
                   "description": "What the tool does, for the agent (the workflow's description when absent).",
                   "type": "string"
@@ -3200,6 +3371,10 @@
                     "per"
                   ],
                   "type": "object"
+                },
+                "title": {
+                  "description": "The tool's name for people.",
+                  "type": "string"
                 },
                 "tool": {
                   "description": "The tool's name (the workflow file's name with _ for - when absent).",

@@ -539,22 +539,21 @@ pub(crate) fn reshape(shape: &ErrorBody, mut ans: HttpAnswer, asked: Asked<'_>) 
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case("retry-after"))
         .map(|(_, value)| value.as_str());
-    let general = ans.body["error"].as_str().unwrap_or_default();
-    let kind = shape.content_type(general, ans.cause.as_deref());
-    (ans.status, ans.body) = shape.render(
-        ans.status,
-        &ans.body,
-        ans.cause.as_deref(),
-        ErrorFacts {
-            retry_after,
-            allowance: asked.counted.map(|c| &c.allowance),
-            url: asked.url,
-            now_ms: asked.now_ms,
-        },
-    );
-    if let Some(kind) = kind {
-        ans.headers
-            .push(("content-type".to_owned(), kind.to_owned()));
+    let facts = ErrorFacts {
+        cause: ans.cause.as_deref(),
+        retry_after,
+        allowance: asked.counted.map(|c| &c.allowance),
+        url: asked.url,
+        now_ms: asked.now_ms,
+    };
+    let out = shape.render(ans.status, &ans.body, facts);
+    (ans.status, ans.body) = (out.status, out.body);
+    let kind = out
+        .content_type
+        .map(|kind| ("content-type".to_owned(), kind));
+    for (name, value) in out.headers.into_iter().chain(kind) {
+        ans.headers.retain(|(n, _)| !n.eq_ignore_ascii_case(&name));
+        ans.headers.push((name, value));
     }
     ans
 }
@@ -1272,26 +1271,29 @@ fn check_body(
     if binding.accept.is_none() && inertia::from_form(request) {
         blok_domain::coerce_form_fields(&mut body, schema);
     }
-    match blok_domain::validate_fields(schema, body) {
+    match check_fields(schema, body) {
         Ok(body) => Ok(Some(HttpRequest {
             body,
             ..request.clone()
         })),
-        Err(problems) => {
-            let fields: Map<String, Value> = problems
-                .iter()
-                .map(|(path, msg)| (path.clone(), json!(field_message(path, msg))))
-                .collect();
-            let all: Vec<String> = problems
-                .iter()
-                .map(|(path, msg)| field_message(path, msg))
-                .collect();
-            Err(HttpAnswer::json(
-                422,
-                json!({ "error": CODE_INVALID_REQUEST, "message": all.join(" "), "fields": fields }),
-            ))
-        }
+        Err(refusal) => Err(HttpAnswer::json(422, refusal)),
     }
+}
+
+/// `body` as `schema` takes it, its defaults filled in; else the `invalid_request` that says what
+/// is wrong with each field.
+pub fn check_fields(schema: &JsonSchema, body: Value) -> Result<Value, Value> {
+    blok_domain::validate_fields(schema, body).map_err(|problems| {
+        let fields: Map<String, Value> = problems
+            .iter()
+            .map(|(path, msg)| (path.clone(), json!(field_message(path, msg))))
+            .collect();
+        let all: Vec<String> = problems
+            .iter()
+            .map(|(path, msg)| field_message(path, msg))
+            .collect();
+        json!({ "error": CODE_INVALID_REQUEST, "message": all.join(" "), "fields": fields })
+    })
 }
 
 /// `refused`, a body its route's schema did not take, with its cause when the body was sent as JSON

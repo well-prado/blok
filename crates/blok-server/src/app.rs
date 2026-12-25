@@ -12,7 +12,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use blok_domain::{
-    BlokError, ErrorCategory, NodeContract, ProjectRuntimeConfig, Workflow, WorkflowShape,
+    AuthMode, BlokError, ErrorCategory, McpServerConfig, NodeContract, ProjectRuntimeConfig,
+    Workflow, WorkflowShape,
 };
 use blok_engine::{
     Clock, DispatchStore, Engine, HostBinaryProbe, Logger, NoopLogger, RunJournal, RuntimeManager,
@@ -46,6 +47,8 @@ pub struct ServerConfig {
     pub enable_studio: bool,
     pub studio_require_auth: bool,
     pub enable_mcp: bool,
+    /// The server behind `POST /mcp` (blok.json `mcp`), its `${env.*}` read.
+    pub mcp: McpServerConfig,
     pub enable_realtime: bool,
     pub realtime_require_auth: bool,
     /// The node that decides who may use the channels of a prefix (blok.json `realtime.authorize`).
@@ -88,6 +91,7 @@ impl Default for ServerConfig {
             enable_studio: true,
             studio_require_auth: false,
             enable_mcp: true,
+            mcp: McpServerConfig::default(),
             enable_realtime: true,
             realtime_require_auth: false,
             realtime_authorize: BTreeMap::new(),
@@ -126,6 +130,7 @@ pub struct BlokServer {
     realtime_hub: Arc<RealtimeHub>,
     bindings_count: usize,
     mcp_tools_count: usize,
+    serves_mcp: bool,
 }
 
 impl std::fmt::Debug for BlokServer {
@@ -149,6 +154,11 @@ impl BlokServer {
     /// Returns the server's live WebSocket/SSE presence and pub/sub hub.
     pub fn realtime_hub(&self) -> &Arc<RealtimeHub> {
         &self.realtime_hub
+    }
+
+    /// Whether `POST /mcp` answers: there is a tool, or blok.json `mcp.enabled` says so.
+    pub fn serves_mcp(&self) -> bool {
+        self.serves_mcp
     }
 }
 
@@ -424,13 +434,9 @@ impl BlokServerBuilder {
             ))
             .merge(self.guarded(self.openapi_router(), !self.config.public_openapi, false));
 
-        let mcp_tools_count = if self.config.enable_mcp {
-            let (mcp_router, count) = self.build_mcp_router()?;
-            router = router.merge(mcp_router);
-            count
-        } else {
-            0
-        };
+        let (mcp, mcp_tools_count) = self.mcp_router()?;
+        let serves_mcp = mcp.is_some();
+        router = router.merge(mcp.unwrap_or_default());
 
         if let Some(metrics_reg) = self.metrics_registry.clone() {
             router = router.merge(self.guarded(metrics_router(metrics_reg), true, true));
@@ -468,7 +474,19 @@ impl BlokServerBuilder {
             realtime_hub,
             bindings_count,
             mcp_tools_count,
+            serves_mcp,
         })
+    }
+
+    /// `POST /mcp`, when it answers (blok.json `mcp`), and how many tools the app has.
+    fn mcp_router(&self) -> Result<(Option<Router>, usize), BlokError> {
+        if !self.config.enable_mcp {
+            return Ok((None, 0));
+        }
+        let mcp = self.build_mcp_server()?;
+        let count = mcp.tools().len();
+        let answers = self.config.mcp.answers(count);
+        Ok((answers.then(|| mcp_axum_router(Arc::new(mcp))), count))
     }
 
     /// `GET /openapi.json`, its document written on the first request: on a big project that
@@ -664,15 +682,25 @@ impl BlokServerBuilder {
         .map(Some)
     }
 
-    fn build_mcp_router(&self) -> Result<(Router, usize), BlokError> {
+    fn build_mcp_server(&self) -> Result<McpServer, BlokError> {
+        let unmet =
+            |a: &blok_domain::AuthPolicy| a.mode == AuthMode::Required && a.verify.is_none();
         if self.authenticator.is_none() {
+            if self.config.mcp.auth.as_deref().is_some_and(unmet) {
+                return Err(BlokError::new(
+                    "missing_authenticator",
+                    "blok.json mcp.auth requires sign-in, but no Authenticator is configured.",
+                    "blok.json",
+                    ErrorCategory::Configuration,
+                ));
+            }
             for (wf_id, wf) in self.workflows.iter() {
                 let requires = wf
                     .trigger
                     .as_ref()
                     .and_then(|t| t.mcp.as_ref())
                     .and_then(|m| m.auth.as_ref())
-                    .is_some_and(|a| a.mode == blok_domain::AuthMode::Required);
+                    .is_some_and(unmet);
                 if requires {
                     return Err(BlokError::new(
                         "missing_authenticator",
@@ -685,7 +713,7 @@ impl BlokServerBuilder {
                 }
             }
         }
-        let mcp = McpServer::from_workflows(
+        McpServer::from_workflows(
             Arc::clone(&self.engine),
             &self.workflows,
             &self.shapes,
@@ -693,6 +721,7 @@ impl BlokServerBuilder {
                 server_name: self.config.title.clone(),
                 server_version: self.config.version.clone(),
                 authenticator: self.authenticator.clone(),
+                server: self.config.mcp.clone(),
             },
         )
         .map_err(|why| {
@@ -702,10 +731,7 @@ impl BlokServerBuilder {
                 "trigger.mcp",
                 ErrorCategory::Configuration,
             )
-        })?;
-        let mcp = Arc::new(mcp);
-        let count = mcp.tools().len();
-        Ok((mcp_axum_router(mcp), count))
+        })
     }
 
     fn into_studio_state(self) -> StudioState {

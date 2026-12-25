@@ -30,7 +30,7 @@ pub fn unchecked(path: &Path, side: &str, raw: &Value) -> Vec<String> {
         .collect()
 }
 
-/// The same for the schemas of every workflow: a route's `body` and `query`, and each step's
+/// The same for the schemas of every workflow: a route's `body` and `query`, a tool's `body` and each step's
 /// `output`.
 pub fn in_workflows(project_dir: &Path, loaded: &LoadedProject) -> Vec<String> {
     let mut out = Vec::new();
@@ -42,8 +42,12 @@ pub fn in_workflows(project_dir: &Path, loaded: &LoadedProject) -> Vec<String> {
         // does not know. A `.ts` or `.rs` one is typed already.
         let doc = written(path, project_dir).or_else(|| serde_json::to_value(wf).ok());
         let Some(doc) = doc else { continue };
-        for part in ["body", "query"] {
-            if let Some(schema) = doc.pointer(&format!("/trigger/http/{part}")) {
+        for (part, at) in [
+            ("body", "/trigger/http/body"),
+            ("query", "/trigger/http/query"),
+            ("body", "/trigger/mcp/body"),
+        ] {
+            if let Some(schema) = doc.pointer(at) {
                 out.extend(unchecked(path, part, schema));
             }
         }

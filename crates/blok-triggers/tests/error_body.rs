@@ -215,6 +215,37 @@ async fn a_body_that_is_not_json_and_a_refused_key_say_what_they_are() {
 }
 
 #[tokio::test]
+async fn an_error_carries_the_headers_its_code_names() {
+    let app = app(&json!({
+        "body": { "error": "${message}" },
+        "headers": { "x-code": "${code}" },
+        "codes": { "not_found": { "headers": { "x-should-retry": "false", "cache-control": "no-store" } } }
+    }));
+    let ask = |body: &'static str| {
+        Request::builder()
+            .method("POST")
+            .uri("/api/v1/orgs")
+            .header("authorization", "Bearer t")
+            .header("content-type", "application/json")
+            .body(Body::from(body))
+            .unwrap()
+    };
+    let refused = app.clone().oneshot(ask(r#"{"name":"a"}"#)).await.unwrap();
+    assert_eq!(refused.status(), 404);
+    assert_eq!(refused.headers()["x-should-retry"], "false");
+    assert_eq!(refused.headers()["cache-control"], "no-store");
+    assert_eq!(refused.headers()["x-code"], "not_found");
+    assert_eq!(refused.headers()["content-type"], "application/json");
+
+    let other = app.clone().oneshot(ask("{}")).await.unwrap();
+    assert_eq!(other.headers()["x-code"], "invalid_request");
+    assert!(!other.headers().contains_key("x-should-retry"));
+    // The workflow's own answer is not an error of the host's.
+    let own = app.oneshot(ask(r#"{"name":"own"}"#)).await.unwrap();
+    assert!(!own.headers().contains_key("x-code"));
+}
+
+#[tokio::test]
 async fn an_error_says_when_it_was_and_which_path_was_asked_for_with_its_query() {
     let app = app(&json!({
         "body": { "statusCode": "${status}", "timestamp": "${timestamp}", "path": "${path}", "problems": "${problems}" }
