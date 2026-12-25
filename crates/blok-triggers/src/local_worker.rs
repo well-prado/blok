@@ -127,9 +127,7 @@ impl WorkerLaunch {
         // Handlers reach the database through `ctx.sql` and their secrets through the
         // connections their contract declares, never with the server's own credentials: a
         // handler (or a package it imports) that reads the environment finds none of them.
-        for name in SERVER_SECRETS {
-            cmd.env_remove(name);
-        }
+        without_server_secrets(&mut cmd);
         for (name, value) in &self.env {
             cmd.env(name, value);
         }
@@ -170,8 +168,36 @@ fn die_with_host(cmd: &mut Command) {
 #[cfg(not(target_os = "linux"))]
 fn die_with_host(_: &mut Command) {}
 
+/// Starts `cmd` without the server's own secrets: for a program that runs the app's code.
+pub fn without_server_secrets(cmd: &mut Command) {
+    for name in SERVER_SECRETS {
+        cmd.env_remove(name);
+    }
+}
+
+/// Keeps this process's environment and memory from the code it runs (BLOK-370). The workers have
+/// the server's user, so a handler could read `/proc/<parent>/environ` and find there the secrets
+/// its own environment lacks. A process that is not dumpable gives those files to root alone, and
+/// takes no debugger of the same user. The programs it starts are ordinary again once they run.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+pub fn hide_from_own_user() -> std::io::Result<()> {
+    // SAFETY: this prctl option takes one integer and touches no memory of the caller.
+    if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// Only Linux has `/proc`; production images run on it.
+#[cfg(not(target_os = "linux"))]
+pub fn hide_from_own_user() -> std::io::Result<()> {
+    Ok(())
+}
+
 /// The server's own secrets, kept out of every handler worker's environment.
-const SERVER_SECRETS: [&str; 13] = [
+const SERVER_SECRETS: [&str; 16] = [
     "BLOK_JOURNAL_KEY",
     "BLOK_JOURNAL_PREVIOUS_KEYS",
     "BLOK_SECRETS_KEY",
@@ -185,6 +211,9 @@ const SERVER_SECRETS: [&str; 13] = [
     "BLOK_ORIGIN_SECRET_NEXT",
     "BLOK_PROTECTION_SECRET",
     "BLOK_CLOUD_TOKEN",
+    "BLOK_WAKE_TOKEN",
+    "BLOK_FREEZE_TOKEN",
+    "BLOK_EDGE_ADMIN_TOKEN",
 ];
 
 /// What a hot reload of one language's workers did (`blokctl dev`).

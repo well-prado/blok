@@ -558,15 +558,27 @@ fn app_address(opts: &ServeOptions, behind: Option<std::net::SocketAddr>) -> (St
     )
 }
 
+/// The project, once its runtimes are here and nothing it runs can read this process.
+fn ready_to_serve(
+    project_dir: &Path,
+    probe: &dyn HostBinaryProbe,
+) -> Result<BlokProjectConfig, BlokError> {
+    if let Err(e) = blok_triggers::hide_from_own_user() {
+        eprintln!("blok: handlers may read this process's environment: {e}");
+    }
+    let project = BlokProjectConfig::load(project_dir)?;
+    RuntimeManager::with_builtin_catalog()
+        .assert_project_ready(&runtimes_probed_at_boot(&project.runtimes), probe)?;
+    Ok(project)
+}
+
 /// `blokctl serve` — production serverless server (`PORT`, `DATABASE_URL`, `BLOK_JWT_SECRET`, `--workers`, `SIGTERM` drain).
 pub async fn cmd_serve(
     project_dir: &Path,
     opts: &ServeOptions,
     probe: &dyn HostBinaryProbe,
 ) -> Result<String, BlokError> {
-    let project = BlokProjectConfig::load(project_dir)?;
-    RuntimeManager::with_builtin_catalog()
-        .assert_project_ready(&runtimes_probed_at_boot(&project.runtimes), probe)?;
+    let project = ready_to_serve(project_dir, probe)?;
     // Started first, so the SSR server boots while the rest of the server does.
     let ssr = super::client::start_ssr(project_dir)?;
     let retention_ages = retention::ages(project_dir)?;
