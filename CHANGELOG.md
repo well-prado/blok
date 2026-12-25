@@ -11,6 +11,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A path with an encoded slash reaches its route on BLOK Cloud (CLOUD-422).** Azure turns `/files/a%2Fb` into `/files/a/b`, so a route with
+  a parameter there answered 404. An app behind an edge (`BLOK_ORIGIN_SECRET`) now takes the path as the caller wrote it from the edge's
+  `x-blok-path` header, only in a request with the edge's secret and only when the two differ in nothing but such slashes.
+
 ## [3.0.0-beta.36] — 2026-12-25
 
 The example apps' gaps: a step's failure can be data, an app can have a second MCP server, and `check` finds more before a call fails.
