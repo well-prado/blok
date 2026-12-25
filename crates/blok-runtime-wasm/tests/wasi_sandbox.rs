@@ -222,6 +222,7 @@ async fn wasi_component_executes_logs_caches_and_runs_inside_engine() {
             inputs: OrderedInputs::new(),
             connect: BTreeMap::new(),
             sealed: BTreeMap::new(),
+            stream: None,
             condition: None,
             each: None,
             concurrency: None,

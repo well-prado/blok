@@ -23,6 +23,7 @@ mod isolation_imports;
 mod journal_key;
 mod node_types;
 pub mod project;
+mod schema_notes;
 pub mod sealed;
 mod site_content;
 mod workflow_types;

@@ -54,3 +54,29 @@ MCP tools keep their own `rateLimit`. A path pattern has no wildcard in the midd
 A route that does nothing else, called in the process in a release build on 4 cores: 11 to 12 µs per request without a limit, 11 to 12 µs with
 a trigger's `rateLimit`, 12 to 16 µs with a named one and its three headers. Shared, on a local Postgres, one request after the other: 290 to
 400 µs with either (three rounds; the difference between the two is smaller than between rounds).
+
+## Addendum: many requests of one key at once (2026-12-25, BLOK-353)
+
+A caller's shared count is one row. Each request updated it in a commit of its own, so the requests of one key waited in line for one
+write to the disk each: 32 clients of a key got about 2,800 requests per second, and 390 on a disk 2 ms slower.
+
+- **What arrives during a count is counted together by the next one.** One request of a process counts a key at a time. Those that come
+  meanwhile wait, and the first of them counts for all, with `cost`. If they do not all fit, it counts as many as there is room
+  for, in the order they came, and the rest get their 429. Each is still told a number of its own. A client that
+  leaves in the middle hands its turn over.
+- **The count of the host does not wait for the disk** (`synchronous_commit` off for that commit alone). A crash of Postgres may forget the
+  last fraction of a second of counts, which gives a caller those requests back. `limit/check@1` in a workflow, and a connection's
+  budget, wait as before.
+- **One statement for a request that passes**: `RETURNING` says what is left. A refused one still reads the row after it.
+
+The limit stays exact over all replicas, as each count is still one statement on the row. A trigger's `rateLimit` with `shared` counts the
+same way.
+
+Measured with `blokctl serve` (release) and Postgres 16 with `fsync` on, both on 4 cores with the load generator, 32 connections of one address, 5 s a
+round, requests per second:
+
+| Route | beta.33, each replica alone | beta.33, `shared` | now, `shared` |
+|---|---|---|---|
+| does nothing | 51,300 to 52,200 | 2,700 to 2,800 | 35,600 to 37,200 |
+| one `db/query@1` | 29,000 | 2,800 | 22,700 |
+| the same, each write to the disk 2 ms slower (`commit_delay`) | 27,800 | 390 | 23,600 |

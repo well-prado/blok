@@ -58,11 +58,13 @@ function callsFor(id) {
   kv.delete = kv.del;
   // ctx.deliver (ADR 0061), for a stream's source: answers once the messages are stored.
   const deliver = (messages, cursor) => call({ call: "deliver", messages, cursor }, (reply) => reply.value);
-  return { sql, kv, deliver, settled: () => pending };
+  // ctx.write (ADR 0071): a piece of the answer, sent to the caller while the node still works.
+  const write = (chunk) => call({ call: "write", chunk: chunk ?? null }, () => undefined);
+  return { sql, kv, deliver, write, settled: () => pending };
 }
 
 async function handle(req) {
-  const { sql, kv, deliver, settled } = callsFor(req.id);
+  const { sql, kv, deliver, write, settled } = callsFor(req.id);
   try {
     let mod = cache.get(req.module);
     if (!mod) {
@@ -74,7 +76,7 @@ async function handle(req) {
       frame({ id: req.id, ok: false, code: "invalid_handler", message: `Module ${req.module} must export a default or execute(input, ctx) function.` });
       return;
     }
-    const output = await fn(req.input, { ...req.ctx, sql, kv, deliver });
+    const output = await fn(req.input, { ...req.ctx, sql, kv, deliver, write: req.ctx.write ? write : undefined });
     await settled();
     frame({ id: req.id, ok: true, output: output ?? {} });
   } catch (err) {
@@ -175,6 +177,10 @@ kv = Kv()
 def deliver(messages, cursor=None):
     return call({"call": "deliver", "messages": messages, "cursor": cursor}, "deliver").get("value")
 
+# ctx["write"] (ADR 0071): a piece of the answer, sent to the caller while the node still works.
+def write(chunk):
+    call({"call": "write", "chunk": chunk}, "write")
+
 while True:
     line = sys.stdin.readline()
     if not line:
@@ -189,7 +195,7 @@ while True:
         if not callable(fn):
             frame({"ok": False, "code": "invalid_handler", "message": f"Module {req['module']} must define execute(input, ctx)."})
             continue
-        out = fn(req["input"], {**req["ctx"], "sql": sql, "kv": kv, "deliver": deliver})
+        out = fn(req["input"], {**req["ctx"], "sql": sql, "kv": kv, "deliver": deliver, "write": write if req["ctx"].get("write") else None})
         frame({"ok": True, "output": out if out is not None else {}})
     except Exception as exc:
         code = getattr(exc, "code", None)

@@ -725,6 +725,7 @@ mod tests {
                 inputs: OrderedInputs::new(),
                 connect: std::collections::BTreeMap::new(),
                 sealed: std::collections::BTreeMap::new(),
+                stream: None,
                 condition: None,
                 each: None,
                 concurrency: None,

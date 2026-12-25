@@ -3,7 +3,7 @@
 A route with `live` runs its workflow again each time a channel speaks, and sends what it finds: a
 stream (`text/event-stream` or NDJSON), or one answer held back until there is something to say (a long poll).
 Use it for a run's progress, a feed or a log. For what people send each other while they are on a page,
-use [channels](realtime.md). For background work that starts the same way, use a [channel trigger](channel-triggers.md).
+use [channels](realtime.md). For one answer that arrives while it is made, a [streamed answer](streamed-answers.md). For background work that starts the same way, use a [channel trigger](channel-triggers.md).
 
 The database stays the source of truth. A message on the channel only says "look again", so a message that
 is lost costs a few seconds and no data.
@@ -200,9 +200,9 @@ however often the channel speaks, and a client that leaves ends the wait and any
 
 | `live` | |
 |---|---|
-| `on` | The channels, templates over `request` and `auth`. Each begins with fixed text. |
+| `on` | The channels, templates over `request`, `auth` and the output of the route's [access rule](../architecture/adr-0060-access-rules-on-the-route.md) (`env:${access.id}`). Each begins with fixed text. |
 | `as` | `sse` (when absent), `ndjson` or `answer`. |
-| `cursor` | Where a client that sends no `Last-Event-ID` starts: `${request.query.after}`. |
+| `cursor` | Where a client that sends no `Last-Event-ID` starts: `${request.query.after}`. It reads what `on` reads. |
 | `every` | Looks again after this long with no message (15 seconds). |
 | `timeout` | How long one request lasts (5 minutes; 25 seconds for `answer`; at most 1 hour). |
 | `cutUnlessDone` | Cuts a stream that ends before the result said `done`. |

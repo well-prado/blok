@@ -19,6 +19,7 @@ use axum::{Json, Router};
 use blok_domain::{HttpCors, HttpMethod, MAX_BODY_BYTES};
 use blok_engine::{Clock, Engine, Logger, NoopLogger, RunJournal, SystemClock};
 use blok_http::live::{LiveHost, LiveSlot, LiveStream};
+use blok_http::streamed::{StepsStream, StreamSlot};
 use blok_http::{
     AnswerOptions, Authenticator, BodySource, FrameSlot, FrameStream, HeaderValue, HttpAnswer,
     HttpBinding, HttpRequest, IdempotencyKeys, Inertia, NamedLimits, answer, client_addr, finish,
@@ -231,6 +232,11 @@ async fn handle_request(
             let host = state.config.live.as_ref()?;
             Some(LiveSlot::new(Arc::clone(host)))
         }),
+        stream: state
+            .binding
+            .stream
+            .is_some()
+            .then(|| StreamSlot::new(Arc::clone(&state.engine))),
         clock: Arc::clone(&state.config.clock),
         log: Arc::clone(&state.config.log),
         log_refusals: state.config.log_refusals,
@@ -250,6 +256,9 @@ async fn handle_request(
     if let Some(stream) = options.frames.as_ref().and_then(FrameSlot::take) {
         return stream_response(ans, Rest::Frames(Box::new(stream)), state, options);
     }
+    if let Some(rest) = options.stream.as_ref().and_then(StreamSlot::take) {
+        return stream_response(ans, Rest::Steps(Box::new(rest)), state, options);
+    }
     if let Some(lines) = options.lines.take()
         && ans.status >= 400
         // Over HTTP/2 the answer has its own way back, whatever becomes of the body.
@@ -267,6 +276,7 @@ async fn handle_request(
 enum Rest {
     Live(Box<LiveStream>),
     Frames(Box<FrameStream>),
+    Steps(Box<StepsStream>),
 }
 
 impl Rest {
@@ -275,6 +285,7 @@ impl Rest {
         match self {
             Self::Live(stream) => stream.next(binding, engine, options).await,
             Self::Frames(stream) => stream.next(binding, engine, options).await,
+            Self::Steps(stream) => stream.next(binding, options).await,
         }
     }
 
@@ -282,6 +293,7 @@ impl Rest {
         match self {
             Self::Live(stream) => stream.cut(),
             Self::Frames(stream) => stream.cut(),
+            Self::Steps(stream) => stream.cut(),
         }
     }
 }
@@ -538,10 +550,7 @@ fn build_query_object(pairs: Vec<(String, String)>) -> Value {
 
 /// The caller's address as the rate limiter picks it: the peer, or behind a proxy on a private
 /// network the entry it added to `X-Forwarded-For` (every line of the header read, a port dropped).
-pub(crate) fn caller_addr(
-    peer: Option<&ConnectInfo<SocketAddr>>,
-    headers: &HeaderMap,
-) -> Option<IpAddr> {
+pub fn caller_addr(peer: Option<&ConnectInfo<SocketAddr>>, headers: &HeaderMap) -> Option<IpAddr> {
     let forwarded = join_forwarded_for(
         headers
             .get_all("x-forwarded-for")

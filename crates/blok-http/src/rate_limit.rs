@@ -10,10 +10,11 @@ use std::sync::{Mutex, PoisonError};
 
 use blok_domain::{HttpRateLimit, Principal, RateLimitBy};
 use blok_engine::Engine;
-use serde_json::{Value, json};
+use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use crate::handler::{AnswerOptions, HttpAnswer, HttpBinding};
+use crate::shared_count::SharedCount;
 
 /// Callers kept before the first sweep of those whose allowance is full again.
 pub(crate) const FIRST_SWEEP: usize = 10_000;
@@ -31,14 +32,10 @@ pub struct RateLimiter {
     shared: Option<Shared>,
 }
 
-/// The built-in node that counts a `shared` limit, in `blok_limits`.
-pub(crate) const LIMIT_NODE: &str = "limit/check@1";
-
 /// A limit every replica counts in the project database.
 #[derive(Debug)]
 struct Shared {
-    limit: u32,
-    window_ms: u64,
+    count: SharedCount,
     /// The last count failed: one log line when the database goes and none until it is back.
     down: AtomicBool,
 }
@@ -47,15 +44,7 @@ impl Shared {
     /// How long the caller must wait, in ms (0: let through); an error when the database did
     /// not answer.
     async fn wait_ms(&self, engine: &Engine, key: String) -> Result<u64, String> {
-        let input = json!({ "key": key, "limit": self.limit, "windowMs": self.window_ms });
-        let counted = engine.call_guard(LIMIT_NODE, input).await;
-        self.down.store(counted.is_err(), Ordering::Relaxed);
-        let counted = counted.map_err(|err| err.code)?;
-        if counted.get("allowed").and_then(Value::as_bool) == Some(true) {
-            return Ok(0);
-        }
-        let wait = counted.get("retryAfterMs").and_then(Value::as_u64);
-        Ok(wait.unwrap_or(1_000).max(1))
+        Ok(self.count.take(engine, &key).await?.wait_ms.unwrap_or(0))
     }
 }
 
@@ -78,8 +67,10 @@ impl RateLimiter {
                 sweep_at: FIRST_SWEEP,
             }),
             shared: config.shared.then(|| Shared {
-                limit: config.limit,
-                window_ms: per_us / 1_000,
+                count: SharedCount::new(
+                    u64::from(config.limit),
+                    json!({ "limit": config.limit, "windowMs": per_us / 1_000 }),
+                ),
                 down: AtomicBool::new(false),
             }),
         })
@@ -133,8 +124,9 @@ impl RateLimiter {
             return self.check_caller(principal, client_ip, now_ms);
         };
         let caller = self.caller(principal, client_ip);
-        let was_down = shared.down.load(Ordering::Relaxed);
-        match shared.wait_ms(engine, shared_key(route, caller)).await {
+        let waited = shared.wait_ms(engine, shared_key(route, caller)).await;
+        let was_down = shared.down.swap(waited.is_err(), Ordering::Relaxed);
+        match waited {
             Ok(0) => None,
             Ok(wait_ms) => Some(whole_seconds(wait_ms)),
             Err(code) => {

@@ -351,6 +351,8 @@ struct Origins {
     blocks: BTreeSet<String>,
     ejected_blocks: BTreeSet<String>,
     catalog: BTreeSet<String>,
+    /// Ids of the catalog nodes `blokctl node add` brought one by one.
+    nodes: BTreeSet<String>,
 }
 
 impl Origins {
@@ -379,12 +381,13 @@ impl Origins {
             blocks,
             ejected_blocks,
             catalog,
+            nodes: lock.nodes.into_keys().collect(),
         })
     }
 
     /// A node that came from a block, the catalog or a package: tested elsewhere, not custom.
     fn ready_made(&self, id: &str, path: &Path, project_dir: &Path) -> bool {
-        if path.starts_with(project_dir.join(".blok/packages")) {
+        if self.nodes.contains(id) || path.starts_with(project_dir.join(".blok/packages")) {
             return true;
         }
         let domain = domain_of(id);
@@ -1057,6 +1060,28 @@ mod tests {
         assert_eq!(report.stats.ready_made_steps, 1);
         assert_eq!(report.stats.custom_nodes, 0);
         assert_eq!(report.stats.reuse_percent, 100);
+    }
+
+    #[test]
+    fn a_catalog_node_added_alone_counts_as_ready_made_and_its_neighbours_do_not() {
+        let dir = project("locked-node");
+        let sdk = "import OpenAI from 'openai';\nexport default async () => ({});\n";
+        node(&dir, "openai/chat@1", "", sdk);
+        workflow(&dir, &["openai/chat@1"]);
+        assert!(!reuse_report(&dir).unwrap().ok, "not in blok.lock yet");
+        std::fs::write(
+            dir.join("blok.lock"),
+            r#"{"version":"1","packages":{},"nodes":{"openai/chat@1":{"version":"1.0.0","source":"x","integrity":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}}}"#,
+        )
+        .unwrap();
+        let report = reuse_report(&dir).unwrap();
+        assert!(report.ok, "{report:?}");
+        assert_eq!(report.stats.ready_made_steps, 1);
+        assert_eq!(report.stats.custom_nodes, 0);
+        node(&dir, "openai/mine@1", "", sdk);
+        let report = reuse_report(&dir).unwrap();
+        assert!(!report.ok, "a node of the app beside it is still read");
+        assert_eq!(report.stats.custom_nodes, 1);
     }
 
     #[test]

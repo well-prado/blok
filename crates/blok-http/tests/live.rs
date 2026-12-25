@@ -417,3 +417,26 @@ async fn only_done_closes_a_stream_that_is_cut_otherwise() {
         assert_eq!(bench.read_all(&get()).await.1, cut);
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_channel_named_by_the_access_rule_is_heard_before_the_first_look() {
+    let ruled = || {
+        json!({ "steps": [
+            { "name": "access", "node": "test/look@1", "inputs": { "who": "${auth.subject}" } },
+            { "name": "found", "node": "test/look@1", "inputs": { "live": "${request.live}" } }
+        ] })
+    };
+    let live = json!({ "on": ["env:${access.env.id}"], "cursor": "${access.env.seen}" });
+    let env = || Ok(json!({ "env": { "id": "e1", "seen": 7 } }));
+    let last = || Ok(json!({ "events": [{ "data": "a" }], "done": true }));
+    let open = bench(&live, ruled(), vec![env(), env(), last()]);
+    assert_eq!(open.read(&get()).await, "data: a\n\n");
+    assert_eq!(*open.hub.asked.lock().unwrap(), ["env:e1"]);
+    let seen = open.seen.lock().unwrap().clone();
+    assert_eq!(seen[0], json!({ "who": "ana" }));
+    assert_eq!(seen[2]["live"]["cursor"], "7");
+    // A caller the rule refuses hears nothing, and gets the rule's own error.
+    let shut = bench(&live, ruled(), vec![Err("gone")]);
+    assert_eq!(shut.ask(&get()).await.status, 410);
+    assert!(shut.hub.asked.lock().unwrap().is_empty());
+}

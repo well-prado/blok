@@ -709,6 +709,7 @@ async fn production_s10_env_secrets_and_background_queue_workers_work_end_to_end
             inputs: OrderedInputs::new(),
             connect: BTreeMap::new(),
             sealed: BTreeMap::new(),
+            stream: None,
             condition: None,
             each: None,
             concurrency: None,

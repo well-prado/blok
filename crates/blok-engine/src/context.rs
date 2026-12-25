@@ -40,6 +40,9 @@ pub struct NodeContext {
     /// Where a node that listens to a broker hands its messages (`stream.source`, ADR 0061): only
     /// while the host runs it as a stream's source.
     pub source: Option<Arc<SourceFeed>>,
+    /// Where the node hands its answer in pieces while it works (ADR 0071): only for a node whose
+    /// contract declares `writes`, and only while a caller listens.
+    pub write: Option<Arc<crate::pieces::PieceWriter>>,
     /// The W3C `traceparent` of the run's execution (ADR 0031): a call to another service sends
     /// it, so that service's run joins this trace as a child. None outside a run.
     pub traceparent: Option<String>,
@@ -75,6 +78,7 @@ impl NodeContext {
             sql: None,
             kv: None,
             source: None,
+            write: None,
             traceparent: None,
             now_ms: None,
         }
@@ -133,6 +137,9 @@ pub struct CallOptions {
     pub run_key: Option<String>,
     /// Set for a stream's source (`Engine::call_source`): where it delivers.
     pub source: Option<Arc<SourceFeed>>,
+    /// Where the pieces the call writes go while it works (ADR 0071); a step passes it on only
+    /// with a `stream`.
+    pub stream: Option<crate::pieces::StreamOut>,
     /// The `transaction` block the call runs in, set by the engine (ADR 0027).
     pub transaction: Option<TxBlock>,
     /// A call of a node on its own (`blokctl test`) whose `ctx.sql` writes commit or roll back

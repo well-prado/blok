@@ -8,13 +8,14 @@ use std::sync::{Mutex, PoisonError};
 
 use blok_domain::{
     Allowance, Bucket, ErrorBodyOfPrefix, NamedLimit, Principal, RateLimitClaim, Refill,
-    error_body_for, limit_for, limit_problems, parse_rfc3339_ms,
+    error_body_for, limit_for, limit_problems,
 };
 use blok_engine::Engine;
 use serde_json::{Value, json};
 
 use crate::handler::{HttpAnswer, HttpRequest, bearer_token, reshape};
-use crate::rate_limit::{FIRST_SWEEP, LIMIT_NODE, hashed, too_many, whole_seconds};
+use crate::rate_limit::{FIRST_SWEEP, hashed, too_many, whole_seconds};
+use crate::shared_count::SharedCount;
 
 /// Whose allowance a request spends.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -197,7 +198,7 @@ struct Counter {
     /// No `refill` of its own: whole again at each `per` of the clock.
     by_clock: bool,
     callers: Mutex<Callers>,
-    shared: bool,
+    shared: Option<SharedCount>,
     /// The last count failed: one log line when the database goes and none until it is back.
     down: AtomicBool,
 }
@@ -211,19 +212,27 @@ struct Callers {
 impl Counter {
     fn new(config: &NamedLimit) -> Result<Self, String> {
         let limit = i64::from(config.limit);
+        let per_ms = config.per_ms()?;
+        let mut shared = json!({ "limit": limit, "windowMs": per_ms });
+        match config.refill {
+            Some(refill) => shared["refill"] = json!(refill),
+            None => shared["mode"] = json!("fixed"),
+        }
         Ok(Self {
             limit: config.limit,
             refill: Refill {
                 limit,
                 refill: config.refill.map_or(limit, i64::from),
-                per_ms: i64::try_from(config.per_ms()?).unwrap_or(i64::MAX),
+                per_ms: i64::try_from(per_ms).unwrap_or(i64::MAX),
             },
             by_clock: config.refill.is_none(),
             callers: Mutex::new(Callers {
                 buckets: HashMap::new(),
                 sweep_at: FIRST_SWEEP,
             }),
-            shared: config.shared,
+            shared: config
+                .shared
+                .then(|| SharedCount::new(u64::from(config.limit), shared)),
             down: AtomicBool::new(false),
         })
     }
@@ -238,10 +247,10 @@ impl Counter {
         key: &str,
         now: i64,
     ) -> (Allowance, Option<u64>) {
-        if !self.shared {
+        let Some(shared) = &self.shared else {
             return self.take_here(key, now);
-        }
-        let counted = self.take_shared(engine, name, key).await;
+        };
+        let counted = self.take_shared(shared, engine, (name, key)).await;
         let was_down = self.down.swap(counted.is_err(), Ordering::Relaxed);
         counted.unwrap_or_else(|code| {
             if !was_down {
@@ -293,33 +302,17 @@ impl Counter {
 
     async fn take_shared(
         &self,
+        shared: &SharedCount,
         engine: &Engine,
-        name: &str,
-        key: &str,
+        (name, key): (&str, &str),
     ) -> Result<(Allowance, Option<u64>), String> {
-        let mut input = json!({
-            "key": format!("rateLimits:{name}:{}", hashed(key)),
-            "limit": self.refill.limit,
-            "windowMs": self.refill.per_ms,
-        });
-        if self.by_clock {
-            input["mode"] = json!("fixed");
-        } else {
-            input["refill"] = json!(self.refill.refill);
-        }
-        let counted = engine
-            .call_guard(LIMIT_NODE, input)
-            .await
-            .map_err(|err| err.code)?;
-        let left = counted["remaining"].as_u64().unwrap_or(0);
-        let reset = counted["resetAt"].as_str().unwrap_or_default();
-        let allowance = self.allowance(
-            u32::try_from(left).unwrap_or(u32::MAX),
-            parse_rfc3339_ms(reset)?,
-        );
-        let refused = counted["allowed"].as_bool() == Some(false);
-        let wait = counted["retryAfterMs"].as_u64().unwrap_or(1_000);
-        Ok((allowance, refused.then(|| whole_seconds(wait))))
+        let key = format!("rateLimits:{name}:{}", hashed(key));
+        let told = shared.take(engine, &key).await?;
+        let left = u32::try_from(told.remaining).unwrap_or(u32::MAX);
+        Ok((
+            self.allowance(left, told.reset_ms),
+            told.wait_ms.map(whole_seconds),
+        ))
     }
 
     const fn allowance(&self, remaining: u32, reset_ms: u64) -> Allowance {

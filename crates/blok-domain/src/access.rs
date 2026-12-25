@@ -46,6 +46,7 @@ impl AccessRule {
                 inputs: self.inputs.clone(),
                 connect: BTreeMap::new(),
                 sealed: BTreeMap::new(),
+                stream: None,
                 condition: None,
                 each: None,
                 concurrency: None,
@@ -77,6 +78,17 @@ impl AccessRule {
             field: None,
             condition: Some(format!("!({allow})")),
         }))
+    }
+}
+
+/// The step an access rule became: the workflow's first.
+#[must_use]
+pub fn access_step(workflow: &Workflow) -> Option<&Step> {
+    match workflow.steps.first() {
+        Some(Entry::Step(step)) if step.name == ACCESS_STEP && step.condition.is_none() => {
+            Some(step)
+        }
+        _ => None,
     }
 }
 

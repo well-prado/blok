@@ -138,6 +138,10 @@ fn route(path: &str, trigger: &Value) -> Workflow {
 
 /// One replica; with a `store`, its limits are counted there.
 fn app(store: Option<&Arc<SqlStore>>) -> App {
+    app_with(store, limits(store.is_some()))
+}
+
+fn app_with(store: Option<&Arc<SqlStore>>, limits: Value) -> App {
     let required = json!({ "auth": { "mode": "required", "verify": "keys/verify@1" } });
     let mut admin = required.clone();
     admin["auth"]["roles"] = json!(["admin"]);
@@ -168,7 +172,7 @@ fn app(store: Option<&Arc<SqlStore>>) -> App {
         builder = builder.workflow(&id, wf);
     }
     let engine = Arc::new(builder.build().unwrap().0);
-    let named = serde_json::from_value(limits(store.is_some())).unwrap();
+    let named = serde_json::from_value(limits).unwrap();
     let config = AxumHttpConfig {
         clock: Arc::clone(&clock) as Arc<dyn Clock>,
         limits: Some(Arc::new(NamedLimits::new(named, Vec::new()).unwrap())),
@@ -372,6 +376,50 @@ async fn one_window_for_two_replicas(a: &App, b: &App) {
         refused.body["reset"],
         json!(START / 60_000 * 60_000 + 60_000)
     );
+}
+
+/// `limit` 300, asked 500 times at once over two replicas: 300 pass, each told another number left.
+async fn a_crowd_gets_exactly_the_limit(store: SqlStore) {
+    let store = Arc::new(store);
+    let mut crowd = limits(true);
+    crowd["api"]["limit"] = json!(300);
+    let (a, b) = (
+        Arc::new(app_with(Some(&store), crowd.clone())),
+        Arc::new(app_with(Some(&store), crowd)),
+    );
+    let key = format!("own_crowd-{}", std::process::id());
+    let asked: Vec<_> = (0..500)
+        .map(|i| {
+            let (app, key) = (Arc::clone(if i % 2 == 0 { &a } else { &b }), key.clone());
+            tokio::spawn(async move {
+                let ans = app.get("/api/runs", Some(&key)).await;
+                (ans.status, ans.left().1.unwrap().parse::<u32>().unwrap())
+            })
+        })
+        .collect();
+    let mut passed = Vec::new();
+    for one in asked {
+        match one.await.unwrap() {
+            (200, left) => passed.push(left),
+            refused => assert_eq!(refused, (429, 0)),
+        }
+    }
+    passed.sort_unstable();
+    assert_eq!(passed, (0..300).collect::<Vec<_>>());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crowd_passes_exactly_the_limit_on_sqlite() {
+    a_crowd_gets_exactly_the_limit(SqlStore::in_memory_sqlite().await.unwrap()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crowd_passes_exactly_the_limit_on_postgres() {
+    let Ok(url) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+        eprintln!("skipped: BLOK_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    a_crowd_gets_exactly_the_limit(SqlStore::connect(&url).await.unwrap()).await;
 }
 
 #[tokio::test]

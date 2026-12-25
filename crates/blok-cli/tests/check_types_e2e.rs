@@ -125,6 +125,44 @@ async fn a_step_reads_a_skipped_step_under_the_same_if() {
     );
 }
 
+/// BLOK-355: a pattern that does not compile lets every value pass, so `check` names it in a
+/// contract, a route's body and query (through a `$ref` too) and a step's `output`.
+#[tokio::test]
+async fn check_names_patterns_and_keywords_that_guard_nothing() {
+    let dir = project("patterns").await;
+    let text = |pattern: &str| json!({ "type": "string", "pattern": pattern });
+    let contract = json!({
+        "id": "shop/tag@1",
+        "input": { "type": "object", "properties": { "code": text("^(?!no).*$") } },
+        "output": { "type": "object", "additionalProperties": false,
+            "properties": { "output": { "type": "string" } } },
+        "errors": [], "effects": []
+    });
+    write(&dir, "nodes/v1/shop/tag/tag.contract.json", &contract);
+    write(&dir, "schemas/slug.json", &text("^a[.*$"));
+    let wf = json!({
+        "name": "tag", "version": "1.0.0", "description": "Tags a product.",
+        "trigger": { "http": { "method": "POST", "path": "/tags",
+            "query": { "type": "object", "properties": { "slug": { "$ref": "../../../schemas/slug.json" } } },
+            "body": { "type": "object", "properties": {
+                "good": text("^p_[0-9]+$"), "other": { "type": "string", "not": { "const": "x" } } } } } },
+        "steps": [{ "name": "tag", "node": "shop/tag@1", "inputs": { "code": "abc" },
+            "output": { "type": "object", "properties": { "output": text("(a)\\1") } } }],
+        "result": { "node": "n", "output": { "not": "a schema" } }
+    });
+    write(&dir, "workflows/v1/tag/tag.json", &wf);
+    let out = run(&dir, &["check"]).await.unwrap();
+    assert!(out.contains("Schemas: 4 warning(s)"), "{out}");
+    for line in [
+        "tag.contract.json: input properties.code: \"pattern\" \"^(?!no).*$\" is not checked by the host (look-around",
+        "tag.json: query properties.slug: \"pattern\" \"^a[.*$\" is not checked by the host (unclosed character class)",
+        "tag.json: body properties.other: \"not\" is not checked by the host;",
+        "tag.json: step \"tag\" output properties.output: \"pattern\" \"(a)\\1\" is not checked by the host (backreferences",
+    ] {
+        assert!(out.contains(line), "{line}\n{out}");
+    }
+}
+
 #[tokio::test]
 async fn check_names_schema_keywords_the_host_does_not_check() {
     let dir = project("keywords").await;

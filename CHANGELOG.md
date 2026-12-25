@@ -11,6 +11,57 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.34] — 2026-12-25
+
+A route sends its answer while a node still writes it, and a shared request limit keeps up with a busy caller.
+
+### Added
+
+- **A route sends its answer while a node still writes it (BLOK-350).** The node's contract declares `writes` and its handler calls
+  `await ctx.write?.({ text })` (Python `ctx["write"]`), its step says what goes out (`"stream": { "data": "${chunk.text}" }`), and
+  the trigger's `"stream": { "as": "sse" }` sends it, as `text/event-stream` or NDJSON. A caller that leaves stops the step. The built-in
+  `answer/write@1` sends one piece by itself, and a node's test checks `"expect": { "written": [..] }`
+  ([guide](docs/guides/streamed-answers.md), [ADR 0071](docs/architecture/adr-0071-streamed-answers.md)).
+- **A live route's channel may come from its access rule (BLOK-349).** `"live": { "on": ["env:${access.id}"] }` reads what the
+  rule named in `auth.access` returned, and so may `live.cursor`. The rule's node runs once more before the route listens, so
+  nothing that changes meanwhile is missed.
+- **`"ip": true` on a Socket.IO namespace** gives its `connect` node the caller's address, for keys that work from some addresses only, as in
+  `auth.verify` (BLOK-354).
+
+### Changed
+
+- `blokctl dev --workers` runs an edited queue, cron, stream or channel workflow at once; it kept the old version until a restart. A
+  job in progress finishes on the version it started with (BLOK-348).
+- `blokctl check` warns (`money-guard`) about a number a form may leave empty on every route that requires an `Idempotency-Key`, not
+  only where a node declares `payment` or `money`: a refund may be queued, or sent by a node with effect `http`. It also warns when the
+  number is required but may be null, and no longer when it has a `default` (BLOK-347).
+- The OpenAPI document shows a route's `accept` as its body's content type, and its 415 answer (BLOK-347).
+- **`blokctl check` names a `pattern` the host cannot use (BLOK-355).** One that does not compile (a look-ahead like `^(?!no)`, a
+  backreference, a mistake) lets every value pass, and nothing said so. The warning, like the one for keywords the host does not check,
+  now also covers the workflows: a route's `body` and `query` and a step's `output`.
+
+### Fixed
+
+- A workflow called as a step takes null for what each of its reads tests first (`"if": "${request.body.key} != null"`): `blokctl check`
+  refused a caller whose value may be null, though the run took it (BLOK-346).
+- `blokctl check` no longer asks a trigger for a status for the errors of a step whose `onError` always ends in a `fail`, in a
+  workflow called as a step too: only that `fail`'s code reaches the caller (BLOK-351).
+- `blokctl doctor --reuse` counts a node that `blokctl node add` brought as ready-made; it asked the app why the catalog's own node
+  existed (BLOK-352).
+- `blokctl check` no longer warns that a route which answers in pieces holds its request open, and names a `stream` as a way out for the
+  ones that do (BLOK-350).
+- **A shared request limit no longer makes a caller's requests wait in line for the disk (BLOK-353).** With `"shared": true` in
+  `rateLimits` or in a trigger's `rateLimit`, 32 clients of one key got about 2,800 requests per second, and 390 on a disk 2 ms slower. What
+  arrives during a count is now counted together by the next one, without waiting for the disk: 22,700 and 23,600 on a route with one
+  query. The limit stays exact over all replicas (ADR 0070, addendum).
+- `blokctl test --properties` no longer lists nodes that only read an outside service (`http.read`, `network.read`) as changing state
+  without a property (BLOK-356).
+
+### Upgrade
+
+- With `"verify": "strict"`, a route that requires an `Idempotency-Key` and has an optional or nullable number in its body needs
+  `"accept": "application/json"`, or the number in `required` and not null, or `money-guard` in `verifyAllow`.
+
 ## [3.0.0-beta.33] — 2026-12-25
 
 One request limit covers many routes, a money route can refuse a form whose amount came empty, and a node can read the query string as it was written.
@@ -2829,7 +2880,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.33...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.34...HEAD
+[3.0.0-beta.34]: https://github.com/well-prado/blok/compare/v3.0.0-beta.33...v3.0.0-beta.34
 [3.0.0-beta.33]: https://github.com/well-prado/blok/compare/v3.0.0-beta.32...v3.0.0-beta.33
 [3.0.0-beta.32]: https://github.com/well-prado/blok/compare/v3.0.0-beta.31...v3.0.0-beta.32
 [3.0.0-beta.31]: https://github.com/well-prado/blok/compare/v3.0.0-beta.30...v3.0.0-beta.31

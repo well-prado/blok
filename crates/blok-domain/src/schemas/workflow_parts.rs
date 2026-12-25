@@ -45,6 +45,9 @@ pub(crate) fn http_trigger_props() -> Value {
         "frames": frames(),
         "maxBodyBytes": { "type": "integer", "minimum": 1, "description": "A longer body answers 413 payload_too_large (10 MiB when absent, which is also the most a route without lines may take; no limit with lines; the messages of frames count one by one, by maxFrameBytes)." },
         "live": live(),
+        "stream": closed("Sends the pieces its steps' nodes write while they work, as they come (ADR 0071): each step with a stream says what goes out. Then the result, { events: [{ data, id?, event? }] }, ends it. An error before the first piece is an ordinary answer; after it, an event named error.", json!({
+            "as": { "enum": ["sse", "ndjson"], "description": "sse (text/event-stream, when absent) or ndjson (each event's data on a line)." }
+        }), &[]),
         "errorBody": closed(
             "The shape of this route's errors on the wire, for an app that keeps another server's API (over blok.json defaults.errorBody). It covers every error BLOK writes: a step's, the body schema's, auth's, the rate limit's. An answer the workflow itself gives keeps its own.",
             error_body_props(),
@@ -95,7 +98,7 @@ fn live() -> Value {
     closed(
         "Runs this workflow, which only reads (db.read, kv.read, db.touch), again each time a channel speaks, and sends what it finds (ADR 0064). It reads ${request.live}: { cursor (null at first; then the last answer's, or the client's Last-Event-ID), look (from 1), last }.",
         json!({
-            "on": strings("The channels that make it look again, templates over request and auth: [\"run:${request.params.id}\"]. realtime/publish@1, ctx.kv.publish and the realtime API speak on them; what they send is not passed on, only that something happened."),
+            "on": strings("The channels that make it look again, templates over request, auth and the output of the route's access rule: [\"run:${request.params.id}\"], [\"env:${access.id}\"]. realtime/publish@1, ctx.kv.publish and the realtime API speak on them; what they send is not passed on, only that something happened."),
             "as": { "enum": ["sse", "ndjson", "answer"], "description": "sse (when absent) and ndjson stream events until done or timeout: result is { events: [{ data, id?, event? }], cursor?, done? }, and no events means nothing new. answer sends one ordinary answer, held back while response.wait is true (a long poll)." },
             "cursor": string("Where a client that sends no Last-Event-ID starts: a template, ${request.query.after}."),
             "every": duration("Looks again after this long with no channel speaking, since a notice can be lost (15s when absent, 1s to 1h)."),

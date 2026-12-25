@@ -133,6 +133,7 @@ where
             sql: ctx.sql.clone(),
             kv: ctx.kv.clone(),
             source: ctx.source.clone(),
+            write: None,
             traceparent: ctx.traceparent.clone(),
             now_ms: ctx.now_ms,
         };

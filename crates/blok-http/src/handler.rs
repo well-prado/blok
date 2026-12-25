@@ -12,7 +12,8 @@ use blok_domain::error::{
 };
 use blok_domain::{
     AuthMode, AuthPolicy, BlokError, ErrorBody, ErrorCause, HttpCors, HttpFrames, HttpLines,
-    HttpLive, HttpMethod, HttpTrigger, JsonSchema, PageProps, Principal, SignatureConfig, Workflow,
+    HttpLive, HttpMethod, HttpStream, HttpTrigger, JsonSchema, PageProps, Principal,
+    SignatureConfig, Workflow,
 };
 use blok_engine::{CallOptions, Clock, Engine, Logger, NoopLogger, RunJournal, SystemClock};
 use serde::{Deserialize, Serialize};
@@ -28,6 +29,7 @@ use crate::lines::{BodySource, Taker, refusal};
 use crate::live::{LiveSlot, answer_live};
 use crate::rate_limit::{RateLimiter, limit};
 use crate::signature::{header_first, verify_signature};
+use crate::streamed::{StreamSlot, answer_streamed};
 
 /// HTTP header value supporting either single string or repeated header array.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,6 +142,8 @@ pub struct HttpBinding {
     pub error_body: Option<ErrorBody>,
     /// Answers as its channels speak (`"live"` on the trigger, ADR 0064).
     pub live: Option<HttpLive>,
+    /// Sends what its steps' nodes write while they work (`"stream"`, ADR 0071).
+    pub stream: Option<HttpStream>,
     /// Which other sites' pages may call (`"cors"` on the trigger, ADR 0065).
     pub cors: Option<HttpCors>,
 }
@@ -173,6 +177,8 @@ pub struct AnswerOptions {
     pub frames: Option<FrameSlot>,
     /// What a route with `live` listens to, and where its stream goes on.
     pub live: Option<LiveSlot>,
+    /// Where the rest of the answer of a route with `stream` goes on.
+    pub stream: Option<StreamSlot>,
     pub log: Arc<dyn Logger>,
     pub clock: Arc<dyn Clock>,
     pub authenticate: Option<Arc<dyn Authenticator>>,
@@ -212,6 +218,7 @@ impl Default for AnswerOptions {
             lines: None,
             frames: None,
             live: None,
+            stream: None,
             log: Arc::new(NoopLogger),
             clock: Arc::new(SystemClock),
             authenticate: None,
@@ -329,6 +336,7 @@ pub fn http_binding(
         max_body_bytes: http.max_body_bytes,
         error_body: http.error_body.clone(),
         live: http.live.clone(),
+        stream: http.stream.clone(),
         cors: http.cors.clone(),
     }))
 }
@@ -671,6 +679,12 @@ async fn run_route(
     options: &AnswerOptions,
     principal: Option<Principal>,
 ) -> HttpAnswer {
+    if let Some(stream) = &binding.stream {
+        return Box::pin(answer_streamed(
+            binding, stream, engine, request, options, principal,
+        ))
+        .await;
+    }
     if let Some(policy) = &binding.idempotency
         && let Some(ans) = Box::pin(answer_once(
             binding,
@@ -1512,6 +1526,7 @@ mod tests {
             error_body: None,
             cors: None,
             live: None,
+            stream: None,
         }
     }
 

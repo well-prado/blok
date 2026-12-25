@@ -9,9 +9,10 @@ use blok_domain::error::RETRY_AFTER_MS;
 use blok_domain::{
     BlokError, Branch, CODE_LEASE_LOST, CODE_WORKFLOW_SUSPENDED, ConnectionBudget, Entry,
     ErrorCategory, Lookup, NodeContract, NodeShape, Principal, Scope, Span, Step, UnitKind,
-    WaitEntry, Workflow, WorkflowShape, check_workflows, coerce_request, dig_json, eval_condition,
-    normalize_json_in_place, parse_duration_ms, parse_rfc3339_ms, recheck_workflows, render_json,
-    render_string, render_with_nulls, required_paths, validate_and_apply_defaults,
+    WaitEntry, Workflow, WorkflowShape, access_step, check_workflows, coerce_request, dig_json,
+    eval_condition, normalize_json_in_place, parse_duration_ms, parse_rfc3339_ms,
+    recheck_workflows, render_json, render_string, render_with_nulls, required_paths,
+    validate_and_apply_defaults,
 };
 use futures::future::join_all;
 use serde_json::{Map, Value, json};
@@ -28,6 +29,7 @@ use crate::layers::{
 use crate::nodes::SystemDeps;
 use crate::nodes::parse_named_files;
 use crate::nodes::signal::fresh_dedupe_key;
+use crate::pieces::StreamOut;
 use crate::plan::{Does, LoadedWorkflow, RunPlan, reached, seal_plans};
 use crate::ports::{
     BlockJournal, CODE_RUN_NOT_FOUND, CODE_RUN_RETRYING, CODE_WAIT_TIMEOUT, Clock, Fence,
@@ -757,6 +759,39 @@ impl Engine {
         self.dispatch(node, input, options).await
     }
 
+    /// What the access rule of workflow `id` (its first step, ADR 0060) returns for this request,
+    /// before the workflow runs: a live route's channels may name it. Outside any run, as a
+    /// guard; null when the workflow has no rule.
+    pub async fn call_access(
+        &self,
+        id: &str,
+        request: &Value,
+        auth: Option<Principal>,
+    ) -> Result<Value, BlokError> {
+        let loaded = self.plans.get(id).and_then(|plan| plan.workflow(id));
+        let Some((wf, step)) = loaded.and_then(|wf| Some((wf, access_step(&wf.workflow)?))) else {
+            return Ok(Value::Null);
+        };
+        let mut options = CallOptions {
+            auth,
+            connect: step.connect.clone(),
+            ..CallOptions::default()
+        };
+        let scope = self.workflow_scope(wf, request, &options)?;
+        let mut input = Map::new();
+        for (key, value) in step.inputs.iter() {
+            if let Lookup::Present(value) = render_json(value, &scope, id)? {
+                input.insert(key.clone(), value);
+            }
+        }
+        let mut input = Value::Object(input);
+        if self.is_workflow(&step.node, &options) {
+            input = called_request(input, &scope);
+            options.parent = Some(id.to_owned());
+        }
+        self.dispatch(&step.node, input, options).await
+    }
+
     /// Runs a node as a stream's source (`trigger.stream.source`, ADR 0061): outside any run, with
     /// `ctx.deliver` lent. It ends when the node returns.
     pub async fn call_source(
@@ -1352,6 +1387,8 @@ impl Engine {
             && options.parent.is_none()
             && options.fence.is_none()
             && options.run_key.is_none()
+            // It runs a passing failure again from the start, and so its caller would get pieces twice.
+            && options.stream.is_none()
             && options.caller_retries.is_none()
             && options.parent_run.is_none()
             && self.journal.is_some()
@@ -2492,6 +2529,7 @@ impl Engine {
             now_ms: parent_options.now_ms,
             unwinding: parent_options.unwinding.clone(),
             one_commit: parent_options.one_commit.clone(),
+            stream: Self::step_stream(wf_id, step, scope, parent_options)?,
             ..CallOptions::default()
         };
         let output = self
@@ -2503,6 +2541,26 @@ impl Engine {
                 .map_err(|msg| BlokError::invalid_output(msg, &step.node)),
             _ => Ok(output),
         }
+    }
+
+    /// Where a step's pieces go, when it has a `stream` and its caller listens. The first such step
+    /// of the run's own workflow settles how the answer begins: its status, headers and cookies.
+    fn step_stream(
+        wf_id: &str,
+        step: &Step,
+        scope: &Scope,
+        options: &CallOptions,
+    ) -> Result<Option<StreamOut>, BlokError> {
+        let (Some(stream), Some(out)) = (&step.stream, &options.stream) else {
+            return Ok(None);
+        };
+        if options.parent.is_none() && !out.opened() {
+            let wf = options.plan.as_ref().and_then(|plan| plan.workflow(wf_id));
+            if let Some(response) = wf.and_then(|wf| wf.workflow.response.as_ref()) {
+                out.open(crate::response::answer(response, scope, wf_id)?);
+            }
+        }
+        Ok(Some(out.through(stream, scope, wf_id)))
     }
 
     /// Undoes finished steps, newest first, recording each undo's start and end. Only a lost

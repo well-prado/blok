@@ -150,8 +150,8 @@ A 401 for a request without any key is not counted and has no headers. Neither i
 
 ## Pitfalls
 
-- **More than one replica: set `"shared": true`.** Without it, two replicas let through twice the limit. It costs one statement
-  on the database per request; if the database does not answer, each replica counts alone for that while.
+- **More than one replica: set `"shared": true`.** Without it, two replicas let through twice the limit. Requests of one
+  caller that arrive together are counted by one statement on the database; if the database does not answer, each replica counts alone for that while.
 - **A path of its own limit leaves the others.** With `/api/*` and `/api/exports`, a call to `/api/exports` spends only the second.
 - **MCP tools are not covered.** They take a `rateLimit` in their [trigger](mcp.md).
 - **Behind a proxy, addresses come from `X-Forwarded-For`**, only when the proxy is on a private network.

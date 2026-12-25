@@ -128,7 +128,7 @@ A step: one call of a node, or of a workflow of the project.
 | `inputs` | object |  | The node's input, field by field; values are JSON whose strings are ${} templates. |
 | `name` | string | yes | The step's name, unique in the workflow: later steps read its output as ${&lt;name&gt;.&lt;field&gt;}. Pattern: `^[A-Za-z0-9_-]+$`. |
 | `node` | string | yes | The node to call (domain/name@1), or a workflow of this project (workflows/&lt;name&gt;@1): its steps run in this run, keyed under this step, and its result is the step's output. |
-| `onError` | [entries](#entries) |  | Entries that run once the step failed for good (after its last retry), before the run fails with the same error. They read ${error.code}, ${error.message}, ${error.node}, ${error.retryAfterMs} (how long the service asked to wait, else null) and ${error.details} (what the node said besides, else null: http/request@1 gives the { status, body } it was answered). |
+| `onError` | [entries](#entries) |  | Entries that run once the step failed for good (after its last retry), before the run fails with the same error, or with the error of a fail entry among them. They read ${error.code}, ${error.message}, ${error.node}, ${error.retryAfterMs} (how long the service asked to wait, else null) and ${error.details} (what the node said besides, else null: http/request@1 gives the { status, body } it was answered). |
 | `output` | object |  | What the node returns at this step, narrower than its contract (a query's rows): later steps are checked against it, and the output is validated against it. A JSON Schema: BLOK reads type, properties, required, items, enum, additionalProperties, anyOf, oneOf, allOf, description, default, format, pattern, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems and maxItems, and a $ref to a file under the project's schemas/ folder. |
 | `retries` | integer |  | How many times a durable run retries this step's retryable error, at most (its node's contract allows retries + 1 attempts, else 5). 0 fails the run on the first error: an http route answers it at once instead of 202 retrying. |
 | `sealed` | map of object |  | The node's connection handle to a secret kept in a row, one per customer (ADR 0068). The host opens it right before the call, over the fields connect binds, and the run never holds it. |
@@ -136,6 +136,11 @@ A step: one call of a node, or of a workflow of the project.
 | `sealed.<key>.field` | string |  | The connection's field the text is (botToken; for http/request@1's auth, the header). Without it the text is a JSON object of fields. |
 | `sealed.<key>.key` | string | yes | The connection that holds the key, the one crypto/encrypt@1 used (fields secret, kid and previous). |
 | `sealed.<key>.value` | string | yes | The encrypted text, a crypto/encrypt@1 ciphertext the run read (${team.rows.0.slack_token}). |
+| `stream` | object |  | Sends each piece the step's node writes (ctx.write; its contract has writes) to the caller of a route with stream, as it comes (ADR 0071). On a step that runs a workflow, the pieces are the events its own steps send. Templates read what the step reads, and ${chunk}. |
+| `stream.data` | any |  | The event's data, any JSON with ${} templates (${chunk.text}); the piece itself when absent. |
+| `stream.event` | string |  | The event's name (delta). |
+| `stream.id` | string |  | The event's id. |
+| `stream.if` | string |  | Sends only the pieces this holds for (${chunk.text} != null). |
 | `undo` | [entries](#entries) |  | Entries that undo the step's effect when a later step fails the run for good, last done first undone. |
 
 ## `transaction`
@@ -213,7 +218,7 @@ What starts the workflow. A workflow without one runs only as a step of another 
 | `http.live.cursor` | string |  | Where a client that sends no Last-Event-ID starts: a template, ${request.query.after}. |
 | `http.live.cutUnlessDone` | boolean |  | Cuts a stream that ends before the result said done (its timeout, a server that stops, an error) instead of closing it, for a client that takes a clean end as the last of it and only comes back after a broken one. |
 | `http.live.every` | string |  | Looks again after this long with no channel speaking, since a notice can be lost (15s when absent, 1s to 1h). Pattern: `^\s*[0-9]+\s*(ms\|s\|m\|h\|d)\s*$`. |
-| `http.live.on` | array of string | yes | The channels that make it look again, templates over request and auth: ["run:${request.params.id}"]. realtime/publish@1, ctx.kv.publish and the realtime API speak on them; what they send is not passed on, only that something happened. |
+| `http.live.on` | array of string | yes | The channels that make it look again, templates over request, auth and the output of the route's access rule: ["run:${request.params.id}"], ["env:${access.id}"]. realtime/publish@1, ctx.kv.publish and the realtime API speak on them; what they send is not passed on, only that something happened. |
 | `http.live.timeout` | string |  | How long one request lasts (5m when absent, 25s for answer, at most 1h). The client then asks again from its cursor. Pattern: `^\s*[0-9]+\s*(ms\|s\|m\|h\|d)\s*$`. |
 | `http.maxBodyBytes` | integer |  | A longer body answers 413 payload_too_large (10 MiB when absent, which is also the most a route without lines may take; no limit with lines; the messages of frames count one by one, by maxFrameBytes). |
 | `http.method` | `"GET"` \| `"POST"` \| `"PUT"` \| `"PATCH"` \| `"DELETE"` | yes | The http method. |
@@ -231,6 +236,8 @@ What starts the workflow. A workflow without one runs only as a step of another 
 | `http.signature.scheme` | `"standard"` \| `"stripe"` \| `"github"` \| `"hmac"` \| `"token"` \| `"blok"` | yes | How the sender signs: Standard Webhooks, Stripe, GitHub, a plain HMAC of the body, the shared secret itself in a header (token: Asaas and most Brazilian PSPs; it signs nothing, so read the event again at its source), or another BLOK app's @blok/webhooks delivery (x-blok-signature). |
 | `http.signature.secret` | string | yes | The name of the environment variable holding the signing secret (never the secret itself). While &lt;NAME&gt;_PREVIOUS is set too, its value is accepted beside it, for a rotation. |
 | `http.status` | integer |  | The status of a successful answer (200 when absent). |
+| `http.stream` | object |  | Sends the pieces its steps' nodes write while they work, as they come (ADR 0071): each step with a stream says what goes out. Then the result, { events: [{ data, id?, event? }] }, ends it. An error before the first piece is an ordinary answer; after it, an event named error. |
+| `http.stream.as` | `"sse"` \| `"ndjson"` |  | sse (text/event-stream, when absent) or ndjson (each event's data on a line). |
 | `mcp` | object |  | Serves the workflow as a tool for agents on POST /mcp; the tool's arguments are ${request.body.*}. |
 | `mcp.auth` | object |  | Who may call: public (anyone, the default), optional (anyone; ${auth} is null for an anonymous caller) or required (a signed-in caller, else 401). Never read ${auth.*} unless mode is required or optional. |
 | `mcp.auth.access` | string |  | The rule of blok.json access the caller must pass (ADR 0060). It runs as the workflow's first step, before anything else, and its output reads as ${access.&lt;field&gt;}. In a project with access rules every http route and MCP tool names one. |

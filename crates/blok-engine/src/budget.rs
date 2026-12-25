@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use blok_domain::{BlokError, ConnectionBudget, ErrorCategory, Workflow};
 
 use crate::layers::{Next, StepCall, StepFailure, StepLayer, StepOutcome};
-use crate::nodes::limit_check::count;
+use crate::nodes::limit_check::{Counts, count};
 use crate::ports::{Clock, SqlGateway, connection_key};
 use crate::queries::visit;
 
@@ -51,7 +51,15 @@ impl BudgetLayer {
         let (limit, per) = self.windows.get(&connection_key(name)).copied()?;
         let now = crate::stdlib_db::now(self.clock.now_ms());
         let key = format!("budget:{}", connection_key(name));
-        match count(self.sql.as_ref(), &key, (limit, per, true), 1, now).await {
+        match count(
+            Counts::Kept(self.sql.as_ref()),
+            &key,
+            (limit, per, true),
+            1,
+            now,
+        )
+        .await
+        {
             Ok(counted) => {
                 self.down.store(false, Ordering::Relaxed);
                 (!counted.allowed).then_some(counted.retry_after_ms)

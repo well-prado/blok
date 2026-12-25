@@ -242,8 +242,9 @@ When a worker dies, its lease ends and the next claim hands the job out again wi
 
 - **Nothing runs without `--workers`.** `blokctl dev` alone queues jobs but does
   not run them; in production run at least one `blokctl serve --workers`.
-- **Restart `dev --workers` after editing a queue or cron workflow.** Routes
-  reload on their own; the workers pick up a changed trigger at start.
+- **`dev --workers` takes an edited queue or cron workflow at once.** A job in
+  progress finishes on the version it started with, beside the first jobs of the
+  new one. A deployed app changes version when it is deployed.
 - **Give jobs a stable `id`** built from what they are about (`charge:${item.id}`);
   a random one makes every retry of the queueing step a new job.
 - **`concurrency` is per replica.** Two replicas with `"concurrency": 4` run

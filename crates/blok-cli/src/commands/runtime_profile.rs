@@ -75,6 +75,9 @@ pub struct LongSyncRoute {
     pub method: String,
     pub path: String,
     pub calls: Vec<String>,
+    /// The trigger has a `stream` (ADR 0071): the caller already reads the answer while it is made.
+    #[serde(skip)]
+    pub in_pieces: bool,
 }
 
 /// Builds the profile of a loaded project.
@@ -124,6 +127,7 @@ pub fn profile(project_dir: &Path, loaded: &LoadedProject) -> RuntimeProfile {
                     method: format!("{:?}", http.method).to_ascii_uppercase(),
                     path: http.path.clone(),
                     calls,
+                    in_pieces: http.stream.is_some(),
                 });
             }
         }
@@ -157,11 +161,12 @@ pub(crate) fn write(
     Ok(profile
         .long_sync_routes
         .iter()
+        .filter(|r| !r.in_pieces)
         .map(|r| {
             format!(
                 "{} {} ({}) waits on {} inside the request: a slow answer holds it open and \
-                 counts against the platform's request timeout. Answer first and do the call \
-                 from @blok/queue, or give the workflow a `wait`.",
+                 counts against the platform's request timeout. Send the answer in pieces \
+                 (`stream` on the trigger), do the call from @blok/queue, or give the workflow a `wait`.",
                 r.method,
                 r.path,
                 r.workflow,
@@ -340,6 +345,36 @@ mod tests {
             p.long_sync_routes[0].calls,
             ["http/request@1", "openai/chat@1"]
         );
+    }
+
+    #[test]
+    fn a_route_that_answers_in_pieces_is_long_but_not_warned_about() {
+        let dir = std::env::temp_dir().join(format!("blok-profile-pieces-{}", std::process::id()));
+        let route = |path: &str, stream: serde_json::Value| {
+            let mut http = json!({ "method": "POST", "path": path });
+            http.as_object_mut()
+                .unwrap()
+                .extend(stream.as_object().unwrap().clone());
+            wf(&json!({
+                "name": "Ask", "trigger": { "http": http },
+                "steps": [{ "name": "ask", "node": "openai/chat@1", "inputs": {} }]
+            }))
+        };
+        let workflows = vec![
+            ("workflows/whole@1".to_owned(), route("/whole", json!({}))),
+            (
+                "workflows/pieces@1".to_owned(),
+                route("/pieces", json!({ "stream": { "as": "sse" } })),
+            ),
+        ];
+        let loaded = LoadedProject {
+            workflows,
+            ..LoadedProject::default()
+        };
+        assert_eq!(profile(&dir, &loaded).long_sync_routes.len(), 2);
+        let warnings = super::write(&dir, &loaded).unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("/whole"));
     }
 
     #[test]

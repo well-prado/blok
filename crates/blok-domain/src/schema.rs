@@ -153,43 +153,64 @@ const KNOWN_KEYWORDS: &[&str] = &[
 /// is an annotation. A schema that is not an object (`true`) has none.
 pub fn unchecked_keywords(raw: &Value) -> Vec<String> {
     let mut out = Vec::new();
-    collect_unchecked(raw, "", &mut out);
+    each_schema(raw, "", &mut |map, at| {
+        for key in map.keys() {
+            if !KNOWN_KEYWORDS.contains(&key.as_str()) && !key.starts_with("x-") {
+                out.push(named(at, &format!("\"{key}\"")));
+            }
+        }
+    });
     out.sort();
     out
 }
 
-fn collect_unchecked(raw: &Value, at: &str, out: &mut Vec<String>) {
+/// Each `pattern` of a raw schema (and of the schemas inside it) that does not compile, which the
+/// validator skips: `(<path>: "pattern" "<pattern>", why)`, sorted. A look-ahead (`(?!..)`), a
+/// look-behind and a backreference are valid in JavaScript and not here.
+pub fn bad_patterns(raw: &Value) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    each_schema(raw, "", &mut |map, at| {
+        if let Some(pattern) = map.get("pattern").and_then(Value::as_str)
+            && let Err(err) = Regex::new(pattern)
+        {
+            let text = err.to_string();
+            let why = text.lines().last().unwrap_or_default();
+            let why = why.trim_start_matches("error: ").to_owned();
+            out.push((named(at, &format!("\"pattern\" \"{pattern}\"")), why));
+        }
+    });
+    out.sort();
+    out
+}
+
+fn named(at: &str, what: &str) -> String {
+    if at.is_empty() {
+        what.to_owned()
+    } else {
+        format!("{at}: {what}")
+    }
+}
+
+/// Calls `see` with a raw schema and each one inside it, and its path.
+fn each_schema(raw: &Value, at: &str, see: &mut dyn FnMut(&Map<String, Value>, &str)) {
     let Some(map) = raw.as_object() else {
         return;
     };
-    for key in map.keys() {
-        if !KNOWN_KEYWORDS.contains(&key.as_str()) && !key.starts_with("x-") {
-            out.push(if at.is_empty() {
-                format!("\"{key}\"")
-            } else {
-                format!("{at}: \"{key}\"")
-            });
-        }
-    }
+    see(map, at);
     if let Some(props) = map.get("properties").and_then(Value::as_object) {
         for (name, inner) in props {
-            collect_unchecked(inner, &join_path(&join_path(at, "properties"), name), out);
+            each_schema(inner, &join_path(&join_path(at, "properties"), name), see);
         }
     }
     for key in ["items", "additionalProperties"] {
         if let Some(inner) = map.get(key) {
-            collect_unchecked(inner, &join_path(at, key), out);
+            each_schema(inner, &join_path(at, key), see);
         }
     }
     for key in ["anyOf", "oneOf", "allOf"] {
-        for (i, inner) in map
-            .get(key)
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .enumerate()
-        {
-            collect_unchecked(inner, &format!("{}[{i}]", join_path(at, key)), out);
+        let members = map.get(key).and_then(Value::as_array);
+        for (i, inner) in members.into_iter().flatten().enumerate() {
+            each_schema(inner, &format!("{}[{i}]", join_path(at, key)), see);
         }
     }
 }
@@ -997,8 +1018,8 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        JsonSchema, normalize_json_in_place, normalize_json_value, unchecked_keywords,
-        validate_and_apply_defaults,
+        JsonSchema, bad_patterns, normalize_json_in_place, normalize_json_value,
+        unchecked_keywords, validate_and_apply_defaults,
     };
 
     fn schema(raw: serde_json::Value) -> JsonSchema {
@@ -1224,6 +1245,31 @@ mod tests {
             unchecked_keywords(&json!({ "type": "string", "const": "x" })),
             Vec::<String>::new()
         );
+    }
+
+    // BLOK-355: a pattern that does not compile was skipped without a word.
+    #[test]
+    fn patterns_that_do_not_compile_are_named() {
+        let raw = json!({
+            "type": "object",
+            "properties": {
+                "ahead": { "type": "string", "pattern": "^(?!no).*$" },
+                "broken": { "type": "array", "items": { "type": "string", "pattern": "^a[.*$" } },
+                "good": { "type": "string", "pattern": "^p_[0-9]+$" },
+                "pattern": { "type": "string" }
+            }
+        });
+        let found = bad_patterns(&raw);
+        let names: Vec<&str> = found.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "properties.ahead: \"pattern\" \"^(?!no).*$\"",
+                "properties.broken.items: \"pattern\" \"^a[.*$\"",
+            ]
+        );
+        assert!(found[0].1.contains("look-ahead"), "{found:?}");
+        assert!(found[1].1.contains("unclosed character class"), "{found:?}");
     }
 
     // BLOK-150: `"default": null` was read as no default.
