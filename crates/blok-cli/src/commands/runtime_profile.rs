@@ -28,6 +28,9 @@ const AI_FAMILIES: &[&str] = &[
     "ollama",
 ];
 
+/// Effects that stay in the app's own database.
+const OWN_DATA_EFFECTS: &[&str] = &["db", "db.read", "db.touch", "kv", "kv.read"];
+
 /// A record the platform reads, one flag per feature, not a state machine.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -114,7 +117,7 @@ pub fn profile(project_dir: &Path, loaded: &LoadedProject) -> RuntimeProfile {
         out.triggers.mcp += usize::from(trigger.mcp.is_some());
         if let Some(http) = &trigger.http {
             out.triggers.http += 1;
-            let calls: Vec<String> = nodes.into_iter().filter(|n| calls_out(n)).collect();
+            let calls: Vec<String> = nodes.into_iter().filter(|n| calls_out(n, loaded)).collect();
             if !waits && !calls.is_empty() {
                 out.long_sync_routes.push(LongSyncRoute {
                     workflow: id.clone(),
@@ -193,9 +196,18 @@ fn walk(entries: &[Entry], nodes: &mut BTreeSet<String>) -> bool {
     waits
 }
 
-fn calls_out(node: &str) -> bool {
+/// An AI family's name is only a guess: a node whose contract has no connection and no effect
+/// beyond the app's own data answers from what it has (a list of models kept in the code).
+fn calls_out(node: &str, loaded: &LoadedProject) -> bool {
     let family = node.split('/').next().unwrap_or_default();
-    node.starts_with("http/request@") || AI_FAMILIES.contains(&family)
+    let stays_home = loaded.contracts.get(node).is_some_and(|contract| {
+        contract.connections.is_empty()
+            && contract
+                .effects
+                .iter()
+                .all(|effect| OWN_DATA_EFFECTS.contains(&effect.as_str()))
+    });
+    node.starts_with("http/request@") || (AI_FAMILIES.contains(&family) && !stays_home)
 }
 
 /// The shortest gap between two of the next runs of a schedule, over the next 400 of them.
@@ -327,6 +339,54 @@ mod tests {
         assert_eq!(
             p.long_sync_routes[0].calls,
             ["http/request@1", "openai/chat@1"]
+        );
+    }
+
+    #[test]
+    fn an_ai_node_that_stays_home_does_not_hold_the_route() {
+        let contract = |id: &str, more: serde_json::Value| -> blok_domain::NodeContract {
+            let mut value = json!({
+                "id": id, "runtime": "runtime.nodejs", "input": {}, "output": {}
+            });
+            let extra = more.as_object().unwrap().clone();
+            value.as_object_mut().unwrap().extend(extra);
+            serde_json::from_value(value).unwrap()
+        };
+        let mut loaded = LoadedProject::default();
+        for (id, more) in [
+            ("llm/list-models@1", json!({})),
+            ("llm/history@1", json!({ "effects": ["db.read"] })),
+            ("llm/ask@1", json!({ "effects": ["network.read"] })),
+            (
+                "openai/embed@1",
+                json!({ "connections": { "openai": { "provider": "openai" } } }),
+            ),
+        ] {
+            loaded.contracts.insert(id.to_owned(), contract(id, more));
+        }
+        let steps: Vec<_> = [
+            "llm/list-models@1",
+            "llm/history@1",
+            "llm/ask@1",
+            "openai/embed@1",
+            "groq/chat@1",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, node)| json!({ "name": format!("s{i}"), "node": node, "inputs": {} }))
+        .collect();
+        loaded.workflows = vec![(
+            "workflows/models@1".to_owned(),
+            wf(&json!({
+                "name": "Models", "trigger": { "http": { "method": "GET", "path": "/models" } },
+                "steps": steps
+            })),
+        )];
+        let p = profile(&std::env::temp_dir().join("blok-profile-none"), &loaded);
+        assert_eq!(
+            p.long_sync_routes[0].calls,
+            ["groq/chat@1", "llm/ask@1", "openai/embed@1"],
+            "a node with no contract at hand is still taken by its name"
         );
     }
 }
