@@ -11,12 +11,61 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.35] — 2026-12-25
+
+An agent signs in to an app's MCP server by itself, and error answers carry what the clients of another server's API expect.
+
 ### Added
 
 - **`blokctl cloud deploy` says a database is missing before it creates or uploads anything (BLOK-359).** It fails with
   `database_required` and lists the databases you can use, each with its flag: `--database managed|neon|supabase|prisma|external`
   (`external` reads `BLOK_CLOUD_DATABASE_URL`, `--database-account <id>` picks among several accounts). `blokctl cloud databases
   [--region <id>] [--json]` lists them any time. An app that has a database deploys as before.
+- **`errorBody` can say when an error was, which path was asked for and each problem of a body as a list (BLOK-364).** Its templates
+  also read `${timestamp}` (ISO 8601), `${path}` (as it was asked for, with its query) and `${problems}` (the texts of `${fields}`), for
+  an app that keeps the API of a server whose clients require them.
+- **A Socket.IO client may sign in with a token in its `query`, checked with a secret (BLOK-365).** `realtime.socketio` namespaces take
+  `"query": ["token"]`, which gives the `connect` node those parameters as `query`, and `"connect": { "node", "connect" }`, which binds the
+  node's connections as `auth.verify` does.
+- **`auth.verify` may read a scheme that is not Bearer (BLOK-366).** `"header": "authorization"` gives the node the whole header, for a
+  client that writes `Authorization: ApiKey <key>`; `blokctl check` refused it.
+- **A route can require a body (BLOK-360).** `"requireBody": true` on an `http` trigger answers 422 `invalid_request` to a request
+  with no body or whose body is `null`. Both are otherwise read as `{}`, which a `body` schema with no `required` field takes.
+  `errorBody.codes` can give the case, `body_required`, a status and a body of its own.
+- **`blokctl check` names the SQL functions Postgres plans on every call (BLOK-358).** A `LANGUAGE sql` function that Postgres
+  before 18 cannot inline is planned again each time a query calls it. The list says why for each, and the
+  [database guide](docs/guides/database.md#functions-in-postgres) what to write instead. It never fails the check.
+- **An error answer may carry headers (BLOK-362).** `errorBody`, on a route or in blok.json `defaults`, takes `"headers"` for every
+  error and for one of its `codes`, with the templates of `body`: `"codes": { "oidc_off": { "headers": { "x-should-retry": "false" } } }`.
+- **An MCP server that agents connect to by themselves (BLOK-363).** blok.json `"mcp"` says who may talk to `/mcp` (`auth`, checked on every
+  message and lent to the tools that name none) and where a client learns to sign in (`resourceMetadata`). A refused caller then gets HTTP 401
+  with `WWW-Authenticate: Bearer resource_metadata="..."`, or 403 when a scope is missing, which starts the OAuth sign-in of clients such as
+  Claude Code. It also holds the server's `name`, `title`, `version` and `instructions`, and `enabled`, which may read `${env.NAME}`.
+  ([guide](docs/guides/mcp.md))
+- A tool (`trigger.mcp`) takes `title`, `annotations` and a `body` schema for its arguments, and answers a plain text, or a refusal in its own
+  words, with `"$http": { "rawText": "..", "status": 404 }` (BLOK-363).
+
+### Changed
+
+- `POST /mcp` answers 404 in an app without a tool; `"mcp": { "enabled": true }` in blok.json serves it anyway. `initialize` agrees on the
+  protocol version the client asks for (2025-03-26, 2025-06-18 or 2025-11-25) instead of always answering the first (BLOK-363).
+- A workflow with an `http` trigger that declares a `body` checks a tool call's arguments against it too, and a tool whose `response` or
+  `$http` gives a status of 400 or more answers `isError: true` (BLOK-363).
+
+### Fixed
+
+- **A path may end in a wildcard (BLOK-361).** `/packets/*name` stopped `dev` and `serve` with a panic, and `check` did not know
+  `${request.params.name}`. It now takes the rest of the address, slashes included. A path the router cannot hold, such as
+  `/x/*name` beside `/x/:id`, is an error that names both routes, in `check` and at boot.
+- **`/ready` names the deploy that answered (BLOK-357).** With `BLOK_DEPLOY_ID` set, `x-blok-deploy` was on every response but
+  the ones `serve` gives around the app, `/ready` and `/__blok/freeze`.
+
+### Upgrade
+
+- `blokctl check` now refuses two workflows whose routes the router cannot hold together: the same method on `/x` and `/x/`, or a
+  wildcard beside a parameter in the same place. Such an app already failed when it started.
+- `POST /mcp` answers 404 in an app with no tool. Set `"mcp": { "enabled": true }` in blok.json to keep it answering.
+- A workflow with both an `http` and an `mcp` trigger checks a tool call's arguments against the `body` schema of its `http` trigger.
 
 ## [3.0.0-beta.34] — 2026-12-25
 
@@ -2887,7 +2936,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.34...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.35...HEAD
+[3.0.0-beta.35]: https://github.com/well-prado/blok/compare/v3.0.0-beta.34...v3.0.0-beta.35
 [3.0.0-beta.34]: https://github.com/well-prado/blok/compare/v3.0.0-beta.33...v3.0.0-beta.34
 [3.0.0-beta.33]: https://github.com/well-prado/blok/compare/v3.0.0-beta.32...v3.0.0-beta.33
 [3.0.0-beta.32]: https://github.com/well-prado/blok/compare/v3.0.0-beta.31...v3.0.0-beta.32

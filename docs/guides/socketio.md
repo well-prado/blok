@@ -247,6 +247,8 @@ kill %1
 |---|---|
 | `path` | Where the client connects, its `path` option (`/socket.io/`). |
 | `namespaces.<name>.connect` | The node that lets a client in: `{ namespace, headers, auth }` to `{ session?, join?, expiresAt? }`. At `expiresAt` (unix ms) the client is disconnected. |
+| `namespaces.<name>.connect` as `{ "node", "connect" }` | The same node with its connections bound, for one that checks a signed token: `"connect": { "key": "signing" }`. |
+| `namespaces.<name>.query` | The parameters of the client's `query` option that node gets, as `query`: `["token"]` for `io(url, { query: { token } })`. One the client leaves out is absent. An address may be kept in a proxy's log, so prefer `auth` in a client of your own. |
 | `namespaces.<name>.headers` | The request headers that node gets, `["authorization"]` when absent. |
 | `namespaces.<name>.ip` | `true`: that node also gets `ip`, the caller's address, for a key that works from some addresses only. When the host cannot tell it, the connection is closed and the node is not asked. |
 | `namespaces.<name>.channels` | How the channels its clients may join begin. |
@@ -260,7 +262,7 @@ Publish with `realtime/publish@1`, `ctx.kv.publish(channel, payload)` or, on Pos
 
 - **WebSocket only.** A client must connect with `transports: ["websocket"]`; long polling is answered with 400, since it would need
   each client to reach the same replica every time. Binary data closes the connection.
-- **The nodes only read** (`db.read`, `db.touch`, `kv.read`, `http.read`, `network.read`) and bind no connection. A client
+- **The nodes only read** (`db.read`, `db.touch`, `kv.read`, `http.read`, `network.read`), and only `connect` may bind connections. A client
   that wants to change something calls a route.
 - **Nothing is stored.** A client that was away missed what was said, so it must read the state again when it connects, as Socket.IO's
   own documentation says. Subscribe again on each `connect`: a connection starts with no channels but those of `join`.

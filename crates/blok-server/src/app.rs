@@ -1,6 +1,6 @@
 //! Composition Root uniting `Engine`, `RuntimeManager`, HTTP, `OpenAPI`, MCP, and Studio API.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -12,7 +12,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use blok_domain::{
-    BlokError, ErrorCategory, NodeContract, ProjectRuntimeConfig, Workflow, WorkflowShape,
+    AuthMode, BlokError, ErrorCategory, McpServerConfig, NodeContract, ProjectRuntimeConfig,
+    Workflow, WorkflowShape,
 };
 use blok_engine::{
     Clock, DispatchStore, Engine, HostBinaryProbe, Logger, NoopLogger, RunJournal, RuntimeManager,
@@ -23,8 +24,8 @@ use blok_http::{
     validate_auth_bindings, validate_idempotency_bindings,
 };
 use blok_triggers::{
-    AxumHttpConfig, McpConfig, McpServer, SystemBinaryProbe, build_http_router, count_unrouted,
-    mcp_axum_router, path_shape,
+    AxumHttpConfig, McpConfig, McpServer, RouteProblem, SystemBinaryProbe, build_http_router,
+    check_routes, count_unrouted, mcp_axum_router,
 };
 use serde_json::json;
 
@@ -46,6 +47,8 @@ pub struct ServerConfig {
     pub enable_studio: bool,
     pub studio_require_auth: bool,
     pub enable_mcp: bool,
+    /// The server behind `POST /mcp` (blok.json `mcp`), its `${env.*}` read.
+    pub mcp: McpServerConfig,
     pub enable_realtime: bool,
     pub realtime_require_auth: bool,
     /// The node that decides who may use the channels of a prefix (blok.json `realtime.authorize`).
@@ -88,6 +91,7 @@ impl Default for ServerConfig {
             enable_studio: true,
             studio_require_auth: false,
             enable_mcp: true,
+            mcp: McpServerConfig::default(),
             enable_realtime: true,
             realtime_require_auth: false,
             realtime_authorize: BTreeMap::new(),
@@ -126,6 +130,7 @@ pub struct BlokServer {
     realtime_hub: Arc<RealtimeHub>,
     bindings_count: usize,
     mcp_tools_count: usize,
+    serves_mcp: bool,
 }
 
 impl std::fmt::Debug for BlokServer {
@@ -149,6 +154,11 @@ impl BlokServer {
     /// Returns the server's live WebSocket/SSE presence and pub/sub hub.
     pub fn realtime_hub(&self) -> &Arc<RealtimeHub> {
         &self.realtime_hub
+    }
+
+    /// Whether `POST /mcp` answers: there is a tool, or blok.json `mcp.enabled` says so.
+    pub fn serves_mcp(&self) -> bool {
+        self.serves_mcp
     }
 }
 
@@ -424,13 +434,9 @@ impl BlokServerBuilder {
             ))
             .merge(self.guarded(self.openapi_router(), !self.config.public_openapi, false));
 
-        let mcp_tools_count = if self.config.enable_mcp {
-            let (mcp_router, count) = self.build_mcp_router()?;
-            router = router.merge(mcp_router);
-            count
-        } else {
-            0
-        };
+        let (mcp, mcp_tools_count) = self.mcp_router()?;
+        let serves_mcp = mcp.is_some();
+        router = router.merge(mcp.unwrap_or_default());
 
         if let Some(metrics_reg) = self.metrics_registry.clone() {
             router = router.merge(self.guarded(metrics_router(metrics_reg), true, true));
@@ -468,7 +474,19 @@ impl BlokServerBuilder {
             realtime_hub,
             bindings_count,
             mcp_tools_count,
+            serves_mcp,
         })
+    }
+
+    /// `POST /mcp`, when it answers (blok.json `mcp`), and how many tools the app has.
+    fn mcp_router(&self) -> Result<(Option<Router>, usize), BlokError> {
+        if !self.config.enable_mcp {
+            return Ok((None, 0));
+        }
+        let mcp = self.build_mcp_server()?;
+        let count = mcp.tools().len();
+        let answers = self.config.mcp.answers(count);
+        Ok((answers.then(|| mcp_axum_router(Arc::new(mcp))), count))
     }
 
     /// `GET /openapi.json`, its document written on the first request: on a big project that
@@ -498,11 +516,7 @@ impl BlokServerBuilder {
         Edge {
             origin_secrets: self.config.origin_secrets(),
             security_headers: self.config.security_headers,
-            deploy_id: self
-                .config
-                .deploy_id
-                .as_deref()
-                .and_then(operator::deploy_header),
+            deploy_id: self.config.deploy_id.clone(),
             protection: self.config.protection.clone(),
             plain_http_cookies: self.config.plain_http_cookies,
         }
@@ -552,7 +566,6 @@ impl BlokServerBuilder {
 
     fn resolve_http_bindings(&self) -> Result<Vec<HttpBinding>, BlokError> {
         let mut bindings = Vec::new();
-        let mut seen = BTreeSet::new();
         let by_id: BTreeMap<&str, &Workflow> = self
             .workflows
             .iter()
@@ -567,28 +580,12 @@ impl BlokServerBuilder {
                     ErrorCategory::Configuration,
                 )
             })? {
-                if is_reserved_path(&binding.path) {
+                let aliases = binding.aliases.iter().map(|(_, path)| path);
+                let mut paths = std::iter::once(&binding.path).chain(aliases);
+                if let Some(path) = paths.find(|path| is_reserved_path(path)) {
                     return Err(BlokError::new(
                         "reserved_http_path",
-                        format!(
-                            "Workflow \"{wf_id}\" cannot bind reserved path \"{}\".",
-                            binding.path
-                        ),
-                        wf_id,
-                        ErrorCategory::Configuration,
-                    ));
-                }
-                let norm_path = {
-                    let t = binding.path.trim_end_matches('/');
-                    if t.is_empty() { "/" } else { t }
-                };
-                if !seen.insert((format!("{:?}", binding.method), path_shape(norm_path).0)) {
-                    return Err(BlokError::new(
-                        "duplicate_http_route",
-                        format!(
-                            "Duplicate HTTP route {:?} \"{}\" declared by workflow \"{wf_id}\".",
-                            binding.method, binding.path
-                        ),
+                        format!("Workflow \"{wf_id}\" cannot bind reserved path \"{path}\"."),
                         wf_id,
                         ErrorCategory::Configuration,
                     ));
@@ -596,6 +593,14 @@ impl BlokServerBuilder {
                 bindings.push(binding.reading_for(&by_id));
             }
         }
+        check_routes(&bindings).map_err(|problem| {
+            let RouteProblem {
+                workflow_id,
+                code,
+                message,
+            } = problem;
+            BlokError::new(code, message, workflow_id, ErrorCategory::Configuration)
+        })?;
         validate_auth_bindings(&bindings, self.authenticator.as_ref()).map_err(|msg| {
             BlokError::new(
                 "missing_authenticator",
@@ -677,15 +682,25 @@ impl BlokServerBuilder {
         .map(Some)
     }
 
-    fn build_mcp_router(&self) -> Result<(Router, usize), BlokError> {
+    fn build_mcp_server(&self) -> Result<McpServer, BlokError> {
+        let unmet =
+            |a: &blok_domain::AuthPolicy| a.mode == AuthMode::Required && a.verify.is_none();
         if self.authenticator.is_none() {
+            if self.config.mcp.auth.as_deref().is_some_and(unmet) {
+                return Err(BlokError::new(
+                    "missing_authenticator",
+                    "blok.json mcp.auth requires sign-in, but no Authenticator is configured.",
+                    "blok.json",
+                    ErrorCategory::Configuration,
+                ));
+            }
             for (wf_id, wf) in self.workflows.iter() {
                 let requires = wf
                     .trigger
                     .as_ref()
                     .and_then(|t| t.mcp.as_ref())
                     .and_then(|m| m.auth.as_ref())
-                    .is_some_and(|a| a.mode == blok_domain::AuthMode::Required);
+                    .is_some_and(unmet);
                 if requires {
                     return Err(BlokError::new(
                         "missing_authenticator",
@@ -698,7 +713,7 @@ impl BlokServerBuilder {
                 }
             }
         }
-        let mcp = McpServer::from_workflows(
+        McpServer::from_workflows(
             Arc::clone(&self.engine),
             &self.workflows,
             &self.shapes,
@@ -706,6 +721,7 @@ impl BlokServerBuilder {
                 server_name: self.config.title.clone(),
                 server_version: self.config.version.clone(),
                 authenticator: self.authenticator.clone(),
+                server: self.config.mcp.clone(),
             },
         )
         .map_err(|why| {
@@ -715,10 +731,7 @@ impl BlokServerBuilder {
                 "trigger.mcp",
                 ErrorCategory::Configuration,
             )
-        })?;
-        let mcp = Arc::new(mcp);
-        let count = mcp.tools().len();
-        Ok((mcp_axum_router(mcp), count))
+        })
     }
 
     fn into_studio_state(self) -> StudioState {
@@ -772,7 +785,7 @@ struct Edge {
     /// What the edge may send; empty when the app is not behind one.
     origin_secrets: Vec<Secret>,
     security_headers: bool,
-    deploy_id: Option<axum::http::HeaderValue>,
+    deploy_id: Option<String>,
     protection: Option<crate::protection::Protection>,
     /// `blokctl dev`: drop `Secure` from the cookies set (see `operator::plain_http_cookies`).
     plain_http_cookies: bool,
@@ -792,13 +805,7 @@ fn with_edge(router: Router, edge: Edge) -> Router {
         with_origin_lock(protected, edge.origin_secrets),
         edge.security_headers,
     );
-    let router = match edge.deploy_id {
-        Some(id) => crate::around(
-            router,
-            middleware::from_fn_with_state(id, operator::name_deploy),
-        ),
-        None => router,
-    };
+    let router = operator::with_deploy_name(router, edge.deploy_id.as_deref());
     let router = if edge.plain_http_cookies {
         router.layer(middleware::from_fn(operator::plain_http_cookies))
     } else {

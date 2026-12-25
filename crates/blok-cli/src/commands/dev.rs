@@ -187,12 +187,15 @@ pub(crate) struct ServeApp {
     pub front_drained: Option<watch::Receiver<bool>>,
     /// The realtime rooms, closed when the server stops: it would wait for their streams.
     pub realtime: Arc<RealtimeHub>,
+    /// Whether `POST /mcp` answers.
+    pub serves_mcp: bool,
 }
 
 impl From<BuiltServerBundle> for ServeApp {
     fn from(bundle: BuiltServerBundle) -> Self {
         Self {
             realtime: Arc::clone(bundle.server.realtime_hub()),
+            serves_mcp: bundle.server.serves_mcp(),
             router: bundle.server.into_router(),
             loaded: watch::channel(Loaded::from(&bundle.generation)).1,
             dispatch: bundle.dispatch,
@@ -521,7 +524,7 @@ pub async fn cmd_dev(
     } else {
         ServeApp::from(bundle)
     };
-    app.router = Observability::mount(app.router, readiness);
+    app.router = named_deploy(Observability::mount(app.router, readiness));
     app.alerting = alerting;
     let client = super::client::start_dev(project_dir, opts.port);
     let out = run_http_server(
@@ -539,6 +542,12 @@ pub async fn cmd_dev(
     flush_traces(trace.as_ref()).await;
     Observability::close_stores(stores).await;
     out
+}
+
+/// `x-blok-deploy` on what the process answers around the app too: `/ready`, `/__blok/freeze`.
+pub(super) fn named_deploy(router: axum::Router) -> axum::Router {
+    let id = std::env::var("BLOK_DEPLOY_ID").ok();
+    blok_server::operator::with_deploy_name(router, id.as_deref())
 }
 
 /// Where the app listens: behind the edge when it is in front, else on `--host` and `--port`.
@@ -1144,13 +1153,18 @@ async fn run_http_server(
 
     let studio_line = studio_enabled.then(|| format!("\n  Studio:  http://{addr}/__blok"));
     let studio_line = studio_line.unwrap_or_default();
+    let mcp_line = if app.serves_mcp {
+        format!("\n  MCP:     http://{addr}/mcp")
+    } else {
+        String::new()
+    };
     let workers_line = if workers_enabled {
         format!("\n  Workers: enabled (poll every {poll_ms}ms, up to {max_runs} runs at once)")
     } else {
         idle_workers_line(&first.workflows)
     };
     eprintln!(
-        "Blok 3 server ({mode}) listening on http://{addr}\n  Store:   {store_label}{studio_line}{workers_line}{alerts_line}\n  Health:  http://{addr}/health\n  OpenAPI: http://{addr}/openapi.json\n  MCP:     http://{addr}/mcp\n  Live:    ws://{addr}/__blok/realtime/ws/:channel (SSE: /__blok/realtime/sse/:channel)"
+        "Blok 3 server ({mode}) listening on http://{addr}\n  Store:   {store_label}{studio_line}{workers_line}{alerts_line}\n  Health:  http://{addr}/health\n  OpenAPI: http://{addr}/openapi.json{mcp_line}\n  Live:    ws://{addr}/__blok/realtime/ws/:channel (SSE: /__blok/realtime/sse/:channel)"
     );
 
     axum::serve(
@@ -1696,6 +1710,10 @@ fn server_config(project: &BlokProjectConfig, surface: &Surface) -> ServerConfig
         enable_studio: surface.enable_studio,
         studio_require_auth: surface.studio_require_auth,
         enable_mcp: true,
+        mcp: project
+            .mcp
+            .clone()
+            .with_env(&project.workflow_env(super::local_env::vars())),
         // Production without a JWT secret has no way to check a token: realtime stays off
         // rather than open to everyone (or failing the whole server).
         enable_realtime: !realtime_auth || surface.authenticator.is_some(),

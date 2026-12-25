@@ -198,6 +198,10 @@ pub struct HttpTrigger {
     /// A longer body answers 413 `payload_too_large` (10 MiB when absent, no limit with `lines`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_body_bytes: Option<u64>,
+    /// A request with no body, or with the JSON `null`, answers 422 `invalid_request`: without it
+    /// both are read as `{}`, which a schema with no `required` field takes (BLOK-360).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub require_body: bool,
     /// Runs the workflow again each time a channel speaks, and streams what it finds or answers
     /// once there is something (ADR 0064).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -399,11 +403,14 @@ pub struct StreamRetention {
     pub max_bytes: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpTrigger {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool: Option<String>,
+    /// The tool's name for people.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -415,6 +422,13 @@ pub struct McpTrigger {
     /// charge) for as long as the journal keeps it. A tool that moves money sets it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub idempotent: bool,
+    /// What a client may tell the person before the call.
+    #[serde(default, skip_serializing_if = "crate::mcp::ToolAnnotations::is_empty")]
+    pub annotations: crate::mcp::ToolAnnotations,
+    /// The arguments' schema, shown to the agent as written: arguments it refuses never start a
+    /// run, and its `default`s fill what the call left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<JsonSchema>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -431,7 +445,7 @@ pub struct Trigger {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<crate::ChannelTrigger>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub mcp: Option<McpTrigger>,
+    pub mcp: Option<Box<McpTrigger>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

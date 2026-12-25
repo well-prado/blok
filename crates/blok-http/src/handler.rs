@@ -11,8 +11,8 @@ use blok_domain::error::{
     CODE_WORKER_LOST,
 };
 use blok_domain::{
-    AuthMode, AuthPolicy, BlokError, ErrorBody, ErrorCause, HttpCors, HttpFrames, HttpLines,
-    HttpLive, HttpMethod, HttpStream, HttpTrigger, JsonSchema, PageProps, Principal,
+    AuthMode, AuthPolicy, BlokError, ErrorBody, ErrorCause, ErrorFacts, HttpCors, HttpFrames,
+    HttpLines, HttpLive, HttpMethod, HttpStream, HttpTrigger, JsonSchema, PageProps, Principal,
     SignatureConfig, Workflow,
 };
 use blok_engine::{CallOptions, Clock, Engine, Logger, NoopLogger, RunJournal, SystemClock};
@@ -138,6 +138,8 @@ pub struct HttpBinding {
     pub frames: Option<HttpFrames>,
     /// The longest body the route takes (`"maxBodyBytes"`), when the trigger says.
     pub max_body_bytes: Option<u64>,
+    /// Whether a request without a body is refused (`"requireBody"`).
+    pub require_body: bool,
     /// The shape of the route's errors on the wire (`"errorBody"`, BLOK-276).
     pub error_body: Option<ErrorBody>,
     /// Answers as its channels speak (`"live"` on the trigger, ADR 0064).
@@ -334,6 +336,7 @@ pub fn http_binding(
         lines: http.lines.clone(),
         frames: http.frames.clone(),
         max_body_bytes: http.max_body_bytes,
+        require_body: http.require_body,
         error_body: http.error_body.clone(),
         live: http.live.clone(),
         stream: http.stream.clone(),
@@ -447,7 +450,12 @@ pub async fn answer(
     if options.log_refusals && ans.status >= 400 {
         log_refusal(binding, &ans, seen.caller.get(), options.log.as_ref());
     }
-    finish_counted(binding, &request.headers, ans, seen.counted.get())
+    finish_counted(
+        binding,
+        &request.headers,
+        ans,
+        Asked::of(options, seen.counted.get()),
+    )
 }
 
 /// What the guards learned of a request, for its answer and its log line.
@@ -459,25 +467,49 @@ struct Seen {
     counted: OnceLock<Counted>,
 }
 
+/// What the shape of an error says of the request that got it.
+#[derive(Clone, Copy)]
+pub(crate) struct Asked<'a> {
+    pub(crate) url: Option<&'a str>,
+    pub(crate) now_ms: u64,
+    pub(crate) counted: Option<&'a Counted>,
+}
+
+impl<'a> Asked<'a> {
+    pub(crate) fn of(options: &'a AnswerOptions, counted: Option<&'a Counted>) -> Self {
+        Self {
+            url: options.url.as_deref(),
+            now_ms: options.clock.now_ms(),
+            counted,
+        }
+    }
+}
+
 /// `ans` as it leaves the route: an error in the route's own shape, readable by the pages `cors`
-/// lets in. An adapter that refuses a request before [`answer`] sends its refusal through here.
+/// lets in. An adapter that refuses a request for `url` before [`answer`] sends its refusal through here.
 #[must_use]
 pub fn finish(
     binding: &HttpBinding,
     headers: &BTreeMap<String, HeaderValue>,
     ans: HttpAnswer,
+    (url, now_ms): (Option<&str>, u64),
 ) -> HttpAnswer {
-    finish_counted(binding, headers, ans, None)
+    let asked = Asked {
+        url,
+        now_ms,
+        counted: None,
+    };
+    finish_counted(binding, headers, ans, asked)
 }
 
 fn finish_counted(
     binding: &HttpBinding,
     headers: &BTreeMap<String, HeaderValue>,
     ans: HttpAnswer,
-    counted: Option<&Counted>,
+    asked: Asked<'_>,
 ) -> HttpAnswer {
-    let mut ans = shape_error(binding, ans, counted);
-    if let Some(counted) = counted {
+    let mut ans = shape_error(binding, ans, asked);
+    if let Some(counted) = asked.counted {
         counted.stamp(&mut ans);
     }
     if let Some(cors) = &binding.cors {
@@ -489,23 +521,15 @@ fn finish_counted(
 /// `ans` as the route's `errorBody` writes it, when it is an error of the host's; the workflow's own
 /// answer, a page and a redirect stay as they are.
 #[must_use]
-pub(crate) fn shape_error(
-    binding: &HttpBinding,
-    ans: HttpAnswer,
-    counted: Option<&Counted>,
-) -> HttpAnswer {
+pub(crate) fn shape_error(binding: &HttpBinding, ans: HttpAnswer, asked: Asked<'_>) -> HttpAnswer {
     match &binding.error_body {
-        Some(shape) => reshape(shape, ans, counted),
+        Some(shape) => reshape(shape, ans, asked),
         None => ans,
     }
 }
 
 /// `ans` as `shape` writes it, when it is an error of the host's.
-pub(crate) fn reshape(
-    shape: &ErrorBody,
-    mut ans: HttpAnswer,
-    counted: Option<&Counted>,
-) -> HttpAnswer {
+pub(crate) fn reshape(shape: &ErrorBody, mut ans: HttpAnswer, asked: Asked<'_>) -> HttpAnswer {
     if ans.status < 400 || ans.from_app || ans.raw_body.is_some() || !ans.body["error"].is_string()
     {
         return ans;
@@ -515,18 +539,21 @@ pub(crate) fn reshape(
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case("retry-after"))
         .map(|(_, value)| value.as_str());
-    let general = ans.body["error"].as_str().unwrap_or_default();
-    let kind = shape.content_type(general, ans.cause.as_deref());
-    (ans.status, ans.body) = shape.render(
-        ans.status,
-        &ans.body,
-        ans.cause.as_deref(),
+    let facts = ErrorFacts {
+        cause: ans.cause.as_deref(),
         retry_after,
-        counted.map(|c| &c.allowance),
-    );
-    if let Some(kind) = kind {
-        ans.headers
-            .push(("content-type".to_owned(), kind.to_owned()));
+        allowance: asked.counted.map(|c| &c.allowance),
+        url: asked.url,
+        now_ms: asked.now_ms,
+    };
+    let out = shape.render(ans.status, &ans.body, facts);
+    (ans.status, ans.body) = (out.status, out.body);
+    let kind = out
+        .content_type
+        .map(|kind| ("content-type".to_owned(), kind));
+    for (name, value) in out.headers.into_iter().chain(kind) {
+        ans.headers.retain(|(n, _)| !n.eq_ignore_ascii_case(&name));
+        ans.headers.push((name, value));
     }
     ans
 }
@@ -627,6 +654,7 @@ async fn answer_verified(
     }
     let checked = match check_raw_body(binding, options).and_then(|()| {
         let q = check_query(binding, request)?;
+        check_body_sent(binding, request, options)?;
         let body = check_body(binding, q.as_ref().unwrap_or(request))
             .map_err(|refused| not_json(refused, request, options))?;
         Ok(body.or(q))
@@ -1205,6 +1233,26 @@ fn check_content_type(
     ))
 }
 
+/// A request with no body, or whose body is `null`, on a route with `requireBody`.
+fn check_body_sent(
+    binding: &HttpBinding,
+    request: &HttpRequest,
+    options: &AnswerOptions,
+) -> Result<(), HttpAnswer> {
+    let none = request.body.is_null() || options.raw.as_ref().is_some_and(Vec::is_empty);
+    if !(binding.require_body && none) {
+        return Ok(());
+    }
+    let message = "The request has no body.";
+    Err(HttpAnswer {
+        cause: Some(Box::new(ErrorCause {
+            code: "body_required".to_owned(),
+            message: message.to_owned(),
+        })),
+        ..refusal(422, CODE_INVALID_REQUEST, message)
+    })
+}
+
 /// The request with its body checked against the route's `body` schema (a form's text typed, its
 /// defaults filled in). JSON is checked as it came: in a form an empty input is no value, in an API
 /// `""` for a number is a mistake, and dropping it could turn "this amount" into "all of it"; a body it refuses answers 422 with each field's problem in `fields`.
@@ -1223,26 +1271,29 @@ fn check_body(
     if binding.accept.is_none() && inertia::from_form(request) {
         blok_domain::coerce_form_fields(&mut body, schema);
     }
-    match blok_domain::validate_fields(schema, body) {
+    match check_fields(schema, body) {
         Ok(body) => Ok(Some(HttpRequest {
             body,
             ..request.clone()
         })),
-        Err(problems) => {
-            let fields: Map<String, Value> = problems
-                .iter()
-                .map(|(path, msg)| (path.clone(), json!(field_message(path, msg))))
-                .collect();
-            let all: Vec<String> = problems
-                .iter()
-                .map(|(path, msg)| field_message(path, msg))
-                .collect();
-            Err(HttpAnswer::json(
-                422,
-                json!({ "error": CODE_INVALID_REQUEST, "message": all.join(" "), "fields": fields }),
-            ))
-        }
+        Err(refusal) => Err(HttpAnswer::json(422, refusal)),
     }
+}
+
+/// `body` as `schema` takes it, its defaults filled in; else the `invalid_request` that says what
+/// is wrong with each field.
+pub fn check_fields(schema: &JsonSchema, body: Value) -> Result<Value, Value> {
+    blok_domain::validate_fields(schema, body).map_err(|problems| {
+        let fields: Map<String, Value> = problems
+            .iter()
+            .map(|(path, msg)| (path.clone(), json!(field_message(path, msg))))
+            .collect();
+        let all: Vec<String> = problems
+            .iter()
+            .map(|(path, msg)| field_message(path, msg))
+            .collect();
+        json!({ "error": CODE_INVALID_REQUEST, "message": all.join(" "), "fields": fields })
+    })
 }
 
 /// `refused`, a body its route's schema did not take, with its cause when the body was sent as JSON
@@ -1523,6 +1574,7 @@ mod tests {
             lines: None,
             frames: None,
             max_body_bytes: None,
+            require_body: false,
             error_body: None,
             cors: None,
             live: None,

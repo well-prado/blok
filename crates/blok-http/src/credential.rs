@@ -27,7 +27,7 @@ pub fn header_credential<'a>(policy: &AuthPolicy, request: &'a HttpRequest) -> O
 }
 
 /// What the request signs in with: `auth.header`, or its Bearer token.
-pub(crate) fn credential_of<'a>(policy: &AuthPolicy, request: &'a HttpRequest) -> Option<&'a str> {
+pub fn credential_of<'a>(policy: &AuthPolicy, request: &'a HttpRequest) -> Option<&'a str> {
     header_credential(policy, request).or_else(|| bearer_token(request))
 }
 

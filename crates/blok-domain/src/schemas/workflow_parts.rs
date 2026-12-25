@@ -44,6 +44,7 @@ pub(crate) fn http_trigger_props() -> Value {
         "lines": lines(),
         "frames": frames(),
         "maxBodyBytes": { "type": "integer", "minimum": 1, "description": "A longer body answers 413 payload_too_large (10 MiB when absent, which is also the most a route without lines may take; no limit with lines; the messages of frames count one by one, by maxFrameBytes)." },
+        "requireBody": boolean("A request with no body, or whose body is the JSON null, answers 422 invalid_request (errorBody.codes may name it body_required). Without it both are read as {}, which a body schema with no required field takes."),
         "live": live(),
         "stream": closed("Sends the pieces its steps' nodes write while they work, as they come (ADR 0071): each step with a stream says what goes out. Then the result, { events: [{ data, id?, event? }] }, ends it. An error before the first piece is an ordinary answer; after it, an event named error.", json!({
             "as": { "enum": ["sse", "ndjson"], "description": "sse (text/event-stream, when absent) or ndjson (each event's data on a line)." }
@@ -121,18 +122,21 @@ pub(crate) fn cors_props() -> Value {
 
 /// The properties of an `errorBody`, on a route or under a prefix in blok.json.
 pub(crate) fn error_body_props() -> Value {
-    let body = "Any JSON, with ${code}, ${message}, ${status}, ${fields} (the body schema's problems by field), ${retryAfter} (seconds) and, where a limit of blok.json rateLimits counted, ${limit}, ${remaining} and ${reset} (unix ms); a field whose name has no value is left out. { \"error\": \"${message}\" }";
+    let body = "Any JSON, with ${code}, ${message}, ${status}, ${fields} (the body schema's problems by field), ${problems} (the same as a list of sentences), ${path} (as it was asked for, with its query), ${timestamp} (ISO 8601), ${retryAfter} (seconds) and, where a limit of blok.json rateLimits counted, ${limit}, ${remaining} and ${reset} (unix ms); a field whose name has no value is left out. { \"error\": \"${message}\" }";
+    let headers = "Header name to a template as body has ({ \"x-should-retry\": \"false\" }); one that renders to nothing sends no header. They go";
     let kind = "The error's content type instead of application/json (application/problem+json).";
     json!({
         "body": { "description": body },
         "contentType": string(kind),
+        "headers": map_of(json!({ "type": "string" }), &format!("{headers} on every error.")),
         "codes": map_of(
             closed("What is different for this error code.", json!({
                 "body": { "description": body },
                 "contentType": string(kind),
+                "headers": map_of(json!({ "type": "string" }), &format!("{headers} on this error, over those of every error.")),
                 "status": { "type": "integer", "minimum": 400, "maximum": 599, "description": "The status it answers with." }
             }), &[]),
-            "An error code (invalid_request, unauthenticated, rate_limited, one of your own) to its own body or status. Two more precise ones come first: invalid_json (a body that is not JSON, else invalid_request) and the code of the error your auth.verify node refused the credential with (else unauthenticated), whose message ${message} then is.",
+            "An error code (invalid_request, unauthenticated, rate_limited, one of your own) to its own body, status or headers. More precise ones come first: invalid_json (a body that is not JSON, else invalid_request), body_required (none sent to a route with requireBody, else invalid_request) and the code of the error your auth.verify node refused the credential with (else unauthenticated), whose message ${message} then is.",
         )
     })
 }
@@ -165,7 +169,7 @@ pub(crate) fn auth() -> Value {
                 "headers": { "type": "array", "items": { "type": "string" }, "description": "Request headers the node gets beside the credential, as { credential, headers }, by lowercase name; one the request does not carry is absent." },
                 "ip": boolean("The node also gets the caller's address, as { credential, ip }: the one ${request.ip} reads. When the host cannot tell it, the call answers 503 instead of asking the node without it.")
             }), &["node"])], "description": "A node that checks the app's own credentials (API keys): called with { credential }, the request's Bearer token, when the host's sign-in does not know it. Its output { subject, tenantId?, roles?, scopes?, claims? } is ${auth}, and rateLimit and idempotency count by that subject (for blok.json rateLimits it may add rateLimit: { key?, name? }: whose allowance is spent, and which limit); an error it declares answers 401 before any run. Its effects may only read (db.read, db.touch, kv.read, http.read, network.read). One that reads a secret is { \"node\": \"keys/verify@1\", \"connect\": { \"key\": \"signing\" } }. When the caller is known only with more of the request (the project it names in a header), add \"headers\": [\"x-project\"]. errorBody gives an error of the node a status of its own." },
-            "header": string("The request header auth.verify's credential comes in (x-api-key), for clients that send no Authorization. A request that carries it signs in by it alone; one without it signs in as usual. No run, log or Studio page shows its value."),
+            "header": string("The request header auth.verify's credential comes in (x-api-key), for clients that send no Authorization. A request that carries it signs in by it alone; one without it signs in as usual. \"authorization\" gives the node the whole of it, scheme included, for a client that writes ApiKey <key>. No run, log or Studio page shows its value."),
             "access": string("The rule of blok.json access the caller must pass (ADR 0060). It runs as the workflow's first step, before anything else, and its output reads as ${access.<field>}. In a project with access rules every http route and MCP tool names one.")
         }),
         &[],
@@ -189,10 +193,18 @@ pub(crate) fn rate_limit() -> Value {
 /// `trigger.mcp`: the workflow as a tool on `POST /mcp`.
 pub(crate) fn mcp_trigger() -> Value {
     closed(
-        "Serves the workflow as a tool for agents on POST /mcp; the tool's arguments are ${request.body.*}.",
+        "Serves the workflow as a tool for agents on POST /mcp; the tool's arguments are ${request.body.*}. It answers the JSON of result, or a text of its own with { \"$http\": { \"rawText\": \"..\", \"status\": 404 } }, where a status of 400 or more marks the answer as an error.",
         json!({
             "tool": string("The tool's name (the workflow file's name with _ for - when absent)."),
+            "title": string("The tool's name for people."),
             "description": string("What the tool does, for the agent (the workflow's description when absent)."),
+            "annotations": closed("Hints a client shows the person or uses to decide when to ask them. They guard nothing: auth and access do.", json!({
+                "readOnlyHint": boolean("It changes nothing."),
+                "destructiveHint": boolean("What it changes may be lost (a delete, an overwrite)."),
+                "idempotentHint": boolean("The same call twice does nothing more."),
+                "openWorldHint": boolean("It reaches the outside world (the web, another service).")
+            }), &[]),
+            "body": user_schema("The arguments' schema, which the agent sees as written; without it, one is made of what the steps read. Arguments it refuses are answered as a tool error that names each field, with no run, and its defaults fill what the call left out. A workflow with an http trigger too declares it there."),
             "auth": auth(),
             "rateLimit": rate_limit(),
             "idempotent": boolean("The same caller with the same arguments gets the same run (its answer, never a second charge). A tool that moves money sets it.")

@@ -71,7 +71,8 @@ async fn run_args(
     let mut full = vec!["blokctl"];
     full.extend_from_slice(args);
     let cli = Cli::parse_from(full);
-    execute_cli(cli, dir, probe).await
+    // Boxed: the futures of a long test, kept in its own, leave clap no room on a 2 MiB stack.
+    Box::pin(execute_cli(cli, dir, probe)).await
 }
 
 #[tokio::test]

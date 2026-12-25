@@ -64,6 +64,7 @@ fn serve(dir: &Path, port: u16) -> Child {
         ])
         .env("BLOK_JWT_SECRET", "edge-test-secret-0123456789abcdef")
         .env("BLOK_ORIGIN_SECRET", "the-edge-secret")
+        .env("BLOK_DEPLOY_ID", "dep_7")
         .env_remove("DATABASE_URL")
         .stdout(Stdio::null())
         .stderr(std::fs::File::create(dir.join("serve.log")).unwrap())
@@ -105,6 +106,11 @@ async fn the_edge_behind_a_proxy_takes_serves_port_and_drains_before_the_app() {
     // The edge calls the app from loopback, which must not pass for a local caller.
     let refused = get("/slow").send().await.unwrap();
     assert_eq!(refused.status(), 403, "{}", log());
+    // Every answer names the deploy that gave it, the probe of a load balancer too (BLOK-357).
+    for path in ["/health", "/ready", "/slow", "/no"] {
+        let named = get(path).send().await.unwrap();
+        assert_eq!(named.headers()["x-blok-deploy"], "dep_7", "{path}");
+    }
 
     let request = get("/slow")
         .header("x-blok-origin", "the-edge-secret")

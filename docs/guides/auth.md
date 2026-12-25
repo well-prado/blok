@@ -176,6 +176,8 @@ A program that calls your app has a key, not a session. Write a node that looks 
   workflow. An error it declares answers 401, and nothing runs.
 - `header` is the header the key comes in. A request that carries it signs in by it alone, even beside a session. Without
   `header`, and on a request that does not carry it, the key is the Bearer token.
+- For a client that writes a scheme of its own, such as `Authorization: ApiKey <key>`, set `"header": "authorization"`: the
+  node gets the whole header, scheme included (`Bearer <token>` too).
 - BLOK hides that header's value from logs, Studio and stored runs. A step that reads it after a retry or a `wait` gets
   `"[REDACTED]"`.
 - When the key says who calls and a header says for which project, name that header too:
@@ -188,6 +190,7 @@ A program that calls your app has a key, not a session. Write a node that looks 
   [limits of blok.json](request-limits.md).
 - An error of the node answers another status when the route's `errorBody` says so:
   `"errorBody": { "codes": { "project_required": { "status": 400 }, "project_not_found": { "status": 404 } } }`.
+  A code may answer with `"headers"` of its own there, such as `{ "x-should-retry": "false" }`.
 
 ## Tokens in development and production
 

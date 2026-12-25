@@ -276,7 +276,7 @@ fn nodes_outside_steps(
     let mut nodes: BTreeSet<String> = realtime.authorize.into_values().collect();
     let sockets = realtime.socketio.map(|io| io.namespaces);
     for namespace in sockets.into_iter().flat_map(BTreeMap::into_values) {
-        nodes.insert(namespace.connect);
+        nodes.insert(namespace.connect.id().to_owned());
         nodes.extend(namespace.on.into_values());
     }
     for trigger in workflows.iter().filter_map(|(_, wf)| wf.trigger.as_ref()) {

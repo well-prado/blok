@@ -120,9 +120,26 @@ fn manifest_checks() -> Value {
         ), "Calls all replicas together may make with a connection, by the name steps bind it with: { \"asaas\": { \"limit\": 25000, \"per\": \"12h\" } }. A call over it is not made: the step fails with the retryable rate_limited (503 over http)."),
         "rateLimits": map_of(rate_limit(), "Limits by name, each spent by every route under its paths (ADR 0070): { \"api\": { \"paths\": [\"/api/*\"], \"limit\": 750, \"refill\": 250, \"per\": \"10s\", \"headers\": \"x-ratelimit\" } }. Where several take a path, the one that names it most closely counts; a route with a rateLimit of its own keeps only that one. A caller counts by its subject, by the key its auth.verify node gives (rateLimit: { key?, name? } beside subject; name picks another limit), by its hash when the credential is refused, or by address when it is anonymous."),
         "access": map_of(access_rule(), "Who may use a route, by name (ADR 0060): { \"project\": { \"node\": \"teams/access@1\", \"inputs\": { \"userId\": \"${auth.subject}\" } }, \"own\": { \"open\": \"Reads only the caller's own rows.\" } }. A route picks one in auth.access; with any rule here, a route that names none does not load."),
+        "mcp": mcp(),
         "realtime": realtime(),
         "edge": super::edge::project_edge()
     })
+}
+
+fn mcp() -> Value {
+    closed(
+        "The server of the workflows with an mcp trigger, on POST /mcp. Its texts may read ${env.NAME}.",
+        json!({
+            "enabled": { "anyOf": [{ "type": "boolean" }, { "type": "string", "pattern": "^\\$\\{env\\.[A-Za-z0-9_]+\\}$" }], "description": "false answers 404 on /mcp, true serves it even without a tool, \"${env.NAME}\" reads the choice at start (true or 1 is on). When absent, /mcp answers in an app with a tool." },
+            "name": string("The server's name for clients (the project's when absent)."),
+            "title": string("Its name for people."),
+            "version": string("Its version (the project's when absent)."),
+            "instructions": string("What an agent should know before it uses any tool: the client puts it in the model's context."),
+            "auth": super::workflow_parts::auth(),
+            "resourceMetadata": string("Where a client learns how to sign in by OAuth (RFC 9728): a path of this app (/.well-known/oauth-protected-resource/mcp, a route you write) or a URL. A refused caller gets HTTP 401 with WWW-Authenticate: Bearer resource_metadata=\"..\". A path is completed with the host the request asked for, so give the whole URL behind a proxy that changes it.")
+        }),
+        &[],
+    )
 }
 
 fn rate_limit() -> Value {
@@ -177,7 +194,8 @@ fn socketio() -> Value {
     let namespace = closed(
         "One namespace.",
         json!({
-            "connect": string("The id of a node that lets a client in: called with { namespace, headers, auth } (auth: what the client gave in its auth option), it only reads, refuses with one of its errors and returns { session?, join?, expiresAt? }: session is what the event nodes get, join the channels to listen to from the start, expiresAt (unix ms) when the client is disconnected."),
+            "connect": { "anyOf": [{ "type": "string" }, closed("The node and the connections it reads its secrets from.", json!({ "node": string("The node's id."), "connect": map_of(json!({ "type": "string" }), "The node's connection handles to the project's connections, as a step's connect.") }), &["node"])], "description": "The id of a node that lets a client in: called with { namespace, headers, auth } (auth: what the client gave in its auth option), it only reads, refuses with one of its errors and returns { session?, join?, expiresAt? }: session is what the event nodes get, join the channels to listen to from the start, expiresAt (unix ms) when the client is disconnected. One that reads a secret is { \"node\": \"dev/connect@1\", \"connect\": { \"key\": \"signing\" } }." },
+            "query": { "type": "array", "items": { "type": "string" }, "description": "The parameters of the client's query option the node gets, as query: [\"token\"] for io(url, { query: { token } }); one the client leaves out is absent." },
             "headers": { "type": "array", "items": { "type": "string" }, "description": "The request headers the node gets, by name in lower case; default [\"authorization\"]." },
             "ip": boolean("The connect node also gets ip, the caller's address, as auth.verify's node does. When the host cannot tell it, the connection is closed instead of asking the node without it."),
             "channels": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "How the channels its clients may listen to begin ([\"run:\"]). /__blok/realtime closes them, as a live route's, unless realtime.authorize opens them." },

@@ -62,6 +62,7 @@ pub async fn cmd_check_with(project_dir: &Path, db: Option<&str>) -> Result<Stri
         &mut problems,
     ));
     isolation.push_str(&migration_report(project_dir, &mut problems).await);
+    isolation.push_str(&function_report(project_dir));
     isolation.push_str(&profile_report(project_dir, &loaded)?);
     if !problems.is_empty() {
         return Err(BlokError::new(
@@ -82,7 +83,7 @@ pub async fn cmd_check_with(project_dir: &Path, db: Option<&str>) -> Result<Stri
     ))
 }
 
-/// What is wrong with blok.json `observability.metrics`, `budgets`, `rateLimits` and `realtime`.
+/// What is wrong with blok.json `observability.metrics`, `budgets`, `rateLimits`, `mcp` and `realtime`.
 fn config_problems(project_dir: &Path, loaded: &crate::project::LoadedProject) -> Vec<String> {
     let Ok(project) = BlokProjectConfig::load(project_dir) else {
         return Vec::new();
@@ -99,9 +100,28 @@ fn config_problems(project_dir: &Path, loaded: &crate::project::LoadedProject) -
         &project.realtime.authorize,
         &contracts,
     ));
+    found.extend(mcp_problems(&project, &contracts));
     let sockets = project.realtime.socketio.iter();
     found.extend(sockets.flat_map(|io| socketio_problems(io, &contracts)));
     found
+}
+
+/// What is wrong with blok.json `mcp`.
+fn mcp_problems(
+    project: &BlokProjectConfig,
+    contracts: &BTreeMap<String, NodeContract>,
+) -> Vec<String> {
+    let mut found = project.mcp.problems(|name| project.exposes_env(name));
+    if let Some(verifier) = project.mcp.auth.as_ref().and_then(|a| a.verify.as_ref()) {
+        let node = &verifier.node;
+        let why = contracts.get(node).map_or_else(
+            || Some("is not a known node".to_owned()),
+            |c| blok_domain::unfit_verifier(&blok_domain::NodeShape::from(c), verifier),
+        );
+        found.extend(why.map(|why| format!("auth.verify: \"{node}\" {why}")));
+    }
+    let line = |why| format!("blok.json mcp: {why}.");
+    found.into_iter().map(line).collect()
 }
 
 /// A Socket.IO endpoint (ADR 0066) that cannot be served, or whose nodes do not fit.
@@ -118,9 +138,14 @@ fn socketio_problems(
     };
     let mut found = io.problems();
     for (name, namespace) in &io.namespaces {
-        let lets_in = |shape: &_| blok_domain::unfit_socket_connect(shape, namespace.ip);
-        if let Some(why) = why(&namespace.connect, &lets_in) {
-            let node = &namespace.connect;
+        let node = namespace.connect.id().to_owned();
+        let asked = blok_domain::SocketAsked {
+            ip: namespace.ip,
+            query: &namespace.query,
+            bound: &namespace.connect.connections(),
+        };
+        let lets_in = |shape: &_| blok_domain::unfit_socket_connect(shape, &asked);
+        if let Some(why) = why(&node, &lets_in) {
             found.push(format!("namespace \"{name}\" connect: \"{node}\" {why}"));
         }
         for (event, node) in &namespace.on {
@@ -304,6 +329,17 @@ async fn migration_report(project_dir: &Path, problems: &mut Vec<String>) -> Str
         let _ = writeln!(out, "  warning: {line}");
     }
     out
+}
+
+/// Functions Postgres plans again on every call: a matter of speed, so never an error.
+fn function_report(project_dir: &Path) -> String {
+    let verify = BlokProjectConfig::load(project_dir)
+        .ok()
+        .and_then(|p| p.verify);
+    if verify == Some(IsolationMode::Off) {
+        return String::new();
+    }
+    crate::commands::sql_function_lint::report(project_dir)
 }
 
 /// Proved nodes (ADR 0043) whose receipt in blok.lock is missing or stale, as warnings.

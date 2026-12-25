@@ -16,8 +16,8 @@ use serde_json::{Map, Value, json};
 use tokio::time::{Instant, sleep_until, timeout_at};
 
 use crate::handler::{
-    AnswerOptions, HttpAnswer, HttpBinding, HttpRequest, error_to_answer, failed, payload, respond,
-    shape_error, take_http_bool, unwrap_http_response,
+    AnswerOptions, Asked, HttpAnswer, HttpBinding, HttpRequest, error_to_answer, failed, payload,
+    respond, shape_error, take_http_bool, unwrap_http_response,
 };
 use crate::signature::header_first;
 
@@ -377,7 +377,11 @@ impl LiveStream {
                 Ok(bytes) => return Some(bytes),
                 Err(err) => {
                     self.done = true;
-                    let ans = shape_error(binding, error_to_answer(binding, &err, options), None);
+                    let ans = shape_error(
+                        binding,
+                        error_to_answer(binding, &err, options),
+                        Asked::of(options, None),
+                    );
                     return (!err.retryable && !err.is_retryable_by_kernel())
                         .then(|| self.failed(&ans.body));
                 }

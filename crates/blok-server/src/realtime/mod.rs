@@ -28,7 +28,7 @@ use tokio::sync::{broadcast, watch};
 pub use access::ChannelRules;
 pub use routes::{RealtimeRouterConfig, realtime_router};
 pub(crate) use socketio::{Beat, SocketIo, socketio_router};
-pub use socketio::{SocketIoConfig, SocketNamespace};
+pub use socketio::{BoundNode, ConnectNode, SocketIoConfig, SocketNamespace};
 
 const ROOM_BROADCAST_CAPACITY: usize = 256;
 

@@ -5,23 +5,43 @@ use std::collections::BTreeMap;
 use super::{NodeShape, misfit, unfit_guard};
 use crate::schema::JsonSchema;
 
-/// Why a node cannot let clients into a Socket.IO namespace (`connect`), if it cannot; `ip`: it
-/// is given the caller's address too.
-pub fn unfit_socket_connect(shape: &NodeShape, ip: bool) -> Option<String> {
-    let mut given = BTreeMap::from([
-        ("namespace", JsonSchema::kind("string")),
-        ("headers", JsonSchema::kind("object")),
-        ("auth", JsonSchema::any()),
-    ]);
-    if ip {
-        given.insert("ip", JsonSchema::kind("string"));
-    }
+/// What a namespace gives its `connect` node beside `{ namespace, headers, auth }`.
+#[derive(Debug)]
+pub struct SocketAsked<'a> {
+    /// The caller's address, as `ip`.
+    pub ip: bool,
+    /// The parameters of the client's `query` option, as `query`; a client may leave any out.
+    pub query: &'a [String],
+    /// The node's connections, bound as a step's `connect` binds them.
+    pub bound: &'a BTreeMap<String, String>,
+}
+
+/// Why a node cannot let clients into a Socket.IO namespace (`connect`), if it cannot.
+pub fn unfit_socket_connect(shape: &NodeShape, asked: &SocketAsked<'_>) -> Option<String> {
     let answers = [
         ("session", None),
         ("join", Some("array")),
         ("expiresAt", Some("integer")),
     ];
-    unfit(shape, given, &answers)
+    // A client may give none of the parameters, or all: the input must take both.
+    [Vec::new(), asked.query.to_vec()]
+        .into_iter()
+        .find_map(|carried| {
+            let mut given = BTreeMap::from([
+                ("namespace", JsonSchema::kind("string")),
+                ("headers", JsonSchema::kind("object")),
+                ("auth", JsonSchema::any()),
+            ]);
+            if asked.ip {
+                given.insert("ip", JsonSchema::kind("string"));
+            }
+            if !asked.query.is_empty() {
+                let text = |name: &String| (name.clone(), JsonSchema::kind("string"));
+                let named = asked.query.iter().map(text).collect();
+                given.insert("query", JsonSchema::object(named, carried).closed());
+            }
+            unfit(shape, given, &answers, asked.bound)
+        })
 }
 
 /// Why a node cannot answer an event of a Socket.IO client (`on`), if it cannot.
@@ -37,7 +57,7 @@ pub fn unfit_socket_event(shape: &NodeShape) -> Option<String> {
         ("leave", Some("array")),
         ("ack", None),
     ];
-    unfit(shape, given.into(), &answers)
+    unfit(shape, given.into(), &answers, &BTreeMap::new())
 }
 
 /// `answers`: what the host reads of the output, each with the type it must have, if any.
@@ -45,6 +65,7 @@ fn unfit(
     shape: &NodeShape,
     given: BTreeMap<&str, JsonSchema>,
     answers: &[(&str, Option<&str>)],
+    bound: &BTreeMap<String, String>,
 ) -> Option<String> {
     let names: Vec<String> = given.keys().map(ToString::to_string).collect();
     let listed = names.join(", ");
@@ -55,7 +76,7 @@ fn unfit(
             "is called with {{ {listed} }}, and its input does not take that: {why}"
         ));
     }
-    unfit_answer(shape, answers).or_else(|| unfit_guard(shape, &BTreeMap::new(), "a socket node"))
+    unfit_answer(shape, answers).or_else(|| unfit_guard(shape, bound, "a socket node"))
 }
 
 fn unfit_answer(shape: &NodeShape, answers: &[(&str, Option<&str>)]) -> Option<String> {
@@ -94,6 +115,35 @@ mod tests {
         NodeShape::from(&contract)
     }
 
+    const fn asked(ip: bool, query: &[String]) -> SocketAsked<'_> {
+        const NONE: &BTreeMap<String, String> = &BTreeMap::new();
+        SocketAsked {
+            ip,
+            query,
+            bound: NONE,
+        }
+    }
+
+    /// A node that checks a signed token reads its key from a connection, once it is bound.
+    #[test]
+    fn a_connect_node_may_read_a_secret_the_namespace_binds() {
+        let contract: NodeContract = serde_json::from_value(json!({
+            "id": "dev/x@1", "input": { "type": "object" }, "output": { "type": "object", "properties": {} },
+            "connections": { "key": { "provider": "secret", "fields": ["value"] } }
+        }))
+        .unwrap();
+        let shape = NodeShape::from(&contract);
+        let why = unfit_socket_connect(&shape, &asked(false, &[])).unwrap();
+        assert!(why.contains("needs the connection \"key\""), "{why}");
+        let bound = BTreeMap::from([("key".to_owned(), "signing".to_owned())]);
+        let with = SocketAsked {
+            ip: false,
+            query: &[],
+            bound: &bound,
+        };
+        assert_eq!(unfit_socket_connect(&shape, &with), None);
+    }
+
     #[test]
     fn a_socket_node_takes_what_the_host_sends_and_only_reads() {
         let any = json!({ "type": "object" });
@@ -101,16 +151,23 @@ mod tests {
         let output = json!({ "type": "object", "additionalProperties": false, "properties": {
             "session": { "type": "object" }, "join": { "type": ["array", "null"] }, "expiresAt": { "type": "integer" } } });
         assert_eq!(
-            unfit_socket_connect(&shape(&any, &output, &read), false),
+            unfit_socket_connect(&shape(&any, &output, &read), &asked(false, &[])),
             None
         );
+        let query = json!({ "type": "object", "properties": { "query": { "type": "object",
+            "additionalProperties": false, "properties": { "token": { "type": "string" } } } } });
+        let token = ["token".to_owned()];
+        let by_query = shape(&query, &output, &read);
+        assert_eq!(unfit_socket_connect(&by_query, &asked(false, &token)), None);
+        let other = ["session".to_owned()];
+        assert!(unfit_socket_connect(&by_query, &asked(false, &other)).is_some());
         let by_ip = json!({ "type": "object", "required": ["ip"], "properties": { "ip": { "type": "string" } } });
         assert_eq!(
-            unfit_socket_connect(&shape(&by_ip, &output, &read), true),
+            unfit_socket_connect(&shape(&by_ip, &output, &read), &asked(true, &[])),
             None
         );
         // Each broken in one place.
-        let why = |s: NodeShape| unfit_socket_connect(&s, false).unwrap();
+        let why = |s: NodeShape| unfit_socket_connect(&s, &asked(false, &[])).unwrap();
         assert!(why(shape(&by_ip, &output, &read)).contains("has no \"ip\""));
         let picky = json!({ "type": "object", "required": ["token"], "properties": { "token": { "type": "string" } } });
         assert!(why(shape(&picky, &output, &read)).contains("has no \"token\""));
