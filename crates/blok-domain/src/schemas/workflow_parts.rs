@@ -118,12 +118,15 @@ pub(crate) fn cors_props() -> Value {
 
 /// The properties of an `errorBody`, on a route or under a prefix in blok.json.
 pub(crate) fn error_body_props() -> Value {
-    let body = "Any JSON, with ${code}, ${message}, ${status}, ${fields} (the body schema's problems by field) and ${retryAfter} (seconds); a field whose name has no value is left out. { \"error\": \"${message}\" }";
+    let body = "Any JSON, with ${code}, ${message}, ${status}, ${fields} (the body schema's problems by field), ${retryAfter} (seconds) and, where a limit of blok.json rateLimits counted, ${limit}, ${remaining} and ${reset} (unix ms); a field whose name has no value is left out. { \"error\": \"${message}\" }";
+    let kind = "The error's content type instead of application/json (application/problem+json).";
     json!({
         "body": { "description": body },
+        "contentType": string(kind),
         "codes": map_of(
             closed("What is different for this error code.", json!({
                 "body": { "description": body },
+                "contentType": string(kind),
                 "status": { "type": "integer", "minimum": 400, "maximum": 599, "description": "The status it answers with." }
             }), &[]),
             "An error code (invalid_request, unauthenticated, rate_limited, one of your own) to its own body or status. Two more precise ones come first: invalid_json (a body that is not JSON, else invalid_request) and the code of the error your auth.verify node refused the credential with (else unauthenticated), whose message ${message} then is.",
@@ -157,7 +160,7 @@ pub(crate) fn auth() -> Value {
                 "node": string("The node's id."),
                 "connect": map_of(json!({ "type": "string" }), "The node's connection handles to the project's connections, as a step's connect."),
                 "headers": { "type": "array", "items": { "type": "string" }, "description": "Request headers the node gets beside the credential, as { credential, headers }, by lowercase name; one the request does not carry is absent." }
-            }), &["node"])], "description": "A node that checks the app's own credentials (API keys): called with { credential }, the request's Bearer token, when the host's sign-in does not know it. Its output { subject, tenantId?, roles?, scopes?, claims? } is ${auth}, and rateLimit and idempotency count by that subject; an error it declares answers 401 before any run. Its effects may only read (db.read, db.touch, kv.read, http.read, network.read). One that reads a secret is { \"node\": \"keys/verify@1\", \"connect\": { \"key\": \"signing\" } }. When the caller is known only with more of the request (the project it names in a header), add \"headers\": [\"x-project\"]. errorBody gives an error of the node a status of its own." },
+            }), &["node"])], "description": "A node that checks the app's own credentials (API keys): called with { credential }, the request's Bearer token, when the host's sign-in does not know it. Its output { subject, tenantId?, roles?, scopes?, claims? } is ${auth}, and rateLimit and idempotency count by that subject (for blok.json rateLimits it may add rateLimit: { key?, name? }: whose allowance is spent, and which limit); an error it declares answers 401 before any run. Its effects may only read (db.read, db.touch, kv.read, http.read, network.read). One that reads a secret is { \"node\": \"keys/verify@1\", \"connect\": { \"key\": \"signing\" } }. When the caller is known only with more of the request (the project it names in a header), add \"headers\": [\"x-project\"]. errorBody gives an error of the node a status of its own." },
             "header": string("The request header auth.verify's credential comes in (x-api-key), for clients that send no Authorization. A request that carries it signs in by it alone; one without it signs in as usual. No run, log or Studio page shows its value."),
             "access": string("The rule of blok.json access the caller must pass (ADR 0060). It runs as the workflow's first step, before anything else, and its output reads as ${access.<field>}. In a project with access rules every http route and MCP tool names one.")
         }),

@@ -82,8 +82,14 @@ async fn counts_and_limits(engine: &Arc<Engine>, tag: &str) {
     let values: BTreeSet<i64> = outs.iter().map(|o| o["value"].as_i64().unwrap()).collect();
     assert_eq!(values, (1..=40).collect(), "every increment counted once");
 
-    for mode in ["fixed", "sliding"] {
-        let check = json!({ "key": format!("{tag}:{mode}"), "limit": 10, "windowMs": 3_600_000, "mode": mode });
+    for (mode, how) in [
+        ("mode", json!("fixed")),
+        ("mode", json!("sliding")),
+        ("refill", json!(3)),
+    ] {
+        let mut check =
+            json!({ "key": format!("{tag}:{how}"), "limit": 10, "windowMs": 3_600_000 });
+        check[mode] = how;
         let outs = at_once(engine, "limit/check@1", check.clone(), 30).await;
         assert_eq!(count(&outs, "allowed"), 10, "{mode}: {outs:?}");
         let refused = outs.iter().find(|o| o["allowed"] == json!(false)).unwrap();

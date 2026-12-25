@@ -2,12 +2,13 @@
 //! per address, antifraud velocity). Each allowed call counts `cost`; a refused one counts
 //! nothing. `fixed` counts per window aligned to 1970; `sliding` (the default) also counts the
 //! previous window, weighted by how much of it still overlaps the last `windowMs`, so a burst at
-//! a window's edge cannot pass twice the limit. Answers `{allowed, remaining, resetAt,
+//! a window's edge cannot pass twice the limit. With `refill`, `limit` calls may pass at once and
+//! `refill` of them come back every `windowMs`, all together. Answers `{allowed, remaining, resetAt,
 //! retryAfterMs}`; a route answers 429 with `"if": "${limit.allowed} == false"`.
 
 use std::sync::Arc;
 
-use blok_domain::{BlokError, NodeContract};
+use blok_domain::{BlokError, Bucket, NodeContract, Refill};
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
 
@@ -37,19 +38,47 @@ const HIT: &str = "INSERT INTO blok_limits (limit_key, window_start_ms, hits, ex
 const COUNTS: &str = "SELECT window_start_ms, hits FROM blok_limits
     WHERE limit_key = $1 AND window_start_ms IN ($2, $3)";
 
-/// Input `{key, limit, windowMs, mode?, cost?}`; output `{allowed, remaining, resetAt,
+/// Counts `$2` in the bucket of `$1` while what is used, less what came back, stays within `$3`.
+/// The bucket is one row, in the window 0 no counted window has: `hits` is what is used, and
+/// `expires_at_ms` the start of the `$5` ms under way plus `$6`, the time in which all comes back,
+/// so a row past it says no more than no row.
+const TAKE: &str = "INSERT INTO blok_limits (limit_key, window_start_ms, hits, expires_at_ms)
+    VALUES ($1, 0, $2, $7 + $6)
+    ON CONFLICT (limit_key, window_start_ms) DO UPDATE SET
+        hits = excluded.hits + CASE
+            WHEN $7 >= blok_limits.expires_at_ms THEN 0
+            WHEN $7 < blok_limits.expires_at_ms - $6 THEN blok_limits.hits
+            WHEN blok_limits.hits > ($7 - blok_limits.expires_at_ms + $6) / $5 * $4
+                THEN blok_limits.hits - ($7 - blok_limits.expires_at_ms + $6) / $5 * $4
+            ELSE 0 END,
+        expires_at_ms = CASE
+            WHEN $7 < blok_limits.expires_at_ms - $6 THEN blok_limits.expires_at_ms
+            ELSE blok_limits.expires_at_ms + ($7 - blok_limits.expires_at_ms + $6) / $5 * $5 END
+    WHERE excluded.hits + CASE
+            WHEN $7 >= blok_limits.expires_at_ms THEN 0
+            WHEN $7 < blok_limits.expires_at_ms - $6 THEN blok_limits.hits
+            WHEN blok_limits.hits > ($7 - blok_limits.expires_at_ms + $6) / $5 * $4
+                THEN blok_limits.hits - ($7 - blok_limits.expires_at_ms + $6) / $5 * $4
+            ELSE 0 END <= $3
+    RETURNING hits";
+
+const BUCKET: &str = "SELECT hits, expires_at_ms FROM blok_limits
+    WHERE limit_key = $1 AND window_start_ms = 0";
+
+/// Input `{key, limit, windowMs, mode?, refill?, cost?}`; output `{allowed, remaining, resetAt,
 /// retryAfterMs}`.
 pub fn contract() -> NodeContract {
     parse(
         ID,
         json!({
-            "description": "Checks and counts a rate limit by key on the project database, in a fixed or sliding window.",
+            "description": "Checks and counts a rate limit by key on the project database, in a fixed or sliding window, or a bucket that refills in steps.",
             "input": { "type": "object", "additionalProperties": false, "required": ["key", "limit", "windowMs"],
                 "properties": {
                     "key": { "type": "string", "description": "Like \"login:${request.ip}\"." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "description": "Calls (or cost) allowed per window." },
                     "windowMs": { "type": "integer", "minimum": 1, "maximum": MAX_MS },
                     "mode": { "type": "string", "enum": ["sliding", "fixed"], "default": "sliding" },
+                    "refill": { "type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "description": "Instead of mode: limit calls may pass at once, and this many come back every windowMs, all together; at most limit." },
                     "cost": { "type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "default": 1, "description": "What this call counts; at most limit." }
                 } },
             "output": { "type": "object", "additionalProperties": false,
@@ -57,12 +86,12 @@ pub fn contract() -> NodeContract {
                 "properties": {
                     "allowed": { "type": "boolean" },
                     "remaining": { "type": "integer", "description": "What may still pass now." },
-                    "resetAt": { "type": "string", "description": "When the current window ends." },
+                    "resetAt": { "type": "string", "description": "When the current window ends, or more calls come back." },
                     "retryAfterMs": { "type": "integer", "description": "0 when allowed; else how long until a call of this cost may pass (a Retry-After)." }
                 } },
             "effects": ["db"],
             "errors": [INVALID],
-            "errorMeanings": { "invalid_input": "The key is blank or longer than 512 characters, or limit, windowMs or cost is out of range (cost above limit)." }
+            "errorMeanings": { "invalid_input": "The key is blank or longer than 512 characters, or limit, windowMs cost or refill is out of range (cost or refill above limit)." }
         }),
     )
 }
@@ -114,8 +143,16 @@ async fn check(input: &Value, ctx: &NodeContext, now: i64) -> Result<Value, Blok
     let cost = bounded(input, "cost", (1, limit), Some(1), ctx)?;
     let sliding = input.get("mode").and_then(Value::as_str) != Some("fixed");
     let db = database(ctx, ID)?;
-    let window = (limit, length, sliding);
-    let counted = count(db.as_ref(), &key, window, cost, now).await?;
+    let counted = if input.get("refill").is_some_and(|v| !v.is_null()) {
+        let refill = Refill {
+            limit,
+            refill: bounded(input, "refill", (1, limit), None, ctx)?,
+            per_ms: length,
+        };
+        take(db.as_ref(), &key, refill, cost, now).await?
+    } else {
+        count(db.as_ref(), &key, (limit, length, sliding), cost, now).await?
+    };
     Ok(json!({
         "allowed": counted.allowed,
         "remaining": counted.remaining,
@@ -180,6 +217,49 @@ pub(crate) async fn count(
             0
         } else {
             retry_after(&w, now, hits, before)
+        },
+    })
+}
+
+/// Counts `cost` calls of `key` in its bucket, unless they would pass what is left.
+async fn take(
+    db: &dyn SqlGateway,
+    key: &str,
+    of: Refill,
+    cost: i64,
+    now: i64,
+) -> Result<Counted, BlokError> {
+    // A limit that changed starts anew: the row says when it began only by its own numbers.
+    let key = json!(format!("{key}:{}/{}/{}", of.limit, of.refill, of.per_ms));
+    let whole = of.whole_ms();
+    let params = vec![
+        key.clone(),
+        json!(cost),
+        json!(of.limit),
+        json!(of.refill),
+        json!(of.per_ms),
+        json!(whole),
+        json!(now),
+    ];
+    let done = db
+        .run(&[statement(TAKE, params), statement(BUCKET, vec![key])])
+        .await?;
+    let allowed = first_row(&done, 0).is_some();
+    let row = first_row(&done, 1);
+    let read = |name: &str| row.and_then(|row| cell(row, name));
+    let bucket = Bucket {
+        used: read("hits").unwrap_or(cost),
+        since: read("expires_at_ms").map_or(now, |at| at - whole),
+    };
+    let bucket = of.settle(bucket, now);
+    Ok(Counted {
+        allowed,
+        remaining: (of.limit - bucket.used).max(0),
+        reset_at: bucket.since.saturating_add(of.per_ms),
+        retry_after_ms: if allowed {
+            0
+        } else {
+            of.wait_ms(bucket, cost, now).max(1)
         },
     })
 }

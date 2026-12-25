@@ -1,10 +1,11 @@
 //! Composition Root uniting `Engine`, `RuntimeManager`, HTTP, `OpenAPI`, MCP, and Studio API.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
-use axum::extract::{Request, State};
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -22,8 +23,8 @@ use blok_http::{
     validate_auth_bindings, validate_idempotency_bindings,
 };
 use blok_triggers::{
-    AxumHttpConfig, McpConfig, McpServer, SystemBinaryProbe, build_http_router, mcp_axum_router,
-    path_shape,
+    AxumHttpConfig, McpConfig, McpServer, SystemBinaryProbe, build_http_router, count_unrouted,
+    mcp_axum_router, path_shape,
 };
 use serde_json::json;
 
@@ -173,6 +174,7 @@ pub struct BlokServerBuilder {
     dispatch_store: Option<Arc<dyn DispatchStore>>,
     http_idempotency: Option<Arc<dyn IdempotencyKeys>>,
     inertia: Option<Arc<blok_http::Inertia>>,
+    limits: Option<Arc<blok_http::NamedLimits>>,
     metrics_registry: Option<Arc<PrometheusMetricsRegistry>>,
     realtime_hub: Arc<RealtimeHub>,
     runtime_manager: Arc<RuntimeManager>,
@@ -220,6 +222,7 @@ impl BlokServerBuilder {
             dispatch_store: None,
             http_idempotency: None,
             inertia: None,
+            limits: None,
             metrics_registry: None,
             realtime_hub: Arc::new(RealtimeHub::new()),
             runtime_manager: Arc::new(RuntimeManager::with_builtin_catalog()),
@@ -273,6 +276,12 @@ impl BlokServerBuilder {
     /// The Inertia shell and client build that routes with `response.page` render with.
     pub fn inertia(mut self, setup: blok_http::Inertia) -> Self {
         self.inertia = Some(Arc::new(setup));
+        self
+    }
+
+    /// The limits of blok.json `rateLimits`.
+    pub fn limits(mut self, limits: blok_http::NamedLimits) -> Self {
+        self.limits = Some(Arc::new(limits));
         self
     }
 
@@ -373,6 +382,7 @@ impl BlokServerBuilder {
             idempotency: self.http_idempotency.clone(),
             runs: self.journal.clone(),
             inertia: self.inertia.clone(),
+            limits: self.limits.clone(),
             live: Some(self.realtime_hub.live_host()),
         }
     }
@@ -419,6 +429,11 @@ impl BlokServerBuilder {
 
         let public_dir = self.public_dir.clone();
         let pages = self.inertia.clone();
+        let limits = self.limits.clone().map(|limits| Unrouted {
+            limits,
+            engine: Arc::clone(&self.engine),
+            clock: Arc::clone(&self.clock),
+        });
         let cors_origins = self.cors_origins.clone();
         let realtime_hub = Arc::clone(&self.realtime_hub);
 
@@ -443,7 +458,7 @@ impl BlokServerBuilder {
             router = router.merge(studio_router(self.into_studio_state()));
         }
 
-        router = attach_public_and_cors(router, public_dir, pages, cors_origins);
+        router = attach_public_and_cors(router, public_dir, pages, limits, cors_origins);
 
         Ok(BlokServer {
             router: with_edge(router, edge),
@@ -839,19 +854,37 @@ fn with_security_headers(router: Router, on: bool) -> Router {
     }
 }
 
+/// What counts the requests to paths nothing answers (blok.json `rateLimits`).
+#[derive(Clone)]
+struct Unrouted {
+    limits: Arc<blok_http::NamedLimits>,
+    engine: Arc<Engine>,
+    clock: Arc<dyn Clock>,
+}
+
 fn attach_public_and_cors(
     mut router: Router,
     public_dir: Option<PathBuf>,
     pages: Option<Arc<blok_http::Inertia>>,
+    limits: Option<Unrouted>,
     cors_origins: Vec<String>,
 ) -> Router {
     if pages.is_some() {
         router = router.route(blok_http::inertia::PAGE_ERRORS_PATH, get(page_errors));
     }
-    if let Some(dir) = public_dir {
-        router = router.fallback(move |method: Method, headers: HeaderMap, uri: Uri| {
-            serve_public_spa(dir.clone(), pages.clone(), method, headers, uri)
-        });
+    if public_dir.is_some() || limits.is_some() {
+        router = router.fallback(
+            move |peer: Option<ConnectInfo<SocketAddr>>,
+                  method: Method,
+                  headers: HeaderMap,
+                  uri: Uri| {
+                answer_unrouted(
+                    (public_dir.clone(), pages.clone(), limits.clone()),
+                    peer,
+                    (method, headers, uri),
+                )
+            },
+        );
     }
     if !cors_origins.is_empty() {
         router = router.layer(middleware::from_fn_with_state(
@@ -860,6 +893,29 @@ fn attach_public_and_cors(
         ));
     }
     router
+}
+
+/// A file of `public/`, or the 404 of a path nothing answers, counted by its limit.
+async fn answer_unrouted(
+    (dir, pages, limits): (
+        Option<PathBuf>,
+        Option<Arc<blok_http::Inertia>>,
+        Option<Unrouted>,
+    ),
+    peer: Option<ConnectInfo<SocketAddr>>,
+    (method, headers, uri): (Method, HeaderMap, Uri),
+) -> Response {
+    let res = match dir {
+        Some(dir) => serve_public_spa(dir, pages, method, headers.clone(), uri.clone()).await,
+        None => StatusCode::NOT_FOUND.into_response(),
+    };
+    match &limits {
+        Some(on) if res.status() == StatusCode::NOT_FOUND => {
+            let by = (on.limits.as_ref(), on.engine.as_ref(), on.clock.as_ref());
+            count_unrouted(by, (&uri, &headers, peer.as_ref()), res).await
+        }
+        _ => res,
+    }
 }
 
 async fn cors_middleware(

@@ -21,9 +21,9 @@ use blok_engine::{Clock, Engine, Logger, NoopLogger, RunJournal, SystemClock};
 use blok_http::live::{LiveHost, LiveSlot, LiveStream};
 use blok_http::{
     AnswerOptions, Authenticator, BodySource, FrameSlot, FrameStream, HeaderValue, HttpAnswer,
-    HttpBinding, HttpRequest, IdempotencyKeys, Inertia, answer, client_addr, finish, framed,
-    insert_or_append, join_forwarded_for, parse_multipart_form_data, preflight, rate_limit_key,
-    too_large,
+    HttpBinding, HttpRequest, IdempotencyKeys, Inertia, NamedLimits, answer, client_addr, finish,
+    framed, insert_or_append, join_forwarded_for, parse_multipart_form_data, preflight,
+    rate_limit_key, too_large,
 };
 use bytes::BytesMut;
 use futures::{StreamExt, TryStreamExt};
@@ -40,6 +40,8 @@ pub struct AxumHttpConfig {
     pub idempotency: Option<Arc<dyn IdempotencyKeys>>,
     /// The run journal, to answer a key whose first request died before it answered.
     pub runs: Option<Arc<dyn RunJournal>>,
+    /// The limits of blok.json `rateLimits`.
+    pub limits: Option<Arc<NamedLimits>>,
     /// The app's Inertia shell and client build, for routes with `response.page`.
     pub inertia: Option<Arc<Inertia>>,
     /// Write one `log` line for each request answered with 4xx or 5xx.
@@ -65,6 +67,7 @@ impl Default for AxumHttpConfig {
             log: Arc::new(NoopLogger),
             idempotency: None,
             runs: None,
+            limits: None,
             inertia: None,
             log_refusals: false,
             live: None,
@@ -234,13 +237,11 @@ async fn handle_request(
         authenticate: state.config.authenticator.clone(),
         idempotency: state.config.idempotency.clone(),
         runs: state.config.runs.clone(),
-        // The rate-limit key (an IPv6 caller by its /64), only on a limited route.
-        client_ip: state
-            .binding
-            .rate_limit
-            .as_ref()
-            .and(caller)
+        // The rate-limit key (an IPv6 caller by its /64), only where a limit may count.
+        client_ip: caller
+            .filter(|_| state.binding.rate_limit.is_some() || state.config.limits.is_some())
             .map(rate_limit_key),
+        limits: state.config.limits.clone(),
         remote_ip: caller.map(|ip| ip.to_string()),
         url: uri.path_and_query().map(|p| p.as_str().to_owned()),
         inertia: state.config.inertia.clone(),
@@ -334,6 +335,39 @@ fn into_response(ans: HttpAnswer) -> Response {
             (status, [(CONTENT_TYPE, json)], out_headers, body).into_response()
         }
         Err(_) => (status, out_headers, Json(ans.body)).into_response(),
+    }
+}
+
+/// The answer to a path no route has, counted by the limit of blok.json `rateLimits` there: the 404
+/// says what is left, and becomes a 429 when nothing is.
+pub async fn count_unrouted(
+    (limits, engine, clock): (&NamedLimits, &Engine, &dyn Clock),
+    (uri, headers, peer): (&Uri, &HeaderMap, Option<&ConnectInfo<SocketAddr>>),
+    not_found: Response,
+) -> Response {
+    let request = HttpRequest {
+        headers: build_headers_map(headers),
+        ..HttpRequest::default()
+    };
+    let ip = caller_addr(peer, headers).map(rate_limit_key);
+    let from = (uri.path(), ip.as_deref());
+    let bare = HttpAnswer::json(404, Value::Null);
+    let counted = limits
+        .unrouted(engine, &request, from, clock.now_ms(), bare)
+        .await;
+    match counted {
+        Some(ans) if ans.status == 404 => {
+            let mut res = not_found;
+            res.headers_mut().extend(
+                into_response(ans)
+                    .headers()
+                    .iter()
+                    .filter_map(|(k, v)| (k != CONTENT_TYPE).then(|| (k.clone(), v.clone()))),
+            );
+            res
+        }
+        Some(refused) => into_response(refused),
+        None => not_found,
     }
 }
 

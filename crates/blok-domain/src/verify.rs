@@ -565,7 +565,7 @@ fn money_guard(id: &str, workflow: &Workflow, units: &Units<'_>) -> Vec<Finding>
         if !http.idempotency.as_ref().is_some_and(|i| i.required) {
             missing.push("\"idempotency\": { \"required\": true }");
         }
-        if http.rate_limit.is_none() {
+        if http.rate_limit.is_none() && !http.named_limit {
             missing.push("\"rateLimit\"");
         }
     }

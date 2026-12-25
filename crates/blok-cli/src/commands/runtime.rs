@@ -164,6 +164,7 @@ fn init_project(
         standard: None,
         services: BTreeMap::new(),
         budgets: BTreeMap::new(),
+        rate_limits: BTreeMap::new(),
         realtime: crate::project::ProjectRealtimeConfig::default(),
         edge: None,
     }

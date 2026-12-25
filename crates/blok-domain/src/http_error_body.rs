@@ -6,8 +6,19 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::named_limit::Allowance;
+
 /// The names a template may read.
-const NAMES: [&str; 5] = ["code", "message", "status", "fields", "retryAfter"];
+const NAMES: [&str; 8] = [
+    "code",
+    "message",
+    "status",
+    "fields",
+    "retryAfter",
+    "limit",
+    "remaining",
+    "reset",
+];
 
 /// What an error the host writes looks like: `{ "error": "${message}" }`, and what is different
 /// for some codes.
@@ -17,6 +28,9 @@ pub struct ErrorBody {
     /// Absent, an error keeps the shape it has (under blok.json, or BLOK's own).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<Value>,
+    /// The answer's content type instead of `application/json` (`application/problem+json`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub codes: BTreeMap<String, ErrorOfCode>,
 }
@@ -29,6 +43,9 @@ pub struct ErrorOfCode {
     pub body: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<u16>,
+    /// The answer's content type instead of `application/json` (`application/problem+json`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
 }
 
 /// What an error is really about, when the host answers it with a more general code: the body that
@@ -47,6 +64,9 @@ pub struct ErrorCause {
 pub struct ErrorBodyOfPrefix {
     pub prefix: String,
     pub body: Value,
+    /// The answer's content type instead of `application/json` (`application/problem+json`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub codes: BTreeMap<String, ErrorOfCode>,
 }
@@ -60,6 +80,7 @@ pub fn error_body_for(shapes: &[ErrorBodyOfPrefix], path: &str) -> Option<ErrorB
         .max_by_key(|shape| shape.prefix.len())
         .map(|shape| ErrorBody {
             body: Some(shape.body.clone()),
+            content_type: shape.content_type.clone(),
             codes: shape.codes.clone(),
         })
 }
@@ -69,10 +90,12 @@ impl ErrorBody {
     #[must_use]
     pub fn over(mut self, base: Self) -> Self {
         self.body = self.body.or(base.body);
+        self.content_type = self.content_type.or(base.content_type);
         for (code, under) in base.codes {
             let own = self.codes.entry(code).or_default();
             own.body = own.body.take().or(under.body);
             own.status = own.status.or(under.status);
+            own.content_type = own.content_type.take().or(under.content_type);
         }
         self
     }
@@ -86,6 +109,7 @@ impl ErrorBody {
         was: &Value,
         cause: Option<&ErrorCause>,
         retry_after: Option<&str>,
+        allowance: Option<&Allowance>,
     ) -> (u16, Value) {
         let general = was["error"].as_str().unwrap_or("unexpected");
         let code = cause.map_or(general, |c| c.code.as_str());
@@ -107,8 +131,21 @@ impl ErrorBody {
             "status": status,
             "fields": was["fields"],
             "retryAfter": retry_after.and_then(|s| s.parse::<u64>().ok()),
+            "limit": allowance.map(|a| a.limit),
+            "remaining": allowance.map(|a| a.remaining),
+            "reset": allowance.map(|a| a.reset_ms),
         });
         (status, fill(body, &values))
+    }
+
+    /// The content type of an error with this code, looked up as its body is.
+    #[must_use]
+    pub fn content_type(&self, general: &str, cause: Option<&ErrorCause>) -> Option<&str> {
+        let of = |code: &str| self.codes.get(code)?.content_type.as_deref();
+        cause
+            .and_then(|c| of(&c.code))
+            .or_else(|| of(general))
+            .or(self.content_type.as_deref())
     }
 
     /// What is wrong with the templates and statuses.
@@ -214,7 +251,7 @@ mod tests {
         let was =
             json!({ "error": "not_found", "message": "No such ${code}.", "node": "db/query@1" });
         assert_eq!(
-            to.render(404, &was, None, None),
+            to.render(404, &was, None, None, None),
             (
                 404,
                 json!({ "error": "No such ${code}.", "s": 404, "note": "not_found: No such ${code}.", "none": null })
@@ -222,7 +259,7 @@ mod tests {
         );
         let fields = json!({ "error": "invalid_request", "message": "m", "fields": { "a": "b" } });
         assert_eq!(
-            to.render(422, &fields, None, None).1["details"],
+            to.render(422, &fields, None, None, None).1["details"],
             json!({ "a": "b" })
         );
     }
@@ -238,13 +275,38 @@ mod tests {
         }));
         let of = |code: &str| json!({ "error": code, "message": "m" });
         assert_eq!(
-            to.render(422, &of("invalid_request"), None, None),
+            to.render(422, &of("invalid_request"), None, None, None),
             (400, json!({ "error": "m" }))
         );
         assert_eq!(
-            to.render(429, &of("rate_limited"), None, Some("7")).1,
+            to.render(429, &of("rate_limited"), None, Some("7"), None).1,
             json!({ "title": "Slow down", "secondsUntilReset": 7 })
         );
+    }
+
+    #[test]
+    fn a_spent_limit_says_what_is_left_in_a_type_of_its_own() {
+        let to = shape(json!({
+            "body": { "error": "${message}" },
+            "codes": { "rate_limited": {
+                "body": { "detail": "${remaining}/${limit}, ${retryAfter} s", "reset": "${reset}" },
+                "contentType": "application/problem+json"
+            } }
+        }));
+        assert_eq!(to.problems(), Vec::<String>::new());
+        let left = Allowance {
+            limit: 750,
+            remaining: 0,
+            reset_ms: 1_767_225_600_123,
+        };
+        let was = json!({ "error": "rate_limited", "message": "m" });
+        assert_eq!(
+            to.render(429, &was, None, Some("7"), Some(&left)).1,
+            json!({ "detail": "0/750, 7 s", "reset": 1_767_225_600_123_u64 })
+        );
+        let kind = |code| to.content_type(code, None);
+        assert_eq!(kind("rate_limited"), Some("application/problem+json"));
+        assert_eq!(kind("not_found"), None);
     }
 
     #[test]
@@ -259,7 +321,7 @@ mod tests {
                 message: "Why".to_owned(),
             };
             let was = json!({ "error": general, "message": "In general" });
-            to.render(422, &was, Some(&cause), None)
+            to.render(422, &was, Some(&cause), None, None)
         };
         assert_eq!(
             render("invalid_request", "invalid_json"),
@@ -278,15 +340,18 @@ mod tests {
         let of = |code: &str| json!({ "error": code, "message": "m" });
         // Alone, it changes the status and leaves the body as BLOK writes it.
         assert_eq!(
-            own.render(422, &of("invalid_request"), None, None),
+            own.render(422, &of("invalid_request"), None, None, None),
             (400, of("invalid_request"))
         );
         let both = own.over(base);
         assert_eq!(
-            both.render(422, &of("invalid_request"), None, None),
+            both.render(422, &of("invalid_request"), None, None, None),
             (400, json!({ "bad": "m" }))
         );
-        assert_eq!(both.render(429, &of("rate_limited"), None, None).0, 503);
+        assert_eq!(
+            both.render(429, &of("rate_limited"), None, None, None).0,
+            503
+        );
     }
 
     #[test]

@@ -118,10 +118,28 @@ fn manifest_checks() -> Value {
             }),
             &["limit", "per"],
         ), "Calls all replicas together may make with a connection, by the name steps bind it with: { \"asaas\": { \"limit\": 25000, \"per\": \"12h\" } }. A call over it is not made: the step fails with the retryable rate_limited (503 over http)."),
+        "rateLimits": map_of(rate_limit(), "Limits by name, each spent by every route under its paths (ADR 0070): { \"api\": { \"paths\": [\"/api/*\"], \"limit\": 750, \"refill\": 250, \"per\": \"10s\", \"headers\": \"x-ratelimit\" } }. Where several take a path, the one that names it most closely counts; a route with a rateLimit of its own keeps only that one. A caller counts by its subject, by the key its auth.verify node gives (rateLimit: { key?, name? } beside subject; name picks another limit), by its hash when the credential is refused, or by address when it is anonymous."),
         "access": map_of(access_rule(), "Who may use a route, by name (ADR 0060): { \"project\": { \"node\": \"teams/access@1\", \"inputs\": { \"userId\": \"${auth.subject}\" } }, \"own\": { \"open\": \"Reads only the caller's own rows.\" } }. A route picks one in auth.access; with any rule here, a route that names none does not load."),
         "realtime": realtime(),
         "edge": super::edge::project_edge()
     })
+}
+
+fn rate_limit() -> Value {
+    let path = "/api/v1/me, /api/v1/runs/:id (one segment) or /api/* (all under it)";
+    closed(
+        "One limit.",
+        json!({
+            "paths": strings(&format!("Whose requests spend it: {path}. Without any, only an auth.verify node picks it.")),
+            "except": strings(&format!("Paths among them that do not: {path}.")),
+            "limit": { "type": "integer", "minimum": 1, "maximum": 1_000_000_000, "description": "The most requests a caller may send at once." },
+            "refill": { "type": "integer", "minimum": 1, "maximum": 1_000_000_000, "description": "How many come back every per, all together (at most limit). Without it the whole limit is back at each per of the clock: 60 per 1m, at the start of each minute." },
+            "per": string("How often requests come back: 10s, 1m, 12h."),
+            "headers": string("The start of three header names: x-ratelimit gives x-ratelimit-limit, x-ratelimit-remaining and x-ratelimit-reset (unix ms) on every counted answer, errors too. No headers when absent."),
+            "shared": { "type": "boolean", "description": "Count in the project database, for all replicas together (one round trip per request). Without it each replica counts alone." }
+        }),
+        &["limit", "per"],
+    )
 }
 
 fn access_rule() -> Value {
