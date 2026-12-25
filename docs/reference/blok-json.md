@@ -91,7 +91,7 @@ The project's manifest at its root: its name, the BLOK release it is on, its run
 | `rateLimits.<key>.paths` | array of string |  | Whose requests spend it: /api/v1/me, /api/v1/runs/:id (one segment) or /api/* (all under it). Without any, only an auth.verify node picks it. |
 | `rateLimits.<key>.per` | string | yes | How often requests come back: 10s, 1m, 12h. |
 | `rateLimits.<key>.refill` | integer |  | How many come back every per, all together (at most limit). Without it the whole limit is back at each per of the clock: 60 per 1m, at the start of each minute. |
-| `rateLimits.<key>.shared` | boolean |  | Count in the project database, for all replicas together (one round trip per request). Without it each replica counts alone. |
+| `rateLimits.<key>.shared` | boolean |  | Count in the project database, for all replicas together (one round trip, shared by the requests of a caller that arrive together). Without it each replica counts alone. |
 | `realtime` | object |  | The realtime rooms (/__blok/realtime/*). |
 | `realtime.authorize` | map of string |  | Who may use a channel, by the prefix of its name (the longest that fits decides): { "page:": "pages/channel@1" }. A channel no prefix fits is open to every caller; a user: or tenant: channel stays its owner's alone. |
 | `realtime.backplane` | `"local"` \| `"postgres"` |  | How rooms reach other replicas: local (default) keeps each replica's events to itself; postgres sends them through the project database's LISTEN/NOTIFY (an event of 8000 bytes or more stays local), so a message published on one replica reaches every replica's subscribers (BLOK-137). |
@@ -100,6 +100,7 @@ The project's manifest at its root: its name, the BLOK release it is on, its run
 | `realtime.socketio.namespaces.<key>.channels` | array of string | yes | How the channels its clients may listen to begin (["run:"]). /__blok/realtime closes them, as a live route's, unless realtime.authorize opens them. |
 | `realtime.socketio.namespaces.<key>.connect` | string | yes | The id of a node that lets a client in: called with { namespace, headers, auth } (auth: what the client gave in its auth option), it only reads, refuses with one of its errors and returns { session?, join?, expiresAt? }: session is what the event nodes get, join the channels to listen to from the start, expiresAt (unix ms) when the client is disconnected. |
 | `realtime.socketio.namespaces.<key>.headers` | array of string |  | The request headers the node gets, by name in lower case; default ["authorization"]. |
+| `realtime.socketio.namespaces.<key>.ip` | boolean |  | The connect node also gets ip, the caller's address, as auth.verify's node does. When the host cannot tell it, the connection is closed instead of asking the node without it. |
 | `realtime.socketio.namespaces.<key>.maxChannels` | integer |  | How many of them one connection may listen to; default 1000. |
 | `realtime.socketio.namespaces.<key>.on` | map of string |  | The events its clients send, by name: { "run:subscribe": "runs/subscribe@1" }. |
 | `realtime.socketio.path` | string |  | Where the client connects, its path option; default /socket.io/. |

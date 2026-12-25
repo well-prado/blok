@@ -8,11 +8,12 @@ mod rooms;
 mod socket;
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::ws::WebSocketUpgrade;
-use axum::extract::{Query, State};
+use axum::extract::{ConnectInfo, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -20,6 +21,7 @@ use axum::{Json, Router};
 use blok_domain::{BlokError, ErrorCategory};
 use blok_engine::Engine;
 use blok_http::{HeaderValue as BlokHeaderValue, HttpRequest};
+use blok_triggers::caller_addr;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -43,6 +45,9 @@ pub struct SocketNamespace {
     /// The node that lets a client in: `{ namespace, headers, auth }` to
     /// `{ session?, join?, expiresAt? }`.
     pub connect: String,
+    /// The node also gets `ip`, the caller's address.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ip: bool,
     /// The request headers the node gets.
     #[serde(default = "default_headers")]
     pub headers: Vec<String>,
@@ -176,6 +181,7 @@ fn unsupported(code: u8, message: &str) -> Response {
 
 async fn open(
     State(io): State<Arc<SocketIo>>,
+    peer: Option<ConnectInfo<SocketAddr>>,
     Query(asked): Query<Handshake>,
     headers: HeaderMap,
     ws: Option<WebSocketUpgrade>,
@@ -189,13 +195,21 @@ async fn open(
             "Transport unknown: connect with { transports: [\"websocket\"] }",
         );
     };
+    let ip = caller_addr(peer.as_ref(), &headers).map(|ip| ip.to_string());
     let (headers, foreign) = read_headers(&headers);
     if foreign {
         return cross_site();
     }
     ws.max_message_size(MAX_WS_MESSAGE_BYTES)
         .max_frame_size(MAX_WS_MESSAGE_BYTES)
-        .on_upgrade(move |socket| socket::drive(socket, io, headers))
+        .on_upgrade(move |socket| socket::drive(socket, io, Caller { headers, ip }))
+}
+
+/// Who opened a connection.
+pub(crate) struct Caller {
+    headers: Map<String, Value>,
+    /// `None` when the host cannot tell.
+    ip: Option<String>,
 }
 
 /// The headers by name, and whether another site's page sent them with the browser's cookies.

@@ -5,19 +5,23 @@ use std::collections::BTreeMap;
 use super::{NodeShape, misfit, unfit_guard};
 use crate::schema::JsonSchema;
 
-/// Why a node cannot let clients into a Socket.IO namespace (`connect`), if it cannot.
-pub fn unfit_socket_connect(shape: &NodeShape) -> Option<String> {
-    let given = [
+/// Why a node cannot let clients into a Socket.IO namespace (`connect`), if it cannot; `ip`: it
+/// is given the caller's address too.
+pub fn unfit_socket_connect(shape: &NodeShape, ip: bool) -> Option<String> {
+    let mut given = BTreeMap::from([
         ("namespace", JsonSchema::kind("string")),
         ("headers", JsonSchema::kind("object")),
         ("auth", JsonSchema::any()),
-    ];
+    ]);
+    if ip {
+        given.insert("ip", JsonSchema::kind("string"));
+    }
     let answers = [
         ("session", None),
         ("join", Some("array")),
         ("expiresAt", Some("integer")),
     ];
-    unfit(shape, given.into(), &answers)
+    unfit(shape, given, &answers)
 }
 
 /// Why a node cannot answer an event of a Socket.IO client (`on`), if it cannot.
@@ -96,9 +100,18 @@ mod tests {
         let read = json!(["db.read"]);
         let output = json!({ "type": "object", "additionalProperties": false, "properties": {
             "session": { "type": "object" }, "join": { "type": ["array", "null"] }, "expiresAt": { "type": "integer" } } });
-        assert_eq!(unfit_socket_connect(&shape(&any, &output, &read)), None);
+        assert_eq!(
+            unfit_socket_connect(&shape(&any, &output, &read), false),
+            None
+        );
+        let by_ip = json!({ "type": "object", "required": ["ip"], "properties": { "ip": { "type": "string" } } });
+        assert_eq!(
+            unfit_socket_connect(&shape(&by_ip, &output, &read), true),
+            None
+        );
         // Each broken in one place.
-        let why = |s: NodeShape| unfit_socket_connect(&s).unwrap();
+        let why = |s: NodeShape| unfit_socket_connect(&s, false).unwrap();
+        assert!(why(shape(&by_ip, &output, &read)).contains("has no \"ip\""));
         let picky = json!({ "type": "object", "required": ["token"], "properties": { "token": { "type": "string" } } });
         assert!(why(shape(&picky, &output, &read)).contains("has no \"token\""));
         let narrow = json!({ "type": "object", "additionalProperties": false, "properties": { "namespace": { "type": "string" } } });

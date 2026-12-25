@@ -475,6 +475,13 @@ impl SqlGateway for MeteredSqlGateway {
         result
     }
 
+    async fn run_unflushed(&self, statement: &SqlStatement) -> Result<SqlResult, BlokError> {
+        let start = Instant::now();
+        let result = self.inner.run_unflushed(statement).await;
+        observe(&self.metrics, "run", start, &result);
+        result
+    }
+
     async fn read(&self, statements: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError> {
         let start = Instant::now();
         let result = self.inner.read(statements).await;

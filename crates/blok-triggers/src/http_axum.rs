@@ -538,10 +538,7 @@ fn build_query_object(pairs: Vec<(String, String)>) -> Value {
 
 /// The caller's address as the rate limiter picks it: the peer, or behind a proxy on a private
 /// network the entry it added to `X-Forwarded-For` (every line of the header read, a port dropped).
-pub(crate) fn caller_addr(
-    peer: Option<&ConnectInfo<SocketAddr>>,
-    headers: &HeaderMap,
-) -> Option<IpAddr> {
+pub fn caller_addr(peer: Option<&ConnectInfo<SocketAddr>>, headers: &HeaderMap) -> Option<IpAddr> {
     let forwarded = join_forwarded_for(
         headers
             .get_all("x-forwarded-for")

@@ -109,8 +109,8 @@ fn socketio_problems(
     io: &blok_server::SocketIoConfig,
     contracts: &BTreeMap<String, NodeContract>,
 ) -> Vec<String> {
-    type Unfit = fn(&blok_domain::NodeShape) -> Option<String>;
-    let why = |node: &String, unfit: Unfit| {
+    type Unfit<'a> = &'a dyn Fn(&blok_domain::NodeShape) -> Option<String>;
+    let why = |node: &String, unfit: Unfit<'_>| {
         contracts.get(node).map_or_else(
             || Some("is not a known node".to_owned()),
             |contract| unfit(&blok_domain::NodeShape::from(contract)),
@@ -118,12 +118,13 @@ fn socketio_problems(
     };
     let mut found = io.problems();
     for (name, namespace) in &io.namespaces {
-        if let Some(why) = why(&namespace.connect, blok_domain::unfit_socket_connect) {
+        let lets_in = |shape: &_| blok_domain::unfit_socket_connect(shape, namespace.ip);
+        if let Some(why) = why(&namespace.connect, &lets_in) {
             let node = &namespace.connect;
             found.push(format!("namespace \"{name}\" connect: \"{node}\" {why}"));
         }
         for (event, node) in &namespace.on {
-            if let Some(why) = why(node, blok_domain::unfit_socket_event) {
+            if let Some(why) = why(node, &blok_domain::unfit_socket_event) {
                 found.push(format!(
                     "namespace \"{name}\" on \"{event}\": \"{node}\" {why}"
                 ));

@@ -248,6 +248,7 @@ kill %1
 | `path` | Where the client connects, its `path` option (`/socket.io/`). |
 | `namespaces.<name>.connect` | The node that lets a client in: `{ namespace, headers, auth }` to `{ session?, join?, expiresAt? }`. At `expiresAt` (unix ms) the client is disconnected. |
 | `namespaces.<name>.headers` | The request headers that node gets, `["authorization"]` when absent. |
+| `namespaces.<name>.ip` | `true`: that node also gets `ip`, the caller's address, for a key that works from some addresses only. When the host cannot tell it, the connection is closed and the node is not asked. |
 | `namespaces.<name>.channels` | How the channels its clients may join begin. |
 | `namespaces.<name>.maxChannels` | How many channels one connection may join there (1,000). |
 | `namespaces.<name>.on` | A node per event: `{ namespace, event, args, session }` to `{ join?, leave?, ack? }`. `ack` answers a client that waits (`emitWithAck`). |

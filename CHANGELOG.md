@@ -11,6 +11,18 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **`"ip": true` on a Socket.IO namespace** gives its `connect` node the caller's address, for keys that work from some addresses only, as in
+  `auth.verify` (BLOK-354).
+
+### Fixed
+
+- **A shared request limit no longer makes a caller's requests wait in line for the disk (BLOK-353).** With `"shared": true` in
+  `rateLimits` or in a trigger's `rateLimit`, 32 clients of one key got about 2,800 requests per second, and 390 on a disk 2 ms slower. What
+  arrives during a count is now counted together by the next one, without waiting for the disk: 22,700 and 23,600 on a route with one
+  query. The limit stays exact over all replicas (ADR 0070, addendum).
+
 ## [3.0.0-beta.33] — 2026-12-25
 
 One request limit covers many routes, a money route can refuse a form whose amount came empty, and a node can read the query string as it was written.
