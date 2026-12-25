@@ -16,6 +16,17 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **`blokctl check` and `deploy init` write nothing outside the project (BLOK-369).** A generated file or folder that is a link out of the
   project (`Dockerfile`, `.blok/node.d.ts`) is refused with `link_outside_project`, and a migration can no longer `ATTACH` another file
   while `check` describes the queries. A link to another place in the project works as before.
+- **An `onError` never fails over what its error lacks (BLOK-379).** `${error.details.status}` of an error with no details stopped it with
+  `workflow_ref`, and the failure was not recorded. As an input it is now left out, and inside a text it is empty.
+- **`blokctl check` reads the keys of an object written in a step (BLOK-376).** One its node's contract does not take there, or a required
+  one that is missing, is an error at any depth; it failed each call with `invalid_input`.
+- **`blokctl check` refuses a field `${auth}` does not have (BLOK-372)**, such as `${auth.rateLimit.key}`. The caller has `subject`, `tenantId`,
+  `roles`, `scopes` and `claims`; one of the last that a caller lacks is left out at run time.
+
+### Upgrade
+
+- `blokctl check` may refuse a workflow it accepted: an unknown or missing key in an object written in a step, or an unknown field of
+  `${auth}`. Each failed when the step ran.
 
 ## [3.0.0-beta.35] — 2026-12-25
 

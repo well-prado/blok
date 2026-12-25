@@ -9,7 +9,7 @@ use std::sync::{Arc, LazyLock};
 
 use chrono::DateTime;
 use regex::Regex;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::access::{ACCESS_STEP, access_step};
 use crate::contract::{AuthMode, ConnectionRequirement, NodeContract, Verifier};
@@ -1429,6 +1429,37 @@ impl<'a> WorkflowChecker<'a> {
         JsonSchema::object(given, keys).closed()
     }
 
+    /// The keys an object written in a step against the closed object its node takes there
+    /// (BLOK-376): one it does not know, or lacks, fails every call.
+    fn check_literal_keys(
+        &mut self,
+        map: &Map<String, Value>,
+        expected: Option<&JsonSchema>,
+        at: &str,
+    ) {
+        let Some((want, props)) = expected.and_then(|e| Some((e, e.properties.as_ref()?))) else {
+            return;
+        };
+        if want.any_of.is_some() || want.one_of.is_some() || want.all_of.is_some() {
+            return;
+        }
+        if want.is_closed() {
+            for key in map.keys().filter(|key| !props.contains_key(*key)) {
+                let takes: Vec<&str> = props.keys().map(String::as_str).collect();
+                self.problems.push(format!(
+                    "{at}: has \"{key}\", which is not taken there. It takes: {}.",
+                    takes.join(", ")
+                ));
+            }
+        }
+        for key in want.required.iter().flatten() {
+            let filled = props.get(key).is_some_and(|p| p.default.is_some());
+            if !filled && !map.contains_key(key) {
+                self.problems.push(format!("{at}: needs \"{key}\"."));
+            }
+        }
+    }
+
     fn check_value(
         &mut self,
         value: &Value,
@@ -1457,6 +1488,7 @@ impl<'a> WorkflowChecker<'a> {
                 };
                 let mut properties = BTreeMap::new();
                 let mut required = Vec::new();
+                self.check_literal_keys(map, expected, at);
                 for (key, entry) in map {
                     let field_expected = expected
                         .and_then(|e| e.properties.as_ref())
@@ -2371,7 +2403,8 @@ fn auth_principal_schema() -> JsonSchema {
         "scopes".to_owned(),
         JsonSchema::array(JsonSchema::kind("string")),
     );
-    JsonSchema::object(props, vec!["subject".to_owned()])
+    props.insert("claims".to_owned(), JsonSchema::kind("object"));
+    JsonSchema::object(props, vec!["subject".to_owned()]).closed()
 }
 
 fn is_numeric_kind(kind: Option<&str>) -> bool {
@@ -2448,7 +2481,7 @@ pub fn unfit_access_rule(shape: &NodeShape) -> Option<String> {
 /// Why a node cannot decide who uses a realtime channel (blok.json `realtime.authorize`), if it
 /// cannot.
 pub fn unfit_channel_rule(shape: &NodeShape) -> Option<String> {
-    let caller = auth_principal_schema().closed();
+    let caller = auth_principal_schema();
     let given = JsonSchema::object(
         BTreeMap::from([
             ("channel".to_owned(), JsonSchema::kind("string")),

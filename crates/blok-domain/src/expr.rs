@@ -473,14 +473,20 @@ fn strip_matching_quotes(raw: &str) -> Option<&str> {
 /// The scope root holding the caller's principal (null when the caller is anonymous).
 const AUTH_ROOT: &str = "auth";
 
+/// The scope root of `onError` and `undo` entries, holding the error that started them.
+const ERROR_ROOT: &str = "error";
+
 /// The scope root holding what the caller sent, of which any part may be left out.
 const REQUEST_ROOT: &str = "request";
 
 /// Reads a path from `scope`, returning `Lookup::Absent` if a trailing object key does not exist.
 /// In the request, an object left out reads like its field left out: `${request.body.options.key}`
-/// is absent with and without `options` (BLOK-286).
+/// is absent with and without `options` (BLOK-286). So do the caller's optional parts (BLOK-372)
+/// and what an error may not carry: `${error.details.status}` of one with no details (BLOK-379).
 pub fn read_path(path: &[String], scope: &Scope, workflow_id: &str) -> Result<Lookup, BlokError> {
-    let left_out = path.first().is_some_and(|root| root == REQUEST_ROOT);
+    let left_out = path
+        .first()
+        .is_some_and(|root| [REQUEST_ROOT, AUTH_ROOT, ERROR_ROOT].contains(&root.as_str()));
     read_path_in(path, scope, workflow_id, left_out)
 }
 
@@ -585,6 +591,12 @@ pub fn render_string(text: &str, scope: &Scope, workflow_id: &str) -> Result<Loo
     for piece in pieces {
         match piece {
             TemplatePart::Literal(lit) => out.push_str(&lit),
+            // What tells of a failure must not fail over a part the error does not have.
+            TemplatePart::Path(path) if path.first().is_some_and(|root| root == ERROR_ROOT) => {
+                if let Lookup::Present(val) = read_path(&path, scope, workflow_id)? {
+                    out.push_str(&format_json_value(&val).unwrap_or_default());
+                }
+            }
             TemplatePart::Path(path) => match read_path(&path, scope, workflow_id)? {
                 Lookup::Absent => {
                     return Err(BlokError::workflow_ref(
@@ -907,6 +919,26 @@ mod tests {
         let undo = scope.child();
         assert_eq!(scope.into_root("prev"), Some(page.clone()));
         assert_eq!(undo.into_root("out"), Some(page));
+    }
+
+    /// BLOK-379: a failure is told whatever its error carries.
+    #[test]
+    fn a_part_an_error_does_not_have_is_left_out() {
+        for details in [Value::Null, serde_json::json!({ "body": "x" })] {
+            let mut scope = Scope::new();
+            scope.set(
+                "error",
+                serde_json::json!({ "code": "http_lost", "details": details }),
+            );
+            let inputs = serde_json::json!({
+                "status": "${error.details.status}",
+                "first": "${error.details.errors.0.message}",
+                "text": "${error.code} (${error.details.status})",
+            });
+            let read = render_json(&inputs, &scope, "wf").unwrap();
+            let want = serde_json::json!({ "text": "http_lost ()" });
+            assert!(matches!(read, Lookup::Present(got) if got == want));
+        }
     }
 
     #[test]
