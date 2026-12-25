@@ -11,6 +11,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **`payment/refund@2`, a family interface that never guesses the amount (BLOK-341).** A call gives `amountCents` or `full: true`;
+  with neither, or both, it is refused. `blokctl check` also asks a node to take every field its interface lets a caller choose
+  between. `payment/refund@1` stays as it was.
+
 ## [3.0.0-beta.32] — 2026-12-24
 
 A JSON body is checked as it came, a process takes only the runs it can open, the app's own log lines can be counted and added up, and a deploy
