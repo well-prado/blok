@@ -90,9 +90,21 @@ kill %1
 | `gauge` | a semicircle per series, `min`/`max` (else 0–1 for `percentunit`, 0–100 for `percent`) | PromQL |
 | `bar` | a horizontal bar per series | PromQL |
 | `table` | a row per series: its labels and value | PromQL |
+| `timeseries`, `stat`, `gauge`, `bar`, `table` with `options.source: "logs"` | the count of log lines, or the sum of a number in them | each query's `expr` is a search text; `options.by`, `options.sum`, `options.every`, `options.level`, `options.app`, `options.limit` |
 | `logs` | log lines of the range | the first query's `expr` is the search text; `options.level`, `options.app`, `options.limit` |
 | `runs` | the latest runs (Studio's runs API) | none; `options.workflow`, `options.status`, `options.limit` |
 | `text` | `content` | none |
+
+A panel of errors per hour and app, from the logs alone (a query with an empty `expr` counts every line):
+
+```json
+{
+  "id": 5, "title": "Errors per hour", "type": "timeseries",
+  "queries": [{ "expr": "" }],
+  "options": { "source": "logs", "level": "error", "by": "app", "every": "1h" },
+  "grid": { "x": 0, "y": 16, "w": 12, "h": 8 }
+}
+```
 
 - **Grid:** 24 columns, rows of 30 px, as Grafana's `gridPos`. Positions are clamped into the grid
   and a panel that overlaps one above it is pushed down.
@@ -145,6 +157,8 @@ which the panel shows as its error; any other `{ "status": "error", "error" }` i
 - `GET /__blok/api/logs/search?q=&level=&app=&trace_id=&run_id=&start=&end=&limit=` (`start`/`end`
   in unix seconds) → `{ "lines": [{ "time", "level", "app", "message", "trace_id"?, "run_id"?, "labels" }] }`,
   `time` an RFC 3339 string or unix milliseconds. `404`/`503`: no logs backend.
+- `GET /__blok/api/logs/count?by=&sum=&step=` with the same filters → the metrics answers' shapes: a `matrix` with
+  `step` (seconds), else a `vector`. See [the API](own-observability.md#the-api).
 
 ### Runs
 

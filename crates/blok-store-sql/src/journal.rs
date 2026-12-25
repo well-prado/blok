@@ -13,7 +13,7 @@ use sqlx::AssertSqlSafe;
 use sqlx::any::AnyRow;
 use sqlx::{AnyConnection, Connection, Row};
 
-use crate::seal::{JournalSeal, Place, opened, sealed};
+use crate::seal::{JournalSeal, Place, opened, readable_runs, sealed};
 use crate::store::{SqlStore, from_i64, map_json_err, map_sql_err, to_i64};
 use crate::wake_send::RUNS;
 
@@ -450,6 +450,7 @@ impl RunJournal for SqlStore {
         } else {
             ""
         };
+        let readable = readable_runs(self.seal(), "due");
         let sql = format!(
             "UPDATE blok_runs SET
                 owner = $1, lease_until_ms = $3, generation = generation + 1,
@@ -458,10 +459,11 @@ impl RunJournal for SqlStore {
                 next_at_ms = $2 + (CASE WHEN attempt >= 9 THEN 600000
                     ELSE CAST(1000 AS BIGINT) << CAST(attempt + 1 AS INTEGER) END) * $4 / 1000
              WHERE run_id IN (
-                SELECT run_id FROM blok_runs
-                WHERE status IN ('running', 'waiting', 'unwinding') AND next_at_ms <= $2
-                  AND (lease_until_ms IS NULL OR lease_until_ms <= $2)
-                ORDER BY next_at_ms, run_id LIMIT $5 {lock})
+                SELECT due.run_id FROM blok_runs due
+                WHERE due.status IN ('running', 'waiting', 'unwinding') AND due.next_at_ms <= $2
+                  AND (due.lease_until_ms IS NULL OR due.lease_until_ms <= $2)
+                  AND {readable}
+                ORDER BY due.next_at_ms, due.run_id LIMIT $5 {lock})
              RETURNING {RUN_COLUMNS}"
         );
         let rows = sqlx::query(AssertSqlSafe(sql))

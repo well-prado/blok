@@ -3,7 +3,7 @@
 BLOK's log store: ingest, an index per day and team, and search by label, time and text.
 Plane **CLOUD-14**; design in BLOK Cloud's ADR 0048 (*Logs and outside traces*, §`blok-logs`
 points 1, 2, 3, 5 and 6, and §The bar). This crate is the storage and search library; the HTTP
-search route (`GET /__blok/api/logs/search`) and what feeds it are in `blokctl serve` (`blokctl obs
+search and count routes (`GET /__blok/api/logs/search`, `/logs/count`) and what feeds it are in `blokctl serve` (`blokctl obs
 add logging --backend blok`, [guide](../../docs/guides/own-observability.md)). Outside OTLP **traces** (point 4, CLOUD-15) are not here.
 
 ## Ingest
@@ -88,6 +88,29 @@ line }`, newest first (by `time_ns`, then `seq`). Every set part of the `Query` 
   - `field:value` for `level`, `app`, `environment`, `replica`, `source`, `trace_id`, `span_id`,
     `run_id`, `label`, `message`: `level:error AND app:billing`, `label:"user=ana"`. Any other
     field name (`team:`, `time:`, `doc:`) is refused with `Error::InvalidQuery`.
+
+## Count and sum
+
+`LogStore::count(team, &Count)` counts the lines a `Query` matches, or adds up a number in them
+(`sum: "durationMs"`), per value of a field or label (`by`) and per step of time (`step_ns`). It
+answers with the values that have the most lines (20, at most 100) and how much was left out.
+
+It reads no stored line: the values come from the term dictionary and postings, the time from the
+`time` column, one segment per core, so it works on day indexes written by any earlier version.
+Refused with `Error::InvalidQuery`: more than 2,000 steps, and more than 200,000 different values
+of `by` among the matching lines.
+
+`cargo test --release -p blok-logs --test bench count_by -- --ignored --nocapture` measures it over
+one day of 5 million lines (2026-12-24, a 4-core Linux VM, p50 of 20):
+
+| Count, 24 hourly steps | 4 cores | 1 core |
+|---|---|---|
+| by level | 30 ms | 43 ms |
+| lines of level `error` | 8 ms | 20 ms |
+| `error` by app | 14 ms | 35 ms |
+| lines with a word, by level | 8 ms | 29 ms |
+| by a label with 1,000 values | 54 ms | 157 ms |
+| sum of a number, by app | 58 ms | 150 ms |
 
 ## Limits
 

@@ -95,7 +95,7 @@ export function DashboardView({ dashboard }: { dashboard: BlokDashboard }) {
 	}, [from, to, now, values]);
 
 	const grids = useMemo(() => resolveOverlaps(dashboard.panels.map((p) => p.grid)), [dashboard.panels]);
-	const needsMetrics = dashboard.panels.some((p) => !["logs", "runs", "text"].includes(p.type));
+	const needsMetrics = dashboard.panels.some((p) => !["logs", "runs", "text"].includes(p.type) && p.options?.source !== "logs");
 	const backend = useMetricsBackend(needsMetrics);
 	const presets = TIME_PRESETS.some((p) => p.from === from) ? TIME_PRESETS : [{ from, label: from }, ...TIME_PRESETS];
 

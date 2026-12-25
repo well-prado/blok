@@ -403,6 +403,18 @@ fn header<'a>(request: &'a HttpRequest, name: &str) -> Option<&'a str> {
     request.headers.get(name).and_then(|v| v.first())
 }
 
+/// Whether the body is a form's: posted by the browser, or by a page's form as an Inertia visit or
+/// a Precognition check, which send its inputs as JSON.
+pub(crate) fn from_form(request: &HttpRequest) -> bool {
+    let kind = header(request, "content-type").unwrap_or_default();
+    let kind = kind.trim_start().to_ascii_lowercase();
+    ["application/x-www-form-urlencoded", "multipart/form-data"]
+        .iter()
+        .any(|form| kind.starts_with(form))
+        || is_inertia(request)
+        || header(request, "precognition") == Some("true")
+}
+
 fn is_inertia(request: &HttpRequest) -> bool {
     header(request, "x-inertia") == Some("true")
 }

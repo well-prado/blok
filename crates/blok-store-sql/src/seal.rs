@@ -107,6 +107,35 @@ impl JournalSeal {
     }
 }
 
+/// SQL that is true of the runs (`run`, a row of `blok_runs`) this process can read whole. While an
+/// app gains or changes its key the old and the new process share one journal for a moment: a run
+/// the other one sealed is left to it, or the claim would spend an attempt on a run it cannot open
+/// and take the rest of its batch down with it (BLOK-331).
+pub(crate) fn readable_runs(seal: Option<&JournalSeal>, run: &str) -> String {
+    let ids = seal.map_or_else(String::new, |seal| {
+        std::iter::once(&seal.current)
+            .chain(&seal.previous)
+            .map(|(id, _)| format!("'{id}'"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    });
+    let foreign = |column: &str| {
+        let sealed = format!("SUBSTR({column}, 1, {}) = '{PREFIX}'", PREFIX.len());
+        if ids.is_empty() {
+            return sealed;
+        }
+        let start = PREFIX.len() + 1;
+        format!("({sealed} AND SUBSTR({column}, {start}, {KEY_ID}) NOT IN ({ids}))")
+    };
+    let input = foreign(&format!("{run}.input_json"));
+    let (step, signal) = (foreign("s.output_json"), foreign("s.payload_json"));
+    format!(
+        "NOT {input}
+         AND NOT EXISTS (SELECT 1 FROM blok_run_steps s WHERE s.run_id = {run}.run_id AND {step})
+         AND NOT EXISTS (SELECT 1 FROM blok_run_signals s WHERE s.run_id = {run}.run_id AND {signal})"
+    )
+}
+
 /// Where a value lives: the run, the column, and the step or signal it belongs to.
 #[derive(Clone, Copy)]
 pub(crate) struct Place<'a> {
@@ -227,7 +256,11 @@ mod tests {
         let old = JournalSeal::new(ONE, []).unwrap();
         let here = Place::of_step("run_1", "charge");
         let text = sealed(Some(&old), &here, r#"{"cpf":"1"}"#.to_owned()).unwrap();
-        assert!(text.starts_with(PREFIX) && !text.contains("cpf"), "{text}");
+        // With its quotes: base64 has the three letters by chance once in a few thousand runs.
+        assert!(
+            text.starts_with(PREFIX) && !text.contains(r#""cpf""#),
+            "{text}"
+        );
         assert_eq!(text.len(), text.trim().len());
         let open = |seal: Option<&JournalSeal>, place: &Place<'_>| {
             opened(seal, place, text.clone()).map_err(|e| e.code)

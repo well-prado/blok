@@ -1,5 +1,6 @@
 import { fetchRuns } from "@/lib/api";
-import { type BackendResult, queryInstant, queryRange, searchLogs } from "@/lib/dashboard/api";
+import { type BackendResult, countLogs, queryInstant, queryRange, searchLogs } from "@/lib/dashboard/api";
+import { logCount, nameByValue } from "@/lib/dashboard/logSeries";
 import { type Series, toSeries } from "@/lib/dashboard/promSeries";
 import type { DashboardPanel } from "@/lib/dashboard/types";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
@@ -35,9 +36,11 @@ function Notice({ tone, children }: { tone: "error" | "muted"; children: ReactNo
 /** Every query's series, or the first answer that is not one (unsupported, off, failed). */
 async function runMetricQueries(panel: DashboardPanel, range: PanelRange, signal: AbortSignal) {
 	const queries = panel.queries ?? [];
+	const fromLogs = panel.options?.source === "logs";
 	const results = await Promise.all(
 		queries.map((q) => {
 			const expr = range.interpolate(q.expr);
+			if (fromLogs) return countLogs(logCount(panel, expr, range), signal);
 			return panel.type === "timeseries"
 				? queryRange(expr, range.start, range.end, range.step, signal)
 				: queryInstant(expr, range.end, signal);
@@ -46,7 +49,8 @@ async function runMetricQueries(panel: DashboardPanel, range: PanelRange, signal
 	const series: Series[] = [];
 	for (const [i, r] of results.entries()) {
 		if (r.kind !== "ok") return { failure: r, series };
-		series.push(...toSeries(r.data, queries[i]?.legend));
+		const found = toSeries(r.data, queries[i]?.legend);
+		series.push(...(fromLogs && !queries[i]?.legend ? nameByValue(found, panel.options?.by) : found));
 	}
 	return { failure: null as BackendResult<unknown> | null, series };
 }
@@ -54,7 +58,7 @@ async function runMetricQueries(panel: DashboardPanel, range: PanelRange, signal
 function MetricPanel({ panel, range }: { panel: DashboardPanel; range: PanelRange }) {
 	const exprs = (panel.queries ?? []).map((q) => range.interpolate(q.expr));
 	const query = useQuery({
-		queryKey: ["dashboard-panel", panel.type, exprs, range.start, range.end, range.step],
+		queryKey: ["dashboard-panel", panel.type, panel.options, exprs, range.start, range.end, range.step],
 		queryFn: ({ signal }) => runMetricQueries(panel, range, signal),
 		placeholderData: keepPreviousData,
 		enabled: exprs.length > 0,
@@ -70,7 +74,9 @@ function MetricPanel({ panel, range }: { panel: DashboardPanel; range: PanelRang
 			</Notice>
 		);
 	}
-	if (failure?.kind === "disabled") return <Notice tone="muted">No metrics backend on this server.</Notice>;
+	if (failure?.kind === "disabled") {
+		return <Notice tone="muted">No {panel.options?.source === "logs" ? "logs" : "metrics"} backend on this server.</Notice>;
+	}
 	if (failure?.kind === "error") return <Notice tone="error">{failure.message}</Notice>;
 	switch (panel.type) {
 		case "timeseries":

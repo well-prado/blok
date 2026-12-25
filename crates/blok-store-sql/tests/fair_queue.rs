@@ -9,9 +9,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use blok_domain::{BlokError, Workflow};
 use blok_engine::{Clock, Engine, EngineBuilder, SqlGateway, SqlStatement};
-use blok_store_sql::SqlStore;
+use blok_store_sql::{ScratchDatabase, SqlStore};
 use futures::future::join_all;
 use serde_json::{Value, json};
+use sqlx::{Connection as _, PgConnection};
 
 const NONE: [Value; 0] = [];
 
@@ -422,38 +423,71 @@ async fn fair_queues_on_postgres_when_dsn_configured() {
 
 /// A claim costs the same however long the backlog: it steps down an index to each slot's first
 /// jobs and never reads or sorts what waits behind them.
+/// The rows every connection that has ended read from `blok_dispatch`: from the table, and entries
+/// from its indexes. A connection reports what it read as it ends, so this waits for the others.
+async fn rows_read(url: &str) -> i64 {
+    let mut conn = PgConnection::connect(url).await.unwrap();
+    for _ in 0..200 {
+        let others: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database()
+             AND backend_type = 'client backend' AND pid <> pg_backend_pid()",
+        )
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+        if others == 0 {
+            return sqlx::query_scalar(
+                "SELECT CAST(seq_tup_read + COALESCE(idx_tup_fetch, 0)
+                    + (SELECT SUM(idx_tup_read) FROM pg_stat_user_indexes
+                       WHERE relname = 'blok_dispatch') AS BIGINT)
+                 FROM pg_stat_user_tables WHERE relname = 'blok_dispatch'",
+            )
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("a connection to the test's database never ended");
+}
+
+/// Counted in rows, not in time: a busy machine makes a claim slow, only reading the backlog makes
+/// it read more (BLOK-325). In a database of its own, so no other test's rows are counted.
 #[tokio::test]
 async fn a_claim_never_reads_the_backlog_when_dsn_configured() {
+    const CLAIMS: i64 = 20;
     let Ok(dsn) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
         return;
     };
+    let name = format!("fair_backlog_{}", std::process::id());
+    let database = ScratchDatabase::create(&dsn, &name).await.unwrap();
     let clock = Hand(Arc::new(AtomicU64::new(1_798_000_000_000)));
-    let app = App::on(Arc::new(SqlStore::connect(&dsn).await.unwrap()), &clock);
-    let q = format!("fair-backlog-{}", std::process::id());
-    let sql = |sql: String| SqlStatement {
-        sql,
+    let sql = |sql: &str| SqlStatement {
+        sql: sql.to_owned(),
         params: vec![],
         expect: None,
     };
-    let fill = format!(
+    let fill =
         "INSERT INTO blok_dispatch (id, queue, payload_json, status, attempts, created_at_ms,
              grp, slot, order_ms)
-         SELECT '{q}/' || i, '{q}', '{{}}', 'pending', 0, i, 'g' || (i % 3), 'l' || (i % 7), i
-         FROM generate_series(1, 200000) AS i"
-    );
-    let analyze = "ANALYZE blok_dispatch".to_owned();
-    app.store.run(&[sql(fill), sql(analyze)]).await.unwrap();
-    app.claim(&q, "w", 10).await;
-    // The fastest of them: the test beside this one loads the same server, which only adds time,
-    // while a claim that read the backlog would be slow every time.
-    let mut fastest = std::time::Duration::MAX;
-    for _ in 0..20 {
-        let started = std::time::Instant::now();
-        assert_eq!(app.claim(&q, "w", 10).await.len(), 10);
-        fastest = fastest.min(started.elapsed());
+         SELECT 'q/' || i, 'q', '{}', 'pending', 0, i, 'g' || (i % 3), 'l' || (i % 7), i
+         FROM generate_series(1, 200000) AS i";
+    let store = SqlStore::connect(database.url()).await.unwrap();
+    store
+        .run(&[sql(fill), sql("ANALYZE blok_dispatch")])
+        .await
+        .unwrap();
+    drop(store);
+    let before = rows_read(database.url()).await;
+    let store = SqlStore::connect(database.url()).await.unwrap();
+    let app = App::on(Arc::new(store), &clock);
+    for _ in 0..CLAIMS {
+        assert_eq!(app.claim("q", "w", 10).await.len(), 10);
     }
-    println!("a claim of 10 of 200,000 waiting took {fastest:?}");
-    let clean = format!("DELETE FROM blok_dispatch WHERE queue = '{q}'");
-    app.store.run(&[sql(clean)]).await.unwrap();
-    assert!(fastest.as_millis() < 60, "a claim took {fastest:?}");
+    drop(app);
+    let each = (rows_read(database.url()).await - before) / CLAIMS;
+    println!("a claim of 10 of 200,000 waiting read {each} rows");
+    database.drop_database().await.unwrap();
+    assert!(each > 10, "the claims were not counted");
+    assert!(each < 1_000, "a claim read {each} rows");
 }
