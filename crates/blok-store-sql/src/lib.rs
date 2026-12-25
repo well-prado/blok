@@ -21,6 +21,7 @@ mod app_migrations;
 mod describe;
 mod dispatch;
 mod dispatch_ranked;
+mod dispatch_waiting;
 mod external;
 mod forget;
 mod gateway;

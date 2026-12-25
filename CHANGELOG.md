@@ -11,6 +11,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A queue job whose run waits is no failure (BLOK-382).** In a queue with `"deadLetter": true`, a job that reached a `wait` or a
+  `run/start@1` with `"wait": true` went to the dead letters at once, while its run went on and completed. It now ends when its run does, and
+  is a dead letter only if that run fails for good; `blokctl queue ls` counts it as running meanwhile. Without dead letters it was logged as failed.
+
 ## [3.0.0-beta.36] — 2026-12-25
 
 The example apps' gaps: a step's failure can be data, an app can have a second MCP server, and `check` finds more before a call fails.

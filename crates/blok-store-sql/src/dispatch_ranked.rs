@@ -234,7 +234,7 @@ async fn analyze_new_table(store: &SqlStore) -> Result<(), BlokError> {
 /// Moves the rows `filter` picks (over `$1`, `$2`) to the dead letters and deletes them, in one
 /// statement on Postgres and one transaction on SQLite. `$3` is the reason, `$4` the dead time and
 /// `$5` the error (null keeps the row's last one).
-async fn move_to_dead(
+pub(crate) async fn move_to_dead(
     store: &SqlStore,
     filter: &str,
     args: &[&str; 2],
@@ -387,7 +387,7 @@ pub(crate) async fn stats(store: &SqlStore, now_ms: u64) -> Result<Vec<QueueStat
             SUM(CASE WHEN status = 'pending' AND (run_after_ms IS NULL OR run_after_ms <= $1)
                 THEN 1 ELSE 0 END) AS ready,
             SUM(CASE WHEN status = 'pending' AND run_after_ms > $1 THEN 1 ELSE 0 END) AS delayed,
-            SUM(CASE WHEN status = 'claimed' THEN 1 ELSE 0 END) AS running,
+            SUM(CASE WHEN status IN ('claimed', 'waiting') THEN 1 ELSE 0 END) AS running,
             MIN(CASE WHEN status = 'pending' AND (run_after_ms IS NULL OR run_after_ms <= $1)
                 THEN COALESCE(run_after_ms, created_at_ms) END) AS oldest
          FROM blok_dispatch WHERE status <> 'completed' GROUP BY queue",

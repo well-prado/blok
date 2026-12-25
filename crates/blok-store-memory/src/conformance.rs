@@ -55,6 +55,7 @@ where
     assert_dispatch_conformance(store).await;
     assert_queue_model_2_conformance(store).await;
     assert_claim_many_conformance(store).await;
+    assert_waiting_jobs_conformance(store).await;
     assert_trace_conformance(store).await;
     assert_metadata_conformance(store).await;
 }
@@ -736,6 +737,98 @@ pub async fn assert_claim_many_conformance<S: DispatchStore>(store: &S) {
     }
     let order = ["top", "a", "b", "c", "d", "e"].map(|name| format!("{name}-{tag}"));
     assert_eq!(got, order);
+}
+
+/// BLOK-382: a message put aside while its run waits is not handed out, does not expire, counts as
+/// running, and ends with its run: done when it completed or is gone, else a dead letter with the
+/// run's error.
+pub async fn assert_waiting_jobs_conformance<S: DispatchStore + RunJournal>(store: &S) {
+    let tag = format!(
+        "{:x}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    );
+    let queue = format!("waits-{tag}");
+    let id = |name: &str| format!("{name}-{tag}");
+    let mut fences = Vec::new();
+    for name in ["fine", "broken", "gone"] {
+        let item = DispatchItem {
+            id: id(name),
+            queue: queue.clone(),
+            payload: json!({ "n": name }),
+            created_at_ms: 100,
+            expires_at_ms: Some(2_000),
+            ..DispatchItem::default()
+        };
+        store.enqueue(&item).await.unwrap();
+        let run_id = format!("job:{}", id(name));
+        if name != "gone" {
+            let run = RunRecord {
+                run_id: run_id.clone(),
+                workflow_id: "workflows/slow@1".to_owned(),
+                plan_hash: None,
+                status: RunStatus::Running,
+                input: json!({}),
+                auth: None,
+                output: None,
+                error: None,
+                wakeup_step_key: None,
+                wakeup_at_ms: None,
+                run_key: None,
+                parent_run_id: None,
+                abandoned: None,
+                created_at_ms: 1_000,
+                updated_at_ms: 1_000,
+                lease: RunLease {
+                    owner: Some("w1".to_owned()),
+                    generation: 1,
+                    attempt: 1,
+                    lease_until_ms: Some(60_000),
+                    next_at_ms: None,
+                },
+            };
+            store.start_run(&run).await.unwrap();
+        }
+        fences.push(Fence {
+            run_id,
+            generation: 1,
+        });
+    }
+    for job in store
+        .claim_ranked_many(&queue, "w1", 1_000, 1_000, 4)
+        .await
+        .unwrap()
+    {
+        assert!(!store.wait_for_run(&job.id, "w2").await.unwrap());
+        assert!(store.wait_for_run(&job.id, "w1").await.unwrap());
+    }
+    let later = store.claim_ranked(&queue, "w2", 1_000, 1_500).await;
+    assert_eq!(later.unwrap(), None, "a waiting job was handed out");
+    assert_eq!(store.expire(&queue, 5_000).await.unwrap(), 0);
+    let stats = store.queue_stats(5_000).await.unwrap();
+    let mine = stats.iter().find(|q| q.queue == queue).unwrap();
+    assert_eq!((mine.ready, mine.delayed, mine.running), (0, 0, 3));
+
+    assert_eq!(store.settle_waiting(&queue, 5_000).await.unwrap(), 2);
+    assert_eq!(store.dead_letters(Some(&queue), 9).await.unwrap(), vec![]);
+    let error = "[card_declined] (pay/charge@1): declined";
+    let (done, failed) = (RunStatus::Completed, RunStatus::Failed);
+    let end = store.complete_run(&fences[0], done, None, None, 6_000);
+    end.await.unwrap();
+    let end = store.complete_run(&fences[1], failed, None, Some(error), 6_000);
+    end.await.unwrap();
+    assert_eq!(store.settle_waiting(&queue, 7_000).await.unwrap(), 0);
+    let dead = store.dead_letters(Some(&queue), 9).await.unwrap();
+    assert_eq!(dead.len(), 1);
+    assert_eq!(
+        (&dead[0].item.id, dead[0].reason),
+        (&id("broken"), DeadReason::Failed)
+    );
+    let why = json!({ "code": "card_declined", "message": "declined" });
+    assert_eq!(dead[0].error, Some(why));
+    let again = store.claim_ranked(&queue, "w2", 1_000, 8_000).await;
+    assert_eq!(again.unwrap(), None, "an ended job came back");
 }
 
 /// Port 5/6: `TraceStore` records runs + spans and supports filtered queries.

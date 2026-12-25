@@ -140,6 +140,15 @@ impl RunStatus {
             _ => None,
         }
     }
+
+    /// Whether the run still has something to do by itself.
+    #[must_use]
+    pub const fn is_open(self) -> bool {
+        matches!(
+            self,
+            Self::Running | Self::Waiting | Self::Queued | Self::Unwinding
+        )
+    }
 }
 
 /// Persistent header record for a durable workflow execution.
@@ -727,6 +736,13 @@ pub trait ConcurrencyLeaseStore: Send + Sync {
     async fn active_count(&self, scope: &str, key: &str, now_ms: u64) -> Result<u32, BlokError>;
 }
 
+/// What a dead letter keeps of the error its run stored (`[code] (node): message`).
+#[must_use]
+pub fn run_error(stored: Option<&str>) -> Value {
+    let error = crate::engine::unwound_error(stored.unwrap_or("the run did not complete"));
+    serde_json::json!({ "code": error.code, "message": error.message })
+}
+
 /// Queue dispatch item lifecycle state.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -734,6 +750,8 @@ pub enum DispatchStatus {
     #[default]
     Pending,
     Claimed,
+    /// Its run waits (a `wait`, a child run): nobody claims it, and it ends with its run.
+    Waiting,
     Completed,
 }
 
@@ -742,6 +760,7 @@ impl DispatchStatus {
         match self {
             Self::Pending => "pending",
             Self::Claimed => "claimed",
+            Self::Waiting => "waiting",
             Self::Completed => "completed",
         }
     }
@@ -750,6 +769,7 @@ impl DispatchStatus {
         match raw {
             "pending" => Some(Self::Pending),
             "claimed" => Some(Self::Claimed),
+            "waiting" => Some(Self::Waiting),
             "completed" => Some(Self::Completed),
             _ => None,
         }
@@ -833,7 +853,7 @@ pub struct QueueStats {
     pub ready: u64,
     /// Pending, waiting for `run_after_ms` (delay or backoff).
     pub delayed: u64,
-    /// Claimed by a consumer.
+    /// Claimed by a consumer, or waiting with its run.
     pub running: u64,
     pub dead: u64,
     /// Age of the oldest due message, if any.
@@ -932,6 +952,12 @@ pub trait DispatchStore: Send + Sync {
         error: &Value,
         now_ms: u64,
     ) -> Result<bool, BlokError>;
+    /// Puts a claimed message aside while its run (`job:<id>`) waits: it is not handed out again,
+    /// and `settle_waiting` ends it.
+    async fn wait_for_run(&self, id: &str, worker_id: &str) -> Result<bool, BlokError>;
+    /// Ends the messages of `queue` whose run ended since they were put aside: done when it
+    /// completed (or is gone), else a dead letter with the run's error. How many still wait.
+    async fn settle_waiting(&self, queue: &str, now_ms: u64) -> Result<u64, BlokError>;
     /// Moves the pending messages of `queue` past their `expires_at_ms` to the dead letters.
     async fn expire(&self, queue: &str, now_ms: u64) -> Result<u64, BlokError>;
     /// The newest dead letters, of one queue or of all.

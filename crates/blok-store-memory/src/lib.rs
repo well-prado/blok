@@ -17,7 +17,7 @@ use blok_engine::{
     ExternalSpan, Fence, IdempotencyStore, MetadataRecord, OverdueDeadline, QueueStats, RunAbandon,
     RunEvent, RunEventKind, RunJournal, RunLease, RunRecord, RunStatus, RunValues, Signal,
     SignalTarget, StudioMetadataStore, TraceQuery, TraceRun, TraceSpan, TraceStore, UndoEntry,
-    run_backoff_ms, run_key_busy,
+    run_backoff_ms, run_error, run_key_busy,
 };
 use serde_json::Value;
 
@@ -921,6 +921,46 @@ impl DispatchStore for MemoryStore {
         Ok(true)
     }
 
+    async fn wait_for_run(&self, id: &str, worker_id: &str) -> Result<bool, BlokError> {
+        let mut st = self.write()?;
+        let Some(item) = st.dispatch.iter_mut().find(|d| held_by(d, id, worker_id)) else {
+            return Ok(false);
+        };
+        item.status = DispatchStatus::Waiting;
+        item.claimed_by = None;
+        item.lease_until_ms = None;
+        Ok(true)
+    }
+
+    async fn settle_waiting(&self, queue: &str, now_ms: u64) -> Result<u64, BlokError> {
+        let mut guard = self.write()?;
+        let st = &mut *guard;
+        let mut still = 0;
+        for mut item in std::mem::take(&mut st.dispatch) {
+            if item.queue != queue || item.status != DispatchStatus::Waiting {
+                st.dispatch.push(item);
+                continue;
+            }
+            match st.runs.get(&format!("job:{}", item.id)) {
+                Some(run) if run.status.is_open() => {
+                    still += 1;
+                    st.dispatch.push(item);
+                }
+                Some(run) if run.status != RunStatus::Completed => st.dead.push(DeadLetter {
+                    error: Some(run_error(run.error.as_deref())),
+                    item,
+                    reason: DeadReason::Failed,
+                    dead_at_ms: now_ms,
+                }),
+                _ => {
+                    item.status = DispatchStatus::Completed;
+                    st.dispatch.push(item);
+                }
+            }
+        }
+        Ok(still)
+    }
+
     async fn expire(&self, queue: &str, now_ms: u64) -> Result<u64, BlokError> {
         let mut st = self.write()?;
         let (gone, kept): (Vec<_>, Vec<_>) =
@@ -999,7 +1039,7 @@ impl DispatchStore for MemoryStore {
                 continue;
             };
             match d.status {
-                DispatchStatus::Claimed => stats.running += 1,
+                DispatchStatus::Claimed | DispatchStatus::Waiting => stats.running += 1,
                 DispatchStatus::Pending if d.run_after_ms.is_some_and(|at| at > now_ms) => {
                     stats.delayed += 1;
                 }

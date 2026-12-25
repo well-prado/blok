@@ -872,7 +872,9 @@ fn job_failure(queue: &str, outcome: &QueueJobOutcome) -> Option<String> {
         QueueJobOutcome::DeadLettered { job_id, error, .. } => {
             (job_id, error, "went to the dead letters")
         }
-        QueueJobOutcome::Completed { .. } | QueueJobOutcome::Retried { .. } => return None,
+        QueueJobOutcome::Completed { .. }
+        | QueueJobOutcome::Retried { .. }
+        | QueueJobOutcome::Waiting { .. } => return None,
     };
     Some(format!(
         "[blok-worker] queue {queue}: job {job_id} {end} with \"{}\": {}",
