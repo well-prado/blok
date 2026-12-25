@@ -10,7 +10,7 @@
   <a href="https://discord.gg/uFs9bYwfM9"><img src="https://img.shields.io/discord/1317176082268426240?label=discord" alt="Discord"></a>
 </div>
 
-> **Beta.** BLOK 3 is in beta (`3.0.0-beta.33`). Until 1.0, contracts, workflows and commands may still change.
+> **Beta.** BLOK 3 is in beta (`3.0.0-beta.34`). Until 1.0, contracts, workflows and commands may still change.
 
 ## About BLOK
 
@@ -35,7 +35,7 @@ On macOS and Linux (x64 and arm64), the install script picks the right binary an
 curl -fsSL https://raw.githubusercontent.com/well-prado/blok/main/install.sh | sh
 ```
 
-It installs `blokctl` in `~/.local/bin`. Set `BLOK_INSTALL_DIR` to pick another folder, or `BLOK_VERSION=v3.0.0-beta.33` to pin a release. You can also use Homebrew:
+It installs `blokctl` in `~/.local/bin`. Set `BLOK_INSTALL_DIR` to pick another folder, or `BLOK_VERSION=v3.0.0-beta.34` to pin a release. You can also use Homebrew:
 
 ```bash
 brew install well-prado/tap/blokctl

@@ -11,6 +11,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.34] — 2026-12-25
+
+A route sends its answer while a node still writes it, and a shared request limit keeps up with a busy caller.
+
 ### Added
 
 - **A route sends its answer while a node still writes it (BLOK-350).** The node's contract declares `writes` and its handler calls
@@ -2876,7 +2880,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.33...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.34...HEAD
+[3.0.0-beta.34]: https://github.com/well-prado/blok/compare/v3.0.0-beta.33...v3.0.0-beta.34
 [3.0.0-beta.33]: https://github.com/well-prado/blok/compare/v3.0.0-beta.32...v3.0.0-beta.33
 [3.0.0-beta.32]: https://github.com/well-prado/blok/compare/v3.0.0-beta.31...v3.0.0-beta.32
 [3.0.0-beta.31]: https://github.com/well-prado/blok/compare/v3.0.0-beta.30...v3.0.0-beta.31
