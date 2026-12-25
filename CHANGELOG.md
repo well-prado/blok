@@ -13,7 +13,7 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [3.0.0-beta.33] — 2026-12-25
 
-One request limit covers many routes, a refund always says how much, and a node can read the query string as it was written.
+One request limit covers many routes, a money route can refuse a form whose amount came empty, and a node can read the query string as it was written.
 
 ### Added
 
@@ -28,12 +28,25 @@ One request limit covers many routes, a refund always says how much, and a node 
   `auth.verify` node may answer `"rateLimit": { "key"?, "name"? }`: keys that share an allowance, or another limit
   ([guide](docs/guides/request-limits.md)).
 - `errorBody` takes a `contentType` (whole, or for one code) and reads `${limit}`, `${remaining}` and `${reset}` (BLOK-342).
+- **`"accept": "application/json"` on an `http` trigger (BLOK-345)** refuses a body of any other type, a form included, with 415
+  `unsupported_media_type`, and checks a page's JSON as it came too. In a form an empty number counts as not sent, which on a refund
+  could mean "all of it". `accept` was read and did nothing before.
 - `limit/check@1` takes `refill`: `limit` calls at once, and that many back every `windowMs`, together (BLOK-342).
+
+### Changed
+
+- `blokctl check` warns (`money-guard`) about a money route whose body has an optional number and that still takes forms (BLOK-345).
 
 ### Fixed
 
 - `blokctl check` no longer says a route waits on an AI node that calls nothing: one of the `llm`, `openai`, ... families whose contract
   has no connection and only effects on the app's own data (BLOK-344).
+
+### Upgrade
+
+- A trigger that already had an `accept` now refuses a body of another type with 415. Remove it from a route that takes forms.
+- With `"verify": "strict"`, a money route with an optional number in its body needs `"accept": "application/json"`, or the number in
+  `required`, or `money-guard` in `verifyAllow`.
 
 ## [3.0.0-beta.32] — 2026-12-24
 

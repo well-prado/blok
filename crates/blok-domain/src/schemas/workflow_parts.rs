@@ -25,7 +25,7 @@ pub(crate) fn http_trigger_props() -> Value {
         },
         "query": user_schema("The query string's schema, or { \"$ref\": \"../../../schemas/<name>.json\" }: each value becomes the integer, number or boolean its property declares, its defaults fill what the request left out, and a query it refuses answers 400 invalid_request."),
         "body": user_schema("The request body's schema, or { \"$ref\": \"../../../schemas/<name>.json\" }: the text of a form (a form post, an Inertia visit) becomes the integer, number or boolean its property declares, and an empty input for a field that is not text counts as left out (null when the field takes null); JSON from any other client is checked as it came, so \"\" or \"100\" for an integer is refused. Its defaults fill what the body left out, and a body it refuses answers 422 invalid_request with an error per field (a page app's form goes back with them as errors.<field>)."),
-        "accept": string("Reserved: the content type the route expects. BLOK parses it and does not act on it yet."),
+        "accept": string("The one content type a body may have, like `application/json` (which `application/*+json` is too). A body of another type, a form included, answers 415 `unsupported_media_type`; JSON is then checked as it came even when a page's form sent it, so an empty number is refused and never counts as not sent. A request with no body passes."),
         "status": { "type": "integer", "minimum": 100, "maximum": 599, "description": "The status of a successful answer (200 when absent)." },
         "errors": map_of(status, "An error code (a node's declared error or a fail entry's) to the http status it answers with, over blok.json defaults.httpErrors."),
         "signature": signature(),

@@ -469,7 +469,7 @@
           "description": "Serves the workflow as an http route.",
           "properties": {
             "accept": {
-              "description": "Reserved: the content type the route expects. BLOK parses it and does not act on it yet.",
+              "description": "The one content type a body may have, like `application/json` (which `application/*+json` is too). A body of another type, a form included, answers 415 `unsupported_media_type`; JSON is then checked as it came even when a page's form sent it, so an empty number is refused and never counts as not sent. A request with no body passes.",
               "type": "string"
             },
             "aliases": {

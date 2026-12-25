@@ -162,7 +162,7 @@ What starts the workflow. A workflow without one runs only as a step of another 
 | `cron.schedule` | string | yes | A cron expression: five fields (minute hour day-of-month month day-of-week), or six with the second first ("*/15 * * * * *" runs every 15 seconds); @hourly, @daily, @weekly, @monthly and @yearly too. |
 | `cron.timezone` | string |  | An IANA time zone (America/Sao_Paulo) the schedule reads in; UTC when absent. |
 | `http` | object |  | Serves the workflow as an http route. |
-| `http.accept` | string |  | Reserved: the content type the route expects. BLOK parses it and does not act on it yet. |
+| `http.accept` | string |  | The one content type a body may have, like `application/json` (which `application/*+json` is too). A body of another type, a form included, answers 415 `unsupported_media_type`; JSON is then checked as it came even when a page's form sent it, so an empty number is refused and never counts as not sent. A request with no body passes. |
 | `http.aliases` | array of object |  | Other routes that run this same workflow, instead of a copy of it: [{ "path": "/api/v1/orders" }, { "method": "PUT" }]. They share the rest of the trigger, the count of its rateLimit and its idempotency keys included. |
 | `http.aliases[].method` | `"GET"` \| `"POST"` \| `"PUT"` \| `"PATCH"` \| `"DELETE"` |  | The http method (the trigger's when absent). |
 | `http.aliases[].path` | string |  | The path (the trigger's when absent). It names every :param of the trigger's own path. Pattern: `^/`. |

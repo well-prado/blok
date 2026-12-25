@@ -24,7 +24,7 @@ use crate::frames::{FrameSlot, answer_frames, framed};
 use crate::idempotency::{IdempotencyKeys, IdempotencyPolicy, answer_once};
 use crate::inertia::{self, Inertia};
 use crate::limits::{Counted, NamedLimits, Payer};
-use crate::lines::{BodySource, Taker};
+use crate::lines::{BodySource, Taker, refusal};
 use crate::live::{LiveSlot, answer_live};
 use crate::rate_limit::{RateLimiter, limit};
 use crate::signature::{header_first, verify_signature};
@@ -112,6 +112,8 @@ pub struct HttpBinding {
     pub rate_limit: Option<Arc<RateLimiter>>,
     /// The query string's schema (`"query"` on the trigger).
     pub query: Option<JsonSchema>,
+    /// The one content type a body may have (`"accept"` on the trigger), in lower case.
+    pub accept: Option<String>,
     /// The request body's schema (`"body"` on the trigger).
     pub body: Option<JsonSchema>,
     /// The Inertia page this route renders and how its props load, for `request.wants`.
@@ -307,6 +309,11 @@ pub fn http_binding(
         idempotency,
         rate_limit,
         query: http.query.clone(),
+        accept: http
+            .accept
+            .as_ref()
+            .filter(|kind| *kind != "*/*")
+            .map(|kind| kind.to_ascii_lowercase()),
         body: http.body.clone(),
         page: workflow
             .response
@@ -597,6 +604,9 @@ async fn answer_verified(
     if let Some(limited) = limit(binding, engine, principal.as_ref(), options).await {
         crate::guard_metrics::count(binding, "rate_limited");
         return limited;
+    }
+    if let Err(refused) = check_content_type(binding, request, options) {
+        return refused;
     }
     if header_first(&request.headers, "precognition") == Some("true") {
         return precognition(binding, request);
@@ -1149,6 +1159,38 @@ fn check_raw_body(binding: &HttpBinding, options: &AnswerOptions) -> Result<(), 
     ))
 }
 
+/// A body of another content type than the route's `accept` answers 415. One that names no type is
+/// read as JSON, and `lines` and `frames` name their own types.
+fn check_content_type(
+    binding: &HttpBinding,
+    request: &HttpRequest,
+    options: &AnswerOptions,
+) -> Result<(), HttpAnswer> {
+    let sent = header_first(&request.headers, "content-type");
+    let (Some(accept), Some(sent)) = (&binding.accept, sent) else {
+        return Ok(());
+    };
+    let empty = options.raw.as_ref().map_or_else(
+        || request.body.is_null() || request.body == json!({}),
+        Vec::is_empty,
+    );
+    if empty || binding.lines.is_some() || framed(binding, Some(sent)).is_some() {
+        return Ok(());
+    }
+    let kind = sent.split(';').next().unwrap_or_default().trim();
+    let kind = kind.to_ascii_lowercase();
+    let json_too =
+        accept == "application/json" && kind.starts_with("application/") && kind.ends_with("+json");
+    if kind == *accept || json_too {
+        return Ok(());
+    }
+    Err(refusal(
+        415,
+        "unsupported_media_type",
+        &format!("Send the body as {accept}."),
+    ))
+}
+
 /// The request with its body checked against the route's `body` schema (a form's text typed, its
 /// defaults filled in). JSON is checked as it came: in a form an empty input is no value, in an API
 /// `""` for a number is a mistake, and dropping it could turn "this amount" into "all of it"; a body it refuses answers 422 with each field's problem in `fields`.
@@ -1164,7 +1206,7 @@ fn check_body(
         Value::Null => Value::Object(Map::new()),
         other => other.clone(),
     };
-    if inertia::from_form(request) {
+    if binding.accept.is_none() && inertia::from_form(request) {
         blok_domain::coerce_form_fields(&mut body, schema);
     }
     match blok_domain::validate_fields(schema, body) {
@@ -1456,6 +1498,7 @@ mod tests {
             idempotency: None,
             rate_limit: None,
             query: None,
+            accept: None,
             body: None,
             page: None,
             reads_ip: false,
@@ -1635,6 +1678,11 @@ mod tests {
             };
             assert_eq!(typed(json!({ "amount": "100" })), json!({ "amount": 100 }));
             assert_eq!(typed(json!({ "amount": "" })), json!({}));
+        }
+        route.accept = Some("application/json".to_owned());
+        for page in [("x-inertia", "true"), ("precognition", "true")] {
+            let empty = request(page, &json!({ "amount": "" }));
+            assert!(check_body(&route, &empty).is_err(), "{page:?}");
         }
     }
 
