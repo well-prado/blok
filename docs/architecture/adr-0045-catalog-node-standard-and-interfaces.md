@@ -53,7 +53,7 @@ named the vendor in every step: changing providers meant editing workflows.
 3. **Family interfaces.** The core ships the catalog's interfaces (`email/send@1`, `sms/send@1`,
    `chat/post@1`, `push/send@1`, `storage/{put,get,delete,presign}@1`, `llm/{chat,embed}@1`,
    `kv/{get,set,incr}@1`, `search/{index,query,delete}@1`, `vector/{upsert,query}@1`,
-   `payment/{charge,get,refund,verify-webhook}@1`, `fiscal/{issue,get,cancel}@1`,
+   `payment/{charge,get,refund,verify-webhook}@1` (`payment/refund@2` asks for an amount or `full: true`), `fiscal/{issue,get,cancel}@1`,
    `identity/{authorize-url,exchange-code}@1`, `captcha/verify@1`, `conversion/send@1`,
    `analytics/track@1`, `error/capture@1`, `esign/{send,status}@1`, `geo/geocode@1`,
    `audio/transcribe@1`, `speech/synthesize@1`), each `{ id, description, input, output, errors }`,

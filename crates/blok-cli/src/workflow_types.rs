@@ -33,6 +33,8 @@ export interface Request<Body> {
   ip: string;
   /** The path an http route was asked for, without its query. */
   path: string;
+  /** What comes after the `?`, exactly as it was written; empty without one. */
+  rawQuery: string;
   /** The body's exact bytes as text on an http route, for a step that checks a webhook signature. */
   rawBody: string;
   /** The body's exact bytes in base64 on an http route, for a body that is not text. */

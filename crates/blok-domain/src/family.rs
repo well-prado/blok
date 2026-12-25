@@ -2,7 +2,7 @@
 //! declares, and family interfaces (`"implements": "email/send@1"`) that let a workflow name what
 //! it needs (`"node": "email/send@1"`) while blok.json `"providers"` picks who does it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -142,14 +142,23 @@ fn required(schema: &JsonSchema) -> Vec<&str> {
         .collect()
 }
 
-/// Whether a node fits the interface it claims: it takes every field the interface requires, it
+/// Every field a call may have to carry: the ones `schema` requires, and the ones a member of its
+/// `oneOf` or `anyOf` does (`amountCents` or `full`).
+fn may_require(schema: &JsonSchema) -> BTreeSet<&str> {
+    let members = [&schema.one_of, &schema.any_of];
+    let chosen = members.into_iter().flatten().flatten().flat_map(required);
+    required(schema).into_iter().chain(chosen).collect()
+}
+
+/// Whether a node fits the interface it claims: it takes every field the interface requires (each
+/// one a choice between fields may ask for included), it
 /// requires no field the interface lacks (a caller of the interface could not give it), and its
 /// output requires every field the interface's does.
 pub fn implements_problems(contract: &NodeContract, interface: &Interface) -> Vec<String> {
     let (id, of) = (&contract.id, &interface.id);
     let mut out = Vec::new();
     let accepts = props(&contract.input);
-    for field in required(&interface.input) {
+    for field in may_require(&interface.input) {
         if !accepts.contains(&field) {
             out.push(format!(
                 "{id} implements {of}, and its input does not take \"{field}\", which the interface requires."
@@ -285,6 +294,45 @@ mod tests {
         assert!(found.contains("does not take \"from\""), "{found}");
         assert!(found.contains("requires the input \"template\""), "{found}");
         assert!(found.contains("does not require \"provider\""), "{found}");
+    }
+
+    /// BLOK-341: a refund says how much, or that it is all: a node that knows no `full` would take
+    /// a call for everything as one with no amount.
+    #[test]
+    fn a_node_takes_every_field_an_interface_lets_a_caller_choose() {
+        let interfaces = builtin_interfaces();
+        let Some(refund) = interfaces.get("payment/refund@2") else {
+            panic!("no payment/refund@2");
+        };
+        let node = |fields: serde_json::Value| {
+            contract(&serde_json::json!({
+                "id": "x/refund@2",
+                "input": { "type": "object", "required": ["id"], "properties": fields },
+                "output": { "type": "object", "required": ["id", "status", "provider"],
+                    "properties": { "id": {}, "status": {}, "provider": {} } }
+            }))
+        };
+        let fits = node(serde_json::json!({ "id": {}, "amountCents": {}, "full": {} }));
+        assert_eq!(implements_problems(&fits, refund), Vec::<String>::new());
+        let old = node(serde_json::json!({ "id": {}, "amountCents": {} }));
+        let found = implements_problems(&old, refund);
+        assert!(
+            found.len() == 1 && found[0].contains("does not take \"full\""),
+            "{found:?}"
+        );
+        for (input, taken) in [
+            (serde_json::json!({ "id": "c" }), false),
+            (serde_json::json!({ "id": "c", "amountCents": 100 }), true),
+            (serde_json::json!({ "id": "c", "full": true }), true),
+            (serde_json::json!({ "id": "c", "full": false }), false),
+            (
+                serde_json::json!({ "id": "c", "amountCents": 100, "full": true }),
+                false,
+            ),
+        ] {
+            let checked = crate::schema::validate_fields(&refund.input, input.clone());
+            assert_eq!(checked.is_ok(), taken, "{input}");
+        }
     }
 
     #[test]
