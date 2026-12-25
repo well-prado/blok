@@ -498,11 +498,7 @@ impl BlokServerBuilder {
         Edge {
             origin_secrets: self.config.origin_secrets(),
             security_headers: self.config.security_headers,
-            deploy_id: self
-                .config
-                .deploy_id
-                .as_deref()
-                .and_then(operator::deploy_header),
+            deploy_id: self.config.deploy_id.clone(),
             protection: self.config.protection.clone(),
             plain_http_cookies: self.config.plain_http_cookies,
         }
@@ -772,7 +768,7 @@ struct Edge {
     /// What the edge may send; empty when the app is not behind one.
     origin_secrets: Vec<Secret>,
     security_headers: bool,
-    deploy_id: Option<axum::http::HeaderValue>,
+    deploy_id: Option<String>,
     protection: Option<crate::protection::Protection>,
     /// `blokctl dev`: drop `Secure` from the cookies set (see `operator::plain_http_cookies`).
     plain_http_cookies: bool,
@@ -792,13 +788,7 @@ fn with_edge(router: Router, edge: Edge) -> Router {
         with_origin_lock(protected, edge.origin_secrets),
         edge.security_headers,
     );
-    let router = match edge.deploy_id {
-        Some(id) => crate::around(
-            router,
-            middleware::from_fn_with_state(id, operator::name_deploy),
-        ),
-        None => router,
-    };
+    let router = operator::with_deploy_name(router, edge.deploy_id.as_deref());
     let router = if edge.plain_http_cookies {
         router.layer(middleware::from_fn(operator::plain_http_cookies))
     } else {

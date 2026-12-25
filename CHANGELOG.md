@@ -11,6 +11,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`/ready` names the deploy that answered (BLOK-357).** With `BLOK_DEPLOY_ID` set, `x-blok-deploy` was on every response but
+  the ones `serve` gives around the app, `/ready` and `/__blok/freeze`.
+
 ## [3.0.0-beta.34] — 2026-12-25
 
 A route sends its answer while a node still writes it, and a shared request limit keeps up with a busy caller.
