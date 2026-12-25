@@ -95,6 +95,19 @@ On BLOK Cloud: `blokctl cloud login --url https://<panel>`, then
 `blokctl cloud deploy --tier hibernate` (scale to zero) or `--tier always-on`.
 Connections go from `.blok/connections.cloud.secret.json`, sealed into the panel.
 
+An app needs a Postgres database there. The first deploy of an app that has none stops before anything
+is created or uploaded (`database_required`) and lists what you can use; `blokctl cloud databases` lists it
+any time (`--json` for a script). Run the deploy again with your choice:
+
+```bash
+blokctl cloud deploy --database managed     # BLOK Postgres, on your BLOK Cloud bill, where it is open to your team
+blokctl cloud deploy --database neon        # a new one in your own Neon account (also supabase, prisma)
+BLOK_CLOUD_DATABASE_URL=postgres://... blokctl cloud deploy --database external   # one you already run
+```
+
+`--database-account <id>` picks among several accounts of one kind. Later deploys need no flag. The CLI never
+chooses for you, because a database may cost money.
+
 ## Pitfalls
 
 - **Scale to zero stops your workers too.** While no replica runs, no queue job

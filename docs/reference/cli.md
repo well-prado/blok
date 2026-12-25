@@ -120,6 +120,7 @@ Options every command takes:
   - [`blokctl cloud bootstrap`](#blokctl-cloud-bootstrap): BLOK Cloud hosting itself (CLOUD-56): runs the control-plane folder locally on `--db`, installs the first host through it, deploys the control plane there from `--image`, waits until it is healthy, then stops the local one (the host resumes its runs)
   - [`blokctl cloud verify`](#blokctl-cloud-verify): Check that this folder is a BLOK app, the only kind BLOK Cloud deploys: blok.json names its BLOK 3 release (`"blok": "3.x.y"`), the app and a runtime; it serves a workflow; and its own Dockerfile, if any, builds on the BLOK base image and starts `blokctl serve` (ADR 0039)
   - [`blokctl cloud ls`](#blokctl-cloud-ls): List your projects (production; `cloud env ls` lists a project's environments)
+  - [`blokctl cloud databases`](#blokctl-cloud-databases): List the databases a new app can use, each with its `blokctl cloud deploy` flag
   - [`blokctl cloud deploys`](#blokctl-cloud-deploys): List a project's last 100 deploys, newest first
   - [`blokctl cloud rollback`](#blokctl-cloud-rollback): Roll the project back to an earlier deploy (`blokctl cloud rollback forge 41`); a warm revision of an Always-on app takes the traffic back in seconds
   - [`blokctl cloud promote`](#blokctl-cloud-promote): Run the project's live deploy (or `--n`) in another environment, reusing its image
@@ -1288,6 +1289,8 @@ blokctl cloud deploy [OPTIONS]
 | `--local-docker` | Build with the local Docker and push, instead of ACR Tasks. |
 | `--connections <CONNECTIONS>` | The app's S10 connections in BLOK Cloud, shaped like `.blok/connections.secret.json` (default: `.blok/connections.cloud.secret.json` when present). Sent as one ACA secret. |
 | `--env <NAME=VALUE>` | A plain environment variable, `NAME=VALUE` (repeatable; secrets go in `--connections`) |
+| `--database <DATABASE>` | The database of an app that has none, where a deploy stops before it makes anything and lists the choices (`blokctl cloud databases`). An app that has one keeps it. One of: `managed`, `neon`, `supabase`, `prisma`, `external`. |
+| `--database-account <ID>` | The connected account that makes the database, when you have several of that kind. |
 | `--direct` | Deploy with your own `az login` and install profile, outside the panel (v0) |
 
 ## blokctl cloud login
@@ -1508,6 +1511,19 @@ blokctl cloud ls [OPTIONS]
 
 | Argument | Description |
 | --- | --- |
+| `--json` | Print the panel's JSON. |
+
+## blokctl cloud databases
+
+List the databases a new app can use, each with its `blokctl cloud deploy` flag
+
+```text
+blokctl cloud databases [OPTIONS]
+```
+
+| Argument | Description |
+| --- | --- |
+| `--region <REGION>` | The region the app will run in (default: the panel's own) |
 | `--json` | Print the panel's JSON. |
 
 ## blokctl cloud deploys

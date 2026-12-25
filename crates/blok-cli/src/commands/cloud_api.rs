@@ -28,6 +28,7 @@ use ring::{aead, agreement, hkdf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use super::cloud_database::{self, DatabaseChoice};
 use crate::project::cli_io;
 
 const NODE: &str = "cli.cloud";
@@ -581,6 +582,8 @@ pub struct ApiDeploy<'a> {
     /// (`blok.json` `services`): the panel runs the group's services side by side, reaching each
     /// other by name, and gives a public URL only to the `public` ones.
     pub service: Option<Value>,
+    /// The database to connect when the project has none; `None` stops before anything is made.
+    pub database: Option<&'a DatabaseChoice>,
 }
 
 /// Deploys the folder as the signed-in person's project: link (or adopt) it, upload the
@@ -588,29 +591,8 @@ pub struct ApiDeploy<'a> {
 pub async fn deploy_via_api(project_dir: &Path, opts: &ApiDeploy<'_>) -> Result<String, BlokError> {
     let started = Instant::now();
     let mut api = Api::signed_in().await?;
-    let link = api
-        .post(
-            "/v1/cli/projects",
-            &link_body(project_dir, opts),
-            "link the project",
-        )
-        .await?;
+    let link = link_project(project_dir, &mut api, opts).await?;
     let project_id = link["project_id"].as_str().unwrap_or_default().to_owned();
-    if let Some(git) = link["git"].as_str().filter(|g| !g.is_empty()) {
-        eprintln!(
-            "blok cloud: linked to {git}: every push to it deploys (turn it off in the panel's Settings)"
-        );
-    } else if let Some(warning) = link["git_warning"].as_str().filter(|w| !w.is_empty()) {
-        eprintln!("blok cloud: not linked to GitHub: {warning}");
-    }
-    if link["adopted"] == json!(true) {
-        eprintln!(
-            "blok cloud: adopted the existing app {} into the panel",
-            opts.app
-        );
-    } else if link["created"] == json!(true) {
-        eprintln!("blok cloud: created the project {} in the panel", opts.app);
-    }
     let body = deploy_body(project_dir, &mut api, &project_id, opts).await?;
     let queued = api
         .post(
@@ -641,6 +623,44 @@ pub async fn deploy_via_api(project_dir: &Path, opts: &ApiDeploy<'_>) -> Result<
     ))
 }
 
+/// Links (or adopts) the folder's project and gives it the database asked for. Without one, the panel
+/// refuses an app that has none before it makes anything, and the error lists the choices.
+async fn link_project(
+    project_dir: &Path,
+    api: &mut Api,
+    opts: &ApiDeploy<'_>,
+) -> Result<Value, BlokError> {
+    let body = link_body(project_dir, opts);
+    let link = match api
+        .post("/v1/cli/projects", &body, "link the project")
+        .await
+    {
+        Err(e) if e.code == "database_required" => {
+            return Err(cloud_database::missing(api, e, opts.app, opts.region).await);
+        }
+        linked => linked?,
+    };
+    if let Some(git) = link["git"].as_str().filter(|g| !g.is_empty()) {
+        eprintln!(
+            "blok cloud: linked to {git}: every push to it deploys (turn it off in the panel's Settings)"
+        );
+    } else if let Some(warning) = link["git_warning"].as_str().filter(|w| !w.is_empty()) {
+        eprintln!("blok cloud: not linked to GitHub: {warning}");
+    }
+    if link["adopted"] == json!(true) {
+        eprintln!(
+            "blok cloud: adopted the existing app {} into the panel",
+            opts.app
+        );
+    } else if link["created"] == json!(true) {
+        eprintln!("blok cloud: created the project {} in the panel", opts.app);
+    }
+    if let Some(database) = opts.database {
+        cloud_database::connect(api, &link, database).await?;
+    }
+    Ok(link)
+}
+
 /// Why a deploy did not go live, in the panel's own words: the step it stopped at and that
 /// phase's message ("Connect a database first: ..."), so the terminal says what to do next.
 fn deploy_failure(done: &Value) -> String {
@@ -660,6 +680,9 @@ fn deploy_failure(done: &Value) -> String {
 /// What links (or adopts) the folder's project in the panel.
 fn link_body(project_dir: &Path, opts: &ApiDeploy<'_>) -> Value {
     let mut body = json!({ "name": opts.app, "plan": opts.plan, "git": git_link(project_dir) });
+    if opts.database.is_none() {
+        body["check_database"] = json!(true);
+    }
     if let Some(region) = opts.region {
         body["region"] = json!(region);
     }
@@ -1238,11 +1261,32 @@ mod tests {
             connections: None,
             env: &[],
             service: None,
+            database: None,
         };
         // A project that lives elsewhere refuses any region but its own.
         assert_eq!(link_body(&dir, &opts).get("region"), None);
         opts.region = Some("us-east1");
         assert_eq!(link_body(&dir, &opts)["region"], "us-east1");
+    }
+
+    #[test]
+    fn a_missing_database_is_asked_about_unless_one_was_chosen() {
+        let dir = std::env::temp_dir();
+        let neon = DatabaseChoice::from_flags(Some(cloud_database::DatabaseKind::Neon), None);
+        let neon = neon.unwrap().unwrap();
+        let mut opts = ApiDeploy {
+            app: "shop",
+            plan: "hibernate",
+            region: None,
+            base_image: "blokctl",
+            connections: None,
+            env: &[],
+            service: None,
+            database: None,
+        };
+        assert_eq!(link_body(&dir, &opts)["check_database"], true);
+        opts.database = Some(&neon);
+        assert_eq!(link_body(&dir, &opts).get("check_database"), None);
     }
 
     #[test]

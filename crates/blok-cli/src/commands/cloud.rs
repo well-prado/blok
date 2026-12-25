@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::commands::cloud_api;
+use crate::commands::cloud_database::{DatabaseChoice, DatabaseKind};
 use crate::commands::deploy::{
     DEFAULT_BLOKCTL_IMAGE, DOCKERIGNORE_CONTENT, min_replicas, render_project_dockerfile,
 };
@@ -92,6 +93,10 @@ pub struct CloudDeployOptions {
     pub connections: Option<PathBuf>,
     /// Plain `--env NAME=VALUE` values.
     pub env: Vec<String>,
+    /// The database a project without one gets; the panel refuses the deploy when it is `None`.
+    pub database: Option<DatabaseKind>,
+    /// Which connected account makes it, when several of that kind are.
+    pub database_account: Option<String>,
     /// Deploy with the operator's own `az login`, outside the panel (v0).
     pub direct: bool,
 }
@@ -246,6 +251,7 @@ async fn deploy_one(
     opts: &CloudDeployOptions,
 ) -> Result<String, BlokError> {
     let env = parse_env(&opts.env)?;
+    let database = DatabaseChoice::from_flags(opts.database, opts.database_account.as_deref())?;
     ensure_dockerignore(dir)?;
     let connections = load_cloud_connections(dir, opts.connections.as_deref())?;
     let base_image = opts.base_image.as_deref().unwrap_or(DEFAULT_BLOKCTL_IMAGE);
@@ -264,6 +270,7 @@ async fn deploy_one(
         connections: connections.map(cloud_api::Redacted),
         env: &env,
         service,
+        database: database.as_ref(),
     };
     cloud_api::deploy_via_api(dir, &request).await
 }

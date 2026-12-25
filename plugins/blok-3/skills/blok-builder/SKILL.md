@@ -349,6 +349,8 @@ root `blok.json` list them and give each its own folder, a BLOK app of its own:
 - `blokctl check`, `blokctl dev` and `blokctl cloud deploy` at the root take every service. `dev` runs
   each on its own port (`port`, else the next free one) and sets `BLOK_SERVICE_<NAME>_URL` of all of
   them; BLOK Cloud runs one app per service, and only `"public": true` ones get a public URL.
+- On BLOK Cloud each app needs a Postgres database. When `blokctl cloud deploy` answers `database_required`, nothing was
+  created: show the person the choices it lists (one may cost), then deploy again with the `--database` they chose.
 - One service calls another with `http/request@1` by name, never by address:
   `{ "service": "payments", "path": "/charges", "method": "POST", "idempotencyHeader": "Idempotency-Key" }`.
   `blokctl check` refuses a name the project does not declare.
