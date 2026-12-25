@@ -879,15 +879,16 @@ fn compression()
         .compress_when(DefaultPredicate::new().and(worth_it))
 }
 
-/// Behind an edge: [`operator::require_origin`] on every route the server built.
+/// Behind an edge: [`operator::require_origin`] around every route the server built, since it may
+/// give the path back what a proxy changed in it, which must happen before a route is chosen.
 fn with_origin_lock(router: Router, secrets: Vec<Secret>) -> Router {
     if secrets.is_empty() {
         return router;
     }
-    router.layer(middleware::from_fn_with_state(
-        Arc::new(secrets),
-        operator::require_origin,
-    ))
+    crate::around(
+        router,
+        middleware::from_fn_with_state(Arc::new(secrets), operator::require_origin),
+    )
 }
 
 /// Production: [`operator::security_headers`] on every response.

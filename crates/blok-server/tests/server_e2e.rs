@@ -54,6 +54,7 @@ fn ping_workflow() -> Workflow {
                 error_body: None,
                 live: None,
                 stream: None,
+                refused: None,
                 cors: None,
                 named_limit: false,
                 query: None,

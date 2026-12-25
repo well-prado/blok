@@ -15,7 +15,7 @@ use crate::stdlib_db::{INVALID, database, db_node, first_row, statement};
 
 pub const ID: &str = "queue/remove@1";
 
-const REMOVE: &str = "DELETE FROM blok_dispatch WHERE id = $1 AND status IN ('pending', 'claimed')
+const REMOVE: &str = "DELETE FROM blok_dispatch WHERE id = $1 AND status <> 'completed'
     RETURNING claimed_by";
 
 /// Input `{id}`; output `{removed, worker}`.

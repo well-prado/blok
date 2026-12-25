@@ -267,6 +267,11 @@ fn node_template(
         let lib = format!("nodes/v{}/{}/lib", node.major, node.family);
         folders.push(pack.join(lib));
     }
+    for module in modules_used(&pack, &pack.join(node.folder()), &offer.id)? {
+        if !folders.contains(&module) {
+            folders.push(module);
+        }
+    }
     for folder in folders.iter().filter(|f| f.is_dir()) {
         collect(folder, &pack, &mut files)?;
     }
@@ -295,6 +300,31 @@ fn node_template(
         adapter_files: std::collections::BTreeMap::new(),
         feature_files: std::collections::BTreeMap::new(),
     })
+}
+
+/// The folders of the pack's shared modules the node in `folder` uses, and the ones those use in
+/// turn (BLOK-387). A module the pack does not have refuses the node: it could not load.
+fn modules_used(pack: &Path, folder: &Path, id: &str) -> Result<Vec<PathBuf>, BlokError> {
+    let modules = crate::isolation::modules_in(&pack.join("nodes"));
+    let mut wanted = crate::isolation::modules_of_node(folder);
+    let mut found: Vec<PathBuf> = Vec::new();
+    while let Some(module) = wanted.pop() {
+        let Some((root, uses)) = modules.get(&module) else {
+            let msg = format!(
+                "{id} uses the module {module}, which its pack in the catalog does not have."
+            );
+            return Err(fail(
+                "node_module_missing",
+                msg,
+                ErrorCategory::Configuration,
+            ));
+        };
+        if !found.contains(root) {
+            found.push(root.clone());
+            wanted.extend(uses.iter().cloned());
+        }
+    }
+    Ok(found)
 }
 
 /// The runtimes that can run the node: the pack's `runtime`, else its handler's language.

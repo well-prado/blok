@@ -266,6 +266,25 @@ async fn deletes_traces_before_their_runs(store: &SqlStore) {
     assert!(store.trace_retention_step(CUTOFF).await.unwrap().is_empty());
 }
 
+/// BLOK-384: a plain run's trace goes first; a failure's, a durable run's and a new one's stay.
+async fn deletes_plain_traces_first(store: &SqlStore) {
+    run(store, "pl-durable", "completed", OLD, None).await;
+    trace(store, "pl-plain", OLD).await;
+    trace(store, "pl-new", RECENT).await;
+    trace(store, "pl-failed", OLD).await;
+    let failed = "UPDATE blok_trace_runs SET ok = 0 WHERE run_id = $1";
+    exec(store, failed, &[json!("pl-failed")]).await;
+    store.plain_trace_retention_step(CUTOFF).await.unwrap();
+    for table in ["blok_trace_runs", "blok_trace_spans"] {
+        let kept = format!("SELECT run_id AS id FROM {table} WHERE run_id LIKE 'pl-%' ORDER BY id");
+        assert_eq!(
+            ids(store, &kept).await,
+            ["pl-durable", "pl-failed", "pl-new"],
+            "{table}"
+        );
+    }
+}
+
 /// More than a batch: a step deletes one batch, a pass all of them.
 async fn deletes_in_batches(store: &SqlStore) {
     let total = RETENTION_BATCH * 2 + 234;
@@ -297,6 +316,7 @@ async fn sqlite_retention_deletes_only_what_it_should() {
     store.close().await;
     let store = SqlStore::in_memory_sqlite().await.unwrap();
     deletes_traces_before_their_runs(&store).await;
+    deletes_plain_traces_first(&store).await;
     store.close().await;
 }
 
@@ -347,6 +367,7 @@ async fn postgres_retention_deletes_only_what_it_should_when_dsn_configured() {
             deletes_in_batches(&store).await;
         } else {
             deletes_traces_before_their_runs(&store).await;
+            deletes_plain_traces_first(&store).await;
             reads_unfinished_runs_through_indexes(&store).await;
         }
         store.close().await;

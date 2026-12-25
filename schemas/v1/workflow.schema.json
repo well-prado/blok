@@ -950,6 +950,20 @@
               ],
               "type": "object"
             },
+            "refused": {
+              "additionalProperties": false,
+              "description": "Hands a request BLOK refused before this workflow ran (its body, query or content type, its sign-in, its signature: any 4xx but a rate limit's) to another workflow, for an app that keeps every request it was sent. The caller's answer stays as it was, and goes out once that run ended, failed or not.",
+              "properties": {
+                "run": {
+                  "description": "The workflow that hears of it (workflows/requests/refused@1). It gets this request (params, query, headers, and auth when the caller had signed in) with ${request.body} = { status, code, answer, body }: the answer the caller gets, with its status and the error's code, and the body as it was sent. Nothing of it was checked.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "run"
+              ],
+              "type": "object"
+            },
             "requireBody": {
               "description": "A request with no body, or whose body is the JSON null, answers 422 invalid_request (errorBody.codes may name it body_required). Without it both are read as {}, which a body schema with no required field takes.",
               "type": "boolean"

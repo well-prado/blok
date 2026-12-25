@@ -170,6 +170,7 @@ pub fn check_workflows(
     check_duplicate_triggers(workflows, &mut problems);
     wildcard_clashes(workflows, &mut problems);
     crate::http_lines::check_targets(workflows, &shapes, &mut problems);
+    crate::http_refused::check_targets(workflows, &mut problems);
     crate::http_live::check_reads(workflows, &node, &mut problems);
     crate::http_stream::check_waits(workflows, &mut problems);
     check_called_requests(workflows, &shapes, &mut problems);
@@ -210,6 +211,7 @@ pub fn recheck_workflows(
     check_duplicate_triggers(workflows, &mut problems);
     wildcard_clashes(workflows, &mut problems);
     crate::http_lines::check_targets(workflows, &shapes, &mut problems);
+    crate::http_refused::check_targets(workflows, &mut problems);
     crate::http_live::check_reads(workflows, node, &mut problems);
     crate::http_stream::check_waits(workflows, &mut problems);
     check_called_requests(workflows, &shapes, &mut problems);
@@ -287,7 +289,13 @@ fn with_callers(workflows: &[(String, Workflow)], changed: &BTreeSet<String>) ->
     let mut found: BTreeSet<String> = workflows
         .iter()
         .filter(|(id, _)| changed.contains(id))
-        .flat_map(|(id, wf)| [Some(id), crate::http_lines::taker_of(wf)])
+        .flat_map(|(id, wf)| {
+            [
+                Some(id),
+                crate::http_lines::taker_of(wf),
+                crate::http_refused::hears(wf),
+            ]
+        })
         .flatten()
         .cloned()
         .collect();

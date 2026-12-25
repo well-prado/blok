@@ -1,7 +1,8 @@
 //! How long `serve --workers` keeps finished runs, their traces and unused plans (ADR 0029):
 //! `"retention": { "age": "30d" }` in `blok.json`, overridden by `BLOK_RETENTION_AGE`. An age is
 //! `<n>d` or `<n>h`, at least one hour; `off` keeps everything. `"traces": "3d"`
-//! (`BLOK_TRACE_RETENTION_AGE`) deletes traces before their runs (BLOK-242).
+//! (`BLOK_TRACE_RETENTION_AGE`) deletes traces before their runs (BLOK-242);
+//! without it, those of runs that kept no journal and succeeded go after a week (BLOK-384).
 
 use std::path::Path;
 use std::time::Duration;
@@ -12,6 +13,11 @@ use blok_store_sql::RetentionAges;
 /// A month of history: a monthly billing cycle can be compared with the one before it, while the
 /// journal stays bounded. Money records live in the app's own tables, which retention never reads.
 const DEFAULT_AGE: Duration = Duration::from_hours(30 * 24);
+
+/// The history of a plain run (no journal, no failure) is for looking at what happened lately, and of
+/// a small steady app it was most of the disk (BLOK-384). A week: the counts of runs left out
+/// (`LEFT_OUT_KEPT_MS`) reach that far too.
+const PLAIN_AGE: Duration = Duration::from_hours(7 * 24);
 
 const HOUR: u64 = 3_600;
 
@@ -30,8 +36,21 @@ fn invalid(source: &str, raw: &str) -> BlokError {
 /// What `serve --workers` deletes and when. Traces no older than their runs' age: they go with them.
 pub(crate) fn ages(project_dir: &Path) -> Result<RetentionAges, BlokError> {
     let runs = age(project_dir)?;
-    let traces = trace_age(project_dir)?.filter(|traces| runs.is_none_or(|runs| *traces < runs));
-    Ok(RetentionAges { runs, traces })
+    let traces = trace_age(project_dir)?;
+    // What the project says about its traces counts for every one of them.
+    let plain = match traces {
+        Setting::Absent => runs.filter(|runs| *runs > PLAIN_AGE).map(|_| PLAIN_AGE),
+        Setting::Age(_) => None,
+    };
+    let traces = match traces {
+        Setting::Absent => None,
+        Setting::Age(age) => age.filter(|age| runs.is_none_or(|runs| *age < runs)),
+    };
+    Ok(RetentionAges {
+        runs,
+        traces,
+        plain,
+    })
 }
 
 fn manifest(project_dir: &Path) -> serde_json::Value {
@@ -39,14 +58,20 @@ fn manifest(project_dir: &Path) -> serde_json::Value {
     serde_json::from_str(&manifest).unwrap_or_default()
 }
 
-fn trace_age(project_dir: &Path) -> Result<Option<Duration>, BlokError> {
+/// An age the project may leave out; `Age(None)` is `off`.
+enum Setting {
+    Absent,
+    Age(Option<Duration>),
+}
+
+fn trace_age(project_dir: &Path) -> Result<Setting, BlokError> {
     if let Ok(raw) = std::env::var("BLOK_TRACE_RETENTION_AGE") {
-        return parse(&raw, "BLOK_TRACE_RETENTION_AGE");
+        return parse(&raw, "BLOK_TRACE_RETENTION_AGE").map(Setting::Age);
     }
     let source = "blok.json retention.traces";
     match manifest(project_dir).pointer("/retention/traces") {
-        None => Ok(None),
-        Some(serde_json::Value::String(raw)) => parse(raw, source),
+        None => Ok(Setting::Absent),
+        Some(serde_json::Value::String(raw)) => parse(raw, source).map(Setting::Age),
         Some(other) => Err(invalid(source, &other.to_string())),
     }
 }
@@ -83,9 +108,13 @@ pub(crate) fn describe(ages: RetentionAges) -> String {
         ),
         None => "retention off: finished runs are kept forever".to_owned(),
     };
-    match ages.traces {
-        Some(age) => format!("{runs}; traces after {}", text(age)),
-        None => runs,
+    match (ages.traces, ages.plain) {
+        (Some(age), _) => format!("{runs}; traces after {}", text(age)),
+        (None, Some(age)) => format!(
+            "{runs}; traces of plain runs that succeeded after {}",
+            text(age)
+        ),
+        (None, None) => runs,
     }
 }
 
@@ -165,6 +194,19 @@ mod tests {
             r#"{"age":"3d","traces":"off"}"#,
         ] {
             assert_eq!(read(same).unwrap().traces, None, "{same}");
+        }
+        let week = Some(Duration::from_hours(7 * 24));
+        let plain = read(r#"{"age":"30d"}"#).unwrap();
+        assert_eq!((plain.traces, plain.plain), (None, week));
+        assert!(describe(plain).ends_with("traces of plain runs that succeeded after 7d"));
+        for no_age_of_their_own in [
+            r#"{"age":"7d"}"#,
+            r#"{"age":"off"}"#,
+            r#"{"age":"30d","traces":"off"}"#,
+            r#"{"age":"30d","traces":"3d"}"#,
+        ] {
+            let ages = read(no_age_of_their_own).unwrap();
+            assert_eq!(ages.plain, None, "{no_age_of_their_own}");
         }
         assert!(read(r#"{"age":"3d","traces":3}"#).is_err());
         assert!(read(r#"{"age":"3d","traces":"3m"}"#).is_err());

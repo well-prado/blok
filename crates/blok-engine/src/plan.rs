@@ -13,6 +13,8 @@ use blok_domain::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::engine::MAX_WORKFLOW_DEPTH;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LoadedWorkflow {
@@ -159,9 +161,17 @@ impl RunPlan {
         let changes = workflows
             .values()
             .any(|wf| needs_journal(&wf.workflow.steps, &workflows, effects));
-        // A sub-workflow is not looked into: a run that calls one is journaled.
-        let alone = workflows.get(root).filter(|_| workflows.len() == 1);
-        let once = alone.is_some_and(|wf| commits_once(&wf.workflow.steps, effects, &mut false));
+        // A workflow it calls that only reads or computes counts as a node that reads (BLOK-383);
+        // one that writes is not looked into, and its caller is journaled.
+        let does = |id: &str| match workflows.get(id) {
+            Some(_) => {
+                only_reads(id, &workflows, effects, MAX_WORKFLOW_DEPTH).then_some(Does::Reads)
+            }
+            None => effects(id),
+        };
+        let once = workflows
+            .get(root)
+            .is_some_and(|wf| commits_once(&wf.workflow.steps, &does, &mut false));
         let keeps = match (changes, once) {
             (false, _) => Keeps::Nothing,
             (true, true) => Keeps::OneCommit,
@@ -289,6 +299,31 @@ fn commits_once(entries: &[Entry], effects: &Effects<'_>, wrote: &mut bool) -> b
         Entry::Wait(_) => false,
         Entry::Fail(_) => true,
     })
+}
+
+/// Whether the workflow `id` changes nothing and has nothing the journal keeps for it, over the
+/// workflows it calls, `depth` of them deep.
+fn only_reads(
+    id: &str,
+    workflows: &BTreeMap<String, LoadedWorkflow>,
+    effects: &Effects<'_>,
+    depth: u32,
+) -> bool {
+    let does = |id: &str| match workflows.get(id) {
+        Some(_) => {
+            (depth > 0 && only_reads(id, workflows, effects, depth - 1)).then_some(Does::Reads)
+        }
+        None => effects(id),
+    };
+    workflows
+        .get(id)
+        .is_some_and(|wf| commits_nothing(&wf.workflow.steps, &does))
+}
+
+/// Whether running the entries changes no state at all.
+fn commits_nothing(entries: &[Entry], effects: &Effects<'_>) -> bool {
+    let mut wrote = false;
+    commits_once(entries, effects, &mut wrote) && !wrote
 }
 
 /// Whether every step of a `transaction` block commits or rolls back with it.
@@ -510,6 +545,39 @@ mod tests {
                 json!([db, { "wait": { "event": "paid" } }]),
             ],
         );
+    }
+
+    /// BLOK-383: a called workflow that only reads leaves its caller's one commit alone.
+    #[test]
+    fn a_called_workflow_that_only_reads_does_not_ask_for_the_journal() {
+        use serde_json::json;
+        let step = |node: &str| json!({ "name": "s", "node": node });
+        let effects = |id: &str| match id {
+            "pure" => Some(Does::Computes),
+            "read" => Some(Does::Reads),
+            "db" => Some(Does::WritesDb),
+            _ => None,
+        };
+        let all: BTreeMap<_, _> = vec![
+            loaded("collect@1", &json!([step("read"), step("pure")])),
+            loaded("deep@1", &json!([step("collect@1")])),
+            loaded("save@1", &json!([step("db")])),
+            loaded("sleep@1", &json!([{ "wait": { "for": "1s" } }])),
+            loaded("loop@1", &json!([step("loop@1")])),
+            loaded("a@1", &json!([step("deep@1"), step("db"), step("pure")])),
+            loaded("after@1", &json!([step("db"), step("collect@1")])),
+            loaded("saves@1", &json!([step("save@1")])),
+            loaded("sleeps@1", &json!([step("sleep@1"), step("db")])),
+            loaded("loops@1", &json!([step("loop@1"), step("db")])),
+        ]
+        .into_iter()
+        .collect();
+        let plans = seal_plans(&all, &effects);
+        assert_eq!(plans["deep@1"].keeps, Keeps::Nothing);
+        assert_eq!(plans["a@1"].keeps, Keeps::OneCommit);
+        for id in ["after@1", "saves@1", "sleeps@1", "loops@1"] {
+            assert_eq!(plans[id].keeps, Keeps::Journal, "{id}");
+        }
     }
 
     #[test]

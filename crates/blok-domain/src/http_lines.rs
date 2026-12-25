@@ -225,7 +225,7 @@ pub(crate) fn taker_of(workflow: &Workflow) -> Option<&String> {
     http.lines.as_ref().map(|lines| &lines.run).or(frames)
 }
 
-/// What a workflow that takes lines or messages may read of `${auth}`: the loosest sign-in among the routes
+/// What a workflow that takes lines, messages or refusals may read of `${auth}`: the loosest sign-in among the routes
 /// that hand them over, since it runs with the caller of any of them (BLOK-304), and the workflow
 /// of the route that has it.
 pub(crate) fn caller_of(
@@ -233,9 +233,15 @@ pub(crate) fn caller_of(
     taker: &str,
 ) -> (AuthMode, Option<String>) {
     let route = |(id, wf): &(String, Workflow)| {
-        taker_of(wf).filter(|run| *run == taker)?;
+        let hands_over = taker_of(wf).is_some_and(|run| run == taker);
+        let hears = crate::http_refused::hears(wf).is_some_and(|run| run == taker);
         let auth = wf.trigger.as_ref()?.http.as_ref()?.auth.as_ref();
-        Some((auth.map_or(AuthMode::Public, |a| a.mode), Some(id.clone())))
+        let mode = match auth.map_or(AuthMode::Public, |a| a.mode) {
+            // Whoever could not sign in is refused, and heard of, as nobody.
+            AuthMode::Required if hears => AuthMode::Optional,
+            mode => mode,
+        };
+        (hands_over || hears).then(|| (mode, Some(id.clone())))
     };
     let looseness = |mode: AuthMode| match mode {
         AuthMode::Public => 0,

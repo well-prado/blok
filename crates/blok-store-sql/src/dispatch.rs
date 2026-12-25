@@ -262,6 +262,14 @@ impl DispatchStore for SqlStore {
         crate::dispatch_ranked::dead_letter(self, (id, worker_id), reason, error, now_ms).await
     }
 
+    async fn wait_for_run(&self, id: &str, worker_id: &str) -> Result<bool, BlokError> {
+        crate::dispatch_waiting::wait_for_run(self, id, worker_id).await
+    }
+
+    async fn settle_waiting(&self, queue: &str, now_ms: u64) -> Result<u64, BlokError> {
+        crate::dispatch_waiting::settle(self, queue, now_ms).await
+    }
+
     async fn expire(&self, queue: &str, now_ms: u64) -> Result<u64, BlokError> {
         crate::dispatch_ranked::expire(self, queue, now_ms).await
     }

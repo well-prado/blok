@@ -54,6 +54,13 @@ pub(crate) fn http_trigger_props() -> Value {
             error_body_props(),
             &[],
         ),
+        "refused": closed(
+            "Hands a request BLOK refused before this workflow ran (its body, query or content type, its sign-in, its signature: any 4xx but a rate limit's) to another workflow, for an app that keeps every request it was sent. The caller's answer stays as it was, and goes out once that run ended, failed or not.",
+            json!({
+                "run": string("The workflow that hears of it (workflows/requests/refused@1). It gets this request (params, query, headers, and auth when the caller had signed in) with ${request.body} = { status, code, answer, body }: the answer the caller gets, with its status and the error's code, and the body as it was sent. Nothing of it was checked.")
+            }),
+            &["run"],
+        ),
         "cors": closed(
             "Lets pages of other sites call this route from the browser, over blok.json defaults.cors (ADR 0065). BLOK answers the browser's OPTIONS with no run and no sign-in, and every answer of the route, a refusal too, carries the headers that let the page read it. Cookies are never part of it: the page sends a token.",
             cors_props(),

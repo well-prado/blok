@@ -14,6 +14,9 @@ use blok_engine::{EngineBuilder, HttpCall, HttpClient, HttpFault};
 use blok_server::{OutboundGuard, ReqwestHttpClient};
 use serde_json::{Value, json};
 
+/// Nothing listens below 1024 here. A port just freed may be the next test server's.
+const CLOSED: &str = "http://127.0.0.1:1/";
+
 async fn serve() -> String {
     let app = axum::Router::new()
         .route(
@@ -45,6 +48,7 @@ async fn serve() -> String {
                 (StatusCode::FOUND, [(axum::http::header::LOCATION, to)], "")
             }),
         )
+        .route("/page", get(|| async { "hello" }))
         .route(
             "/slow",
             get(|| async {
@@ -66,6 +70,8 @@ fn call(url: String, timeout_ms: u64) -> HttpCall {
         headers: vec![],
         body: None,
         timeout_ms,
+        keep_redirect: false,
+        max_bytes: None,
     }
 }
 
@@ -113,15 +119,43 @@ async fn a_workflow_step_calls_a_real_server_and_reads_its_answer() {
     );
 }
 
+/// BLOK-385: a step that fetches an address a stranger gave follows no redirect and reads no more
+/// than it said.
+#[tokio::test]
+async fn a_step_may_refuse_redirects_and_cap_the_answer() {
+    let base = serve().await;
+    let send = |inputs: Value| async move {
+        let wf: Workflow = serde_json::from_value(json!({ "name": "fetch", "version": "1.0.0",
+            "steps": [{ "name": "doc", "node": "http/request@1", "inputs": inputs }] }))
+        .unwrap();
+        let (engine, _) = EngineBuilder::new()
+            .http(Arc::new(ReqwestHttpClient::new()))
+            .workflow("workflows/fetch@1", wf)
+            .build()
+            .unwrap();
+        engine.call("workflows/fetch@1", json!({})).await
+    };
+    let bounce = format!("{base}/bounce?to=%2Fpage");
+    let page = format!("{base}/page");
+    let followed = send(json!({ "url": bounce, "maxBytes": 5 })).await.unwrap();
+    assert_eq!(followed["body"], "hello");
+    let kept = send(json!({ "url": bounce, "redirect": "error" })).await;
+    let err = kept.unwrap_err();
+    assert_eq!((err.code.as_str(), err.retryable), ("http_refused", false));
+    let status = err.extra.and_then(|x| x.details).unwrap_or_default()["status"].clone();
+    assert_eq!(status, 302);
+    let long = send(json!({ "url": page, "maxBytes": 4 })).await;
+    let err = long.unwrap_err();
+    assert_eq!(
+        (err.code.as_str(), err.retryable),
+        ("http_too_large", false)
+    );
+}
+
 #[tokio::test]
 async fn a_closed_port_never_left_and_a_slow_answer_is_lost() {
-    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = closed.local_addr().unwrap().port();
-    drop(closed);
     let client = ReqwestHttpClient::new();
-    let not_sent = client
-        .send(call(format!("http://127.0.0.1:{port}/"), 2_000))
-        .await;
+    let not_sent = client.send(call(CLOSED.to_owned(), 2_000)).await;
     assert!(
         matches!(not_sent, Err(HttpFault::NotSent(_))),
         "{not_sent:?}"
@@ -136,12 +170,9 @@ async fn a_closed_port_never_left_and_a_slow_answer_is_lost() {
 /// does not connect is not "never left", or a POST the receiver took would be sent again.
 #[tokio::test]
 async fn a_hop_that_fails_after_a_redirect_is_lost_not_unsent() {
-    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = closed.local_addr().unwrap().port();
-    drop(closed);
     let base = serve().await;
     let mut bounced = call(format!("{base}/bounce"), 2_000);
-    bounced.query = vec![("to".to_owned(), format!("http://127.0.0.1:{port}/"))];
+    bounced.query = vec![("to".to_owned(), CLOSED.to_owned())];
     let lost = ReqwestHttpClient::new().send(bounced).await;
     assert!(matches!(lost, Err(HttpFault::Lost(_))), "{lost:?}");
 }

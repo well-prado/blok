@@ -69,7 +69,7 @@ pub use ports::{
     RunStatus, RunValues, SecretStore, Signal, SignalTarget, SpanSink, SqlExpect, SqlGateway,
     SqlResult, SqlStatement, SqlTransaction, StudioMetadataStore, SystemClock, TraceQuery,
     TraceRun, TraceSpan, TraceStore, UndoEntry, connection_key, jitter_permille, lost_answer,
-    next_attempt, outcome_unknown, run_backoff_base_ms, run_backoff_ms, run_key_busy,
+    next_attempt, outcome_unknown, run_backoff_base_ms, run_backoff_ms, run_error, run_key_busy,
     run_never_ended,
 };
 pub use redact::{

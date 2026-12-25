@@ -3115,8 +3115,9 @@ fn stuck_error(cause: &BlokError, undo: &str) -> BlokError {
     .with_retryable(false)
 }
 
-/// The error an `unwinding` run stopped with, back from its stored text
-/// (`[code] (node): message`), which its replay fails with again (CLOUD-35).
+/// The error a run stopped with, back from its stored text
+/// (`[code] (node): message`), which the replay of an
+/// `unwinding` run fails with again (CLOUD-35).
 pub(crate) fn unwound_error(text: &str) -> BlokError {
     let parsed = text.strip_prefix('[').and_then(|rest| {
         let (code, rest) = rest.split_once("] (")?;

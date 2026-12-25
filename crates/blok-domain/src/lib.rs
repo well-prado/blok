@@ -20,6 +20,7 @@ mod http_frames;
 pub mod http_guard;
 mod http_lines;
 mod http_live;
+mod http_refused;
 mod http_stream;
 pub mod ids;
 pub mod ir;
@@ -80,6 +81,7 @@ pub use http_guard::{
 };
 pub use http_lines::{HttpLines, MAX_BODY_BYTES};
 pub use http_live::{HttpLive, LiveAs};
+pub use http_refused::HttpRefused;
 pub use http_stream::{HttpStream, StepStream, StreamAs};
 pub use ids::{ErrorCode, Sha256Digest, StepName, UnitId};
 pub use ir::{

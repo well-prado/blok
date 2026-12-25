@@ -1,10 +1,10 @@
 //! Durable Queue / Outbox worker consuming `DispatchStore` with lease release on retryable failure.
 
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use blok_domain::{BlokError, CODE_LEASE_LOST};
+use blok_domain::{BlokError, CODE_LEASE_LOST, CODE_WORKFLOW_SUSPENDED};
 use blok_engine::{
     CODE_RUN_RETRYING, CallOptions, Clock, DeadReason, DispatchItem, DispatchStore, Engine,
     NextAttempt, freeze, jitter_permille, next_attempt, run_never_ended,
@@ -21,6 +21,10 @@ pub enum QueueJobOutcome {
     Retried {
         job_id: String,
         error: BlokError,
+    },
+    /// Its run waits and goes on by itself (`wait`, a child run); the job ends when it does.
+    Waiting {
+        job_id: String,
     },
     FailedPermanent {
         job_id: String,
@@ -53,8 +57,11 @@ fn batch_size(free: usize) -> usize {
     1 << free.clamp(1, MAX_BATCH).ilog2()
 }
 
-/// How often a queue with dead letters moves its expired messages there.
+/// How often a queue with dead letters moves its expired messages there, and ends the jobs it put
+/// aside whose run ended.
 const EXPIRE_EVERY_MS: u64 = 5_000;
+/// The same for jobs another process put aside.
+const SETTLE_EVERY_MS: u64 = 60_000;
 /// The longest a retry waits (ADR 0051: `min(2^attempt × 1 s, 5 min)`, with jitter).
 const BACKOFF_CAP_MS: u64 = 300_000;
 
@@ -77,6 +84,9 @@ pub struct QueueWorker {
     /// In a queue in order, when the job that waits for its next try is due.
     paused_until_ms: AtomicU64,
     last_expire_ms: AtomicU64,
+    /// Jobs of this queue wait with their runs.
+    has_waiting: AtomicBool,
+    last_settle_ms: AtomicU64,
     /// The jobs under way here, whose claims a thaw renews before another is claimed.
     holding: Mutex<BTreeSet<String>>,
     renewed_at_thaw: AtomicU64,
@@ -115,6 +125,8 @@ impl QueueWorker {
             in_order: false,
             paused_until_ms: AtomicU64::new(0),
             last_expire_ms: AtomicU64::new(0),
+            has_waiting: AtomicBool::new(false),
+            last_settle_ms: AtomicU64::new(0),
             holding: Mutex::default(),
             renewed_at_thaw: AtomicU64::new(freeze().thaws()),
         }
@@ -208,6 +220,7 @@ impl QueueWorker {
         if now.saturating_sub(last) >= EXPIRE_EVERY_MS || last > now {
             self.last_expire_ms.store(now, Ordering::Relaxed);
             self.dispatch.expire(queue, now).await?;
+            self.settle_waiting(now).await?;
             if self.fair {
                 self.dispatch.adopt_fair(queue).await?;
             }
@@ -226,6 +239,21 @@ impl QueueWorker {
             .await?;
         let more = jobs.len() == max;
         Ok(Claimed { jobs, more })
+    }
+
+    /// Ends the jobs whose run waited and has ended since (BLOK-382).
+    async fn settle_waiting(&self, now: u64) -> Result<(), BlokError> {
+        let last = self.last_settle_ms.load(Ordering::Relaxed);
+        let due = now.saturating_sub(last) >= SETTLE_EVERY_MS || last > now;
+        if due || self.has_waiting.load(Ordering::Relaxed) {
+            self.last_settle_ms.store(now, Ordering::Relaxed);
+            // Cleared first: a job put aside meanwhile sets it again.
+            self.has_waiting.store(false, Ordering::Relaxed);
+            if self.dispatch.settle_waiting(&self.queue, now).await? > 0 {
+                self.has_waiting.store(true, Ordering::Relaxed);
+            }
+        }
+        Ok(())
     }
 
     /// After a freeze the claims held here may have run out by the clock while their jobs are
@@ -317,6 +345,19 @@ impl QueueWorker {
                 job_id: item.id,
                 error,
             });
+        }
+        // The run was put aside and the workers go on with it: nothing failed yet. Without dead
+        // letters there is nothing left for its job to say.
+        if error.code == CODE_WORKFLOW_SUSPENDED {
+            if self.dead_letter {
+                self.dispatch
+                    .wait_for_run(&item.id, &self.worker_id)
+                    .await?;
+                self.has_waiting.store(true, Ordering::Relaxed);
+            } else {
+                self.dispatch.complete(&item.id, &self.worker_id).await?;
+            }
+            return Ok(QueueJobOutcome::Waiting { job_id: item.id });
         }
         if self.dead_letter && error.code != CODE_RUN_RETRYING {
             return self.settle_model_2(item, error).await;
@@ -802,6 +843,51 @@ mod tests {
                 assert!(ended);
             }
         }
+    }
+
+    /// BLOK-382: a job whose run waits is no dead letter; it ends when its run does.
+    #[tokio::test]
+    async fn a_job_whose_run_waits_ends_with_it() {
+        let store = Arc::new(MemoryStore::new());
+        let clock = Arc::new(FixedClock::new(1_000));
+        let workflow = serde_json::from_value(json!({
+            "name": "slow", "steps": [{ "wait": { "for": "1h" } }], "result": "done"
+        }))
+        .unwrap();
+        let (engine, _) = EngineBuilder::new()
+            .workflow("workflows/slow@1", workflow)
+            .clock(Arc::clone(&clock) as Arc<dyn Clock>)
+            .journal(Arc::clone(&store) as Arc<dyn RunJournal>)
+            .build()
+            .unwrap();
+        let engine = Arc::new(engine);
+        store.enqueue(&job()).await.unwrap();
+        let worker = QueueWorker::new(
+            Arc::clone(&engine),
+            Arc::clone(&store) as Arc<dyn DispatchStore>,
+            Arc::clone(&clock) as Arc<dyn Clock>,
+            "q",
+            "workflows/slow@1",
+            "w1",
+        )
+        .with_dead_letter(true);
+        let outcome = worker.poll_once().await.unwrap().unwrap();
+        assert!(
+            matches!(outcome, QueueJobOutcome::Waiting { .. }),
+            "{outcome:?}"
+        );
+        clock.advance_ms(EXPIRE_EVERY_MS);
+        assert!(worker.poll_once().await.unwrap().is_none());
+        assert_eq!(store.queue_stats(6_000).await.unwrap()[0].running, 1);
+
+        clock.advance_ms(3_600_000);
+        for run in engine.claim_runs(1).await.unwrap() {
+            engine.run_claimed(run).await.unwrap();
+        }
+        assert!(worker.poll_once().await.unwrap().is_none());
+        assert_eq!(store.dead_letters(None, 9).await.unwrap(), vec![]);
+        let running = store.queue_stats(6_000).await.unwrap()[0].running;
+        assert_eq!(running, 0, "the job did not end with its run");
     }
 
     fn open() -> JsonSchema {

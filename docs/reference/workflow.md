@@ -234,6 +234,8 @@ What starts the workflow. A workflow without one runs only as a step of another 
 | `http.rateLimit.limit` | integer | yes | Calls per window. |
 | `http.rateLimit.per` | string | yes | The window (1m, 1h). Pattern: `^\s*[0-9]+\s*(ms\|s\|m\|h\|d)\s*$`. |
 | `http.rateLimit.shared` | boolean |  | Count in the project database, so every replica shares one limit (a sliding window; one round trip per call). While the database does not answer, each replica counts alone. |
+| `http.refused` | object |  | Hands a request BLOK refused before this workflow ran (its body, query or content type, its sign-in, its signature: any 4xx but a rate limit's) to another workflow, for an app that keeps every request it was sent. The caller's answer stays as it was, and goes out once that run ended, failed or not. |
+| `http.refused.run` | string | yes | The workflow that hears of it (workflows/requests/refused@1). It gets this request (params, query, headers, and auth when the caller had signed in) with ${request.body} = { status, code, answer, body }: the answer the caller gets, with its status and the error's code, and the body as it was sent. Nothing of it was checked. |
 | `http.requireBody` | boolean |  | A request with no body, or whose body is the JSON null, answers 422 invalid_request (errorBody.codes may name it body_required). Without it both are read as {}, which a body schema with no required field takes. |
 | `http.signature` | object |  | Checks a webhook's signature before the run; a request that fails it answers 401. |
 | `http.signature.encoding` | `"hex"` \| `"base64"` |  | With the hmac scheme: how the signature is encoded (hex when absent). |

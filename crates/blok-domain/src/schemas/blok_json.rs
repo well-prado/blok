@@ -90,7 +90,7 @@ fn manifest_basics() -> Value {
         "env": strings("Process environment variables workflows may read as ${env.NAME}, besides every BLOK_PUBLIC_* variable. Secrets belong in node connections, never here."),
         "retention": closed(
             "How long serve --workers keeps finished runs, their traces and unused plans (ADR 0029); BLOK_RETENTION_AGE wins.",
-            json!({ "age": { "type": "string", "pattern": "^\\s*([0-9]+[dh]|off)\\s*$", "description": "<n>d or <n>h, at least 1h (30d when absent), or off to keep everything." }, "traces": { "type": "string", "pattern": "^\\s*([0-9]+[dh]|off)\\s*$", "description": "Deletes the traces of ended runs after this age, before the runs themselves (<n>d or <n>h); they go with their run when absent, off or longer than age. BLOK_TRACE_RETENTION_AGE wins." } }),
+            json!({ "age": { "type": "string", "pattern": "^\\s*([0-9]+[dh]|off)\\s*$", "description": "<n>d or <n>h, at least 1h (30d when absent), or off to keep everything." }, "traces": { "type": "string", "pattern": "^\\s*([0-9]+[dh]|off)\\s*$", "description": "Deletes the traces of ended runs after this age, before the runs themselves (<n>d or <n>h); they go with their run when off or longer than age. Absent, only those of runs that kept no journal and succeeded go early, after 7d. BLOK_TRACE_RETENTION_AGE wins." } }),
             &["age"],
         ),
         "redact": strings("Key names the logs and the Studio run API hide, besides password, token, cardNumber and the other defaults (ADR 0030); matched at any depth, ignoring case, _ and -."),

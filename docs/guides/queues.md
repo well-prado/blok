@@ -185,6 +185,10 @@ null when the step succeeded. A passing error is retried first, and without
 `codes` every failure of the step is taken. It works in any workflow, but not
 inside a `transaction` block, whose failure rolls back.
 
+A job whose run waits (a `wait`, a `run/start@1` with `"wait": true`) leaves its
+place to the next one and ends when its run does: `blokctl queue ls` counts it as
+running, and it goes to the dead letters only if the run fails for good.
+
 To claim rows and queue a job for each, put both in one `transaction` block:
 the jobs are queued only if the claim commits (see the
 [database guide](database.md#transactions-in-a-workflow)).

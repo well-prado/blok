@@ -12,8 +12,8 @@ use blok_domain::error::{
 };
 use blok_domain::{
     AuthMode, AuthPolicy, BlokError, ErrorBody, ErrorCause, ErrorFacts, HttpCors, HttpFrames,
-    HttpLines, HttpLive, HttpMethod, HttpStream, HttpTrigger, JsonSchema, PageProps, Principal,
-    SignatureConfig, Workflow,
+    HttpLines, HttpLive, HttpMethod, HttpRefused, HttpStream, HttpTrigger, JsonSchema, PageProps,
+    Principal, SignatureConfig, Workflow,
 };
 use blok_engine::{CallOptions, Clock, Engine, Logger, NoopLogger, RunJournal, SystemClock};
 use serde::{Deserialize, Serialize};
@@ -149,6 +149,8 @@ pub struct HttpBinding {
     pub live: Option<HttpLive>,
     /// Sends what its steps' nodes write while they work (`"stream"`, ADR 0071).
     pub stream: Option<HttpStream>,
+    /// Hears of the requests refused before the workflow ran (`"refused"`, BLOK-386).
+    pub refused: Option<HttpRefused>,
     /// Which other sites' pages may call (`"cors"` on the trigger, ADR 0065).
     pub cors: Option<HttpCors>,
 }
@@ -343,6 +345,7 @@ pub fn http_binding(
         error_body: http.error_body.clone(),
         live: http.live.clone(),
         stream: http.stream.clone(),
+        refused: http.refused.clone(),
         cors: http.cors.clone(),
     }))
 }
@@ -355,6 +358,7 @@ impl HttpBinding {
         let mut todo = vec![self.workflow_id.clone()];
         todo.extend(self.lines.as_ref().map(|lines| lines.run.clone()));
         todo.extend(self.frames.as_ref().map(|frames| frames.run.clone()));
+        todo.extend(self.refused.as_ref().map(|refused| refused.run.clone()));
         let mut seen = BTreeSet::new();
         while let Some(id) = todo.pop() {
             let Some((id, workflow)) = workflows.get_key_value(id.as_str()) else {
@@ -453,12 +457,48 @@ pub async fn answer(
     if options.log_refusals && ans.status >= 400 {
         log_refusal(binding, &ans, seen.caller.get(), options.log.as_ref());
     }
-    finish_counted(
-        binding,
-        &request.headers,
-        ans,
-        Asked::of(options, seen.counted.get()),
-    )
+    let asked = Asked::of(options, seen.counted.get());
+    let ans = finish_counted(binding, &request.headers, ans, asked);
+    if let (Some(hook), Some(code)) = (&binding.refused, seen.refused.get())
+        && (400..500).contains(&ans.status)
+    {
+        let told =
+            json!({ "status": ans.status, "code": code, "answer": ans.body, "body": request.body });
+        // Boxed: a plain request does not carry the room of what it does not use.
+        Box::pin(tell_refused(
+            hook, told, binding, engine, request, options, &seen,
+        ))
+        .await;
+    }
+    ans
+}
+
+/// Runs the workflow that hears of a refused request. Whatever becomes of it, the caller's answer
+/// stays: a failure is only logged.
+async fn tell_refused(
+    hook: &HttpRefused,
+    told: Value,
+    binding: &HttpBinding,
+    engine: &Engine,
+    request: &HttpRequest,
+    options: &AnswerOptions,
+    seen: &Seen,
+) {
+    let mut input = payload(binding, request, options);
+    input["body"] = told;
+    let call = CallOptions {
+        auth: seen.principal.get().cloned(),
+        caller_waits: true,
+        ..CallOptions::default()
+    };
+    match engine.call_with_options(&hook.run, input, call).await {
+        // One that waits for its next try is on its way.
+        Err(err) if err.code != CODE_RUN_RETRYING => options.log.error(&format!(
+            "refused request not taken by {} error={} workflow={}",
+            hook.run, err.code, binding.workflow_id
+        )),
+        _ => {}
+    }
 }
 
 /// What the guards learned of a request, for its answer and its log line.
@@ -466,8 +506,29 @@ pub async fn answer(
 struct Seen {
     /// The subject, once the request signed in.
     caller: OnceLock<String>,
+    /// The caller, once the request signed in, for `refused`.
+    principal: OnceLock<Principal>,
+    /// The code the request was refused with before its workflow, for `refused`.
+    refused: OnceLock<String>,
     /// What the limit of blok.json `rateLimits` at its path said.
     counted: OnceLock<Counted>,
+}
+
+impl Seen {
+    fn signed_in(&self, binding: &HttpBinding, caller: Option<&Principal>) {
+        let Some(caller) = caller else { return };
+        let _ = self.caller.set(caller.subject.clone());
+        if binding.refused.is_some() {
+            let _ = self.principal.set(caller.clone());
+        }
+    }
+
+    /// Notes that the host refuses the request with `ans`, before its workflow ran.
+    fn refusing(&self, ans: HttpAnswer) -> HttpAnswer {
+        let code = ans.body["error"].as_str().unwrap_or("refused");
+        let _ = self.refused.set(code.to_owned());
+        ans
+    }
 }
 
 /// What the shape of an error says of the request that got it.
@@ -596,10 +657,10 @@ async fn answer_checked(
     if (own_pages || signs_in_by_cookie(request))
         && let Some(refused) = inertia::cross_origin(request)
     {
-        return refused;
+        return seen.refusing(refused);
     }
     if let Some(sig_err) = check_signature(binding, request, options) {
-        return sig_err;
+        return seen.refusing(sig_err);
     }
     match crate::webhook_once::delivery(binding, request, options) {
         // Boxed, as below: a plain request does not carry the room of what it does not use.
@@ -621,9 +682,7 @@ async fn answer_verified(
 ) -> HttpAnswer {
     let payer = OnceLock::new();
     let signed_in = check_auth(binding, engine, request, options, &payer).await;
-    if let Ok(Some(p)) = &signed_in {
-        let _ = seen.caller.set(p.subject.clone());
-    }
+    seen.signed_in(binding, signed_in.as_ref().ok().and_then(Option::as_ref));
     let payer = payer.into_inner().or_else(|| {
         let anonymous = signed_in.is_ok();
         anonymous.then(|| Payer::address(options.client_ip.as_deref()))
@@ -638,14 +697,16 @@ async fn answer_verified(
     }
     let principal = match signed_in {
         Ok(p) => p,
-        Err(auth_err) => return refused(auth_err, binding, request, options).await,
+        Err(auth_err) => {
+            return refused(seen.refusing(auth_err), binding, request, options).await;
+        }
     };
     if let Some(limited) = limit(binding, engine, principal.as_ref(), options).await {
         crate::guard_metrics::count(binding, "rate_limited");
         return limited;
     }
     if let Err(refused) = check_content_type(binding, request, options) {
-        return refused;
+        return seen.refusing(refused);
     }
     if header_first(&request.headers, "precognition") == Some("true") {
         return precognition(binding, request);
@@ -664,7 +725,7 @@ async fn answer_verified(
         Ok(body.or(q))
     }) {
         Ok(checked) => checked,
-        Err(refused) => return invalid_form(refused, request, options),
+        Err(refused) => return invalid_form(seen.refusing(refused), request, options),
     };
     let request = checked.as_ref().unwrap_or(request);
     if binding.lines.is_some() {
@@ -1604,6 +1665,7 @@ mod tests {
             max_body_bytes: None,
             require_body: false,
             error_body: None,
+            refused: None,
             cors: None,
             live: None,
             stream: None,

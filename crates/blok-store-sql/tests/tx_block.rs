@@ -359,6 +359,11 @@ where
     a_refusal_that_keeps_its_writes_keeps_them_once(&open, &format!("{tag}_keep")).await;
     a_kept_refusal_is_replayed_not_written_again(&open, &format!("{tag}_kept")).await;
     a_waited_for_single_commit_needs_no_journal(&open, &format!("{tag}_once")).await;
+    let calls = format!("{tag}_calls");
+    Box::pin(a_reader_called_before_the_commit_needs_no_journal(
+        &open, &calls,
+    ))
+    .await;
     a_single_commit_cut_short_leaves_nothing(&open, &format!("{tag}_cut")).await;
     a_single_commit_that_may_pass_goes_on_as_a_durable_run(&open, &format!("{tag}_pass")).await;
     a_commit_with_no_answer_is_never_run_again(&open, &format!("{tag}_lost")).await;
@@ -637,6 +642,34 @@ where
     let err = engine.call_with_options("workflows/pay@1", json!({}), waited(&run));
     assert_eq!(err.await.unwrap_err().code, "boom");
     assert_eq!(balances(&store, table).await, (100, 0));
+    assert!(store.get_run(&run).await.unwrap().is_none());
+}
+
+/// BLOK-383: calling a workflow that only reads before the commit asks for no journal either.
+async fn a_reader_called_before_the_commit_needs_no_journal<F, Fut>(open: &F, table: &str)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Arc<SqlStore>>,
+{
+    let store = open().await;
+    let nodes = Nodes::new();
+    accounts(&store, table).await;
+    let looks: Workflow = serde_json::from_value(json!({
+        "name": "look", "steps": [{ "name": "m", "node": "data/map@1", "inputs": { "value": 1 } }],
+        "result": "${m.value}"
+    }))
+    .unwrap();
+    let caller = workflow(vec![
+        json!({ "name": "seen", "node": "workflows/look@1" }),
+        debit(table),
+    ]);
+    let run = format!("{table}_calls_a_reader");
+    let builder = nodes.builder(&store, &store, &caller, 30_000);
+    let engine = builder.workflow("workflows/look@1", looks).build();
+    let engine = engine.map_err(|p| p.join("; ")).unwrap().0;
+    let out = engine.call_with_options("workflows/pay@1", json!({}), waited(&run));
+    out.await.unwrap();
+    assert_eq!(balances(&store, table).await, (90, 0));
     assert!(store.get_run(&run).await.unwrap().is_none());
 }
 

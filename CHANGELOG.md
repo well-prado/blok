@@ -11,6 +11,42 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.37] — 2026-12-25
+
+A queue job may wait, a small app keeps far less history, and an app hears of the requests BLOK refused for it.
+
+### Upgrade
+
+- The history of plain runs that succeeded is kept 7 days, not 30: an app that wants it as long as its runs sets
+  `"retention": { "age": "30d", "traces": "off" }` in blok.json.
+
+### Changed
+
+- **A route that calls a workflow which only reads keeps no journal for its one commit (BLOK-383).** The called workflow, and the ones it
+  calls, count as a step that reads (ADR 0059); until now any call made the whole run durable, about 9 KB of journal each time.
+- **The run history kept for Studio takes less disk (BLOK-384).** One workflow keeps the history of at most 10 plain runs a second (a twentieth
+  of `BLOK_TRACE_RUNS_PER_SECOND` when that is more), so a polled route does not fill the disk, and the history of plain runs that
+  succeeded goes after 7 days instead of 30. A `"retention": { "traces": .. }` of the app wins, `"off"` included.
+
+### Added
+
+- **`"refused": { "run": .. }` on an `http` trigger hands a request BLOK refused to a workflow (BLOK-386).** It gets the answer's status, code and
+  body, and the body as it was sent, for an app that keeps every request; the caller's answer stays the same.
+- **`http/request@1` may refuse redirects and cap the answer (BLOK-385).** `"redirect": "error"` fails with `http_refused` instead of
+  following one, and an answer over `"maxBytes"` fails with `http_too_large`: for a step that fetches an address somebody else gave.
+
+### Fixed
+
+- **A queue job whose run waits is no failure (BLOK-382).** In a queue with `"deadLetter": true`, a job that reached a `wait` or a
+  `run/start@1` with `"wait": true` went to the dead letters at once, while its run went on and completed. It now ends when its run does, and
+  is a dead letter only if that run fails for good; `blokctl queue ls` counts it as running meanwhile. Without dead letters it was logged as failed.
+- **`blokctl node add` brings the shared modules a node declares (BLOK-387).** `anthropic/message@2` came without `anthropic/lib@1`, so it did
+  not load. The modules in its contract's `uses`, and the ones those use, come with it; a pack without one refuses the node. A second node
+  of the same connector no longer stops at the helpers the first one brought, and `blokctl node remove` leaves them while another uses them.
+- **A path with an encoded slash reaches its route on BLOK Cloud (CLOUD-422).** Azure turns `/files/a%2Fb` into `/files/a/b`, so a route with
+  a parameter there answered 404. An app behind an edge (`BLOK_ORIGIN_SECRET`) now takes the path as the caller wrote it from the edge's
+  `x-blok-path` header, only in a request with the edge's secret and only when the two differ in nothing but such slashes.
+
 ## [3.0.0-beta.36] — 2026-12-25
 
 The example apps' gaps: a step's failure can be data, an app can have a second MCP server, and `check` finds more before a call fails.
@@ -2998,7 +3034,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.36...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.37...HEAD
+[3.0.0-beta.37]: https://github.com/well-prado/blok/compare/v3.0.0-beta.36...v3.0.0-beta.37
 [3.0.0-beta.36]: https://github.com/well-prado/blok/compare/v3.0.0-beta.35...v3.0.0-beta.36
 [3.0.0-beta.35]: https://github.com/well-prado/blok/compare/v3.0.0-beta.34...v3.0.0-beta.35
 [3.0.0-beta.34]: https://github.com/well-prado/blok/compare/v3.0.0-beta.33...v3.0.0-beta.34

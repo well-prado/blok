@@ -105,6 +105,36 @@ pub fn check_isolation(
     Ok(problems)
 }
 
+/// The shared modules under `dir` by id: each one's folder and the modules it uses.
+pub(crate) fn modules_in(dir: &Path) -> BTreeMap<String, (PathBuf, Vec<String>)> {
+    let (mut modules, mut units) = (Vec::new(), Vec::new());
+    // What cannot be read is a module nobody finds, which the caller reports by its id.
+    let _ = find_modules(dir, dir, &mut modules, &mut units, &mut Vec::new());
+    let uses = units.into_iter().map(|unit| unit.uses.modules);
+    let found = modules.into_iter().zip(uses);
+    found.map(|(m, uses)| (m.id, (m.root, uses))).collect()
+}
+
+/// The modules the contracts in a node's `folder` declare in `uses`.
+pub(crate) fn modules_of_node(folder: &Path) -> Vec<String> {
+    let entries = std::fs::read_dir(folder).into_iter().flatten();
+    entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.to_string_lossy().ends_with(".contract.json"))
+        .filter_map(|path| std::fs::read_to_string(path).ok())
+        .filter_map(|raw| serde_json::from_str::<UsesOnly>(&raw).ok())
+        .flat_map(|contract| contract.uses.modules)
+        .collect()
+}
+
+/// The part of a contract that says what its code uses.
+#[derive(Debug, Deserialize)]
+struct UsesOnly {
+    #[serde(default)]
+    uses: NodeUses,
+}
+
 /// Each node folder under `nodes/` (a contract's folder), with the union of the `uses` of the
 /// contracts it holds.
 fn node_units(given: &Path, project_dir: &Path, loaded: &LoadedProject) -> Vec<Unit> {

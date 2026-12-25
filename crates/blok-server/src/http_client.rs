@@ -140,7 +140,8 @@ impl ReqwestHttpClient {
                 req = req.body(body.clone());
             }
             let res = req.send().await.map_err(|e| after_hops(fault(&e), hop))?;
-            let Some(next) = redirect_to(&res, &url) else {
+            let next = redirect_to(&res, &url).filter(|_| !call.keep_redirect);
+            let Some(next) = next else {
                 return Ok(res);
             };
             let status = res.status().as_u16();
@@ -217,11 +218,14 @@ impl HttpClient for ReqwestHttpClient {
             url.query_pairs_mut().extend_pairs(&call.query);
         }
         let res = self.send_hops(method, url, &call).await?;
-        read(res).await
+        read(res, call.max_bytes).await
     }
 }
 
-async fn read(mut res: reqwest::Response) -> Result<HttpReply, HttpFault> {
+async fn read(mut res: reqwest::Response, max: Option<u64>) -> Result<HttpReply, HttpFault> {
+    let limit = max.map_or(MAX_BODY_BYTES, |max| {
+        usize::try_from(max).map_or(MAX_BODY_BYTES, |max| max.min(MAX_BODY_BYTES))
+    });
     let status = res.status().as_u16();
     let headers = res
         .headers()
@@ -239,10 +243,11 @@ async fn read(mut res: reqwest::Response) -> Result<HttpReply, HttpFault> {
         .await
         .map_err(|e| HttpFault::Lost(e.to_string()))?
     {
-        if body.len() + chunk.len() > MAX_BODY_BYTES {
-            return Err(HttpFault::Lost(format!(
-                "response body over {MAX_BODY_BYTES} bytes"
-            )));
+        if body.len() + chunk.len() > limit {
+            return Err(match max {
+                Some(_) => HttpFault::TooLarge(limit as u64),
+                None => HttpFault::Lost(format!("response body over {limit} bytes")),
+            });
         }
         body.extend_from_slice(&chunk);
     }
@@ -329,6 +334,8 @@ mod tests {
             headers: vec![],
             body: None,
             timeout_ms: 1_000,
+            keep_redirect: false,
+            max_bytes: None,
         };
         let refused = client.send(call).await;
         assert!(matches!(refused, Err(HttpFault::Refused(_))), "{refused:?}");

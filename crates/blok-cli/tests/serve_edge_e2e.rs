@@ -47,6 +47,15 @@ async fn project(dir: &Path) {
         "result": { "waited": "${slow.for}", "ip": "${request.ip}" }
     });
     std::fs::write(flow.join("slow.json"), route.to_string()).unwrap();
+    let files = dir.join("workflows/v1/files");
+    std::fs::create_dir_all(&files).unwrap();
+    let route = json!({
+        "name": "files", "version": "1.0.0",
+        "trigger": { "http": { "method": "GET", "path": "/files/:name" } },
+        "steps": [{ "name": "now", "node": "time/now@1", "inputs": {} }],
+        "result": { "name": "${request.params.name}", "path": "${request.path}", "q": "${request.query.q}" }
+    });
+    std::fs::write(files.join("files.json"), route.to_string()).unwrap();
     let manifest = dir.join("blok.json");
     let mut doc: Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
     doc["edge"] = json!({ "behindProxy": true, "drainTimeout": "10s" });
@@ -111,6 +120,22 @@ async fn the_edge_behind_a_proxy_takes_serves_port_and_drains_before_the_app() {
         let named = get(path).send().await.unwrap();
         assert_eq!(named.headers()["x-blok-deploy"], "dep_7", "{path}");
     }
+
+    // A proxy on the way made a plain slash of the encoded one: the edge says how it was (CLOUD-422).
+    let from_edge = |path: &str| get(path).header("x-blok-origin", "the-edge-secret");
+    let file = from_edge("/files/a/b%20c?q=1%2F2")
+        .header("x-blok-path", "/files/a%2Fb%20c")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(file.status(), 200, "{}", log());
+    let body: Value = file.json().await.unwrap();
+    assert_eq!(
+        body,
+        json!({ "name": "a/b c", "path": "/files/a%2Fb%20c", "q": "1/2" })
+    );
+    let other = from_edge("/files/a/b").header("x-blok-path", "/files/z");
+    assert_eq!(other.send().await.unwrap().status(), 404);
 
     let request = get("/slow")
         .header("x-blok-origin", "the-edge-secret")
