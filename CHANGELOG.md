@@ -11,6 +11,13 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A replica that is being removed no longer loses requests (BLOK-464).** `serve` closed its port at the instant of `SIGTERM`, while the
+  load balancer goes on sending it requests for some seconds. In Kubernetes and Azure Container Apps the port now stays open for 5 s more,
+  with `/ready` at 503 and no new job, cron or run taken; then it closes and the requests in flight end as before. `BLOK_STOP_DELAY_SECONDS`
+  sets another time (0: none), also on other platforms. Ctrl-C, or a second signal, does not wait.
+
 ## [3.0.0-beta.40] — 2026-12-26
 
 Every handler language writes logs and metrics that carry their run, a misspelled key in a workflow is refused, and replicas on Neon hear each other.
