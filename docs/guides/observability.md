@@ -113,6 +113,29 @@ kill %1
   route polled all day does not fill the disk: `BLOK_TRACE_RUNS_PER_SECOND` changes the first number (a workflow
   gets a twentieth of it, or 10 when that is more), `all` keeps every run ([ADR 0059](../architecture/adr-0059-fast-runs-chosen-by-the-engine.md)). To count
   requests use `/metrics`, which sees them all.
+- **Percentiles in SQL**: the project database counts every run by how long it took, whatever Studio keeps, for 8 days.
+  `blok_run_durations` has a row per workflow and ten minutes, and a column per bucket of `blok_workflow_duration_ms`:
+  `ms_1` counts the runs of up to 1 ms, `ms_2_5` those above 1 and up to 2.5 ms, and so on to `ms_30000` and `ms_over`. Do not take a
+  percentile from `blok_trace_runs`: past the budget its rows are mostly the slow and failed runs. Each execution
+  counts, so a durable run that waited and went on counts more than once. A run reaches the table about 5 s after it ends.
+  The bucket each workflow's p95 falls in, over the last hour (Postgres):
+
+  ```sql
+  WITH runs AS (
+    SELECT workflow_id, up_to_ms, SUM(n) AS n
+    FROM blok_run_durations, LATERAL (VALUES
+      (1, ms_1), (2.5, ms_2_5), (5, ms_5), (10, ms_10), (25, ms_25), (50, ms_50), (100, ms_100), (250, ms_250),
+      (500, ms_500), (1000, ms_1000), (2500, ms_2500), (5000, ms_5000), (10000, ms_10000), (30000, ms_30000),
+      ('Infinity'::float8, ms_over)) AS bucket(up_to_ms, n)
+    WHERE window_start_ms >= (extract(epoch FROM now()) * 1000)::bigint - 3600000
+    GROUP BY workflow_id, up_to_ms
+  ), ranked AS (
+    SELECT workflow_id, up_to_ms, SUM(n) OVER (PARTITION BY workflow_id ORDER BY up_to_ms) AS so_far,
+           SUM(n) OVER (PARTITION BY workflow_id) AS total
+    FROM runs
+  )
+  SELECT workflow_id, MIN(up_to_ms) AS p95_up_to_ms FROM ranked WHERE so_far >= 0.95 * total AND total > 0 GROUP BY workflow_id;
+  ```
 
 An app can also keep its own metrics, logs and alerts, with no Prometheus or Loki beside it:
 `--backend blok`, in [its own guide](own-observability.md).

@@ -1033,6 +1033,22 @@ pub struct TraceSpan {
     pub recorded_at_ms: u64,
 }
 
+/// Upper bounds of the duration buckets, in milliseconds: fine below 100 ms for p99 of fast
+/// steps, wide enough above for a PSP call that hangs for 30 s. `/metrics` and the table
+/// `blok_run_durations` use the same ones.
+pub const DURATION_BOUNDS_MS: [f64; 14] = [
+    1.0, 2.5, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1_000.0, 2_500.0, 5_000.0, 10_000.0,
+    30_000.0,
+];
+
+/// The bucket `ms` falls in: the first whose bound it does not pass, or the one after them all.
+pub fn duration_bucket(ms: f64) -> usize {
+    DURATION_BOUNDS_MS
+        .iter()
+        .position(|bound| ms <= *bound)
+        .unwrap_or(DURATION_BOUNDS_MS.len())
+}
+
 /// Query filter for `TraceStore::query_runs`.
 #[derive(Debug, Clone, Default)]
 pub struct TraceQuery {

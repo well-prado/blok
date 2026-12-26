@@ -16,7 +16,7 @@ const DEFAULT_AGE: Duration = Duration::from_hours(30 * 24);
 
 /// The history of a plain run (no journal, no failure) is for looking at what happened lately, and of
 /// a small steady app it was most of the disk (BLOK-384). A week: the counts of runs left out
-/// (`LEFT_OUT_KEPT_MS`) reach that far too.
+/// (`KEPT_MS` in blok-store-sql's `run_counts`) reach that far too.
 const PLAIN_AGE: Duration = Duration::from_hours(7 * 24);
 
 const HOUR: u64 = 3_600;

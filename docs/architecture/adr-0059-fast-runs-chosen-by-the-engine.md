@@ -72,7 +72,10 @@ well under the budget, was most of a small app's disk.
 `BLOK_TRACE_RUNS_PER_SECOND` changes the number, and `all` (or 0) keeps every run. `/metrics` counts every run whatever is
 kept, and `blok_trace_writer_runs_left_out_total` says how many were left out. The database counts them too (CLOUD-270), by workflow
 and by ten minutes: `total` of the rows of `blok_counters` whose `counter_key` is `blok.trace.left_out:<workflow id>`, kept 8 days.
-A process adds to them every 5 s, so a crash loses at most that. OTLP export has its own sampler and
+**Every** run, kept or not, is also counted by how long it took (BLOK-406): `blok_run_durations` has a row per workflow and ten
+minutes, a column for each bucket of `blok_workflow_duration_ms`, kept 8 days. The rows left above the budget are mostly the slow and
+failed runs, so a percentile taken from them comes out too high; one taken from the buckets is right within a bucket's width.
+A process adds to both every 5 s, so a crash loses at most that. OTLP export has its own sampler and
 still sees them all.
 
 ## Consequences

@@ -5,7 +5,7 @@
 //! first, so it sees every run saved before it. A writer that falls behind drops new rows rather
 //! than holding them all in memory, as an OpenTelemetry batch processor does.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -16,7 +16,8 @@ use blok_engine::{ExternalSpan, TraceQuery, TraceRun, TraceSpan, TraceStore};
 use sqlx::AssertSqlSafe;
 use sqlx::{AnyConnection, Connection, Row};
 
-use crate::store::{SqlStore, from_i64, map_json_err, map_sql_err, now_ms, to_i64};
+use crate::run_counts::{self, COUNTS_EVERY, RunCounts};
+use crate::store::{SqlStore, from_i64, map_json_err, map_sql_err, to_i64};
 
 /// How long the background writer waits for more rows, so one transaction carries many runs.
 const BATCH_WINDOW: Duration = Duration::from_millis(10);
@@ -39,23 +40,6 @@ const WORKFLOW_SHARE: u64 = 20;
 /// ...or this many, when that is more.
 const WORKFLOW_LEAST: u64 = 10;
 
-/// The runs left out are counted in the database by workflow and by this window, so a count of runs
-/// adds `total` to the rows of `blok_trace_runs`: a row of `blok_counters` under this key.
-pub const LEFT_OUT_KEY: &str = "blok.trace.left_out:";
-pub const LEFT_OUT_WINDOW_MS: u64 = 600_000;
-/// Those counts go after this, with retention.
-const LEFT_OUT_KEPT_MS: u64 = 8 * 86_400_000;
-/// How often a busy process adds its counts: replicas share the rows.
-const LEFT_OUT_EVERY_MS: u64 = 5_000;
-
-const ADD_LEFT_OUT: &str = "INSERT INTO blok_counters
-        (counter_key, window_start_ms, total, expires_at_ms) VALUES ($1, $2, $3, $4)
-    ON CONFLICT (counter_key, window_start_ms)
-    DO UPDATE SET total = blok_counters.total + excluded.total";
-
-/// Runs left out, by workflow and window start.
-type LeftOut = BTreeMap<(String, u64), u64>;
-
 /// Trace rows waiting for the background writer.
 #[derive(Debug, Default)]
 pub(crate) struct TraceQueue {
@@ -74,31 +58,11 @@ pub(crate) struct TraceQueue {
     plain_per_second: AtomicU64,
     plain_kept: Mutex<PlainKept>,
     left_out_total: AtomicU64,
-    /// Left out and not in the database yet, and when the last ones were written.
-    left_out: Mutex<LeftOut>,
-    left_out_at_ms: AtomicU64,
+    /// Every run counted by duration, and the ones left out.
+    counts: RunCounts,
 }
 
 impl TraceQueue {
-    fn leave_out(&self, run: TraceRun) {
-        self.left_out_total.fetch_add(1, Ordering::Relaxed);
-        let window = run.started_at_ms - run.started_at_ms % LEFT_OUT_WINDOW_MS;
-        *lock(&self.left_out)
-            .entry((run.workflow_id, window))
-            .or_default() += 1;
-    }
-
-    /// The counts to write now: all of them when `every`, else once each few seconds.
-    fn take_left_out(&self, every: bool) -> LeftOut {
-        let now = now_ms();
-        let last = self.left_out_at_ms.load(Ordering::Relaxed);
-        if !every && now < last.saturating_add(LEFT_OUT_EVERY_MS) {
-            return LeftOut::new();
-        }
-        self.left_out_at_ms.store(now, Ordering::Relaxed);
-        std::mem::take(&mut *lock(&self.left_out))
-    }
-
     /// Takes one of the second's places for a plain run of `workflow`, if it and the process have
     /// one left.
     fn has_place(&self, workflow: &str, at_ms: u64) -> bool {
@@ -195,55 +159,52 @@ impl SqlStore {
         }
     }
 
-    /// Adds the runs left out to the database's counts; ones it does not take wait for the next time.
-    async fn write_left_out(&self, every: bool) -> Result<(), BlokError> {
-        let counts = self.traces.take_left_out(every);
+    /// Counts a run, and sees that the counts reach the database a few seconds later.
+    fn count_run(&self, run: &TraceRun, left_out: bool) {
+        if self.traces.counts.add(run, left_out) {
+            let store = self.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(COUNTS_EVERY).await;
+                store.write_counts_behind().await;
+            });
+        }
+    }
+
+    async fn write_counts_behind(&self) {
+        let _writer = self.traces.writer.lock().await;
+        self.traces.counts.written_next();
+        if let Err(err) = self.write_counts().await {
+            *lock(&self.traces.failed) = Some(err);
+        }
+    }
+
+    /// Adds the counts to the database's; ones it does not take wait for the next time. The caller
+    /// holds `writer`.
+    async fn write_counts(&self) -> Result<(), BlokError> {
+        let counts = self.traces.counts.take();
         if counts.is_empty() {
             return Ok(());
         }
-        let written = self.add_left_out(&counts).await;
+        let written = match self.conn().await {
+            Ok(mut conn) => run_counts::write(&mut conn, &counts).await,
+            Err(err) => Err(err),
+        };
         if written.is_err() {
-            let mut waiting = lock(&self.traces.left_out);
-            for (at, runs) in counts {
-                *waiting.entry(at).or_default() += runs;
-            }
+            self.traces.counts.put_back(counts);
         }
         written
-    }
-
-    async fn add_left_out(&self, counts: &LeftOut) -> Result<(), BlokError> {
-        let fail = |e: sqlx::Error| map_sql_err("trace.left_out", &e);
-        let mut conn = self.conn().await?;
-        let mut tx = conn.begin().await.map_err(fail)?;
-        // In the map's order, the same in every replica, so two of them never deadlock.
-        for ((workflow, window), runs) in counts {
-            sqlx::query(ADD_LEFT_OUT)
-                .bind(format!("{LEFT_OUT_KEY}{workflow}"))
-                .bind(to_i64(*window))
-                .bind(to_i64(*runs))
-                .bind(to_i64(window + LEFT_OUT_KEPT_MS))
-                .execute(&mut *tx)
-                .await
-                .map_err(fail)?;
-        }
-        tx.commit().await.map_err(fail)
     }
 
     /// The background write; its failure is kept before another write may begin, for that one to
     /// report.
     async fn write_traces_behind(&self) {
         let _writer = self.traces.writer.lock().await;
-        if let Err(err) = self.write_queued_traces(false).await {
+        if let Err(err) = self.write_rows().await {
             *lock(&self.traces.failed) = Some(err);
         }
     }
 
     /// The caller holds `writer`.
-    async fn write_queued_traces(&self, every_count: bool) -> Result<(), BlokError> {
-        let counted = self.write_left_out(every_count).await;
-        self.write_rows().await.and(counted)
-    }
-
     async fn write_rows(&self) -> Result<(), BlokError> {
         let rows = std::mem::take(&mut *lock(&self.traces.rows));
         if rows.is_empty() {
@@ -584,6 +545,7 @@ async fn insert_spans(conn: &mut AnyConnection, spans: &[SpanRow<'_>]) -> Result
 #[async_trait]
 impl TraceStore for SqlStore {
     async fn save_run(&self, run: &TraceRun) -> Result<(), BlokError> {
+        self.count_run(run, false);
         self.queue_trace(TraceRow::Run(run.clone()));
         Ok(())
     }
@@ -601,9 +563,11 @@ impl TraceStore for SqlStore {
 
     async fn save_whole_run(&self, run: TraceRun, spans: Vec<TraceSpan>) -> Result<(), BlokError> {
         if !stands_out(&run) && !self.traces.has_place(&run.workflow_id, run.started_at_ms) {
-            self.traces.leave_out(run);
+            self.traces.left_out_total.fetch_add(1, Ordering::Relaxed);
+            self.count_run(&run, true);
             return Ok(());
         }
+        self.count_run(&run, false);
         let spans = spans
             .into_iter()
             .map(|saved| (saved.span, saved.recorded_at_ms))
@@ -614,7 +578,8 @@ impl TraceStore for SqlStore {
 
     async fn flush(&self) -> Result<(), BlokError> {
         let _writer = self.traces.writer.lock().await;
-        let written = self.write_queued_traces(true).await;
+        let counted = self.write_counts().await;
+        let written = self.write_rows().await.and(counted);
         // Taken also when this write failed: a database that is back must not answer with it.
         let earlier = lock(&self.traces.failed).take();
         written.and(earlier.map_or(Ok(()), Err))
@@ -853,11 +818,14 @@ fn run_gauge(row: &sqlx::any::AnyRow) -> Result<RunGauge, BlokError> {
 #[cfg(test)]
 mod tests {
     use blok_domain::{Span, UnitKind};
-    use blok_engine::{TraceQuery, TraceRun, TraceSpan, TraceStore};
+    use blok_engine::{
+        DURATION_BOUNDS_MS, TraceQuery, TraceRun, TraceSpan, TraceStore, duration_bucket,
+    };
     use sqlx::Row;
 
-    use super::{LEFT_OUT_KEY, LEFT_OUT_WINDOW_MS, Ordering, to_i64};
+    use super::{COUNTS_EVERY, to_i64};
     use crate::SqlStore;
+    use crate::run_counts::{LEFT_OUT_KEY, WINDOW_MS};
 
     fn span(run_id: &str, id: &str) -> TraceSpan {
         TraceSpan {
@@ -1005,13 +973,13 @@ mod tests {
             ..TraceQuery::default()
         };
         store.keep_plain_runs(1);
-        for at_ms in [1_000, LEFT_OUT_WINDOW_MS + 1_000] {
+        for at_ms in [1_000, WINDOW_MS + 1_000] {
             for i in 0..5 {
                 let run = run(&format!("r{i}_{at_ms}"), at_ms);
                 store.save_whole_run(run, Vec::new()).await.unwrap();
             }
         }
-        let window = to_i64(LEFT_OUT_WINDOW_MS);
+        let window = to_i64(WINDOW_MS);
         let first = left_out(store, workflow).await;
         let kept = store.query_runs(&mine).await.unwrap();
         assert_eq!(first.iter().map(|row| row.1).collect::<Vec<_>>(), [4, 4]);
@@ -1053,6 +1021,10 @@ mod tests {
                 format!("{LEFT_OUT_KEY}{workflow}"),
             ),
             (
+                "DELETE FROM blok_run_durations WHERE workflow_id = $1",
+                workflow.to_owned(),
+            ),
+            (
                 "DELETE FROM blok_trace_runs WHERE workflow_id = $1",
                 workflow.to_owned(),
             ),
@@ -1060,6 +1032,130 @@ mod tests {
             let mut conn = store.conn().await.unwrap();
             sqlx::query(sql).bind(of).execute(&mut *conn).await.unwrap();
         }
+    }
+
+    /// The runs of `workflow` in each bucket, over every window.
+    async fn durations(store: &SqlStore, workflow: &str) -> Vec<i64> {
+        store.flush().await.unwrap();
+        let sql = "SELECT CAST(SUM(ms_1) AS BIGINT), CAST(SUM(ms_2_5) AS BIGINT),
+                CAST(SUM(ms_5) AS BIGINT), CAST(SUM(ms_10) AS BIGINT),
+                CAST(SUM(ms_25) AS BIGINT), CAST(SUM(ms_50) AS BIGINT),
+                CAST(SUM(ms_100) AS BIGINT), CAST(SUM(ms_250) AS BIGINT),
+                CAST(SUM(ms_500) AS BIGINT), CAST(SUM(ms_1000) AS BIGINT),
+                CAST(SUM(ms_2500) AS BIGINT), CAST(SUM(ms_5000) AS BIGINT),
+                CAST(SUM(ms_10000) AS BIGINT), CAST(SUM(ms_30000) AS BIGINT),
+                CAST(SUM(ms_over) AS BIGINT)
+            FROM blok_run_durations WHERE workflow_id = $1";
+        let row = sqlx::query(sql)
+            .bind(workflow)
+            .fetch_one(&mut *store.conn().await.unwrap())
+            .await
+            .unwrap();
+        (0..=DURATION_BOUNDS_MS.len()).map(|i| row.get(i)).collect()
+    }
+
+    /// BLOK-406: each bound has its own column, and a run is in one of them only.
+    async fn check_each_bucket(store: &SqlStore, workflow: &str) {
+        for (i, bound) in DURATION_BOUNDS_MS.iter().enumerate() {
+            for n in 0..=i {
+                let mut run = plain(&format!("{workflow}:{i}:{n}"), 1_000);
+                run.workflow_id = workflow.to_owned();
+                run.duration_ms = *bound;
+                store.save_whole_run(run, Vec::new()).await.unwrap();
+            }
+        }
+        // A durable run is saved apart from its spans.
+        let mut over = plain(&format!("{workflow}:over"), 1_000);
+        over.workflow_id = workflow.to_owned();
+        over.duration_ms = 30_000.1;
+        store.save_run(&over).await.unwrap();
+        let mut expected: Vec<i64> = (1..=14).collect();
+        expected.push(1);
+        assert_eq!(durations(store, workflow).await, expected);
+        // Nothing is counted twice, and a later write adds to the same row.
+        assert_eq!(durations(store, workflow).await, expected);
+        over.run_id.push('2');
+        store.save_run(&over).await.unwrap();
+        expected[14] = 2;
+        assert_eq!(durations(store, workflow).await, expected);
+    }
+
+    #[tokio::test]
+    async fn every_run_is_counted_in_the_bucket_of_its_duration() {
+        let store = SqlStore::in_memory_sqlite().await.unwrap();
+        check_each_bucket(&store, "workflows/read@1").await;
+    }
+
+    #[tokio::test]
+    async fn every_run_is_counted_in_the_bucket_of_its_duration_on_postgres() {
+        let Ok(dsn) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+            return;
+        };
+        let store = SqlStore::connect(&dsn).await.unwrap();
+        let workflow = "workflows/buckets-on-postgres@1";
+        clear_left_out(&store, workflow).await;
+        check_each_bucket(&store, workflow).await;
+        clear_left_out(&store, workflow).await;
+    }
+
+    /// BLOK-406: above the budget the rows kept say too much, and the buckets say what was measured.
+    #[tokio::test]
+    async fn above_the_budget_p95_is_right_in_the_buckets_only() {
+        let store = SqlStore::in_memory_sqlite().await.unwrap();
+        store.keep_plain_runs(20);
+        let workflow = "workflows/read@1";
+        let mut took = Vec::new();
+        for i in 0..2_000_u32 {
+            let mut run = plain(&format!("r{i}"), 5_000);
+            // 1 in 100 is slow, and slow runs always keep their row.
+            run.duration_ms = if i % 100 == 0 {
+                1_500.0
+            } else {
+                f64::from(i % 97) / 2.0
+            };
+            took.push(run.duration_ms);
+            store.save_whole_run(run, Vec::new()).await.unwrap();
+        }
+        let p95 = |mut of: Vec<f64>| {
+            of.sort_by(f64::total_cmp);
+            of[(of.len() * 95).div_ceil(100) - 1]
+        };
+        let measured = duration_bucket(p95(took));
+        let buckets = durations(&store, workflow).await;
+        let mut seen = 0;
+        let read = buckets.iter().position(|runs| {
+            seen += runs;
+            seen >= 1_900
+        });
+        assert_eq!(read, Some(measured));
+        let kept = store.query_runs(&TraceQuery::default()).await.unwrap();
+        let kept = p95(kept.iter().map(|run| run.duration_ms).collect());
+        assert!(duration_bucket(kept) > measured, "{kept}");
+    }
+
+    #[tokio::test]
+    async fn counts_reach_the_database_with_no_later_run() {
+        let store = SqlStore::in_memory_sqlite().await.unwrap();
+        store.keep_plain_runs(1);
+        for id in ["one", "two"] {
+            let run = plain(id, 5_000);
+            store.save_whole_run(run, Vec::new()).await.unwrap();
+        }
+        let counted = async || {
+            let sql = "SELECT COUNT(*) FROM blok_run_durations";
+            let mut conn = store.conn().await.unwrap();
+            let row = sqlx::query(sql).fetch_one(&mut *conn).await.unwrap();
+            row.get::<i64, _>(0)
+        };
+        assert_eq!(counted().await, 0);
+        tokio::time::sleep(COUNTS_EVERY).await;
+        for _ in 0..100 {
+            if counted().await == 1 {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("the counts never reached the database");
     }
 
     #[tokio::test]
@@ -1080,8 +1176,7 @@ mod tests {
             sqlx::query(sql).execute(&mut *conn).await.unwrap();
         };
         rename("ALTER TABLE blok_counters RENAME TO away").await;
-        store.traces.left_out_at_ms.store(0, Ordering::Relaxed);
-        store.write_traces_behind().await;
+        store.write_counts_behind().await;
         assert!(store.flush().await.is_err());
         // Neither failure is left for the first write that works.
         rename("ALTER TABLE away RENAME TO blok_counters").await;
