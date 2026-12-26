@@ -86,6 +86,7 @@ fn starts(kind: &str, trigger: &Value) -> Value {
         "http" => json!(format!("{} {}", text("method"), text("path"))),
         "cron" => trigger["schedule"].clone(),
         "channel" => trigger["on"].clone(),
+        "runs" => trigger["workflows"].clone(),
         "mcp" => trigger["tool"].clone(),
         _ => trigger["name"].clone(),
     }
