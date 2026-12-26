@@ -82,7 +82,7 @@ fn version_of(name: &str) -> Result<i64, BlokError> {
 }
 
 /// SHA-256 of the file with CRLF read as LF, so a checkout on Windows matches one on Linux.
-fn checksum(sql: &str) -> String {
+pub(crate) fn checksum(sql: &str) -> String {
     let digest = Sha256::digest(sql.replace("\r\n", "\n").as_bytes());
     digest
         .iter()

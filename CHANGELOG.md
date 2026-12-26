@@ -19,6 +19,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **`observability.keepValues` (BLOK-434): each step's input, output and error text, for Studio.** `all` (`blokctl dev`), `failures` or `none`
   (`serve`, unless you say otherwise); `BLOK_KEEP_VALUES` wins. They live as long as the run's trace. Secrets are hidden before they are written, by key
   and by value, so a session cookie a step takes as `who` is hidden too, and `BLOK_JOURNAL_KEY` seals them.
+- **Each workflow as a drawing, for Studio (BLOK-437).** `GET /__blok/api/v1/workflows/<id>` answers its blocks with the lines that write them, in JSON,
+  Rust and TypeScript, under the same paths its runs have. `GET /__blok/api/v1/map` says which workflow hands work to which: calls, `run/start@1`,
+  queues, streams and channels, and the ones nobody takes.
 - **A BLOK Cloud host keeps its apps' log lines for 7 days (CLOUD-491).** `blokctl agent run` stores what each instance writes on the host, with
   up to a tenth of its disk and never over 10 GB, so a line is found after a deploy, a restart or a sleep. An instance that runs already keeps its
   output where it was until its app's next deploy.
@@ -33,6 +36,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **`blokctl add block` no longer leaves half a block in a project with access rules (BLOK-411).** A block's route that names no access rule stops
   the app from loading, and the files were already written. `add block`, `add block --with` and `add recipe` now read the routes first: they stop with
   `access_rule_needed` and write nothing, or take `--access <rule>` and name that rule on each one. `blokctl upgrade` keeps it.
+- **A replica that is being removed no longer loses requests (BLOK-464).** `serve` closed its port at the instant of `SIGTERM`, while the
+  load balancer goes on sending it requests for some seconds. In Kubernetes and Azure Container Apps the port now stays open for 5 s more,
+  with `/ready` at 503 and no new job, cron or run taken; then it closes and the requests in flight end as before. `BLOK_STOP_DELAY_SECONDS`
+  sets another time (0: none), also on other platforms. Ctrl-C, or a second signal, does not wait.
 - **Two `transaction` blocks side by side in a `parallel` both commit (BLOK-461).** They shared one mark in the journal, so the run never finished:
   `run_retrying` again and again on Postgres, an error on SQLite. Two `conditions` side by side with unnamed waits shared a wait the
   same way. Runs that are open during the upgrade keep the keys they already wrote.

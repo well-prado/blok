@@ -1,6 +1,7 @@
 //! A workflow written as a Rust `async fn` lowered to the workflow graph: the `#[workflow]`
 //! macro compiles it into a Rust program, and blokctl reads it from `workflows/**/*.rs` without
 //! compiling, so both run the same graph from the same source (ADR 0023).
+mod lines;
 mod lower;
 #[cfg(feature = "ts")]
 mod ts;
@@ -10,6 +11,7 @@ use serde_json::{Map, Value, json};
 use syn::meta::ParseNestedMeta;
 use syn::{FnArg, ItemFn, Lit, LitInt, LitStr};
 
+pub use lines::Lines;
 pub use lower::unraw;
 #[cfg(feature = "ts")]
 pub use ts::{ts_path, typescript};
@@ -23,6 +25,8 @@ pub struct Workflow {
     pub ir: Value,
     /// Each node path once, as written.
     pub nodes: Vec<(String, syn::Path)>,
+    /// Where each entry of `ir` is written in its source file.
+    pub lines: Lines,
 }
 
 /// The Rust path blokctl reads as a node id: `shop/create-order@1` is `shop::create_order`, and
@@ -45,6 +49,7 @@ impl std::fmt::Debug for Workflow {
             .field("fn_name", &self.fn_name)
             .field("ir", &self.ir)
             .field("nodes", &nodes)
+            .field("lines", &self.lines)
             .finish()
     }
 }
@@ -297,6 +302,7 @@ pub fn workflow(attr: TokenStream, item: &ItemFn) -> syn::Result<Workflow> {
         fn_name,
         ir,
         nodes: lowered.nodes,
+        lines: lowered.lines,
     })
 }
 
@@ -329,6 +335,8 @@ mod tests {
             found[0].ir["trigger"]["http"]["auth"]["mode"],
             json!("required")
         );
+
+        assert_eq!(found[0].lines, Lines::from([("/steps/0".into(), (6, 6))]));
 
         let unknown = file(&source.replace("create_order_v2", "create_ordr"))?
             .remove(0)

@@ -45,3 +45,14 @@ together has to know the engine's step keys, and shows a waiting run as a failed
   from one still open beside it.
 - The tests compare the answer with notes the handlers take of their own calls. They found that two blocks side by side in a `parallel`
   shared their step keys (BLOK-461).
+
+## Addendum: a workflow as a drawing (BLOK-437)
+
+- `GET /workflows/<id>` gives each block two names. `at`, its JSON pointer in the definition, is unique. `path` is the engine's step key, so a run is
+  drawn on the same blocks without a second way of naming them; a test runs a workflow and looks for each of its paths.
+- **Lines sit beside the graph, never in it.** The graph is hashed, and an open run is tied to that hash: a comment above a step must not make a new
+  workflow. `blok-lower` notes the lines of Rust and TypeScript as it lowers them, and `blokctl` scans the JSON file, which `serde_json` gives no
+  places for. They are taken when the file loads, so they always belong to the workflow that runs, also while the file on disk has an error.
+- The step of an access rule is marked (`fromAccessRule`): it is in no file, and the file's own steps keep their lines.
+- `GET /map` reads the links from the workflows as written. What a node's code sends is not there, and a name with a template is matched by the text
+  around it (`run:${..}`). One that is all template is answered as `dynamic`: a guess would draw an arrow that is not there.
