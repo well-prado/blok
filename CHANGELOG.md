@@ -11,6 +11,23 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **A workflow can start when any run fails (BLOK-418, ADR 0075).** `"trigger": { "runs": { "workflows": ["billing/*"] } }` hears of runs that failed
+  for good, got stuck or missed a deadline, whatever started them, with the step, the error and how many like it. A crash loses none, a
+  burst becomes one message a minute, and an alert that fails starts no other. See the guide [When a run fails](docs/guides/failed-runs.md). Host migration 30.
+- **An approval is answered from a chat (BLOK-420).** `@blok/approvals` 1.1.0 has `workflows/approvals/press@1`, which a connector's route calls when somebody
+  presses a button. Slack, Telegram and WhatsApp come with the catalog recipes `approvals-slack`, `approvals-telegram` and `approvals-whatsapp`.
+
+### Fixed
+
+- **A workflow can read one item of a list the caller sent (BLOK-467).** `${request.body.items.0.id}` refused every request as missing it.
+- **`blokctl add recipe` adds each block with an adapter it has (BLOK-468).** A recipe with `@blok/mail` stopped at "Adapter "sql" is not supported".
+
+## [3.0.0-beta.41] — 2026-12-26
+
+Runs that can be stopped, run again, limited in time and answered by a person; accounts BLOK keeps signed in; and a Studio API that shows a run step by step.
+
 ### Upgrade
 
 - Run `blokctl check` before you publish: a read inside a value that may be null now stops `check`, `dev` and `serve` (BLOK-466). Put
@@ -34,8 +51,7 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **A workflow can wait for a person (BLOK-420).** The new block `@blok/approvals` is one step, `workflows/approvals/ask@1`: it asks named people to
   approve, to write or to fill a form, by e-mail link or in the app, for as long as you say. It can remind them, and when time runs out it expires, refuses, approves
   or asks somebody else. Only the people named can answer, two clicks are one answer, and the trail exports as CSV. See the guide
-  [Asking a person](docs/guides/approvals.md). Slack, Telegram and WhatsApp buttons come with the catalog recipes `approvals-slack`, `approvals-telegram` and
-  `approvals-whatsapp`.
+  [Asking a person](docs/guides/approvals.md).
 - **A `wait` can go on when its time runs out (BLOK-420).** `"onTimeout": "continue"` gives `${<wait>.timedOut}` instead of failing the run with
   `wait_timeout` (JSON and TypeScript workflows), and a wait's `event` and `timeout` can be templates.
 - **The Studio API, v1 (BLOK-431, BLOK-434, ADR 0073).** `GET /__blok/api/v1/runs/:id` answers a run on the workflow it executed: every step in
@@ -47,6 +63,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **Each workflow as a drawing, for Studio (BLOK-437).** `GET /__blok/api/v1/workflows/<id>` answers its blocks with the lines that write them, in JSON,
   Rust and TypeScript, under the same paths its runs have. `GET /__blok/api/v1/map` says which workflow hands work to which: calls, `run/start@1`,
   queues, streams and channels, and the ones nobody takes.
+- **A run followed step by step, for Studio (BLOK-436).** `GET /__blok/api/v1/live?run=<id>` or `?workflow=<id>` sends each step as it starts and ends
+  (server-sent events), from any replica that shares the Postgres, and goes on where it was after a dropped connection. A run nobody follows pays
+  nothing you can measure.
 - **A BLOK Cloud host keeps its apps' log lines for 7 days (CLOUD-491).** `blokctl agent run` stores what each instance writes on the host, with
   up to a tenth of its disk and never over 10 GB, so a line is found after a deploy, a restart or a sleep. An instance that runs already keeps its
   output where it was until its app's next deploy.
@@ -65,9 +84,6 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   one. What to do when the key is lost is in `docs/architecture/connection-stores.md`.
 - **The Studio's API for connections: `/__blok/api/v1/connections`.** Names, states, versions, who used each one, connect and disconnect. No
   answer holds a value.
-- **A workflow can start when any run fails (BLOK-418, ADR 0075).** `"trigger": { "runs": { "workflows": ["billing/*"] } }` hears of runs that failed
-  for good, got stuck or missed a deadline, whatever started them, with the step, the error and how many like it. A crash loses none, a
-  burst becomes one message a minute, and an alert that fails starts no other. See the guide [When a run fails](docs/guides/failed-runs.md). Host migration 30.
 - **A workflow test serves its own outside service (BLOK-412).** `<wf>.test.json` takes the `"http"` answers a node's test has, on a loopback port while
   the file runs, with `{{http}}` for its address. `blokctl test --faults` uses them too.
 
@@ -81,10 +97,14 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 ### Fixed
 
 - **`blokctl test` runs in an app that uses `run/signal@1`, `run/start@1` or `run/cancel@1` (BLOK-465).** Every node test failed with "not a known node".
-- **A workflow can read one item of a list the caller sent (BLOK-467).** `${request.body.items.0.id}` refused every request as missing it.
-- **`blokctl add recipe` adds each block with an adapter it has (BLOK-468).** A recipe with `@blok/mail` stopped at "Adapter "sql" is not supported".
 - `blokctl add block` no longer says that a block needs `@blok/queue` when it only uses the built-in `queue/enqueue@1`.
 - **A queue job delivered again while its run was undoing no longer runs its steps again (BLOK-416).** It goes on with the undo.
+- **A revoked token closes the connections it holds open (BLOK-470).** After `jwt/revoke@1` (a sign-out, a new password) an open page went on
+  receiving its channels. Its WebSocket now closes with code 1008 `session_revoked` and its SSE stream ends, on every replica; a `live` route
+  sends nothing more, and a request with `frames` is cut at its next message.
+- **`blokctl cloud deploy` tells the panel which connections and accounts the app declares (BLOK-471).** The panel listed them only for an app it
+  builds from GitHub, so a folder deployed from the terminal showed nothing to fill in. A database a step names with `"connect": { "db": ".." }` and
+  nobody filled in now gets the app's managed database there too.
 - **`blokctl add block` no longer leaves half a block in a project with access rules (BLOK-411).** A block's route that names no access rule stops
   the app from loading, and the files were already written. `add block`, `add block --with` and `add recipe` now read the routes first: they stop with
   `access_rule_needed` and write nothing, or take `--access <rule>` and name that rule on each one. `blokctl upgrade` keeps it.

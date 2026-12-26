@@ -5,7 +5,7 @@ use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -20,6 +20,7 @@ use tokio::sync::broadcast::error::RecvError;
 
 use super::access::{Access, Caller, ChannelRules, Unavailable};
 use super::live::closed;
+use super::session::Session;
 use super::{RealtimeEvent, RealtimeHub};
 
 /// Configuration for the mounted `/__blok/realtime/*` router.
@@ -236,20 +237,23 @@ async fn ws_handler(
     headers: HeaderMap,
     State(cfg): State<Arc<RealtimeRouterConfig>>,
 ) -> Response {
-    let (subject, access) = match reader_of(&cfg, &headers, &query, &channel).await {
-        Ok((caller, access)) => (caller.subject, access),
+    let (caller, access) = match reader_of(&cfg, &headers, &query, &channel).await {
+        Ok(found) => found,
         Err(resp) => return resp,
     };
     let meta = initial_meta(&query);
     let hub = Arc::clone(&cfg.hub);
+    let session = Session::new(&hub, cfg.authenticator.as_ref(), caller.principal);
+    let subject = caller.subject;
     ws.max_message_size(MAX_WS_MESSAGE_BYTES)
         .max_frame_size(MAX_WS_MESSAGE_BYTES)
-        .on_upgrade(move |socket| drive_ws(socket, hub, channel, subject, access, meta))
+        .on_upgrade(move |socket| drive_ws(socket, hub, session, channel, subject, access, meta))
 }
 
 async fn drive_ws(
     mut socket: WebSocket,
     hub: Arc<RealtimeHub>,
+    mut session: Session,
     channel: String,
     subject: String,
     access: Access,
@@ -284,6 +288,10 @@ async fn drive_ws(
                 let _ = socket.send(Message::Close(None)).await;
                 break;
             }
+            () = session.ended() => {
+                let _ = socket.send(Message::Close(Some(signed_out()))).await;
+                break;
+            }
             recv = rx.recv() => {
                 if !forward_broadcast(&mut socket, recv).await {
                     break;
@@ -304,6 +312,14 @@ async fn drive_ws(
     // The receiver goes first: a room is pruned on leave only when nobody listens to it any more.
     drop(rx);
     drop(guard);
+}
+
+/// Tells a client that connecting again needs another sign-in.
+fn signed_out() -> CloseFrame<'static> {
+    CloseFrame {
+        code: close_code::POLICY,
+        reason: "session_revoked".into(),
+    }
 }
 
 async fn forward_broadcast(socket: &mut WebSocket, recv: Result<RealtimeEvent, RecvError>) -> bool {
@@ -378,12 +394,12 @@ async fn sse_handler(
     headers: HeaderMap,
     State(cfg): State<Arc<RealtimeRouterConfig>>,
 ) -> Response {
-    let subject = match reader_of(&cfg, &headers, &query, &channel).await {
-        Ok((caller, _)) => caller.subject,
+    let caller = match reader_of(&cfg, &headers, &query, &channel).await {
+        Ok((caller, _)) => caller,
         Err(resp) => return resp,
     };
     let meta = initial_meta(&query);
-    let (member, roster, rx, guard) = cfg.hub.join(&channel, subject, meta);
+    let (member, roster, rx, guard) = cfg.hub.join(&channel, caller.subject, meta);
     let sync_payload = json!({
         "channel": channel,
         "event": "presence.sync",
@@ -398,19 +414,24 @@ async fn sse_handler(
         )
     });
     let closing = cfg.hub.closing();
+    let session = Session::new(&cfg.hub, cfg.authenticator.as_ref(), caller.principal);
     let live = stream::unfold(
-        (rx, guard, closing),
-        |(mut rx, guard, mut closing)| async move {
+        (rx, guard, closing, session),
+        |(mut rx, guard, mut closing, mut session)| async move {
             loop {
                 let heard = tokio::select! {
                     () = closed(&mut closing) => return None,
+                    () = session.ended() => return None,
                     heard = rx.recv() => heard,
                 };
                 match heard {
                     Ok(ev) => {
                         let data = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_owned());
                         let item = Event::default().event(ev.event).data(data);
-                        return Some((Ok::<Event, Infallible>(item), (rx, guard, closing)));
+                        return Some((
+                            Ok::<Event, Infallible>(item),
+                            (rx, guard, closing, session),
+                        ));
                     }
                     Err(RecvError::Lagged(_)) => {}
                     Err(RecvError::Closed) => return None,

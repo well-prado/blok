@@ -62,6 +62,22 @@ async fn status(on: &Replica, token: &str) -> u16 {
     res.status().as_u16()
 }
 
+/// A page that follows a channel with `token`.
+async fn follow(on: &Replica, token: &str) -> reqwest::Response {
+    let url = format!("{}/__blok/realtime/sse/lobby?token={token}", on.base);
+    let res = client().get(url).send().await.unwrap();
+    assert!(res.status().is_success(), "sse: {}", res.status());
+    res
+}
+
+/// Whether the stream ends within 10 seconds, whatever comes before.
+async fn ends(stream: &mut reqwest::Response) -> bool {
+    let whole = async { while let Ok(Some(_)) = stream.chunk().await {} };
+    tokio::time::timeout(Duration::from_secs(10), whole)
+        .await
+        .is_ok()
+}
+
 async fn revoke(on: &Replica, body: Value) {
     let url = format!("{}/revoke", on.base);
     let res = client().post(url).json(&body).send().await.unwrap();
@@ -82,8 +98,10 @@ async fn a_revoked_token_signs_no_one_in() {
     for t in [&by_id, &whole, &kept] {
         assert_eq!(status(&a, t).await, 200, "{}", a.log());
     }
+    let mut open = follow(&a, &whole).await;
     revoke(&a, json!({ "jwtId": "t1", "token": null })).await;
     revoke(&a, json!({ "jwtId": null, "token": whole })).await;
+    assert!(ends(&mut open).await, "{}", a.log());
     assert_eq!(status(&a, &by_id).await, 401);
     assert_eq!(status(&a, &whole).await, 401);
     assert_eq!(status(&a, &kept).await, 200);
@@ -100,7 +118,9 @@ async fn the_other_replica_refuses_it_too() {
     // Twice: the second answer comes from B's cache.
     assert_eq!(status(&b, &t).await, 200, "{}", b.log());
     assert_eq!(status(&b, &t).await, 200);
+    let mut open = follow(&b, &t).await;
     revoke(&a, json!({ "jwtId": "t1", "token": null })).await;
+    assert!(ends(&mut open).await, "{}", b.log());
     assert_eq!(status(&a, &t).await, 401);
     let mut seen = 200;
     for _ in 0..50 {

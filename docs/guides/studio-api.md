@@ -41,6 +41,11 @@ curl -s "$api/v1/runs/$run" > waiting.json
 cat waiting.json
 grep -q '"status":"waiting"' waiting.json
 
+# Follow it as it happens, from another terminal: the stream ends with the run.
+curl -sN "$api/v1/live?run=$run" > live.txt &
+follow=$!
+sleep 2
+
 # Approve it. The run goes on by itself, and the wait's output is what the signal carried.
 curl -s -X POST "$api/runs/$run/signals/approval" -H 'content-type: application/json' -d '{"ok": true}'
 curl -s -X POST "$api/runs/$run/resume" > /dev/null
@@ -48,6 +53,9 @@ curl -s "$api/v1/runs/$run" > done.json
 grep -q '"status":"completed"' done.json
 grep -q '"payload":{"ok":true}' done.json
 grep -q '"input":{"kept":true,"value":{"data":"Order ' done.json   # what the last step was given
+
+wait $follow
+grep -q '^data: .*"path":"thanks",.*"state":"succeeded"' live.txt
 
 # The workflow, to draw it: each block says its lines in the file.
 curl -s "$api/v1/workflows/workflows/orders/approve@1" > workflow.json
@@ -143,3 +151,27 @@ channel) and `to`.
 
 `"to": null` means that no workflow here takes it: an outside worker does, or the name is misspelled. With `"why": "dynamic"` the name is only known
 when the step runs. The links come from the workflows as written: a job that a node's own code queues is not among them.
+
+## A run as it happens
+
+`GET /__blok/api/v1/live?run=<id>` follows one run and `?workflow=<id>` every run of a workflow, as server-sent events. Nothing is asked again each
+second: the steps say when they start and end.
+
+| Event | What it carries |
+|---|---|
+| `run` | The run whole, as `/runs/<id>` answers it. Draw this instead of what you had. |
+| `step` | `runId`, `workflow`, `path`, `node`, `state` (`running`, `succeeded`, `failed`), `atMs`, `durationMs` and the error's code. |
+| `state` | The same for the run itself, which may also be `waiting`. |
+| `end` | The run is over and so is the stream: close it, or the browser opens it again. |
+| `open` | A workflow is followed from here on. |
+| `reset` | News were lost: read the workflow's runs again. |
+| `unknown` | This app keeps no such run yet. The stream stays open: a plain run is kept once it ends. |
+
+- **No value travels as news.** Inputs and outputs come with `run`, with their secrets hidden.
+- **A connection that drops goes on where it was.** Each event has an `id`; the browser sends the last one back by itself as `Last-Event-ID`, and
+  a client that cannot send it uses `?after=`. When this process no longer knows that place (a restart, over 45 seconds away), you get `run` or `reset`.
+- **A stream lasts ten minutes at most**, then the browser comes back.
+- **Any replica answers** when they share a Postgres. With SQLite, news stay in the process that runs the workflow; from another one, the run
+  is read again every 15 seconds.
+- A step that calls a workflow only says when it ends: while a step with its path before the `:` runs, it is running. So does a wait: the run
+  says `waiting`.

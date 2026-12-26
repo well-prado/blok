@@ -100,7 +100,8 @@ the Dockerfile compiles each in its own build stage and ships only the workers;
 
 On BLOK Cloud: `blokctl cloud login --url https://<panel>`, then
 `blokctl cloud deploy --tier hibernate` (scale to zero) or `--tier always-on`.
-Connections go from `.blok/connections.cloud.secret.json`, sealed into the panel.
+Connections go from `.blok/connections.cloud.secret.json`, sealed into the panel. The panel also
+lists the connections and accounts the app declares, so what is missing can be filled in there.
 
 An app needs a Postgres database there. The first deploy of an app that has none stops before anything
 is created or uploaded (`database_required`) and lists what you can use; `blokctl cloud databases` lists it

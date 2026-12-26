@@ -1,5 +1,6 @@
 //! Which key of `ctx.kv` marks a JWT as revoked: written by `jwt/revoke@1`, read by the host's
-//! authenticator (`blok_http::RevocationCheck`) on each request a token signs in.
+//! authenticator (`blok_http::RevocationCheck`) on each request a token signs in,
+//! and by the connections that stay open.
 
 use std::collections::BTreeMap;
 
@@ -9,6 +10,9 @@ use serde_json::Value;
 use crate::stdlib::encode;
 
 const PREFIX: &str = "blok:jwt-revoked:";
+/// Where `jwt/revoke@1` publishes the key it wrote, for the connections that token holds open on
+/// every replica. The hub hands it to them alone: it is no channel a client can join.
+pub const REVOKED_CHANNEL: &str = "blok:jwt-revoked";
 
 /// The key of a token with this `jti`.
 pub fn revoked_id_key(jwt_id: &str) -> String {
