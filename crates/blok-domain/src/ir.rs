@@ -570,9 +570,29 @@ pub struct WaitSpec {
     pub until: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub event: Option<String>,
-    /// How long an `event` wait waits before it fails with `wait_timeout`.
+    /// How long an `event` wait waits before `on_timeout` says what happens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout: Option<String>,
+    #[serde(default, skip_serializing_if = "OnTimeout::is_fail")]
+    pub on_timeout: OnTimeout,
+}
+
+/// What an `event` wait does when its `timeout` passes with no signal.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OnTimeout {
+    /// The run fails with `wait_timeout`.
+    #[default]
+    Fail,
+    /// The run goes on, and the wait's output has `timedOut: true`.
+    Continue,
+}
+
+impl OnTimeout {
+    #[allow(clippy::trivially_copy_pass_by_ref)] // serde calls it with a reference.
+    fn is_fail(&self) -> bool {
+        *self == Self::Fail
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

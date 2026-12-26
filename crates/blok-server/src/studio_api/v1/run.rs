@@ -75,7 +75,7 @@ async fn durable(
     let signals = journal.taken_signals(&run.run_id).await?;
     let (plan, from) = plan_of(state, journal, &run).await?;
     let now = state.clock.now_ms();
-    let open = !ended(run.status);
+    let open = !run.status.has_ended();
     let waiting_at = run
         .wakeup_step_key
         .as_deref()
@@ -115,6 +115,8 @@ async fn durable(
             "key": run.run_key,
             "parentRunId": run.parent_run_id,
             "abandoned": run.abandoned,
+            "cancel": run.cancel,
+            "retryOf": run.retry_of,
             "traceId": trace.and_then(|t| t.trace_id.clone()),
             "input": kept(Some(redact_run_input(&run.input))),
             "output": kept(run.output),
@@ -188,13 +190,6 @@ fn plain(state: &StudioState, run: &TraceRun, spans: &[TraceSpan]) -> Value {
         "steps": steps,
         "moreSteps": more,
     })
-}
-
-const fn ended(status: RunStatus) -> bool {
-    matches!(
-        status,
-        RunStatus::Completed | RunStatus::Failed | RunStatus::Compensated | RunStatus::Abandoned
-    )
 }
 
 /// A value the engine kept, or that it kept none: `null` alone could be either.

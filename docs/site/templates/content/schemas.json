@@ -3719,7 +3719,7 @@
               "description": "What the run waits for: a duration (for), a time (until) or a signal (event).",
               "properties": {
                 "event": {
-                  "description": "A signal's name: the run waits until run/signal@1 or POST /__blok/api/runs/:id/signals/:name sends it, and reads it as ${<wait name>.payload}.",
+                  "description": "A signal's name: the run waits until run/signal@1 or POST /__blok/api/runs/:id/signals/:name sends it, and reads it as ${<wait name>.payload}. A ${} template.",
                   "type": "string"
                 },
                 "for": {
@@ -3727,9 +3727,16 @@
                   "pattern": "^\\s*[0-9]+\\s*(ms|s|m|h|d)\\s*$",
                   "type": "string"
                 },
+                "onTimeout": {
+                  "default": "fail",
+                  "description": "When the timeout passes with no signal: fail ends the run with wait_timeout; continue goes on, with ${<wait name>.timedOut} true and a null payload.",
+                  "enum": [
+                    "fail",
+                    "continue"
+                  ]
+                },
                 "timeout": {
-                  "description": "How long an event wait waits before it fails with wait_timeout.",
-                  "pattern": "^\\s*[0-9]+\\s*(ms|s|m|h|d)\\s*$",
+                  "description": "How long an event wait waits (3d, 15m; a ${} template) before onTimeout says what happens.",
                   "type": "string"
                 },
                 "until": {

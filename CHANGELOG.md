@@ -13,6 +13,20 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **A run can be stopped (BLOK-416).** `blokctl cancel <run id> --reason ".."`, the step `run/cancel@1` (by run id or key) and
+  `POST /__blok/api/runs/:id/cancel` stop a run and the runs it started, on whichever replica they are. The next step never starts, the finished ones are
+  undone (unless `undo` is false), and the run ends in the new status `cancelled`, with who asked and why, counted apart from failures.
+  See the guide [Stopping a run](docs/guides/stopping-runs.md). Host migration 26.
+- **A run can run again with the same input (BLOK-417).** `POST /__blok/api/runs/:id/rerun`, `POST /__blok/api/runs/rerun` (every run that failed
+  with an error) and `blokctl rerun <run id>` make a new run linked to the first, on the workflow of now or the original one. The answer names the
+  steps that act again, and a secret the first run no longer keeps is asked for, never sent as `[REDACTED]`. See the guide
+  [Running a run again](docs/guides/running-again.md). Host migration 27.
+- **A workflow can wait for a person (BLOK-420).** The new block `@blok/approvals` is one step, `workflows/approvals/ask@1`: it asks named people to
+  approve, to write or to fill a form, by e-mail link or in the app, for as long as you say. It can remind them, and when time runs out it expires, refuses, approves
+  or asks somebody else. Only the people named can answer, two clicks are one answer, and the trail exports as CSV. See the guide
+  [Asking a person](docs/guides/approvals.md).
+- **A `wait` can go on when its time runs out (BLOK-420).** `"onTimeout": "continue"` gives `${<wait>.timedOut}` instead of failing the run with
+  `wait_timeout` (JSON and TypeScript workflows), and a wait's `event` and `timeout` can be templates.
 - **The Studio API, v1 (BLOK-431, BLOK-434, ADR 0073).** `GET /__blok/api/v1/runs/:id` answers a run on the workflow it executed: every step in
   order with its state (`succeeded`, `failed`, `running`, `waiting`, `interrupted`, `not_run`), times, tries, error, undo and output, or that no
   output was kept. `GET /__blok/api/v1` says the version, what a caller may do and what the app keeps. The guide is `docs/guides/studio-api.md`.
@@ -34,6 +48,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   load balancer goes on sending it requests for some seconds. In Kubernetes and Azure Container Apps the port now stays open for 5 s more,
   with `/ready` at 503 and no new job, cron or run taken; then it closes and the requests in flight end as before. `BLOK_STOP_DELAY_SECONDS`
   sets another time (0: none), also on other platforms. Ctrl-C, or a second signal, does not wait.
+- **`blokctl test` runs in an app that uses `run/signal@1`, `run/start@1` or `run/cancel@1` (BLOK-465).** Every node test failed with "not a known node".
+- `blokctl add block` no longer says that a block needs `@blok/queue` when it only uses the built-in `queue/enqueue@1`.
+- **A queue job delivered again while its run was undoing no longer runs its steps again (BLOK-416).** It goes on with the undo.
 - **Two `transaction` blocks side by side in a `parallel` both commit (BLOK-461).** They shared one mark in the journal, so the run never finished:
   `run_retrying` again and again on Postgres, an error on SQLite. Two `conditions` side by side with unnamed waits shared a wait the
   same way. Runs that are open during the upgrade keep the keys they already wrote.

@@ -19,7 +19,8 @@ const AUTH: [(&str, &str); 2] = [
     ("memory", ""),
 ];
 
-const OTHERS: [(&str, &str, &str); 11] = [
+const OTHERS: [(&str, &str, &str); 12] = [
+    ("@blok/approvals", "sql", ""),
     ("@blok/audit", "sql", "ship"),
     ("@blok/billing", "sql", ""),
     ("@blok/flags", "sql", ""),

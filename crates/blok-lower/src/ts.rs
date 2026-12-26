@@ -696,10 +696,12 @@ impl Lower<'_> {
                 return refuse(options.span(), usage);
             };
             for (key, value) in properties(object)? {
-                if key != "timeout" {
-                    return refuse(value.span(), usage);
-                }
-                spec["timeout"] = Value::String(text(value, "the timeout")?);
+                let what = match key.as_str() {
+                    "timeout" => "the timeout",
+                    "onTimeout" => "what a timeout does (\"fail\" or \"continue\")",
+                    _ => return refuse(value.span(), usage),
+                };
+                spec[&key] = Value::String(text(value, what)?);
             }
         }
         let fallback = if kind == "event" { arg } else { String::new() };

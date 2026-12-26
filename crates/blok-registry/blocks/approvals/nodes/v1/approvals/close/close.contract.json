@@ -1,0 +1,190 @@
+{
+  "id": "approvals/close@1",
+  "description": "Reads a question once its run woke ({{ADAPTER}} adapter), and settles it when time ran out: expired, refused, approved, or handed to the next approvers (`handedOver`, with whom to tell now and for how long to wait). An answer that came in time always wins. Used by workflows/approvals/ask@1.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string",
+        "minLength": 1
+      },
+      "timedOut": {
+        "type": "boolean",
+        "description": "The wait ended with no answer."
+      },
+      "channels": {
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "type": "string",
+          "enum": [
+            "email",
+            "slack",
+            "telegram",
+            "whatsapp"
+          ]
+        },
+        "maxItems": 4
+      }
+    },
+    "required": [
+      "id",
+      "timedOut"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "outcome": {
+        "type": "string",
+        "enum": [
+          "open",
+          "approved",
+          "refused",
+          "answered",
+          "expired",
+          "withdrawn"
+        ]
+      },
+      "approved": {
+        "type": "boolean"
+      },
+      "by": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "The id of who answered; null when nobody did."
+      },
+      "byName": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "via": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "at": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "comment": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "answer": {
+        "description": "The text, the form's fields by name, or null."
+      },
+      "handedOver": {
+        "type": "boolean"
+      },
+      "wait": {
+        "type": "string"
+      },
+      "expiresAt": {
+        "type": "string"
+      },
+      "deliveries": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "approverId": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "channel": {
+              "type": "string",
+              "enum": [
+                "email",
+                "slack",
+                "telegram",
+                "whatsapp"
+              ]
+            },
+            "to": {
+              "type": "string"
+            },
+            "token": {
+              "type": "string",
+              "description": "The secret of that person's link."
+            }
+          },
+          "required": [
+            "approverId",
+            "name",
+            "channel",
+            "to",
+            "token"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "required": [
+      "id",
+      "outcome",
+      "approved",
+      "by",
+      "byName",
+      "via",
+      "at",
+      "comment",
+      "answer",
+      "handedOver",
+      "wait",
+      "expiresAt",
+      "deliveries"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "not_found",
+    "still_open"
+  ],
+  "errorMeanings": {
+    "not_found": "No such question.",
+    "still_open": "The run was woken, but nobody answered and the time is not over: the signal did not come from an answer."
+  },
+  "effects": [
+    "db"
+  ],
+  "uses": {
+    "modules": [
+      "approvals/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "db/write@1",
+      "db/query@1"
+    ],
+    "why": "Settles a question that an answer may be settling at the same moment, and makes the next approvers' links in the same transaction."
+  },
+  "properties": [
+    {
+      "name": "approved is the outcome approved",
+      "holds": "output.approved == (output.outcome == \"approved\")"
+    },
+    {
+      "name": "a question handed over is open again",
+      "holds": "!output.handedOver || output.outcome == \"open\""
+    }
+  ]
+}

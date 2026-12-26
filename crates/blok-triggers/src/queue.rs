@@ -26,6 +26,10 @@ pub enum QueueJobOutcome {
     Waiting {
         job_id: String,
     },
+    /// Its run was stopped on purpose (BLOK-416).
+    Cancelled {
+        job_id: String,
+    },
     FailedPermanent {
         job_id: String,
         error: BlokError,
@@ -350,6 +354,11 @@ impl QueueWorker {
                 job_id: item.id,
                 error,
             });
+        }
+        // Somebody stopped the run: the job is over, and no dead letter to try again.
+        if error.cancels_run() {
+            self.dispatch.complete(&item.id, &self.worker_id).await?;
+            return Ok(QueueJobOutcome::Cancelled { job_id: item.id });
         }
         // The run was put aside and the workers go on with it: nothing failed yet. Without dead
         // letters there is nothing left for its job to say.
@@ -893,6 +902,46 @@ mod tests {
         assert_eq!(store.dead_letters(None, 9).await.unwrap(), vec![]);
         let running = store.queue_stats(6_000).await.unwrap()[0].running;
         assert_eq!(running, 0, "the job did not end with its run");
+    }
+
+    /// BLOK-416: a job whose run was stopped is done: no retry and no dead letter.
+    #[tokio::test]
+    async fn a_job_whose_run_was_stopped_is_not_a_dead_letter() {
+        let store = Arc::new(MemoryStore::new());
+        let clock = Arc::new(FixedClock::new(1_000));
+        let workflow = serde_json::from_value(json!({
+            "name": "slow", "steps": [{ "wait": { "for": "1h" } }], "result": "done"
+        }))
+        .unwrap();
+        let (engine, _) = EngineBuilder::new()
+            .workflow("workflows/slow@1", workflow)
+            .clock(Arc::clone(&clock) as Arc<dyn Clock>)
+            .journal(Arc::clone(&store) as Arc<dyn RunJournal>)
+            .build()
+            .unwrap();
+        let engine = Arc::new(engine);
+        store.enqueue(&job()).await.unwrap();
+        let worker = QueueWorker::new(
+            Arc::clone(&engine),
+            Arc::clone(&store) as Arc<dyn DispatchStore>,
+            Arc::clone(&clock) as Arc<dyn Clock>,
+            "q",
+            "workflows/slow@1",
+            "w1",
+        )
+        .with_dead_letter(true);
+        worker.poll_once().await.unwrap().unwrap();
+        let target = blok_engine::SignalTarget::Run("job:job_1".to_owned());
+        let (_, status) = engine
+            .cancel_run(&target, "wrong order", None, true)
+            .await
+            .unwrap();
+        assert_eq!(status, blok_engine::RunStatus::Cancelled);
+        clock.advance_ms(3_600_000);
+        assert!(worker.poll_once().await.unwrap().is_none());
+        assert_eq!(store.dead_letters(None, 9).await.unwrap(), vec![]);
+        let queues = store.queue_stats(3_700_000).await.unwrap();
+        assert_eq!((queues[0].running, queues[0].ready), (0, 0));
     }
 
     fn open() -> JsonSchema {

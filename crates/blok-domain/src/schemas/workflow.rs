@@ -154,8 +154,9 @@ fn wait() -> Value {
         json!({
             "for": duration("How long to wait (500ms, 30s, 5m, 2h, 1d)."),
             "until": string("An RFC 3339 time (a ${} template) to wait until."),
-            "event": string("A signal's name: the run waits until run/signal@1 or POST /__blok/api/runs/:id/signals/:name sends it, and reads it as ${<wait name>.payload}."),
-            "timeout": duration("How long an event wait waits before it fails with wait_timeout.")
+            "event": string("A signal's name: the run waits until run/signal@1 or POST /__blok/api/runs/:id/signals/:name sends it, and reads it as ${<wait name>.payload}. A ${} template."),
+            "timeout": string("How long an event wait waits (3d, 15m; a ${} template) before onTimeout says what happens."),
+            "onTimeout": { "enum": ["fail", "continue"], "default": "fail", "description": "When the timeout passes with no signal: fail ends the run with wait_timeout; continue goes on, with ${<wait name>.timedOut} true and a null payload." }
         }),
         &[],
     );

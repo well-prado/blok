@@ -858,6 +858,7 @@ fn log_cron_failure(outcome: &CronTickOutcome) {
     } = outcome
         && err.code != blok_domain::CODE_WORKFLOW_SUSPENDED
         && err.code != blok_engine::CODE_RUN_RETRYING
+        && !err.cancels_run()
     {
         eprintln!(
             "[blok-worker] cron {workflow_id} (tick {fire_at_ms}) failed with \"{}\": {}",
@@ -875,6 +876,7 @@ fn job_failure(queue: &str, outcome: &QueueJobOutcome) -> Option<String> {
         }
         QueueJobOutcome::Completed { .. }
         | QueueJobOutcome::Retried { .. }
+        | QueueJobOutcome::Cancelled { .. }
         | QueueJobOutcome::Waiting { .. } => return None,
     };
     Some(format!(

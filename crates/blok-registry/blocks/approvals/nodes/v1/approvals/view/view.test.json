@@ -1,0 +1,228 @@
+{
+  "node": "approvals/view@1",
+  "now": "2026-03-01T12:00:00Z",
+  "setup": [
+    {
+      "sql": "INSERT INTO blok_approvals (id, run_id, title, details, kind, form_json, requested_by, status, round, on_expire, expires_in_ms, expires_at_ms, created_at, decided_by, decided_name, answer_json) VALUES ($1, 'run_1', 'Refund R$ 900?', 'Order 42', $2, $3, 'rui', $4, $5, $6, 86400000, $7, '2026-03-01T00:00:00.000Z', $8, $9, $10)",
+      "params": [
+        "a1",
+        "decision",
+        "[]",
+        "open",
+        1,
+        "expire",
+        1772452800000,
+        null,
+        null,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+      "params": [
+        "a1",
+        1,
+        "ana",
+        "Ana",
+        "ana@example.com",
+        null,
+        "628b49d96dcde97a430dd4f597705899e09a968f793491e4b704cae33a40dc02"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_approvals (id, run_id, title, details, kind, form_json, requested_by, status, round, on_expire, expires_in_ms, expires_at_ms, created_at, decided_by, decided_name, answer_json) VALUES ($1, 'run_1', 'Refund R$ 900?', 'Order 42', $2, $3, 'rui', $4, $5, $6, 86400000, $7, '2026-03-01T00:00:00.000Z', $8, $9, $10)",
+      "params": [
+        "f1",
+        "form",
+        "[{\"name\": \"amount\", \"label\": \"Amount\", \"type\": \"number\", \"required\": true, \"options\": []}, {\"name\": \"size\", \"label\": \"Size\", \"type\": \"select\", \"required\": false, \"options\": [\"S\", \"M\"]}, {\"name\": \"ok\", \"label\": \"Checked\", \"type\": \"checkbox\", \"required\": true, \"options\": []}]",
+        "open",
+        1,
+        "expire",
+        1772452800000,
+        null,
+        null,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+      "params": [
+        "f1",
+        1,
+        "ana",
+        null,
+        "ana@example.com",
+        null,
+        "8541c2d149faea7b7e534fcd56f5d352c7ed5a620d81394c002a17f07e18a567"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_approvals (id, run_id, title, details, kind, form_json, requested_by, status, round, on_expire, expires_in_ms, expires_at_ms, created_at, decided_by, decided_name, answer_json) VALUES ($1, 'run_1', 'Refund R$ 900?', 'Order 42', $2, $3, 'rui', $4, $5, $6, 86400000, $7, '2026-03-01T00:00:00.000Z', $8, $9, $10)",
+      "params": [
+        "d1",
+        "decision",
+        "[]",
+        "approved",
+        1,
+        "expire",
+        1772452800000,
+        "bia",
+        "Bia",
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+      "params": [
+        "d1",
+        1,
+        "ana",
+        null,
+        "ana@example.com",
+        null,
+        "30fc9e3356c21227177859ff28b144526d9bcaf9802b1bc19ed5709ca482f8ae"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_approvals (id, run_id, title, details, kind, form_json, requested_by, status, round, on_expire, expires_in_ms, expires_at_ms, created_at, decided_by, decided_name, answer_json) VALUES ($1, 'run_1', 'Refund R$ 900?', 'Order 42', $2, $3, 'rui', $4, $5, $6, 86400000, $7, '2026-03-01T00:00:00.000Z', $8, $9, $10)",
+      "params": [
+        "o1",
+        "decision",
+        "[]",
+        "open",
+        2,
+        "expire",
+        1772452800000,
+        null,
+        null,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+      "params": [
+        "o1",
+        1,
+        "ana",
+        null,
+        "ana@example.com",
+        null,
+        "663ea1bfffe5038f3f0cf667f14c4257eff52d77ce7f2a218f72e9286616ea39"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "name": "an open decision",
+      "input": {
+        "id": "a1",
+        "token": "t1",
+        "choice": "refuse"
+      },
+      "expect": {
+        "output": {
+          "status": 200,
+          "title": "Refund R$ 900?",
+          "person": "Ana",
+          "requestedBy": "rui",
+          "until": "2026-03-02 12:00",
+          "open": true,
+          "decision": true,
+          "form": false,
+          "refusing": true,
+          "ended": "",
+          "token": "t1"
+        }
+      }
+    },
+    {
+      "name": "a form's fields",
+      "input": {
+        "id": "f1",
+        "token": "tf",
+        "problem": "Amount is required."
+      },
+      "expect": {
+        "output": {
+          "form": true,
+          "problem": "Amount is required.",
+          "fields": [
+            {
+              "name": "amount",
+              "text": true,
+              "input": "number",
+              "required": true
+            },
+            {
+              "name": "size",
+              "select": true,
+              "options": [
+                "S",
+                "M"
+              ]
+            },
+            {
+              "name": "ok",
+              "checkbox": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "an answered one gives its link's secret back no more",
+      "input": {
+        "id": "d1",
+        "token": "td"
+      },
+      "expect": {
+        "output": {
+          "status": 200,
+          "open": false,
+          "ended": "Approved by Bia.",
+          "token": ""
+        }
+      }
+    },
+    {
+      "name": "one handed over",
+      "input": {
+        "id": "o1",
+        "token": "to"
+      },
+      "expect": {
+        "output": {
+          "open": false,
+          "ended": "This was handed to other people."
+        }
+      }
+    },
+    {
+      "name": "a wrong secret shows nothing",
+      "input": {
+        "id": "a1",
+        "token": "nope"
+      },
+      "expect": {
+        "output": {
+          "status": 404,
+          "title": "",
+          "details": "",
+          "ended": "This link is not valid."
+        }
+      }
+    },
+    {
+      "name": "no secret shows nothing",
+      "input": {
+        "id": "a1"
+      },
+      "expect": {
+        "output": {
+          "status": 404,
+          "title": ""
+        }
+      }
+    }
+  ]
+}

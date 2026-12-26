@@ -130,6 +130,7 @@ async fn seed(store: &SqlStore) {
         ("failed-old", "failed"),
         ("compensated-old", "compensated"),
         ("abandoned-old", "abandoned"),
+        ("cancelled-old", "cancelled"),
         // Not finished, however old: running, suspended, blocked on its key, mid-undo, stuck.
         ("running-old", "running"),
         ("waiting-old", "waiting"),
@@ -196,7 +197,7 @@ async fn deletes_only_what_it_should(store: &SqlStore) {
     assert_eq!(
         report,
         RetentionReport {
-            runs: 4,
+            runs: 5,
             traces: 1,
             plans: 1,
             idempotency: 2,

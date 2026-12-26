@@ -1,0 +1,617 @@
+{
+  "node": "approvals/decide@1",
+  "now": "2026-03-01T12:00:00Z",
+  "generate": {
+    "description": "Property inputs: the right link, with either decision.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "id",
+      "token",
+      "decision"
+    ],
+    "properties": {
+      "id": {
+        "enum": [
+          "a1"
+        ]
+      },
+      "token": {
+        "enum": [
+          "t-ana"
+        ]
+      },
+      "decision": {
+        "enum": [
+          "approve",
+          "refuse"
+        ]
+      }
+    }
+  },
+  "setup": [
+    {
+      "sql": "INSERT INTO blok_approvals (id, run_id, title, details, kind, form_json, requested_by, status, round, on_expire, expires_in_ms, expires_at_ms, created_at, decided_by, decided_name, answer_json) VALUES ($1, 'run_1', 'Refund R$ 900?', 'Order 42', $2, $3, 'rui', $4, $5, $6, 86400000, $7, '2026-03-01T00:00:00.000Z', $8, $9, $10)",
+      "params": [
+        "a1",
+        "decision",
+        "[]",
+        "open",
+        1,
+        "expire",
+        1772452800000,
+        null,
+        null,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+      "params": [
+        "a1",
+        1,
+        "ana",
+        "Ana",
+        "ana@example.com",
+        null,
+        "ef4850986f5baa027f9a82101e4b521034bc04470dbf92439c75ddd9a75cfe58"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+      "params": [
+        "a1",
+        1,
+        "bia",
+        null,
+        "bia@example.com",
+        null,
+        "6980ed2e1398fb38d57cba97fff62fbd08c51c7fdd1579cd6cb342431499b9e5"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_approvals (id, run_id, title, details, kind, form_json, requested_by, status, round, on_expire, expires_in_ms, expires_at_ms, created_at, decided_by, decided_name, answer_json) VALUES ($1, 'run_1', 'Refund R$ 900?', 'Order 42', $2, $3, 'rui', $4, $5, $6, 86400000, $7, '2026-03-01T00:00:00.000Z', $8, $9, $10)",
+      "params": [
+        "a2",
+        "decision",
+        "[]",
+        "open",
+        1,
+        "expire",
+        1772452800000,
+        null,
+        null,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+      "params": [
+        "a2",
+        1,
+        "ana",
+        null,
+        "ana@example.com",
+        "U1",
+        "c44474038d459e40e4714afefa7bf8dae9f9834b22f5e8ec1dd434ecb62b512e"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_approvals (id, run_id, title, details, kind, form_json, requested_by, status, round, on_expire, expires_in_ms, expires_at_ms, created_at, decided_by, decided_name, answer_json) VALUES ($1, 'run_1', 'Refund R$ 900?', 'Order 42', $2, $3, 'rui', $4, $5, $6, 86400000, $7, '2026-03-01T00:00:00.000Z', $8, $9, $10)",
+      "params": [
+        "a3",
+        "decision",
+        "[]",
+        "open",
+        1,
+        "expire",
+        1772452800000,
+        null,
+        null,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+      "params": [
+        "a3",
+        1,
+        "ana",
+        null,
+        "ana@example.com",
+        "U1",
+        "cece8a9cecfb6c7e7ee4f3346d5e2544138bfb6e33bec6042a17333a4d3180b0"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+      "params": [
+        "a3",
+        2,
+        "zoe",
+        null,
+        "zoe@example.com",
+        null,
+        "9cb05509a71fe1be2a3c4ac781803ffb5f343a00ace633d6c170cc7f7c97f041"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_approvals (id, run_id, title, details, kind, form_json, requested_by, status, round, on_expire, expires_in_ms, expires_at_ms, created_at, decided_by, decided_name, answer_json) VALUES ($1, 'run_1', 'Refund R$ 900?', 'Order 42', $2, $3, 'rui', $4, $5, $6, 86400000, $7, '2026-03-01T00:00:00.000Z', $8, $9, $10)",
+      "params": [
+        "late",
+        "decision",
+        "[]",
+        "open",
+        1,
+        "expire",
+        1772366400000,
+        null,
+        null,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+      "params": [
+        "late",
+        1,
+        "ana",
+        null,
+        "ana@example.com",
+        null,
+        "d18739bc7309ea761722901fdae9ac0830167a7a174607bec2c5ea4bdced40ce"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_approvals (id, run_id, title, details, kind, form_json, requested_by, status, round, on_expire, expires_in_ms, expires_at_ms, created_at, decided_by, decided_name, answer_json) VALUES ($1, 'run_1', 'Refund R$ 900?', 'Order 42', $2, $3, 'rui', $4, $5, $6, 86400000, $7, '2026-03-01T00:00:00.000Z', $8, $9, $10)",
+      "params": [
+        "over",
+        "decision",
+        "[]",
+        "open",
+        2,
+        "expire",
+        1772452800000,
+        null,
+        null,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+      "params": [
+        "over",
+        1,
+        "ana",
+        null,
+        "ana@example.com",
+        null,
+        "eff20c49185457e2f21c63d40aba15d8f4ca7d4b385d8b5687bb95c21b290f2f"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+      "params": [
+        "over",
+        2,
+        "zoe",
+        null,
+        "zoe@example.com",
+        null,
+        "5cdcd5d218f3e30633e1747ec9892d5f32875c1a15c0458d036bcc283464e6ba"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_approvals (id, run_id, title, details, kind, form_json, requested_by, status, round, on_expire, expires_in_ms, expires_at_ms, created_at, decided_by, decided_name, answer_json) VALUES ($1, 'run_1', 'Refund R$ 900?', 'Order 42', $2, $3, 'rui', $4, $5, $6, 86400000, $7, '2026-03-01T00:00:00.000Z', $8, $9, $10)",
+      "params": [
+        "gone",
+        "decision",
+        "[]",
+        "expired",
+        1,
+        "expire",
+        1772452800000,
+        null,
+        null,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+      "params": [
+        "gone",
+        1,
+        "ana",
+        null,
+        "ana@example.com",
+        null,
+        "3c34af23f9686e8730f7268e3472f387e46297acb440eb793da0c2af8c0e9908"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_approvals (id, run_id, title, details, kind, form_json, requested_by, status, round, on_expire, expires_in_ms, expires_at_ms, created_at, decided_by, decided_name, answer_json) VALUES ($1, 'run_1', 'Refund R$ 900?', 'Order 42', $2, $3, 'rui', $4, $5, $6, 86400000, $7, '2026-03-01T00:00:00.000Z', $8, $9, $10)",
+      "params": [
+        "f1",
+        "form",
+        "[{\"name\": \"amount\", \"label\": \"Amount\", \"type\": \"number\", \"required\": true, \"options\": []}, {\"name\": \"size\", \"label\": \"Size\", \"type\": \"select\", \"required\": false, \"options\": [\"S\", \"M\"]}, {\"name\": \"ok\", \"label\": \"Checked\", \"type\": \"checkbox\", \"required\": true, \"options\": []}]",
+        "open",
+        1,
+        "expire",
+        1772452800000,
+        null,
+        null,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+      "params": [
+        "f1",
+        1,
+        "ana",
+        null,
+        "ana@example.com",
+        null,
+        "c90b7d3d0518b8e07b34ad11b25d774ff3cde20284b0ef923da71029d06f0777"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_approvals (id, run_id, title, details, kind, form_json, requested_by, status, round, on_expire, expires_in_ms, expires_at_ms, created_at, decided_by, decided_name, answer_json) VALUES ($1, 'run_1', 'Refund R$ 900?', 'Order 42', $2, $3, 'rui', $4, $5, $6, 86400000, $7, '2026-03-01T00:00:00.000Z', $8, $9, $10)",
+      "params": [
+        "x1",
+        "text",
+        "[]",
+        "open",
+        1,
+        "expire",
+        1772452800000,
+        null,
+        null,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+      "params": [
+        "x1",
+        1,
+        "ana",
+        null,
+        "ana@example.com",
+        null,
+        "d16dbb89b9a7cc72d0da0301449577ad8ba2750ee43331a8f410cce8888880e1"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "name": "the holder of a link approves",
+      "input": {
+        "id": "a1",
+        "token": "t-ana",
+        "decision": "approve",
+        "comment": " fine "
+      },
+      "expect": {
+        "output": {
+          "id": "a1",
+          "run": "run_1",
+          "event": "approval:a1",
+          "outcome": "approved",
+          "replayed": false,
+          "title": "Refund R$ 900?",
+          "by": {
+            "id": "ana",
+            "name": "Ana"
+          }
+        },
+        "sql": [
+          {
+            "sql": "SELECT status, decided_by, decided_via, comment, decided_at FROM blok_approvals WHERE id = 'a1'",
+            "rows": [
+              {
+                "status": "approved",
+                "decided_by": "ana",
+                "decided_via": "link",
+                "comment": "fine",
+                "decided_at": "2026-03-01T12:00:00.000Z"
+              }
+            ]
+          },
+          {
+            "sql": "SELECT kind, who, via FROM blok_approval_events WHERE approval_id = 'a1'",
+            "rows": [
+              {
+                "kind": "approved",
+                "who": "ana",
+                "via": "link"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "the second click is the same answer",
+      "input": {
+        "id": "a1",
+        "token": "t-ana",
+        "decision": "approve"
+      },
+      "expect": {
+        "output": {
+          "outcome": "approved",
+          "replayed": true
+        },
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_approval_events WHERE approval_id = 'a1'",
+            "rows": [
+              {
+                "n": 1
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "another person comes too late",
+      "input": {
+        "id": "a1",
+        "subject": "bia",
+        "decision": "refuse"
+      },
+      "expect": {
+        "error": "already_answered"
+      }
+    },
+    {
+      "name": "the same person cannot change their mind",
+      "input": {
+        "id": "a1",
+        "token": "t-ana",
+        "decision": "refuse"
+      },
+      "expect": {
+        "error": "already_answered"
+      }
+    },
+    {
+      "name": "a Slack button from a listed person",
+      "input": {
+        "id": "a2",
+        "via": "slack",
+        "address": "U1",
+        "decision": "refuse"
+      },
+      "expect": {
+        "output": {
+          "outcome": "refused"
+        },
+        "sql": [
+          {
+            "sql": "SELECT status, decided_via FROM blok_approvals WHERE id = 'a2'",
+            "rows": [
+              {
+                "status": "refused",
+                "decided_via": "slack"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "somebody who is not listed changes nothing, and the try is kept",
+      "input": {
+        "id": "a3",
+        "via": "slack",
+        "address": "U9",
+        "decision": "approve"
+      },
+      "expect": {
+        "error": "not_approver",
+        "sql": [
+          {
+            "sql": "SELECT status FROM blok_approvals WHERE id = 'a3'",
+            "rows": [
+              {
+                "status": "open"
+              }
+            ]
+          },
+          {
+            "sql": "SELECT kind, who, via FROM blok_approval_events WHERE approval_id = 'a3'",
+            "rows": [
+              {
+                "kind": "denied",
+                "who": "U9",
+                "via": "slack"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a person of the next round is not asked yet",
+      "input": {
+        "id": "a3",
+        "subject": "zoe",
+        "decision": "approve"
+      },
+      "expect": {
+        "error": "not_approver"
+      }
+    },
+    {
+      "name": "another question's link",
+      "input": {
+        "id": "a3",
+        "token": "t-ana",
+        "decision": "approve"
+      },
+      "expect": {
+        "error": "invalid_link"
+      }
+    },
+    {
+      "name": "no such question",
+      "input": {
+        "id": "nope",
+        "token": "t-ana",
+        "decision": "approve"
+      },
+      "expect": {
+        "error": "invalid_link"
+      }
+    },
+    {
+      "name": "two ways to say who",
+      "input": {
+        "id": "a3",
+        "token": "t3",
+        "subject": "ana",
+        "decision": "approve"
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    },
+    {
+      "name": "no decision",
+      "input": {
+        "id": "a3",
+        "token": "t3"
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    },
+    {
+      "name": "after the time",
+      "input": {
+        "id": "late",
+        "token": "t-late",
+        "decision": "approve"
+      },
+      "expect": {
+        "error": "approval_closed"
+      }
+    },
+    {
+      "name": "a link of the round before",
+      "input": {
+        "id": "over",
+        "token": "t-over",
+        "decision": "approve"
+      },
+      "expect": {
+        "error": "approval_closed"
+      }
+    },
+    {
+      "name": "a question the clock settled",
+      "input": {
+        "id": "gone",
+        "token": "t-gone",
+        "decision": "approve"
+      },
+      "expect": {
+        "error": "approval_closed"
+      }
+    },
+    {
+      "name": "a form missing a required field",
+      "input": {
+        "id": "f1",
+        "token": "t-f",
+        "fields": {
+          "f_size": "M",
+          "f_ok": "on"
+        }
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    },
+    {
+      "name": "a form with an option that is not one",
+      "input": {
+        "id": "f1",
+        "token": "t-f",
+        "fields": {
+          "f_amount": "3",
+          "f_size": "XL",
+          "f_ok": "on"
+        }
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    },
+    {
+      "name": "a form, as the page sends it",
+      "input": {
+        "id": "f1",
+        "token": "t-f",
+        "fields": {
+          "f_amount": "12.5",
+          "f_size": "",
+          "f_ok": "on",
+          "token": "x"
+        }
+      },
+      "expect": {
+        "output": {
+          "outcome": "answered"
+        },
+        "sql": [
+          {
+            "sql": "SELECT answer_json FROM blok_approvals WHERE id = 'f1'",
+            "rows": [
+              {
+                "answer_json": "{\"amount\":12.5,\"size\":null,\"ok\":true}"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "an empty text",
+      "input": {
+        "id": "x1",
+        "token": "t-x",
+        "text": "  "
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    },
+    {
+      "name": "a text",
+      "input": {
+        "id": "x1",
+        "token": "t-x",
+        "text": " Ship it "
+      },
+      "expect": {
+        "output": {
+          "outcome": "answered"
+        },
+        "sql": [
+          {
+            "sql": "SELECT answer_json FROM blok_approvals WHERE id = 'x1'",
+            "rows": [
+              {
+                "answer_json": "\"Ship it\""
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -319,6 +319,39 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
             )"],
         postgres: &[],
     },
+    Migration {
+        version: 26,
+        name: "run_cancel",
+        statements: RUN_CANCEL,
+        postgres: &[],
+    },
+    // BLOK-417: the run a run runs again, and who asked.
+    Migration {
+        version: 27,
+        name: "run_retry_of",
+        statements: &[
+            "ALTER TABLE blok_runs ADD COLUMN retry_of TEXT",
+            "ALTER TABLE blok_runs ADD COLUMN retried_by TEXT",
+        ],
+        postgres: &[],
+    },
+];
+
+/// Version 26 (BLOK-416): who asked to stop a run, why, when and whether it undoes its steps; the
+/// runs a run started, and the ones a `run/cancel@1` step stopped, found without a scan. The
+/// status list of `blok_runs_finished` must match `retention::FINISHED` word for word.
+const RUN_CANCEL: &[&str] = &[
+    "ALTER TABLE blok_runs ADD COLUMN cancel_reason TEXT",
+    "ALTER TABLE blok_runs ADD COLUMN cancelled_by TEXT",
+    "ALTER TABLE blok_runs ADD COLUMN cancel_at_ms BIGINT",
+    "ALTER TABLE blok_runs ADD COLUMN cancel_undo BIGINT",
+    "CREATE INDEX blok_runs_children ON blok_runs (parent_run_id)
+        WHERE parent_run_id IS NOT NULL",
+    "CREATE INDEX blok_runs_cancelled_by ON blok_runs (cancelled_by)
+        WHERE cancelled_by IS NOT NULL",
+    "DROP INDEX IF EXISTS blok_runs_finished",
+    "CREATE INDEX blok_runs_finished ON blok_runs (updated_at_ms)
+        WHERE status IN ('completed', 'failed', 'compensated', 'abandoned', 'cancelled')",
 ];
 
 /// Version 24 (BLOK-373): the Socket.IO connections of a namespace with a `disconnect` node, and

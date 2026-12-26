@@ -13,11 +13,11 @@ use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use async_trait::async_trait;
 use blok_domain::BlokError;
 use blok_engine::{
-    ConcurrencyLeaseStore, DeadLetter, DeadReason, DispatchItem, DispatchStatus, DispatchStore,
-    ExternalSpan, Fence, IdempotencyStore, MetadataRecord, OverdueDeadline, QueueStats, RunAbandon,
-    RunEvent, RunEventKind, RunJournal, RunLease, RunRecord, RunStatus, RunValues, Signal,
-    SignalTarget, StudioMetadataStore, TraceQuery, TraceRun, TraceSpan, TraceStore, UndoEntry,
-    run_backoff_ms, run_error, run_key_busy,
+    CancelledRun, ConcurrencyLeaseStore, DeadLetter, DeadReason, DispatchItem, DispatchStatus,
+    DispatchStore, ExternalSpan, Fence, IdempotencyStore, MetadataRecord, OverdueDeadline,
+    QueueStats, RunAbandon, RunCancel, RunEvent, RunEventKind, RunJournal, RunLease, RunRecord,
+    RunStatus, RunValues, Signal, SignalTarget, StudioMetadataStore, TraceQuery, TraceRun,
+    TraceSpan, TraceStore, UndoEntry, run_backoff_ms, run_error, run_key_busy,
 };
 use serde_json::Value;
 
@@ -61,6 +61,23 @@ struct StoredSignal {
 
 fn is_open(run: &RunRecord) -> bool {
     matches!(run.status, RunStatus::Running | RunStatus::Waiting)
+}
+
+/// What a run that starts again is: still undoing, once its undos began or it was asked to stop.
+fn resumed(run: &RunRecord) -> RunStatus {
+    if run.status == RunStatus::Unwinding || run.cancel.is_some() {
+        RunStatus::Unwinding
+    } else {
+        RunStatus::Running
+    }
+}
+
+fn standing(run: &RunRecord) -> CancelledRun {
+    CancelledRun {
+        run_id: run.run_id.clone(),
+        status: run.status,
+        asked: run.cancel.is_some(),
+    }
 }
 
 /// The oldest queued run of each key no open run holds becomes `running`, due now (CLOUD-33).
@@ -121,6 +138,65 @@ impl MemoryState {
             .ok_or_else(|| BlokError::lease_lost(&fence.run_id, "store.memory"))
     }
 
+    /// The run a request to stop names: by key the unfinished one that holds it, else the first in
+    /// line; with `once`, the one the same request stopped before.
+    fn to_cancel(&self, target: &SignalTarget, cancel: &RunCancel, once: bool) -> Option<String> {
+        let key = match target {
+            SignalTarget::Run(id) => return Some(id.clone()),
+            SignalTarget::Key(key) => key,
+        };
+        let of_key = || {
+            self.runs
+                .values()
+                .filter(|run| run.run_key.as_ref() == Some(key))
+        };
+        let before = of_key().find(|run| {
+            let same = |asked: &RunCancel| asked.by == cancel.by;
+            once && run.cancel.as_ref().is_some_and(same)
+        });
+        let order = |run: &&RunRecord| {
+            let place = match run.status {
+                RunStatus::Queued => 1,
+                RunStatus::Unwinding => 2,
+                _ => 0,
+            };
+            (place, run.created_at_ms, run.run_id.clone())
+        };
+        before
+            .or_else(|| {
+                of_key()
+                    .filter(|run| run.status.is_open())
+                    .min_by_key(order)
+            })
+            .map(|run| run.run_id.clone())
+    }
+
+    /// Writes the request on one unfinished run; `false` when it changes nothing.
+    fn ask_cancel(&mut self, run_id: &str, cancel: &RunCancel) -> bool {
+        let Some(run) = self.runs.get_mut(run_id) else {
+            return false;
+        };
+        let asked = is_open(run) || run.status == RunStatus::Queued;
+        if !asked || run.cancel.is_some() {
+            return false;
+        }
+        run.cancel = Some(cancel.clone());
+        run.error = Some(BlokError::run_cancelled(run_id).to_string());
+        run.updated_at_ms = cancel.at_ms;
+        let until = run.lease.lease_until_ms;
+        if run.status != RunStatus::Running || until.is_none_or(|until| until <= cancel.at_ms) {
+            run.status = RunStatus::Unwinding;
+            run.wakeup_step_key = None;
+            run.wakeup_at_ms = None;
+            run.lease = RunLease {
+                generation: run.lease.generation + 1,
+                next_at_ms: Some(cancel.at_ms),
+                ..RunLease::default()
+            };
+        }
+        true
+    }
+
     fn push_event(&mut self, event: RunEvent) {
         let events = self.events.entry(event.run_id.clone()).or_default();
         let seen = events.iter().any(|e| {
@@ -143,6 +219,9 @@ impl RunJournal for MemoryStore {
     async fn start_run(&self, record: &RunRecord) -> Result<RunLease, BlokError> {
         let mut st = self.write()?;
         if let Some(existing) = st.runs.get_mut(&record.run_id) {
+            if existing.status == RunStatus::Cancelled {
+                return Err(BlokError::run_cancelled(&record.run_id));
+            }
             if existing.plan_hash.is_none() {
                 existing.plan_hash.clone_from(&record.plan_hash);
             }
@@ -158,9 +237,7 @@ impl RunJournal for MemoryStore {
                 lease.generation += 1;
                 lease.attempt += 1;
             }
-            if existing.status != RunStatus::Unwinding {
-                existing.status = RunStatus::Running;
-            }
+            existing.status = resumed(existing);
             existing.wakeup_step_key = None;
             existing.wakeup_at_ms = None;
             existing.updated_at_ms = record.updated_at_ms;
@@ -210,6 +287,45 @@ impl RunJournal for MemoryStore {
         run.updated_at_ms = abandon.at_ms;
         run.lease.next_at_ms = None;
         Ok(true)
+    }
+
+    async fn cancel_run(
+        &self,
+        target: &SignalTarget,
+        cancel: &RunCancel,
+        once: bool,
+    ) -> Result<Vec<CancelledRun>, BlokError> {
+        let mut st = self.write()?;
+        let root = st.to_cancel(target, cancel, once);
+        let Some(mut run) = root.and_then(|id| st.runs.get(&id).cloned()) else {
+            return Ok(Vec::new());
+        };
+        st.ask_cancel(&run.run_id, cancel);
+        run = st.runs.get(&run.run_id).cloned().unwrap_or(run);
+        let mut reached = vec![standing(&run)];
+        if !reached.iter().all(CancelledRun::stops) {
+            return Ok(reached);
+        }
+        let mut parents = vec![run.run_id];
+        while let Some(parent) = parents.pop() {
+            let children = st
+                .runs
+                .values()
+                .filter(|run| run.parent_run_id.as_ref() == Some(&parent));
+            for child in children.map(|run| run.run_id.clone()).collect::<Vec<_>>() {
+                if st.ask_cancel(&child, cancel) {
+                    reached.extend(st.runs.get(&child).map(standing));
+                }
+                parents.push(child);
+            }
+        }
+        Ok(reached)
+    }
+
+    async fn cancel_asked(&self, fence: &Fence) -> Result<bool, BlokError> {
+        let st = self.read()?;
+        let run = st.runs.get(&fence.run_id);
+        Ok(run.is_some_and(|run| run.cancel.is_some() && run.status == RunStatus::Running))
     }
 
     async fn open_deadline(
@@ -377,13 +493,22 @@ impl RunJournal for MemoryStore {
     ) -> Result<(), BlokError> {
         let mut st = self.write()?;
         let run = st.fenced(fence)?;
-        run.status = RunStatus::Waiting;
+        let stops = run.cancel.is_some();
+        run.status = if stops {
+            RunStatus::Unwinding
+        } else {
+            RunStatus::Waiting
+        };
         run.wakeup_step_key = Some(step_key.to_owned());
         run.wakeup_at_ms = wakeup_at_ms;
         run.updated_at_ms = updated_at_ms;
         run.lease = RunLease {
             generation: run.lease.generation,
-            next_at_ms: wakeup_at_ms,
+            next_at_ms: if stops {
+                Some(updated_at_ms)
+            } else {
+                wakeup_at_ms
+            },
             ..RunLease::default()
         };
         // A signal it waits for that came already wakes it now.
@@ -502,9 +627,7 @@ impl RunJournal for MemoryStore {
                 lease.generation += 1;
                 lease.attempt += 1;
                 lease.next_at_ms = Some(now_ms.saturating_add(run_backoff_ms(lease.attempt)));
-                if run.status != RunStatus::Unwinding {
-                    run.status = RunStatus::Running;
-                }
+                run.status = resumed(run);
                 run.updated_at_ms = now_ms;
                 claimed.push(run.clone());
             }
@@ -533,10 +656,15 @@ impl RunJournal for MemoryStore {
     ) -> Result<(), BlokError> {
         let mut st = self.write()?;
         let run = st.fenced(fence)?;
-        run.error = Some(error.to_owned());
         run.updated_at_ms = updated_at_ms;
         run.lease.owner = None;
         run.lease.lease_until_ms = None;
+        if run.cancel.is_some() {
+            run.status = RunStatus::Unwinding;
+            run.lease.next_at_ms = run.lease.next_at_ms.map(|_| updated_at_ms);
+            return Ok(());
+        }
+        run.error = Some(error.to_owned());
         if let (Some(next), Some(wait)) = (run.lease.next_at_ms, not_before_ms) {
             run.lease.next_at_ms = Some(next.max(wait));
         }
@@ -546,13 +674,7 @@ impl RunJournal for MemoryStore {
     async fn redact_finished_input(&self, run_id: &str, input: &Value) -> Result<(), BlokError> {
         let mut st = self.write()?;
         if let Some(run) = st.runs.get_mut(run_id)
-            && matches!(
-                run.status,
-                RunStatus::Completed
-                    | RunStatus::Failed
-                    | RunStatus::Compensated
-                    | RunStatus::Abandoned
-            )
+            && run.status.has_ended()
         {
             run.input = input.clone();
         }
@@ -608,16 +730,8 @@ impl RunJournal for MemoryStore {
 
     async fn redact_finished(&self, run_id: &str, values: &RunValues) -> Result<(), BlokError> {
         let mut st = self.write()?;
-        let ended = matches!(
-            st.runs.get(run_id).map(|run| run.status),
-            Some(
-                RunStatus::Completed
-                    | RunStatus::Failed
-                    | RunStatus::Compensated
-                    | RunStatus::Abandoned
-            )
-        );
-        if !ended {
+        let ended = |run: &RunRecord| run.status.has_ended();
+        if !st.runs.get(run_id).is_some_and(ended) {
             return Ok(());
         }
         let own = values.output.iter().map(|out| (run_id, out));
@@ -655,6 +769,14 @@ impl RunJournal for MemoryStore {
             run_id: event.run_id.clone(),
             generation: event.generation,
         })?;
+        // A run asked to stop starts no more steps; its undos do (BLOK-416).
+        if event.kind == RunEventKind::Started
+            && let Some(run) = st.runs.get(&event.run_id)
+            && run.cancel.is_some()
+            && run.status == RunStatus::Running
+        {
+            return Err(BlokError::run_cancelled(&event.run_id));
+        }
         st.push_event(event.clone());
         Ok(())
     }
@@ -960,7 +1082,7 @@ impl DispatchStore for MemoryStore {
                     still += 1;
                     st.dispatch.push(item);
                 }
-                Some(run) if run.status != RunStatus::Completed => st.dead.push(DeadLetter {
+                Some(run) if run.status.fails_job() => st.dead.push(DeadLetter {
                     error: Some(run_error(run.error.as_deref())),
                     item,
                     reason: DeadReason::Failed,

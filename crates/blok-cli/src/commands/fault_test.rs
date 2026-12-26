@@ -1,7 +1,7 @@
 //! `blokctl test --faults <workflow id> [--input '{..}']` (CLOUD-37): runs one of the project's
 //! workflows under every fault the fault kit (`blok_engine::testkit`) has — a crash before and
-//! after each step with effects, a step delivered twice, a lost lease, a step failing for good,
-//! an undo delivered twice — on the project's real nodes, a fresh test database and a memory
+//! after each step with effects, a step delivered twice, a lost lease, the run stopped, a step
+//! failing for good, an undo delivered twice — on the project's real nodes, a fresh test database and a memory
 //! journal, and fails when a run did not end once, ran a step with effects twice or failed an undo.
 //! The workflow's own test file lends its connections and setup, as it does to `blokctl test`; a
 //! clean run that fails fails the command, with no plan run.

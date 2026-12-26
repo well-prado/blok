@@ -19,6 +19,8 @@ use super::run::kept;
 const MAX_STEPS: usize = 2_000;
 /// What the journal adds to a step's key for the error its `catch` took.
 const CAUGHT: &str = "~caught";
+/// And to a wait's key when its time ran out and the run went on.
+const TIMED_OUT: &str = ":timed-out";
 /// The journal's mark of a committed `transaction` block; no step.
 const COMMITTED: &str = "__committed";
 
@@ -116,6 +118,8 @@ struct Record<'a> {
     /// When the journal took its output.
     finished_at_ms: Option<u64>,
     caught: bool,
+    /// A wait's row for the end of its time, when the run went on after it.
+    timed_out: Option<&'a Value>,
     events: Vec<&'a RunEvent>,
     spans: Vec<&'a TraceSpan>,
 }
@@ -140,6 +144,10 @@ pub(super) fn view(facts: &Facts<'_>) -> (Vec<StepView>, bool) {
 fn records<'a>(facts: &Facts<'a>) -> BTreeMap<&'a str, Record<'a>> {
     let mut found: BTreeMap<&str, Record<'_>> = BTreeMap::new();
     for (key, output) in facts.outputs.unwrap_or_default() {
+        if let Some(wait) = key.strip_suffix(TIMED_OUT) {
+            found.entry(wait).or_default().timed_out = Some(output);
+            continue;
+        }
         match key.strip_suffix(CAUGHT) {
             Some(step) => found.entry(step).or_default().caught = true,
             None if key.ends_with(COMMITTED) => {}
@@ -395,7 +403,14 @@ impl<'a> Facts<'a> {
         if let Some((_, signal)) = self.signals.iter().find(|(key, _)| *key == view.path) {
             view.state = StepState::Succeeded;
             view.output = kept(Some(
-                json!({ "payload": signal.payload, "at": signal.at_ms }),
+                json!({ "payload": signal.payload, "at": signal.at_ms, "timedOut": false }),
+            ));
+            return;
+        }
+        if let Some(late) = record.timed_out {
+            view.state = StepState::Succeeded;
+            view.output = kept(Some(
+                json!({ "payload": null, "at": late["at"], "timedOut": true }),
             ));
             return;
         }

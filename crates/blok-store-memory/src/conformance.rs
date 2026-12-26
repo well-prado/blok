@@ -10,8 +10,10 @@
     clippy::cognitive_complexity
 )]
 
+mod cancel;
 mod forget;
 
+pub use cancel::assert_runs_can_be_cancelled;
 use forget::{
     assert_a_child_keeps_its_output_for_its_parent,
     assert_a_failed_run_forgets_unless_it_is_started_again, assert_a_keyed_run_keeps_its_answer,
@@ -27,15 +29,15 @@ use std::time::Duration;
 use async_trait::async_trait;
 use blok_domain::{
     BlokError, CODE_LEASE_LOST, CODE_WORKFLOW_SUSPENDED, DB_READ, Entry, JsonSchema, NodeContract,
-    OrderedInputs, Span, Step, UnitKind, WaitEntry, WaitSpec, Workflow,
+    OnTimeout, OrderedInputs, Span, Step, UnitKind, WaitEntry, WaitSpec, Workflow,
 };
 use blok_engine::{
     CODE_RUN_KEY_BUSY, CODE_RUN_RETRYING, CallOptions, Clock, ConcurrencyLeaseStore, DeadReason,
     DispatchItem, DispatchStatus, DispatchStore, EngineBuilder, Fence, FixedClock, HttpCall,
     HttpClient, HttpFault, HttpReply, IdempotencyStore, MetadataRecord, Next, NodeContext,
-    NodeHandler, RUN_LEASE_MS, RunEvent, RunEventKind, RunJournal, RunLease, RunRecord, RunStatus,
-    SignalTarget, StepCall, StepFailure, StepLayer, StepOutcome, StepValues, StudioMetadataStore,
-    TraceQuery, TraceRun, TraceSpan, TraceStore,
+    NodeHandler, RUN_LEASE_MS, RetryOf, RunEvent, RunEventKind, RunJournal, RunLease, RunRecord,
+    RunStatus, SignalTarget, StepCall, StepFailure, StepLayer, StepOutcome, StepValues,
+    StudioMetadataStore, TraceQuery, TraceRun, TraceSpan, TraceStore,
 };
 use serde_json::{Value, json};
 
@@ -76,6 +78,11 @@ pub async fn assert_run_journal_conformance<S: RunJournal>(store: &S) {
         run_key: None,
         parent_run_id: None,
         abandoned: None,
+        retry_of: Some(RetryOf {
+            run_id: "run_j0".to_owned(),
+            by: Some("ops_1".to_owned()),
+        }),
+        cancel: None,
         created_at_ms: 1_000,
         updated_at_ms: 1_000,
         lease: RunLease {
@@ -91,6 +98,7 @@ pub async fn assert_run_journal_conformance<S: RunJournal>(store: &S) {
     assert_eq!(loaded.status, RunStatus::Running);
     assert_eq!(loaded.input, json!({ "orderId": "ord_1" }));
     assert_eq!(loaded.lease, run.lease);
+    assert_eq!(loaded.retry_of, run.retry_of);
     // The caller holds its run: no worker claims it, and a resume does not take the lease.
     assert_eq!(
         store.claim_runs("w1", 2_000, 30_000, 10).await.unwrap(),
@@ -778,6 +786,8 @@ pub async fn assert_waiting_jobs_conformance<S: DispatchStore + RunJournal>(stor
                 run_key: None,
                 parent_run_id: None,
                 abandoned: None,
+                retry_of: None,
+                cancel: None,
                 created_at_ms: 1_000,
                 updated_at_ms: 1_000,
                 lease: RunLease {
@@ -1539,6 +1549,7 @@ where
                     until: None,
                     event: None,
                     timeout: None,
+                    on_timeout: OnTimeout::Fail,
                 },
             }),
             Entry::Step(Step {
@@ -1756,6 +1767,7 @@ where
                     until: None,
                     event: None,
                     timeout: None,
+                    on_timeout: OnTimeout::Fail,
                 },
             }),
             Entry::Step(Step {
@@ -2269,6 +2281,8 @@ where
         run_key: None,
         parent_run_id: None,
         abandoned: None,
+        retry_of: None,
+        cancel: None,
         created_at_ms: 1,
         updated_at_ms: 1,
         lease: RunLease::default(),
@@ -3224,6 +3238,8 @@ where
         run_key: Some(format!("key_{run_id}")),
         parent_run_id: None,
         abandoned: None,
+        retry_of: None,
+        cancel: None,
         created_at_ms: 98_000,
         updated_at_ms: 98_000,
         lease: RunLease {

@@ -257,8 +257,8 @@ pub enum Command {
         #[arg(long)]
         junit: Option<PathBuf>,
         /// Run this workflow under every fault of the fault kit instead (CLOUD-37): a crash before
-        /// and after each step with effects, a step or an undo delivered twice, a lost lease, a
-        /// step failing for good; fails when a run did not end once or ran a step twice.
+        /// and after each step with effects, a step or an undo delivered twice, a lost lease, the run
+        /// stopped, a step failing for good; fails when a run did not end once or ran a step twice.
         #[arg(long, value_name = "WORKFLOW_ID")]
         faults: Option<String>,
         /// The workflow's input for `--faults` (JSON, its `request`: `{"body": {..}}`).
@@ -388,6 +388,48 @@ pub enum Command {
     Queue {
         #[command(subcommand)]
         action: QueueAction,
+    },
+    /// Stop a run and the runs it started: it starts no more steps, undoes the finished ones and
+    /// ends `cancelled`, on whichever process holds it.
+    Cancel {
+        /// The run's id.
+        run: Option<String>,
+        /// The unfinished run that holds this key, instead of an id.
+        #[arg(long, conflicts_with = "run")]
+        key: Option<String>,
+        /// Why; kept on the run.
+        #[arg(long)]
+        reason: String,
+        /// Leave what its finished steps did, instead of running their `undo`.
+        #[arg(long)]
+        no_undo: bool,
+        /// PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`).
+        #[arg(long)]
+        db: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run a run that ended again, with the input it had, as a new run a worker takes.
+    Rerun {
+        /// The run's id.
+        run: String,
+        /// On the workflow version it ran, instead of the one in this folder.
+        #[arg(long)]
+        original: bool,
+        /// A value the ended run no longer keeps, by its place: `/body/password=...` (repeatable).
+        #[arg(long, value_name = "PLACE=VALUE")]
+        fill: Vec<String>,
+        /// The same key makes one new run, however often the command runs.
+        #[arg(long)]
+        key: Option<String>,
+        /// Only say which steps would act again and which values are missing.
+        #[arg(long)]
+        dry_run: bool,
+        /// PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`).
+        #[arg(long)]
+        db: Option<String>,
+        #[arg(long)]
+        json: bool,
     },
     /// The app's streams (CLOUD-8): `ls` (each consumer group's offset and lag), `tail <stream>`,
     /// `reset <stream> <group> --earliest | --latest | --to-offset N | --to-time T` (replay or skip).
@@ -1285,9 +1327,10 @@ pub async fn execute_cli(
             dispatch_ejectable(dir, cli.command).await
         }
         Command::Connection { action } => dispatch_connection(dir, action),
-        Command::Test { .. } | Command::Run { .. } | Command::Prove { .. } => {
-            Box::pin(dispatch_run(dir, cli.command, probe)).await
-        }
+        Command::Test { .. }
+        | Command::Run { .. }
+        | Command::Rerun { .. }
+        | Command::Prove { .. } => Box::pin(dispatch_run(dir, cli.command, probe)).await,
         Command::Dev { .. } | Command::Serve { .. } => {
             // Boxed: the largest future of all, which every other command would carry on its stack.
             Box::pin(dispatch_server(dir, cli.command, probe)).await
@@ -1298,6 +1341,7 @@ pub async fn execute_cli(
         Command::Migrate { .. }
         | Command::Db { .. }
         | Command::Queue { .. }
+        | Command::Cancel { .. }
         | Command::Stream { .. } => dispatch_migrate(dir, cli.command).await,
         Command::Build { .. } | Command::Deps { .. } => dispatch_build(dir, cli.command).await,
         Command::Deploy {
@@ -1481,6 +1525,22 @@ async fn dispatch_migrate(dir: &Path, command: Command) -> Result<String, BlokEr
             };
         }
         Command::Queue { action } => return dispatch_queue(dir, action).await,
+        Command::Cancel {
+            run,
+            key,
+            reason,
+            no_undo,
+            db,
+            json,
+        } => {
+            let ask = commands::cancel::Ask {
+                run: run.as_deref(),
+                key: key.as_deref(),
+                reason: &reason,
+                undo: !no_undo,
+            };
+            return commands::cancel::cmd_cancel(dir, ask, db.as_deref(), json).await;
+        }
         Command::Stream { action } => return dispatch_stream(dir, action).await,
         Command::Migrate { action } => action,
         _ => return Err(BlokError::unexpected("not a database command", "cli")),
@@ -1800,12 +1860,36 @@ fn test_database(flag: Option<String>) -> Option<String> {
 }
 
 /// `blokctl test` and `blokctl run`: call the project's nodes and workflows locally.
+async fn dispatch_rerun(dir: &Path, command: Command) -> Result<String, BlokError> {
+    let Command::Rerun {
+        run,
+        original,
+        fill,
+        key,
+        dry_run,
+        db,
+        json,
+    } = command
+    else {
+        return Err(BlokError::unexpected("not the rerun command", "cli"));
+    };
+    let again = commands::rerun::Again {
+        run: &run,
+        original,
+        fill: &fill,
+        key,
+        dry_run,
+    };
+    commands::rerun::cmd_rerun(dir, again, db.as_deref(), json).await
+}
+
 async fn dispatch_run(
     dir: &Path,
     command: Command,
     probe: &dyn HostBinaryProbe,
 ) -> Result<String, BlokError> {
     match command {
+        command @ Command::Rerun { .. } => dispatch_rerun(dir, command).await,
         Command::Test {
             filters,
             json,

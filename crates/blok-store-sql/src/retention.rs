@@ -28,7 +28,8 @@ use sqlx::AssertSqlSafe;
 use crate::store::{SqlStore, map_sql_err, now_ms, to_i64};
 
 /// Statuses a run never leaves. Must match the predicate of the `blok_runs_finished` index.
-const FINISHED: &str = "('completed', 'failed', 'compensated', 'abandoned')";
+pub(crate) const FINISHED: &str =
+    "('completed', 'failed', 'compensated', 'abandoned', 'cancelled')";
 
 /// Tables keyed by `run_id` whose rows go with their run. A table that adds rows to a run (a
 /// deadline, a child) adds itself here.

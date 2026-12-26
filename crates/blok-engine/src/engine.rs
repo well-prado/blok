@@ -1,5 +1,8 @@
 //! Workflow execution engine composing `NodeHandler`s, `Workflow` IR, and `StepLayer` middleware.
 
+mod cancel;
+mod rerun;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -7,16 +10,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use blok_domain::error::RETRY_AFTER_MS;
 use blok_domain::{
-    BlokError, Branch, CODE_LEASE_LOST, CODE_WORKFLOW_SUSPENDED, ConnectionBudget, Entry,
-    ErrorCategory, Lookup, NodeContract, NodeShape, Principal, Scope, Span, Step, UnitKind,
-    WaitEntry, Workflow, WorkflowShape, access_step, check_workflows, coerce_request, dig_json,
-    eval_condition, normalize_json_in_place, parse_duration_ms, parse_rfc3339_ms,
-    recheck_workflows, render_json, render_string, render_with_nulls, required_paths,
-    validate_and_apply_defaults,
+    BlokError, Branch, CODE_LEASE_LOST, CODE_RUN_CANCELLED, CODE_WORKFLOW_SUSPENDED,
+    ConnectionBudget, Entry, ErrorCategory, Lookup, NodeContract, NodeShape, OnTimeout, Principal,
+    Scope, Span, Step, UnitKind, WaitEntry, Workflow, WorkflowShape, access_step, check_workflows,
+    coerce_request, dig_json, eval_condition, normalize_json_in_place, parse_duration_ms,
+    parse_rfc3339_ms, recheck_workflows, render_json, render_string, render_with_nulls,
+    required_paths, validate_and_apply_defaults,
 };
 use futures::future::join_all;
 use serde_json::{Map, Value, json};
 use tokio::sync::Semaphore;
+
+pub use rerun::{CODE_INPUT_NOT_KEPT, Rerun, RerunAsk, RerunPlan};
 
 use crate::budget::BudgetLayer;
 use crate::context::CallOptions;
@@ -49,6 +54,8 @@ use crate::run_trace::{
 use crate::templates::{Template, check_templates};
 use crate::trace_context::{TraceContext, current_segment, in_segment, incoming_trace};
 use crate::tx::{COMMITTED, OneCommit, TxBlock, TxSqlLayer, TxStepLayer};
+
+pub(crate) use cancel::{first_run, stopped};
 
 /// Builder enforcing explicit dependency injection (DIP — zero singletons, zero `std::env`).
 pub struct EngineBuilder {
@@ -1098,7 +1105,10 @@ impl Engine {
                 blok_domain::ErrorCategory::NotFound,
             ));
         };
-        if matches!(record.status, RunStatus::Completed | RunStatus::Compensated) {
+        if matches!(
+            record.status,
+            RunStatus::Completed | RunStatus::Compensated | RunStatus::Cancelled
+        ) {
             return Err(BlokError::new(
                 "run_already_finished",
                 format!(
@@ -1171,16 +1181,17 @@ impl Engine {
             Some(hash) => Some(self.load_plan(hash).await?),
             None => None,
         };
+        // A claimed `unwinding` run fails at its first step not done, with its first error.
+        let unwinding = cancel::unwinding_error(&record);
+        let answers_again = record.run_key.is_some() && !record.holds_business_key();
         let opts = CallOptions {
             run_id: Some(record.run_id),
             auth: record.auth,
             plan,
             fence: Some(fence),
-            answers_again: record.run_key.is_some() && record.parent_run_id.is_none(),
+            answers_again,
             parent_run: record.parent_run_id,
-            // A claimed `unwinding` run fails at its first step not done, with its first error.
-            unwinding: (record.status == RunStatus::Unwinding)
-                .then(|| record.error.unwrap_or_default()),
+            unwinding,
             attempt: u32::try_from(record.lease.attempt).unwrap_or(u32::MAX),
             ..CallOptions::default()
         };
@@ -1434,6 +1445,7 @@ impl Engine {
         if let Some(output) = self.record_run_start(wf, given, &mut options).await? {
             return Ok(output);
         }
+        options.cancel_seen = Some(cancel::flag(&options));
         // Effect-free steps of this run ride its next durable write (`deferred.rs`).
         let _deferring = self.track_run(&options);
         let body = self.execute_workflow_body(wf, scope, &options);
@@ -1587,7 +1599,7 @@ impl Engine {
         let _held = self.holding.hold(fence);
         tokio::select! {
             out = work => out,
-            lost = self.watchdog(journal, fence) => Err(self.still_running(options, lost)),
+            lost = self.watchdog(journal, fence, options) => Err(self.still_running(options, lost)),
         }
     }
 
@@ -1595,7 +1607,12 @@ impl Engine {
     /// The stop margin is a sixth of the lease (5 s of the default 30 s, ADR 0022). A thaw renews
     /// at once, even past that margin: the lease may have run out while the process was frozen, and
     /// only the journal knows whether another worker took the run (its generation moved) or not.
-    async fn watchdog(&self, journal: &DeferredJournal, fence: &Fence) -> BlokError {
+    async fn watchdog(
+        &self,
+        journal: &DeferredJournal,
+        fence: &Fence,
+        options: &CallOptions,
+    ) -> BlokError {
         use tokio::time::{Duration, Instant};
         let lease_ms = self.run_lease_ms.max(1);
         let lease = Duration::from_millis(lease_ms);
@@ -1619,7 +1636,11 @@ impl Engine {
             let sent = Instant::now();
             let until = self.clock.now_ms().saturating_add(self.run_lease_ms);
             match tokio::time::timeout_at(stop_at, journal.renew_lease(fence, until)).await {
-                Ok(Ok(true)) => stop_at = sent + held,
+                Ok(Ok(true)) => {
+                    stop_at = sent + held;
+                    let look = self.see_cancel(journal, fence, options);
+                    let _ = tokio::time::timeout_at(stop_at, look).await;
+                }
                 Ok(Ok(false)) | Err(_) => break,
                 Ok(Err(err)) => self.log.error(&format!(
                     "journal renew_lease({}) failed: {}",
@@ -1735,7 +1756,7 @@ impl Engine {
     async fn end_failed(
         &self,
         wf_id: &str,
-        undos: Vec<UndoRecord>,
+        mut undos: Vec<UndoRecord>,
         err: BlokError,
         options: &CallOptions,
     ) -> BlokError {
@@ -1753,6 +1774,11 @@ impl Engine {
             Ok(true) => return self.still_running(options, err),
             Err(stored) => return self.still_running(options, stored),
         }
+        if err.cancels_run()
+            && let Err(stored) = self.stop_children(options, &mut undos).await
+        {
+            return self.still_running(options, stored);
+        }
         let had_undos = !undos.is_empty();
         if had_undos && let Err(stored) = self.begin_unwind(options, &err).await {
             return self.still_running(options, stored);
@@ -1763,6 +1789,7 @@ impl Engine {
         };
         let (status, end) = match failed_undo {
             Some(undo) => (RunStatus::Stuck, stuck_error(&err, &undo)),
+            None if err.cancels_run() => (RunStatus::Cancelled, err.clone()),
             None if had_undos => (RunStatus::Compensated, err.clone()),
             None => (RunStatus::Failed, err.clone()),
         };
@@ -1956,6 +1983,8 @@ impl Engine {
                 run_key: options.run_key.clone(),
                 parent_run_id: None,
                 abandoned: None,
+                retry_of: None,
+                cancel: None,
                 created_at_ms: now,
                 updated_at_ms: now,
                 // The caller holds the run: if it dies, a worker claims the run once this expires.
@@ -1972,6 +2001,9 @@ impl Engine {
         // A run started again (a queue job delivered again after a crash) is its next attempt.
         options.attempt = u32::try_from(lease.attempt).unwrap_or(u32::MAX);
         options.answers_again |= options.run_key.is_some() && options.caller_retries.is_none();
+        if let Some(fence) = options.fence.clone() {
+            self.resume_unwinding(journal, &fence, options).await?;
+        }
         self.answer_before(journal, options).await
     }
 
@@ -2222,12 +2254,69 @@ impl Engine {
             }
             return Ok(());
         };
+        let target = self
+            .wait_target(wf_id, wait_key, wait, scope, fence, now)
+            .await?;
+        let suspend = |event| {
+            // A run that only undoes never waits again: a wait not over yet is where it stops.
+            Err(match options.unwinding.as_deref() {
+                Some(error) => unwound_error(error),
+                None => suspension(&fence.run_id, wait_key, target, wf_id, event),
+            })
+        };
+        let over = target.is_some_and(|at| at <= now);
+        let Some(event) = &wait.wait.event else {
+            let passes = over || target.is_none();
+            return if passes { Ok(()) } else { suspend(None) };
+        };
+        let event = &render_text(event, scope, wf_id)?;
+        let mut done = |payload: Value, at: u64, timed_out: bool| {
+            if let Some(name) = &wait.name {
+                let output = json!({ "payload": payload, "at": at, "timedOut": timed_out });
+                scope.set(name, output);
+            }
+            Ok(())
+        };
+        // A replay after the timeout goes the same way, whatever signal came since.
+        let late_key = format!("{wait_key}:timed-out");
+        let goes_on = wait.wait.on_timeout == OnTimeout::Continue;
+        if goes_on && let Some(late) = journal.get_step(&fence.run_id, &late_key).await? {
+            return done(Value::Null, late["at"].as_u64().unwrap_or_default(), true);
+        }
+        if let Some(signal) = journal.take_signal(fence, event, wait_key).await? {
+            learn_secrets(&signal.payload);
+            return done(signal.payload, signal.at_ms, false);
+        }
+        if !over || options.unwinding.is_some() {
+            return suspend(Some(event));
+        }
+        if !goes_on {
+            return Err(wait_timeout(event, wf_id));
+        }
+        let at = json!({ "at": now });
+        journal.save_step(fence, &late_key, &at).await?;
+        done(Value::Null, now, true)
+    }
+
+    /// When the wait is over, written in the journal the first time (`None`: only its event ends it).
+    async fn wait_target(
+        &self,
+        wf_id: &str,
+        wait_key: &str,
+        wait: &WaitEntry,
+        scope: &Scope,
+        fence: &Fence,
+        now: u64,
+    ) -> Result<Option<u64>, BlokError> {
+        let Some(journal) = &self.journal else {
+            return Ok(None);
+        };
         // A row without `until` was a wait passed by a manual resume before targets existed.
-        let target = if let Some(recorded) = journal.get_step(&fence.run_id, wait_key).await? {
-            recorded.get("until").and_then(Value::as_u64)
+        if let Some(recorded) = journal.get_step(&fence.run_id, wait_key).await? {
+            Ok(recorded.get("until").and_then(Value::as_u64))
         } else {
             let target = match &wait.wait.timeout {
-                Some(timeout) => parse_duration_ms(timeout)
+                Some(timeout) => parse_duration_ms(&render_text(timeout, scope, wf_id)?)
                     .map(|ms| Some(now.saturating_add(ms)))
                     .map_err(|msg| BlokError::invalid_input(msg, wf_id))?,
                 None => resolve_wait_target(wait, scope, wf_id, now)?.1,
@@ -2235,36 +2324,8 @@ impl Engine {
             journal
                 .save_step(fence, wait_key, &json!({ "until": target }))
                 .await?;
-            target
-        };
-        let Some(event) = &wait.wait.event else {
-            return match target {
-                Some(at) if at > now => {
-                    Err(suspension(&fence.run_id, wait_key, Some(at), wf_id, None))
-                }
-                _ => Ok(()),
-            };
-        };
-        if let Some(signal) = journal.take_signal(fence, event, wait_key).await? {
-            learn_secrets(&signal.payload);
-            if let Some(name) = &wait.name {
-                scope.set(
-                    name,
-                    json!({ "payload": signal.payload, "at": signal.at_ms }),
-                );
-            }
-            return Ok(());
+            Ok(target)
         }
-        if target.is_some_and(|at| at <= now) {
-            return Err(wait_timeout(event, wf_id));
-        }
-        Err(suspension(
-            &fence.run_id,
-            wait_key,
-            target,
-            wf_id,
-            Some(event),
-        ))
     }
 
     async fn run_conditions(
@@ -2364,7 +2425,7 @@ impl Engine {
         options: &CallOptions,
     ) -> Result<(), BlokError> {
         let err = out_of_step_retries(step, options, err);
-        if err.stops_run() || self.will_retry(options, &err).await? {
+        if err.stops_run() || err.cancels_run() || self.will_retry(options, &err).await? {
             return Err(err);
         }
         let error = error_as_scope_value(&err);
@@ -2651,10 +2712,9 @@ impl Engine {
         } else {
             parent_options.step_key_prefix.clone()
         };
-        let idempotency_key = match (&parent_options.idempotency_key, each_idx) {
-            (Some(k), Some(i)) => Some(format!("{k}[{i}]")),
-            (other, _) => other.clone(),
-        };
+        let idempotency_key = parent_options.idempotency_key.as_ref();
+        let idempotency_key =
+            idempotency_key.map(|k| each_idx.map_or_else(|| k.clone(), |i| format!("{k}[{i}]")));
 
         let child_opts = CallOptions {
             parent: Some(wf_id.to_owned()),
@@ -2679,6 +2739,7 @@ impl Engine {
             depth: parent_options.depth,
             now_ms: parent_options.now_ms,
             unwinding: parent_options.unwinding.clone(),
+            cancel_seen: parent_options.cancel_seen.clone(),
             one_commit: parent_options.one_commit.clone(),
             stream: Self::step_stream(wf_id, step, scope, parent_options)?,
             ..CallOptions::default()
@@ -2745,6 +2806,7 @@ impl Engine {
                 child_prefix_options(options, &format!("undo:{}", record.step_name));
             // Undo steps run for real, also when a claim resumes an unwinding.
             undo_opts.unwinding = None;
+            undo_opts.cancel_seen = None;
             let mut ignored = Vec::new();
             let undone = self
                 .run_entries(wf_id, &record.steps, &mut inside, &mut ignored, &undo_opts)
@@ -3000,6 +3062,15 @@ fn reported(kept: Option<BlokError>, next: BlokError) -> BlokError {
     }
 }
 
+/// A field of a `wait` with its `${}` filled in.
+fn render_text(template: &str, scope: &Scope, wf_id: &str) -> Result<String, BlokError> {
+    Ok(match render_string(template, scope, wf_id)? {
+        Lookup::Present(Value::String(text)) => text,
+        Lookup::Present(value) => value.to_string(),
+        Lookup::Absent => String::new(),
+    })
+}
+
 fn resolve_wait_target(
     wait: &WaitEntry,
     scope: &Scope,
@@ -3007,20 +3078,12 @@ fn resolve_wait_target(
     now_ms: u64,
 ) -> Result<(Option<u64>, Option<u64>), BlokError> {
     if let Some(dur_tpl) = &wait.wait.duration {
-        let raw = match render_string(dur_tpl, scope, wf_id)? {
-            Lookup::Present(Value::String(s)) => s,
-            Lookup::Present(v) => v.to_string(),
-            Lookup::Absent => String::new(),
-        };
+        let raw = render_text(dur_tpl, scope, wf_id)?;
         let ms = parse_duration_ms(&raw).map_err(|msg| BlokError::invalid_input(msg, wf_id))?;
         return Ok((Some(ms), Some(now_ms.saturating_add(ms))));
     }
     if let Some(until_tpl) = &wait.wait.until {
-        let raw = match render_string(until_tpl, scope, wf_id)? {
-            Lookup::Present(Value::String(s)) => s,
-            Lookup::Present(v) => v.to_string(),
-            Lookup::Absent => String::new(),
-        };
+        let raw = render_text(until_tpl, scope, wf_id)?;
         let target_ms =
             parse_rfc3339_ms(&raw).map_err(|msg| BlokError::invalid_input(msg, wf_id))?;
         let delay = target_ms.saturating_sub(now_ms);
@@ -3172,7 +3235,12 @@ pub(crate) fn unwound_error(text: &str) -> BlokError {
         Some((code, node, message))
     });
     let (code, node, message) = parsed.unwrap_or(("run_unwinding", "engine", text));
-    BlokError::new(code, message, node, ErrorCategory::Internal).with_retryable(false)
+    let category = if code == CODE_RUN_CANCELLED {
+        ErrorCategory::Conflict
+    } else {
+        ErrorCategory::Internal
+    };
+    BlokError::new(code, message, node, category).with_retryable(false)
 }
 
 /// A failed run that would replay placeholders: what it stored forgot its secrets.

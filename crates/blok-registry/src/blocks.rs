@@ -1,4 +1,4 @@
-//! Official modular block catalog (12 ejectable source blocks).
+//! Official modular block catalog (13 ejectable source blocks).
 //!
 //! Each block ejects clean, 100% editable JSON workflows + node contracts passing `blokctl check`
 //! and `OpenAPI` 3.1 generation out of the box.
@@ -19,7 +19,7 @@ use crate::block_handlers::{
 use crate::block_sql as sql;
 use crate::layer2::{BlockFile, BlockTemplate};
 
-/// Built-in modular block catalog (12 official blocks).
+/// Built-in modular block catalog (13 official blocks).
 pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
     vec![
         auth_block_template("3.5.0"),
@@ -34,6 +34,7 @@ pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
         audit_block_template("1.1.1"),
         flags_block_template("1.0.1"),
         privacy_block_template("1.1.1"),
+        approvals_block_template("1.0.0"),
     ]
 }
 
@@ -978,6 +979,54 @@ fn privacy_block_template(version: &str) -> BlockTemplate {
     )
 }
 
+fn approvals_block_template(version: &str) -> BlockTemplate {
+    macro_rules! approvals_files {
+        ($($path:literal),* $(,)?) => {
+            [$(($path, include_str!(concat!("../blocks/approvals/", $path)))),*]
+        };
+    }
+    let files = approvals_files![
+        "migrations/blok_approvals.sql",
+        "nodes/v1/approvals/close/close.contract.json",
+        "nodes/v1/approvals/close/close.mjs",
+        "nodes/v1/approvals/close/close.test.json",
+        "nodes/v1/approvals/decide/decide.contract.json",
+        "nodes/v1/approvals/decide/decide.mjs",
+        "nodes/v1/approvals/decide/decide.test.json",
+        "nodes/v1/approvals/lib/lib.mjs",
+        "nodes/v1/approvals/lib/module.json",
+        "nodes/v1/approvals/open/open.contract.json",
+        "nodes/v1/approvals/open/open.mjs",
+        "nodes/v1/approvals/open/open.test.json",
+        "nodes/v1/approvals/record/record.contract.json",
+        "nodes/v1/approvals/record/record.mjs",
+        "nodes/v1/approvals/record/record.test.json",
+        "nodes/v1/approvals/view/view.contract.json",
+        "nodes/v1/approvals/view/view.mjs",
+        "nodes/v1/approvals/view/view.test.json",
+        "queries/approvals/history.sql",
+        "queries/approvals/pending.sql",
+        "queries/approvals/withdraw.sql",
+        "templates/approvals/email.html",
+        "templates/approvals/page.html",
+        "workflows/v1/approvals/answer/answer.json",
+        "workflows/v1/approvals/ask/ask.json",
+        "workflows/v1/approvals/decide/decide.json",
+        "workflows/v1/approvals/deliver-email/deliver-email.json",
+        "workflows/v1/approvals/history/history.json",
+        "workflows/v1/approvals/page/page.json",
+        "workflows/v1/approvals/pending/pending.json",
+    ];
+    block(
+        "@blok/approvals",
+        "approvals",
+        version,
+        "A person's answer as a workflow step: approve or refuse, a text or a form, by e-mail link, in the app, or by Slack, Telegram and WhatsApp buttons (catalog recipes), with a time limit, a reminder, a second round of people and an exportable trail (needs @blok/mail).",
+        &["sql", "drizzle"],
+        &files,
+    )
+}
+
 const AUTH_VERIFY_CONTRACT: &str = r#"{
   "id": "auth/verify-credentials@1",
   "description": "Verifies email/password credentials against the {{ADAPTER}} user store. Unknown emails are refused unless the step passes allowSignup: true. Returns a 15-minute access token and a single-use refresh token (auth/refresh@1) for a 30-day session. Signs HS256 tokens with the jwt connection: `blokctl serve` binds it to its BLOK_JWT_SECRET unless the project binds its own. Without it (`blokctl dev`) it returns a dev: token, which only `blokctl dev` accepts.",
@@ -1572,8 +1621,11 @@ mod tests {
         // sql + drizzle: auth 34 nodes x2 (10 of them the OpenID Connect provider's), and the other
         // 24 again x2 with tenants; sql: billing, webhooks; notifications 5 nodes;
         // sql + nats: queue x2; sql + drizzle: teams x2; ledger 5 nodes x2; audit 5 nodes x2;
-        // flags 3 nodes x2; privacy 3 nodes x2.
-        assert_eq!(host_sql_variants, 68 + 48 + 2 + 5 + 2 + 2 + 10 + 10 + 6 + 6);
+        // flags 3 nodes x2; privacy 3 nodes x2; approvals 5 nodes x2.
+        assert_eq!(
+            host_sql_variants,
+            68 + 48 + 2 + 5 + 2 + 2 + 10 + 10 + 6 + 6 + 10
+        );
     }
 
     #[test]
@@ -1710,9 +1762,13 @@ mod tests {
                         continue;
                     }
                     let path = http["path"].as_str().unwrap_or_default();
-                    // Sign-in and OAuth endpoints (a client authenticates in the request) are
-                    // rate limited; every other write needs a signed-in caller.
-                    let guarded = if path.starts_with("/auth/") || path.starts_with("/oauth/") {
+                    // Sign-in and OAuth endpoints (a client authenticates in the request) and the
+                    // page an approver's secret link opens are rate limited; every other write
+                    // needs a signed-in caller.
+                    let own_proof = path.starts_with("/auth/")
+                        || path.starts_with("/oauth/")
+                        || path == "/approvals/:id";
+                    let guarded = if own_proof {
                         http.get("rateLimit").is_some()
                     } else {
                         http.pointer("/auth/mode") == Some(&serde_json::json!("required"))

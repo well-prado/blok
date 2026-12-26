@@ -15,7 +15,7 @@ use axum::Router;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use blok_domain::{BlokError, CODE_WORKFLOW_SUSPENDED, Span, UnitKind};
+use blok_domain::{BlokError, CODE_RUN_CANCELLED, CODE_WORKFLOW_SUSPENDED, Span, UnitKind};
 use blok_engine::{
     BlockJournal, DURATION_BOUNDS_MS, Fence, Measure, SpanSink, SqlGateway, SqlResult,
     SqlStatement, SqlTransaction, duration_bucket,
@@ -213,6 +213,7 @@ impl SpanSink for PrometheusMetricsRegistry {
         let status = match (&span.ok, span.error.as_deref()) {
             (true, _) => "ok",
             (false, Some(CODE_WORKFLOW_SUSPENDED)) => "suspended",
+            (false, Some(CODE_RUN_CANCELLED)) => "cancelled",
             (false, _) => "error",
         };
         let mut state = lock(&self.state);

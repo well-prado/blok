@@ -155,6 +155,7 @@ impl ChannelWorker {
         if let Err(err) = out
             && err.code != CODE_WORKFLOW_SUSPENDED
             && err.code != CODE_RUN_RETRYING
+            && !err.cancels_run()
         {
             self.log("run", &err);
         }

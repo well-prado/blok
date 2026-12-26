@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use blok_domain::{
-    BlokError, Entry, HttpMethod, HttpTrigger, JsonSchema, NodeContract, OrderedInputs, Span, Step,
-    Trigger, WaitEntry, WaitSpec, Workflow,
+    BlokError, Entry, HttpMethod, HttpTrigger, JsonSchema, NodeContract, OnTimeout, OrderedInputs,
+    Span, Step, Trigger, WaitEntry, WaitSpec, Workflow,
 };
 use blok_engine::{
     CallOptions, EngineBuilder, Logger, NodeContext, NodeHandler, REDACTED, RunJournal, SpanSink,
@@ -277,6 +277,7 @@ async fn a_replayed_step_reads_the_real_token_from_the_journal() {
             until: None,
             event: None,
             timeout: None,
+            on_timeout: OnTimeout::Fail,
         },
     });
     let wf = workflow(

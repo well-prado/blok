@@ -506,6 +506,7 @@ impl StepLayer for JournalLayer {
                 attempts: 0,
             });
         }
+        crate::engine::stopped(&req.options).map_err(fail)?;
         let contract = req.handler.contract();
         let effect_free = contract.kind == UnitKind::Node && !contract.changes_state();
         if !effect_free && let Some(stopped) = &req.options.unwinding {

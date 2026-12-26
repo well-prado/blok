@@ -14,7 +14,8 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use blok_domain::{
-    BlokError, Entry, JsonSchema, NodeContract, OrderedInputs, Step, WaitEntry, WaitSpec, Workflow,
+    BlokError, Entry, JsonSchema, NodeContract, OnTimeout, OrderedInputs, Step, WaitEntry,
+    WaitSpec, Workflow,
 };
 use blok_engine::{
     CallOptions, EngineBuilder, Fence, NodeContext, NodeHandler, RunJournal, RunStatus,
@@ -101,6 +102,7 @@ fn login_workflow() -> Workflow {
             until: None,
             event: Some("confirm".to_owned()),
             timeout: None,
+            on_timeout: OnTimeout::Fail,
         },
     });
     Workflow {

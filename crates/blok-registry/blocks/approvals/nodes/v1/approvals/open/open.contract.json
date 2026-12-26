@@ -1,0 +1,378 @@
+{
+  "id": "approvals/open@1",
+  "description": "Asks people a question ({{ADAPTER}} adapter): keeps it, who may answer and until when, and answers whom to tell where (`deliveries`, each with the secret of that person's link) and how long the run waits. Used by workflows/approvals/ask@1. A retried step asks once, with new links for the ones nobody received.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "title": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 300
+      },
+      "details": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 10000
+      },
+      "kind": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "enum": [
+          "decision",
+          "text",
+          "form",
+          null
+        ],
+        "description": "decision (approve or refuse, the default), text (a free answer) or form."
+      },
+      "form": {
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,59}$"
+            },
+            "label": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 200
+            },
+            "type": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "enum": [
+                "text",
+                "textarea",
+                "email",
+                "number",
+                "date",
+                "select",
+                "checkbox",
+                null
+              ]
+            },
+            "required": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "options": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "maxItems": 100
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "additionalProperties": false
+        },
+        "maxItems": 50
+      },
+      "approvers": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "description": "Who they are in your app: the signed-in user's id, so they can also answer there."
+            },
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 200
+            },
+            "email": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 320
+            },
+            "slack": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 64,
+              "description": "Their Slack member id (U...)."
+            },
+            "telegram": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 64,
+              "description": "Their Telegram user id, as text."
+            },
+            "whatsapp": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 32,
+              "description": "Their number with country code, digits only."
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "additionalProperties": false
+        },
+        "minItems": 1,
+        "maxItems": 50
+      },
+      "escalateTo": {
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "description": "Who they are in your app: the signed-in user's id, so they can also answer there."
+            },
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 200
+            },
+            "email": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 320
+            },
+            "slack": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 64,
+              "description": "Their Slack member id (U...)."
+            },
+            "telegram": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 64,
+              "description": "Their Telegram user id, as text."
+            },
+            "whatsapp": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 32,
+              "description": "Their number with country code, digits only."
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "additionalProperties": false
+        },
+        "maxItems": 50,
+        "description": "Who is asked next, for `onExpire`: \"reassign\"."
+      },
+      "channels": {
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "type": "string",
+          "enum": [
+            "email",
+            "slack",
+            "telegram",
+            "whatsapp"
+          ]
+        },
+        "maxItems": 4,
+        "description": "Only these; every address a person has when absent."
+      },
+      "expiresIn": {
+        "type": "string",
+        "maxLength": 20,
+        "description": "How long the question stays open: \"3d\", \"4h\"."
+      },
+      "remindAfter": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 20,
+        "description": "Ask once more after this long without an answer."
+      },
+      "onExpire": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "enum": [
+          "expire",
+          "refuse",
+          "approve",
+          "reassign",
+          null
+        ],
+        "description": "What no answer means: expire (the default, for the caller to decide), refuse, approve, or reassign to escalateTo for as long again."
+      },
+      "requestedBy": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 200
+      }
+    },
+    "required": [
+      "title",
+      "approvers",
+      "expiresIn"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "event": {
+        "type": "string",
+        "description": "The signal the run waits for."
+      },
+      "wait": {
+        "type": "string",
+        "description": "How long to wait first."
+      },
+      "remind": {
+        "type": "boolean"
+      },
+      "waitAfterReminder": {
+        "type": "string"
+      },
+      "expiresAt": {
+        "type": "string"
+      },
+      "deliveries": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "approverId": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "channel": {
+              "type": "string",
+              "enum": [
+                "email",
+                "slack",
+                "telegram",
+                "whatsapp"
+              ]
+            },
+            "to": {
+              "type": "string"
+            },
+            "token": {
+              "type": "string",
+              "description": "The secret of that person's link."
+            }
+          },
+          "required": [
+            "approverId",
+            "name",
+            "channel",
+            "to",
+            "token"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "required": [
+      "id",
+      "event",
+      "wait",
+      "remind",
+      "waitAfterReminder",
+      "expiresAt",
+      "deliveries"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "invalid_input"
+  ],
+  "errorMeanings": {
+    "invalid_input": "Two approvers have one id, a form has no field or a select no option, a time is not one, remindAfter is not before expiresIn, or onExpire does not fit the question."
+  },
+  "effects": [
+    "db"
+  ],
+  "uses": {
+    "modules": [
+      "approvals/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "db/write@1",
+      "notifications/send@1",
+      "auth/magic-link@1",
+      "node search: approval"
+    ],
+    "why": "Keeps the question, its approvers and one single-purpose link each in one transaction, and works out the waits; no built-in node or block asks a person and says who may answer."
+  },
+  "properties": [
+    {
+      "name": "it only tells people through channels that were asked for",
+      "when": "input.channels != null",
+      "holds": "all(output.deliveries, contains(input.channels, it.channel))"
+    },
+    {
+      "name": "a reminder only when one was asked for",
+      "holds": "!output.remind || input.remindAfter != null"
+    }
+  ]
+}

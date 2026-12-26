@@ -97,7 +97,7 @@ async fn workflow_tests_go_through_the_router_and_report_junit() {
 }
 
 /// `blokctl test --faults` (CLOUD-37) runs a blueprint route under every fault of the kit on its
-/// real nodes: a crash around its insert, the insert delivered twice, a lost lease, and a failure.
+/// real nodes: a crash around its insert, the insert delivered twice, a lost lease, a failure, and the run stopped.
 #[tokio::test]
 async fn faults_run_a_route_under_every_fault_of_the_kit() {
     let root = fresh_dir("faults");
@@ -116,7 +116,7 @@ async fn faults_run_a_route_under_every_fault_of_the_kit() {
     ];
     let out = cli(&app, &args).await.unwrap();
     assert!(out.contains("clean run completed"), "{out}");
-    assert!(out.contains("5 fault plans, 0 broken"), "{out}");
+    assert!(out.contains("6 fault plans, 0 broken"), "{out}");
     assert!(
         out.contains("ok   crash after step #1 -> completed"),
         "{out}"
@@ -127,7 +127,7 @@ async fn faults_run_a_route_under_every_fault_of_the_kit() {
     let report: serde_json::Value =
         serde_json::from_str(&cli(&app, &as_json).await.unwrap()).unwrap();
     assert_eq!(report["steps"], 1);
-    assert_eq!(report["outcomes"].as_array().unwrap().len(), 5);
+    assert_eq!(report["outcomes"].as_array().unwrap().len(), 6);
 
     // Without a caller the route's own step fails: the command fails, says why and runs no plan.
     let refused = cli(&app, &args[..5]).await.unwrap_err();

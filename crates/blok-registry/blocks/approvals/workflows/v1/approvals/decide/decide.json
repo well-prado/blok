@@ -1,0 +1,77 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "approvals/decide",
+  "description": "Answers a question as the signed-in user, for an app that shows its own list ({{ADAPTER}}): the user's id is the approver's id.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/approvals/:id/decision",
+      "auth": {
+        "mode": "required"
+      },
+      "errors": {
+        "invalid_input": 422,
+        "invalid_link": 404,
+        "not_approver": 403,
+        "already_answered": 409,
+        "approval_closed": 410,
+        "run_not_found": 410
+      },
+      "body": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "decision": {
+            "type": "string",
+            "enum": [
+              "approve",
+              "refuse"
+            ]
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 20000
+          },
+          "comment": {
+            "type": "string",
+            "maxLength": 5000
+          },
+          "fields": {
+            "type": "object"
+          }
+        }
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "decided",
+      "node": "approvals/decide@1",
+      "inputs": {
+        "id": "${request.params.id}",
+        "subject": "${auth.subject}",
+        "decision": "${request.body.decision}",
+        "text": "${request.body.text}",
+        "comment": "${request.body.comment}",
+        "fields": "${request.body.fields}"
+      }
+    },
+    {
+      "name": "woken",
+      "node": "run/signal@1",
+      "inputs": {
+        "run": "${decided.run}",
+        "name": "${decided.event}",
+        "payload": {
+          "outcome": "${decided.outcome}"
+        }
+      }
+    }
+  ],
+  "result": {
+    "id": "${decided.id}",
+    "outcome": "${decided.outcome}",
+    "replayed": "${decided.replayed}"
+  }
+}

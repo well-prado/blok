@@ -307,7 +307,11 @@ impl StreamWorker {
             () = self.keep_partition(h) => return Ok(Delivery::Lost),
         };
         let now = self.clock.now_ms();
-        let Err(error) = outcome else {
+        // A record whose run somebody stopped is behind the group, like one that succeeded.
+        let settled = outcome
+            .as_ref()
+            .map_or_else(BlokError::cancels_run, |_| true);
+        let (false, Err(error)) = (settled, outcome) else {
             let moved = commit(self.db.as_ref(), h, record.offset, now).await?;
             return Ok(if moved {
                 Delivery::Done
