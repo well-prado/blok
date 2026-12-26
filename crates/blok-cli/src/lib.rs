@@ -157,6 +157,10 @@ pub enum Command {
         /// dropped) instead of a scratch SQLite file, to type `db/query@1` rows (ADR 0046).
         #[arg(long, value_name = "POSTGRES_URL")]
         db: Option<String>,
+        /// Print one JSON report: each problem and warning with its code, workflow, entry, field,
+        /// file, lines and what to do (on failure, the error message is that JSON).
+        #[arg(long)]
+        json: bool,
     },
     /// Generate `OpenAPI` 3.1 JSON for all HTTP workflows.
     Openapi {
@@ -1521,7 +1525,10 @@ async fn dispatch_tools(dir: &Path, command: Command) -> Result<String, BlokErro
             })
             .await
         }
-        Command::Check { db } => commands::workflow::cmd_check_with(dir, db.as_deref()).await,
+        Command::Check { db, json: true } => {
+            commands::check::cmd_check_json(dir, db.as_deref()).await
+        }
+        Command::Check { db, .. } => commands::workflow::cmd_check_with(dir, db.as_deref()).await,
         _ => cmd_check(dir).await,
     }
 }

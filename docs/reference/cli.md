@@ -318,6 +318,7 @@ blokctl check [OPTIONS]
 | Argument | Description |
 | --- | --- |
 | `--db <POSTGRES_URL>` | Describe `queries/*.sql` on a fresh database of this Postgres server (migrated, then dropped) instead of a scratch SQLite file, to type `db/query@1` rows (ADR 0046) |
+| `--json` | Print one JSON report: each problem and warning with its code, workflow, entry, field, file, lines and what to do (on failure, the error message is that JSON) |
 
 ## blokctl openapi
 

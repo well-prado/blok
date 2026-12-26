@@ -69,3 +69,25 @@ together has to know the engine's step keys, and shows a waiting run as a failed
 - **Nothing is lost in silence.** Each process numbers its news, and the `id` of an event is the last number heard of each process. A number that is
   missing, or a place this process does not know, sends the run whole again. That also covers a reconnection to another replica, which heard the same news.
 - **The run is still read every 15 seconds** while it is open, for a step whose process died without a word, and once at its end.
+
+## Addendum: the nodes a workflow can use (BLOK-438)
+
+- **One route, four sources**: the project, BLOK itself, its blocks and its catalog. The server knows the first two; what sits in the project's
+  folder, or could be added to it, comes through a port (`Shelf`) that `blokctl` fills, so the server still reads no project file of its own.
+- **The catalog is fetched when somebody opens the list**, once a process and never on a server: nodes are added where the project is written.
+- **A test result says of which files it is.** `blokctl test` keeps its last run of each node in `.blok/build/tests.json` with the digest of the node's
+  folder, the one a proof's receipt uses, so an edit turns it `stale` rather than leaving a green mark on code nobody ran.
+- **Connections answer yes or no.** The route never carries a field's value.
+
+## Addendum: a problem with its place (BLOK-443)
+
+- **The checker keeps a value, not a sentence.** Every problem has a code, the workflow, the JSON pointer of the entry, the step, the field, the
+  sentence and what to do. The terminal prints the same line as before from it; `blokctl check --json` and `POST /check` print the value.
+- **The code is the contract, the sentence is not.** A code is added, never renamed; a sentence may be written better at any release.
+- **The pointer is the file's.** The step an access rule puts before the others is not in the file, so a problem's `at` skips it, while the graph
+  (`GET /workflows/<id>`) counts it.
+- **A draft is checked against the app that runs.** Its nodes, queries, templates and the shapes of the other workflows are in memory, so only the
+  draft and the workflows that call it are checked. Among 100 workflows an answer takes about 25 ms on a debug build. Rows typed from the
+  database (ADR 0046) stay for `blokctl check`, which has to migrate one.
+- **`POST /check` writes nothing**, so it needs no more than reading does. Its `text` is the whole file, which gives lines, `$ref`s and Rust and
+  TypeScript workflows for free.

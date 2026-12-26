@@ -125,15 +125,24 @@ pub async fn check_services(
 }
 
 async fn check_one(dir: &Path, siblings: &[String], db: Option<&str>) -> Result<String, BlokError> {
-    let project = BlokProjectConfig::load(dir)?;
-    let mut known: Vec<String> = siblings.to_vec();
-    known.extend(project.services.keys().cloned());
     let loaded = crate::project::load_project_units(dir)?;
-    let unknown = unknown_service_calls(&loaded.workflows, &known);
+    let unknown = unknown_calls(dir, &loaded, siblings)?;
     if !unknown.is_empty() {
         return Err(services_error(&unknown));
     }
     crate::commands::workflow::cmd_check_with(dir, db).await
+}
+
+/// The calls of a service in `dir` to one that is neither its sibling nor in its own blok.json.
+pub(crate) fn unknown_calls(
+    dir: &Path,
+    loaded: &crate::project::LoadedProject,
+    siblings: &[String],
+) -> Result<Vec<String>, BlokError> {
+    let project = BlokProjectConfig::load(dir)?;
+    let mut known: Vec<String> = siblings.to_vec();
+    known.extend(project.services.keys().cloned());
+    Ok(unknown_service_calls(&loaded.workflows, &known))
 }
 
 /// The port each service runs on in `blokctl dev`: its own `port`, else the next one from

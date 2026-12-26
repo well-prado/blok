@@ -256,6 +256,8 @@ pub(crate) struct ServerParts {
     realtime_hub: Arc<RealtimeHub>,
     /// `ctx.kv` on the project database (ADR 0050), publishing to `realtime_hub`.
     kv: Arc<SqlKv>,
+    /// Studio's catalog of blocks (BLOK-438).
+    shelf: Arc<super::studio_shelf::ProjectShelf>,
     /// The edge `serve` runs in front of the app (`blok.json` `"edge"`), for Studio's panel.
     edge: Option<Arc<super::edge::Edge>>,
     /// BLOK evaluates `alerts/rules.json` over the metrics the app keeps (CLOUD-16).
@@ -313,7 +315,14 @@ impl ServerParts {
         if stores.sql.is_postgres() {
             blok_engine::live().connect(Arc::clone(&kv) as Arc<dyn blok_engine::KvStore>);
         }
+        // `serve` runs what was deployed: nodes are added where the project is written.
+        let shelf = super::studio_shelf::ProjectShelf::new(
+            project_dir,
+            !surface.studio_require_auth,
+            surface.jwt_secret.clone(),
+        );
         Ok(Self {
+            shelf: Arc::new(shelf),
             project_dir: project_dir.to_path_buf(),
             studio_dir: studio_dir.map(Path::to_path_buf),
             probe,
@@ -385,6 +394,7 @@ impl ServerParts {
         if self.surface.enable_studio {
             builder = builder
                 .dashboards_dir(self.project_dir.join("dashboards"))
+                .shelf(Arc::clone(&self.shelf) as _)
                 .observability(self.obs.stores().backends(self.alert_store()));
         }
         configure_web_options(builder, &self.project_dir)

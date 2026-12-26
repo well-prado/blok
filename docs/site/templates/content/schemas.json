@@ -1707,6 +1707,11 @@
           },
           "type": "array"
         },
+        "icon": {
+          "description": "The name of its icon in Studio: a service (stripe) or a thing (mail).",
+          "pattern": "^[a-z0-9-]+$",
+          "type": "string"
+        },
         "id": {
           "description": "The node's id, domain/name@<major> (orders/create@1): steps call it by this.",
           "type": "string"
@@ -1858,6 +1863,10 @@
           "description": "How long a call may take, in milliseconds, before it fails with timeout.",
           "minimum": 0,
           "type": "integer"
+        },
+        "title": {
+          "description": "What people call it in Studio (Charge a card); made from the id when absent.",
+          "type": "string"
         },
         "uses": {
           "additionalProperties": false,

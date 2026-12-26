@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::http_lines::waits;
 use crate::ir::Workflow;
+use crate::problem::{Code, Problem};
 
 /// `"refused": { "run": "workflows/requests/refused@1" }`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,7 +25,7 @@ pub(crate) fn hears(workflow: &Workflow) -> Option<&String> {
 
 /// Whether each trigger's `refused.run` names another workflow, one that does not wait: the caller
 /// gets its answer once that run ended.
-pub(crate) fn check_targets(workflows: &[(String, Workflow)], problems: &mut Vec<String>) {
+pub(crate) fn check_targets(workflows: &[(String, Workflow)], problems: &mut Vec<Problem>) {
     let by_id: BTreeMap<&str, &Workflow> =
         workflows.iter().map(|(id, wf)| (id.as_str(), wf)).collect();
     for (id, run) in workflows
@@ -32,12 +33,28 @@ pub(crate) fn check_targets(workflows: &[(String, Workflow)], problems: &mut Vec
         .filter_map(|(id, wf)| Some((id, hears(wf)?)))
     {
         match by_id.get(run.as_str()).filter(|_| run != id) {
-            None => problems.push(format!(
-                "{id}: the trigger's refused.run is \"{run}\", which is not another workflow of this app."
-            )),
-            Some(target) if waits(&target.steps) => problems.push(format!(
-                "{id}: the trigger's refused.run is {run}, which has a wait, and the refused caller gets its answer once that run ended. Take the wait out."
-            )),
+            None => {
+                let line = format!(
+                    "{id}: the trigger's refused.run is \"{run}\", which is not another workflow of this app."
+                );
+                problems.push(Problem::in_field(
+                    Code::UnknownNode,
+                    id,
+                    "trigger.http.refused.run",
+                    line,
+                ));
+            }
+            Some(target) if waits(&target.steps) => {
+                let line = format!(
+                    "{id}: the trigger's refused.run is {run}, which has a wait, and the refused caller gets its answer once that run ended. Take the wait out."
+                );
+                problems.push(Problem::in_field(
+                    Code::UnfitNode,
+                    id,
+                    "trigger.http.refused.run",
+                    line,
+                ));
+            }
             Some(_) => {}
         }
     }

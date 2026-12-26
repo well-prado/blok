@@ -1,0 +1,298 @@
+//! What Studio's catalog of blocks learns from the project's folder (BLOK-438): the files, tests
+//! and proof of its nodes, the connections it has, and under `blokctl dev` the nodes of BLOK's
+//! blocks and of its catalog, which is fetched once, the first time somebody opens the list.
+
+use std::collections::BTreeSet;
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use blok_domain::{BlokError, NodeContract};
+use blok_registry::{
+    BlockFile, BlockInstallManifest, BlockTemplate, BlokLockfile, builtin_block_catalog,
+};
+use blok_server::studio_api::shelf::{
+    CatalogState, Checked, Draft, Facts, Offer, Offers, Shelf, Source, Tests,
+};
+use serde_json::Value;
+
+use crate::commands::catalog::{Catalog, text};
+use crate::commands::engine_loader::load_secret_store;
+use crate::commands::node_test::{read_test_file, test_path_for};
+use crate::commands::prove::node_digest;
+use crate::commands::reuse::handler_files;
+use crate::commands::test_record;
+use crate::project::{
+    BlokProjectConfig, ConnectionSecretsFile, IsolationMode, WorkflowReader,
+    collect_files_with_suffix,
+};
+
+/// How long an unreachable catalog is left alone.
+const TRY_AGAIN: Duration = Duration::from_secs(60);
+
+static BLOCKS: LazyLock<Arc<Vec<Offer>>> = LazyLock::new(|| {
+    let blocks = builtin_block_catalog();
+    Arc::new(blocks.iter().flat_map(of_block).collect())
+});
+
+/// The BLOK catalog in this process.
+#[derive(Default)]
+enum Fetched {
+    #[default]
+    Never,
+    Loading,
+    /// The blocks' nodes, then the catalog's.
+    Ready(Arc<Vec<Offer>>),
+    Failed(Instant),
+}
+
+pub(crate) struct ProjectShelf {
+    dir: PathBuf,
+    /// Whether nodes can be added here.
+    adds: bool,
+    jwt_secret: Option<String>,
+    fetched: Arc<Mutex<Fetched>>,
+}
+
+impl ProjectShelf {
+    pub(crate) fn new(dir: &Path, adds: bool, jwt_secret: Option<String>) -> Self {
+        Self {
+            dir: dir.to_path_buf(),
+            adds,
+            jwt_secret,
+            fetched: Arc::default(),
+        }
+    }
+
+    /// The contract of `id` in the project's folder.
+    fn contract_of(&self, id: &str) -> Option<PathBuf> {
+        let mut files = Vec::new();
+        for (folder, suffix) in [
+            ("nodes", ".contract.json"),
+            (".blok/packages", "contract.json"),
+        ] {
+            collect_files_with_suffix(&self.dir.join(folder), suffix, &mut files).ok()?;
+        }
+        files.into_iter().find(|path| {
+            let text = std::fs::read_to_string(path).unwrap_or_default();
+            serde_json::from_str::<Value>(&text).is_ok_and(|contract| contract["id"] == id)
+        })
+    }
+
+    fn shown(&self, path: &Path) -> String {
+        let inside = path.strip_prefix(&self.dir).unwrap_or(path);
+        let parts = inside.iter();
+        let parts: Vec<_> = parts.map(|part| part.to_string_lossy()).collect();
+        parts.join("/")
+    }
+
+    /// The block, connector or catalog node whose manifest lists `file`.
+    fn origin(&self, file: &str) -> Option<Source> {
+        let mut manifests = Vec::new();
+        collect_files_with_suffix(&self.dir.join("blocks"), ".block.json", &mut manifests).ok()?;
+        let manifests = manifests.iter();
+        let found = manifests
+            .filter_map(|path| BlockInstallManifest::load(path).ok())
+            .find(|manifest| manifest.files.contains_key(file))?;
+        let block = found.name.starts_with("@blok/");
+        Some(Source {
+            kind: if block { "block" } else { "catalog" },
+            name: Some(found.name),
+            version: Some(found.version),
+        })
+    }
+
+    fn tests(&self, id: &str, contract: &Path, digest: Option<&str>) -> Option<Tests> {
+        let path = test_path_for(contract).filter(|path| path.is_file())?;
+        // One that does not parse still shows, with no case.
+        let cases = read_test_file(&path).map_or_else(|_| Vec::new(), |file| file.cases);
+        let last = test_record::read(&self.dir).remove(id).map(|run| Checked {
+            ok: run.failed.is_empty(),
+            stale: run.digest.as_deref() != digest,
+            at_ms: Some(run.at_ms),
+            failed: run.failed,
+        });
+        Some(Tests {
+            file: Some(self.shown(&path)),
+            cases: cases.into_iter().map(|case| case.name).collect(),
+            last,
+        })
+    }
+}
+
+impl Shelf for ProjectShelf {
+    fn connected(&self) -> BTreeSet<String> {
+        // A connections file that cannot be read stops the app itself, which says why.
+        let store = load_secret_store(&self.dir, self.jwt_secret.as_deref()).unwrap_or_default();
+        let file = ConnectionSecretsFile::load_or_default(&self.dir).unwrap_or_default();
+        let providers = file.connections.into_values().map(|c| c.provider);
+        store.names().map(str::to_owned).chain(providers).collect()
+    }
+
+    fn offers(&self) -> Offers {
+        if !self.adds {
+            return Offers::default();
+        }
+        let mut fetched = locked(&self.fetched);
+        let blocks = |catalog| Offers {
+            nodes: Arc::clone(&BLOCKS),
+            catalog,
+        };
+        match &*fetched {
+            Fetched::Ready(nodes) => Offers {
+                nodes: Arc::clone(nodes),
+                catalog: CatalogState::Ready,
+            },
+            Fetched::Loading => blocks(CatalogState::Loading),
+            Fetched::Failed(at) if at.elapsed() < TRY_AGAIN => blocks(CatalogState::Unreachable),
+            Fetched::Failed(_) | Fetched::Never => {
+                *fetched = Fetched::Loading;
+                let slot = Arc::clone(&self.fetched);
+                std::thread::spawn(move || {
+                    let got = fetch();
+                    *locked(&slot) = got;
+                });
+                blocks(CatalogState::Loading)
+            }
+        }
+    }
+
+    fn draft(&self, file: &str, text: &str, nodes: &[String]) -> Result<Draft, BlokError> {
+        let refuse = |why: &str| BlokError::invalid_input(format!("{file}: {why}"), "studio.draft");
+        let mut parts = Path::new(file).components();
+        let inside = parts
+            .clone()
+            .all(|part| matches!(part, Component::Normal(_)));
+        if !inside || parts.next() != Some(Component::Normal("workflows".as_ref())) {
+            return Err(refuse("a workflow's file is in the workflows/ folder."));
+        }
+        let mut reader = WorkflowReader::new(&self.dir, nodes.iter());
+        for id in nodes.iter().filter(|id| id.starts_with("workflows/")) {
+            reader.add_workflow(id);
+        }
+        let read = reader.read_text(&self.dir.join(file), text)?;
+        let (id, workflow) = read.ok_or_else(|| refuse("it holds no workflow."))?;
+        let source = reader.sources().get(&id).cloned();
+        let source = source.ok_or_else(|| refuse("it holds no workflow."))?;
+        let project = BlokProjectConfig::load(&self.dir).ok();
+        let mode = project.as_ref().and_then(|p| p.verify).unwrap_or_default();
+        let accepts = project.and_then(|mut p| p.verify_allow.remove(&id));
+        Ok(Draft {
+            accepts: (mode != IsolationMode::Off).then(|| accepts.unwrap_or_default()),
+            strict: mode == IsolationMode::Strict,
+            id,
+            workflow,
+            source,
+        })
+    }
+
+    fn facts(&self, id: &str) -> Facts {
+        let Some(contract) = self.contract_of(id) else {
+            return Facts::default();
+        };
+        let digest = contract.parent().and_then(|dir| node_digest(dir).ok());
+        let digest = digest.map(|digest| digest.to_string());
+        let lock = BlokLockfile::load_or_default(&self.dir.join("blok.lock")).unwrap_or_default();
+        let proved = lock.proofs.get(id).map(|proof| Checked {
+            ok: true,
+            stale: digest != Some(proof.node.to_string()),
+            at_ms: None,
+            failed: Vec::new(),
+        });
+        let file = self.shown(&contract);
+        Facts {
+            handler: handler_files(&contract).first().map(|h| self.shown(h)),
+            from: self.origin(&file),
+            tests: self.tests(id, &contract, digest.as_deref()),
+            file: Some(file),
+            proved,
+        }
+    }
+}
+
+fn locked(slot: &Mutex<Fetched>) -> MutexGuard<'_, Fetched> {
+    slot.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The catalog's nodes. A clone is deleted once it is read.
+fn fetch() -> Fetched {
+    let catalog = match Catalog::open(None, None) {
+        Ok(catalog) => catalog,
+        Err(e) => {
+            eprintln!("blok: Studio shows no node of the catalog: {}", e.message);
+            return Fetched::Failed(Instant::now());
+        }
+    };
+    let offers = crate::commands::node_catalog::offers(&catalog);
+    let nodes = offers.iter().filter_map(of_catalog);
+    let nodes = BLOCKS.iter().cloned().chain(nodes).collect();
+    if catalog.root != Path::new(&catalog.source) {
+        let _left = std::fs::remove_dir_all(&catalog.root);
+    }
+    Fetched::Ready(Arc::new(nodes))
+}
+
+/// `None` for an entry this BLOK cannot read, which `blokctl node add` would refuse too.
+fn of_catalog(offer: &crate::commands::node_catalog::Offer<'_>) -> Option<Offer> {
+    let contract: NodeContract = serde_json::from_value(offer.contract.clone()).ok()?;
+    let filled = |key: &str| Some(text(offer.entry, key).to_owned()).filter(|t| !t.is_empty());
+    let connections = offer.entry["connections"].as_object();
+    let fields = connections.into_iter().flatten();
+    let fields = fields.filter(|(handle, _)| contract.connections.contains_key(*handle));
+    Some(Offer {
+        fields: fields
+            .map(|(handle, connection)| (handle.clone(), connection["fields"].clone()))
+            .collect(),
+        source: Source {
+            kind: "catalog",
+            name: offer.connector.map(str::to_owned),
+            version: Some(offer.version.clone()),
+        },
+        add: format!("blokctl node add {}", offer.id),
+        category: filled("category"),
+        icon: filled("icon"),
+        keywords: offer.keywords(),
+        contract,
+    })
+}
+
+/// The nodes of a block, on the project's database, and of each of its optional features.
+fn of_block(block: &BlockTemplate) -> Vec<Offer> {
+    let add = if block.supported_adapters.iter().any(|a| a == "sql") {
+        format!("blokctl add block {} --db sql", block.name)
+    } else {
+        format!("blokctl add block {}", block.name)
+    };
+    let of = |files: &[BlockFile], add: &str| -> Vec<Offer> {
+        let contracts = files
+            .iter()
+            .filter(|file| file.relative_path.ends_with(".contract.json"));
+        let contracts = contracts.filter_map(|file| serde_json::from_str(&file.content).ok());
+        let offer = |contract: NodeContract| Offer {
+            contract,
+            source: Source {
+                kind: "block",
+                name: Some(block.name.clone()),
+                version: Some(block.version.clone()),
+            },
+            add: add.to_owned(),
+            category: None,
+            icon: None,
+            keywords: vec![block.name.clone()],
+            fields: Value::Null,
+        };
+        contracts.map(offer).collect()
+    };
+    let mut nodes = of(&block.files_for("sql"), &add);
+    for (feature, files) in &block.feature_files {
+        for offer in of(files, &format!("{add} --with {feature}")) {
+            if nodes
+                .iter()
+                .all(|have| have.contract.id != offer.contract.id)
+            {
+                nodes.push(offer);
+            }
+        }
+    }
+    nodes
+}

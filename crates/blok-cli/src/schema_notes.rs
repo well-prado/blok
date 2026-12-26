@@ -4,8 +4,10 @@
 
 use std::path::Path;
 
+use blok_domain::Problem;
 use serde_json::Value;
 
+use crate::commands::check::Report;
 use crate::project::LoadedProject;
 
 /// One line for each thing in the schema `raw`, the part `side` of the file `path`, that is not
@@ -90,20 +92,17 @@ fn step_outputs(doc: &Value, see: &mut dyn FnMut(&str, &Value)) {
 }
 
 /// The warning block of `blokctl check` (empty when every schema is checked whole).
-pub fn note(loaded: &LoadedProject) -> String {
-    if loaded.unchecked_keywords.is_empty() {
-        return String::new();
-    }
-    let mut out = format!(
+pub(crate) fn report(loaded: &LoadedProject, report: &mut Report) {
+    let head = format!(
         "\nSchemas: {} warning(s). These schemas use keywords or patterns the host does not check; \
          express them with what it does (type, enum, const, a pattern without look-around, ...) or \
          check them in the node.\n",
         loaded.unchecked_keywords.len()
     );
-    for line in &loaded.unchecked_keywords {
-        out.push_str("  warning: ");
-        out.push_str(line);
-        out.push('\n');
-    }
-    out
+    let hint = "Say it with a keyword the host checks, or check it in the node.";
+    let lines = loaded.unchecked_keywords.iter();
+    let found = lines
+        .map(|line| Problem::new("unchecked-schema", hint, line))
+        .collect();
+    report.findings(false, &head, found);
 }

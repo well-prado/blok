@@ -21,9 +21,10 @@ use crate::expr::{
 use crate::guard::{add_null, implies, proven_present, strip_null};
 use crate::ids::{ErrorCode, StepName};
 use crate::ir::{
-    Branch, Catch, Entry, HttpMethod, HttpTrigger, OnTimeout, SignatureScheme, Step, Workflow,
-    parse_duration_ms, parse_rfc3339_ms, tool_name,
+    Branch, Catch, Entry, FailEntry, HttpMethod, HttpTrigger, OnTimeout, SignatureScheme, Step,
+    Workflow, parse_duration_ms, parse_rfc3339_ms, tool_name,
 };
+use crate::problem::{At, Code, Problem, branch_list};
 use crate::response::MaxAge;
 use crate::schema::{JsonSchema, SchemaType, dig_json, json_kind_name, required_paths};
 pub use socket::{SocketAsked, unfit_socket_connect, unfit_socket_disconnect, unfit_socket_event};
@@ -121,7 +122,7 @@ impl std::ops::Deref for WorkflowShape {
 /// Output of checking a single workflow.
 #[derive(Debug, Clone)]
 pub struct CheckResult {
-    pub problems: Vec<String>,
+    pub problems: Vec<Problem>,
     pub returns: Option<JsonSchema>,
     pub request: JsonSchema,
     pub errors: Vec<String>,
@@ -165,6 +166,15 @@ pub fn check_workflows(
     workflows: &[(String, Workflow)],
     contracts: &BTreeMap<String, NodeContract>,
 ) -> (Vec<String>, BTreeMap<String, WorkflowShape>) {
+    let (problems, shapes) = find_problems(workflows, contracts);
+    (problems.iter().map(Problem::to_string).collect(), shapes)
+}
+
+/// [`check_workflows`], with each problem's code and address.
+pub fn find_problems(
+    workflows: &[(String, Workflow)],
+    contracts: &BTreeMap<String, NodeContract>,
+) -> (Vec<Problem>, BTreeMap<String, WorkflowShape>) {
     let node = |id: &str| contracts.get(id).map(NodeShape::from);
     let all = (0..workflows.len()).collect();
     let (mut problems, shapes) = check_in_order(workflows, all, BTreeMap::new(), &node);
@@ -183,7 +193,7 @@ pub fn check_workflows(
 /// checked again.
 #[derive(Debug, Default)]
 pub struct Recheck {
-    pub problems: Vec<String>,
+    pub problems: Vec<Problem>,
     pub shapes: BTreeMap<String, WorkflowShape>,
     pub rechecked: BTreeSet<String>,
 }
@@ -229,7 +239,7 @@ pub fn recheck_workflows(
 fn check_called_requests(
     workflows: &[(String, Workflow)],
     shapes: &BTreeMap<String, WorkflowShape>,
-    problems: &mut Vec<String>,
+    problems: &mut Vec<Problem>,
 ) {
     let calls: BTreeMap<&str, BTreeSet<String>> = workflows
         .iter()
@@ -247,9 +257,12 @@ fn check_called_requests(
     for (id, wf) in workflows {
         for callee in &calls[id.as_str()] {
             for part in needs(callee).iter().filter(|p| *p != "body" && *p != "ip") {
-                problems.push(format!(
+                let line = format!(
                     "{id}: \"{callee}\" reads ${{request.{part}}}, which a workflow called as a step does not get. Pass it in the step's \"inputs\" and read it from ${{request.body}}."
-                ));
+                );
+                problems.push(
+                    Problem::in_field(Code::RequestNotGiven, id, "steps", line).at_call(wf, callee),
+                );
             }
         }
         if wf.trigger.as_ref().is_none_or(only_http) {
@@ -262,9 +275,12 @@ fn check_called_requests(
                 continue;
             }
             if needs(callee).iter().any(|part| part == "ip") {
-                problems.push(format!(
+                let line = format!(
                     "{id}: \"{callee}\" reads ${{request.ip}}, and only an http route has a caller's address to hand it."
-                ));
+                );
+                problems.push(
+                    Problem::in_field(Code::RequestNotGiven, id, "steps", line).at_call(wf, callee),
+                );
             }
             todo.extend(calls.get(callee.as_str()).into_iter().flatten());
         }
@@ -357,7 +373,7 @@ fn check_in_order(
     mut remaining: Vec<usize>,
     mut done: BTreeMap<String, WorkflowShape>,
     node: &dyn Fn(&str) -> Option<NodeShape>,
-) -> (Vec<String>, BTreeMap<String, WorkflowShape>) {
+) -> (Vec<Problem>, BTreeMap<String, WorkflowShape>) {
     let own: BTreeSet<&str> = workflows.iter().map(|(id, _)| id.as_str()).collect();
     let mut problems = Vec::new();
     while !remaining.is_empty() {
@@ -368,9 +384,15 @@ fn check_in_order(
         });
         if ready.is_empty() {
             let names: Vec<&str> = waiting.iter().map(|&i| workflows[i].0.as_str()).collect();
-            problems.push(format!(
+            let line = format!(
                 "These workflows call each other in a circle: {}.",
                 names.join(", ")
+            );
+            problems.push(Problem::in_field(
+                Code::CallsInCircle,
+                names[0],
+                "steps",
+                line,
             ));
             break;
         }
@@ -392,7 +414,8 @@ fn check_in_order(
                 None => node(target),
             });
             let result = checker.finish();
-            problems.extend(result.problems.iter().map(|p| format!("{id}: {p}")));
+            let found = result.problems.iter().cloned();
+            problems.extend(found.map(|problem| problem.of_workflow(id)));
             let undoes = has_undo(&wf.steps)
                 || referenced_units(&wf.steps)
                     .iter()
@@ -407,7 +430,7 @@ fn check_in_order(
 /// Names each workflow whose chain is the first to go one sub-workflow call past
 /// [`MAX_NESTED_WORKFLOW_CALLS`]: every longer chain holds such a workflow, so each is reported
 /// once. Workflows in a circle are left to [`check_in_order`].
-fn check_nesting(workflows: &[(String, Workflow)], problems: &mut Vec<String>) {
+fn check_nesting(workflows: &[(String, Workflow)], problems: &mut Vec<Problem>) {
     let calls: BTreeMap<&str, Vec<String>> = workflows
         .iter()
         .map(|(id, wf)| (id.as_str(), referenced_units(&wf.steps)))
@@ -431,9 +454,10 @@ fn check_nesting(workflows: &[(String, Workflow)], problems: &mut Vec<String>) {
                 .map_or(0, |calls| calls + 1);
             nesting.insert(id, deepest);
             if deepest == MAX_NESTED_WORKFLOW_CALLS + 1 {
-                problems.push(format!(
+                let line = format!(
                     "{id}: its steps start a chain of {deepest} nested sub-workflow calls; at most {MAX_NESTED_WORKFLOW_CALLS} nest (a deeper run fails with workflow_too_deep). Flatten the chain."
-                ));
+                );
+                problems.push(Problem::in_field(Code::CallsTooDeep, id, "steps", line));
             }
         }
         remaining = waiting;
@@ -542,7 +566,7 @@ fn path_shape(path: &str) -> String {
 
 /// A wildcard and a parameter at one place (`/files/*name`, `/files/:id`): the router cannot tell
 /// which of the two an address is for, so the server would not start.
-fn wildcard_clashes(workflows: &[(String, Workflow)], problems: &mut Vec<String>) {
+fn wildcard_clashes(workflows: &[(String, Workflow)], problems: &mut Vec<Problem>) {
     let routes = || {
         workflows.iter().flat_map(|(id, wf)| {
             let http = wf.trigger.iter().filter_map(|t| t.http.as_ref());
@@ -565,18 +589,29 @@ fn wildcard_clashes(workflows: &[(String, Workflow)], problems: &mut Vec<String>
         if let Some((other, wildcard)) = clash
             && told.insert((id, path))
         {
-            problems.push(format!(
+            let line = format!(
                 "{other} answers {wildcard} and {id} answers {path}: a wildcard and a parameter cannot share a place. Give one of them a fixed part before it."
+            );
+            problems.push(Problem::in_field(
+                Code::AlreadyTaken,
+                id,
+                "trigger.http.path",
+                line,
             ));
         }
     }
 }
 
-fn check_duplicate_triggers(workflows: &[(String, Workflow)], problems: &mut Vec<String>) {
+fn check_duplicate_triggers(workflows: &[(String, Workflow)], problems: &mut Vec<Problem>) {
     let mut taken: BTreeMap<String, String> = BTreeMap::new();
-    let mut claim = |key: String, id: &str, msg: String| {
+    let mut claim = |key: String, id: &str, field: &str, msg: String| {
         if let Some(other) = taken.get(&key) {
-            problems.push(format!("{other} and {id} {msg}"));
+            problems.push(Problem::in_field(
+                Code::AlreadyTaken,
+                id,
+                field,
+                format!("{other} and {id} {msg}"),
+            ));
         } else {
             taken.insert(key, id.to_owned());
         }
@@ -592,6 +627,7 @@ fn check_duplicate_triggers(workflows: &[(String, Workflow)], problems: &mut Vec
                 claim(
                     format!("http {method} {normalized}"),
                     id,
+                    "trigger.http.path",
                     format!("both answer {method} {path}. A route belongs to one workflow."),
                 );
             }
@@ -602,6 +638,7 @@ fn check_duplicate_triggers(workflows: &[(String, Workflow)], problems: &mut Vec
             claim(
                 format!("queue {}", queue.name),
                 id,
+                "trigger.queue.name",
                 format!(
                     "both read the queue \"{}\". A queue belongs to one workflow.",
                     queue.name
@@ -610,7 +647,7 @@ fn check_duplicate_triggers(workflows: &[(String, Workflow)], problems: &mut Vec
         }
         if let Some(stream) = &trigger.stream {
             for (key, why) in stream_claims(stream) {
-                claim(key, id, why);
+                claim(key, id, "trigger.stream", why);
             }
         }
         if trigger.mcp.is_some() {
@@ -618,6 +655,7 @@ fn check_duplicate_triggers(workflows: &[(String, Workflow)], problems: &mut Vec
             claim(
                 format!("mcp {tool}"),
                 id,
+                "trigger.mcp.tool",
                 format!("are both the tool \"{tool}\". A tool name belongs to one workflow."),
             );
         }
@@ -680,7 +718,11 @@ pub fn referenced_units(entries: &[Entry]) -> Vec<String> {
 
 struct WorkflowChecker<'a> {
     workflow: &'a Workflow,
-    problems: Vec<String>,
+    problems: Vec<Problem>,
+    /// The JSON pointer of the entry being checked, part by part; empty outside the steps.
+    place: Vec<String>,
+    /// The step or wait that entry is, or is inside.
+    step: Option<String>,
     request: JsonSchema,
     route: Option<&'a str>,
     route_params: BTreeSet<String>,
@@ -737,6 +779,8 @@ impl<'a> WorkflowChecker<'a> {
         Self {
             workflow,
             problems: Vec::new(),
+            place: Vec::new(),
+            step: None,
             request: JsonSchema::object(BTreeMap::new(), Vec::new()),
             route,
             route_params,
@@ -755,14 +799,66 @@ impl<'a> WorkflowChecker<'a> {
         }
     }
 
+    /// A problem in the entry being checked, at the field `at` says.
+    fn tell(&mut self, code: Code, at: &At, line: impl Into<String>) {
+        let mut problem = Problem::of(code, line);
+        problem.at = (!self.place.is_empty()).then(|| format!("/{}", self.place.join("/")));
+        problem.step.clone_from(&self.step);
+        problem.field = at.path();
+        self.problems.push(problem);
+    }
+
+    fn tell_all(&mut self, code: Code, at: &At, lines: impl IntoIterator<Item = String>) {
+        for line in lines {
+            self.tell(code, at, line);
+        }
+    }
+
+    fn bad_trigger(&mut self, field: &str, lines: impl IntoIterator<Item = String>) {
+        self.tell_all(Code::BadTrigger, &At::field(field), lines);
+    }
+
+    /// Runs `check` with `part` as the next part of the place.
+    fn inside<T>(&mut self, part: impl Into<String>, check: impl FnOnce(&mut Self) -> T) -> T {
+        self.place.push(part.into());
+        let out = check(self);
+        self.place.pop();
+        out
+    }
+
+    /// Runs `check` on the entry at `index` of the list the place is, which is or holds what
+    /// `name` names.
+    fn at_entry<T>(
+        &mut self,
+        index: usize,
+        entry: &Entry,
+        check: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let name = match entry {
+            Entry::Step(step) => Some(&step.name),
+            Entry::Wait(wait) => wait.name.as_ref(),
+            _ => None,
+        };
+        let outer = self.step.clone();
+        if name.is_some() {
+            self.step = name.cloned();
+        }
+        let out = self.inside(index.to_string(), check);
+        self.step = outer;
+        out
+    }
+
     fn run<F: Fn(&str) -> Option<NodeShape>>(&mut self, lookup: &F) {
         if self.workflow.steps.is_empty() {
-            self.problems
-                .push("It has no steps yet. Add at least one.".to_owned());
+            self.tell(
+                Code::NoSteps,
+                &At::field("steps"),
+                "It has no steps yet. Add at least one.".to_owned(),
+            );
             self.check_non_http_triggers();
             return;
         }
-        self.collect_names(&self.workflow.steps);
+        self.inside("steps", |c| c.collect_names(&c.workflow.steps));
 
         let mut visible = Visible::new();
         visible.insert("request".to_owned(), request_visible_schema(self.workflow));
@@ -773,16 +869,21 @@ impl<'a> WorkflowChecker<'a> {
         }
 
         self.run_limits = self.run_limits();
-        let visible = self.walk_on(&self.workflow.steps, visible, true, true, false, lookup);
+        let visible = self.inside("steps", |c| {
+            c.walk_on(&c.workflow.steps, visible, true, true, false, lookup)
+        });
 
         if let Some(result) = &self.workflow.result {
             self.skip_ok = result.is_object();
-            self.returns = Some(self.check_value(result, None, &visible, "result", LOOSE));
+            self.returns =
+                Some(self.check_value(result, None, &visible, &At::new("result", "result"), LOOSE));
             self.skip_ok = false;
         } else if let Some(prev) = visible.get("prev") {
             self.returns.clone_from(prev);
         } else {
-            self.problems.push(
+            self.tell(
+                Code::NoResult,
+                &At::field("result"),
                 "Nothing is left to answer with. Add a \"result\", or end on a single step."
                     .to_owned(),
             );
@@ -816,7 +917,13 @@ impl<'a> WorkflowChecker<'a> {
         }
         for text in live.on.iter().chain(&live.cursor) {
             let text = Value::String(text.clone());
-            self.check_value(&text, None, &visible, "live", LOOSE);
+            self.check_value(
+                &text,
+                None,
+                &visible,
+                &At::new("live", "trigger.http.live"),
+                LOOSE,
+            );
         }
     }
 
@@ -830,39 +937,45 @@ impl<'a> WorkflowChecker<'a> {
         let Some(source) = stream.and_then(|s| s.source.as_ref()) else {
             return;
         };
+        let place = At::field("trigger.stream.source");
         let node = &source.node;
         let Some(shape) = lookup(node) else {
-            self.problems
-                .push(format!("stream.source: \"{node}\" is not a known node."));
+            self.tell(
+                Code::UnknownNode,
+                &place.on("node"),
+                format!("stream.source: \"{node}\" is not a known node."),
+            );
             return;
         };
         if !shape.effects.iter().any(|e| e == crate::STREAM_SOURCE) {
-            self.problems.push(format!(
+            let line = format!(
                 "stream.source: \"{node}\" does not listen to a broker: its contract does not declare the effect \"{}\". Use a node made for it (rabbitmq/listen@1, kafka/listen@1, mqtt/listen@1 in the catalog).",
                 crate::STREAM_SOURCE
-            ));
+            );
+            self.tell(Code::UnfitNode, &place.on("node"), line);
         }
         for (handle, req) in &shape.connections {
             if !req.optional && !source.connect.contains_key(handle) {
-                self.problems.push(format!(
+                let line = format!(
                     "stream.source: \"{node}\" requires connection \"{handle}\" (provider \"{}\"). Bind it with `connect` or run: blokctl connection add {}",
                     req.provider, req.provider
-                ));
+                );
+                self.tell(Code::MissingConnection, &place.on("connect"), line);
             }
         }
         if source.inputs.to_string().contains("${") {
-            self.problems.push(
-                "stream.source: its inputs are plain values; there is no request or step to read with ${}."
-                    .to_owned(),
-            );
+            let line = "stream.source: its inputs are plain values; there is no request or step to read with ${}.";
+            self.tell(Code::BadExpression, &place.on("inputs"), line);
         } else if let Some(why) = misfit(
             Some(&written_shape(&source.inputs)),
             shape.input.as_ref(),
             "",
         ) {
-            self.problems.push(format!(
-                "stream.source: the inputs do not fit \"{node}\": {why}."
-            ));
+            self.tell(
+                Code::WrongType,
+                &place.on("inputs"),
+                format!("stream.source: the inputs do not fit \"{node}\": {why}."),
+            );
         }
     }
 
@@ -870,35 +983,51 @@ impl<'a> WorkflowChecker<'a> {
     fn check_verify<F: Fn(&str) -> Option<NodeShape>>(&mut self, lookup: &F) {
         let trigger = self.workflow.trigger.as_ref();
         let policies = [
-            trigger.and_then(|t| t.http.as_ref()?.auth.as_ref()),
-            trigger.and_then(|t| t.mcp.as_ref()?.auth.as_ref()),
+            (
+                "trigger.http.auth",
+                trigger.and_then(|t| t.http.as_ref()?.auth.as_ref()),
+            ),
+            (
+                "trigger.mcp.auth",
+                trigger.and_then(|t| t.mcp.as_ref()?.auth.as_ref()),
+            ),
         ];
-        for policy in policies.into_iter().flatten() {
+        for (field, policy) in policies {
+            let Some(policy) = policy else { continue };
+            let place = At::field(field);
             if let Some(rule) = &policy.access {
-                self.problems.push(format!(
+                let line = format!(
                     "auth.access \"{rule}\" was not resolved, so nothing would check it. Load the project with blokctl, or apply its rules first (blok_domain::apply_access)."
-                ));
+                );
+                self.tell(Code::BadAuth, &place.on("access"), line);
             }
             if let Some(header) = &policy.header {
-                self.problems
-                    .extend(header_problem(header, policy.verify.is_some()));
+                self.tell_all(
+                    Code::BadAuth,
+                    &place.on("header"),
+                    header_problem(header, policy.verify.is_some()),
+                );
             }
             let Some(verifier) = &policy.verify else {
                 continue;
             };
             let node = &verifier.node;
             if policy.mode == AuthMode::Public {
-                self.problems.push(format!(
+                let line = format!(
                     "auth.verify \"{node}\" never runs: auth.mode is public. Set it to \"required\" or \"optional\"."
-                ));
+                );
+                self.tell(Code::BadAuth, &place.on("verify"), line);
             }
             let why = lookup(node).map_or_else(
                 || Some("is not a known node".to_owned()),
                 |shape| unfit_verifier(&shape, verifier),
             );
             if let Some(why) = why {
-                self.problems
-                    .push(format!("auth.verify: \"{node}\" {why}."));
+                self.tell(
+                    Code::UnfitNode,
+                    &place.on("verify"),
+                    format!("auth.verify: \"{node}\" {why}."),
+                );
             }
         }
     }
@@ -922,67 +1051,67 @@ impl<'a> WorkflowChecker<'a> {
     }
 
     fn collect_names(&mut self, entries: &[Entry]) {
-        for entry in entries {
-            match entry {
-                Entry::Conditions { conditions } => {
-                    // One branch runs, so two of them may use the same name (CORE-28).
-                    let before = self.names.clone();
-                    let mut all = before.clone();
-                    for branch in conditions {
-                        let steps = match branch {
-                            Branch::If { steps, .. } | Branch::Else { steps } => steps,
-                        };
-                        self.names.clone_from(&before);
-                        self.collect_names(steps);
-                        all.append(&mut self.names);
-                    }
-                    self.names = all;
+        for (index, entry) in entries.iter().enumerate() {
+            self.at_entry(index, entry, |c| c.collect_entry_names(entry));
+        }
+    }
+
+    fn collect_entry_names(&mut self, entry: &Entry) {
+        match entry {
+            Entry::Conditions { conditions } => {
+                // One branch runs, so two of them may use the same name (CORE-28).
+                let before = self.names.clone();
+                let mut all = before.clone();
+                for (index, branch) in conditions.iter().enumerate() {
+                    let (key, steps) = branch_list(branch);
+                    self.names.clone_from(&before);
+                    let list = format!("conditions/{index}/{key}");
+                    self.inside(list, |c| c.collect_names(steps));
+                    all.append(&mut self.names);
                 }
-                Entry::Parallel { parallel } => self.collect_names(parallel),
-                Entry::Transaction(tx) => self.collect_names(&tx.steps),
-                Entry::Fail(fail) => {
-                    if let Err(err) = ErrorCode::parse(&fail.fail) {
-                        self.problems.push(err.message);
-                    }
+                self.names = all;
+            }
+            Entry::Parallel { parallel } => {
+                self.inside("parallel", |c| c.collect_names(parallel));
+            }
+            Entry::Transaction(tx) => self.inside("steps", |c| c.collect_names(&tx.steps)),
+            Entry::Fail(fail) => {
+                if let Err(err) = ErrorCode::parse(&fail.fail) {
+                    self.tell(Code::BadName, &At::field("fail"), err.message);
                 }
-                Entry::Wait(wait) => {
-                    if let Some(name) = &wait.name {
-                        if let Err(err) = StepName::parse(name) {
-                            self.problems.push(err.message);
-                        }
-                        if !self.names.insert(name.clone()) {
-                            self.problems
-                                .push(format!("Two steps or waits are named \"{name}\"."));
-                        }
-                    }
+            }
+            Entry::Wait(wait) => {
+                if let Some(name) = &wait.name {
+                    let twice = format!("Two steps or waits are named \"{name}\".");
+                    self.take_name(name, "name", twice);
                 }
-                Entry::Step(step) => {
-                    if let Err(err) = StepName::parse(&step.name) {
-                        self.problems.push(err.message);
-                    }
-                    if !self.names.insert(step.name.clone()) {
-                        self.problems
-                            .push(format!("Two steps are named \"{}\".", step.name));
-                    }
-                    if let Some(catch) = &step.catch {
-                        if let Err(err) = StepName::parse(&catch.name) {
-                            self.problems.push(err.message);
-                        }
-                        if !self.names.insert(catch.name.clone()) {
-                            self.problems.push(format!(
-                                "step \"{}\": its \"catch\" is named \"{}\", a name another step has.",
-                                step.name, catch.name
-                            ));
-                        }
-                    }
-                    if let Some(on_error) = &step.on_error {
-                        self.collect_names(on_error);
-                    }
-                    if let Some(undo) = &step.undo {
-                        self.collect_names(undo);
+            }
+            Entry::Step(step) => {
+                let twice = format!("Two steps are named \"{}\".", step.name);
+                self.take_name(&step.name, "name", twice);
+                if let Some(catch) = &step.catch {
+                    let twice = format!(
+                        "step \"{}\": its \"catch\" is named \"{}\", a name another step has.",
+                        step.name, catch.name
+                    );
+                    self.take_name(&catch.name, "catch.as", twice);
+                }
+                for (key, list) in [("onError", &step.on_error), ("undo", &step.undo)] {
+                    if let Some(list) = list {
+                        self.inside(key, |c| c.collect_names(list));
                     }
                 }
             }
+        }
+    }
+
+    /// Keeps `name` for the entry being read; `twice` says that another has it.
+    fn take_name(&mut self, name: &str, field: &str, twice: String) {
+        if let Err(err) = StepName::parse(name) {
+            self.tell(Code::BadName, &At::field(field), err.message);
+        }
+        if !self.names.insert(name.to_owned()) {
+            self.tell(Code::DuplicateName, &At::field(field), twice);
         }
     }
 
@@ -1014,53 +1143,66 @@ impl<'a> WorkflowChecker<'a> {
         in_tx: bool,
         lookup: &F,
     ) -> Visible {
-        for entry in entries {
-            match entry {
-                Entry::Conditions { conditions } => {
-                    self.walk_conditions(conditions, &mut visible, counts, in_tx, lookup);
-                }
-                Entry::Parallel { parallel } => {
-                    let before = visible.clone();
-                    for one in parallel {
-                        let end = self.walk(
-                            std::slice::from_ref(one),
-                            before.clone(),
-                            certain,
-                            counts,
-                            in_tx,
-                            lookup,
-                        );
-                        for (name, shape) in end {
-                            if !before.contains_key(&name) && name != "prev" {
-                                visible.insert(name, shape);
-                            }
-                        }
-                    }
-                    visible.remove("prev");
-                }
-                Entry::Transaction(tx) => {
-                    visible = self.walk_on(&tx.steps, visible, certain, counts, true, lookup);
-                }
-                Entry::Fail(fail) => self.check_fail(fail, &visible, counts),
-                Entry::Wait(wait) => {
-                    self.check_wait(wait, &visible, in_tx);
-                    // A named event wait's output, `{payload, at, timedOut}`, reads as `${name.payload}`.
-                    if let (Some(name), Some(_)) = (&wait.name, &wait.wait.event) {
-                        visible.insert(name.clone(), None);
-                    }
-                }
-                Entry::Step(step) => {
-                    self.walk_step(step, &mut visible, certain, counts, in_tx, lookup);
-                }
-            }
+        for (index, entry) in entries.iter().enumerate() {
+            self.at_entry(index, entry, |c| {
+                c.walk_entry(entry, &mut visible, certain, counts, in_tx, lookup);
+            });
         }
         visible
     }
 
-    fn check_fail(&mut self, fail: &crate::ir::FailEntry, visible: &Visible, counts: bool) {
-        let at = format!("fail \"{}\"", fail.fail);
+    fn walk_entry<F: Fn(&str) -> Option<NodeShape>>(
+        &mut self,
+        entry: &Entry,
+        visible: &mut Visible,
+        certain: bool,
+        counts: bool,
+        in_tx: bool,
+        lookup: &F,
+    ) {
+        match entry {
+            Entry::Conditions { conditions } => {
+                self.walk_conditions(conditions, visible, counts, in_tx, lookup);
+            }
+            Entry::Parallel { parallel } => self.inside("parallel", |c| {
+                let before = visible.clone();
+                for (index, one) in parallel.iter().enumerate() {
+                    let mut end = before.clone();
+                    let depth = c.context.len();
+                    c.at_entry(index, one, |c| {
+                        c.walk_entry(one, &mut end, certain, counts, in_tx, lookup);
+                    });
+                    c.context.truncate(depth);
+                    for (name, shape) in end {
+                        if !before.contains_key(&name) && name != "prev" {
+                            visible.insert(name, shape);
+                        }
+                    }
+                }
+                visible.remove("prev");
+            }),
+            Entry::Transaction(tx) => {
+                let before = std::mem::take(visible);
+                *visible = self.inside("steps", |c| {
+                    c.walk_on(&tx.steps, before, certain, counts, true, lookup)
+                });
+            }
+            Entry::Fail(fail) => self.walk_fail(fail, visible, counts),
+            Entry::Wait(wait) => {
+                self.check_wait(wait, visible, in_tx);
+                // A named event wait's output, `{payload, at, timedOut}`, reads as `${name.payload}`.
+                if let (Some(name), Some(_)) = (&wait.name, &wait.wait.event) {
+                    visible.insert(name.clone(), None);
+                }
+            }
+            Entry::Step(step) => self.walk_step(step, visible, certain, counts, in_tx, lookup),
+        }
+    }
+
+    fn walk_fail(&mut self, fail: &FailEntry, visible: &Visible, counts: bool) {
+        let at = At::new(format!("fail \"{}\"", fail.fail), "");
         if let Some(cond) = &fail.condition {
-            self.check_if(cond, visible, &at);
+            self.check_if(cond, visible, &at.on("if"));
         }
         let depth = self.context.len();
         self.assume(fail.condition.as_deref());
@@ -1069,7 +1211,7 @@ impl<'a> WorkflowChecker<'a> {
                 &Value::String(msg.clone()),
                 Some(&JsonSchema::kind("string")),
                 visible,
-                &format!("{at}, message"),
+                &at.part(", message", "message"),
                 LOOSE,
             );
         }
@@ -1083,13 +1225,16 @@ impl<'a> WorkflowChecker<'a> {
 
     fn check_wait(&mut self, wait: &crate::ir::WaitEntry, visible: &Visible, in_tx: bool) {
         if in_tx {
-            self.problems
-                .push("a \"wait\" entry cannot run inside a \"transaction\" block.".to_owned());
+            self.tell(
+                Code::InTransaction,
+                &At::field("wait"),
+                "a \"wait\" entry cannot run inside a \"transaction\" block.".to_owned(),
+            );
         }
         let spec = &wait.wait;
         for (field, text) in [("event", &spec.event), ("timeout", &spec.timeout)] {
             if let Some(text) = text.as_ref().filter(|text| text.contains("${")) {
-                let at = format!("wait, {field}");
+                let at = At::new(format!("wait, {field}"), format!("wait.{field}"));
                 let kind = JsonSchema::kind("string");
                 self.check_value(
                     &Value::String(text.clone()),
@@ -1111,36 +1256,53 @@ impl<'a> WorkflowChecker<'a> {
             }
         }
         if kinds.iter().filter(|set| **set).count() != 1 {
-            self.problems.push(
+            self.tell(
+                Code::BadWait,
+                &At::field("wait"),
                 "\"wait\" must specify exactly one of \"for\", \"until\" or \"event\".".to_owned(),
             );
         }
-        if let Some(timeout) = &spec.timeout {
-            if spec.event.is_none() {
-                self.problems
-                    .push("\"wait.timeout\" only applies to an \"event\" wait.".to_owned());
-            } else if !timeout.contains("${") && parse_duration_ms(timeout).is_err() {
-                self.problems
-                    .push(format!("invalid \"wait.timeout\" duration \"{timeout}\"."));
-            }
-        } else if spec.on_timeout != OnTimeout::Fail {
-            self.problems
-                .push("\"wait.onTimeout\" needs a \"timeout\".".to_owned());
-        }
+        self.check_wait_timeout(spec);
         if let Some(dur) = &wait.wait.duration
             && !dur.contains("${")
             && parse_duration_ms(dur).is_err()
         {
-            self.problems
-                .push(format!("invalid \"wait.for\" duration \"{dur}\"."));
+            self.tell(
+                Code::BadTime,
+                &At::field("wait.for"),
+                format!("invalid \"wait.for\" duration \"{dur}\"."),
+            );
         }
         if let Some(ts) = &wait.wait.until
             && !ts.contains("${")
             && parse_rfc3339_ms(ts).is_err()
         {
-            self.problems.push(format!(
-                "invalid \"wait.until\" RFC3339 timestamp \"{ts}\"."
-            ));
+            self.tell(
+                Code::BadTime,
+                &At::field("wait.until"),
+                format!("invalid \"wait.until\" RFC3339 timestamp \"{ts}\"."),
+            );
+        }
+    }
+
+    fn check_wait_timeout(&mut self, spec: &crate::ir::WaitSpec) {
+        if let Some(timeout) = &spec.timeout {
+            if spec.event.is_none() {
+                self.tell(
+                    Code::BadWait,
+                    &At::field("wait.timeout"),
+                    "\"wait.timeout\" only applies to an \"event\" wait.".to_owned(),
+                );
+            } else if !timeout.contains("${") && parse_duration_ms(timeout).is_err() {
+                self.tell(
+                    Code::BadTime,
+                    &At::field("wait.timeout"),
+                    format!("invalid \"wait.timeout\" duration \"{timeout}\"."),
+                );
+            }
+        } else if spec.on_timeout != OnTimeout::Fail {
+            let line = "\"wait.onTimeout\" needs a \"timeout\".".to_owned();
+            self.tell(Code::BadWait, &At::field("wait.onTimeout"), line);
         }
     }
 
@@ -1160,10 +1322,12 @@ impl<'a> WorkflowChecker<'a> {
         // The first branch whose condition holds runs: a later one, `else` included, also knows
         // that every earlier condition failed (BLOK-180).
         let mut failed: Vec<ConditionExpr> = Vec::new();
-        for branch in branches {
+        for (index, branch) in branches.iter().enumerate() {
+            let at = At::new("conditions", format!("conditions[{index}].if"));
+            let list = format!("conditions/{index}/{}", branch_list(branch).0);
             let steps = match branch {
                 Branch::If { condition, steps } => {
-                    self.check_if(condition, visible, "conditions");
+                    self.check_if(condition, visible, &at);
                     (steps, Some(condition.as_str()))
                 }
                 Branch::Else { steps } => {
@@ -1178,7 +1342,9 @@ impl<'a> WorkflowChecker<'a> {
             // A branch's steps are read only inside it, so are their guards: another branch may
             // use the same names.
             let guards = self.guards.clone();
-            let end = self.walk(steps, visible.clone(), false, counts, in_tx, lookup);
+            let end = self.inside(list, |c| {
+                c.walk(steps, visible.clone(), false, counts, in_tx, lookup)
+            });
             if join::goes_on(branch) {
                 going_on.push(end.clone());
                 skippable.extend(self.guards.keys().cloned());
@@ -1221,9 +1387,9 @@ impl<'a> WorkflowChecker<'a> {
         in_tx: bool,
         lookup: &F,
     ) {
-        let at = format!("step \"{}\"", step.name);
+        let at = At::new(format!("step \"{}\"", step.name), "");
         if let Some(cond) = &step.condition {
-            self.check_if(cond, visible, &at);
+            self.check_if(cond, visible, &at.on("if"));
         }
         self.check_deadline(step, &at);
         let shape = lookup(&step.node);
@@ -1231,12 +1397,7 @@ impl<'a> WorkflowChecker<'a> {
             self.check_catch(catch, shape.as_ref(), in_tx, &at);
         }
         if let Some(found) = &shape {
-            if found.effects.iter().any(|e| e == crate::STREAM_SOURCE) {
-                self.problems.push(format!(
-                    "{at}: \"{}\" listens to a broker without end, so it is no step. Name it in a `stream` trigger's \"source\".",
-                    step.node
-                ));
-            }
+            self.check_ends(step, found, &at);
             // An `onError` that always ends in a `fail` answers with that code instead.
             if counts && !step.on_error.as_deref().is_some_and(always_fails) {
                 self.note_step_errors(&at, step, found);
@@ -1246,10 +1407,11 @@ impl<'a> WorkflowChecker<'a> {
             }
             self.check_step_connections(&at, step, &found.connections);
         } else {
-            self.problems.push(format!(
-                "{at}: uses \"{}\", which is not a known node.",
-                step.node
-            ));
+            self.tell(
+                Code::UnknownNode,
+                &at.on("node"),
+                format!("{at}: uses \"{}\", which is not a known node.", step.node),
+            );
         }
 
         let depth = self.context.len();
@@ -1262,41 +1424,41 @@ impl<'a> WorkflowChecker<'a> {
         if let Some(on_error) = &step.on_error {
             let mut err_scope = visible.clone();
             err_scope.insert("error".to_owned(), Some(error_shape()));
-            self.walk(on_error, err_scope, false, counts, in_tx, lookup);
+            self.inside("onError", |c| {
+                c.walk(on_error, err_scope, false, counts, in_tx, lookup)
+            });
         }
 
-        // `data/map@1` returns its inputs, so they are its output's type.
-        // A step's `output` narrows the node's own output (runtime checks both), so it inherits
-        // `additionalProperties: false` and any fields it did not restate.
-        let base_output = match step.node.as_str() {
-            MAP_NODE => Some(given),
-            _ => shape.and_then(|s| s.output),
-        };
-        let output = match (base_output, step.output.as_deref().cloned()) {
-            (base, None) => base,
-            (None, Some(declared)) => Some(declared),
-            (Some(base), Some(declared)) => Some(narrow_output(base, declared)),
-        };
-        let result_shape = match (&step.each, output) {
-            (Some(_), Some(output)) => Some(JsonSchema::array(output)),
-            (Some(_), None) => Some(JsonSchema::kind("array")),
-            (None, output) => output,
-        };
+        let node_output = shape.and_then(|s| s.output);
+        let result_shape = result_shape(step, node_output, given);
 
         if let Some(undo) = &step.undo {
             let mut undo_scope = visible.clone();
             undo_scope.insert(step.name.clone(), result_shape.clone());
             undo_scope.insert("error".to_owned(), Some(error_shape()));
-            self.walk(undo, undo_scope, false, false, false, lookup);
+            self.inside("undo", |c| {
+                c.walk(undo, undo_scope, false, false, false, lookup)
+            });
         }
         self.context.truncate(depth);
         self.remember_step(step, visible, result_shape);
     }
 
+    /// A node that listens to a broker never ends, so it is no step.
+    fn check_ends(&mut self, step: &Step, found: &NodeShape, at: &At) {
+        if found.effects.iter().any(|e| e == crate::STREAM_SOURCE) {
+            let line = format!(
+                "{at}: \"{}\" listens to a broker without end, so it is no step. Name it in a `stream` trigger's \"source\".",
+                step.node
+            );
+            self.tell(Code::UnfitNode, &at.on("node"), line);
+        }
+    }
+
     /// The errors a step can fail with: each its node declares, but one only some inputs raise
     /// (`errorInputs`) when the step sets none of them; `sql_expect_failed` needs `expect` on any
     /// node, as before `errorInputs` (ADR 0027).
-    fn note_step_errors(&mut self, at: &str, step: &Step, found: &NodeShape) {
+    fn note_step_errors(&mut self, at: &At, step: &Step, found: &NodeShape) {
         for code in &found.errors {
             if step.catch.as_ref().is_some_and(|catch| catch.takes(code)) {
                 continue;
@@ -1308,39 +1470,37 @@ impl<'a> WorkflowChecker<'a> {
             if raised {
                 self.fails
                     .entry(code.clone())
-                    .or_insert_with(|| at.to_owned());
+                    .or_insert_with(|| at.to_string());
             }
         }
     }
 
-    fn check_deadline(&mut self, step: &Step, at: &str) {
+    fn check_deadline(&mut self, step: &Step, at: &At) {
         let Some(deadline) = &step.deadline else {
             return;
         };
+        let at = at.on("deadline");
         let Ok(due) = parse_duration_ms(deadline) else {
-            self.problems.push(format!(
-                "{at}: invalid \"deadline\" duration \"{deadline}\"."
-            ));
+            let line = format!("{at}: invalid \"deadline\" duration \"{deadline}\".");
+            self.tell(Code::BadTime, &at, line);
             return;
         };
         if self.run_limits.shortest().is_some_and(|most| most < due) {
-            self.problems.push(format!(
+            let line = format!(
                 "{at}: its \"deadline\" ({deadline}) is longer than the workflow's \"timeout\", so it would never alert. Make the timeout longer or the deadline shorter."
-            ));
+            );
+            self.tell(Code::BadTime, &at, line);
         }
     }
 
     /// The workflow's `timeout`, a wrong one reported.
     fn run_limits(&mut self) -> crate::RunLimitsMs {
-        let limits = self
-            .workflow
-            .timeout
-            .as_ref()
-            .map(crate::RunTimeout::limits);
+        let timeout = self.workflow.timeout.as_ref();
+        let limits = timeout.map(crate::RunTimeout::limits);
         limits
             .unwrap_or(Ok(crate::RunLimitsMs::default()))
             .unwrap_or_else(|why| {
-                self.problems.push(why);
+                self.tell(Code::BadTime, &At::field("timeout"), why);
                 crate::RunLimitsMs::default()
             })
     }
@@ -1349,34 +1509,38 @@ impl<'a> WorkflowChecker<'a> {
     fn check_wait_fits(&mut self, field: &str, text: &str) {
         let long = |most| parse_duration_ms(text).is_ok_and(|ms| ms >= most);
         if self.run_limits.total.is_some_and(long) {
-            self.problems.push(format!(
+            let line = format!(
                 "a \"wait\" with \"{field}\": \"{text}\" lasts as long as the workflow's \"timeout\" lets the whole run take. Make the timeout longer, or write {{ \"running\": \"..\" }} to leave the waits out of it."
-            ));
+            );
+            self.tell(Code::BadTime, &At::field(format!("wait.{field}")), line);
         }
     }
 
     /// A step's `catch` (BLOK-378): codes the step can fail with, and nothing a failure leaves to
     /// undo or roll back, since the run goes on.
-    fn check_catch(&mut self, catch: &Catch, found: Option<&NodeShape>, in_tx: bool, at: &str) {
+    fn check_catch(&mut self, catch: &Catch, found: Option<&NodeShape>, in_tx: bool, at: &At) {
         if in_tx {
-            self.problems.push(format!(
+            let line = format!(
                 "{at}: a step inside a \"transaction\" block takes no \"catch\": its failure rolls the block back."
-            ));
+            );
+            self.tell(Code::InTransaction, &at.on("catch"), line);
         }
         let Some(found) = found else {
             return;
         };
         if found.undoes {
-            self.problems.push(format!(
+            let line = format!(
                 "{at}: the workflow it runs has an \"undo\", so the step takes no \"catch\": the run would go on with work left to undo. Put the \"catch\" on the step inside it that may fail."
-            ));
+            );
+            self.tell(Code::BadCatch, &at.on("catch"), line);
         }
         for code in catch.codes.iter().flatten() {
             if !found.errors.contains(code) && !HOST_ERRORS.contains(&code.as_str()) {
-                self.problems.push(format!(
+                let line = format!(
                     "{at}: its \"catch\" names \"{code}\", which it never fails with. It fails with: {}.",
                     found.errors.join(", ")
-                ));
+                );
+                self.tell(Code::BadCatch, &at.on("catch.codes"), line);
             }
         }
     }
@@ -1445,14 +1609,15 @@ impl<'a> WorkflowChecker<'a> {
 
     /// A read of a step its `if` may have skipped is refused unless the conditions in force
     /// imply that `if` (BLOK-151).
-    fn check_ran(&mut self, root: &str, shown: &str, at: &str) {
+    fn check_ran(&mut self, root: &str, shown: &str, at: &At) {
         if self.ran_here(root) {
             return;
         }
         let guard = self.guards.get(root).map_or("", |(text, _)| text.as_str());
-        self.problems.push(format!(
+        let line = format!(
             "{at}: {shown} reads step \"{root}\", which may not have run at this point: its \"if\" or \"catch\" ({guard}) may leave it out. Give this an \"if\" that implies it, or test ${{{root}.<field>}} != null first."
-        ));
+        );
+        self.tell(Code::MayNotHaveRun, at, line);
     }
 
     /// Whether `step`, which an `if` may skip, has surely run where the checker is.
@@ -1468,32 +1633,34 @@ impl<'a> WorkflowChecker<'a> {
                 .any(|path| path.first().map(String::as_str) == Some(step))
     }
 
-    fn check_tx_step(&mut self, at: &str, step: &Step, found: &NodeShape) {
+    fn check_tx_step(&mut self, at: &At, step: &Step, found: &NodeShape) {
         self.check_tx_effects(at, &step.node, &found.effects);
         let other_db = found
             .connections
             .iter()
             .find(|(handle, req)| req.provider == "sql" && step.connect.contains_key(*handle));
         if let Some((handle, _)) = other_db {
-            self.problems.push(format!(
+            let line = format!(
                 "{at}: binds \"{handle}\" to another database, which the block's transaction cannot hold. Move the step out of the \"transaction\" block."
-            ));
+            );
+            self.tell(Code::InTransaction, &at.on("connect"), line);
         }
     }
 
-    fn check_tx_effects(&mut self, at: &str, node: &str, effects: &[String]) {
+    fn check_tx_effects(&mut self, at: &At, node: &str, effects: &[String]) {
         for effect in effects {
             if !TRANSACTIONAL_EFFECTS.contains(&effect.as_str()) {
-                self.problems.push(format!(
+                let line = format!(
                     "{at}: \"{node}\" declares effect \"{effect}\", which cannot run inside a transaction block: a rollback cannot undo it."
-                ));
+                );
+                self.tell(Code::InTransaction, &at.on("node"), line);
             }
         }
     }
 
     fn check_step_connections(
         &mut self,
-        at: &str,
+        at: &At,
         step: &Step,
         required: &BTreeMap<String, ConnectionRequirement>,
     ) {
@@ -1503,19 +1670,25 @@ impl<'a> WorkflowChecker<'a> {
                 None => Some("is no connection of its contract"),
             };
             if let Some(why) = why {
-                self.problems.push(format!(
-                    "{at}: \"{}\", sealed \"{handle}\" {why}.",
-                    step.node
-                ));
+                self.tell(
+                    Code::BadConnection,
+                    &at.on("sealed"),
+                    format!("{at}: \"{}\", sealed \"{handle}\" {why}.", step.node),
+                );
             }
         }
         for (handle, req) in required {
             let bound = step.connect.contains_key(handle) || step.sealed.contains_key(handle);
             if !req.optional && !bound {
-                self.problems.push(format!(
+                let line = format!(
                     "{at}: \"{}\" requires connection \"{handle}\" (provider \"{}\"). Bind it with `connect` or run: blokctl connection add {}",
                     step.node, req.provider, req.provider
-                ));
+                );
+                self.tell(
+                    Code::MissingConnection,
+                    &at.on(&format!("connect.{handle}")),
+                    line,
+                );
             }
         }
     }
@@ -1525,7 +1698,7 @@ impl<'a> WorkflowChecker<'a> {
         step: &Step,
         visible: &Visible,
         certain: bool,
-        at: &str,
+        at: &At,
     ) -> Visible {
         let Some(each_expr) = &step.each else {
             return visible.clone();
@@ -1534,7 +1707,7 @@ impl<'a> WorkflowChecker<'a> {
             &Value::String(each_expr.clone()),
             None,
             visible,
-            &format!("{at}, each"),
+            &at.part(", each", "each"),
             UseContext {
                 certain: certain && step.condition.is_none(),
                 required: true,
@@ -1546,9 +1719,11 @@ impl<'a> WorkflowChecker<'a> {
         if let Some(kind) = list_shape.single_type()
             && kind != "array"
         {
-            self.problems.push(format!(
-                "{at}: {each_expr} is {kind}, and \"each\" needs a list."
-            ));
+            self.tell(
+                Code::WrongType,
+                &at.on("each"),
+                format!("{at}: {each_expr} is {kind}, and \"each\" needs a list."),
+            );
         }
         let mut inside = visible.clone();
         inside.insert("item".to_owned(), list_shape.items.map(|b| *b));
@@ -1556,7 +1731,7 @@ impl<'a> WorkflowChecker<'a> {
     }
 
     /// Checks what a step's `sealed` reads: each template is a text.
-    fn check_sealed_reads(&mut self, step: &Step, inside: &Visible, certain: bool, at: &str) {
+    fn check_sealed_reads(&mut self, step: &Step, inside: &Visible, certain: bool, at: &At) {
         for (handle, sealed) in &step.sealed {
             let read = [
                 ("value", Some(&sealed.value), &["string"][..]),
@@ -1571,7 +1746,10 @@ impl<'a> WorkflowChecker<'a> {
                     &Value::String(template.clone()),
                     Some(&expected),
                     inside,
-                    &format!("{at}, sealed \"{handle}\" {name}"),
+                    &at.part(
+                        &format!(", sealed \"{handle}\" {name}"),
+                        &format!("sealed.{handle}.{name}"),
+                    ),
                     UseContext {
                         certain: certain && step.condition.is_none() && step.each.is_none(),
                         required: true,
@@ -1588,36 +1766,44 @@ impl<'a> WorkflowChecker<'a> {
         shape: Option<&NodeShape>,
         inside: &Visible,
         in_tx: bool,
-        at: &str,
+        at: &At,
     ) {
         let Some(stream) = &step.stream else {
             return;
         };
         self.streams = true;
         if in_tx {
-            self.problems.push(format!(
+            let line = format!(
                 "{at}: a step in a \"transaction\" block cannot \"stream\": a rollback does not take back what the caller got."
-            ));
+            );
+            self.tell(Code::InTransaction, &at.on("stream"), line);
         }
         let writes = shape.and_then(|shape| shape.writes.as_ref());
         if shape.is_some() && writes.is_none() {
-            self.problems.push(format!(
+            let line = format!(
                 "{at}: has a \"stream\", and \"{}\" sends nothing while it works: a node declares \"writes\" in its contract and calls ctx.write, a workflow has a step with a \"stream\".",
                 step.node
-            ));
+            );
+            self.tell(Code::BadStream, &at.on("stream"), line);
         }
         let piece = writes.cloned().unwrap_or_else(JsonSchema::any);
         let mut visible = inside.clone();
         visible.insert("chunk".to_owned(), Some(piece));
         if let Some(cond) = &stream.condition {
-            self.check_if(cond, &visible, &format!("{at}, stream if"));
+            self.check_if(cond, &visible, &at.part(", stream if", "stream.if"));
         }
         if let Some(data) = &stream.data {
-            self.check_value(data, None, &visible, &format!("{at}, stream data"), LOOSE);
+            self.check_value(
+                data,
+                None,
+                &visible,
+                &at.part(", stream data", "stream.data"),
+                LOOSE,
+            );
         }
         for (name, text) in [("event", &stream.event), ("id", &stream.id)] {
             if let Some(text) = text {
-                let at = format!("{at}, stream {name}");
+                let at = at.part(&format!(", stream {name}"), &format!("stream.{name}"));
                 self.check_value(&Value::String(text.clone()), None, &visible, &at, LOOSE);
             }
         }
@@ -1630,7 +1816,7 @@ impl<'a> WorkflowChecker<'a> {
         shape: Option<&NodeShape>,
         inside: &Visible,
         certain: bool,
-        at: &str,
+        at: &At,
     ) -> JsonSchema {
         let input_schema = shape.and_then(|s| s.input.as_ref());
         let accepted = input_schema.and_then(|s| s.properties.as_ref());
@@ -1653,11 +1839,15 @@ impl<'a> WorkflowChecker<'a> {
                 && !allow_extras
             {
                 let allowed: Vec<&str> = props.keys().map(String::as_str).collect();
-                self.problems.push(format!(
-                    "{at}: \"{}\" has no input \"{key}\". It takes: {}.",
-                    step.node,
-                    allowed.join(", ")
-                ));
+                self.tell(
+                    Code::UnknownField,
+                    &at.on(&format!("inputs.{key}")),
+                    format!(
+                        "{at}: \"{}\" has no input \"{key}\". It takes: {}.",
+                        step.node,
+                        allowed.join(", ")
+                    ),
+                );
             }
             let expected = accepted.and_then(|props| props.get(key));
             let is_required = required_keys.iter().any(|req| req == key);
@@ -1665,7 +1855,7 @@ impl<'a> WorkflowChecker<'a> {
                 value,
                 expected,
                 inside,
-                &format!("{at}, input \"{key}\""),
+                &at.part(&format!(", input \"{key}\""), &format!("inputs.{key}")),
                 UseContext {
                     certain: certain && step.condition.is_none() && step.each.is_none(),
                     required: is_required,
@@ -1676,8 +1866,11 @@ impl<'a> WorkflowChecker<'a> {
 
         for req in required_keys {
             if !step.inputs.contains_key(req) {
-                self.problems
-                    .push(format!("{at}: \"{}\" needs input \"{req}\".", step.node));
+                self.tell(
+                    Code::MissingField,
+                    &at.on(&format!("inputs.{req}")),
+                    format!("{at}: \"{}\" needs input \"{req}\".", step.node),
+                );
             }
         }
         let keys = given.keys().cloned().collect();
@@ -1690,7 +1883,7 @@ impl<'a> WorkflowChecker<'a> {
         &mut self,
         map: &Map<String, Value>,
         expected: Option<&JsonSchema>,
-        at: &str,
+        at: &At,
     ) {
         let Some((want, props)) = expected.and_then(|e| Some((e, e.properties.as_ref()?))) else {
             return;
@@ -1701,16 +1894,21 @@ impl<'a> WorkflowChecker<'a> {
         if want.is_closed() {
             for key in map.keys().filter(|key| !props.contains_key(*key)) {
                 let takes: Vec<&str> = props.keys().map(String::as_str).collect();
-                self.problems.push(format!(
+                let line = format!(
                     "{at}: has \"{key}\", which is not taken there. It takes: {}.",
                     takes.join(", ")
-                ));
+                );
+                self.tell(Code::UnknownField, &at.on(key), line);
             }
         }
         for key in want.required.iter().flatten() {
             let filled = props.get(key).is_some_and(|p| p.default.is_some());
             if !filled && !map.contains_key(key) {
-                self.problems.push(format!("{at}: needs \"{key}\"."));
+                self.tell(
+                    Code::MissingField,
+                    &at.on(key),
+                    format!("{at}: needs \"{key}\"."),
+                );
             }
         }
     }
@@ -1720,7 +1918,7 @@ impl<'a> WorkflowChecker<'a> {
         value: &Value,
         expected: Option<&JsonSchema>,
         visible: &Visible,
-        at: &str,
+        at: &At,
         use_ctx: UseContext,
     ) -> JsonSchema {
         match value {
@@ -1732,7 +1930,7 @@ impl<'a> WorkflowChecker<'a> {
                 };
                 let item_schema = expected.and_then(|e| e.items.as_deref());
                 for (i, item) in items.iter().enumerate() {
-                    self.check_value(item, item_schema, visible, &format!("{at}[{i}]"), inner);
+                    self.check_value(item, item_schema, visible, &at.item(i), inner);
                 }
                 JsonSchema::kind("array")
             }
@@ -1748,13 +1946,8 @@ impl<'a> WorkflowChecker<'a> {
                     let field_expected = expected
                         .and_then(|e| e.properties.as_ref())
                         .and_then(|p| p.get(key));
-                    let field_shape = self.check_value(
-                        entry,
-                        field_expected,
-                        visible,
-                        &format!("{at}.{key}"),
-                        inner,
-                    );
+                    let field_shape =
+                        self.check_value(entry, field_expected, visible, &at.key(key), inner);
                     properties.insert(key.clone(), field_shape);
                     required.push(key.clone());
                 }
@@ -1766,15 +1959,21 @@ impl<'a> WorkflowChecker<'a> {
                     let want = expected
                         .and_then(JsonSchema::single_type)
                         .unwrap_or("value");
-                    self.problems
-                        .push(format!("{at}: expects {want}, but got {literal}."));
+                    self.tell(
+                        Code::WrongType,
+                        at,
+                        format!("{at}: expects {want}, but got {literal}."),
+                    );
                 }
                 if let Some(allowed) = expected.and_then(|e| e.enum_values.as_ref())
                     && !allowed.contains(literal)
                 {
                     let rendered = Value::Array(allowed.clone());
-                    self.problems
-                        .push(format!("{at}: {literal} is not one of {rendered}."));
+                    self.tell(
+                        Code::NotAllowed,
+                        at,
+                        format!("{at}: {literal} is not one of {rendered}."),
+                    );
                 }
                 shape
             }
@@ -1786,19 +1985,20 @@ impl<'a> WorkflowChecker<'a> {
         text: &str,
         expected: Option<&JsonSchema>,
         visible: &Visible,
-        at: &str,
+        at: &At,
         use_ctx: UseContext,
     ) -> JsonSchema {
         if text.starts_with("js/") {
-            self.problems.push(format!(
+            let line = format!(
                 "{at}: \"js/\" expressions are gone. Reference a value with ${{...}}, or move the logic into a node."
-            ));
+            );
+            self.tell(Code::BadExpression, at, line);
             return JsonSchema::any();
         }
         let pieces = match parse_template(text) {
             Ok(p) => p,
             Err(msg) => {
-                self.problems.push(format!("{at}: {msg}"));
+                self.tell(Code::BadExpression, at, format!("{at}: {msg}"));
                 return JsonSchema::any();
             }
         };
@@ -1811,27 +2011,7 @@ impl<'a> WorkflowChecker<'a> {
             .collect();
 
         if refs.len() == 1 && pieces.len() == 1 {
-            let path = refs[0];
-            let shape = self.shape_of(path, visible, at);
-            self.note_request(path, expected, use_ctx.certain && use_ctx.required, at);
-            if use_ctx.certain {
-                self.close_request(path, expected);
-            }
-            if !fits(shape.as_ref(), expected) {
-                let want = expected
-                    .and_then(JsonSchema::single_type)
-                    .unwrap_or("value");
-                let got = shape
-                    .as_ref()
-                    .and_then(JsonSchema::single_type)
-                    .unwrap_or("value");
-                self.problems
-                    .push(format!("{at}: expects {want}, but {text} is {got}."));
-            } else if let Some(why) = misfit(shape.as_ref(), expected, "") {
-                self.problems
-                    .push(format!("{at}: {text} does not fit. In it, {why}."));
-            }
-            return shape.unwrap_or_default();
+            return self.check_whole_reference((text, refs[0]), expected, visible, at, use_ctx);
         }
 
         for path in &refs {
@@ -1844,21 +2024,56 @@ impl<'a> WorkflowChecker<'a> {
             let want = expected
                 .and_then(JsonSchema::single_type)
                 .unwrap_or("value");
-            self.problems
-                .push(format!("{at}: expects {want}, but got \"{text}\"."));
+            self.tell(
+                Code::WrongType,
+                at,
+                format!("{at}: expects {want}, but got \"{text}\"."),
+            );
         }
         if refs.is_empty()
             && let Some(allowed) = expected.and_then(|e| e.enum_values.as_ref())
             && !allowed.contains(&Value::String(text.to_owned()))
         {
             let rendered = Value::Array(allowed.clone());
-            self.problems
-                .push(format!("{at}: \"{text}\" is not one of {rendered}."));
+            self.tell(
+                Code::NotAllowed,
+                at,
+                format!("{at}: \"{text}\" is not one of {rendered}."),
+            );
         }
         literal
     }
 
-    fn shape_of(&mut self, target: &[String], visible: &Visible, at: &str) -> Option<JsonSchema> {
+    /// A text that is one `${path}`: the value goes in with the type it has.
+    fn check_whole_reference(
+        &mut self,
+        (text, path): (&str, &[String]),
+        expected: Option<&JsonSchema>,
+        visible: &Visible,
+        at: &At,
+        use_ctx: UseContext,
+    ) -> JsonSchema {
+        let shape = self.shape_of(path, visible, at);
+        self.note_request(path, expected, use_ctx.certain && use_ctx.required, at);
+        if use_ctx.certain {
+            self.close_request(path, expected);
+        }
+        if !fits(shape.as_ref(), expected) {
+            let kind = |shape: Option<&JsonSchema>| {
+                let kind = shape.and_then(JsonSchema::single_type);
+                kind.unwrap_or("value").to_owned()
+            };
+            let (want, got) = (kind(expected), kind(shape.as_ref()));
+            let line = format!("{at}: expects {want}, but {text} is {got}.");
+            self.tell(Code::WrongType, at, line);
+        } else if let Some(why) = misfit(shape.as_ref(), expected, "") {
+            let line = format!("{at}: {text} does not fit. In it, {why}.");
+            self.tell(Code::WrongType, at, line);
+        }
+        shape.unwrap_or_default()
+    }
+
+    fn shape_of(&mut self, target: &[String], visible: &Visible, at: &At) -> Option<JsonSchema> {
         self.shape_of_in(target, visible, at, Reading::Value)
     }
 
@@ -1867,7 +2082,7 @@ impl<'a> WorkflowChecker<'a> {
         &mut self,
         target: &[String],
         visible: &Visible,
-        at: &str,
+        at: &At,
         reading: Reading,
     ) -> Option<JsonSchema> {
         let (root, rest) = target.split_first()?;
@@ -1898,8 +2113,8 @@ impl<'a> WorkflowChecker<'a> {
             let shape = current.as_ref()?;
             if shape.kinds().is_some_and(|kinds| kinds.contains(&"null")) {
                 if reading == Reading::Value && !NULL_READS_ON.contains(&root.as_str()) {
-                    self.problems
-                        .push(reads_past_null(at, &shown, field, &walked));
+                    let line = reads_past_null(at, &shown, field, &walked);
+                    self.tell(Code::MayBeNull, at, line);
                     return None;
                 }
                 through_null = true;
@@ -1907,9 +2122,8 @@ impl<'a> WorkflowChecker<'a> {
             if shape.single_type() == Some("array") && field.bytes().all(|b| b.is_ascii_digit()) {
                 current = shape.items.as_deref().cloned();
             } else if shape.single_type() == Some("array") {
-                self.problems.push(format!(
-                    "{at}: \"{walked}\" is a list, so it has no field \"{field}\"."
-                ));
+                let line = format!("{at}: \"{walked}\" is a list, so it has no field \"{field}\".");
+                self.tell(Code::UnknownReference, at, line);
                 return None;
             } else if let Some(props) = &shape.properties {
                 if let Some(next) = props.get(field) {
@@ -1918,8 +2132,8 @@ impl<'a> WorkflowChecker<'a> {
                     shape.additional_properties,
                     Some(crate::schema::AdditionalProperties::Bool(false))
                 ) {
-                    self.problems
-                        .push(no_such_field(at, &walked, field, props.keys()));
+                    let line = no_such_field(at, &walked, field, props.keys());
+                    self.tell(Code::UnknownReference, at, line);
                     return None;
                 } else {
                     return None;
@@ -1937,35 +2151,41 @@ impl<'a> WorkflowChecker<'a> {
     }
 
     /// Why `${root...}` reads nothing here.
-    fn unknown_root(&mut self, root: &str, shown: &str, at: &str) {
+    fn unknown_root(&mut self, root: &str, shown: &str, at: &At) {
         if root == "ctx" {
-            self.problems.push(format!(
+            let line = format!(
                 "{at}: {shown} uses \"ctx\", which is gone. Write ${{request.body.x}} or ${{step-name.field}}."
-            ));
+            );
+            self.tell(Code::BadExpression, at, line);
         } else if root == "auth" {
             let whose = self.given_by.as_ref().map_or_else(
                 || "the trigger".to_owned(),
                 |route| format!("the route of {route}, whose body it takes,"),
             );
-            self.problems.push(format!(
+            let line = format!(
                 "{at}: {shown} reads \"auth\", but {whose} does not require authentication. Set auth.mode to \"required\"."
-            ));
+            );
+            self.tell(Code::AuthNotRequired, at, line);
         } else if root == "prev" {
-            self.problems.push(format!(
-                "{at}: {shown} has no single previous step here. Use the step's name."
-            ));
+            let line =
+                format!("{at}: {shown} has no single previous step here. Use the step's name.");
+            self.tell(Code::UnknownReference, at, line);
         } else if self.mixed.contains(root) {
-            self.problems.push(format!(
+            let line = format!(
                 "{at}: {shown} reads step \"{root}\", whose outputs have different kinds (a list in one branch, an object in another). Give them one kind to read it after the block."
-            ));
+            );
+            self.tell(Code::UnknownReference, at, line);
         } else if self.names.contains(root) {
-            self.problems.push(format!(
+            let line = format!(
                 "{at}: {shown} reads step \"{root}\", which may not have run at this point."
-            ));
+            );
+            self.tell(Code::MayNotHaveRun, at, line);
         } else {
-            self.problems.push(format!(
-                "{at}: {shown} reads \"{root}\", which does not exist."
-            ));
+            self.tell(
+                Code::UnknownReference,
+                at,
+                format!("{at}: {shown} reads \"{root}\", which does not exist."),
+            );
         }
     }
 
@@ -1975,7 +2195,7 @@ impl<'a> WorkflowChecker<'a> {
         target: &[String],
         expected: Option<&JsonSchema>,
         need: bool,
-        at: &str,
+        at: &At,
     ) {
         let kinds = expected.and_then(JsonSchema::kinds);
         if kinds.is_some_and(|kinds| !kinds.contains(&"null")) {
@@ -1990,7 +2210,7 @@ impl<'a> WorkflowChecker<'a> {
         target: &[String],
         expected: Option<&JsonSchema>,
         need: bool,
-        at: &str,
+        at: &At,
     ) {
         if target.first().map(String::as_str) != Some("request") {
             return;
@@ -2002,18 +2222,19 @@ impl<'a> WorkflowChecker<'a> {
             && let Some(route) = self.route
             && !self.route_params.contains(param)
         {
-            self.problems.push(format!(
+            let line = format!(
                 "{at}: {shown} reads a path parameter, but the path \"{route}\" has no \":{param}\"."
-            ));
+            );
+            self.tell(Code::UnknownReference, at, line);
         }
 
         let http = self.workflow.trigger.as_ref().and_then(|t| t.http.as_ref());
         if target.get(1).map(String::as_str) == Some("live")
             && http.is_none_or(|h| h.live.is_none())
         {
-            self.problems.push(format!(
-                "{at}: {shown} reads request.live, which only a route with \"live\" has."
-            ));
+            let line =
+                format!("{at}: {shown} reads request.live, which only a route with \"live\" has.");
+            self.tell(Code::UnknownReference, at, line);
         }
 
         let mut cursor = &mut self.request;
@@ -2039,9 +2260,8 @@ impl<'a> WorkflowChecker<'a> {
             && m != t
             && !(is_numeric_kind(Some(m)) && is_numeric_kind(Some(t)))
         {
-            self.problems.push(format!(
-                "{at}: {shown} is needed as {t} here and as {m} in another step."
-            ));
+            let line = format!("{at}: {shown} is needed as {t} here and as {m} in another step.");
+            self.tell(Code::WrongType, at, line);
             return;
         }
         let from = if need {
@@ -2086,7 +2306,7 @@ impl<'a> WorkflowChecker<'a> {
         target: &[String],
         expected: Option<&JsonSchema>,
         shown: &str,
-        at: &str,
+        at: &At,
     ) {
         let (name, what) = match target.get(1).map(String::as_str) {
             Some(name @ "ip") => (name, "the caller's address as text"),
@@ -2098,27 +2318,32 @@ impl<'a> WorkflowChecker<'a> {
         };
         let field = format!("${{request.{name}}}");
         if target.len() > 2 {
-            self.problems.push(format!(
-                "{at}: {shown} reads into {field}, which is {what}."
-            ));
+            self.tell(
+                Code::UnknownReference,
+                at,
+                format!("{at}: {shown} reads into {field}, which is {what}."),
+            );
         } else if let Some(kind) = expected.and_then(JsonSchema::single_type)
             && kind != "string"
         {
-            self.problems
-                .push(format!("{at}: {field} is {what}, and {kind} is needed."));
+            self.tell(
+                Code::WrongType,
+                at,
+                format!("{at}: {field} is {what}, and {kind} is needed."),
+            );
         }
     }
 
-    fn check_if(&mut self, text: &str, visible: &Visible, at: &str) {
+    fn check_if(&mut self, text: &str, visible: &Visible, at: &At) {
         match parse_condition(text) {
             Ok(parsed) => self.check_condition(&parsed, visible, at),
-            Err(msg) => self.problems.push(format!("{at}: {msg}")),
+            Err(msg) => self.tell(Code::BadExpression, at, format!("{at}: {msg}")),
         }
     }
 
     /// Checks each comparison; a part of an `&&` is checked knowing the parts before it hold,
     /// as they do when it is evaluated.
-    fn check_condition(&mut self, expr: &ConditionExpr, visible: &Visible, at: &str) {
+    fn check_condition(&mut self, expr: &ConditionExpr, visible: &Visible, at: &At) {
         match expr {
             ConditionExpr::Compare(text, comparison) => {
                 self.check_comparison(text, comparison, visible, at);
@@ -2140,7 +2365,7 @@ impl<'a> WorkflowChecker<'a> {
         }
     }
 
-    fn check_comparison(&mut self, text: &str, parsed: &Condition, visible: &Visible, at: &str) {
+    fn check_comparison(&mut self, text: &str, parsed: &Condition, visible: &Visible, at: &At) {
         // `==` and `!=` read a step its `if` skipped as null (BLOK-143): no need to have run.
         let reading = match parsed.op {
             Some(ConditionOp::Eq | ConditionOp::Ne) => Reading::Presence,
@@ -2153,9 +2378,10 @@ impl<'a> WorkflowChecker<'a> {
             if let Some(kind) = a
                 && kind != "boolean"
             {
-                self.problems.push(format!(
+                let line = format!(
                     "{at}: \"{text}\" is {kind}, not true or false. Compare it with a value."
-                ));
+                );
+                self.tell(Code::WrongType, at, line);
             }
             return;
         };
@@ -2193,11 +2419,12 @@ impl<'a> WorkflowChecker<'a> {
                 && !(is_numeric_kind(a) && is_numeric_kind(b))
         };
         if bad {
-            self.problems.push(format!(
+            let line = format!(
                 "{at}: \"{text}\" compares {} with {}.",
                 a.unwrap_or("something"),
                 b.unwrap_or("something")
-            ));
+            );
+            self.tell(Code::WrongType, at, line);
         }
     }
 
@@ -2213,40 +2440,52 @@ impl<'a> WorkflowChecker<'a> {
             .and_then(|t| t.http.as_ref())
             .is_none()
         {
-            self.problems.push(
-                "\"response\" sets http headers and cookies, so the workflow needs an http trigger."
-                    .to_owned(),
-            );
+            let line = "\"response\" sets http headers and cookies, so the workflow needs an http trigger.";
+            self.tell(Code::BadResponse, &At::field("response"), line);
         }
         self.check_page(response, visible);
         if response.absent_as_null && response.page.is_some() {
-            self.problems.push(
-                "\"response\" has \"page\" and \"absentAsNull\": a page leaves out the props a visit did not ask for. Take \"absentAsNull\" out."
-                    .to_owned(),
-            );
+            let line = "\"response\" has \"page\" and \"absentAsNull\": a page leaves out the props a visit did not ask for. Take \"absentAsNull\" out.";
+            self.tell(Code::BadResponse, &At::field("response.absentAsNull"), line);
         }
         if let Some(wait) = &response.wait {
-            self.check_if(wait, visible, "response wait");
+            self.check_if(wait, visible, &At::new("response wait", "response.wait"));
         }
         for (to, at) in [
-            (&response.redirect, "response redirect"),
-            (&response.location, "response location"),
-            (&response.status, "response status"),
+            (
+                &response.redirect,
+                At::new("response redirect", "response.redirect"),
+            ),
+            (
+                &response.location,
+                At::new("response location", "response.location"),
+            ),
+            (
+                &response.status,
+                At::new("response status", "response.status"),
+            ),
         ] {
             if let Some(to) = to {
-                self.check_value(&Value::String(to.clone()), None, visible, at, LOOSE);
+                self.check_value(&Value::String(to.clone()), None, visible, &at, LOOSE);
             }
         }
         if response.redirect.is_some() && response.location.is_some() {
-            self.problems
-                .push("\"response\" has both \"redirect\" and \"location\"; keep one.".to_owned());
+            self.tell(
+                Code::BadResponse,
+                &At::field("response.location"),
+                "\"response\" has both \"redirect\" and \"location\"; keep one.".to_owned(),
+            );
         }
         for (name, value) in &response.headers {
-            let at = format!("response header \"{name}\"");
+            let at = At::new(
+                format!("response header \"{name}\""),
+                format!("response.headers.{name}"),
+            );
             if !crate::response::is_token(name) || name.eq_ignore_ascii_case("set-cookie") {
-                self.problems.push(format!(
+                let line = format!(
                     "{at}: is not a header name this route can set (cookies go in \"cookies\")."
-                ));
+                );
+                self.tell(Code::BadResponse, &at, line);
             }
             self.check_value(&Value::String(value.clone()), None, visible, &at, LOOSE);
         }
@@ -2255,12 +2494,19 @@ impl<'a> WorkflowChecker<'a> {
 
     fn check_cookies(&mut self, response: &crate::HttpResponse, visible: &Visible) {
         for (name, cookie) in &response.cookies {
-            let at = format!("response cookie \"{name}\"");
+            let at = At::new(
+                format!("response cookie \"{name}\""),
+                format!("response.cookies.{name}"),
+            );
             if !crate::response::is_token(name) {
-                self.problems.push(format!("{at}: is not a cookie name."));
+                self.tell(
+                    Code::BadResponse,
+                    &at,
+                    format!("{at}: is not a cookie name."),
+                );
             }
             if let Some(problem) = cookie.problem() {
-                self.problems.push(format!("{at}: {problem}."));
+                self.tell(Code::BadResponse, &at, format!("{at}: {problem}."));
             }
             self.check_value(
                 &Value::String(cookie.value.clone()),
@@ -2270,7 +2516,7 @@ impl<'a> WorkflowChecker<'a> {
                 LOOSE,
             );
             if let Some(MaxAge::From(template)) = &cookie.max_age {
-                let at = format!("{at} maxAge");
+                let at = at.part(" maxAge", "maxAge");
                 self.check_value(&Value::String(template.clone()), None, visible, &at, LOOSE);
             }
         }
@@ -2283,23 +2529,28 @@ impl<'a> WorkflowChecker<'a> {
             .as_deref()
             .filter(|p| !crate::response::is_component(p))
         {
-            self.problems.push(format!(
+            let line = format!(
                 "response page \"{page}\": is not a component name (`Orders/Show`: letters, digits, `_` and `-`, joined by `/`)."
-            ));
+            );
+            self.tell(Code::BadResponse, &At::field("response.page"), line);
         }
         let has_props = !response.props.is_empty() || !response.share.is_empty();
         if has_props && response.page.is_none() {
-            self.problems.push(
-                "response props: only a page has props; set \"page\" or remove \"props\" and \"share\"."
-                    .to_owned(),
-            );
+            let line = "response props: only a page has props; set \"page\" or remove \"props\" and \"share\".";
+            self.tell(Code::BadResponse, &At::field("response.props"), line);
         }
         for (name, value) in &response.share {
-            let at = format!("response share \"{name}\"");
+            let at = At::new(
+                format!("response share \"{name}\""),
+                format!("response.share.{name}"),
+            );
             self.check_value(&Value::String(value.clone()), None, visible, &at, LOOSE);
         }
         for (name, value) in &response.flash {
-            let at = format!("response flash \"{name}\"");
+            let at = At::new(
+                format!("response flash \"{name}\""),
+                format!("response.flash.{name}"),
+            );
             self.check_value(value, None, visible, &at, LOOSE);
         }
     }
@@ -2309,66 +2560,86 @@ impl<'a> WorkflowChecker<'a> {
             return;
         };
         if !http.path.starts_with('/') {
-            self.problems.push(format!(
+            let line = format!(
                 "The trigger's path is \"{}\". A path starts with \"/\", like \"/orders\".",
                 http.path
-            ));
+            );
+            self.tell(Code::BadTrigger, &At::field("trigger.http.path"), line);
         }
-        self.problems.extend(alias_problems(http));
-        self.problems
-            .extend(http.routes().filter_map(|(_, path)| wildcard_problem(path)));
-        self.problems.extend(crate::http_lines::problems(http));
-        self.problems.extend(crate::http_frames::problems(http));
-        self.problems
-            .extend(crate::http_live::problems(self.workflow, http));
-        self.problems
-            .extend(crate::http_stream::problems(self.workflow, http));
+        self.bad_trigger("trigger.http.aliases", alias_problems(http));
+        let wildcards = http.routes().filter_map(|(_, path)| wildcard_problem(path));
+        self.bad_trigger("trigger.http.path", wildcards);
+        self.bad_trigger("trigger.http", crate::http_lines::problems(http));
+        self.bad_trigger("trigger.http.frames", crate::http_frames::problems(http));
+        self.bad_trigger(
+            "trigger.http.live",
+            crate::http_live::problems(self.workflow, http),
+        );
+        self.bad_trigger(
+            "trigger.http.stream",
+            crate::http_stream::problems(self.workflow, http),
+        );
         if let Some(shape) = &http.error_body {
-            self.problems.extend(shape.problems());
+            self.bad_trigger("trigger.http.errorBody", shape.problems());
         }
         if let Some(cors) = &http.cors {
-            self.problems.extend(cors.problems());
+            self.bad_trigger("trigger.http.cors", cors.problems());
         }
-        for (code, who) in &self.fails {
-            if !http.errors.contains_key(code) {
-                self.problems.push(format!(
+        self.check_statuses(http);
+        self.check_signature(http);
+    }
+
+    /// Every error a run can end with has a status, and the route's own status is a success.
+    fn check_statuses(&mut self, http: &HttpTrigger) {
+        for (code, who) in self.fails.clone() {
+            if !http.errors.contains_key(&code) {
+                let line = format!(
                     "{who} can fail with \"{code}\", and the trigger gives that no status, so a caller would get a 500. Give \"{code}\" a status in the trigger's errors."
-                ));
+                );
+                self.tell(Code::MissingStatus, &At::field("trigger.http.errors"), line);
             }
         }
         for code in http.idempotency.iter().flat_map(|i| &i.retry_on) {
             if !http.errors.contains_key(code) {
-                self.problems.push(format!(
+                let line = format!(
                     "The trigger's idempotency.retryOn names \"{code}\", which its errors do not. Give \"{code}\" a status there, or take it out."
-                ));
+                );
+                self.tell(
+                    Code::MissingStatus,
+                    &At::field("trigger.http.idempotency.retryOn"),
+                    line,
+                );
             }
         }
         if let Some(status) = http.status
             && !(200..=299).contains(&status)
         {
-            self.problems.push(format!(
+            let line = format!(
                 "The trigger's status is {status}. A successful answer has a status from 200 to 299."
-            ));
+            );
+            self.tell(Code::BadTrigger, &At::field("trigger.http.status"), line);
         }
-        if let Some(sig) = &http.signature {
-            if http.method == HttpMethod::Get {
-                self.problems.push(
-                    "A signature is made over the body of a request, and a GET has none. Make the trigger a POST."
-                        .to_owned(),
-                );
-            }
-            let scheme = match sig.scheme {
-                SignatureScheme::Hmac => Some("hmac"),
-                SignatureScheme::Token => Some("token"),
-                _ => None,
-            };
-            if let Some(scheme) = scheme
-                && sig.header.as_deref().unwrap_or("").is_empty()
-            {
-                self.problems.push(format!(
-                    "A signature with the scheme \"{scheme}\" needs \"header\": the header that carries it."
-                ));
-            }
+    }
+
+    fn check_signature(&mut self, http: &HttpTrigger) {
+        let Some(sig) = &http.signature else {
+            return;
+        };
+        if http.method == HttpMethod::Get {
+            let line = "A signature is made over the body of a request, and a GET has none. Make the trigger a POST.";
+            self.tell(Code::BadTrigger, &At::field("trigger.http.method"), line);
+        }
+        let scheme = match sig.scheme {
+            SignatureScheme::Hmac => "hmac",
+            SignatureScheme::Token => "token",
+            _ => return,
+        };
+        if sig.header.as_deref().unwrap_or("").is_empty() {
+            let line = format!(
+                "A signature with the scheme \"{scheme}\" needs \"header\": the header that carries it."
+            );
+            let field = At::field("trigger.http.signature.header");
+            self.tell(Code::BadTrigger, &field, line);
         }
     }
 
@@ -2377,6 +2648,37 @@ impl<'a> WorkflowChecker<'a> {
             return;
         };
         let needed = required_paths(&self.request);
+        self.check_given(trigger, &needed);
+        if let Some(cron) = &trigger.cron {
+            self.check_cron_trigger(cron, &needed);
+        }
+        if let Some(queue) = &trigger.queue
+            && queue.name.is_empty()
+        {
+            self.tell(
+                Code::BadTrigger,
+                &At::field("trigger.queue.name"),
+                "A queue trigger needs the name of its queue.".to_owned(),
+            );
+        }
+        if let Some(stream) = &trigger.stream {
+            self.bad_trigger("trigger.stream", stream.problems());
+        }
+        if let Some(channel) = &trigger.channel {
+            self.bad_trigger("trigger.channel", channel.problems(self.workflow));
+            self.check_written_body(&channel.body(), &needed, ("channel", "The channel"));
+        }
+        if let Some(runs) = &trigger.runs {
+            self.bad_trigger("trigger.runs", runs.problems());
+            self.check_failure_body(&needed);
+        }
+        if let Some(mcp) = &trigger.mcp {
+            self.check_mcp_trigger(mcp);
+        }
+    }
+
+    /// What the steps need of the request is there whatever starts the workflow.
+    fn check_given(&mut self, trigger: &crate::ir::Trigger, needed: &[Vec<String>]) {
         for (label, present, given) in given_by(trigger) {
             if !present {
                 continue;
@@ -2385,34 +2687,12 @@ impl<'a> WorkflowChecker<'a> {
                 .iter()
                 .filter(|p| p.first().is_none_or(|part| !given.contains(&part.as_str())))
             {
-                self.problems.push(format!(
+                let line = format!(
                     "It is started by {label}, but a step needs ${{request.{}}}. Read it from the body.",
                     target.join(".")
-                ));
+                );
+                self.tell(Code::RequestNotGiven, &At::field("trigger"), line);
             }
-        }
-        if let Some(cron) = &trigger.cron {
-            self.check_cron_trigger(cron, &needed);
-        }
-        if let Some(queue) = &trigger.queue
-            && queue.name.is_empty()
-        {
-            self.problems
-                .push("A queue trigger needs the name of its queue.".to_owned());
-        }
-        if let Some(stream) = &trigger.stream {
-            self.problems.extend(stream.problems());
-        }
-        if let Some(channel) = &trigger.channel {
-            self.problems.extend(channel.problems(self.workflow));
-            self.check_written_body(&channel.body(), &needed, ("channel", "The channel"));
-        }
-        if let Some(runs) = &trigger.runs {
-            self.problems.extend(runs.problems());
-            self.check_failure_body(&needed);
-        }
-        if let Some(mcp) = &trigger.mcp {
-            self.check_mcp_trigger(mcp);
         }
     }
 
@@ -2420,19 +2700,25 @@ impl<'a> WorkflowChecker<'a> {
         if let Some(tool) = &mcp.tool
             && !TOOL_NAME_RE.is_match(tool)
         {
-            self.problems.push(format!(
+            let line = format!(
                 "\"{tool}\" cannot be a tool name. Use letters, digits, \"_\" and \"-\", 64 at most."
-            ));
+            );
+            self.tell(Code::BadTrigger, &At::field("trigger.mcp.tool"), line);
         }
         if mcp.title.as_deref().is_some_and(|t| t.trim().is_empty()) {
-            self.problems
-                .push("The tool's title is empty. Write one or leave it out.".to_owned());
+            self.tell(
+                Code::BadTrigger,
+                &At::field("trigger.mcp.title"),
+                "The tool's title is empty. Write one or leave it out.".to_owned(),
+            );
         }
         let hints = &mcp.annotations;
         if hints.read_only_hint == Some(true) && hints.destructive_hint == Some(true) {
-            self.problems.push(
-                "The tool's annotations say that it only reads and that it destroys. Set one of readOnlyHint and destructiveHint."
-                    .to_owned(),
+            let line = "The tool's annotations say that it only reads and that it destroys. Set one of readOnlyHint and destructiveHint.";
+            self.tell(
+                Code::BadTrigger,
+                &At::field("trigger.mcp.annotations"),
+                line,
             );
         }
         self.check_tool_arguments(mcp);
@@ -2441,10 +2727,8 @@ impl<'a> WorkflowChecker<'a> {
             .as_deref()
             .or(self.workflow.description.as_deref());
         if desc.unwrap_or("").is_empty() {
-            self.problems.push(
-                "It is a tool for agents and has no description, and the description is how an agent chooses a tool. Give the workflow a description."
-                    .to_owned(),
-            );
+            let line = "It is a tool for agents and has no description, and the description is how an agent chooses a tool. Give the workflow a description.";
+            self.tell(Code::BadTrigger, &At::field("description"), line);
         }
     }
 
@@ -2456,19 +2740,21 @@ impl<'a> WorkflowChecker<'a> {
         };
         let trigger = self.workflow.trigger.as_ref();
         if trigger.is_some_and(|t| t.http.is_some()) {
-            self.problems.push(
-                "Its http and mcp triggers run the same steps, so they take the same body. Declare it in the http trigger; the tool uses that one."
-                    .to_owned(),
-            );
+            let line = "Its http and mcp triggers run the same steps, so they take the same body. Declare it in the http trigger; the tool uses that one.";
+            self.tell(Code::BadTrigger, &At::field("trigger.mcp.body"), line);
         }
         if body.single_type().is_some_and(|kind| kind != "object") {
-            self.problems
-                .push("The tool's body is not an object, and an agent sends one.".to_owned());
+            self.tell(
+                Code::BadTrigger,
+                &At::field("trigger.mcp.body"),
+                "The tool's body is not an object, and an agent sends one.".to_owned(),
+            );
         }
     }
 
     fn check_cron_trigger(&mut self, cron: &crate::ir::CronTrigger, needed: &[Vec<String>]) {
         let at = format!("The schedule \"{}\"", cron.schedule);
+        let schedule = At::field("trigger.cron.schedule");
         let zone = cron.timezone.as_deref().unwrap_or("UTC");
         match parse_time_zone(zone).and_then(|_| {
             let parsed = parse_schedule(&cron.schedule)?;
@@ -2476,11 +2762,19 @@ impl<'a> WorkflowChecker<'a> {
             next_run(&parsed, epoch, zone)
         }) {
             Ok(_) => {}
-            Err(ScheduleError::Syntax(msg)) => self.problems.push(format!("{at} cannot be read: {msg}.")),
-            Err(ScheduleError::NeverHappens) => self.problems.push(format!("{at} never happens.")),
-            Err(ScheduleError::InvalidTimeZone(_)) => self.problems.push(format!(
-                "\"{zone}\" is not a time zone. Use a name such as \"Europe/Lisbon\", or leave it out for UTC."
-            )),
+            Err(ScheduleError::Syntax(msg)) => {
+                let line = format!("{at} cannot be read: {msg}.");
+                self.tell(Code::BadTrigger, &schedule, line);
+            }
+            Err(ScheduleError::NeverHappens) => {
+                self.tell(Code::BadTrigger, &schedule, format!("{at} never happens."));
+            }
+            Err(ScheduleError::InvalidTimeZone(_)) => {
+                let line = format!(
+                    "\"{zone}\" is not a time zone. Use a name such as \"Europe/Lisbon\", or leave it out for UTC."
+                );
+                self.tell(Code::BadTrigger, &At::field("trigger.cron.timezone"), line);
+            }
         }
 
         let body = cron
@@ -2504,14 +2798,13 @@ impl<'a> WorkflowChecker<'a> {
             .filter(|p| p.first().is_some_and(|part| part == "body"))
         {
             if dig_json(&body, path).is_none() {
-                self.problems.push(format!(
+                let has: Vec<&str> = has.iter().map(|key| key.as_str()).collect();
+                let line = format!(
                     "The body of a workflow with a runs trigger has no {}. It has {}.",
                     path[1..].join("."),
-                    has.iter()
-                        .map(|key| key.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ));
+                    has.join(", ")
+                );
+                self.tell(Code::RequestNotGiven, &At::field("trigger.runs"), line);
             }
         }
     }
@@ -2534,17 +2827,26 @@ impl<'a> WorkflowChecker<'a> {
             .collect();
         if !absent.is_empty() {
             let pronoun = if absent.len() == 1 { "it" } else { "them" };
-            self.problems.push(format!(
+            let line = format!(
                 "{starter} starts it with a body that lacks: {}. Write {pronoun} in the {trigger} trigger's body.",
                 absent.join(", ")
-            ));
+            );
+            self.tell(
+                Code::MissingField,
+                &At::field(format!("trigger.{trigger}.body")),
+                line,
+            );
         } else if let Some(body_schema) =
             self.request.properties.as_ref().and_then(|p| p.get("body"))
             && let Some(why) = misfit(Some(&written_shape(body)), Some(body_schema), "")
         {
-            self.problems.push(format!(
-                "The {trigger} trigger's body does not fit what the steps read. In it, {why}."
-            ));
+            self.tell(
+                Code::WrongType,
+                &At::field(format!("trigger.{trigger}.body")),
+                format!(
+                    "The {trigger} trigger's body does not fit what the steps read. In it, {why}."
+                ),
+            );
         }
     }
 
@@ -2557,6 +2859,30 @@ impl<'a> WorkflowChecker<'a> {
             errors: self.fails.into_keys().collect(),
             streams: self.streams,
         }
+    }
+}
+
+/// What `${step}` reads: its node's output, or the inputs `given` to `data/map@1`, which returns
+/// them. A step's `output` narrows the node's own (runtime checks both), so it inherits
+/// `additionalProperties: false` and any fields it did not restate.
+fn result_shape(
+    step: &Step,
+    node_output: Option<JsonSchema>,
+    given: JsonSchema,
+) -> Option<JsonSchema> {
+    let base = match step.node.as_str() {
+        MAP_NODE => Some(given),
+        _ => node_output,
+    };
+    let output = match (base, step.output.as_deref().cloned()) {
+        (base, None) => base,
+        (None, Some(declared)) => Some(declared),
+        (Some(base), Some(declared)) => Some(narrow_output(base, declared)),
+    };
+    match (&step.each, output) {
+        (Some(_), Some(output)) => Some(JsonSchema::array(output)),
+        (Some(_), None) => Some(JsonSchema::kind("array")),
+        (None, output) => output,
     }
 }
 
@@ -2677,14 +3003,14 @@ enum Reading {
 /// The roots a template reads past a null of: what a caller or an error may leave out.
 const NULL_READS_ON: [&str; 3] = ["request", "auth", "error"];
 
-fn reads_past_null(at: &str, shown: &str, field: &str, walked: &str) -> String {
+fn reads_past_null(at: &At, shown: &str, field: &str, walked: &str) -> String {
     format!(
         "{at}: {shown} reads \"{field}\" of ${{{walked}}}, which may be null: the run would fail there. Prove it is there, with an \"if\" (${{{walked}}} != null) or a \"fail\" before it (\"if\": \"${{{walked}}} == null\")."
     )
 }
 
 fn no_such_field<'a>(
-    at: &str,
+    at: &At,
     walked: &str,
     field: &str,
     keys: impl Iterator<Item = &'a String>,

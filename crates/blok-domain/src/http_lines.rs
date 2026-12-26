@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::checker::WorkflowShape;
 use crate::contract::AuthMode;
 use crate::ir::{Entry, HttpMethod, HttpTrigger, Workflow, parse_duration_ms};
+use crate::problem::{Code, Problem};
 
 /// The largest body an ordinary route takes: it is held in memory and in the run's input.
 pub const MAX_BODY_BYTES: u64 = 10 * 1024 * 1024;
@@ -183,7 +184,7 @@ pub(crate) fn problems(http: &HttpTrigger) -> Vec<String> {
 pub(crate) fn check_targets(
     workflows: &[(String, Workflow)],
     shapes: &BTreeMap<String, WorkflowShape>,
-    problems: &mut Vec<String>,
+    problems: &mut Vec<Problem>,
 ) {
     let by_id: BTreeMap<&str, &Workflow> =
         workflows.iter().map(|(id, wf)| (id.as_str(), wf)).collect();
@@ -197,21 +198,30 @@ pub(crate) fn check_targets(
         } else {
             "frames"
         };
+        let place = format!("trigger.http.{field}.run");
         let Some(target) = by_id.get(run.as_str()).filter(|_| run != id) else {
-            problems.push(format!(
+            let line = format!(
                 "{id}: the trigger's {field}.run is \"{run}\", which is not another workflow of this app."
-            ));
+            );
+            problems.push(Problem::in_field(Code::UnknownNode, id, &place, line));
             continue;
         };
         if waits(&target.steps) {
-            problems.push(format!(
+            let line = format!(
                 "{id}: the trigger's {field}.run is {run}, which has a wait. The sender holds the request open meanwhile; take its {field} without waiting."
-            ));
+            );
+            problems.push(Problem::in_field(Code::UnfitNode, id, &place, line));
         }
         for code in shapes.get(run).iter().flat_map(|shape| &shape.errors) {
             if !http.errors.contains_key(code) {
-                problems.push(format!(
+                let line = format!(
                     "{id}: {run} takes its {field} and can fail with \"{code}\", and the trigger gives that no status, so a caller would get a 500. Give \"{code}\" a status in the trigger's errors."
+                );
+                problems.push(Problem::in_field(
+                    Code::MissingStatus,
+                    id,
+                    "trigger.http.errors",
+                    line,
                 ));
             }
         }

@@ -17,6 +17,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   renew a token with itself at half its life (`renew`), and let the person pick a Facebook Page or an organization on a page BLOK shows (`choose`, read
   as `chosen.<path>` in `fields`). `values` gives fields that go with every token. What Meta says of a refusal is told in the error. See "A
   service with no refresh token" in `docs/guides/connected-accounts.md`.
+- **One search over every node, for Studio (BLOK-438).** `GET /__blok/api/v1/nodes?q=` finds nodes of the project, of BLOK, of its blocks and of its
+  catalog, and says which connections are missing and how to add the ones the project does not have. `/nodes/<id>` answers one with its contract, its
+  tests and their last run, its proof and the steps that use it. A contract takes an optional `"title"` and `"icon"`.
+- **`blokctl check --json`: each problem with its place (BLOK-443).** A code, whether it is an error or a warning, the workflow, the step, the field,
+  the file with its lines, the sentence and what to do. `POST /__blok/api/v1/check` answers the same for a workflow that is still being written,
+  and for the workflows that call it, without writing it or building the app again.
 - **A workflow can start when any run fails (BLOK-418, ADR 0075).** `"trigger": { "runs": { "workflows": ["billing/*"] } }` hears of runs that failed
   for good, got stuck or missed a deadline, whatever started them, with the step, the error and how many like it. A crash loses none, a
   burst becomes one message a minute, and an alert that fails starts no other. See the guide [When a run fails](docs/guides/failed-runs.md). Host migration 30.

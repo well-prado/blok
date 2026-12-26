@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use blok_domain::{Step, Workflow};
+use blok_domain::{Problem, Step, Workflow};
 use serde_json::Value;
 
 use crate::queries::visit;
@@ -190,14 +190,17 @@ fn escape_html(text: &str) -> String {
 /// Parses every template; one that does not parse is a problem named by its file.
 pub fn named_templates(
     texts: &BTreeMap<String, String>,
-) -> (BTreeMap<String, Template>, Vec<String>) {
+) -> (BTreeMap<String, Template>, Vec<Problem>) {
     let mut problems = Vec::new();
     let parsed = texts
         .iter()
         .filter_map(|(name, text)| match parse(name, text) {
             Ok(template) => Some((name.clone(), template)),
             Err(why) => {
-                problems.push(format!("templates/{name}: {why}"));
+                let line = format!("templates/{name}: {why}");
+                let mut problem = Problem::new("bad-template", "Fix the file.", line);
+                problem.file = Some(format!("templates/{name}"));
+                problems.push(problem);
                 None
             }
         })
@@ -209,7 +212,7 @@ pub fn named_templates(
 pub fn check_templates(
     workflows: &[(String, Workflow)],
     templates: &BTreeMap<String, Template>,
-) -> Vec<String> {
+) -> Vec<Problem> {
     let mut problems = Vec::new();
     for (id, wf) in workflows {
         visit(&wf.steps, &mut |step: &Step| {
@@ -229,7 +232,11 @@ pub fn check_templates(
                 _ => "\"template\" must name a file in templates/ (`emails/welcome.html`)."
                     .to_owned(),
             };
-            problems.push(format!("{id}: step \"{}\": {why}", step.name));
+            let hint = "Name a file of the templates/ folder.";
+            let line = format!("{id}: step \"{}\": {why}", step.name);
+            let mut problem = Problem::new("bad-template", hint, line).placed(workflows);
+            problem.field = Some("inputs.template".to_owned());
+            problems.push(problem);
         });
     }
     problems

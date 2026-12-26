@@ -987,8 +987,17 @@ impl WorkflowReader {
     /// The workflow in `path` and its id; `None` for a `.ts` or `.rs` file that holds none.
     pub fn read(&mut self, path: &Path) -> Result<Option<(String, Workflow)>, BlokError> {
         let raw = std::fs::read_to_string(path).map_err(|e| cli_io("read workflow", &e))?;
+        self.read_text(path, &raw)
+    }
+
+    /// The workflow `raw` is as the file at `path`.
+    pub fn read_text(
+        &mut self,
+        path: &Path,
+        raw: &str,
+    ) -> Result<Option<(String, Workflow)>, BlokError> {
         let Some((given_id, mut wf, lines)) =
-            read_workflow(path, &raw, &self.node_paths, &self.project_dir)?
+            read_workflow(path, raw, &self.node_paths, &self.project_dir)?
         else {
             return Ok(None);
         };
@@ -1021,7 +1030,7 @@ impl WorkflowReader {
         let id =
             given_id.unwrap_or_else(|| workflow_id(&workflow_key_from_path(&wf_root, path), &wf));
         let added = wf.steps.len() - own;
-        let source = self.source(path, &raw, lines, added);
+        let source = self.source(path, raw, lines, added);
         self.sources.insert(id.clone(), source);
         Ok(Some((id, wf)))
     }
@@ -1449,7 +1458,7 @@ pub(crate) fn sanitize_slug(raw: &str) -> String {
         .to_owned()
 }
 
-fn collect_files_with_suffix(
+pub(crate) fn collect_files_with_suffix(
     dir: &Path,
     suffix: &str,
     out: &mut Vec<PathBuf>,

@@ -62,6 +62,10 @@ curl -s "$api/v1/workflows/workflows/orders/approve@1" > workflow.json
 grep -q '"file":"workflows/v1/orders/approve/approve.json"' workflow.json
 grep -q '"lines":{"first":7,"last":7}' workflow.json
 curl -s "$api/v1/map"      # every workflow, and which one hands work to which
+
+# The nodes a workflow can use, by word.
+curl -s "$api/v1/nodes?q=unique+id" > nodes.json
+grep -q '"id":"id/uuid@1"' nodes.json
 kill %1
 ```
 
@@ -175,3 +179,46 @@ second: the steps say when they start and end.
   is read again every 15 seconds.
 - A step that calls a workflow only says when it ends: while a step with its path before the `:` runs, it is running. So does a wait: the run
   says `waiting`.
+
+## The nodes a workflow can use
+
+`GET /__blok/api/v1/nodes` finds nodes in one search, whatever they come from: `?q=` takes words (each must be found), `?from=` keeps some sources
+(`project,builtin,block,catalog`), and `?skip=` and `?limit=` (50, at most 200) page through the `total`. The best hits come first, and between equals
+the project's own.
+
+| Field | What it is |
+|---|---|
+| `id`, `title`, `family`, `icon`, `description` | The title and the icon are the contract's (`"title"`, `"icon"`); without a title, the id's own words. |
+| `source` | `kind`, and the block or connector's `name` and `version`. |
+| `connections` | Each `handle` and `provider`, and whether that connection is set (`connected`), never what it holds. |
+| `effects`, `implements`, `uses` | What it changes, the interface it provides and how many steps here call it. |
+| `add` | The command that adds a node the project does not have. |
+
+BLOK's catalog is fetched the first time somebody asks, and only under `blokctl dev`: `catalog` says `loading` (ask again in a moment), `ready`,
+`unreachable` or, on a server, `off`. `BLOK_CATALOG` points at another one.
+
+`GET /__blok/api/v1/nodes/<id>` answers one with its whole `contract`, `leavesAChange` (a step that calls it wants an `undo`), `usedBy` (the steps, by
+workflow and place) and `facts`: its files, the block it was added from, its `tests` (each case, and the `last` run of `blokctl test` here) and
+whether it was `proved`. `"stale": true` means that its files changed since. A node to be added has `fields` instead: what each connection asks for.
+
+## What is wrong with a workflow
+
+`blokctl check --json` prints `ok` and `problems`, and `POST /__blok/api/v1/check` answers the same for a workflow somebody is still writing. Its
+body is `{ "file": "workflows/v1/orders/create/create.json", "text": ".." }`, with the whole file in `text`. Nothing is written: the draft and the
+workflows that call it are checked on the nodes, queries and templates of the app that runs.
+
+| Field | What it is |
+|---|---|
+| `code` | What kind of problem it is, for a program: `unknown-node`, `wrong-type`, `missing-connection`, `no-undo`, ... It is never renamed. |
+| `severity` | `error`: the app does not load with it. `warning`: it does. |
+| `workflow`, `at`, `step` | The workflow, the entry's JSON pointer in the file and the step it is or is inside. Without `at`, it is in the workflow itself. |
+| `field` | The field in that entry (`inputs.to`, `if`), or in the workflow (`trigger.http.path`). |
+| `file`, `lines` | Where to look. |
+| `node` | The node, when it is in a contract or a handler. |
+| `message`, `suggestion` | What is wrong, and what to do. |
+
+- **A draft that is fine may still have a problem in the database.** The columns a query returns are only known to `blokctl check`, which applies the
+  migrations on a scratch database.
+- **`at` counts the entries of the file.** The graph also counts the step an `access` rule puts first, its `fromAccessRule` block.
+- **On a failure, `blokctl check --json` prints the report on stderr**, after `error [workflow_check_failed]: `, and ends with 1.
+- In a project of services the report has one for each of them under `services`.
