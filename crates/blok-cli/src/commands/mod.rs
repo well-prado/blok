@@ -33,6 +33,7 @@ pub mod family;
 pub mod fault_test;
 pub(crate) mod frozen;
 pub(crate) mod junit;
+pub(crate) mod listen_dsn;
 pub mod local_env;
 pub(crate) mod managed;
 pub mod marketplace;

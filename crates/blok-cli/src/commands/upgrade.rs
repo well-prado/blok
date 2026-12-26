@@ -24,7 +24,7 @@ use crate::commands::managed::{Refresh, refresh};
 use crate::commands::marketplace::{upgrade_conflicts, upgrade_one_block};
 use crate::commands::release_notes::{CHANGELOG, CURRENT, Version, notes_between, render_notes};
 use crate::commands::self_update::{self, Release};
-use crate::commands::workflow::cmd_check;
+use crate::commands::workflow::cmd_check_with;
 use crate::project::BlokProjectConfig;
 
 /// `blokctl upgrade` flags.
@@ -42,6 +42,8 @@ pub struct UpgradeOptions {
     pub skip_connectors: bool,
     /// Catalog folder or git URL for the connectors (as `--from` of `upgrade connector`).
     pub catalog: Option<String>,
+    /// The Postgres server the check describes `queries/*.sql` on, as `blokctl check --db`.
+    pub db: Option<String>,
 }
 
 fn fail(code: &str, message: String, category: ErrorCategory) -> BlokError {
@@ -158,6 +160,9 @@ fn relaunch(exe: &Path, project_dir: &Path, opts: &UpgradeOptions) -> Result<Str
     if let Some(catalog) = &opts.catalog {
         cmd.args(["--catalog", catalog]);
     }
+    if let Some(db) = &opts.db {
+        cmd.args(["--db", db]);
+    }
     let output = cmd.output().map_err(|e| {
         let msg = format!("Installed {}, but could not run it: {e}", exe.display());
         fail("upgrade_relaunch_failed", msg, ErrorCategory::Configuration)
@@ -183,6 +188,7 @@ pub(crate) async fn upgrade_project(
     opts: &UpgradeOptions,
 ) -> Result<String, BlokError> {
     let apply = !opts.check;
+    let db = opts.db.as_deref();
     let project = BlokProjectConfig::load(project_dir)?;
     let to = Version::parse(CURRENT)
         .ok_or_else(|| BlokError::unexpected("blokctl has no semver version", "cli.upgrade"))?;
@@ -204,7 +210,7 @@ pub(crate) async fn upgrade_project(
     }
     let mut out = header(&project, from.as_ref(), &to, opts);
     let errors_before = guard::block_contract_errors(project_dir);
-    let passed_before = apply && cmd_check(project_dir).await.is_ok();
+    let passed_before = apply && cmd_check_with(project_dir, db).await.is_ok();
     let (blocks, block_conflicts) = upgrade_blocks(project_dir, apply)?;
     section(&mut out, "Blocks", &blocks);
     if !opts.skip_connectors {
@@ -224,7 +230,7 @@ pub(crate) async fn upgrade_project(
     project.blok = Some(CURRENT.to_owned());
     project.save(project_dir)?;
     let _ = writeln!(out, "blok.json now says \"blok\": \"{CURRENT}\".");
-    let passed = finish(project_dir, pending + block_conflicts, &mut out).await;
+    let passed = finish(project_dir, db, pending + block_conflicts, &mut out).await;
     let conflicts = block_conflicts + file_conflicts;
     if conflicts > 0 {
         return Err(upgrade_conflicts(&out, conflicts));
@@ -273,10 +279,13 @@ fn section(out: &mut String, title: &str, body: &str) {
 
 /// `blokctl check` on the upgraded project, and what is left to do by hand. Returns whether
 /// the check passed.
-async fn finish(project_dir: &Path, pending: usize, out: &mut String) -> bool {
-    let passed = match cmd_check(project_dir).await {
-        Ok(_) => {
+async fn finish(project_dir: &Path, db: Option<&str>, pending: usize, out: &mut String) -> bool {
+    let passed = match cmd_check_with(project_dir, db).await {
+        Ok(report) => {
             out.push_str("blokctl check: OK.\n");
+            for note in report.lines().filter(|l| l.starts_with("Query types:")) {
+                let _ = writeln!(out, "{note}");
+            }
             true
         }
         Err(e) => {

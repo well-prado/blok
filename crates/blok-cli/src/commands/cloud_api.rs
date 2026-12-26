@@ -611,20 +611,25 @@ pub async fn deploy_via_api(project_dir: &Path, opts: &ApiDeploy<'_>) -> Result<
         queued["n"], api.session.url
     );
     let done = follow_deploy(&mut api, &deploy_id).await?;
-    let status = done["status"].as_str().unwrap_or("unknown");
+    let panel = format!("{}/deploys/{deploy_id}", api.session.url);
+    deploy_outcome(&done, opts.app, started.elapsed().as_secs(), &panel)
+}
+
+/// What the finished deploy says to the person. A staged one worked too: with automatic promotion
+/// off, the version waits in the panel for somebody to promote it.
+fn deploy_outcome(done: &Value, app: &str, secs: u64, panel: &str) -> Result<String, BlokError> {
     let url = done["url"].as_str().unwrap_or_default();
-    if status != "live" {
-        return Err(cloud_error(deploy_failure(&done)).with_remediation(format!(
-            "read it in the panel: {}/deploys/{deploy_id}",
-            api.session.url
-        )));
+    match done["status"].as_str() {
+        Some("live") => Ok(format!(
+            "Deployed {app} in {secs} s\n  URL:   {url}\n  Panel: {panel}\n"
+        )),
+        Some("staged") => Ok(format!(
+            "Built {app} in {secs} s. It is staged, not live: automatic promotion is off for this project\n  \
+             Promote it in the panel: {panel}\n"
+        )),
+        _ => Err(cloud_error(deploy_failure(done))
+            .with_remediation(format!("read it in the panel: {panel}"))),
     }
-    Ok(format!(
-        "Deployed {} in {} s\n  URL:   {url}\n  Panel: {}/deploys/{deploy_id}\n",
-        opts.app,
-        started.elapsed().as_secs(),
-        api.session.url
-    ))
 }
 
 /// Links (or adopts) the folder's project and gives it the database asked for. Without one, the panel
@@ -832,7 +837,7 @@ async fn follow_deploy(api: &mut Api, deploy_id: &str) -> Result<Value, BlokErro
             eprintln!("blok cloud: deploy {status}");
             seen = status.clone();
         }
-        if ["live", "failed", "superseded"].contains(&status.as_str()) {
+        if ["live", "staged", "failed", "superseded"].contains(&status.as_str()) {
             return Ok(d);
         }
     }
@@ -1250,6 +1255,15 @@ mod upload_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_staged_deploy_ends_well_and_says_it_is_not_live() {
+        let panel = "https://panel/deploys/dep_1";
+        let staged = deploy_outcome(&json!({ "status": "staged" }), "shop", 40, panel);
+        let text = staged.unwrap_or_else(|e| panic!("staged is no failure: {e}"));
+        assert!(text.contains("not live") && text.contains(panel), "{text}");
+        assert!(deploy_outcome(&json!({ "status": "superseded" }), "shop", 40, panel).is_err());
+    }
 
     #[test]
     fn says_why_a_deploy_stopped() {

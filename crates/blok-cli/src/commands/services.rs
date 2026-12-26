@@ -92,7 +92,10 @@ pub fn unknown_service_calls(workflows: &[(String, Workflow)], known: &[String])
 
 /// `blokctl check` at a root with services: the `services` entries, then each service's own
 /// check, with the names of its siblings known to its `http/request@1` steps.
-pub async fn check_services(project_dir: &Path) -> Result<Option<String>, BlokError> {
+pub async fn check_services(
+    project_dir: &Path,
+    db: Option<&str>,
+) -> Result<Option<String>, BlokError> {
     let services = local_services(project_dir);
     if services.is_empty() {
         return Ok(None);
@@ -106,7 +109,7 @@ pub async fn check_services(project_dir: &Path) -> Result<Option<String>, BlokEr
     let mut out = String::new();
     let mut failed = Vec::new();
     for service in &services {
-        let result = Box::pin(check_one(&service.dir, &names)).await;
+        let result = Box::pin(check_one(&service.dir, &names, db)).await;
         match result {
             Ok(note) => {
                 let _ = writeln!(out, "[{}] {}", service.name, note.trim_end());
@@ -121,7 +124,7 @@ pub async fn check_services(project_dir: &Path) -> Result<Option<String>, BlokEr
     Ok(Some(out))
 }
 
-async fn check_one(dir: &Path, siblings: &[String]) -> Result<String, BlokError> {
+async fn check_one(dir: &Path, siblings: &[String], db: Option<&str>) -> Result<String, BlokError> {
     let project = BlokProjectConfig::load(dir)?;
     let mut known: Vec<String> = siblings.to_vec();
     known.extend(project.services.keys().cloned());
@@ -130,7 +133,7 @@ async fn check_one(dir: &Path, siblings: &[String]) -> Result<String, BlokError>
     if !unknown.is_empty() {
         return Err(services_error(&unknown));
     }
-    crate::commands::workflow::cmd_check(dir).await
+    crate::commands::workflow::cmd_check_with(dir, db).await
 }
 
 /// The port each service runs on in `blokctl dev`: its own `port`, else the next one from

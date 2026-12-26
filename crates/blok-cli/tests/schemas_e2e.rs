@@ -426,3 +426,44 @@ fn the_edge_schemas_accept_the_documented_files_and_refuse_a_misspelled_key() {
     bad["edge"]["domain"] = json!(["x"]);
     assert_ne!(check(&blok_json_v1(), &bad).len(), 0);
 }
+
+/// BLOK-413: `ratelimit` for `rateLimit` loaded as if it were not there, and the route had no limit.
+#[tokio::test]
+async fn check_refuses_a_misspelled_key_and_names_the_right_one() {
+    let base = std::env::temp_dir().join(format!(
+        "blok-unknown-keys-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&base).unwrap();
+    run(&["init", "app"], &base).await;
+    let app = base.join("app");
+    let folder = app.join("workflows/v1/typo");
+    std::fs::create_dir_all(&folder).unwrap();
+    let typo = |trigger_key: &str, step_key: &str| {
+        let mut wf = json!({
+            "name": "typo", "description": "A typo.",
+            "trigger": { "http": { "method": "GET", "path": "/typo" } },
+            "steps": [{ "name": "now", "node": "time/now@1" }]
+        });
+        wf["trigger"]["http"][trigger_key] = json!({ "limit": 1, "per": "1h" });
+        wf["steps"][0][step_key] = json!(2);
+        std::fs::write(folder.join("typo.json"), wf.to_string()).unwrap();
+    };
+    typo("ratelimit", "retires");
+    let probe = FakeBinaryProbe::new(HostOs::MacOs).with_binary("node", "22.0.0");
+    let check = || execute_cli(Cli::parse_from(["blokctl", "check"]), &app, &probe);
+    let err = check().await.unwrap_err();
+    assert_eq!(err.code.as_str(), "unknown_workflow_key");
+    for said in [
+        "typo.json",
+        "trigger.http has no key \"ratelimit\". Did you mean \"rateLimit\"?",
+        "steps[0] has no key \"retires\". Did you mean \"retries\"?",
+    ] {
+        assert!(err.message.contains(said), "{said}: {}", err.message);
+    }
+    typo("rateLimit", "retries");
+    check().await.unwrap();
+}

@@ -488,6 +488,10 @@ pub struct UpgradeArgs {
     /// Catalog folder or git URL for the connectors (default: `BLOK_CATALOG`, else the official one).
     #[arg(long)]
     pub catalog: Option<String>,
+    /// The Postgres server the check describes `queries/*.sql` on, as `blokctl check --db`: for
+    /// an app whose migrations or queries run only on Postgres.
+    #[arg(long, value_name = "POSTGRES_URL")]
+    pub db: Option<String>,
 }
 
 impl From<UpgradeArgs> for UpgradeOptions {
@@ -499,6 +503,7 @@ impl From<UpgradeArgs> for UpgradeOptions {
             from: a.from,
             skip_connectors: a.skip_connectors,
             catalog: a.catalog,
+            db: a.db,
         }
     }
 }
