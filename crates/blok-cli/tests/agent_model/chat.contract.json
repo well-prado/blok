@@ -1,0 +1,103 @@
+{
+  "id": "openai/chat@1",
+  "implements": "llm/chat@1",
+  "description": "A scripted model: replies in the order of the turns.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "model": {
+        "type": "string"
+      },
+      "system": {
+        "type": "string"
+      },
+      "messages": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        }
+      },
+      "maxTokens": {
+        "type": "integer"
+      },
+      "tools": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        }
+      }
+    },
+    "required": [
+      "model",
+      "messages"
+    ],
+    "additionalProperties": true
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "text": {
+        "type": "string"
+      },
+      "toolCalls": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "input": {}
+          },
+          "required": [
+            "id",
+            "name",
+            "input"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "stopReason": {
+        "type": "string"
+      },
+      "usage": {
+        "type": "object",
+        "properties": {
+          "input": {
+            "type": "integer"
+          },
+          "output": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "input",
+          "output"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "required": [
+      "text",
+      "stopReason",
+      "usage"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "invalid_input",
+    "rate_limited"
+  ],
+  "retryable": [
+    "rate_limited"
+  ],
+  "reuse": {
+    "checked": [
+      "catalog: openai"
+    ],
+    "why": "A model that costs nothing, for tests."
+  }
+}

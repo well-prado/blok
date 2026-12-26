@@ -1,7 +1,7 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
   "name": "agents/conversation",
-  "description": "What the signed-in person and an agent said, after `?after=<seq>`. While the agent is answering and there is nothing new, the request waits for it (25 seconds at most); `waiting` lists the tools a person has not decided on.",
+  "description": "What the signed-in person and an agent said, after `?after=<seq>`. While the agent is answering and there is nothing new, the request waits for it (25 seconds at most); `outcome` and `reason` say how the last answer ended, `waiting` lists the tools a person has not decided on.",
   "version": "1.0.0",
   "trigger": {
     "http": {
@@ -70,6 +70,8 @@
     "id": "${found.rows.0.id}",
     "agent": "${found.rows.0.agent}",
     "status": "${found.rows.0.status}",
+    "outcome": "${found.rows.0.outcome}",
+    "reason": "${found.rows.0.reason}",
     "messages": "${said.rows}",
     "waiting": "${undecided.rows}"
   },
