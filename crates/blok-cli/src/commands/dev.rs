@@ -378,6 +378,10 @@ impl ServerParts {
             .metadata_store(Arc::clone(&self.stores.metadata))
             .journal(Arc::clone(&self.stores.journal))
             .dispatch_store(Arc::clone(&self.stores.dispatch))
+            .streams(blok_server::studio_api::v1::streams::Streams {
+                db: Arc::clone(&self.stores.sql) as Arc<dyn SqlGateway>,
+                tier: Arc::new(|| super::stream::segments().map(|t| Arc::new(t) as _)),
+            })
             .http_idempotency(Arc::clone(&self.stores.sql) as Arc<dyn blok_http::IdempotencyKeys>)
             .realtime_hub(Arc::clone(&self.realtime_hub));
         builder = builder

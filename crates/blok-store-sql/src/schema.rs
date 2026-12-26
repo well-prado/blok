@@ -440,6 +440,15 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
         ],
         postgres: &[],
     },
+    // BLOK-496: how many times a stream's group was moved back, so its records run anew.
+    Migration {
+        version: 34,
+        name: "stream_replays",
+        statements: &[
+            "ALTER TABLE blok_stream_offsets ADD COLUMN replays BIGINT NOT NULL DEFAULT 0",
+        ],
+        postgres: &[],
+    },
 ];
 
 /// Version 32 (BLOK-423, BLOK-435): who started a run, what it is about and its number among the

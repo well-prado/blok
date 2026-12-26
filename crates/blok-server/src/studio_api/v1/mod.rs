@@ -10,9 +10,12 @@ mod graph;
 mod links;
 mod live;
 mod nodes;
+mod queues;
 mod run;
 mod runs;
+mod schedules;
 mod steps;
+pub mod streams;
 
 use axum::extract::State;
 use axum::routing::{get, post};
@@ -35,6 +38,9 @@ pub fn router() -> Router<StudioState> {
         .route("/__blok/api/v1/runs/:id", get(run::get_run))
         .merge(connections::router())
         .merge(files::router())
+        .merge(queues::router())
+        .merge(streams::router())
+        .route("/__blok/api/v1/schedules", get(schedules::list))
         .route("/__blok/api/v1/workflows", get(graph::list))
         .route("/__blok/api/v1/workflows/*id", get(graph::get_workflow))
         .route("/__blok/api/v1/nodes", get(nodes::list))

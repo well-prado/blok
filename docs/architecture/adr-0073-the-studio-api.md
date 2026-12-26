@@ -130,3 +130,11 @@ together has to know the engine's step keys, and shows a waiting run as a failed
 - **The key is in `.blok/studio.secret.json`**, readable by its user only, new at each start. `blokctl` hands it to the page it opens; a page of another
   site or another user of the machine cannot write.
 - **`serve` writes nothing** (`read_only`, `can.edit: false`): a workflow gets to production through Git.
+
+## Addendum: queues, streams and schedules (BLOK-439)
+
+- **A move is planned, then done, by the same code.** `plan_move` finds the offset in each partition and counts the records between, in the database
+  and in the segment files; `apply_move` goes to those offsets. `blokctl stream reset` uses both, so the two never disagree.
+- **Moving a group asks for what retrying a dead letter asks for**: the `blok:studio` token under `serve`.
+- **A schedule is late when the database says so.** The mark each cron leaves (`blok.cron`) is behind its last time for over a minute. The server does
+  not guess from its own flags, since the workers may be another process.

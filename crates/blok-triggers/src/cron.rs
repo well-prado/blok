@@ -10,11 +10,13 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use blok_domain::{BlokError, Schedule, next_run, parse_schedule, parse_time_zone};
+use blok_domain::{
+    BlokError, ClockChange, Schedule, next_run, parse_schedule, parse_time_zone, previous_run,
+};
 use blok_engine::{
     CallOptions, Clock, ConcurrencyLeaseStore, Engine, MetadataRecord, StudioMetadataStore, freeze,
 };
-use chrono::{DateTime, TimeZone, Utc};
+use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
 use chrono_tz::Tz;
 use serde_json::{Value, json};
 
@@ -48,6 +50,39 @@ impl CronJob {
             body: body.unwrap_or_else(|| json!({})),
             lease_ms,
         })
+    }
+
+    /// The id of the run its tick at `fire_ms` starts.
+    pub fn run_id(workflow_id: &str, fire_ms: u64) -> String {
+        format!("cron:{workflow_id}:{fire_ms}")
+    }
+
+    /// The first `count` times it fires after `after_ms`; fewer when the schedule names no more.
+    pub fn next_runs(&self, after_ms: u64, count: usize) -> Vec<u64> {
+        let mut at = ms_to_utc(after_ms);
+        let mut runs = Vec::new();
+        while runs.len() < count
+            && let Ok(next) = next_run(&self.schedule, at, self.timezone.name())
+            && let Ok(ms) = u64::try_from(next.timestamp_millis())
+        {
+            runs.push(ms);
+            at = next;
+        }
+        runs
+    }
+
+    /// The last time it was to fire, at `now_ms` or before.
+    pub fn last_due(&self, now_ms: u64) -> Option<u64> {
+        let before = ms_to_utc(now_ms.saturating_add(1));
+        let zone = self.timezone.name();
+        let due = previous_run(&self.schedule, before, zone, ClockChange::Wall).ok()?;
+        u64::try_from(due.timestamp_millis()).ok()
+    }
+
+    /// A time on the schedule's own clock, in RFC 3339.
+    pub fn local_time(&self, at_ms: u64) -> String {
+        let local = ms_to_utc(at_ms).with_timezone(&self.timezone);
+        local.to_rfc3339_opts(SecondsFormat::Secs, true)
     }
 }
 
@@ -203,7 +238,7 @@ impl CronScheduler {
             }
         });
         let opts = CallOptions {
-            run_id: Some(format!("cron:{}:{fire_ms}", job.workflow_id)),
+            run_id: Some(CronJob::run_id(&job.workflow_id, fire_ms)),
             started_by: Some("cron"),
             ..CallOptions::default()
         };

@@ -91,6 +91,8 @@ pub struct StudioState {
     pub journal: Option<Arc<dyn RunJournal>>,
     /// The app's queues (`/__blok/api/queues*`); none answers 501.
     pub dispatch_store: Option<Arc<dyn DispatchStore>>,
+    /// The app's streams (`/__blok/api/v1/streams*`); none answers 501.
+    pub streams: Option<v1::streams::Streams>,
     pub runtime_manager: Arc<RuntimeManager>,
     pub project_runtimes: Arc<ProjectRuntimeConfig>,
     pub binary_probe: Arc<dyn HostBinaryProbe>,

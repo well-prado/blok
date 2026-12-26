@@ -244,3 +244,22 @@ Only `blokctl dev` writes, and only for who has its key: each start makes a new 
   started keep the workflow they started with, under its old name.
 - **A delete is refused with `in_use`** while others call it, unless you send `"force": true`. The files go to `.blok/studio/trash/`.
 - Only JSON workflows are written. Check a draft with `POST /check` before you save it: `dev` keeps the last app that loaded.
+
+## Queues, streams and schedules
+
+| Route | What it answers |
+|---|---|
+| `GET /queues`, `GET /queues/<queue>/dead`, `POST /queues/<queue>/retry` | Each queue, its dead letters, and putting them back (`{ "ids": [..] }` or `{ "all": true }`). |
+| `GET /dead-letters` | The newest dead letters of every queue: the `payload`, the `error` and the `runId` its tries made. |
+| `GET /streams` | Each stream with its `groups`: the workflow that reads it, its `lag`, and per partition the offset, the worker and the failing record's error. |
+| `GET /streams/<stream>/records` | The newest records. With `?partition=0&from=120`, the ones from that offset on. |
+| `POST /streams/<stream>/groups/<group>/move` | Puts a group somewhere else: `{ "to": "earliest" }`, `"latest"`, `{ "offset": 12 }` or `{ "time": "2026-03-02T15:00:00Z" }`, with an optional `partition`. |
+| `GET /schedules?next=5` | Each workflow with a cron: its `next` times, its `lastRun`, and `late` when a time passed and no worker started it. |
+
+- **Send a move with `"dryRun": true` first.** It answers how many records run `again` and how many it `skips`, and moves nothing. Without it the
+  answer is the same and the group is moved. A record in flight may still finish.
+- **An offset past the end is refused** (`offset_past_the_end`): the group would skip records nobody wrote yet.
+- With segment files (`BLOK_STREAM_SEGMENTS_DIR`), a number may be a little above the truth, since it counts offsets there.
+- **`started: false`** in a schedule means that no worker of this database looked at it yet. Run `serve --workers` or `dev --workers`.
+- **Moved back, a record runs as a new run**, so what its workflow writes or sends happens again.
+- Values pass the same redactor as a run's.

@@ -70,6 +70,9 @@ Workflows brought from n8n, runs found by what they are about, what AI costs wit
 - **Studio's API writes workflows under `blokctl dev` (BLOK-442).** A changed field changes only that field in the file; drafts wait beside it; two
   windows never undo each other; a moved workflow takes its test, its drawing and its callers along. Writing needs the key each start of `dev`
   makes, and a server writes nothing.
+- **Studio's API has the queues, streams and schedules of the app (BLOK-439).** `GET /__blok/api/v1/streams` with each group's lag and failure,
+  its records, and `POST .../groups/<group>/move`, which says how many records run again before it moves anything; `/schedules` with the next times
+  of each cron, one that is late and the last run; `/dead-letters` of every queue. `blokctl stream reset` says those numbers too.
 
 ### Fixed
 
@@ -96,6 +99,10 @@ Workflows brought from n8n, runs found by what they are about, what AI costs wit
 - **Studio's API writes workflows under `blokctl dev` (BLOK-442).** A changed field changes only that field in the file; drafts wait beside it; two
   windows never undo each other; a moved workflow takes its test, its drawing and its callers along. Writing needs the key each start of `dev`
   makes, and a server writes nothing.
+- **A stream's group moved back runs its records again (BLOK-496).** After `blokctl stream reset --earliest`, a workflow that writes or sends
+  something passed the records by without doing it: each one found its old run, already finished. They are new runs now. Host migration 34.
+- **`blokctl stream ls` counts the records in segment files in a group's lag (BLOK-494).** With `BLOK_STREAM_SEGMENTS_DIR`, a group far behind
+  looked nearly up to date. `stream reset` also refuses an offset past the end, which would skip records nobody wrote yet.
 
 ## [3.0.0-beta.41] — 2026-12-26
 
