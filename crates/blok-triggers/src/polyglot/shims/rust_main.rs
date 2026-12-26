@@ -84,6 +84,78 @@ pub mod blok {
         }
     }
 
+    /// A line of the log, with the run, the step and the trace filled by the host (ADR 0072):
+    /// `log().info("charged", json!({ "cents": 990 }))`; `()` or `Value::Null` for no fields. On the
+    /// handler's own thread, as `sql`.
+    pub fn log() -> Log {
+        Log
+    }
+
+    /// The app's own metrics, summed on the host (ADR 0072):
+    /// `metrics().count("orders_paid", 1, json!({ "plan": "pro" }))`. A time is in milliseconds.
+    pub fn metrics() -> Metrics {
+        Metrics
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    pub struct Log;
+
+    impl Log {
+        pub fn debug(self, message: impl std::fmt::Display, fields: impl Into<Value>) {
+            self.say("debug", &message.to_string(), fields.into());
+        }
+
+        pub fn info(self, message: impl std::fmt::Display, fields: impl Into<Value>) {
+            self.say("info", &message.to_string(), fields.into());
+        }
+
+        pub fn warn(self, message: impl std::fmt::Display, fields: impl Into<Value>) {
+            self.say("warn", &message.to_string(), fields.into());
+        }
+
+        pub fn error(self, message: impl std::fmt::Display, fields: impl Into<Value>) {
+            self.say("error", &message.to_string(), fields.into());
+        }
+
+        fn say(self, level: &str, message: &str, fields: Value) {
+            tell(json!({ "call": "log", "level": level, "message": message, "fields": fields }));
+        }
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    pub struct Metrics;
+
+    impl Metrics {
+        /// Adds `value` to a counter.
+        pub fn count(self, name: &str, value: impl Into<f64>, labels: impl Into<Value>) {
+            self.give("count", name, value.into(), labels.into());
+        }
+
+        /// Sets the value a gauge has now.
+        pub fn gauge(self, name: &str, value: impl Into<f64>, labels: impl Into<Value>) {
+            self.give("gauge", name, value.into(), labels.into());
+        }
+
+        /// Puts a time, in milliseconds, in a histogram.
+        pub fn time(self, name: &str, value: impl Into<f64>, labels: impl Into<Value>) {
+            self.give("time", name, value.into(), labels.into());
+        }
+
+        fn give(self, kind: &str, name: &str, value: f64, labels: Value) {
+            tell(json!({ "call": "metric", "kind": kind, "name": name, "value": value, "labels": labels }));
+        }
+    }
+
+    /// A frame no reply answers.
+    fn tell(mut line: Value) {
+        if let Some(id) = crate::REQUEST.with(std::cell::Cell::get) {
+            line["id"] = json!(id);
+        }
+        if let Ok(frame) = serde_json::to_vec(&line) {
+            let _ = crate::write_frame(&[&frame]);
+        }
+    }
+
     /// `ctx.sql` (ADR 0020): a call frame out, the reply with this request's id in (ADR 0025).
     /// `sql("SELECT ... $1", json!([v]))` returns `{"rows", "rowsAffected"}`;
     /// `sql(json!([{"sql": ..., "params": [...]}, ...]), Value::Null)` runs them in one transaction.

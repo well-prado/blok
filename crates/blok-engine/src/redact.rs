@@ -18,6 +18,7 @@ use serde_json::Value;
 
 use crate::forget::holds_placeholder;
 use crate::ports::Logger;
+use crate::telling::NodeLine;
 
 /// Value persisted in place of a redacted credential.
 pub const REDACTED: &str = "[REDACTED]";
@@ -152,6 +153,9 @@ impl Redactor {
         let Ok(mut json) = serde_json::from_str::<Value>(&message[start..]) else {
             return Cow::Borrowed(message);
         };
+        if !self.finds(&json) {
+            return Cow::Borrowed(message);
+        }
         self.redact(&mut json);
         Cow::Owned(format!("{}{json}", &message[..start]))
     }
@@ -192,6 +196,20 @@ impl Logger for RedactingLogger {
 
     fn error(&self, message: &str) {
         self.inner.error(&self.redactor.message(message));
+    }
+
+    fn line(&self, mut line: NodeLine) -> Option<NodeLine> {
+        if let Cow::Owned(message) = self.redactor.message(&line.message) {
+            line.message = message;
+        }
+        for (key, value) in &mut line.fields {
+            if !self.redactor.hides(key) {
+                self.redactor.redact(value);
+            } else if !value.is_null() {
+                *value = Value::String(REDACTED.to_owned());
+            }
+        }
+        self.inner.line(line)
     }
 }
 

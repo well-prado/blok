@@ -1,9 +1,11 @@
 //! The bootstraps the JavaScript and Python workers run (ADR 0019).
 
 pub(super) const JS_WORKER_SCRIPT: &str = r#"
+import { AsyncLocalStorage } from "node:async_hooks";
 import { writeSync } from "node:fs";
 import readline from "node:readline";
 import { pathToFileURL } from "node:url";
+import { format, inspect } from "node:util";
 
 // An error no request caught leaves the worker in an unknown state: it dies, so the host fails the
 // requests in flight with worker_lost and starts a fresh one (Bun would otherwise keep running).
@@ -16,10 +18,69 @@ process.on("unhandledRejection", die);
 
 const protoWrite = process.stdout.write.bind(process.stdout);
 const frame = (obj) => protoWrite("\x1e" + JSON.stringify(obj) + "\n");
-process.stdout.write = process.stderr.write.bind(process.stderr);
-console.log = (...args) => process.stderr.write(args.join(" ") + "\n");
+// What a handler says (ADR 0072): ctx.log, ctx.metrics and what it prints leave as frames no reply
+// answers, with the id of the request that said it, so the host knows the run of each line.
+const saying = new AsyncLocalStorage();
+const jsonable = (_, value) => {
+  if (value instanceof Error) return { ...value, message: value.message, stack: value.stack };
+  return typeof value === "bigint" ? value.toString() : value;
+};
+const fieldsOf = (fields) => {
+  if (fields === undefined || fields === null) return undefined;
+  const all = fields instanceof Error ? { error: fields } : typeof fields === "object" && !Array.isArray(fields) ? fields : { value: fields };
+  try {
+    return JSON.parse(JSON.stringify(all, jsonable));
+  } catch {
+    return { fields: inspect(all) };
+  }
+};
+// Half a character (a text cut inside an emoji) is no JSON for the host.
+const tell = (obj) =>
+  protoWrite("\x1e" + JSON.stringify(obj).replace(/\\ud[89a-f][0-9a-f]{2}/g, "\\ufffd") + "\n");
+const say = (id, level, message, fields, printed) => {
+  const text = typeof message === "string" ? message : format(message);
+  tell({ call: "log", id, level, message: text.slice(0, 65536), fields: fieldsOf(fields), printed });
+};
+const logFor = (id) => {
+  const at = (level) => (message, fields) => say(id, level, message, fields);
+  return { debug: at("debug"), info: at("info"), warn: at("warn"), error: at("error") };
+};
+const metricsFor = (id) => {
+  const measure = (kind) => (name, value, labels) =>
+    tell({ call: "metric", id, kind, name: String(name), value: Number(value ?? (kind === "count" ? 1 : NaN)), labels: fieldsOf(labels) });
+  return { count: measure("count"), gauge: measure("gauge"), time: measure("time") };
+};
+
+const stderrWrite = process.stderr.write.bind(process.stderr);
+// Text written with no line end waits for the rest of its line, or for the end of its request.
+const flushPrint = (request) => {
+  const text = request.printed;
+  request.printed = "";
+  if (text) say(request.id, "info", text, undefined, true);
+};
+const print = (chunk, encoding, done) => {
+  const request = saying.getStore();
+  if (!request) return stderrWrite(chunk, encoding, done);
+  request.printed += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString();
+  if (request.printed.endsWith("\n") || request.printed.length > 65536) {
+    request.printed = request.printed.replace(/\n$/, "");
+    flushPrint(request);
+  }
+  (typeof encoding === "function" ? encoding : done)?.();
+  return true;
+};
+process.stdout.write = print;
+process.stderr.write = print;
+const printAt = (level) => (...args) => {
+  const request = saying.getStore();
+  if (request) say(request.id, level, format(...args), undefined, true);
+  else stderrWrite(format(...args) + "\n");
+};
+console.log = printAt("info");
 console.info = console.log;
-console.debug = console.log;
+console.debug = printAt("debug");
+console.warn = printAt("warn");
+console.error = printAt("error");
 // What the handler said about its error (`err.details`), when it is an object JSON can hold.
 const detailsOf = (err) => {
   try {
@@ -74,7 +135,7 @@ function callsFor(id) {
   return { sql, kv, deliver, write, settled: () => pending };
 }
 
-async function handle(req) {
+async function handle(req, request) {
   const { sql, kv, deliver, write, settled } = callsFor(req.id);
   try {
     let mod = cache.get(req.module);
@@ -87,11 +148,21 @@ async function handle(req) {
       frame({ id: req.id, ok: false, code: "invalid_handler", message: `Module ${req.module} must export a default or execute(input, ctx) function.` });
       return;
     }
-    const output = await fn(req.input, { ...req.ctx, sql, kv, deliver, write: req.ctx.write ? write : undefined });
+    const output = await fn(req.input, {
+      ...req.ctx,
+      sql,
+      kv,
+      deliver,
+      write: req.ctx.write ? write : undefined,
+      log: logFor(req.id),
+      metrics: metricsFor(req.id),
+    });
     await settled();
+    flushPrint(request);
     frame({ id: req.id, ok: true, output: output ?? {} });
   } catch (err) {
     await settled();
+    flushPrint(request);
     const code = typeof err?.code === "string" && err.code ? err.code : "node_runtime_error";
     const message = err instanceof Error ? err.message : String(err);
     // A 429's Retry-After, set by the handler on the error it throws: the run waits that long.
@@ -116,20 +187,113 @@ for await (const line of rl) {
     resolve?.(msg);
     continue;
   }
-  handle(msg);
+  const request = { id: msg.id, printed: "" };
+  saying.run(request, handle, msg, request);
 }
 "#;
 
 pub(super) const PYTHON_WORKER_SCRIPT: &str = r#"
-import importlib.util, json, sys
+import contextvars, importlib.util, json, sys, threading
 
 proto_out = sys.stdout
-sys.stdout = sys.stderr
 cache = {}
+# A thread the handler started may log while the handler's own answers go out.
+proto_lock = threading.RLock()
 
 def frame(obj):
-    proto_out.write("\x1e" + json.dumps(obj) + "\n")
-    proto_out.flush()
+    text = "\x1e" + json.dumps(obj) + "\n"
+    with proto_lock:
+        proto_out.write(text)
+        proto_out.flush()
+
+# What a handler says (ADR 0072): ctx["log"], ctx["metrics"] and what it prints leave as frames no
+# reply answers, with the id of the request that said it, so the host knows the run of each line.
+saying = contextvars.ContextVar("blok_request", default=None)
+
+def fields_of(fields):
+    if fields is None:
+        return None
+    if not isinstance(fields, dict):
+        fields = {"error" if isinstance(fields, BaseException) else "value": fields}
+    try:
+        return json.loads(json.dumps(fields, default=str, allow_nan=False))
+    except Exception:
+        return {"fields": repr(fields)}
+
+def say(request, level, message, fields=None, printed=False):
+    line = {"call": "log", "id": request, "level": level, "message": str(message)[:65536].encode("utf-8", "replace").decode()}
+    fields = fields_of(fields)
+    if fields:
+        line["fields"] = fields
+    if printed:
+        line["printed"] = True
+    frame(line)
+
+# ctx["log"].info("charged", {"cents": 990}) or ctx["log"].info("charged", cents=990)
+class Log:
+    def __init__(self, request):
+        self._request = request
+    def debug(self, message, fields=None, **more):
+        say(self._request, "debug", message, joined(fields, more))
+    def info(self, message, fields=None, **more):
+        say(self._request, "info", message, joined(fields, more))
+    def warn(self, message, fields=None, **more):
+        say(self._request, "warn", message, joined(fields, more))
+    def error(self, message, fields=None, **more):
+        say(self._request, "error", message, joined(fields, more))
+    warning = warn
+
+def joined(fields, more):
+    return {**(fields if isinstance(fields, dict) else {} if fields is None else {"value": fields}), **more} if more else fields
+
+class Metrics:
+    def __init__(self, request):
+        self._request = request
+    def _give(self, kind, name, value, labels):
+        try:
+            value = float(value)
+        except Exception:
+            value = None
+        if value is not None and value - value != 0:
+            value = None
+        frame({"call": "metric", "id": self._request, "kind": kind, "name": str(name), "value": value, "labels": fields_of(labels)})
+    def count(self, name, value=1, labels=None):
+        self._give("count", name, value, labels)
+    def gauge(self, name, value, labels=None):
+        self._give("gauge", name, value, labels)
+    def time(self, name, value, labels=None):
+        self._give("time", name, value, labels)
+
+# sys.stdout and sys.stderr of the handlers: a line printed while a request runs is one of its lines.
+class Printed:
+    def __init__(self, stream):
+        self._stream = stream
+        self._text = ""
+    def write(self, text):
+        if saying.get() is None:
+            return self._stream.write(text)
+        with proto_lock:
+            self._text += text
+            if self._text.endswith("\n") or len(self._text) > 65536:
+                self.end()
+        return len(text)
+    def end(self):
+        text, self._text = self._text, ""
+        text = text[:-1] if text.endswith("\n") else text
+        if text:
+            say(saying.get(), "info", text, printed=True)
+    def writelines(self, lines):
+        for line in lines:
+            self.write(line)
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+printed_out, printed_err = Printed(sys.stderr), Printed(sys.stderr)
+sys.stdout, sys.stderr = printed_out, printed_err
+
+def end_prints():
+    printed_out.end()
+    printed_err.end()
 
 # What the handler said about its error (`err.details`), when it is a dict JSON can hold.
 def details_of(exc):
@@ -212,12 +376,15 @@ while True:
         continue
     try:
         req = json.loads(line)
+        request = req.get("id")
+        saying.set(request)
         mod = load_mod(req["module"])
         fn = getattr(mod, "execute", None) or getattr(mod, "run", None)
         if not callable(fn):
             frame({"ok": False, "code": "invalid_handler", "message": f"Module {req['module']} must define execute(input, ctx)."})
             continue
-        out = fn(req["input"], {**req["ctx"], "sql": sql, "kv": kv, "deliver": deliver, "write": write if req["ctx"].get("write") else None})
+        out = fn(req["input"], {**req["ctx"], "sql": sql, "kv": kv, "deliver": deliver, "write": write if req["ctx"].get("write") else None, "log": Log(request), "metrics": Metrics(request)})
+        end_prints()
         frame({"ok": True, "output": out if out is not None else {}})
     except Exception as exc:
         code = getattr(exc, "code", None)
@@ -230,5 +397,9 @@ while True:
         details = details_of(exc)
         if details is not None:
             failed["details"] = details
+        end_prints()
         frame(failed)
+    finally:
+        end_prints()
+        saying.set(None)
 "#;

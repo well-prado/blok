@@ -39,6 +39,20 @@ export interface Kv {
   /** Sends to the realtime subscribers of `channel` (`/ws/<channel>`, `/sse/<channel>`) on every replica; answers how many on this one. */
   publish(channel: string, payload?: unknown): Promise<number>;
 }
+/** One line of the log: the host adds the run, the step, the workflow and the trace (ADR 0072). Fields named in blok.json `redact` are hidden. */
+export interface Log {
+  debug(message: string, fields?: object): void;
+  info(message: string, fields?: object): void;
+  warn(message: string, fields?: object): void;
+  error(message: string, fields?: object): void;
+}
+/** Metrics of the app, summed on the host and served on `/metrics` (ADR 0072): lowercase names with `_`, labels of few values (never an id). A step tried again counts again. */
+export interface Metrics {
+  count(name: string, value?: number, labels?: Record<string, string | number | boolean>): void;
+  gauge(name: string, value: number, labels?: Record<string, string | number | boolean>): void;
+  /** A time in milliseconds, in a histogram. */
+  time(name: string, value: number, labels?: Record<string, string | number | boolean>): void;
+}
 export interface Ctx<Connections = Record<string, Record<string, string>>> {
   /** `<runId>:<step path>`, the same on every retry and replay of this step: the idempotency key of an outside effect. Null outside a run. */
   stepKey: string | null;
@@ -54,6 +68,8 @@ export interface Ctx<Connections = Record<string, Record<string, string>>> {
   connections: Connections;
   sql: Sql;
   kv: Kv;
+  log: Log;
+  metrics: Metrics;
   /** Sends a piece of the answer to the caller while the node still works, for a contract with `writes` (ADR 0071). There only while a caller listens: test for it (`await ctx.write?.({ text })`), and return the whole output either way. */
   write?(chunk: unknown): Promise<void>;
   /** Only for a node with `effects: ["stream.source"]` that a `stream` trigger names as its source: stores the messages in the stream, with the cursor past them, and answers how many were new. Acknowledge them to the broker only after it. */

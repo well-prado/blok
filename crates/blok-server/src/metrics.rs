@@ -17,10 +17,15 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use blok_domain::{BlokError, CODE_WORKFLOW_SUSPENDED, Span, UnitKind};
 use blok_engine::{
-    BlockJournal, DURATION_BOUNDS_MS, Fence, SpanSink, SqlGateway, SqlResult, SqlStatement,
-    SqlTransaction, duration_bucket,
+    BlockJournal, DURATION_BOUNDS_MS, Fence, Measure, SpanSink, SqlGateway, SqlResult,
+    SqlStatement, SqlTransaction, duration_bucket,
 };
 use futures::future::BoxFuture;
+
+use node::NodeMetrics;
+pub use node::is_metric_name;
+
+mod node;
 
 /// Most label sets one family keeps; past it new ones are counted under `__other__`, so a step key
 /// built from data cannot grow the registry without bound.
@@ -68,6 +73,8 @@ struct MetricsState {
     declared_errors: BTreeSet<Key<2>>,
     /// op (`run` | `read`), status.
     sql_ms: BTreeMap<Key<2>, Histogram>,
+    /// What the app's nodes gave (`ctx.metrics`).
+    nodes: NodeMetrics,
 }
 
 /// The entry for `key`, or for the `__other__` key once the family holds `MAX_SERIES` sets.
@@ -154,7 +161,13 @@ impl PrometheusMetricsRegistry {
         write_guards(&mut out, svc);
         let state = lock(&self.state);
         write_state(&mut out, svc, &state);
+        state.nodes.write(&mut out, svc);
         out
+    }
+
+    /// Keeps `names` for the app's gauges a collector renders: no node may measure under them.
+    pub fn reserve<'a>(&self, names: impl IntoIterator<Item = &'a str>) {
+        lock(&self.state).nodes.taken = names.into_iter().map(str::to_owned).collect();
     }
 
     /// Exports each `(node, code)` a contract declares at 0 from boot. A series born at its first
@@ -224,6 +237,10 @@ impl SpanSink for PrometheusMetricsRegistry {
                 *slot(&mut state.node_errors, [span.id, code]) += 1;
             }
         }
+    }
+
+    fn measure(&self, measure: Measure) -> Option<String> {
+        lock(&self.state).nodes.add(measure)
     }
 }
 
@@ -363,17 +380,21 @@ fn write_histogram<const N: usize>(
     let _ = write!(out, "# HELP {name} {help}\n# TYPE {name} histogram\n");
     for (values, hist) in map {
         let labels = render_labels(svc, &zip_labels(&names, values));
-        let mut cumulative = 0_u64;
-        for (bound, count) in DURATION_BOUNDS_MS.iter().zip(hist.buckets) {
-            cumulative += count;
-            let _ = writeln!(out, "{name}_bucket{{{labels},le=\"{bound}\"}} {cumulative}");
-        }
-        let _ = write!(
-            out,
-            "{name}_bucket{{{labels},le=\"+Inf\"}} {}\n{name}_sum{{{labels}}} {:.3}\n{name}_count{{{labels}}} {}\n",
-            hist.count, hist.sum_ms, hist.count
-        );
+        write_histogram_series(out, name, &labels, hist);
     }
+}
+
+fn write_histogram_series(out: &mut String, name: &str, labels: &str, hist: &Histogram) {
+    let mut cumulative = 0_u64;
+    for (bound, count) in DURATION_BOUNDS_MS.iter().zip(hist.buckets) {
+        cumulative += count;
+        let _ = writeln!(out, "{name}_bucket{{{labels},le=\"{bound}\"}} {cumulative}");
+    }
+    let _ = write!(
+        out,
+        "{name}_bucket{{{labels},le=\"+Inf\"}} {}\n{name}_sum{{{labels}}} {:.3}\n{name}_count{{{labels}}} {}\n",
+        hist.count, hist.sum_ms, hist.count
+    );
 }
 
 fn zip_labels<'a, const N: usize>(
@@ -555,6 +576,11 @@ impl SpanSink for CompositeSpanSink {
         for sink in &self.sinks {
             sink.record(span.clone());
         }
+    }
+
+    fn measure(&self, measure: Measure) -> Option<String> {
+        let told = self.sinks.iter().map(|sink| sink.measure(measure.clone()));
+        told.fold(None, Option::or)
     }
 }
 

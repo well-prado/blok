@@ -18,8 +18,16 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   Above the trace budget the rows of `blok_trace_runs` are mostly slow and failed runs, so a p95 taken from them was too high.
   The query is in the observability guide.
 
+- **`ctx.log` in every handler language (BLOK-407).** `ctx.log.info("paid", { cents: 990 })` writes a JSON line with the run, the step, the
+  workflow, the attempt and the trace filled by the host, and the fields named in `redact` hidden. In JavaScript, Python, Ruby, PHP and Dart
+  what a handler prints is such a line too. Each language's form is in the observability guide.
+- **`ctx.metrics` in every handler language (BLOK-408).** `count`, `gauge` and `time` feed metrics of the app, on `/metrics` and in the `blok`
+  backend. Past 2,000 label sets a metric's new ones are summed under `__other__`.
+
 ### Changed
 
+- **`console.log` of an object prints the object.** A JavaScript handler's `console.log({ a: 1 })` used to write `[object Object]`. Under `serve` a
+  line printed during a request is now JSON on stderr, with its text in `msg`; a log filter on the bare text must look there.
 - **`blokctl cloud deploy` refuses an app on a newer BLOK than the image it would run on (BLOK-400).** Before anything is sent, it names both
   versions and says to update `blokctl`. Such an app used to build and then not start.
 - **The counts of runs left out of the history reach the database 5 s after the runs (BLOK-406).** They used to wait for a later run.

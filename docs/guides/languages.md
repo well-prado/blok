@@ -217,6 +217,8 @@ blokctl test greet/name@1
   and Elixir workers take many requests at once, so module-level state in those
   handlers is shared between requests and must be safe to share. Python, Ruby,
   PHP, Swift and Dart take one request per process.
+- **Log with `ctx.log`, measure with `ctx.metrics`**: every language has both, and each line carries its run. The forms are in the
+  [observability guide](observability.md#log-and-measure-from-a-node).
 - **Standard library only, unless declared.** A handler imports its own folder
   and what the contract lists in `"uses"`; Go and Rust packages go through
   `blokctl deps add` and a lock in `locks/<lang>/`

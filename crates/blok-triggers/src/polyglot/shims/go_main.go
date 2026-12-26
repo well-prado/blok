@@ -124,6 +124,27 @@ func sqlFor(id *uint64) func(any, ...any) (any, error) {
 	}
 }
 
+// tellFor is what blok.Log and blok.Metrics write for one request (ADR 0072): a frame no reply answers.
+func tellFor(id *uint64) func(map[string]any) {
+	return func(line map[string]any) {
+		if id != nil {
+			line["id"] = *id
+		}
+		data, err := json.Marshal(line)
+		if err != nil {
+			// A field or a value JSON cannot hold: the line still goes, with the text of its fields.
+			line["fields"] = map[string]any{"fields": fmt.Sprintf("%+v", line["fields"])}
+			line["labels"], line["value"] = nil, nil
+			if data, err = json.Marshal(line); err != nil {
+				return
+			}
+		}
+		writeLock.Lock()
+		defer writeLock.Unlock()
+		_, _ = proto.Write(append(append([]byte{0x1e}, data...), '\n'))
+	}
+}
+
 func failure(code, message string) map[string]any {
 	return map[string]any{"ok": false, "code": code, "message": message}
 }
@@ -183,6 +204,7 @@ func handle(req line) map[string]any {
 		req.Ctx = map[string]any{}
 	}
 	req.Ctx["sql"] = sqlFor(req.ID)
+	req.Ctx["tell"] = tellFor(req.ID)
 	out, err := call(fn, req)
 	if err != nil {
 		return failed(err)

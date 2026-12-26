@@ -26,6 +26,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
 
 /**
  * Each request runs on its own thread (a virtual thread on Java 21+) and writes its id in every
@@ -110,12 +111,32 @@ public final class BlokWorker {
             if (id != null) fallback.put("id", id);
             encoded = Json.write(fallback);
         }
+        write(encoded);
+    }
+
+    private static void write(String encoded) {
         synchronized (PROTO) {
             PROTO.print('\u001e');
             PROTO.print(encoded);
             PROTO.print('\n');
             PROTO.flush();
         }
+    }
+
+    /** What {@code Blok.log} and {@code Blok.metrics} write for one request (ADR 0072): a frame no reply answers. */
+    private static Consumer<Map<String, Object>> tellFor(Long id) {
+        return line -> {
+            if (id != null) line.put("id", id);
+            String encoded;
+            try {
+                encoded = Json.write(line);
+            } catch (RuntimeException | StackOverflowError e) {
+                line.remove("labels");
+                line.put("fields", Map.of("fields", "not JSON-encodable: " + e));
+                encoded = Json.write(line);
+            }
+            write(encoded);
+        };
     }
 
     /**
@@ -200,6 +221,7 @@ public final class BlokWorker {
         Object input = req.get("input") instanceof Map ? req.get("input") : new LinkedHashMap<String, Object>();
         Map<String, Object> ctx = req.get("ctx") instanceof Map ? (Map<String, Object>) req.get("ctx") : new LinkedHashMap<>();
         ctx.put("sql", sqlFor(id));
+        ctx.put("tell", tellFor(id));
         try {
             Object out = handler.invoke(null, input, ctx);
             Map<String, Object> ok = new LinkedHashMap<>();
