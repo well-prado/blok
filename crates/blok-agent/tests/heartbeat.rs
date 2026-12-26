@@ -243,11 +243,20 @@ async fn heartbeat_sends_the_traffic_and_answers_with_kept_lines() {
     agent.heartbeat_once().await.unwrap();
 
     let inv = m.inventories.lock().unwrap();
-    assert!(inv[0].traffic.is_empty() && inv[1].traffic.is_empty());
-    let sums = inv[2].traffic.iter().fold((0, 0, 0), |(r, e, t), m| {
-        assert_eq!(m.app, "app_shop");
-        (r + m.requests, e + m.errors, t + m.time_ms)
-    });
+    assert_eq!(
+        inv[0].traffic.as_deref(),
+        Some(&[][..]),
+        "an edge that counts says so"
+    );
+    assert_eq!(inv[1].traffic.as_deref(), Some(&[][..]));
+    let sums = inv[2]
+        .traffic
+        .iter()
+        .flatten()
+        .fold((0, 0, 0), |(r, e, t), m| {
+            assert_eq!(m.app, "app_shop");
+            (r + m.requests, e + m.errors, t + m.time_ms)
+        });
     assert_eq!(sums, (30, 10, 300));
     assert_eq!(inv[2].logs.unwrap().days, 7);
     let posted = m.logs.lock().unwrap();

@@ -202,9 +202,9 @@ pub struct Inventory {
     #[serde(default)]
     pub jobs: Vec<JobStatus>,
     /// What this host's edge answered in the last minutes, per app. A minute is sent more than once:
-    /// the last one counts.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub traffic: Vec<AppTraffic>,
+    /// the last one counts. Absent: this host counts no requests (no edge, Caddy, or an edge not read yet).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub traffic: Option<Vec<AppTraffic>>,
     /// The log lines kept here; absent: this host keeps none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logs: Option<LogStoreStatus>,

@@ -98,15 +98,16 @@ impl Agent {
         self
     }
 
-    /// The last minutes of each app's requests. A reading the edge did not answer is made up by the next.
-    async fn traffic(&self) -> Vec<AppTraffic> {
+    /// The last minutes of each app's requests; `None` while no edge counts them. A reading the edge did
+    /// not answer is made up by the next.
+    async fn traffic(&self) -> Option<Vec<AppTraffic>> {
         let read = self.reconciler.host_traffic().await;
         let config = self.ledger.current();
         let mut traffic = self.traffic.lock().unwrap_or_else(PoisonError::into_inner);
         if let (Some(hosts), Some(config)) = (read, config) {
             traffic.read(chrono::Utc::now(), &hosts, &config.edge.routes);
         }
-        traffic.minutes()
+        traffic.counted().then(|| traffic.minutes())
     }
 
     /// Hands the config's builds and jobs on; what already runs is left alone.

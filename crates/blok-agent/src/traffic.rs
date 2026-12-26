@@ -83,6 +83,12 @@ impl Traffic {
             .retain(|(at, _), _| *at > minute - KEPT_MINUTES && *at <= minute);
     }
 
+    /// Whether an edge that counts was read since the agent started.
+    #[must_use]
+    pub fn counted(&self) -> bool {
+        self.last.is_some()
+    }
+
     /// The minutes to send, oldest first.
     pub fn minutes(&self) -> Vec<AppTraffic> {
         let line = |((minute, app), sums): (&(i64, String), &Sums)| {
