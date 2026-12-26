@@ -1,4 +1,4 @@
-# ADR 0077: An agent is a durable run, and a tool is a workflow
+# ADR 0078: An agent is a durable run, and a tool is a workflow
 
 - **Status:** Accepted
 - **Date:** 2026-12-26

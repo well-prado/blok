@@ -1,4 +1,4 @@
-//! blok.json `ai` (BLOK-424, ADR 0076): what each call to a model used is added up by day and by
+//! blok.json `ai` (BLOK-424, ADR 0077): what each call to a model used is added up by day and by
 //! run, tries included, at the price of its day; a spent limit stops the next call on every
 //! replica. On SQLite, and on Postgres when `BLOK_TEST_POSTGRES_URL` is set.
 #![allow(clippy::unwrap_used)]

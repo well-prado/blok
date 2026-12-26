@@ -1,4 +1,4 @@
-//! What AI models use and cost (BLOK-424, ADR 0076). Each call a model node makes adds its tokens
+//! What AI models use and cost (BLOK-424, ADR 0077). Each call a model node makes adds its tokens
 //! to the project database, by day, run, workflow, node, model and connection, with what they cost
 //! at the prices of blok.json `ai`. Before a call the limits its workflow spends from are read; one
 //! that is spent stops the call before anything is sent.

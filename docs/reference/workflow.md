@@ -14,6 +14,7 @@ A workflow: a trigger that starts it, the steps that run, and what it answers. E
 | --- | --- | --- | --- |
 | `$schema` | string |  | The schema this file follows, for editors: the published URL of this schema or a path to a copy (a workflow uses .blok/project-workflow.schema.json, which blokctl writes). BLOK ignores the value. |
 | `description` | string |  | What the workflow does: the OpenAPI description of an http route and the description of an MCP tool without its own. |
+| `input` | object |  | What a workflow without a trigger takes as its request.body, as a JSON Schema: the step that runs it is checked against it, and an agent that has the workflow as a tool shows it to the model. A JSON Schema: BLOK reads type, properties, required, items, enum, additionalProperties, anyOf, oneOf, allOf, description, default, format, pattern, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems and maxItems, and a $ref to a file under the project's schemas/ folder. |
 | `name` | string | yes | The workflow's name, shown in Studio, OpenAPI and run lists. |
 | `response` | [response](#response) |  | What an http route answers besides result: headers and cookies, an Inertia page, or where to send the browser. Values are ${} templates. |
 | `result` | any |  | What the run answers (the http body, the MCP result, a sub-workflow step's output): any JSON, its strings ${} templates. An http route may answer { "$http": { "status": 204 } } for no body, or { "$http": { "rawText": "..", "headers": { "Content-Type": "text/plain" } } } for a text (rawBase64 for bytes, body for JSON). Without a result the run answers the last step's output. |
@@ -146,6 +147,7 @@ A step: one call of a node, or of a workflow of the project.
 | `stream.id` | string |  | The event's id. |
 | `stream.if` | string |  | Sends only the pieces this holds for (${chunk.text} != null). |
 | `undo` | [entries](#entries) |  | Entries that undo the step's effect when a later step fails the run for good, last done first undone. |
+| `until` | string |  | With each: a loop that stops once this holds (${turn.done} == true). It is read after each item, with ${item} and, under the step's own name, what that item answered. Items run one at a time, and the next starts only when the one before it ended, whatever it waited for. |
 
 ## `transaction`
 

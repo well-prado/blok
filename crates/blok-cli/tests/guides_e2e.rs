@@ -55,6 +55,7 @@ const GUIDES: &[&str] = &[
     "stopping-runs",
     "time-limits",
     "running-again",
+    "ai-costs",
     "approvals",
     "agents",
     "studio-dashboards",
