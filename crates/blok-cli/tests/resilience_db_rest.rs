@@ -6,14 +6,15 @@
 
 mod resilience_common;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use blok_store_sql::SqlStore;
 use resilience_common::{Db, Pg, Replica, as_i64, client, enqueue_job, now_ms, post};
 use serde_json::{Value, json};
 
-const PORTS: [u16; 3] = [3197, 3198, 3199];
+const PORTS: [u16; 3] = [3187, 3188, 3189];
 /// `serve` looks whether it may rest after 30 s unused.
 const RESTS_WITHIN: Duration = Duration::from_secs(75);
 
@@ -22,7 +23,7 @@ const LOG_ALL: &str = "log_statement = 'all'\nlog_connections = on\nautovacuum =
      log_checkpoints = off\ncheckpoint_timeout = 1h";
 
 /// Waits until the server heard nothing for `still`; how long that took, `None` past `within`.
-/// Asks `/ready` all along, as a platform's probe does.
+/// Asks `/ready` and `/metrics` all along, as a platform's probes do.
 async fn silence(pg: &Pg, app: &Replica, still: Duration, within: Duration) -> Option<Duration> {
     let started = Instant::now();
     let (mut size, mut since) = (pg.log().len(), Instant::now());
@@ -33,12 +34,27 @@ async fn silence(pg: &Pg, app: &Replica, still: Duration, within: Duration) -> O
         tokio::time::sleep(Duration::from_millis(500)).await;
         let ready = reqwest::get(format!("{}/ready", app.base)).await.unwrap();
         assert_eq!(ready.status(), 200);
+        reqwest::get(format!("{}/metrics", app.base)).await.unwrap();
         let now = pg.log().len();
         if now != size {
             (size, since) = (now, Instant::now());
         }
     }
     Some(started.elapsed())
+}
+
+/// The app keeps its metrics and evaluates alert rules over them, which read the database too.
+fn with_alerts(dir: &Path) {
+    for args in [
+        "add block @blok/mail --db smtp",
+        "obs add metrics --backend blok",
+        "obs add alerting --backend blok --notify mail:oncall@example.com",
+        "connection add smtp --name mail --field host=127.0.0.1 --field port=1025",
+    ] {
+        let mut run = Command::new(resilience_common::blokctl_bin());
+        let out = run.args(args.split(' ')).current_dir(dir).output().unwrap();
+        assert!(out.status.success(), "blokctl {args}: {out:?}");
+    }
 }
 
 fn edit(path: &Path, change: impl Fn(&mut Value)) {
@@ -60,20 +76,15 @@ async fn charged_at(db: &Db, order: &str, step: &str, secs: u64) -> u64 {
     u64::try_from(as_i64(&db.rows(at, of.to_vec()).await[0]["n"])).unwrap()
 }
 
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs initdb/pg_ctl; run with --ignored (CI resilience step)"]
-async fn an_idle_app_lets_its_database_sleep_and_misses_nothing() {
-    let pg = Pg::init("rest");
-    pg.configure(LOG_ALL);
-    let db = Db::connect(&pg.url).await;
-    db.create_charges().await;
-
+/// An app with a queue, alert rules, a timer of 110 s and a cron four to five minutes from now, at
+/// the minute (since 1970) it answers.
+async fn idle_project() -> (PathBuf, u64) {
     let dir = resilience_common::project("rest", &["@blok/queue"]).await;
+    with_alerts(&dir);
     let timer = dir.join("workflows/v1/timer/timer.json");
     edit(&timer, |wf| {
         wf["steps"][1]["wait"]["for"] = json!("110s");
     });
-    // A cron four to five minutes from now.
     let minute = now_ms() / 60_000 + 5;
     let schedule = format!("{} {} * * *", minute % 60, minute / 60 % 24);
     std::fs::create_dir_all(dir.join("workflows/v1/nightly")).unwrap();
@@ -83,14 +94,25 @@ async fn an_idle_app_lets_its_database_sleep_and_misses_nothing() {
         wf["trigger"] = json!({ "cron": { "schedule": schedule, "body": { "order": "nightly" } } });
         wf["steps"].as_array_mut().unwrap().truncate(1);
     });
+    (dir, minute)
+}
 
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs initdb/pg_ctl; run with --ignored (CI resilience step)"]
+async fn an_idle_app_lets_its_database_sleep_and_misses_nothing() {
+    let pg = Pg::init("rest");
+    pg.configure(LOG_ALL);
+    let db = Db::connect(&pg.url).await;
+    db.create_charges().await;
+
+    let (dir, minute) = idle_project().await;
     let app = Replica::start(&dir, &pg.url, PORTS[0]).await;
     let still = Duration::from_secs(12);
     let took = silence(&pg, &app, still, RESTS_WITHIN).await;
     let took = took.unwrap_or_else(|| panic!("the app kept asking:\n{}", tail(&pg.log())));
     println!(
         "RESULT db-rest silent after {:.0} s",
-        (took - still).as_secs_f64()
+        took.saturating_sub(still).as_secs_f64()
     );
 
     // The database suspends: its sessions end, and nothing opens one until there is work.

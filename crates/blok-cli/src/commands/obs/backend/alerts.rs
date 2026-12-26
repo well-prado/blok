@@ -4,13 +4,13 @@
 //! holder carries on where it stopped.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use blok_alerting::{
-    AlertManager, AlertStore, QueryEngine, RULES_FILE, RuleSet, RunStarter, Sample, TickReport,
-    WorkflowNotifier, load_rules, rule_errors_to_blok,
+    Alert, AlertManager, AlertStore, QueryEngine, RULES_FILE, RuleSet, RunStarter, Sample, Silence,
+    TickReport, WorkflowNotifier, load_rules, rule_errors_to_blok,
 };
 use blok_domain::{BlokError, ErrorCategory};
 use blok_engine::{ConcurrencyLeaseStore, RunJournal, RunLease, RunRecord, RunStatus, rest};
@@ -77,7 +77,7 @@ impl AlertLoop {
         let text = read(&file)?;
         Ok(Self {
             metrics: parts.metrics,
-            alerts: parts.alerts,
+            alerts: Arc::new(RestfulAlerts::new(parts.alerts)),
             leases: parts.leases,
             notifier: WorkflowNotifier::new(JournalStarter {
                 loaded: parts.loaded,
@@ -202,6 +202,67 @@ fn read(file: &Path) -> Result<String, BlokError> {
 
 fn parse(text: &str) -> Result<RuleSet, BlokError> {
     load_rules(text).map_err(|errors| rule_errors_to_blok(RULES_FILE, &errors))
+}
+
+/// The alerts as the loop sees them: what every pass asks is no use of the database, and while the
+/// process leaves it alone (ADR 0075) the silences stay as last read. Setting one ends the rest.
+struct RestfulAlerts {
+    inner: Arc<dyn AlertStore>,
+    silences: Mutex<Option<Vec<Silence>>>,
+}
+
+impl RestfulAlerts {
+    fn new(inner: Arc<dyn AlertStore>) -> Self {
+        Self {
+            inner,
+            silences: Mutex::default(),
+        }
+    }
+
+    fn kept(&self) -> std::sync::MutexGuard<'_, Option<Vec<Silence>>> {
+        self.silences.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[async_trait]
+impl AlertStore for RestfulAlerts {
+    async fn load_alerts(&self) -> Result<Vec<Alert>, BlokError> {
+        self.inner.load_alerts().await
+    }
+
+    async fn save_alerts(
+        &self,
+        upserts: &[Alert],
+        removed: &[(String, String)],
+    ) -> Result<(), BlokError> {
+        self.inner.save_alerts(upserts, removed).await
+    }
+
+    async fn list_silences(&self) -> Result<Vec<Silence>, BlokError> {
+        let kept = self.kept().clone();
+        if let Some(silences) = kept.filter(|_| rest().is_resting()) {
+            return Ok(silences);
+        }
+        let silences = rest().looking(self.inner.list_silences()).await?;
+        *self.kept() = Some(silences.clone());
+        Ok(silences)
+    }
+
+    async fn put_silence(&self, silence: &Silence) -> Result<(), BlokError> {
+        self.inner.put_silence(silence).await
+    }
+
+    async fn expire_silence(&self, id: &str, at_ms: i64) -> Result<bool, BlokError> {
+        self.inner.expire_silence(id, at_ms).await
+    }
+
+    async fn delete_expired_silences(&self, before_ms: i64) -> Result<u64, BlokError> {
+        if rest().is_resting() {
+            return Ok(0);
+        }
+        let delete = self.inner.delete_expired_silences(before_ms);
+        rest().looking(delete).await
+    }
 }
 
 /// A query reads files: on the server's runtime it runs where it holds no other task up.

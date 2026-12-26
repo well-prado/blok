@@ -35,7 +35,7 @@ next work is due or something here uses the database again. We call that a rest.
    work for workers that would not hear it.
 4. **While resting** the polls wait, a `LISTEN` that ends is not opened again, `/ready` answers
    without asking and `/metrics` repeats the run gauges it read last. Alert rules are still
-   evaluated, on the metrics the process keeps by itself.
+   evaluated, on the metrics the process keeps by itself, with the silences it read last.
 5. **The first use ends the rest at once.** Every loop looks right away and the `LISTEN`s come
    back, so a job a request queues runs as it always did. A timer or a cron ends the rest two
    seconds early, which is the time the database has to start.
@@ -68,6 +68,6 @@ next work is due or something here uses the database again. We call that a rest.
 ## Conformance
 
 `crates/blok-cli/tests/resilience_db_rest.rs` counts what a real Postgres hears, with every
-connection and statement logged: silence with `/ready` probed twice a second, silence after the
+connection and statement logged: silence with `/ready` and `/metrics` probed twice a second and alert rules on, silence after the
 server ends every session, then a job, a timer and a cron on time; two replicas that never rest, and
 one that does once the other is killed. `scripts/resilience/run.sh rest` runs it.
