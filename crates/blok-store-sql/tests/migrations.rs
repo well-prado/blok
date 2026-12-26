@@ -81,6 +81,14 @@ async fn make_legacy(store: &SqlStore) {
         "DROP INDEX blok_trace_runs_trace",
         "ALTER TABLE blok_trace_runs DROP COLUMN trace_id",
         "ALTER TABLE blok_trace_runs DROP COLUMN parent_span_id",
+        "DROP TABLE blok_run_tags",
+        "DROP TABLE blok_run_numbers",
+        "DROP INDEX blok_trace_runs_plain",
+        "DROP INDEX blok_trace_runs_plain_of",
+        "DROP INDEX blok_trace_runs_plain_failed",
+        "ALTER TABLE blok_trace_runs DROP COLUMN started_by",
+        "ALTER TABLE blok_trace_runs DROP COLUMN subject",
+        "ALTER TABLE blok_trace_runs DROP COLUMN durable",
         "DROP TABLE blok_run_events",
         "DROP TABLE blok_run_signals",
         "DROP TABLE blok_run_steps",
@@ -141,7 +149,8 @@ async fn sqlite_records_each_host_migration_once() {
         { "scope": "host", "version": 24, "name": "socket_presence" },
         { "scope": "host", "version": 25, "name": "run_durations" },
         { "scope": "host", "version": 26, "name": "run_cancel" },
-        { "scope": "host", "version": 27, "name": "run_retry_of" }
+        { "scope": "host", "version": 27, "name": "run_retry_of" },
+        { "scope": "host", "version": 32, "name": "run_search" }
     ]);
     assert_eq!(host_migrations(&store).await, expected);
     store.migrate().await.unwrap();

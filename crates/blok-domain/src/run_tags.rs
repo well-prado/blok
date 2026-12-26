@@ -76,7 +76,7 @@ mod tests {
         assert_eq!(problems(&good), Vec::<String>::new());
         let step = problems(&json!({ "order": "${order.id}" }));
         assert!(step[0].contains("${order.id}"), "{step:?}");
-        assert_eq!(problems(&json!({ "order": "${request.body" })).len(), 1);
+        assert_eq!(problems(&json!({ "order": "${}" })).len(), 1);
     }
 
     #[test]

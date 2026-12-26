@@ -14,7 +14,7 @@ use axum::http::Request;
 use blok_domain::{BlokError, JsonSchema, NodeContract, Principal};
 use blok_engine::{
     CallOptions, Engine, EngineBuilder, NodeContext, NodeHandler, RunJournal, RunRecord, RunStatus,
-    TraceRun, TraceStore,
+    TraceStore,
 };
 use blok_http::{Authenticator, HttpRequest};
 use blok_server::{BlokServerBuilder, ServerConfig};
@@ -51,9 +51,11 @@ impl NodeHandler for Send {
     }
 
     async fn run(&self, input: Value, _ctx: &NodeContext) -> Result<Value, BlokError> {
+        let slow = input["to"] == "slow";
         self.sent.lock().unwrap().push(input);
         if self.down.load(Ordering::SeqCst) {
-            let down = BlokError::business("mail_refused", "Refused.", "mail/send@1");
+            let code = if slow { "timeout" } else { "mail_refused" };
+            let down = BlokError::business(code, "Refused.", "mail/send@1");
             return Err(down.with_retryable(false));
         }
         Ok(json!({ "ok": true }))
@@ -263,26 +265,12 @@ async fn the_failed_runs_of_an_error_run_again_each_once() {
     let store = Arc::new(MemoryStore::new());
     let bed = Bed::new(&store, &json!({ "to": "${request.body.to}" }));
     bed.down.store(true, Ordering::SeqCst);
-    for (n, code) in ["mail_refused", "mail_refused", "timeout"]
-        .iter()
-        .enumerate()
-    {
-        let id = format!("f{n}");
-        bed.first(&id, "workflows/mails@1", json!({ "body": { "to": n } }))
+    for to in ["ana", "bia", "slow"] {
+        let input = json!({ "body": { "to": to } });
+        let id = format!("f_{to}");
+        bed.first(&id, "workflows/mails@1", input)
             .await
             .unwrap_err();
-        let run = TraceRun {
-            run_id: id,
-            workflow_id: "workflows/mails@1".to_owned(),
-            ok: false,
-            error_code: Some((*code).to_owned()),
-            duration_ms: 1.0,
-            started_at_ms: 1,
-            trace_id: None,
-            parent_span_id: None,
-            facts: blok_engine::RunFacts::default(),
-        };
-        TraceStore::save_run(&*store, &run).await.unwrap();
     }
     bed.down.store(false, Ordering::SeqCst);
     let ask = json!({ "code": "mail_refused" });

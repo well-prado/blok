@@ -132,7 +132,7 @@ async fn studio_stops_a_run_and_keeps_who_asked_and_why() {
     let (_, detail) = send(&app, "GET", "/__blok/api/runs/r1", true, "").await;
     assert_eq!(detail["run"]["status"], "cancelled");
     assert_eq!(detail["run"]["cancel"]["reason"], "wrong order");
-    // A stopped run is not counted as one that failed.
+    // Stopped runs, r1 and r2, are not counted as ones that failed.
     for (id, code) in [("r1", "run_cancelled"), ("r9", "timeout")] {
         let run = TraceRun {
             run_id: id.to_owned(),
@@ -150,6 +150,6 @@ async fn studio_stops_a_run_and_keeps_who_asked_and_why() {
     let (_, counted) = send(&app, "GET", "/__blok/metrics", true, "").await;
     assert_eq!(
         (&counted["failed"], &counted["cancelled"]),
-        (&json!(1), &json!(1))
+        (&json!(1), &json!(2))
     );
 }
