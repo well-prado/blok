@@ -15,6 +15,7 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 - A workflow with a key BLOK does not know no longer loads. Run `blokctl check` before you publish: it names each one and the key it was
   likely meant to be. Such a key never did anything, so removing it changes nothing, and correcting it turns the rule on.
+
 ### Added
 
 - **Percentiles that count every run (BLOK-406).** The project database counts each run by how long it took, in the new table
