@@ -27,7 +27,7 @@ pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
         notifications_block_template("4.0.1"),
         storage_block_template("1.2.1"),
         queue_block_template("2.2.1"),
-        mail_block_template("1.4.1"),
+        mail_block_template("1.5.0"),
         webhooks_block_template("3.1.1"),
         teams_block_template("3.0.1"),
         ledger_block_template("1.1.1"),
@@ -684,13 +684,36 @@ fn mail_block_template(version: &str) -> BlockTemplate {
             ("nodes/v1/mail/send/send.mjs", MAIL_SEND_HANDLER),
             (MAIL_SMTP_PATH, MAIL_SMTP_CLIENT),
             ("nodes/v1/mail/send/send.test.json", tests_of::MAIL),
+            (
+                "nodes/v2/mail/send/send.contract.json",
+                MAIL_SEND_CONTRACT_V2,
+            ),
+            (
+                "nodes/v2/mail/send/send.mjs",
+                include_str!("../blocks/mail/nodes/v2/mail/send/send.mjs"),
+            ),
+            (MAIL_SMTP_PATH_V2, MAIL_SMTP_CLIENT),
+            (
+                "nodes/v2/mail/send/send.test.json",
+                include_str!("../blocks/mail/nodes/v2/mail/send/send.test.json"),
+            ),
             ("workflows/v1/mail/send/send.json", MAIL_SEND_WORKFLOW),
         ],
     );
-    // Only the `smtp` adapter needs the SMTP client.
-    template
-        .adapter_files
-        .insert("resend".to_owned(), to_files(&[(MAIL_SMTP_PATH, "")]));
+    // Only the `smtp` adapter needs the SMTP client. A Resend that did not answer may have sent the
+    // mail (its idempotency key makes the retry safe); one that answered 429 did not.
+    let over_http = MAIL_SEND_CONTRACT_V2.replace(
+        r#""nothingDone": ["upstream_unavailable"]"#,
+        r#""nothingDone": ["rate_limited"]"#,
+    );
+    template.adapter_files.insert(
+        "resend".to_owned(),
+        to_files(&[
+            (MAIL_SMTP_PATH, ""),
+            (MAIL_SMTP_PATH_V2, ""),
+            ("nodes/v2/mail/send/send.contract.json", &over_http),
+        ]),
+    );
     template
 }
 
@@ -1227,6 +1250,10 @@ const QUEUE_ENQUEUE_WORKFLOW: &str = r#"{
 "#;
 
 const MAIL_SMTP_PATH: &str = "nodes/v1/mail/send/smtp.mjs";
+const MAIL_SMTP_PATH_V2: &str = "nodes/v2/mail/send/smtp.mjs";
+/// `mail/send-template@2` says why a mail failed and whether it may be sent again (BLOK-388).
+const MAIL_SEND_CONTRACT_V2: &str =
+    include_str!("../blocks/mail/nodes/v2/mail/send/send.contract.json");
 const MAIL_SMTP_CLIENT: &str = include_str!("../blocks/mail/nodes/v1/mail/send/smtp.mjs");
 
 const MAIL_SEND_CONTRACT: &str = r#"{
@@ -1270,13 +1297,13 @@ const MAIL_SEND_WORKFLOW: &str = r#"{
       "body": { "type": "object", "properties": { "to": { "type": "string" }, "template": { "type": "string" }, "subject": { "type": "string" }, "html": { "type": "string" }, "text": { "type": "string" }, "replyTo": { "type": "string" } }, "required": ["to", "template", "subject"] },
       "status": 202,
       "auth": { "mode": "required", "roles": ["admin"] },
-      "errors": { "invalid_input": 400, "mail_not_configured": 503 }
+      "errors": { "invalid_input": 400, "mail_not_configured": 503, "unauthorized": 502, "provider_rejected": 502, "quota_exceeded": 503, "rate_limited": 503, "upstream_unavailable": 503, "maybe_sent": 502 }
     }
   },
   "steps": [
     {
       "name": "mail",
-      "node": "mail/send-template@1",
+      "node": "mail/send-template@2",
       "inputs": {
         "to": "${request.body.to}",
         "template": "${request.body.template}",

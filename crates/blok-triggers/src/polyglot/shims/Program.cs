@@ -171,6 +171,7 @@ internal static class BlokWorker
             var frame = Failure(CodeOf(e.InnerException), e.InnerException.Message);
             var wait = RetryAfterOf(e.InnerException);
             if (wait > 0) frame["retryAfterMs"] = wait;
+            if (DetailsOf(e.InnerException) is { } details) frame["details"] = details;
             return frame;
         }
     }
@@ -196,6 +197,20 @@ internal static class BlokWorker
         }
     }
 
+    /// What a public `Details` property says, when JSON holds it as an object; null without one.
+    private static JsonObject? DetailsOf(Exception error)
+    {
+        try
+        {
+            var details = error.GetType().GetProperty("Details")?.GetValue(error);
+            return details == null ? null : JsonSerializer.SerializeToNode(details) as JsonObject;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
     private static Dictionary<string, object?> Failure(string code, string message) =>
         new() { ["ok"] = false, ["code"] = code, ["message"] = message };
 }
@@ -217,6 +232,11 @@ public class BlokError : Exception
     public string Code { get; }
 
     public long RetryAfterMs { get; }
+
+    /// What the handler knows of the error, `${error.details}` in the workflow:
+    /// `new BlokError("refused", "no") { Details = new { status = 403 } }`. Up to 64 KiB of JSON, never
+    /// a secret.
+    public object? Details { get; init; }
 }
 
 /// A refused or failed `Blok.Sql` call; `Code` is the host's reply code (`sql_error`, `capability_denied`, ...).

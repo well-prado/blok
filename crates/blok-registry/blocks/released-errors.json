@@ -50,6 +50,7 @@
   "ledger/post@1": ["idempotency_conflict", "insufficient_funds", "invalid_input", "unbalanced"],
   "ledger/release@1": ["hold_expired", "hold_not_found", "hold_settled", "idempotency_conflict", "invalid_input"],
   "mail/send-template@1": ["invalid_input", "mail_not_configured"],
+  "mail/send-template@2": ["invalid_input", "mail_not_configured", "maybe_sent", "provider_rejected", "quota_exceeded", "rate_limited", "unauthorized", "upstream_unavailable"],
   "notifications/dispatch@1": ["invalid_input"],
   "notifications/inbox@1": ["invalid_input"],
   "notifications/preferences@1": ["invalid_input"],

@@ -14,7 +14,10 @@
 //	}
 package blok
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
 
 // Error is a business error: its code must be declared in the node contract's "errors".
 type Error struct {
@@ -23,6 +26,9 @@ type Error struct {
 	// RetryAfter is how long the service asked to wait, in ms (a 429's Retry-After): on a retryable
 	// error the run, queue job or stream record tries again only after it. 0: the usual backoff.
 	RetryAfter int64
+	// Said is what the handler knows of the error, read in the workflow as `${error.details}`: up to
+	// 64 KiB of JSON, never a secret.
+	Said map[string]any
 }
 
 func (e *Error) Error() string { return e.Message }
@@ -39,6 +45,21 @@ func (e *Error) RetryAfterMs() int64 { return e.RetryAfter }
 // NewRetryError returns a retryable business error that says how long the service asked to wait.
 func NewRetryError(code, message string, retryAfterMs int64) error {
 	return &Error{ErrCode: code, Message: message, RetryAfter: retryAfterMs}
+}
+
+// Details is what the worker reports as the error's details.
+func (e *Error) Details() map[string]any { return e.Said }
+
+// WithDetails returns err with what the handler knows of it, `${error.details}` in the workflow:
+// blok.WithDetails(blok.NewError("refused", "no"), map[string]any{"status": 403}).
+func WithDetails(err error, details map[string]any) error {
+	var known *Error
+	if !errors.As(err, &known) {
+		return err
+	}
+	said := *known
+	said.Said = details
+	return &said
 }
 
 // Ctx is the request's ctx, typed.

@@ -20,6 +20,9 @@ pub mod blok {
         /// How long the service asked to wait, in ms (a 429's `Retry-After`): on a retryable error
         /// the run, queue job or stream record tries again only after it.
         pub retry_after_ms: Option<u64>,
+        /// What the handler knows of the error, read in the workflow as `${error.details}`: an object
+        /// of up to 64 KiB, never a secret.
+        pub details: Option<Value>,
     }
 
     impl NodeError {
@@ -28,6 +31,7 @@ pub mod blok {
                 code: code.into(),
                 message: message.into(),
                 retry_after_ms: None,
+                details: None,
             }
         }
 
@@ -35,6 +39,13 @@ pub mod blok {
         #[must_use]
         pub fn retry_after_ms(mut self, ms: u64) -> Self {
             self.retry_after_ms = Some(ms);
+            self
+        }
+
+        /// The same error, with what the handler knows of it: `.details(json!({ "status": 403 }))`.
+        #[must_use]
+        pub fn details(mut self, details: Value) -> Self {
+            self.details = Some(details);
             self
         }
     }
@@ -201,11 +212,14 @@ fn failure(code: &str, message: &str) -> Vec<u8> {
     serde_json::to_vec(&json!({ "ok": false, "code": code, "message": message })).unwrap_or_default()
 }
 
-/// A handler's error, with the wait it carries.
+/// A handler's error, with the wait and the details it carries.
 fn failed(e: &NodeError) -> Vec<u8> {
     let mut frame = json!({ "ok": false, "code": e.code, "message": e.message });
     if let Some(ms) = e.retry_after_ms.filter(|ms| *ms > 0) {
         frame["retryAfterMs"] = json!(ms);
+    }
+    if let Some(details) = e.details.as_ref().filter(|d| d.is_object()) {
+        frame["details"] = details.clone();
     }
     serde_json::to_vec(&frame).unwrap_or_default()
 }

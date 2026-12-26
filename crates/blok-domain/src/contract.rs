@@ -196,8 +196,8 @@ impl NodeContract {
 
     /// Whether running this node leaves something behind, in the project or outside it: what
     /// [`Self::changes_state`] says, less the effects that only read an outside service
-    /// (`http.read`, `network.read`; ADR 0041). A run with one of those stays durable: a retry may
-    /// read another answer.
+    /// (`http.read`, `network.read`; ADR 0041). A durable run keeps the answer of one: a retry may
+    /// read another.
     pub fn leaves_a_change(&self) -> bool {
         self.changes_state()
             && self.effects.iter().any(|e| {

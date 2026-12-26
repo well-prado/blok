@@ -18,7 +18,11 @@ class BlokError implements Exception {
   /// How long the service asked to wait, in ms (a 429's Retry-After): on a retryable error the run,
   /// queue job or stream record tries again only after it.
   final int? retryAfterMs;
-  BlokError(this.code, this.message, {this.retryAfterMs});
+
+  /// What the handler knows of the error, `${error.details}` in the workflow: up to 64 KiB of JSON,
+  /// never a secret.
+  final Map<String, Object?>? details;
+  BlokError(this.code, this.message, {this.retryAfterMs, this.details});
 
   @override
   String toString() => '$code: $message';

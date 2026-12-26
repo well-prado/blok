@@ -4,7 +4,8 @@
 # hands each reply to the process whose call it answers.
 defmodule Blok.Error do
   # `retry_after_ms`: how long the service asked to wait (a 429's Retry-After), on a retryable error.
-  defexception [:code, :message, :retry_after_ms]
+  # `details`: a map of up to 64 KiB the workflow reads as ${error.details}; never a secret.
+  defexception [:code, :message, :retry_after_ms, :details]
 end
 
 defmodule Blok do
@@ -145,11 +146,26 @@ defmodule Blok.Worker do
   defp failure(e) do
     frame = %{"ok" => false, "code" => code_of(e), "message" => Exception.message(e)}
 
-    case Map.get(e, :retry_after_ms) do
-      wait when is_number(wait) and wait > 0 -> Map.put(frame, "retryAfterMs", wait)
-      _ -> frame
+    frame =
+      case Map.get(e, :retry_after_ms) do
+        wait when is_number(wait) and wait > 0 -> Map.put(frame, "retryAfterMs", wait)
+        _ -> frame
+      end
+
+    case details_of(Map.get(e, :details)) do
+      nil -> frame
+      details -> Map.put(frame, "details", details)
     end
   end
+
+  # An error's details, when it is a map JSON can hold.
+  defp details_of(details) when is_map(details) do
+    details |> JSON.encode!() |> JSON.decode!()
+  rescue
+    _ -> nil
+  end
+
+  defp details_of(_), do: nil
 
   # ctx["sql"] (ADR 0020): a call frame with the request's id out, the host's reply with that id in.
   # ctx["sql"].(text, params) -> %{"rows" => ..., "rowsAffected" => ...}; a list of

@@ -267,7 +267,7 @@ async fn prove_calls(engine: &Engine, lang: PolyLang) {
     );
 }
 
-/// A retryable error carries the wait the handler gave it; an error without one carries none.
+/// A retryable error carries the wait and the details the handler gave it; an error without them carries none.
 async fn prove_wait(engine: &Engine, lang: PolyLang) {
     let err = step(engine, "wait").await.unwrap_err();
     assert_eq!(err.code, "rate_limited", "{} wait: {err}", lang.slug());
@@ -277,8 +277,17 @@ async fn prove_wait(engine: &Engine, lang: PolyLang) {
         "{} must hand the host the wait its error carries",
         lang.slug()
     );
+    // BLOK-395: and what the handler knows of it, `${error.details}` in the workflow.
+    let details = err.extra.and_then(|extra| extra.details);
+    let said = json!({ "status": 429, "retryAfterMs": 7000 });
+    assert_eq!(details, Some(said), "{} details", lang.slug());
     let err = step(engine, "bad").await.unwrap_err();
     assert_eq!(err.retry_after_ms(), None, "{} no wait", lang.slug());
+    assert!(
+        err.extra.is_none_or(|e| e.details.is_none()),
+        "{} no details",
+        lang.slug()
+    );
 }
 
 #[tokio::test]
@@ -287,7 +296,7 @@ async fn ruby_handler_runs_on_persistent_worker() {
 def execute(input, ctx)
   puts "ruby debug log must go to stderr"
   raise BlokError.new("forbidden_name", "forbidden name") if input["name"] == "bad"
-  raise BlokError.new("rate_limited", "busy", retry_after_ms: 7000) if input["name"] == "wait"
+  raise BlokError.new("rate_limited", "busy", retry_after_ms: 7000, details: { status: 429 }) if input["name"] == "wait"
   ctx["sql"].call([{ "sql" => "SELECT 1" }, { "sql" => "SELECT nope FROM missing_table" }]) if input["name"] == "sql"
   ctx["sql"].call([{ "sql" => "SELECT 1", "expect" => { "rows" => 2 } }]) if input["name"] == "expect"
   greeting = ctx["sql"].call("SELECT 'Hello, ' || $1 || '!' AS greeting", [input["name"]])["rows"][0]["greeting"]
@@ -313,7 +322,7 @@ return function (array $input, array $ctx) {
         throw new BlokError('forbidden_name', 'forbidden name');
     }
     if ($input['name'] === 'wait') {
-        throw new BlokError('rate_limited', 'busy', retryAfterMs: 7000);
+        throw new BlokError('rate_limited', 'busy', retryAfterMs: 7000, details: ['status' => 429]);
     }
     if ($input['name'] === 'sql') {
         $ctx['sql']([['sql' => 'SELECT 1'], ['sql' => 'SELECT nope FROM missing_table']]);
@@ -993,7 +1002,7 @@ func Execute(input map[string]any, ctx map[string]any) (any, error) {
 	case "bad":
 		return nil, blok.NewError("forbidden_name", "forbidden name")
 	case "wait":
-		return nil, blok.NewRetryError("rate_limited", "busy", 7000)
+		return nil, blok.WithDetails(blok.NewRetryError("rate_limited", "busy", 7000), map[string]any{"status": 429})
 	case "sql":
 		_, err := blok.SqlBatch(ctx, []blok.Statement{{Sql: "SELECT 1"}, {Sql: "SELECT nope FROM missing_table"}})
 		return nil, err
@@ -1020,7 +1029,7 @@ async fn rust_handler_uses_the_blok_api() {
         return Err(BlokError::new("forbidden_name", "forbidden name"));
     }
     if name == "wait" {
-        return Err(BlokError::new("rate_limited", "busy").retry_after_ms(7000));
+        return Err(BlokError::new("rate_limited", "busy").retry_after_ms(7000).details(json!({ "status": 429 })));
     }
     if name == "sql" {
         sql(json!([{ "sql": "SELECT 1" }, { "sql": "SELECT nope FROM missing_table" }]), Value::Null)?;
@@ -1053,7 +1062,7 @@ public final class Greet {
     public static Object execute(Map<String, Object> input, Map<String, Object> ctx) {
         String name = String.valueOf(input.get("name"));
         if (name.equals("bad")) throw new BlokError("forbidden_name", "forbidden name");
-        if (name.equals("wait")) throw new BlokError("rate_limited", "busy", 7000);
+        if (name.equals("wait")) throw new BlokError("rate_limited", "busy", 7000).details(java.util.Map.of("status", 429));
         if (name.equals("sql")) Blok.sqlBatch(ctx, List.of(Blok.statement("SELECT 1"), Blok.statement("SELECT nope FROM missing_table")));
         if (name.equals("expect")) Blok.sqlBatch(ctx, List.of(Map.of("sql", "SELECT 1", "expect", Map.of("rows", 2))));
         Object greeting = Blok.sql(ctx, "SELECT 'Hello, ' || $1 || '!' AS greeting", name).rows().get(0).get("greeting");
@@ -1074,7 +1083,7 @@ import blok.BlokError
 fun execute(input: Map<String, Any?>, ctx: Map<String, Any?>): Any? {
     val name = input["name"] as? String ?: ""
     if (name == "bad") throw BlokError("forbidden_name", "forbidden name")
-    if (name == "wait") throw BlokError("rate_limited", "busy", 7000)
+    if (name == "wait") throw BlokError("rate_limited", "busy", 7000).details(mapOf("status" to 429))
     if (name == "sql") Blok.sqlBatch(ctx, listOf(Blok.statement("SELECT 1"), Blok.statement("SELECT nope FROM missing_table")))
     if (name == "expect") Blok.sqlBatch(ctx, listOf(mapOf("sql" to "SELECT 1", "expect" to mapOf("rows" to 2))))
     val greeting = Blok.sql(ctx, "SELECT 'Hello, ' || \$1 || '!' AS greeting", name).rows()[0]["greeting"]
@@ -1100,7 +1109,7 @@ public static class Greet
     {
         var name = input["name"]?.GetValue<string>() ?? "";
         if (name == "bad") throw new BlokError("forbidden_name", "forbidden name");
-        if (name == "wait") throw new BlokError("rate_limited", "busy", 7000);
+        if (name == "wait") throw new BlokError("rate_limited", "busy", 7000) { Details = new { status = 429 } };
         if (name == "sql") Blok.Sql(new JsonArray(new JsonObject { ["sql"] = "SELECT 1" }, new JsonObject { ["sql"] = "SELECT nope FROM missing_table" }));
         if (name == "expect") Blok.Sql(new JsonArray(new JsonObject { ["sql"] = "SELECT 1", ["expect"] = new JsonObject { ["rows"] = 2 } }));
         var greeting = Blok.Sql("SELECT 'Hello, ' || $1 || '!' AS greeting", name)["rows"]![0]!["greeting"]!.GetValue<string>();
@@ -1135,7 +1144,7 @@ import Foundation
 func execute(_ input: [String: Any], _ ctx: [String: Any]) throws -> Any {
     let name = input["name"] as? String ?? ""
     if name == "bad" { throw BlokError("forbidden_name", "forbidden name") }
-    if name == "wait" { throw BlokError("rate_limited", "busy", retryAfterMs: 7000) }
+    if name == "wait" { throw BlokError("rate_limited", "busy", retryAfterMs: 7000, details: ["status": 429]) }
     if name == "sql" { _ = try sqlBatch(ctx, [["sql": "SELECT 1"], ["sql": "SELECT nope FROM missing_table"]]) }
     if name == "expect" { _ = try sqlBatch(ctx, [["sql": "SELECT 1", "expect": ["rows": 2]]]) }
     let res = try sql(ctx, "SELECT 'Hello, ' || $1 || '!' AS greeting", [name])
@@ -1162,7 +1171,7 @@ import 'package:blok/blok.dart';
 Future<Map<String, Object?>> execute(Map<String, dynamic> input, Map<String, dynamic> ctx) async {
   final name = input['name'] as String? ?? '';
   if (name == 'bad') throw BlokError('forbidden_name', 'forbidden name');
-  if (name == 'wait') throw BlokError('rate_limited', 'busy', retryAfterMs: 7000);
+  if (name == 'wait') throw BlokError('rate_limited', 'busy', retryAfterMs: 7000, details: {'status': 429});
   if (name == 'sql') await sqlBatch(ctx, [{'sql': 'SELECT 1'}, {'sql': 'SELECT nope FROM missing_table'}]);
   if (name == 'expect') await sqlBatch(ctx, [{'sql': 'SELECT 1', 'expect': {'rows': 2}}]);
   final res = await sql(ctx, "SELECT 'Hello, ' || \$1 || '!' AS greeting", [name]);
@@ -1186,7 +1195,7 @@ async fn elixir_handler_uses_the_blok_api() {
 defmodule GreetApi do
   def execute(input, ctx) do
     if input["name"] == "bad", do: raise(Blok.Error, code: "forbidden_name", message: "forbidden name")
-    if input["name"] == "wait", do: raise(Blok.Error, code: "rate_limited", message: "busy", retry_after_ms: 7000)
+    if input["name"] == "wait", do: raise(Blok.Error, code: "rate_limited", message: "busy", retry_after_ms: 7000, details: %{status: 429})
     if input["name"] == "sql", do: Blok.sql(ctx, [%{"sql" => "SELECT 1"}, %{"sql" => "SELECT nope FROM missing_table"}])
     if input["name"] == "expect", do: Blok.sql(ctx, [%{"sql" => "SELECT 1", "expect" => %{"rows" => 2}}])
     [row] = Blok.sql(ctx, "SELECT 'Hello, ' || $1 || '!' AS greeting", [input["name"]])["rows"]

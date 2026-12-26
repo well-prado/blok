@@ -724,8 +724,9 @@ async fn mail_sends_the_callers_body_once_per_step() {
 
 type Letters = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
 
-/// An SMTP server on loopback: keeps every line it is sent, and says yes.
-async fn fake_smtp() -> (u16, Letters) {
+/// An SMTP server on loopback: keeps every line it is sent, and says yes, except to the command
+/// that starts as `no` does, which it answers with `no`'s reply (an empty one hangs up).
+async fn fake_smtp(no: Option<(&'static str, &'static str)>) -> (u16, Letters) {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let letters = Letters::default();
     let seen = std::sync::Arc::clone(&letters);
@@ -746,9 +747,13 @@ async fn fake_smtp() -> (u16, Letters) {
                     l if l.starts_with("AUTH") => b"235 ok\r\n",
                     _ => b"250 ok\r\n",
                 };
+                let refusal = no.filter(|(command, _)| !body || *command == ".");
+                let refusal = refusal.filter(|(command, _)| line.starts_with(command));
+                let reply = refusal.map_or(reply, |(_, reply)| reply.as_bytes());
+                let hangs_up = refusal.is_some_and(|(_, reply)| reply.is_empty());
                 body = line == "DATA" || (body && line != ".");
                 seen.lock().unwrap().push(line);
-                if write.write_all(reply).await.is_err() {
+                if hangs_up || write.write_all(reply).await.is_err() {
                     break;
                 }
             }
@@ -765,7 +770,7 @@ async fn mail_sends_over_smtp() {
     let resend = app_with("mail-no-smtp", &["@blok/mail", "--db", "resend"]).await;
     assert!(!resend.join(CLIENT).exists());
 
-    let (port, letters) = fake_smtp().await;
+    let (port, letters) = fake_smtp(None).await;
     let dir = app_with("mail-smtp", &["@blok/mail", "--db", "smtp"]).await;
     assert!(dir.join(CLIENT).is_file());
     let port = format!("port={port}");
@@ -787,7 +792,12 @@ async fn mail_sends_over_smtp() {
         .unwrap();
     let checked = cli(&dir, &["check"]).await.unwrap();
     assert!(!checked.contains("smtp.mjs"), "{checked}");
-    cli(&dir, &["test", "mail/send-template@1"]).await.unwrap();
+    cli(
+        &dir,
+        &["test", "mail/send-template@1", "mail/send-template@2"],
+    )
+    .await
+    .unwrap();
 
     let input =
         r#"{"to":"ana@example.com","template":"receipt","subject":"Pago","text":"Recebemos."}"#;
@@ -805,6 +815,76 @@ async fn mail_sends_over_smtp() {
     let two = r#"{"to":"ana@example.com, bia@example.com","template":"receipt","subject":"Pago"}"#;
     let refused = cli(&dir, &["run", "workflows/mail/send@1", "--input", two]).await;
     assert!(format!("{refused:?}").contains("not one email address"));
+}
+
+/// BLOK-388: `mail/send-template@2` says why SMTP sent nothing, and whether trying again is safe.
+#[tokio::test]
+async fn mail_over_smtp_says_why_it_failed() {
+    let dir = app_with("mail-smtp-errors", &["@blok/mail", "--db", "smtp"]).await;
+    let input = r#"{"to":"ana@example.com","template":"receipt","subject":"Pago","text":"Oi"}"#;
+    for (no, code) in [
+        (("AUTH", "535 wrong password\r\n"), "unauthorized"),
+        (("AUTH", "454 try later\r\n"), "upstream_unavailable"),
+        (("RCPT", "450 greylisted\r\n"), "upstream_unavailable"),
+        (("RCPT", "550 no such user\r\n"), "provider_rejected"),
+        (("DATA", ""), "upstream_unavailable"),
+        ((".", "554 spam\r\n"), "provider_rejected"),
+        ((".", ""), "maybe_sent"),
+    ] {
+        let (port, _letters) = fake_smtp(Some(no)).await;
+        let connection = serde_json::json!({ "host": "127.0.0.1",
+            "port": port.to_string(), "user": "ana", "password": "s3cret", "from": "loja@loja.com" });
+        let secrets = serde_json::json!({ "connections": { "mail": { "provider": "smtp", "fields": connection } } }).to_string();
+        std::fs::write(dir.join(".blok/connections.secret.json"), secrets).unwrap();
+        let run = async |node: &str| cli(&dir, &["run", node, "--input", input]).await;
+        let failed = format!("{:?}", run("mail/send-template@2").await);
+        assert!(failed.contains(code), "{no:?}: {failed}");
+        assert!(!failed.contains("s3cret"), "{failed}");
+        // The released node keeps the errors it always had.
+        let before = format!("{:?}", run("mail/send-template@1").await);
+        assert!(
+            !before.contains(code) && before.contains("SMTP"),
+            "{no:?}: {before}"
+        );
+    }
+}
+
+/// BLOK-388: what each refusal of Resend means to `mail/send-template@2`.
+#[tokio::test]
+async fn mail_over_resend_says_why_it_failed() {
+    let dir = app_with("mail-resend-errors", &["@blok/mail", "--db", "resend"]).await;
+    let input = r#"{"to":"ana@example.com","template":"receipt","subject":"Pago","text":"Oi"}"#;
+    for (status, name, code) in [
+        (401, "missing_api_key", "unauthorized"),
+        (403, "validation_error", "provider_rejected"),
+        (
+            409,
+            "concurrent_idempotent_requests",
+            "upstream_unavailable",
+        ),
+        (429, "daily_quota_exceeded", "quota_exceeded"),
+        (429, "rate_limit_exceeded", "rate_limited"),
+        (500, "internal_server_error", "upstream_unavailable"),
+    ] {
+        let status = axum::http::StatusCode::from_u16(status).unwrap();
+        let answer = axum::Json(serde_json::json!({ "name": name, "message": "no" }));
+        let app = axum::Router::new().fallback(move || async move { (status, answer) });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let secrets = serde_json::json!({ "connections": { "mail": { "provider": "resend",
+            "fields": { "apiKey": "re_test", "baseUrl": url } } } });
+        std::fs::write(
+            dir.join(".blok/connections.secret.json"),
+            secrets.to_string(),
+        )
+        .unwrap();
+        let sent = cli(&dir, &["run", "mail/send-template@2", "--input", input]).await;
+        let failed = format!("{sent:?}");
+        assert!(failed.contains(code), "{name}: {failed}");
+    }
 }
 
 /// Adds the `oidc` connection with `fields` and serves the app as `blokctl dev` does.

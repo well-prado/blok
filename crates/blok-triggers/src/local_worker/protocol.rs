@@ -1,5 +1,6 @@
 //! The lines the host writes to a worker and the frames it reads back (ADR 0019, ADR 0025).
 
+use blok_domain::error::RETRY_AFTER_MS;
 use blok_domain::{BlokError, ErrorCategory, KV_READ};
 use blok_engine::streams_source::{CODE_SOURCE_LOST, SourceMessage};
 use blok_engine::{
@@ -17,6 +18,8 @@ use super::output::forward_user_output;
 /// The longest line either side writes: a request over it is refused with `input_too_large`, a
 /// frame over it is skipped and fails its request with `output_too_large` (ADR 0019).
 pub(super) const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
+/// The largest `err.details` a run keeps; over it the error stands without them (BLOK-394).
+const MAX_DETAILS_BYTES: usize = 64 * 1024;
 /// ASCII record separator that opens every protocol frame on a worker's stdout.
 const FRAME_MARKER: u8 = 0x1e;
 /// A request for no module, with id 0: every bootstrap answers it with an `invalid_handler` frame,
@@ -144,6 +147,9 @@ pub(super) struct WorkerResponse {
     /// JSON, so a handler's odd value never breaks the frame; only a positive number counts.
     #[serde(default, rename = "retryAfterMs")]
     pub retry_after_ms: Option<Value>,
+    /// With an error: what the handler said about it (`err.details`), read as `${error.details}`
+    /// (BLOK-394). Only an object counts.
+    pub details: Option<Value>,
     pub call: Option<String>,
     #[serde(default)]
     pub statements: Vec<SqlStatement>,
@@ -386,7 +392,15 @@ pub(super) fn outcome(frame: WorkerResponse, ctx: &NodeContext) -> Result<Value,
         let id = &ctx.contract.id;
         return Err(BlokError::new(code, message, id, ErrorCategory::Dependency));
     }
-    let error = ctx.fail(&code, message);
+    let mut error = ctx.fail(&code, message);
+    if let Some(Value::Object(mut details)) = frame.details {
+        // The wait has a field of its own, checked below.
+        details.remove(RETRY_AFTER_MS);
+        let details = Value::Object(details);
+        if serde_json::to_string(&details).is_ok_and(|text| text.len() <= MAX_DETAILS_BYTES) {
+            error = error.with_details(details);
+        }
+    }
     // Only with a retryable error: a wait says nothing about an error that is not tried again.
     let wait = frame.retry_after_ms.as_ref().and_then(Value::as_f64);
     match wait {

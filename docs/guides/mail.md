@@ -14,7 +14,8 @@ blokctl connection add resend --name mail --field apiKey=re_... --field from=hel
 
 | Path | What it is |
 |---|---|
-| `nodes/v1/mail/send/` | `mail/send-template@1`: `{ to, subject, template }` in, `{ messageId }` out, with its test file. |
+| `nodes/v2/mail/send/` | `mail/send-template@2`: `{ to, subject, template }` in, `{ messageId }` out, with its test file. |
+| `nodes/v1/mail/send/` | `mail/send-template@1`, for the workflows that call it already: any failure to send is an undeclared error, never tried again. |
 | `workflows/v1/mail/send/send.json` | `POST /mail/send`, an admin-only route to send any message. |
 | `blocks/mail.block.json` | What was ejected, for `blokctl upgrade`. |
 
@@ -53,13 +54,16 @@ public, so it validates the body and is rate limited:
         "required": ["email", "topic"],
         "additionalProperties": false
       },
-      "errors": { "invalid_input": 400, "mail_not_configured": 503 }
+      "errors": {
+        "invalid_input": 400, "mail_not_configured": 503, "unauthorized": 502, "provider_rejected": 502,
+        "quota_exceeded": 503, "rate_limited": 503, "upstream_unavailable": 503, "maybe_sent": 502
+      }
     }
   },
   "steps": [
     {
       "name": "mail",
-      "node": "mail/send-template@1",
+      "node": "mail/send-template@2",
       "inputs": { "to": "support@example.com", "subject": "Contact: ${request.body.topic}", "template": "contact" },
       "connect": { "mail": "mail" }
     }
@@ -72,7 +76,7 @@ Check it, run the block's tests, then send a message:
 
 ```bash guide-test
 blokctl check
-blokctl test mail/send-template@1
+blokctl test mail/send-template@2
 
 blokctl dev --port 3000 > dev.log 2>&1 &
 curl -s --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:3000/health
@@ -101,7 +105,7 @@ On BLOK Cloud the connection comes from `.blok/connections.cloud.secret.json`
 ### Over SMTP
 
 With `--db smtp` the same node talks to any SMTP server (Amazon SES, Postmark, your own Postfix). The
-client is ejected with it, `nodes/v1/mail/send/smtp.mjs`, and needs no package:
+client is ejected with it, `nodes/v2/mail/send/smtp.mjs`, and needs no package:
 
 ```bash
 blokctl add block @blok/mail --db smtp
@@ -117,9 +121,22 @@ blokctl connection add smtp --name mail --field host=smtp.example.com --field po
 | `ca` | The PEM of a private certificate authority. A certificate that does not verify is refused. |
 | `from` | The sender. |
 
-SMTP has no idempotency key and no way to ask what was delivered. So a step that already started once in
-its run (a retry, a restart after a crash) does not send again: it fails, and someone decides whether to
-resend. Nobody is mailed twice. Resend takes the step's key, so there a retry is safe.
+### When a mail fails
+
+`mail/send-template@2` says why, and a durable run tries again by itself only when that mails nobody twice:
+
+| Error | What happened | Tried again |
+|---|---|---|
+| `upstream_unavailable` | The provider did not answer, or said "not now" (an SMTP 4xx, such as a greylist). | Yes |
+| `rate_limited` | Resend's 429, after the time it asks for. | Yes |
+| `quota_exceeded` | Resend's daily or monthly quota is used up. | No |
+| `unauthorized` | The key or the login was refused, or the server offers no encryption to send the login over. | No |
+| `provider_rejected` | The provider refused this mail, sender or recipient. | No |
+| `maybe_sent` | SMTP only: the connection broke after the body went out, or an earlier start of the step was interrupted. | No |
+
+SMTP has no idempotency key and no way to ask what was delivered, so after `maybe_sent` someone decides
+whether to resend. Every other error means that nothing was sent, or that Resend, which takes the step's
+key, sends the mail once however often it is asked.
 
 ## Send from a queue, not from the request
 

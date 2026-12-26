@@ -20,8 +20,9 @@ engine already knows every node's effects.
 `RunPlan` now says what a run must keep: nothing, one commit, or a journal. It is **one commit** when all of
 this holds for the workflow:
 
-- exactly one step, or one `transaction` block, writes, and its only effects are on the project database;
-- the steps before it only compute or read the database, and what comes after it is only pure built-in nodes and `if`/`fail`;
+- exactly one step, or one `transaction` block, writes, and its only effects are on the project database
+  (none does, when all the workflow does outside is ask);
+- the steps before it only compute, read the database or ask an outside service without changing it (`http.read`, `network.read`; BLOK-393), and what comes after it is only pure built-in nodes and `if`/`fail`;
 - the write has no `each`, and there is no `undo`, `wait`, `deadline` or parallel write, and the node binds no connection;
 - a workflow it calls only reads or computes, all the way down: it counts as a step that reads (BLOK-383). One that writes makes the run durable.
 

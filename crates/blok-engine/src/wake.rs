@@ -4,8 +4,13 @@
 //! replicas on Postgres: the host's triggers `NOTIFY blok_wake` (`runs` or `queue`) when a run falls
 //! due or a job is queued, and `blokctl serve` hands what it hears to [`wakeups`]. A wake-up is a
 //! hint, never the source of truth: the loops still poll, and a claim that finds nothing waits again.
+//!
+//! A job wakes only the workers of its own queue (BLOK-392): the announcement names the queue, and
+//! the process that queued the job, which woke its own workers at the commit, ignores it.
 
-use std::sync::LazyLock;
+use std::collections::BTreeMap;
+use std::sync::{LazyLock, Mutex, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use tokio::sync::watch;
 
@@ -13,20 +18,27 @@ use tokio::sync::watch;
 #[derive(Debug)]
 pub struct Wakeups {
     runs: watch::Sender<u64>,
-    queues: watch::Sender<u64>,
+    /// The queues this process works on, by name.
+    queues: Mutex<BTreeMap<String, watch::Sender<u64>>>,
     /// A record was appended to a stream (CLOUD-8).
     streams: watch::Sender<u64>,
     /// `BLOK_PUSH_WAKE=0` turns wake-ups off (the loops only poll), to measure the difference.
     on: bool,
+    /// Tells this process's announcements from the other replicas'.
+    origin: String,
 }
+
+/// The longest name a `NOTIFY` (at most 8,000 bytes) carries for sure.
+const MAX_NAME: usize = 7_000;
 
 impl Wakeups {
     fn new() -> Self {
         Self {
             runs: watch::Sender::new(0),
-            queues: watch::Sender::new(0),
+            queues: Mutex::default(),
             streams: watch::Sender::new(0),
             on: std::env::var("BLOK_PUSH_WAKE").map_or(true, |v| v.trim() != "0"),
+            origin: origin(),
         }
     }
 
@@ -42,11 +54,29 @@ impl Wakeups {
         }
     }
 
-    /// A job may be waiting on a queue.
+    /// A job may be waiting on any queue.
     pub fn wake_queues(&self) {
         if self.on {
-            self.queues.send_modify(|n| *n = n.wrapping_add(1));
+            let queues = self.queues.lock().unwrap_or_else(PoisonError::into_inner);
+            queues.values().for_each(bump);
         }
+    }
+
+    /// A job may be waiting on `queue`.
+    pub fn wake_queue(&self, queue: &str) {
+        if self.on {
+            let queues = self.queues.lock().unwrap_or_else(PoisonError::into_inner);
+            queues.get(queue).into_iter().for_each(bump);
+        }
+    }
+
+    /// What this process sends the other replicas for a job on `queue`. One of an older BLOK, which
+    /// does not know the form, wakes everything.
+    pub fn queue_topic(&self, queue: &str) -> String {
+        if queue.len() > MAX_NAME {
+            return "queue".to_owned();
+        }
+        format!("queue:{}:{queue}", self.origin)
     }
 
     /// A record may be waiting on a stream.
@@ -56,9 +86,19 @@ impl Wakeups {
         }
     }
 
-    /// What a `NOTIFY blok_wake` payload names: `runs`, `queue` or `streams` (anything else
-    /// wakes all of them).
+    /// What a `NOTIFY blok_wake` payload names: `runs`, `queue`, one queue
+    /// ([`Self::queue_topic`]) or `streams` (anything else wakes all of them).
     pub fn wake(&self, topic: &str) {
+        let one = topic
+            .strip_prefix("queue:")
+            .and_then(|rest| rest.split_once(':'));
+        if let Some((origin, queue)) = one {
+            // This process woke its own workers when it committed the job.
+            if origin != self.origin {
+                self.wake_queue(queue);
+            }
+            return;
+        }
         match topic {
             "runs" => self.wake_runs(),
             "queue" => self.wake_queues(),
@@ -76,15 +116,30 @@ impl Wakeups {
         self.runs.subscribe()
     }
 
-    /// Changes each time a job may be waiting.
-    pub fn queues(&self) -> watch::Receiver<u64> {
-        self.queues.subscribe()
+    /// Changes each time a job may be waiting on `queue`.
+    pub fn queue(&self, queue: &str) -> watch::Receiver<u64> {
+        let mut queues = self.queues.lock().unwrap_or_else(PoisonError::into_inner);
+        let sender = queues
+            .entry(queue.to_owned())
+            .or_insert_with(|| watch::Sender::new(0));
+        sender.subscribe()
     }
 
     /// Changes each time a record may be waiting on a stream.
     pub fn streams(&self) -> watch::Receiver<u64> {
         self.streams.subscribe()
     }
+}
+
+fn bump(sender: &watch::Sender<u64>) {
+    sender.send_modify(|n| *n = n.wrapping_add(1));
+}
+
+/// Two containers may share a process id, never the nanosecond they started in as well.
+fn origin() -> String {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    let nanos = since.map_or(0, |d| d.as_nanos());
+    format!("{:x}-{nanos:x}", std::process::id())
 }
 
 static WAKEUPS: LazyLock<Wakeups> = LazyLock::new(Wakeups::new);
@@ -108,7 +163,7 @@ mod tests {
             ..Wakeups::new()
         };
         let mut runs = w.runs();
-        let queues = w.queues();
+        let queues = w.queue("mail");
         w.wake("runs");
         assert!(runs.has_changed().unwrap_or(false));
         assert!(!queues.has_changed().unwrap_or(true));
@@ -117,5 +172,24 @@ mod tests {
         assert!(queues.has_changed().unwrap_or(false));
         w.wake("both");
         assert!(runs.has_changed().unwrap_or(false));
+    }
+
+    #[tokio::test]
+    async fn a_job_wakes_only_its_own_queue() {
+        let on = || Wakeups {
+            on: true,
+            ..Wakeups::new()
+        };
+        let (here, there) = (on(), on());
+        let mail = here.queue("a:mail");
+        let other = here.queue("other");
+        let seen = |r: &watch::Receiver<u64>| r.has_changed().unwrap_or(false);
+        here.wake(&here.queue_topic("a:mail"));
+        assert!(!seen(&mail), "woken twice by its own job");
+        here.wake(&there.queue_topic("a:mail"));
+        assert!(seen(&mail) && !seen(&other));
+        here.wake("queue");
+        assert!(seen(&other), "an older replica names no queue");
+        assert_eq!(here.queue_topic(&"x".repeat(9_000)), "queue");
     }
 }

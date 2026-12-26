@@ -257,6 +257,51 @@ async fn a_handler_s_retry_after_reaches_the_host() {
     }
 }
 
+/// BLOK-394: what a handler puts in `err.details` reaches the host, in JavaScript and in Python;
+/// a value that is not an object, or that JSON cannot hold, is left out and the error stays.
+#[tokio::test]
+async fn a_handler_s_error_details_reach_the_host() {
+    let js = script(
+        "details",
+        "said.mjs",
+        "export default async function ({ said }) {\n  if (said === 'loop') { said = {}; said.self = said; }\n  if (said === 'huge') said = { text: 'x'.repeat(70000) };\n  throw Object.assign(new Error('no'), { code: 'refused', details: said });\n}\n",
+    );
+    let py = script(
+        "details",
+        "said.py",
+        "def execute(input, ctx):\n    said = input['said']\n    if said == 'loop':\n        said = {}\n        said['self'] = said\n    if said == 'huge':\n        said = {'text': 'x' * 70000}\n    err = Exception('no')\n    err.code = 'refused'\n    err.details = said\n    raise err\n",
+    );
+    let mut ctx = ctx_with(None);
+    let mut contract = (*ctx.contract).clone();
+    contract.errors = vec!["refused".to_owned()];
+    ctx.contract = Arc::new(contract);
+    let said = json!({ "status": 403, "reason": "TopicDisallowed" });
+    for (kind, path) in [
+        (LocalWorkerKind::NodeJs, &js),
+        (LocalWorkerKind::Python3, &py),
+    ] {
+        let worker = PersistentLocalWorker::with_pool_size(Arc::new(kind.launch()), 1);
+        for (given, expected) in [
+            (said.clone(), Some(said.clone())),
+            (
+                json!({ "status": 429, "retryAfterMs": 5 }),
+                Some(json!({ "status": 429 })),
+            ),
+            (json!("text"), None),
+            (json!([1]), None),
+            (json!(null), None),
+            (json!("loop"), None),
+            (json!("huge"), None),
+        ] {
+            let input = json!({ "said": given });
+            let err = call(&worker, path, input, &ctx).await.unwrap_err();
+            assert_eq!(err.code, "refused", "{path:?} {given}");
+            let details = err.extra.and_then(|extra| extra.details);
+            assert_eq!(details, expected, "{path:?} {given}");
+        }
+    }
+}
+
 #[test]
 fn a_worker_never_inherits_the_servers_secrets() {
     let launch = WorkerLaunch::new("runtime.nodejs", "node", ["worker.mjs"]);

@@ -17,11 +17,15 @@ public struct BlokError: Error, CustomStringConvertible {
     /// How long the service asked to wait, in ms (a 429's Retry-After): on a retryable error the run,
     /// queue job or stream record tries again only after it.
     public let retryAfterMs: Int?
+    /// What the handler knows of the error, `${error.details}` in the workflow: up to 64 KiB of JSON,
+    /// never a secret.
+    public let details: [String: Any]?
 
-    public init(_ code: String, _ message: String, retryAfterMs: Int? = nil) {
+    public init(_ code: String, _ message: String, retryAfterMs: Int? = nil, details: [String: Any]? = nil) {
         self.code = code
         self.message = message
         self.retryAfterMs = retryAfterMs
+        self.details = details
     }
 
     public var description: String { "\(code): \(message)" }

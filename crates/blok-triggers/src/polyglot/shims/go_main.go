@@ -137,12 +137,19 @@ func codeOf(err error) string {
 	return "node_runtime_error"
 }
 
-// failed is the error frame of a handler's error, with the wait a `RetryAfterMs() int64` gives.
+// failed is the error frame of a handler's error, with the wait a `RetryAfterMs() int64` gives
+// and what a `Details() map[string]any` says, when JSON can hold it.
 func failed(err error) map[string]any {
 	frame := failure(codeOf(err), err.Error())
 	var waits interface{ RetryAfterMs() int64 }
 	if errors.As(err, &waits) && waits.RetryAfterMs() > 0 {
 		frame["retryAfterMs"] = waits.RetryAfterMs()
+	}
+	var says interface{ Details() map[string]any }
+	if errors.As(err, &says) && len(says.Details()) > 0 {
+		if text, err := json.Marshal(says.Details()); err == nil {
+			frame["details"] = json.RawMessage(text)
+		}
 	}
 	return frame
 }

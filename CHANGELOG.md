@@ -11,16 +11,44 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.38] — 2026-12-26
+
+A mail and a handler say why they failed, an app that watches its own alerts loses no requests, and a queue costs Postgres far less.
+
+### Upgrade
+
+- An app with `@blok/mail` gets `mail/send-template@2` beside `@1`, and the block's own `mail/send` workflow moves to it. A workflow of
+  yours that calls `@1` keeps working; move it to `@2`, and give the new errors a status in its trigger's `errors`, for the retries.
+
 ### Added
 
 - **`blokctl cloud hosts add --no-ssh` (CLOUD-438).** It sends no SSH key and prints one command to paste on the machine, whose SSH then need not
   be open to the control plane.
+- **`mail/send-template@2` says why a mail failed and is tried again when that is safe (BLOK-388).** `@blok/mail` 1.5.0. A server that is down or
+  says "not now" fails with the retryable `upstream_unavailable` (over SMTP too, while the body has not gone out), a refused login with
+  `unauthorized`, a refused mail with `provider_rejected`, and a connection lost after the body with `maybe_sent`, never tried again.
+- **`blokctl cloud deploy` takes the base images from the panel's copies (BLOK-390).** The Dockerfile it uploads names the copies that BLOK
+  Cloud's registry holds of `debian:trixie-slim`, `oven/bun:1` and the language images, so a deploy no longer depends on Docker Hub being up.
+  The Dockerfile in your folder stays as it is, and a panel without copies builds as before.
+
+### Changed
+
+- **A step that only asks an outside service (`http.read`, `network.read`) before a route's one commit no longer makes the route durable
+  (BLOK-393).** It did so for every call, even when an `if` skipped the step. A call that fails for a passing reason before its commit
+  still goes on as a durable run. Queue jobs, crons and routes with `idempotency` stay durable.
+- **A job wakes only the workers of its own queue (BLOK-392).** Every job woke the loop of every queue on every replica, and the replica that
+  queued it twice, each time with a claim in Postgres. With 6 queues on 2 replicas, 300 jobs cost 4,500 to 4,650 claims (242 to 244 ms of
+  Postgres) before and 500 to 510 (65 to 74 ms) now. A replica of an older BLOK beside a new one still wakes everything.
 
 ### Fixed
 
+- **`${error.details}` holds what a handler put in `err.details` (BLOK-394, BLOK-395).** In every handler language. It was lost on the way from the
+  worker, so `onError`, `catch` and `errorBody` read null from every node but `http/request@1`. A route's default answer does not show it.
 - **A handler's worker is no longer killed with requests in flight in an app that evaluates its own alerts (BLOK-391).** Since
   `blokctl obs add alerting --backend blok`, a request now and then failed with `worker_lost` (503) on Linux: a worker died with the
   runtime thread it was started on. Workers now start on a thread that lives as long as the process.
+- **An app whose blok.json `mcp.enabled` is `"${env.NAME}"` starts again (BLOK-396).** Since beta.36 `serve` and `dev` stopped with
+  `invalid_mcp_trigger`, whatever the variable held, while `blokctl check` passed.
 
 ## [3.0.0-beta.37] — 2026-12-25
 

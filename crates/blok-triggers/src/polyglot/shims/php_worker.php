@@ -2,16 +2,19 @@
 // Handlers are files that `return function (array $input, array $ctx) { ... };`.
 // Business errors: `throw new BlokError('declared_code', 'message');`. A retryable one can say how long
 // the service asked to wait (a 429's Retry-After): `new BlokError('rate_limited', 'busy', retryAfterMs: 7000)`.
+// `details: ['status' => 403]`, up to 64 KiB, is what the workflow reads as ${error.details}; never a secret.
 class BlokError extends RuntimeException
 {
     public $code;
     public $retryAfterMs;
+    public $details;
 
-    public function __construct(string $code, string $message = '', ?\Throwable $previous = null, int|float|null $retryAfterMs = null)
+    public function __construct(string $code, string $message = '', ?\Throwable $previous = null, int|float|null $retryAfterMs = null, ?array $details = null)
     {
         parent::__construct($message, 0, $previous);
         $this->code = $code;
         $this->retryAfterMs = $retryAfterMs;
+        $this->details = $details;
     }
 }
 
@@ -100,6 +103,10 @@ while (($line = fgets(STDIN)) !== false) {
         $wait = $props['retryAfterMs'] ?? null;
         if ((is_int($wait) || is_float($wait)) && is_finite($wait) && $wait > 0) {
             $payload['retryAfterMs'] = $wait;
+        }
+        $details = $props['details'] ?? null;
+        if (is_array($details) && !array_is_list($details) && json_encode($details) !== false) {
+            $payload['details'] = $details;
         }
     }
     blok_frame($blokProto, $payload);

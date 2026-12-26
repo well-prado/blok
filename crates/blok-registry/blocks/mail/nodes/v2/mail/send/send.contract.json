@@ -1,0 +1,35 @@
+{
+  "id": "mail/send-template@2",
+  "description": "Renders and sends a transactional email via {{ADAPTER}}.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "to": { "type": "string" },
+      "template": { "type": "string", "description": "The mail's kind; its body too when html and text are absent." },
+      "subject": { "type": "string" },
+      "html": { "type": "string", "description": "The body as HTML (render/template@1 writes one)." },
+      "text": { "type": "string", "description": "The body as plain text, alone or beside html." },
+      "replyTo": { "type": "string" },
+      "idempotencyKey": { "type": "string", "description": "The provider sends one key once; the step's own key when absent." }
+    },
+    "required": ["to", "template", "subject"]
+  },
+  "output": {
+    "type": "object",
+    "properties": { "messageId": { "type": "string" } },
+    "required": ["messageId"],
+    "additionalProperties": false
+  },
+  "errors": ["invalid_input", "mail_not_configured", "unauthorized", "provider_rejected", "quota_exceeded", "rate_limited", "upstream_unavailable", "maybe_sent"],
+  "retryable": ["rate_limited", "upstream_unavailable"],
+  "nothingDone": ["upstream_unavailable"],
+  "errorMeanings": {
+    "mail_not_configured": "Under serve the mail connection is empty (no apiKey for resend, no host for smtp): nothing was sent.",
+    "unauthorized": "The provider refused the connection's key or login, or offers no encryption to send the login over: nothing was sent.",
+    "provider_rejected": "The provider refused this mail, sender or recipient for good: nothing was sent.",
+    "upstream_unavailable": "The provider did not answer or said not now. Over SMTP nothing was sent; Resend gets the same idempotency key again.",
+    "maybe_sent": "SMTP only: the connection broke after the mail went out, or the step was interrupted in an earlier start. Nobody can tell, so it is not sent again."
+  },
+  "effects": ["network"],
+  "connections": { "mail": { "provider": "{{ADAPTER}}", "optional": true } }
+}

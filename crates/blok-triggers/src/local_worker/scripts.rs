@@ -20,6 +20,17 @@ process.stdout.write = process.stderr.write.bind(process.stderr);
 console.log = (...args) => process.stderr.write(args.join(" ") + "\n");
 console.info = console.log;
 console.debug = console.log;
+// What the handler said about its error (`err.details`), when it is an object JSON can hold.
+const detailsOf = (err) => {
+  try {
+    const { details } = err;
+    if (!details || typeof details !== "object" || Array.isArray(details)) return undefined;
+    const text = JSON.stringify(details);
+    return Buffer.byteLength(text) <= 65536 ? JSON.parse(text) : undefined;
+  } catch {
+    return undefined;
+  }
+};
 const cache = new Map();
 // Requests run concurrently (ADR 0025): every frame carries its request's id, and the host's
 // reply to a ctx.sql or ctx.kv call comes back with the id of the request that made it.
@@ -85,7 +96,7 @@ async function handle(req) {
     const message = err instanceof Error ? err.message : String(err);
     // A 429's Retry-After, set by the handler on the error it throws: the run waits that long.
     const wait = Number(err?.retryAfterMs);
-    frame({ id: req.id, ok: false, code, message, retryAfterMs: wait > 0 ? wait : undefined });
+    frame({ id: req.id, ok: false, code, message, retryAfterMs: wait > 0 ? wait : undefined, details: detailsOf(err) });
   }
 }
 
@@ -119,6 +130,17 @@ cache = {}
 def frame(obj):
     proto_out.write("\x1e" + json.dumps(obj) + "\n")
     proto_out.flush()
+
+# What the handler said about its error (`err.details`), when it is a dict JSON can hold.
+def details_of(exc):
+    try:
+        details = getattr(exc, "details", None)
+        if not isinstance(details, dict):
+            return None
+        text = json.dumps(details, allow_nan=False)
+        return json.loads(text) if len(text) <= 65536 else None
+    except Exception:
+        return None
 
 def load_mod(path):
     mod = cache.get(path)
@@ -205,5 +227,8 @@ while True:
         failed = {"ok": False, "code": code, "message": str(exc)}
         if isinstance(wait, (int, float)) and not isinstance(wait, bool) and wait > 0:
             failed["retryAfterMs"] = wait
+        details = details_of(exc)
+        if details is not None:
+            failed["details"] = details
         frame(failed)
 "#;
