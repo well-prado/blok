@@ -630,7 +630,10 @@ export default async function execute(input, ctx) {
     const sender = mailbox(ctx.connections.mail.from);
     const messageId = `<${randomUUID()}@${sender.address.split("@")[1]}>`;
     const mail = { from: sender, to: mailbox(to), replyTo: replyTo && mailbox(replyTo), subject, text, html, messageId };
-    await sendMail(serverOf(ctx.connections.mail), { ...mail, date: new Date(ctx.now ?? Date.now()) });
+    await sendMail(serverOf(ctx.connections.mail), { ...mail, date: new Date(ctx.now ?? Date.now()) }).catch((e) => {
+      // smtp.mjs names more errors than this contract has: mail/send-template@2 passes them on.
+      throw e.code === "invalid_input" ? e : new Error(e.message);
+    });
     return { messageId };
   }
 

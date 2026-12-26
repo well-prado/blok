@@ -34,7 +34,7 @@ contracts, starter executable handlers, and checked workflows straight into your
 | `@blok/notifications` | `blokctl add block @blok/notifications --db sql` | `notifications/dispatch@1` | `POST /notifications/send` (202) | `memory`, `sql` |
 | `@blok/storage` | `blokctl add block @blok/storage --db s3` | `storage/presign-upload@1` | `POST /storage/presign` (200) | `s3`, `r2`, `local` |
 | `@blok/queue` | `blokctl add block @blok/queue --db sql` | `queue/enqueue-job@1` | `POST /queues/:queue/jobs` (202) | `memory`, `sql`, `nats` |
-| `@blok/mail` | `blokctl add block @blok/mail --db resend` | `mail/send-template@1` | `POST /mail/send` (202) | `resend`, `smtp` |
+| `@blok/mail` | `blokctl add block @blok/mail --db resend` | `mail/send-template@2` | `POST /mail/send` (202) | `resend`, `smtp` |
 | `@blok/webhooks` | `blokctl add block @blok/webhooks --db sql` | `webhooks/deliver@1` | `POST /webhooks/deliver` (200, idempotent, 3 retries) | `memory`, `sql` |
 | `@blok/teams` | `blokctl add block @blok/teams --db sql` | `teams/create@1` | `POST /teams` (201, `auth: required`) | `memory`, `sql`, `drizzle` |
 
