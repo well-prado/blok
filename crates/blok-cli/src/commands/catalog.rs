@@ -10,11 +10,12 @@ use std::path::{Path, PathBuf};
 use blok_domain::{BlokError, ErrorCategory};
 use blok_registry::{
     BlockFile, BlockTemplate, BlokLockfile, LockedConnector, add_block, compute_digest,
-    remove_block, upgrade_block,
+    find_builtin_block, remove_block, upgrade_block,
 };
 use serde_json::{Map, Value};
 
-use crate::commands::marketplace::{cmd_add_block, enable_block_runtime};
+use crate::commands::marketplace::{cmd_add_block_with, enable_block_runtime};
+use crate::commands::route_access::{name_rule, routes_to_name};
 use crate::project::{load_project_units, write_dynamic_workflow_schema};
 
 /// Where the catalog comes from when neither `--from` nor `BLOK_CATALOG` says.
@@ -419,6 +420,7 @@ pub fn cmd_add_recipe(
     project_dir: &Path,
     spec: &str,
     from: Option<&str>,
+    access: Option<&str>,
     force: bool,
 ) -> Result<String, BlokError> {
     let (name, version) = split_spec(spec);
@@ -429,11 +431,25 @@ pub fn cmd_add_recipe(
             .join(format!("blocks/{slug}.block.json"))
             .exists()
     };
+    let command = format!("blokctl add recipe {spec}");
+    let blocks: Vec<&str> = strings(entry, "blocks")
+        .filter(|block| !added(block.rsplit('/').next().unwrap_or(block)))
+        .collect();
+    // Before anything is written: the routes of the recipe and of the blocks it brings.
+    let mut brings = catalog.recipe_template(entry, version, project_dir)?.files;
+    let templates = blocks.iter().filter_map(|block| find_builtin_block(block));
+    brings.extend(templates.flat_map(|block| block.files_for("sql")));
+    routes_to_name(project_dir, &brings, access, &command)?;
     let mut out = String::new();
-    for block in strings(entry, "blocks") {
-        if !added(block.rsplit('/').next().unwrap_or(block)) {
-            out.push_str(&cmd_add_block(project_dir, block, "sql", false)?);
-        }
+    for block in blocks {
+        out.push_str(&cmd_add_block_with(
+            project_dir,
+            block,
+            "sql",
+            &[],
+            access,
+            false,
+        )?);
     }
     for connector in strings(entry, "connectors") {
         if !added(connector) {
@@ -447,7 +463,10 @@ pub fn cmd_add_recipe(
         }
     }
     let template = catalog.recipe_template(entry, version, project_dir)?;
+    let files = template.files_for(ADAPTER);
+    let routes = routes_to_name(project_dir, &files, access, &command)?;
     let report = add_block(project_dir, &template, ADAPTER, force)?;
+    let named = name_rule(project_dir, &routes, access)?;
     let _ = writeln!(
         out,
         "Added recipe {name}@{} from {}: {} file(s), tracked in {}.",
@@ -456,6 +475,7 @@ pub fn cmd_add_recipe(
         report.written_files.len(),
         report.manifest_path.display()
     );
+    out.push_str(&named);
     lock(project_dir, &template, &catalog.source, Kind::Recipe)?;
     let loaded = load_project_units(project_dir)?;
     let _ = write_dynamic_workflow_schema(project_dir, &loaded.contracts);

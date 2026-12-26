@@ -1,4 +1,4 @@
-//! A test file's fake HTTP service (`"http"` in `<name>.test.json`).
+//! A test file's fake HTTP service (`"http"` in a node's or a workflow's `<name>.test.json`).
 //!
 //! A node that calls an outside service (an identity provider's token endpoint, a PSP) only
 //! reaches an output when that service answers. The test file lists the answers, and the bench
@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::commands::node_test::NodeTestFile;
+use crate::commands::workflow_test::WorkflowTestFile;
 
 /// The text every `{{http}}` of a test file stands for: the fake service's base URL.
 pub const HTTP_PLACEHOLDER: &str = "{{http}}";
@@ -48,6 +49,24 @@ pub struct FakeResponse {
     pub body: Value,
 }
 
+/// A test file that may list the answers of a fake service.
+pub trait ListsAnswers: Serialize + serde::de::DeserializeOwned {
+    /// Its `"http"` entries.
+    fn answers(&self) -> &[FakeResponse];
+}
+
+impl ListsAnswers for NodeTestFile {
+    fn answers(&self) -> &[FakeResponse] {
+        &self.http
+    }
+}
+
+impl ListsAnswers for WorkflowTestFile {
+    fn answers(&self) -> &[FakeResponse] {
+        &self.http
+    }
+}
+
 /// The running fake service; it stops when dropped.
 #[derive(Debug)]
 pub struct FakeHttp {
@@ -62,10 +81,8 @@ impl Drop for FakeHttp {
 
 /// `file` with its `{{http}}` resolved and the fake service that answers there, or `file`
 /// unchanged (and no service) when it lists no `http` answers.
-pub async fn with_fake_http(
-    file: NodeTestFile,
-) -> Result<(NodeTestFile, Option<FakeHttp>), BlokError> {
-    if file.http.is_empty() {
+pub async fn with_fake_http<T: ListsAnswers>(file: T) -> Result<(T, Option<FakeHttp>), BlokError> {
+    if file.answers().is_empty() {
         return Ok((file, None));
     }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -76,9 +93,9 @@ pub async fn with_fake_http(
         .map_err(|e| fake_error(&format!("could not read the loopback port: {e}")))?;
     let base = format!("http://{addr}");
     let raw = serde_json::to_string(&file).map_err(|e| fake_error(&e.to_string()))?;
-    let resolved: NodeTestFile = serde_json::from_str(&raw.replace(HTTP_PLACEHOLDER, &base))
+    let resolved: T = serde_json::from_str(&raw.replace(HTTP_PLACEHOLDER, &base))
         .map_err(|e| fake_error(&e.to_string()))?;
-    let answers = Arc::new(resolved.http.clone());
+    let answers = Arc::new(resolved.answers().to_vec());
     let app = Router::new().fallback(answer).with_state(answers);
     let task = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;

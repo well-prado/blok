@@ -18,6 +18,7 @@ use blok_store_memory::MemoryStore;
 use serde_json::{Value, json};
 
 use crate::commands::node_test::{BenchSite, NodeTestFile, TestBench, test_workers};
+use crate::commands::node_test_http::with_fake_http;
 use crate::commands::workflow_test::{read_workflow_test, workflow_tests};
 use crate::project::{BlokProjectConfig, load_project_units};
 
@@ -64,7 +65,8 @@ pub async fn cmd_test_faults(
             .outer_layer(kit.outer())
             .layer(kit.ledger())
     };
-    let file = lent_by_test_file(project_dir, workflow)?;
+    // Lives until the last fault ran.
+    let (file, _fake_http) = with_fake_http(lent_by_test_file(project_dir, workflow)?).await?;
     let bench = TestBench::start_with(&site, &file, true, &configure).await?;
     let (engine, _) = bench.parts();
     let report = run_with_faults(&kit, &engine, workflow, &input, "faults").await;
@@ -87,7 +89,7 @@ pub async fn cmd_test_faults(
     ))
 }
 
-/// The connections and setup of the workflow's `<name>.test.json`, or none without one.
+/// The connections, setup and fake service of the workflow's `<name>.test.json`, or none without one.
 fn lent_by_test_file(project_dir: &Path, workflow: &str) -> Result<NodeTestFile, BlokError> {
     let loaded = load_project_units(project_dir)?;
     for (id, path) in workflow_tests(&loaded) {
@@ -96,6 +98,7 @@ fn lent_by_test_file(project_dir: &Path, workflow: &str) -> Result<NodeTestFile,
             return Ok(NodeTestFile {
                 connections: file.connections,
                 setup: file.setup,
+                http: file.http,
                 ..NodeTestFile::default()
             });
         }

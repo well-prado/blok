@@ -107,6 +107,7 @@ are stopped with `sign_in_loop`.
 15. **Who may use a route is a named rule**, in `blok.json` `access`, and the route picks it in
     `auth.access` ([ADR 0060](../architecture/adr-0060-access-rules-on-the-route.md)). The check is
     not a step copied into each workflow, and a route that names no rule does not load.
+    A block's routes take the rule you name when you add it: `blokctl add block @blok/mail --db resend --access own`.
 
 ### How these map to SOLID
 
