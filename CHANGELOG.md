@@ -11,6 +11,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **`blokctl cloud deploy --team <name or id>` (CLOUD-459).** A new project goes to that team instead of your personal one, and a project of the
+  same name in another team is left alone. A panel that does not know the option yet stops the deploy before anything is uploaded.
+
 ### Fixed
 
 - **`blokctl check` no longer warns about the errors of our own blocks (BLOK-398).** An app with `@blok/mail` 1.5.0 (`maybe_sent`), `@blok/auth`
