@@ -19,8 +19,119 @@ class BlokError extends RuntimeException
 }
 
 $blokProto = fopen('php://fd/1', 'w');
-ob_start(static function (string $buffer): string {
-    fwrite(STDERR, $buffer);
+
+// What a handler says (ADR 0072): $ctx['log'], $ctx['metrics'] and what it prints leave as frames no
+// reply answers, with the id of the request that said it, so the host knows the run of each line.
+final class BlokSaying
+{
+    public ?int $request = null;
+    private string $printed = '';
+
+    public function __construct(private $proto)
+    {
+    }
+
+    public function log(string $level, mixed $message, ?array $fields = null, bool $printed = false): void
+    {
+        $text = is_string($message) || $message instanceof \Stringable ? (string) $message : (string) json_encode($message);
+        $line = ['call' => 'log', 'level' => $level, 'message' => substr($text, 0, 65536), 'fields' => (object) ($fields ?? [])];
+        $this->tell($printed ? $line + ['printed' => true] : $line);
+    }
+
+    public function metric(string $kind, string $name, mixed $value, ?array $labels): void
+    {
+        $value = (is_int($value) || is_float($value)) && is_finite($value) ? $value : null;
+        $this->tell(['call' => 'metric', 'kind' => $kind, 'name' => $name, 'value' => $value, 'labels' => (object) ($labels ?? [])]);
+    }
+
+    /** What echo and print wrote: whole lines leave at once, the rest waits for its end. */
+    public function print(string $text): void
+    {
+        if ($this->request === null) {
+            fwrite(STDERR, $text);
+            return;
+        }
+        $this->printed .= $text;
+        if (str_ends_with($this->printed, "\n") || strlen($this->printed) > 65536) {
+            $this->finish();
+        }
+    }
+
+    public function finish(): void
+    {
+        $text = str_ends_with($this->printed, "\n") ? substr($this->printed, 0, -1) : $this->printed;
+        $this->printed = '';
+        if ($text !== '') {
+            $this->log('info', $text, null, true);
+        }
+    }
+
+    private function tell(array $line): void
+    {
+        if ($this->request !== null) {
+            $line['id'] = $this->request;
+        }
+        $flags = JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR;
+        fwrite($this->proto, "\x1e" . json_encode($line, $flags) . "\n");
+        fflush($this->proto);
+    }
+}
+
+/** `$ctx['log']->info('charged', ['cents' => 990])` */
+final class BlokLog
+{
+    public function __construct(private BlokSaying $saying)
+    {
+    }
+
+    public function debug(mixed $message, ?array $fields = null): void
+    {
+        $this->saying->log('debug', $message, $fields);
+    }
+
+    public function info(mixed $message, ?array $fields = null): void
+    {
+        $this->saying->log('info', $message, $fields);
+    }
+
+    public function warn(mixed $message, ?array $fields = null): void
+    {
+        $this->saying->log('warn', $message, $fields);
+    }
+
+    public function error(mixed $message, ?array $fields = null): void
+    {
+        $this->saying->log('error', $message, $fields);
+    }
+}
+
+/** `$ctx['metrics']->count('orders_paid', 1, ['plan' => 'pro'])`; a time is in milliseconds. */
+final class BlokMetrics
+{
+    public function __construct(private BlokSaying $saying)
+    {
+    }
+
+    public function count(string $name, mixed $value = 1, ?array $labels = null): void
+    {
+        $this->saying->metric('count', $name, $value, $labels);
+    }
+
+    public function gauge(string $name, mixed $value, ?array $labels = null): void
+    {
+        $this->saying->metric('gauge', $name, $value, $labels);
+    }
+
+    public function time(string $name, mixed $value, ?array $labels = null): void
+    {
+        $this->saying->metric('time', $name, $value, $labels);
+    }
+}
+
+$blokSaying = new BlokSaying($blokProto);
+$blokSaid = ['log' => new BlokLog($blokSaying), 'metrics' => new BlokMetrics($blokSaying)];
+ob_start(static function (string $buffer) use ($blokSaying): string {
+    $blokSaying->print($buffer);
     return '';
 }, 1);
 
@@ -88,8 +199,9 @@ while (($line = fgets(STDIN)) !== false) {
     }
     try {
         $req = json_decode($line, true, 512, JSON_THROW_ON_ERROR);
+        $blokSaying->request = is_int($req['id'] ?? null) ? $req['id'] : null;
         $handler = blok_load($blokHandlers, (string) ($req['module'] ?? ''));
-        $out = $handler($req['input'] ?? [], ['sql' => $blokSql] + ($req['ctx'] ?? []));
+        $out = $handler($req['input'] ?? [], ['sql' => $blokSql] + $blokSaid + ($req['ctx'] ?? []));
         if ($out === null || $out === []) {
             $out = new stdClass();
         }
@@ -109,5 +221,7 @@ while (($line = fgets(STDIN)) !== false) {
             $payload['details'] = $details;
         }
     }
+    $blokSaying->finish();
     blok_frame($blokProto, $payload);
+    $blokSaying->request = null;
 }

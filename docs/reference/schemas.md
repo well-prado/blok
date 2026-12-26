@@ -30,7 +30,8 @@ editor can fetch it by that URL. The version is in the path: a v2 would live bes
 - A dashboard keeps `"$schema": "../.blok/dashboard.schema.json"`, the v1 dashboard schema,
   which the same commands write beside it ([Studio dashboards](../guides/studio-dashboards.md)).
 - The schemas are closed: a key they do not name is an error in the editor, so a misspelled
-  `"inptus"` shows at once. A JSON Schema inside a BLOK file (a contract's `input` and `output`,
+  `"inptus"` shows at once. In a workflow `blokctl check`, `dev` and `serve` refuse it too
+  (`unknown_workflow_key`), with the name it was likely meant to have. A JSON Schema inside a BLOK file (a contract's `input` and `output`,
   a trigger's `body` and `query`, a step's `output`, a test's `generate`) stays open.
 
 ## What a release may change

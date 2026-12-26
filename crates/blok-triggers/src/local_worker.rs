@@ -16,6 +16,7 @@ mod output;
 mod pool;
 mod protocol;
 mod scripts;
+mod telling;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -372,5 +373,7 @@ mod kv_tests;
 mod launcher_tests;
 #[cfg(test)]
 mod oversized;
+#[cfg(test)]
+mod telling_tests;
 #[cfg(test)]
 mod tests;

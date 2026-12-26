@@ -126,6 +126,11 @@ A panel of errors per hour and app, from the logs alone (a query with an empty `
 All under `/__blok/api`, behind Studio's auth (a token with the `blok:studio` scope under
 `serve --studio`).
 
+Under `blokctl dev` there is no sign-in, so `/__blok` answers only this machine: a `Host` that is
+`localhost`, `*.localhost` or an IP address, and pages served from here. Another site's page gets
+`403`. To open it under another name (a tunnel, a name in `/etc/hosts`), start dev with
+`BLOK_DEV_ALLOWED_HOSTS=shop.tunnel.example` (names split by commas, no ports).
+
 ### Dashboards (blok-server, read-only)
 
 - `GET /__blok/api/dashboards` → `{ "dashboards": [{ "name", "title", "panels", "file", "error"? }] }`,

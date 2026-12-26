@@ -1,10 +1,10 @@
 require "json"
+require "monitor"
 
 # Blok persistent Ruby worker: NDJSON requests on stdin, "\x1e"-framed responses on the original stdout.
 proto = STDOUT.dup
 proto.sync = true
 STDOUT.reopen(STDERR)
-$stdout = STDERR
 
 # The gems the handlers declare (ADR 0042): Bundler's standalone setup puts the locked gems,
 # and only those, on the load path, so no Bundler is needed at run time.
@@ -42,6 +42,109 @@ write_frame = lambda do |payload|
   proto.write("\x1e" + JSON.generate(payload) + "\n")
 end
 
+# What a handler says (ADR 0072): ctx["log"], ctx["metrics"] and what it prints leave as frames no
+# reply answers, with the id of the request that said it, so the host knows the run of each line.
+class BlokSaying
+  attr_accessor :request
+
+  def initialize(proto)
+    @proto = proto
+    @lock = Monitor.new
+  end
+
+  def log(level, message, fields = nil, printed: false)
+    line = { "call" => "log", "level" => level, "message" => text(message), "fields" => fields_of(fields) }
+    line["printed"] = true if printed
+    tell(line)
+  end
+
+  def metric(kind, name, value, labels)
+    value = value.is_a?(Numeric) && value.to_f.finite? ? value.to_f : nil
+    tell({ "call" => "metric", "kind" => kind, "name" => name.to_s, "value" => value, "labels" => fields_of(labels) })
+  end
+
+  private
+
+  def text(value)
+    value.to_s.dup.force_encoding(Encoding::UTF_8).scrub[0, 65_536]
+  end
+
+  def fields_of(fields)
+    return nil if fields.nil?
+    JSON.parse(JSON.generate(fields.is_a?(Hash) ? fields : { "value" => fields }))
+  rescue StandardError
+    { "fields" => text(fields.inspect) }
+  end
+
+  def tell(line)
+    line["id"] = @request if @request
+    text = "\x1e" + JSON.generate(line) + "\n"
+    @lock.synchronize { @proto.write(text) }
+  end
+end
+
+# ctx["log"].info("charged", cents: 990)
+class BlokLog
+  def initialize(saying)
+    @saying = saying
+  end
+
+  %w[debug info warn error].each do |level|
+    define_method(level) do |message, fields = nil|
+      @saying.log(level, message, fields)
+      nil
+    end
+  end
+end
+
+# ctx["metrics"].count("orders_paid", 1, plan: "pro"); a time is in milliseconds.
+class BlokMetrics
+  def initialize(saying)
+    @saying = saying
+  end
+
+  def count(name, value = 1, labels = nil)
+    @saying.metric("count", name, value, labels)
+  end
+
+  def gauge(name, value, labels = nil)
+    @saying.metric("gauge", name, value, labels)
+  end
+
+  def time(name, value, labels = nil)
+    @saying.metric("time", name, value, labels)
+  end
+end
+
+# $stdout and $stderr of the handlers: a line printed while a request runs is one of its lines.
+class BlokPrinted < IO
+  def initialize(saying)
+    super(STDERR.fileno, "w", autoclose: false)
+    self.sync = true
+    @saying = saying
+    @text = +""
+  end
+
+  def write(*parts)
+    return super unless @saying.request
+    text = parts.join
+    @text << text.dup.force_encoding(@text.encoding)
+    finish if @text.end_with?("\n") || @text.bytesize > 65_536
+    text.bytesize
+  end
+
+  def finish
+    text = @text.chomp
+    @text = +""
+    @saying.log("info", text, printed: true) unless text.empty?
+  end
+end
+
+saying = BlokSaying.new(proto)
+printed = [BlokPrinted.new(saying), BlokPrinted.new(saying)]
+$stdout, $stderr = printed
+said = { "log" => BlokLog.new(saying), "metrics" => BlokMetrics.new(saying) }
+
 # An error's details, when it is a Hash JSON can hold.
 details_of = lambda do |error|
   details = error.respond_to?(:details) ? error.details : nil
@@ -66,7 +169,10 @@ STDIN.each_line do |line|
   next if line.empty?
   begin
     req = JSON.parse(line)
-    out = load_handler.call(req["module"]).execute(req["input"] || {}, (req["ctx"] || {}).merge("sql" => sql))
+    saying.request = req["id"]
+    ctx = (req["ctx"] || {}).merge("sql" => sql, **said)
+    out = load_handler.call(req["module"]).execute(req["input"] || {}, ctx)
+    printed.each(&:finish)
     write_frame.call({ "ok" => true, "output" => out.nil? ? {} : out })
   rescue StandardError, ScriptError => e
     code = e.respond_to?(:code) ? e.code : nil
@@ -76,6 +182,9 @@ STDIN.each_line do |line|
     frame["retryAfterMs"] = wait if wait.is_a?(Numeric) && wait.positive? && wait.to_f.finite?
     details = details_of.call(e)
     frame["details"] = details if details
+    printed.each(&:finish)
     write_frame.call(frame)
+  ensure
+    saying.request = nil
   end
 end

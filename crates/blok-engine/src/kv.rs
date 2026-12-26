@@ -269,6 +269,7 @@ mod tests {
             let mut contract = blok_domain::NodeContract::new("t/kv@1", schema(), schema());
             contract.effects = effects.iter().map(|e| (*e).to_owned()).collect();
             let call = StepCall {
+                metrics: Arc::new(crate::ports::NoopSpanSink),
                 contract: Arc::new(contract.clone()),
                 handler: Arc::new(Probe(contract)),
                 input: json!({}),

@@ -9,10 +9,11 @@ use axum::extract::Request;
 use axum::middleware::Next;
 use axum::response::Response;
 use blok_domain::Span;
-use blok_engine::{Logger, SpanSink};
+use blok_engine::{Logger, NodeLine, SpanSink};
 use serde_json::json;
 use tokio::sync::mpsc;
 
+use crate::node_log::json_line;
 use crate::trace_context::TraceContext;
 pub use crate::trace_context::{incoming_trace, with_trace};
 
@@ -50,6 +51,7 @@ pub async fn observe_request(req: Request, next: Next) -> Response {
 pub struct JsonLogger {
     service: String,
     tee: Option<LineSink>,
+    prints_plain: bool,
 }
 
 /// Takes each line [`JsonLogger`] wrote. It must not block: it runs on the request path.
@@ -60,6 +62,7 @@ impl std::fmt::Debug for JsonLogger {
         f.debug_struct("JsonLogger")
             .field("service", &self.service)
             .field("tee", &self.tee.is_some())
+            .field("prints_plain", &self.prints_plain)
             .finish()
     }
 }
@@ -69,6 +72,7 @@ impl JsonLogger {
         Self {
             service: service.into(),
             tee: None,
+            prints_plain: false,
         }
     }
 
@@ -79,15 +83,27 @@ impl JsonLogger {
         self
     }
 
+    /// What a handler prints (`console.log`, `print`) goes to stderr as it is, for a person at a
+    /// terminal; the sink still gets it as JSON, with its run.
+    #[must_use]
+    pub fn prints_plain(mut self, plain: bool) -> Self {
+        self.prints_plain = plain;
+        self
+    }
+
     fn emit(&self, level: &str, message: &str) {
-        let line = self.line(level, message).to_string();
+        let line = self.shape(level, message).to_string();
         eprintln!("{line}");
+        self.keep(line);
+    }
+
+    fn keep(&self, line: String) {
         if let Some(tee) = &self.tee {
             tee(line);
         }
     }
 
-    fn line(&self, level: &str, message: &str) -> serde_json::Value {
+    fn shape(&self, level: &str, message: &str) -> serde_json::Value {
         let mut line = json!({
             "tsMs": now_unix_ms(),
             "level": level,
@@ -108,6 +124,22 @@ impl Logger for JsonLogger {
 
     fn error(&self, message: &str) {
         self.emit("error", message);
+    }
+
+    fn line(&self, line: NodeLine) -> Option<NodeLine> {
+        let is_plain = self.prints_plain && line.printed;
+        if is_plain {
+            eprintln!("{}", line.message);
+        }
+        if is_plain && self.tee.is_none() {
+            return None;
+        }
+        let line = json_line(&self.service, now_unix_ms(), line).to_string();
+        if !is_plain {
+            eprintln!("{line}");
+        }
+        self.keep(line);
+        None
     }
 }
 
@@ -250,7 +282,7 @@ mod tests {
             .route(
                 "/x",
                 get(|| async {
-                    let line = JsonLogger::new("gw").line("info", "charged");
+                    let line = JsonLogger::new("gw").shape("info", "charged");
                     let in_flight = requests_in_flight();
                     format!(
                         "{}|{in_flight}",

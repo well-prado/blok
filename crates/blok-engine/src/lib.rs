@@ -36,6 +36,7 @@ pub mod streams;
 mod streams_admin;
 pub mod streams_source;
 pub mod streams_tier;
+pub mod telling;
 pub mod templates;
 pub mod testkit;
 pub mod trace_context;
@@ -78,6 +79,7 @@ pub use redact::{
 };
 pub use revocation::{revoked_id_key, revoked_token_key};
 pub use runtime::{FakeBinaryProbe, HostBinaryProbe, RuntimeManager, RuntimePlugin};
+pub use telling::{LogLevel, Measure, MeasureKind, NodeLine, NodeOrigin};
 pub use trace_context::TraceContext;
 pub use tx::{OneCommit, TxBlock};
 pub use wake::{WAKE_CHANNEL, Wakeups, wakeups};

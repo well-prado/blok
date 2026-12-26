@@ -895,6 +895,7 @@ impl Engine {
                 input,
                 options,
                 log: Arc::clone(&self.log),
+                metrics: Arc::clone(&self.spans),
                 connections: BTreeMap::new(),
                 sql: None,
                 kv: None,

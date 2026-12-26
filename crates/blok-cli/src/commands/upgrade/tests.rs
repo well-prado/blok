@@ -159,7 +159,10 @@ async fn a_block_node_that_gains_an_error_fails_the_upgrade_and_names_the_caller
     "inputs": { "queue": "mail", "payload": { "to": "a@b.c" } } }] }"#,
     )
     .unwrap();
-    assert!(cmd_check(&dir).await.is_ok(), "the app passes before");
+    assert!(
+        cmd_check_with(&dir, None).await.is_ok(),
+        "the app passes before"
+    );
 
     let err = upgrade_project(&dir, &opts(false)).await.unwrap_err();
     assert_eq!(err.code, "upgrade_broke_check", "{}", err.message);

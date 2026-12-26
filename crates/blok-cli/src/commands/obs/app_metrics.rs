@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use blok_engine::{Logger, SqlGateway, SqlStatement};
-use blok_server::metrics::{Collector, Family};
+use blok_server::metrics::{Collector, Family, is_metric_name};
 use futures::future::join_all;
 use serde_json::{Map, Value};
 
@@ -54,10 +54,6 @@ fn query_problem(name: &str, queries: &BTreeMap<String, String>) -> Option<Strin
         )),
         Ok(_) => None,
     }
-}
-
-fn is_metric_name(name: &str) -> bool {
-    !name.starts_with("blok_") && !name.starts_with(|c: char| c.is_ascii_digit()) && is_word(name)
 }
 
 fn is_word(name: &str) -> bool {

@@ -7,6 +7,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
 
 /**
  * {@code Blok.sql(ctx, "SELECT name FROM users WHERE id = $1", id).rows()} runs one statement on the
@@ -52,6 +53,94 @@ public final class Blok {
                 connections,
                 text(ctx.get("traceparent")),
                 ctx.get("now") instanceof Number n ? n.longValue() : 0L);
+    }
+
+    /**
+     * The log of this request, with the run, the step and the trace filled by the host (ADR 0072):
+     * {@code Blok.log(ctx).info("charged", Map.of("cents", 990))}.
+     */
+    public static Log log(Map<String, ?> ctx) {
+        return new Log(teller(ctx));
+    }
+
+    /** The app's own metrics, summed on the host: {@code Blok.metrics(ctx).count("orders_paid", 1, Map.of("plan", "pro"))}. */
+    public static Metrics metrics(Map<String, ?> ctx) {
+        return new Metrics(teller(ctx));
+    }
+
+    public static final class Log {
+        private final Consumer<Map<String, Object>> tell;
+
+        private Log(Consumer<Map<String, Object>> tell) {
+            this.tell = tell;
+        }
+
+        public void debug(String message) { say("debug", message, null); }
+
+        public void debug(String message, Map<String, ?> fields) { say("debug", message, fields); }
+
+        public void info(String message) { say("info", message, null); }
+
+        public void info(String message, Map<String, ?> fields) { say("info", message, fields); }
+
+        public void warn(String message) { say("warn", message, null); }
+
+        public void warn(String message, Map<String, ?> fields) { say("warn", message, fields); }
+
+        public void error(String message) { say("error", message, null); }
+
+        public void error(String message, Map<String, ?> fields) { say("error", message, fields); }
+
+        private void say(String level, String message, Map<String, ?> fields) {
+            Map<String, Object> line = new LinkedHashMap<>();
+            line.put("call", "log");
+            line.put("level", level);
+            line.put("message", String.valueOf(message));
+            line.put("fields", fields);
+            tell.accept(line);
+        }
+    }
+
+    public static final class Metrics {
+        private final Consumer<Map<String, Object>> tell;
+
+        private Metrics(Consumer<Map<String, Object>> tell) {
+            this.tell = tell;
+        }
+
+        /** Adds 1 to a counter. */
+        public void count(String name) { give("count", name, 1, null); }
+
+        /** Adds {@code value} to a counter. */
+        public void count(String name, double value) { give("count", name, value, null); }
+
+        public void count(String name, double value, Map<String, ?> labels) { give("count", name, value, labels); }
+
+        /** Sets the value a gauge has now. */
+        public void gauge(String name, double value) { give("gauge", name, value, null); }
+
+        public void gauge(String name, double value, Map<String, ?> labels) { give("gauge", name, value, labels); }
+
+        /** Puts a time, in milliseconds, in a histogram. */
+        public void time(String name, double value) { give("time", name, value, null); }
+
+        public void time(String name, double value, Map<String, ?> labels) { give("time", name, value, labels); }
+
+        private void give(String kind, String name, double value, Map<String, ?> labels) {
+            Map<String, Object> line = new LinkedHashMap<>();
+            line.put("call", "metric");
+            line.put("kind", kind);
+            line.put("name", String.valueOf(name));
+            line.put("value", Double.isFinite(value) ? value : null);
+            line.put("labels", labels);
+            tell.accept(line);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Consumer<Map<String, Object>> teller(Map<String, ?> ctx) {
+        if (ctx != null && ctx.get("tell") instanceof Consumer<?> tell) return (Consumer<Map<String, Object>>) tell;
+        return line -> {};
     }
 
     /** Runs one statement ({@code $1, $2, ...} placeholders). */

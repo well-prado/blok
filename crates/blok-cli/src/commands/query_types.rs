@@ -441,6 +441,19 @@ fn rows_json(described: &BTreeMap<String, Vec<DescribedColumn>>) -> String {
     text + "\n"
 }
 
+/// How many queries `.blok/queries.json` types, and the project still has, that `described` lacks:
+/// writing the files again would lose them (BLOK-402).
+pub(crate) fn lost_types(
+    project_dir: &Path,
+    texts: &BTreeMap<String, String>,
+    described: &BTreeMap<String, Vec<DescribedColumn>>,
+) -> usize {
+    query_rows(project_dir)
+        .iter()
+        .filter(|(name, _)| texts.contains_key(name) && !described.contains_key(name))
+        .count()
+}
+
 /// The rows `.blok/queries.json` holds, for the types of nodes that run SQL; none without it.
 pub(crate) fn query_rows(project_dir: &Path) -> Vec<(String, blok_domain::Shape)> {
     let Ok(text) = std::fs::read_to_string(project_dir.join(".blok").join(QUERIES_JSON)) else {
