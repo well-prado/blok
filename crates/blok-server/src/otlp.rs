@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use blok_domain::{BlokError, CODE_WORKFLOW_SUSPENDED, UnitKind};
+use blok_domain::{BlokError, CODE_RUN_CANCELLED, CODE_WORKFLOW_SUSPENDED, UnitKind};
 use blok_engine::{ExternalSpan, TraceQuery, TraceRun, TraceSpan, TraceStore};
 
 use crate::telemetry::incoming_trace;
@@ -327,14 +327,20 @@ struct Exporter {
     count: usize,
 }
 
+/// Whether an execution stopped with this code because it waits or somebody stopped the run.
+fn on_purpose(code: Option<&str>) -> bool {
+    matches!(code, Some(CODE_WORKFLOW_SUSPENDED | CODE_RUN_CANCELLED))
+}
+
 impl Exporter {
     /// What `item` lets out: itself, nothing when its run is not sampled, or the whole run held
     /// so far once a step of it failed or ran again.
     fn sampled(&mut self, item: Item) -> Vec<Item> {
         match item {
             Item::Run(run, incoming) => {
-                let waiting = run.error_code.as_deref() == Some(CODE_WORKFLOW_SUSPENDED);
-                if (!run.ok && !waiting) || self.sampling.keeps(&run, incoming) {
+                if (!run.ok && !on_purpose(run.error_code.as_deref()))
+                    || self.sampling.keeps(&run, incoming)
+                {
                     return vec![Item::Run(run, incoming)];
                 }
                 let run_id = run.run_id.clone();
@@ -346,8 +352,8 @@ impl Exporter {
                     return vec![Item::Span(span)];
                 };
                 let run_id = span.run_id.clone();
-                let waiting = span.span.error.as_deref() == Some(CODE_WORKFLOW_SUSPENDED);
-                let telling = span.span.attempts > 1 || (!span.span.ok && !waiting);
+                let failed = !span.span.ok && !on_purpose(span.span.error.as_deref());
+                let telling = span.span.attempts > 1 || failed;
                 held.push(Item::Span(span));
                 if telling {
                     self.held.release(&run_id)
@@ -551,10 +557,10 @@ impl SpanOut<'_> {
                 r#",{{"key":"blok.attempts","value":{{"intValue":"{attempts}"}}}}"#
             );
         }
-        // Status: ok 1, error 2 with its code; a suspended execution (a `wait`) is left unset.
+        // Status: ok 1, error 2 with its code; one that waits or was stopped is left unset.
         match (self.ok, self.code) {
             (true, _) => out.push_str(r#"],"status":{"code":1}}"#),
-            (false, Some(CODE_WORKFLOW_SUSPENDED)) => out.push_str(r#"],"status":{"code":0}}"#),
+            (false, code) if on_purpose(code) => out.push_str(r#"],"status":{"code":0}}"#),
             (false, code) => {
                 out.push_str(r#"],"status":{"code":2,"message":"#);
                 write_str(out, code.unwrap_or_default());

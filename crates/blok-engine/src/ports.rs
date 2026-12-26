@@ -110,6 +110,8 @@ pub enum RunStatus {
     Stuck,
     /// A `stuck` or `failed` run a person gave up on, with their reason (CLOUD-35).
     Abandoned,
+    /// Stopped by a person or another run before it ended, its finished steps undone (BLOK-416).
+    Cancelled,
 }
 
 impl RunStatus {
@@ -124,6 +126,7 @@ impl RunStatus {
             Self::Unwinding => "unwinding",
             Self::Stuck => "stuck",
             Self::Abandoned => "abandoned",
+            Self::Cancelled => "cancelled",
         }
     }
 
@@ -138,6 +141,7 @@ impl RunStatus {
             "unwinding" => Some(Self::Unwinding),
             "stuck" => Some(Self::Stuck),
             "abandoned" => Some(Self::Abandoned),
+            "cancelled" => Some(Self::Cancelled),
             _ => None,
         }
     }
@@ -149,6 +153,19 @@ impl RunStatus {
             self,
             Self::Running | Self::Waiting | Self::Queued | Self::Unwinding
         )
+    }
+
+    /// Whether a queue job whose run ended so goes to the dead letters: not when somebody stopped
+    /// the run.
+    #[must_use]
+    pub const fn fails_job(self) -> bool {
+        !self.is_open() && !matches!(self, Self::Completed | Self::Cancelled)
+    }
+
+    /// Whether nothing is left to do, by the run or a person: a `stuck` run still needs one.
+    #[must_use]
+    pub const fn has_ended(self) -> bool {
+        !self.is_open() && !matches!(self, Self::Stuck)
     }
 }
 
@@ -180,6 +197,10 @@ pub struct RunRecord {
     /// Who gave the run up and why, once it is `abandoned` (CLOUD-35).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub abandoned: Option<RunAbandon>,
+    /// Who asked to stop the run and why (BLOK-416): set as soon as it was asked, so a run that
+    /// is not `cancelled` yet is still stopping, or ended by itself first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel: Option<RunCancel>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
     #[serde(flatten)]
@@ -195,6 +216,54 @@ pub struct RunAbandon {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
     pub at_ms: u64,
+}
+
+/// A request to stop a run (BLOK-416).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunCancel {
+    pub reason: String,
+    /// The principal's subject, or the run and step of the `run/cancel@1` that asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    pub at_ms: u64,
+    /// Whether the steps that finished are undone.
+    pub undo: bool,
+}
+
+/// A run `cancel_run` reached, as it stands after the request: `unwinding` when a claim ends it,
+/// `running` when its holder does. The run named comes back in any status, reached or not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CancelledRun {
+    pub run_id: String,
+    pub status: RunStatus,
+    /// Whether somebody asked to stop it, now or before.
+    pub asked: bool,
+}
+
+impl CancelledRun {
+    /// Whether the run is `cancelled` or on its way there: not one that ended by itself or that
+    /// already undoes a failure.
+    #[must_use]
+    pub const fn stops(&self) -> bool {
+        self.asked && (self.status.is_open() || matches!(self.status, RunStatus::Cancelled))
+    }
+
+    /// The error for a request to stop a run that ended, or already undoes a failure.
+    #[must_use]
+    pub fn not_going(&self) -> BlokError {
+        BlokError::new(
+            "run_already_finished",
+            format!(
+                "Run \"{}\" is {}: only a run still going forward can be cancelled.",
+                self.run_id,
+                self.status.as_str()
+            ),
+            "run/cancel@1",
+            blok_domain::ErrorCategory::Conflict,
+        )
+        .with_http_status(409)
+    }
 }
 
 /// Who runs a run and until when (ADR 0022): a run is its own queue entry. A worker claims it
@@ -308,6 +377,22 @@ impl SignalTarget {
             Self::Run(id) => &run.run_id == id,
             Self::Key(key) => run.run_key.as_ref() == Some(key),
         }
+    }
+
+    /// The error for a request to stop a run that is not there.
+    pub fn not_cancellable(&self) -> BlokError {
+        let message = match self {
+            Self::Run(id) => format!("There is no durable run \"{id}\" to cancel."),
+            Self::Key(key) => format!("No unfinished run holds the key \"{key}\"."),
+        };
+        let node = "run/cancel@1";
+        BlokError::new(
+            CODE_RUN_NOT_FOUND,
+            message,
+            node,
+            blok_domain::ErrorCategory::NotFound,
+        )
+        .with_http_status(404)
     }
 
     /// The error for a signal no unfinished run takes.
@@ -665,6 +750,27 @@ pub trait RunJournal: Send + Sync {
     }
     /// Gives up on a `stuck` or `failed` run (CLOUD-35); `false` when the run is not one.
     async fn abandon_run(&self, _run_id: &str, _abandon: &RunAbandon) -> Result<bool, BlokError> {
+        Ok(false)
+    }
+    /// Stops a run and every unfinished run it started, at any depth (BLOK-416), in one atomic
+    /// write; the run comes first in the answer, then the ones the request reached now. A run
+    /// nobody executes becomes `unwinding` with the error `run_cancelled` and due now, its
+    /// generation moved on. A run under way keeps its holder, whose
+    /// next `started` event is refused with `run_cancelled`, and whose suspension or release
+    /// leaves the run `unwinding` and due. A run that ended, or was asked to stop before, stays as
+    /// it is. By key: the unfinished run that holds it, else the first in line for it.
+    /// With `once`, `cancel.by` names one request: by key it answers the run it stopped before,
+    /// never the next one to hold the key.
+    async fn cancel_run(
+        &self,
+        target: &SignalTarget,
+        _cancel: &RunCancel,
+        _once: bool,
+    ) -> Result<Vec<CancelledRun>, BlokError> {
+        Err(target.not_cancellable())
+    }
+    /// Whether the run `fence` holds was asked to stop.
+    async fn cancel_asked(&self, _fence: &Fence) -> Result<bool, BlokError> {
         Ok(false)
     }
     /// Records that step `step_key` is due by `due_at_ms` (CLOUD-34), unless it already is: a

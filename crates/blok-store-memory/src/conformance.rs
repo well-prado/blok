@@ -10,8 +10,10 @@
     clippy::cognitive_complexity
 )]
 
+mod cancel;
 mod forget;
 
+pub use cancel::assert_runs_can_be_cancelled;
 use forget::{
     assert_a_child_keeps_its_output_for_its_parent,
     assert_a_failed_run_forgets_unless_it_is_started_again, assert_a_keyed_run_keeps_its_answer,
@@ -76,6 +78,7 @@ pub async fn assert_run_journal_conformance<S: RunJournal>(store: &S) {
         run_key: None,
         parent_run_id: None,
         abandoned: None,
+        cancel: None,
         created_at_ms: 1_000,
         updated_at_ms: 1_000,
         lease: RunLease {
@@ -778,6 +781,7 @@ pub async fn assert_waiting_jobs_conformance<S: DispatchStore + RunJournal>(stor
                 run_key: None,
                 parent_run_id: None,
                 abandoned: None,
+                cancel: None,
                 created_at_ms: 1_000,
                 updated_at_ms: 1_000,
                 lease: RunLease {
@@ -2254,6 +2258,7 @@ where
         run_key: None,
         parent_run_id: None,
         abandoned: None,
+        cancel: None,
         created_at_ms: 1,
         updated_at_ms: 1,
         lease: RunLease::default(),
@@ -3209,6 +3214,7 @@ where
         run_key: Some(format!("key_{run_id}")),
         parent_run_id: None,
         abandoned: None,
+        cancel: None,
         created_at_ms: 98_000,
         updated_at_ms: 98_000,
         lease: RunLease {

@@ -49,6 +49,7 @@ const GUIDES: &[&str] = &[
     "query-builders",
     "realtime",
     "socketio",
+    "stopping-runs",
     "studio-dashboards",
 ];
 
@@ -342,6 +343,7 @@ guide_tests! {
     guide_query_builders => "query-builders",
     guide_realtime => "realtime",
     guide_socketio => "socketio",
+    guide_stopping_runs => "stopping-runs",
     guide_studio_dashboards => "studio-dashboards",
 }
 

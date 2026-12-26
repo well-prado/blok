@@ -11,6 +11,17 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **A run can be stopped (BLOK-416).** `blokctl cancel <run id> --reason ".."`, the step `run/cancel@1` (by run id or key) and
+  `POST /__blok/api/runs/:id/cancel` stop a run and the runs it started, on whichever replica they are. The next step never starts, the finished ones are
+  undone (unless `undo` is false), and the run ends in the new status `cancelled`, with who asked and why, counted apart from failures.
+  See the guide [Stopping a run](docs/guides/stopping-runs.md). Host migration 26.
+
+### Fixed
+
+- **A queue job delivered again while its run was undoing no longer runs its steps again (BLOK-416).** It goes on with the undo.
+
 ## [3.0.0-beta.40] — 2026-12-26
 
 Every handler language writes logs and metrics that carry their run, a misspelled key in a workflow is refused, and replicas on Neon hear each other.

@@ -190,6 +190,9 @@ pub struct CallOptions {
     /// Set on a claimed `unwinding` run (CLOUD-35): the error that started its unwinding, which
     /// every step with effects it has not finished fails with, so the run only resumes its undos.
     pub unwinding: Option<String>,
+    /// Raised by the run's watchdog once the run was asked to stop (BLOK-416): the next step fails
+    /// with `run_cancelled` before it starts. Undo steps do not carry it.
+    pub cancel_seen: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 #[cfg(test)]

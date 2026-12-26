@@ -304,6 +304,24 @@ that is not safe to repeat; and a hop that could not connect after a redirect (o
 `Lost`, not `NotSent`, since the first receiver answered the request (a POST answered 303 was taken). The host's
 client follows redirects itself, hop by hop, for every call, so it knows which hop failed.
 
+*A run stops when asked (BLOK-416, 2026-12-26):* a run could only be abandoned after it had failed. `cancel_run` writes the request on the
+run (host migration 26: `cancel_reason`, `cancelled_by`, `cancel_at_ms`, `cancel_undo`), so any replica takes it and nothing has to
+reach the process that holds the run.
+
+- **A run nobody holds** (waiting, queued, released for a retry, or past its holder's lease) becomes `unwinding` in the same statement, with a new
+  generation and `run_cancelled` as its error. From there it is the unwinding of CLOUD-35: a claim resumes it, after a crash too.
+- **A run under way** keeps its lease. The journal refuses its next `started` event, in the statement that would write it, so a step with effects either
+  started before the request or never does. Steps without effects write no `started`: the watchdog that renews the lease reads the request and
+  raises a flag they look at.
+- **The handler that is working is not interrupted.** It may have acted already, and its result is needed for its undo.
+- **New status `cancelled`:** ended, never claimed, deleted by retention like the others. Not `compensated`, which says a step failed: lists, metrics and alerts
+  must tell them apart. A failing undo still ends `stuck`.
+- **Descendants** get the same request in the same transaction. A child cancelled alone ends its parent's wait with `child_failed`.
+- **By key** the open run is meant, else the oldest one queued behind it. `run/cancel@1` records `<run>:<step>` as who asked, and a replay of that step answers the
+  run it already stopped instead of the key's next holder.
+- **The caller's own retry** (a queue job, a stream record) of a run that is unwinding now only goes on undoing. Before, a redelivery could start its steps again.
+- The conformance suite (`conformance/cancel.rs`) runs on memory, SQLite and Postgres; the fault kit stops the saga before each step.
+
 ## Not decided here
 
 - Whether `blok_run_events` replaces `blok_trace_spans` for Studio's timeline, or only feeds it.

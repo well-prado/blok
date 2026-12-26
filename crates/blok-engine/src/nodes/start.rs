@@ -148,6 +148,7 @@ impl StartNode {
             run_key: ask.key.clone(),
             parent_run_id: Some(parent.to_owned()),
             abandoned: None,
+            cancel: None,
             created_at_ms: now,
             updated_at_ms: now,
             lease: RunLease {
@@ -180,7 +181,8 @@ impl StartNode {
             RunStatus::Failed
             | RunStatus::Compensated
             | RunStatus::Stuck
-            | RunStatus::Abandoned => Err(BlokError::new(
+            | RunStatus::Abandoned
+            | RunStatus::Cancelled => Err(BlokError::new(
                 CODE_CHILD_FAILED,
                 format!(
                     "Child run \"{}\" ended {}: {}",

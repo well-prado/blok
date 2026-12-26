@@ -83,7 +83,7 @@ fn lock(pending: &Mutex<Pending>) -> MutexGuard<'_, Pending> {
     pending.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Runs `write` until it lands. A refused fence ends it at once; a store that keeps failing for
+/// Runs `write` until it lands. A refused fence, or a run that was stopped, ends it at once; a store that keeps failing for
 /// `patience` ends it as a lost lease too, since the renewals failed with it.
 async fn retried<F, Fut, T>(run_id: &str, patience: Duration, mut write: F) -> Result<T, BlokError>
 where
@@ -95,7 +95,7 @@ where
     loop {
         let err = match write().await {
             Ok(out) => return Ok(out),
-            Err(err) if err.code == CODE_LEASE_LOST => return Err(err),
+            Err(err) if err.code == CODE_LEASE_LOST || err.cancels_run() => return Err(err),
             Err(err) => err,
         };
         let pause = Duration::from_millis(pause_ms * jitter_permille() / 1_000);
@@ -283,6 +283,19 @@ impl RunJournal for DeferredJournal {
         abandon: &crate::ports::RunAbandon,
     ) -> Result<bool, BlokError> {
         self.inner.abandon_run(run_id, abandon).await
+    }
+
+    async fn cancel_run(
+        &self,
+        target: &SignalTarget,
+        cancel: &crate::ports::RunCancel,
+        once: bool,
+    ) -> Result<Vec<crate::ports::CancelledRun>, BlokError> {
+        self.inner.cancel_run(target, cancel, once).await
+    }
+
+    async fn cancel_asked(&self, fence: &Fence) -> Result<bool, BlokError> {
+        self.inner.cancel_asked(fence).await
     }
 
     async fn open_deadline(

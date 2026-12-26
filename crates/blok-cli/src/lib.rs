@@ -256,8 +256,8 @@ pub enum Command {
         #[arg(long)]
         junit: Option<PathBuf>,
         /// Run this workflow under every fault of the fault kit instead (CLOUD-37): a crash before
-        /// and after each step with effects, a step or an undo delivered twice, a lost lease, a
-        /// step failing for good; fails when a run did not end once or ran a step twice.
+        /// and after each step with effects, a step or an undo delivered twice, a lost lease, the run
+        /// stopped, a step failing for good; fails when a run did not end once or ran a step twice.
         #[arg(long, value_name = "WORKFLOW_ID")]
         faults: Option<String>,
         /// The workflow's input for `--faults` (JSON, its `request`: `{"body": {..}}`).
@@ -387,6 +387,26 @@ pub enum Command {
     Queue {
         #[command(subcommand)]
         action: QueueAction,
+    },
+    /// Stop a run and the runs it started: it starts no more steps, undoes the finished ones and
+    /// ends `cancelled`, on whichever process holds it.
+    Cancel {
+        /// The run's id.
+        run: Option<String>,
+        /// The unfinished run that holds this key, instead of an id.
+        #[arg(long, conflicts_with = "run")]
+        key: Option<String>,
+        /// Why; kept on the run.
+        #[arg(long)]
+        reason: String,
+        /// Leave what its finished steps did, instead of running their `undo`.
+        #[arg(long)]
+        no_undo: bool,
+        /// PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`).
+        #[arg(long)]
+        db: Option<String>,
+        #[arg(long)]
+        json: bool,
     },
     /// The app's streams (CLOUD-8): `ls` (each consumer group's offset and lag), `tail <stream>`,
     /// `reset <stream> <group> --earliest | --latest | --to-offset N | --to-time T` (replay or skip).
@@ -1297,6 +1317,7 @@ pub async fn execute_cli(
         Command::Migrate { .. }
         | Command::Db { .. }
         | Command::Queue { .. }
+        | Command::Cancel { .. }
         | Command::Stream { .. } => dispatch_migrate(dir, cli.command).await,
         Command::Build { .. } | Command::Deps { .. } => dispatch_build(dir, cli.command).await,
         Command::Deploy {
@@ -1480,6 +1501,22 @@ async fn dispatch_migrate(dir: &Path, command: Command) -> Result<String, BlokEr
             };
         }
         Command::Queue { action } => return dispatch_queue(dir, action).await,
+        Command::Cancel {
+            run,
+            key,
+            reason,
+            no_undo,
+            db,
+            json,
+        } => {
+            let ask = commands::cancel::Ask {
+                run: run.as_deref(),
+                key: key.as_deref(),
+                reason: &reason,
+                undo: !no_undo,
+            };
+            return commands::cancel::cmd_cancel(dir, ask, db.as_deref(), json).await;
+        }
         Command::Stream { action } => return dispatch_stream(dir, action).await,
         Command::Migrate { action } => action,
         _ => return Err(BlokError::unexpected("not a database command", "cli")),

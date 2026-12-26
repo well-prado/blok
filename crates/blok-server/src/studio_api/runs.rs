@@ -5,8 +5,8 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
-use blok_domain::Principal;
-use blok_engine::{CODE_RUN_NOT_FOUND, SignalTarget, TraceQuery};
+use blok_domain::{CODE_RUN_CANCELLED, Principal};
+use blok_engine::{CODE_RUN_NOT_FOUND, RunStatus, SignalTarget, TraceQuery, TraceRun};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -33,7 +33,9 @@ pub fn router() -> Router<StudioState> {
         .route("/__blok/api/runs/:id/resume", post(resume_run))
         .route("/__blok/api/runs/:id/signals/:name", post(signal_run))
         .route("/__blok/api/runs/:id/abandon", post(abandon_run))
+        .route("/__blok/api/runs/:id/cancel", post(cancel_run))
         .route("/__blok/api/keys/:key/signals/:name", post(signal_key))
+        .route("/__blok/api/keys/:key/cancel", post(cancel_key))
 }
 
 #[derive(Debug, Deserialize)]
@@ -63,17 +65,85 @@ async fn abandon_run(
             StatusCode::OK,
             Json(json!({ "run": run_id, "status": "abandoned" })),
         ),
-        Err(err) => {
-            let status = err
-                .http_status
-                .and_then(|s| StatusCode::from_u16(s).ok())
-                .unwrap_or(StatusCode::CONFLICT);
-            (
-                status,
-                Json(json!({ "error": err.code, "message": err.message })),
-            )
-        }
+        Err(err) => refused(&err),
     }
+}
+
+/// Unknown fields are refused: a misspelled `undo` would undo what the caller meant to keep.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CancelBody {
+    reason: String,
+    #[serde(default = "yes")]
+    undo: bool,
+}
+
+const fn yes() -> bool {
+    true
+}
+
+/// Stops a run and the runs it started (BLOK-416): `{reason, undo?}`; 200 once it is `cancelled`,
+/// 202 while whoever holds it still stops it or a worker undoes its steps.
+async fn cancel_run(
+    State(state): State<StudioState>,
+    Path(run_id): Path<String>,
+    principal: Option<Extension<Principal>>,
+    body: Bytes,
+) -> (StatusCode, Json<Value>) {
+    cancel(&state, SignalTarget::Run(run_id), principal, &body).await
+}
+
+/// Stops the unfinished run that holds a key.
+async fn cancel_key(
+    State(state): State<StudioState>,
+    Path(key): Path<String>,
+    principal: Option<Extension<Principal>>,
+    body: Bytes,
+) -> (StatusCode, Json<Value>) {
+    cancel(&state, SignalTarget::Key(key), principal, &body).await
+}
+
+async fn cancel(
+    state: &StudioState,
+    target: SignalTarget,
+    principal: Option<Extension<Principal>>,
+    body: &[u8],
+) -> (StatusCode, Json<Value>) {
+    let asked = match serde_json::from_slice::<CancelBody>(body) {
+        Ok(asked) if !asked.reason.trim().is_empty() => asked,
+        _ => {
+            let message = "Send {\"reason\": \"...\"}, why the run stops, and \"undo\": false to keep what its steps did.";
+            let reply = json!({ "error": "invalid_request", "message": message });
+            return (StatusCode::BAD_REQUEST, Json(reply));
+        }
+    };
+    let by = principal.map(|Extension(p)| p.subject);
+    let ended = state
+        .engine
+        .cancel_run(&target, &asked.reason, by, asked.undo);
+    match ended.await {
+        Ok((run, RunStatus::Cancelled)) => (
+            StatusCode::OK,
+            Json(json!({ "run": run, "status": "cancelled" })),
+        ),
+        Ok((run, _)) => (
+            StatusCode::ACCEPTED,
+            Json(json!({ "run": run, "status": "cancelling" })),
+        ),
+        Err(err) => refused(&err),
+    }
+}
+
+/// The answer to a request the run's state does not allow.
+fn refused(err: &blok_domain::BlokError) -> (StatusCode, Json<Value>) {
+    let status = err
+        .http_status
+        .and_then(|s| StatusCode::from_u16(s).ok())
+        .unwrap_or(StatusCode::CONFLICT);
+    (
+        status,
+        Json(json!({ "error": err.code, "message": err.message })),
+    )
 }
 
 /// Signals a run by id; the body is the payload, `Idempotency-Key` its dedupe key (ADR 0022).
@@ -170,7 +240,9 @@ async fn get_metrics(State(state): State<StudioState>) -> (StatusCode, Json<Valu
     let Some(store) = &state.trace_store else {
         return (
             StatusCode::OK,
-            Json(json!({ "totalRuns": 0, "succeeded": 0, "failed": 0, "avgDurationMs": 0.0 })),
+            Json(
+                json!({ "totalRuns": 0, "succeeded": 0, "failed": 0, "cancelled": 0, "avgDurationMs": 0.0 }),
+            ),
         );
     };
     let query = TraceQuery {
@@ -184,7 +256,9 @@ async fn get_metrics(State(state): State<StudioState>) -> (StatusCode, Json<Valu
         Ok(runs) => {
             let total = runs.len();
             let succeeded = runs.iter().filter(|r| r.ok).count();
-            let failed = total - succeeded;
+            let stopped = |r: &&TraceRun| r.error_code.as_deref() == Some(CODE_RUN_CANCELLED);
+            let cancelled = runs.iter().filter(stopped).count();
+            let failed = total - succeeded - cancelled;
             let sum_ms: f64 = runs.iter().map(|r| r.duration_ms).sum();
             #[allow(clippy::cast_precision_loss)]
             let avg_ms = if total > 0 {
@@ -198,6 +272,7 @@ async fn get_metrics(State(state): State<StudioState>) -> (StatusCode, Json<Valu
                     "totalRuns": total,
                     "succeeded": succeeded,
                     "failed": failed,
+                    "cancelled": cancelled,
                     "avgDurationMs": avg_ms,
                 })),
             )

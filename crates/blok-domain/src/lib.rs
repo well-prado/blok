@@ -61,7 +61,8 @@ pub use cron::{
     previous_run,
 };
 pub use error::{
-    BlokError, CODE_LEASE_LOST, CODE_WORKFLOW_SUSPENDED, ErrorCategory, ErrorSeverity,
+    BlokError, CODE_LEASE_LOST, CODE_RUN_CANCELLED, CODE_WORKFLOW_SUSPENDED, ErrorCategory,
+    ErrorSeverity,
 };
 pub use expr::{
     Condition, ConditionExpr, ConditionOp, ConditionRhs, Lookup, Scope, TemplatePart,

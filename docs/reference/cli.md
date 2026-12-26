@@ -72,6 +72,7 @@ Options every command takes:
   - [`blokctl queue ls`](#blokctl-queue-ls): Each queue's ready, delayed, running and dead jobs, and the age of the oldest ready one
   - [`blokctl queue dead`](#blokctl-queue-dead): The newest dead letters, of one queue or of all, with why each died
   - [`blokctl queue retry`](#blokctl-queue-retry): Put dead letters back on their queue as new jobs (attempts 0, due now)
+- [`blokctl cancel`](#blokctl-cancel): Stop a run and the runs it started: it starts no more steps, undoes the finished ones and ends `cancelled`, on whichever process holds it
 - [`blokctl stream`](#blokctl-stream): The app's streams (CLOUD-8): `ls` (each consumer group's offset and lag), `tail <stream>`, `reset <stream> <group> --earliest | --latest | --to-offset N | --to-time T` (replay or skip)
   - [`blokctl stream ls`](#blokctl-stream-ls): Each stream's partitions, records and bytes, and each consumer group's offset, lag, holder and failing record per partition
   - [`blokctl stream tail`](#blokctl-stream-tail): The newest records of a stream, oldest first
@@ -682,7 +683,7 @@ blokctl test [OPTIONS] [FILTERS]...
 | `--cases <CASES>` | How many inputs each node's properties are checked on (`--properties`) Default: `200`. |
 | `--db <DB>` | A Postgres server (`postgres://user@host/db`) to run the benches on: each test file and property check gets a fresh database there, migrated, and dropped afterwards (the login needs CREATEDB). Defaults to `BLOK_TEST_DATABASE_URL`, else a fresh SQLite file each. |
 | `--junit <JUNIT>` | Also write the report as `JUnit` XML to this file (CI), passed or failed. |
-| `--faults <WORKFLOW_ID>` | Run this workflow under every fault of the fault kit instead (CLOUD-37): a crash before and after each step with effects, a step or an undo delivered twice, a lost lease, a step failing for good; fails when a run did not end once or ran a step twice. |
+| `--faults <WORKFLOW_ID>` | Run this workflow under every fault of the fault kit instead (CLOUD-37): a crash before and after each step with effects, a step or an undo delivered twice, a lost lease, the run stopped, a step failing for good; fails when a run did not end once or ran a step twice. |
 | `--input <INPUT>` | The workflow's input for `--faults` (JSON, its `request`: `{"body": {..}}`) |
 | `--auth <SUBJECT>` | Run `--faults` as this signed-in subject (`${auth.subject}`), as `dev:<subject>` would. |
 
@@ -889,6 +890,23 @@ blokctl queue retry [OPTIONS] [IDS]...
 | `[IDS]` |  |
 | `--all <ALL>` | Every dead letter of this queue. |
 | `--db <DB>` | PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`) |
+
+## blokctl cancel
+
+Stop a run and the runs it started: it starts no more steps, undoes the finished ones and ends `cancelled`, on whichever process holds it
+
+```text
+blokctl cancel [OPTIONS] --reason <REASON> [RUN]
+```
+
+| Argument | Description |
+| --- | --- |
+| `[RUN]` | The run's id. |
+| `--key <KEY>` | The unfinished run that holds this key, instead of an id. |
+| `--reason <REASON>` | Why; kept on the run. Required. |
+| `--no-undo` | Leave what its finished steps did, instead of running their `undo`. |
+| `--db <DB>` | PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`) |
+| `--json` |  |
 
 ## blokctl stream
 

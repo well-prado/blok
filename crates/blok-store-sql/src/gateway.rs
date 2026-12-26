@@ -422,7 +422,7 @@ async fn write_journal(
         insert_undo(conn, tx.is_postgres, fence, undo).await?;
     }
     for event in &held.events {
-        insert_event(conn, event, false).await?;
+        insert_event(conn, event, false, false).await?;
     }
     Ok(())
 }

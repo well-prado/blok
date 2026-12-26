@@ -244,6 +244,7 @@ impl RunStarter for JournalStarter {
             run_key: None,
             parent_run_id: None,
             abandoned: None,
+            cancel: None,
             created_at_ms: now,
             updated_at_ms: now,
             lease: RunLease {

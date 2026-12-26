@@ -5,14 +5,16 @@ use std::collections::HashSet;
 use async_trait::async_trait;
 use blok_domain::BlokError;
 use blok_engine::{
-    Fence, OverdueDeadline, RunAbandon, RunEvent, RunEventKind, RunJournal, RunLease, RunRecord,
-    RunStatus, RunValues, Signal, SignalTarget, UndoEntry, jitter_permille, run_key_busy,
+    CancelledRun, Fence, OverdueDeadline, RunAbandon, RunCancel, RunEvent, RunEventKind,
+    RunJournal, RunLease, RunRecord, RunStatus, RunValues, Signal, SignalTarget, UndoEntry,
+    jitter_permille, run_key_busy,
 };
 use serde_json::Value;
 use sqlx::AssertSqlSafe;
 use sqlx::any::AnyRow;
 use sqlx::{AnyConnection, Connection, Row};
 
+use crate::retention::FINISHED;
 use crate::seal::{JournalSeal, Place, opened, readable_runs, sealed};
 use crate::store::{SqlStore, from_i64, map_json_err, map_sql_err, to_i64};
 use crate::wake_send::RUNS;
@@ -31,7 +33,8 @@ impl RunJournal for SqlStore {
         };
         let suffix = "ON CONFLICT (run_id) DO UPDATE SET
                 plan_hash = COALESCE(blok_runs.plan_hash, EXCLUDED.plan_hash),
-                status = CASE WHEN blok_runs.status = 'unwinding' THEN 'unwinding'
+                status = CASE WHEN blok_runs.status = 'unwinding'
+                        OR blok_runs.cancel_at_ms IS NOT NULL THEN 'unwinding'
                     ELSE 'running' END,
                 wakeup_step_key = NULL,
                 wakeup_at_ms = NULL,
@@ -43,12 +46,13 @@ impl RunJournal for SqlStore {
                 lease_until_ms = CASE WHEN {FREE} THEN EXCLUDED.lease_until_ms
                     ELSE blok_runs.lease_until_ms END,
                 next_at_ms = CASE WHEN {FREE} THEN EXCLUDED.next_at_ms ELSE blok_runs.next_at_ms END
+             WHERE blok_runs.status <> 'cancelled'
              RETURNING owner, generation, attempt, lease_until_ms, next_at_ms, {FLUSH}"
             .replace("{FREE}", free)
             .replace("{FLUSH}", flush);
         let row = self.insert_run(record, &suffix).await?;
-        let row =
-            row.ok_or_else(|| BlokError::unexpected("start_run wrote no row", "store.sql"))?;
+        // The one row an upsert leaves alone: a stopped run never starts again (BLOK-416).
+        let row = row.ok_or_else(|| BlokError::run_cancelled(&record.run_id))?;
         decode_lease(&row)
     }
 
@@ -262,20 +266,23 @@ impl RunJournal for SqlStore {
         let mut conn = self.conn().await?;
         let done = sqlx::query(
             "UPDATE blok_runs
-             SET status = 'waiting', wakeup_step_key = $1, wakeup_at_ms = $2, updated_at_ms = $3,
-                 next_at_ms = $2, owner = NULL, lease_until_ms = NULL, attempt = 0
-             WHERE run_id = $4 AND generation = $5",
+             SET status = CASE WHEN cancel_at_ms IS NULL THEN 'waiting' ELSE 'unwinding' END,
+                 wakeup_step_key = $1, wakeup_at_ms = $2, updated_at_ms = $3,
+                 next_at_ms = CASE WHEN cancel_at_ms IS NULL THEN $2 ELSE $3 END,
+                 owner = NULL, lease_until_ms = NULL, attempt = 0
+             WHERE run_id = $4 AND generation = $5 RETURNING next_at_ms",
         )
         .bind(step_key)
         .bind(wakeup_at_ms.map(to_i64))
         .bind(to_i64(updated_at_ms))
         .bind(&fence.run_id)
         .bind(to_i64(fence.generation))
-        .execute(&mut *conn)
+        .fetch_optional(&mut *conn)
         .await
         .map_err(|e| map_sql_err("schedule_wakeup", &e))?;
-        fenced(done.rows_affected(), fence)?;
-        self.announce_run(wakeup_at_ms);
+        fenced(u64::from(done.is_some()), fence)?;
+        let next: Option<i64> = done.and_then(|row| row.try_get("next_at_ms").ok().flatten());
+        self.announce_run(next.map(from_i64));
         if events.is_empty() {
             return Ok(());
         }
@@ -455,7 +462,8 @@ impl RunJournal for SqlStore {
             "UPDATE blok_runs SET
                 owner = $1, lease_until_ms = $3, generation = generation + 1,
                 attempt = attempt + 1, updated_at_ms = $2,
-                status = CASE WHEN status = 'unwinding' THEN 'unwinding' ELSE 'running' END,
+                status = CASE WHEN status = 'unwinding' OR cancel_at_ms IS NOT NULL
+                    THEN 'unwinding' ELSE 'running' END,
                 next_at_ms = $2 + (CASE WHEN attempt >= 9 THEN 600000
                     ELSE CAST(1000 AS BIGINT) << CAST(attempt + 1 AS INTEGER) END) * $4 / 1000
              WHERE run_id IN (
@@ -503,9 +511,13 @@ impl RunJournal for SqlStore {
     ) -> Result<(), BlokError> {
         // A run its caller retries has no `next_at_ms`, and keeps none.
         let done = sqlx::query(
-            "UPDATE blok_runs SET owner = NULL, lease_until_ms = NULL, error_text = $1,
+            "UPDATE blok_runs SET owner = NULL, lease_until_ms = NULL,
+                 error_text = CASE WHEN cancel_at_ms IS NULL THEN $1 ELSE error_text END,
+                 status = CASE WHEN cancel_at_ms IS NULL THEN status ELSE 'unwinding' END,
                  updated_at_ms = $2,
-                 next_at_ms = CASE WHEN next_at_ms < $5 THEN $5 ELSE next_at_ms END
+                 next_at_ms = CASE WHEN next_at_ms IS NULL THEN NULL
+                     WHEN cancel_at_ms IS NOT NULL THEN $2
+                     WHEN next_at_ms < $5 THEN $5 ELSE next_at_ms END
              WHERE run_id = $3 AND generation = $4 RETURNING next_at_ms",
         )
         .bind(error)
@@ -524,10 +536,10 @@ impl RunJournal for SqlStore {
 
     async fn redact_finished_input(&self, run_id: &str, input: &Value) -> Result<(), BlokError> {
         let input_json = sealed_json(self.seal(), &Place::of_run(run_id, INPUT), input)?;
-        sqlx::query(
+        sqlx::query(AssertSqlSafe(format!(
             "UPDATE blok_runs SET input_json = $1
-             WHERE run_id = $2 AND status IN ('completed', 'failed', 'compensated', 'abandoned')",
-        )
+             WHERE run_id = $2 AND status IN {FINISHED}"
+        )))
         .bind(input_json)
         .bind(run_id)
         .execute(&mut *self.conn().await?)
@@ -553,7 +565,8 @@ impl RunJournal for SqlStore {
     }
 
     async fn append_event(&self, event: &RunEvent) -> Result<(), BlokError> {
-        insert_event(&mut *self.conn().await?, event, self.is_postgres).await
+        let mut conn = self.conn().await?;
+        insert_event(&mut conn, event, self.is_postgres, true).await
     }
 
     async fn start_step(
@@ -572,7 +585,7 @@ impl RunJournal for SqlStore {
         for chunk in rows.chunks(STEP_ROWS) {
             insert_steps(&mut conn, &fence, chunk, None, self.is_postgres).await?;
         }
-        insert_event(&mut conn, event, self.is_postgres).await
+        insert_event(&mut conn, event, self.is_postgres, true).await
     }
 
     async fn list_events(&self, run_id: &str) -> Result<Vec<RunEvent>, BlokError> {
@@ -625,6 +638,19 @@ impl RunJournal for SqlStore {
         .await
         .map_err(|e| map_sql_err("abandon_run", &e))?;
         Ok(done.rows_affected() > 0)
+    }
+
+    async fn cancel_run(
+        &self,
+        target: &SignalTarget,
+        cancel: &RunCancel,
+        once: bool,
+    ) -> Result<Vec<CancelledRun>, BlokError> {
+        crate::cancel::cancel_run(self, target, cancel, once).await
+    }
+
+    async fn cancel_asked(&self, fence: &Fence) -> Result<bool, BlokError> {
+        crate::cancel::cancel_asked(self, fence).await
     }
 
     async fn open_deadline(
@@ -1001,6 +1027,7 @@ fn decode_run_row(row: &AnyRow, seal: Option<&JournalSeal>) -> Result<RunRecord,
         run_key: opt_text("run_key")?,
         parent_run_id: opt_text("parent_run_id")?,
         abandoned: decode_abandon(row)?,
+        cancel: crate::cancel::decode(row)?,
         created_at_ms: from_i64(
             row.try_get("created_at_ms")
                 .map_err(|e| map_sql_err("decode_run.created", &e))?,
@@ -1046,7 +1073,7 @@ fn decode_lease(row: &AnyRow) -> Result<RunLease, BlokError> {
 const RUN_COLUMNS: &str = "run_id, workflow_id, status, input_json, auth_json, output_json, \
     error_text, wakeup_step_key, wakeup_at_ms, created_at_ms, updated_at_ms, plan_hash, owner, \
     generation, attempt, lease_until_ms, next_at_ms, run_key, parent_run_id, abandon_reason, \
-    abandoned_by, abandoned_at_ms";
+    abandoned_by, abandoned_at_ms, cancel_reason, cancelled_by, cancel_at_ms, cancel_undo";
 
 /// How a run ended, as `complete_run` records it.
 pub(crate) struct RunEnd<'a> {
@@ -1229,17 +1256,21 @@ pub(crate) async fn insert_undo(
     Ok(())
 }
 
-/// Appends a run event, fenced by its own generation.
-/// Appends `event` while its generation still holds the run. `lock_run`: see `FENCE_LOCK`.
+/// Appends `event` while its generation still holds the run. `lock_run`: see `FENCE_LOCK`. With
+/// `stoppable`, a step does not start in a run asked to stop; a transaction block writes its
+/// events once its steps ran, so it takes them all.
 pub(crate) async fn insert_event(
     conn: &mut AnyConnection,
     event: &RunEvent,
     lock_run: bool,
+    stoppable: bool,
 ) -> Result<(), BlokError> {
+    let starts = stoppable && event.kind == RunEventKind::Started;
+    let open = if starts { GOES_ON } else { "" };
     let sql = format!(
         "INSERT INTO blok_run_events (run_id, generation, step_key, kind, at_ms, detail)
          SELECT $1, $2, $3, $4, $5, $6
-         WHERE EXISTS (SELECT 1 FROM blok_runs WHERE run_id = $1 AND generation = $2{})
+         WHERE EXISTS (SELECT 1 FROM blok_runs WHERE run_id = $1 AND generation = $2{open}{})
          ON CONFLICT (run_id, generation, step_key, kind) DO NOTHING",
         fence_lock(lock_run)
     );
@@ -1255,6 +1286,20 @@ pub(crate) async fn insert_event(
         .map_err(|e| map_sql_err("append_event", &e))?;
     if done.rows_affected() == 0 {
         check_fence(conn, &event_fence(event)).await?;
+        if starts {
+            return refuse_stopping(conn, &event.run_id).await;
+        }
+    }
+    Ok(())
+}
+
+/// Leaves out a run asked to stop, unless it already undoes (`cancel::STOPPING`).
+const GOES_ON: &str = " AND (cancel_at_ms IS NULL OR status <> 'running')";
+
+/// A `started` event that wrote nothing: it was there already, or the run was asked to stop.
+async fn refuse_stopping(conn: &mut AnyConnection, run_id: &str) -> Result<(), BlokError> {
+    if crate::cancel::stopping(conn, run_id).await? {
+        return Err(BlokError::run_cancelled(run_id));
     }
     Ok(())
 }
@@ -1290,7 +1335,7 @@ async fn insert_start(
     };
     let sql = format!(
         "WITH held AS (
-             SELECT run_id FROM blok_runs WHERE run_id = $1 AND generation = $2{FENCE_LOCK}){steps}
+             SELECT run_id FROM blok_runs WHERE run_id = $1 AND generation = $2{GOES_ON}{FENCE_LOCK}){steps}
          INSERT INTO blok_run_events (run_id, generation, step_key, kind, at_ms, detail)
          SELECT $1, $2, $3, $4, $5, NULL FROM held
          ON CONFLICT (run_id, generation, step_key, kind) DO NOTHING
@@ -1309,11 +1354,12 @@ async fn insert_start(
         .fetch_optional(&mut *conn)
         .await
         .map_err(|e| map_sql_err("start_step", &e))?;
-    match written {
-        Some(_) => Ok(()),
-        // The event was there already, or another generation holds the run.
-        None => check_fence(conn, &event_fence(event)).await,
+    if written.is_some() {
+        return Ok(());
     }
+    // The event was there already, another generation holds the run, or it was stopped.
+    check_fence(conn, &event_fence(event)).await?;
+    refuse_stopping(conn, &event.run_id).await
 }
 
 /// On Postgres, a fenced write takes a share lock on the run's row (`FENCE_LOCK`). Under READ

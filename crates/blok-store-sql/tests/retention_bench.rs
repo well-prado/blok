@@ -266,7 +266,7 @@ async fn postgres_retention_pass_over_a_million_rows() {
         &store,
         &format!(
             "EXPLAIN DELETE FROM blok_runs WHERE run_id IN (SELECT run_id FROM blok_runs
-             WHERE status IN ('completed', 'failed', 'compensated', 'abandoned')
+             WHERE status IN ('completed', 'failed', 'compensated', 'abandoned', 'cancelled')
                AND updated_at_ms < {CUTOFF} LIMIT 500 FOR UPDATE SKIP LOCKED) RETURNING run_id"
         ),
     )

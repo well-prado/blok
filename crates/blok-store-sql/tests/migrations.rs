@@ -139,7 +139,8 @@ async fn sqlite_records_each_host_migration_once() {
         { "scope": "host", "version": 22, "name": "fair_queues" },
         { "scope": "host", "version": 23, "name": "wake_after_commit" },
         { "scope": "host", "version": 24, "name": "socket_presence" },
-        { "scope": "host", "version": 25, "name": "run_durations" }
+        { "scope": "host", "version": 25, "name": "run_durations" },
+        { "scope": "host", "version": 26, "name": "run_cancel" }
     ]);
     assert_eq!(host_migrations(&store).await, expected);
     store.migrate().await.unwrap();

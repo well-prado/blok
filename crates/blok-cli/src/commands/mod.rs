@@ -5,6 +5,7 @@ pub mod blueprint;
 pub mod blueprint_pages;
 pub mod blueprint_resources;
 pub mod build;
+pub mod cancel;
 pub mod catalog;
 mod channel_workers;
 pub mod client;

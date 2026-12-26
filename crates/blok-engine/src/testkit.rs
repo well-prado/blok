@@ -1,6 +1,7 @@
 //! Fault injection for durable workflows (CLOUD-37, ADR 0022): runs a workflow once cleanly, then
 //! once per fault — a crash before or after each step with effects, a step delivered twice, the
-//! lease lost before a step, a step failing for good, an undo delivered twice — resuming each run
+//! lease lost before a step, a step failing for good, somebody stopping the run just before a
+//! step, an undo delivered twice — resuming each run
 //! the way a claim would, and checks that every run ends once, that no step with effects ran twice
 //! and that no undo failed.
 //!
@@ -22,7 +23,8 @@ use crate::context::CallOptions;
 use crate::engine::Engine;
 use crate::layers::{Next, StepCall, StepFailure, StepLayer, StepOutcome};
 use crate::ports::{
-    Clock, FixedClock, RUN_LEASE_MS, RunEventKind, RunJournal, RunLease, RunStatus,
+    Clock, FixedClock, RUN_LEASE_MS, RunCancel, RunEventKind, RunJournal, RunLease, RunStatus,
+    SignalTarget,
 };
 
 /// One fault, at the `k`-th step with effects the run reaches (from 1), or its `k`-th undo step.
@@ -39,6 +41,8 @@ pub enum FaultPlan {
     LoseLease(usize),
     /// The step fails for good: the run unwinds its undos.
     Fail(usize),
+    /// Somebody stops the run just before the step (BLOK-416): it never starts.
+    Cancel(usize),
     /// With the last step failing for good, the `k`-th undo step is delivered twice.
     UndoTwice(usize),
 }
@@ -51,6 +55,7 @@ impl fmt::Display for FaultPlan {
             Self::StepTwice(k) => ("step delivered twice:", k),
             Self::LoseLease(k) => ("lease lost before step", k),
             Self::Fail(k) => ("step fails for good:", k),
+            Self::Cancel(k) => ("run stopped before step", k),
             Self::UndoTwice(k) => ("undo delivered twice:", k),
         };
         write!(f, "{name} #{at}")
@@ -108,6 +113,8 @@ struct KitState {
     reached: usize,
     undos_reached: usize,
     fired: bool,
+    /// The journal took the request to stop the run.
+    stopped: bool,
     /// Handler calls of steps with effects, by step key.
     ledger: Vec<String>,
 }
@@ -179,6 +186,20 @@ impl FaultKit {
         state.undos_reached = 0;
     }
 
+    /// Somebody asks to stop the run. One the journal does not hold (a simple route) has nothing
+    /// to stop.
+    async fn stop_run(&self, run_id: &str) {
+        let cancel = RunCancel {
+            reason: "the fault kit stopped it".to_owned(),
+            by: Some("testkit".to_owned()),
+            at_ms: self.clock.now_ms(),
+            undo: true,
+        };
+        let target = SignalTarget::Run(run_id.to_owned());
+        let asked = self.journal.cancel_run(&target, &cancel, false).await;
+        self.state().stopped = asked.is_ok();
+    }
+
     /// Another worker claims the run: its generation moves on, so the holder's writes fail.
     async fn steal_lease(&self, run_id: &str) -> Result<(), BlokError> {
         let Some(run) = self.journal.get_run(run_id).await? else {
@@ -210,6 +231,7 @@ enum Act {
     Twice,
     LoseLease,
     Fail,
+    Cancel,
 }
 
 struct FaultLayer {
@@ -238,6 +260,12 @@ impl FaultLayer {
             (Some(FaultPlan::StepTwice(k)), false) if k == count => Act::Twice,
             (Some(FaultPlan::LoseLease(k)), false) if k == count => Act::LoseLease,
             (Some(FaultPlan::Fail(k)), false) if k == count => Act::Fail,
+            // A transaction block is one commit: nothing stops it between its steps.
+            (Some(FaultPlan::Cancel(k)), false)
+                if k == count && call.options.transaction.is_none() =>
+            {
+                Act::Cancel
+            }
             (Some(FaultPlan::UndoTwice(k)), true) if k == count => Act::Twice,
             _ => Act::Pass,
         };
@@ -276,6 +304,10 @@ impl StepLayer for FaultLayer {
                     .steal_lease(&run_id)
                     .await
                     .map_err(|error| StepFailure { error, attempts: 0 })?;
+                next.run(req).await
+            }
+            Act::Cancel => {
+                self.kit.stop_run(&run_id).await;
                 next.run(req).await
             }
             Act::Fail => Err(StepFailure {
@@ -366,6 +398,7 @@ pub async fn run_with_faults(
         drive(kit, engine, workflow, input, &run_id).await?;
         let expected = match plan {
             FaultPlan::Fail(_) | FaultPlan::UndoTwice(_) => None,
+            FaultPlan::Cancel(_) if kit.state().stopped => Some((Some(RunStatus::Cancelled), None)),
             _ => Some((base_status, base_output.clone())),
         };
         let outcome = check(kit, engine, plan, &run_id, expected).await?;
@@ -383,6 +416,7 @@ fn plans(steps: usize, undos: usize) -> Vec<FaultPlan> {
             FaultPlan::StepTwice(k),
             FaultPlan::LoseLease(k),
             FaultPlan::Fail(k),
+            FaultPlan::Cancel(k),
         ]);
     }
     plans.extend((1..=undos).map(FaultPlan::UndoTwice));
@@ -467,7 +501,12 @@ async fn check(
     let status = run.as_ref().map(|r| r.status);
     let ended = matches!(
         status,
-        Some(RunStatus::Completed | RunStatus::Failed | RunStatus::Compensated)
+        Some(
+            RunStatus::Completed
+                | RunStatus::Failed
+                | RunStatus::Compensated
+                | RunStatus::Cancelled
+        )
     );
     let waits = status == Some(RunStatus::Waiting);
     if !ended && !waits {
@@ -477,7 +516,7 @@ async fn check(
         && (Some(run.status) != *want || shape(run.output.as_ref()) != shape(output.as_ref()))
     {
         problems.push(format!(
-            "it ended {} with {}, the clean run {:?} with {}",
+            "it ended {} with {}, not {:?} with {}",
             run.status.as_str(),
             json!(run.output),
             want.map(RunStatus::as_str),
@@ -485,7 +524,10 @@ async fn check(
         ));
     }
     // A failed run may be resumed on purpose (a retry by hand); a finished one never again.
-    let finished = matches!(status, Some(RunStatus::Completed | RunStatus::Compensated));
+    let finished = matches!(
+        status,
+        Some(RunStatus::Completed | RunStatus::Compensated | RunStatus::Cancelled)
+    );
     if finished && engine.resume_run(run_id).await.is_ok() {
         problems.push("a resume after its end ran it again".to_owned());
     }

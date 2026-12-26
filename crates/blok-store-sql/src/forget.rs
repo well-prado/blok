@@ -12,7 +12,7 @@ use crate::store::{map_json_err, map_sql_err};
 
 /// The run ended, so nothing resumes it.
 const ENDED: &str = "EXISTS (SELECT 1 FROM blok_runs r WHERE r.run_id = $2
-    AND r.status IN ('completed', 'failed', 'compensated', 'abandoned'))";
+    AND r.status IN ('completed', 'failed', 'compensated', 'abandoned', 'cancelled'))";
 
 /// Each query reads `(k, place, v)`: the row's key, what its seal is bound to, and its value.
 pub(crate) async fn stored(
