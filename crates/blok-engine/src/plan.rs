@@ -56,6 +56,10 @@ pub(crate) enum Does {
     Computes,
     /// Changes nothing, but may read or run in a worker, so it may fail for a passing reason.
     Reads,
+    /// Asks an outside service and changes nothing (`http.read`, `network.read`). Asked again it
+    /// may answer otherwise, so a journaled run keeps its answer; before a run's one commit
+    /// nothing was built on that answer yet, and it is a read as any other (BLOK-393).
+    Asks,
     /// Writes the project database through `ctx.sql` and nothing else.
     WritesDb,
     /// Any other effect.
@@ -66,6 +70,9 @@ impl Does {
     /// `native`: a node of the engine itself, which runs in the host.
     pub(crate) fn of(contract: &NodeContract, native: bool) -> Self {
         if contract.changes_state() {
+            if !contract.leaves_a_change() && !contract.writes_db() {
+                return Self::Asks;
+            }
             let only_db = contract
                 .effects
                 .iter()
@@ -85,7 +92,7 @@ impl Does {
     }
 
     const fn changes_state(self) -> bool {
-        matches!(self, Self::WritesDb | Self::Acts)
+        matches!(self, Self::Asks | Self::WritesDb | Self::Acts)
     }
 }
 
@@ -273,7 +280,7 @@ fn commits_once(entries: &[Entry], effects: &Effects<'_>, wrote: &mut bool) -> b
             }
             match does {
                 Does::Computes => true,
-                Does::Reads => !*wrote,
+                Does::Reads | Does::Asks => !*wrote,
                 Does::WritesDb => !std::mem::replace(wrote, true) && step.each.is_none(),
                 Does::Acts => false,
             }
@@ -330,7 +337,8 @@ fn commits_nothing(entries: &[Entry], effects: &Effects<'_>) -> bool {
 fn only_database(entries: &[Entry], effects: &Effects<'_>) -> bool {
     entries.iter().all(|entry| match entry {
         Entry::Step(step) => {
-            plain(step, effects) && effects(&step.node).is_some_and(|does| does != Does::Acts)
+            plain(step, effects)
+                && effects(&step.node).is_some_and(|does| !matches!(does, Does::Asks | Does::Acts))
         }
         Entry::Conditions { conditions } => conditions.iter().all(|branch| {
             let (Branch::If { steps, .. } | Branch::Else { steps }) = branch;
@@ -577,6 +585,66 @@ mod tests {
         assert_eq!(plans["a@1"].keeps, Keeps::OneCommit);
         for id in ["after@1", "saves@1", "sleeps@1", "loops@1"] {
             assert_eq!(plans[id].keeps, Keeps::Journal, "{id}");
+        }
+    }
+
+    /// BLOK-393: an outside read before the one commit, even one an `if` nearly always skips.
+    #[test]
+    fn an_outside_read_before_the_commit_does_not_ask_for_the_journal() {
+        use serde_json::json;
+        let step = |node: &str| json!({ "name": "s", "node": node });
+        let effects = |id: &str| match id {
+            "asks" => Some(Does::Asks),
+            "db" => Some(Does::WritesDb),
+            "act" => Some(Does::Acts),
+            _ => None,
+        };
+        let either = json!({ "conditions": [{ "if": "${request.body.url} != null", "steps": [step("asks")] }, { "else": [] }] });
+        let all: BTreeMap<_, _> = vec![
+            loaded("before@1", &json!([step("asks"), step("db")])),
+            loaded(
+                "maybe@1",
+                &json!([either, { "transaction": "keep", "steps": [step("db")] }]),
+            ),
+            loaded("asks@1", &json!([step("asks")])),
+            loaded("calls@1", &json!([step("asks@1"), step("db")])),
+            loaded("after@1", &json!([step("db"), step("asks")])),
+            loaded(
+                "inside@1",
+                &json!([{ "transaction": "keep", "steps": [step("asks"), step("db")] }]),
+            ),
+            loaded("acts@1", &json!([step("asks"), step("act"), step("db")])),
+            loaded(
+                "waits@1",
+                &json!([step("asks"), { "wait": { "for": "1s" } }, step("db")]),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let plans = seal_plans(&all, &effects);
+        for id in ["before@1", "maybe@1", "asks@1", "calls@1"] {
+            assert_eq!(plans[id].keeps, Keeps::OneCommit, "{id}");
+        }
+        for id in ["after@1", "inside@1", "acts@1", "waits@1"] {
+            assert_eq!(plans[id].keeps, Keeps::Journal, "{id}");
+        }
+    }
+
+    #[test]
+    fn a_node_that_only_asks_outside_is_told_from_one_that_acts() {
+        let does = |effects: &[&str]| {
+            let mut contract = NodeContract::new("n@1", JsonSchema::any(), JsonSchema::any());
+            contract.effects = effects.iter().map(|e| (*e).to_owned()).collect();
+            Does::of(&contract, false)
+        };
+        assert_eq!(does(&["http.read"]), Does::Asks);
+        assert_eq!(does(&["network.read", "db.read"]), Does::Asks);
+        for effects in [
+            &["http.read", "http"],
+            &["http.read", "db"],
+            &["http.read", "db.touch"],
+        ] {
+            assert_eq!(does(effects), Does::Acts, "{effects:?}");
         }
     }
 
