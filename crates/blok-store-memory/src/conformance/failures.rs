@@ -156,6 +156,7 @@ async fn a_failed_run_starts_it_once<S: RunJournal + 'static>(bed: &Bed<S>) {
     assert_eq!(one.unwrap() + two.unwrap(), 1);
     let run = bed.told("f_pay", "failed", now).await.expect("it started");
     let body = &run.input["body"];
+    assert_eq!(run.facts.started_by.as_deref(), Some("runs"));
     assert_eq!(body["runId"], "f_pay");
     assert_eq!(body["workflow"], PAY);
     assert_eq!(body["kind"], "failed");

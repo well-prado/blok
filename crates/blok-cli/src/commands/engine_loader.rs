@@ -654,6 +654,7 @@ pub async fn cmd_run(
             CallOptions {
                 run_id,
                 connect,
+                started_by: Some("cli"),
                 ..CallOptions::default()
             },
         )

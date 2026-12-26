@@ -37,6 +37,7 @@ the others can be read in any order.
 | [Time limits](time-limits.md) | `timeout` on a workflow: how long a whole run may take, with or without its waits, and what happens then. |
 | [Asking a person](approvals.md) | `@blok/approvals`: a step that waits for somebody to approve, write or fill a form, with a time limit. |
 | [Running a run again](running-again.md) | `rerun`: the same input on the fixed workflow, one run or all that failed with an error. |
+| [Finding a run](finding-runs.md) | `"tags"` on a workflow, and runs found by order, state, time or person; compare, export, delete. |
 | [Socket.IO clients](socketio.md) | `realtime.socketio`: a node lets a Socket.IO client in, others answer its events, channels reach it as events. |
 | [Long and binary bodies](streaming.md) | `lines` on an http trigger: an NDJSON body of any length, taken while it arrives; `${request.rawBase64}`. |
 | [Requests that talk both ways](two-way-requests.md) | `frames` on an http trigger: a client that keeps its request open and waits for the answer to each message. |

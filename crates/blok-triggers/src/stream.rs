@@ -290,6 +290,7 @@ impl StreamWorker {
             run_id: Some(run_id),
             unwinding,
             caller_retries: Some(self.trigger.max_attempts.unwrap_or(u32::MAX)),
+            started_by: Some("stream"),
             ..CallOptions::default()
         };
         let call = self

@@ -36,6 +36,7 @@ pub async fn cmd_rerun(
         by: Some(BY.to_owned()),
         original_version: again.original,
         fill: filled(again.fill)?,
+        batch: None,
     };
     let project = BlokProjectConfig::load(project_dir)?;
     let served = served_database(db);

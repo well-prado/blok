@@ -7,26 +7,21 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
-use blok_domain::{BlokError, CODE_RUN_CANCELLED, Principal};
+use blok_domain::{BlokError, Principal};
 use blok_engine::{
-    CODE_RUN_NOT_FOUND, Rerun, RerunAsk, RunStatus, SignalTarget, TraceQuery, TraceRun,
+    CODE_RUN_NOT_FOUND, Rerun, RerunAsk, RunRow, RunSearch, RunState, RunStatus, SignalTarget,
+    TraceQuery,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::studio_api::StudioState;
+use crate::studio_api::run_filter::{Listed, invalid, no_history, server_error, shown};
 use crate::studio_api::trace_view::trace_view;
-
-#[derive(Debug, Deserialize)]
-struct ListRunsQuery {
-    workflow: Option<String>,
-    ok: Option<bool>,
-    limit: Option<u32>,
-}
 
 pub fn router() -> Router<StudioState> {
     Router::new()
-        .route("/__blok/runs", get(list_runs))
+        .route("/__blok/runs", get(list_runs_loosely))
         .route("/__blok/runs/:id", get(get_run))
         .route("/__blok/runs/:id/spans", get(get_spans))
         .route("/__blok/runs/:id/replay", post(resume_run))
@@ -177,7 +172,7 @@ const fn a_few() -> usize {
 const RERUN_MAX: usize = 100;
 const RERUN_LOOKS_AT: u32 = 500;
 
-fn idempotency_key(headers: &HeaderMap) -> Option<String> {
+pub(super) fn idempotency_key(headers: &HeaderMap) -> Option<String> {
     let key = headers.get("idempotency-key")?.to_str().ok()?;
     Some(key.to_owned())
 }
@@ -201,6 +196,7 @@ async fn rerun(
         by: principal.map(|Extension(p)| p.subject),
         original_version: asked.version == Version::Original,
         fill: asked.fill,
+        batch: None,
     };
     if asked.dry_run {
         return match state.engine.plan_rerun(&run_id, &ask).await {
@@ -230,7 +226,7 @@ async fn rerun(
 
 /// Creates the new run held by this process and runs it in the background; if the process dies, a
 /// worker takes it once its lease runs out.
-async fn start_again(
+pub(super) async fn start_again(
     state: &StudioState,
     run_id: &str,
     ask: &RerunAsk,
@@ -261,19 +257,19 @@ async fn rerun_failed(
         Err(err) => return invalid(&err.to_string()),
     };
     let Some(store) = &state.trace_store else {
-        return (
-            StatusCode::NOT_IMPLEMENTED,
-            Json(json!({ "error": "trace_store_not_configured" })),
-        );
+        return no_history();
     };
-    let query = TraceQuery {
+    let search = RunSearch {
         workflow_id: asked.workflow.clone(),
-        ok: Some(false),
+        error_code: asked.code.clone(),
+        since_ms: asked.since_ms,
+        states: vec![RunState::Failed, RunState::Compensated, RunState::Abandoned],
         limit: RERUN_LOOKS_AT,
-        ..TraceQuery::default()
+        now_ms: state.clock.now_ms(),
+        ..RunSearch::default()
     };
-    let failed = match store.query_runs(&query).await {
-        Ok(failed) => failed,
+    let failed = match store.search_runs(&search).await {
+        Ok(page) => page.runs,
         Err(err) => return server_error(&err),
     };
     let ask = RerunAsk {
@@ -282,17 +278,17 @@ async fn rerun_failed(
         ..RerunAsk::default()
     };
     let (mut reruns, mut skipped) = (Vec::new(), Vec::new());
-    for run in failed.iter().filter(|run| asked.wants(run)) {
+    for run in &failed {
         if reruns.len() >= asked.limit.clamp(1, RERUN_MAX) {
             break;
         }
-        match start_again(&state, &run.run_id, &ask).await {
+        match start_again(&state, &run.id, &ask).await {
             // One an earlier request already ran again.
             Ok(new) if !new.created => {}
             Ok(new) => {
-                reruns.push(json!({ "runId": new.record.run_id, "retryOf": run.run_id }));
+                reruns.push(json!({ "runId": new.record.run_id, "retryOf": run.id }));
             }
-            Err(err) => skipped.push(json!({ "runId": run.run_id, "error": err.code,
+            Err(err) => skipped.push(json!({ "runId": run.id, "error": err.code,
                 "message": err.message })),
         }
     }
@@ -300,23 +296,6 @@ async fn rerun_failed(
         StatusCode::OK,
         Json(json!({ "reruns": reruns, "skipped": skipped })),
     )
-}
-
-impl RerunFailedBody {
-    fn wants(&self, run: &TraceRun) -> bool {
-        let code = run.error_code.as_deref();
-        code != Some(CODE_RUN_CANCELLED)
-            && self
-                .code
-                .as_deref()
-                .is_none_or(|wanted| code == Some(wanted))
-            && self.since_ms.is_none_or(|since| run.started_at_ms >= since)
-    }
-}
-
-fn invalid(message: &str) -> (StatusCode, Json<Value>) {
-    let reply = json!({ "error": "invalid_request", "message": message });
-    (StatusCode::BAD_REQUEST, Json(reply))
 }
 
 /// The answer to a request the run's state does not allow.
@@ -390,85 +369,137 @@ async fn send_signal(
     }
 }
 
+/// Most runs of one answer.
+const LIST_MAX: u32 = 500;
+
+/// `GET /__blok/api/runs`: the filters of v1 and `ok`; one BLOK does not know is refused.
 async fn list_runs(
     State(state): State<StudioState>,
-    Query(q): Query<ListRunsQuery>,
+    Query(pairs): Query<Vec<(String, String)>>,
 ) -> (StatusCode, Json<Value>) {
-    let Some(store) = &state.trace_store else {
-        return (
-            StatusCode::NOT_IMPLEMENTED,
-            Json(json!({ "error": "trace_store_not_configured" })),
-        );
-    };
-    let query = TraceQuery {
-        workflow_id: q.workflow,
-        ok: q.ok,
-        run_id: None,
-        limit: q.limit.unwrap_or(50).clamp(1, 500),
-        trace_id: None,
-    };
-    match store.query_runs(&query).await {
-        Ok(runs) => shown(&state, json!({ "runs": runs })),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": err.code, "message": err.message })),
-        ),
+    let strict = |listed: Listed| listed.strict(&["ok"]);
+    match Listed::read(pairs, LIST_MAX).and_then(strict) {
+        Ok(listed) => listed_runs(&state, listed).await,
+        Err(why) => invalid(&why),
     }
 }
 
-/// Every answer built from stored runs goes out through the engine's redactor: the journal keeps
-/// secrets for replay, people and tools see them hidden (ADR 0030).
-fn shown(state: &StudioState, mut answer: Value) -> (StatusCode, Json<Value>) {
-    state.engine.redactor().redact(&mut answer);
-    (StatusCode::OK, Json(answer))
+/// `GET /__blok/runs`, what the Studio of today reads: it sends filters of its own (`env`,
+/// `offset`), which are left out as before.
+async fn list_runs_loosely(
+    State(state): State<StudioState>,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> (StatusCode, Json<Value>) {
+    let known = |(name, value): &(String, String)| match name.as_str() {
+        "status" => RunState::parse(value).is_some(),
+        "ok" | "limit" | "after" | "tag" => true,
+        "workflow" | "q" => !value.is_empty(),
+        _ => false,
+    };
+    let pairs = pairs.into_iter().filter(known).collect();
+    match Listed::read(pairs, LIST_MAX) {
+        Ok(listed) => listed_runs(&state, listed).await,
+        Err(why) => invalid(&why),
+    }
 }
 
-async fn get_metrics(State(state): State<StudioState>) -> (StatusCode, Json<Value>) {
+async fn listed_runs(state: &StudioState, mut listed: Listed) -> (StatusCode, Json<Value>) {
     let Some(store) = &state.trace_store else {
-        return (
-            StatusCode::OK,
-            Json(
-                json!({ "totalRuns": 0, "succeeded": 0, "failed": 0, "cancelled": 0, "avgDurationMs": 0.0 }),
-            ),
-        );
+        return no_history();
     };
-    let query = TraceQuery {
-        workflow_id: None,
-        ok: None,
-        run_id: None,
-        limit: 1_000,
-        trace_id: None,
+    let ok = std::mem::take(&mut listed.others);
+    let ok = match ok.last().map(|(_, value)| value.as_str()) {
+        None => None,
+        Some("true") => Some(true),
+        Some("false") => Some(false),
+        Some(_) => return invalid("\"ok\" is true or false."),
     };
-    match store.query_runs(&query).await {
-        Ok(runs) => {
-            let total = runs.len();
-            let succeeded = runs.iter().filter(|r| r.ok).count();
-            let stopped = |r: &&TraceRun| r.error_code.as_deref() == Some(CODE_RUN_CANCELLED);
-            let cancelled = runs.iter().filter(stopped).count();
-            let failed = total - succeeded - cancelled;
-            let sum_ms: f64 = runs.iter().map(|r| r.duration_ms).sum();
-            #[allow(clippy::cast_precision_loss)]
-            let avg_ms = if total > 0 {
-                sum_ms / total as f64
-            } else {
-                0.0
-            };
-            (
-                StatusCode::OK,
-                Json(json!({
-                    "totalRuns": total,
-                    "succeeded": succeeded,
-                    "failed": failed,
-                    "cancelled": cancelled,
-                    "avgDurationMs": avg_ms,
-                })),
-            )
+    let mut search = match listed.search(state.clock.now_ms()) {
+        Ok(search) => search,
+        Err(why) => return invalid(&why),
+    };
+    if let Some(ok) = ok {
+        let all = RunState::ALL.into_iter();
+        let all = all.filter(|state| search.takes(*state) && went(*state) == Some(ok));
+        search.states = all.collect();
+        if search.states.is_empty() {
+            return shown(state, json!({ "runs": [], "next": null }));
         }
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": err.code, "message": err.message })),
-        ),
     }
+    match store.search_runs(&search).await {
+        Ok(page) => {
+            let runs: Vec<Value> = page.runs.iter().map(run_row).collect();
+            let next = page.next.map(|next| next.to_string());
+            shown(state, json!({ "runs": runs, "next": next }))
+        }
+        Err(err) => server_error(&err),
+    }
+}
+
+/// Whether a run went well; none while it still may.
+const fn went(state: RunState) -> Option<bool> {
+    match state {
+        RunState::Completed => Some(true),
+        RunState::Failed
+        | RunState::Compensated
+        | RunState::Cancelled
+        | RunState::Abandoned
+        | RunState::Stuck => Some(false),
+        _ => None,
+    }
+}
+
+/// A run as this list has answered it since before v1. `ok` is null while the run is open: one
+/// that waits did not fail (BLOK-422).
+fn run_row(run: &RunRow) -> Value {
+    let ok = went(run.status);
+    json!({
+        "runId": run.id,
+        "workflowId": run.workflow,
+        "status": run.status,
+        "ok": ok,
+        "errorCode": run.error_code.as_ref().filter(|_| ok == Some(false)),
+        "durationMs": run.worked_ms,
+        "startedAtMs": run.started_at_ms,
+        "traceId": run.trace_id,
+        "number": run.number,
+        "startedBy": run.facts.started_by,
+        "subject": run.facts.subject,
+        "tags": run.facts.tags,
+    })
+}
+
+/// The latest 1,000 runs in numbers. One that waits, is queued or tries again is `open`, never
+/// `failed`, and the average is of the time runs worked, not of what they waited.
+async fn get_metrics(State(state): State<StudioState>) -> (StatusCode, Json<Value>) {
+    let mut runs = Vec::new();
+    if let Some(store) = &state.trace_store {
+        let latest = RunSearch {
+            limit: 1_000,
+            now_ms: state.clock.now_ms(),
+            ..RunSearch::default()
+        };
+        match store.search_runs(&latest).await {
+            Ok(page) => runs = page.runs,
+            Err(err) => return server_error(&err),
+        }
+    }
+    let many = |is: fn(RunState) -> bool| runs.iter().filter(|run| is(run.status)).count();
+    let worked: Vec<f64> = runs.iter().filter_map(|run| run.worked_ms).collect();
+    #[allow(clippy::cast_precision_loss)]
+    let average = worked.iter().sum::<f64>() / worked.len().max(1) as f64;
+    (
+        StatusCode::OK,
+        Json(json!({
+            "totalRuns": runs.len(),
+            "succeeded": many(|state| state == RunState::Completed),
+            "failed": many(RunState::is_failure),
+            "cancelled": many(|state| state == RunState::Cancelled),
+            "waiting": many(|state| state == RunState::Waiting),
+            "open": many(|state| went(state).is_none()),
+            "avgDurationMs": average,
+        })),
+    )
 }
 
 async fn get_run(
@@ -527,13 +558,6 @@ fn not_found() -> (StatusCode, Json<Value>) {
     (
         StatusCode::NOT_FOUND,
         Json(json!({ "error": "run_not_found" })),
-    )
-}
-
-fn server_error(err: &blok_domain::BlokError) -> (StatusCode, Json<Value>) {
-    (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({ "error": err.code, "message": err.message })),
     )
 }
 

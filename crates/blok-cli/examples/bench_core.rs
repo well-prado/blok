@@ -156,6 +156,7 @@ async fn main() {
         ],
         result: None,
         response: None,
+        tags: std::collections::BTreeMap::new(),
         timeout: None,
     };
 

@@ -628,6 +628,10 @@ pub struct Workflow {
     pub version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trigger: Option<Trigger>,
+    /// What its runs are about, by name (`{ "order": "${request.body.orderId}" }`): a run is found
+    /// by them (BLOK-423).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tags: BTreeMap<String, String>,
     #[serde(default)]
     pub steps: Vec<Entry>,
     #[serde(skip_serializing_if = "Option::is_none")]

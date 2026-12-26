@@ -849,6 +849,9 @@ impl<'a> WorkflowChecker<'a> {
     }
 
     fn run<F: Fn(&str) -> Option<NodeShape>>(&mut self, lookup: &F) {
+        for (code, field, line) in crate::run_tags::check(self.workflow) {
+            self.tell(code, &At::field(field), line);
+        }
         if self.workflow.steps.is_empty() {
             self.tell(
                 Code::NoSteps,

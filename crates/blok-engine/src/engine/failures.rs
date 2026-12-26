@@ -16,6 +16,7 @@ use crate::ports::{
     CODE_RUN_RETRYING, FailureEnd, NotedFailure, OverdueDeadline, RunFailure, RunJournal, RunLease,
     RunRecord, RunStatus,
 };
+use crate::run_search::RunFacts;
 use crate::run_trace::{next_run_id, without_secrets};
 
 /// After it told of a failure, a worker gathers the ones like it for this long.
@@ -300,6 +301,11 @@ fn telling(id: &str, failure: &RunFailure, count: usize, now: u64) -> RunRecord 
     let of = (&failure.run_id, failure.kind.as_str(), failure.at_ms);
     RunRecord {
         waited_ms: 0,
+        // Its tags are read from its input when it first runs.
+        facts: RunFacts {
+            started_by: Some("runs".to_owned()),
+            ..RunFacts::default()
+        },
         run_id: format!("{TOLD}{}:{}:{}:{id}", of.0, of.1, of.2),
         workflow_id: id.to_owned(),
         plan_hash: None,

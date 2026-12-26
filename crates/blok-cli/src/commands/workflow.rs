@@ -114,6 +114,7 @@ pub(crate) async fn check_project(
     migration_report(project_dir, &mut report).await;
     function_report(project_dir, &mut report);
     profile_report(project_dir, &loaded, &mut report)?;
+    hidden_tags_report(project_dir, &loaded, &mut report);
     crate::schema_notes::report(&loaded, &mut report);
     Ok(Checked {
         loaded,
@@ -352,6 +353,26 @@ fn verify_report(project_dir: &Path, loaded: &LoadedProject, report: &mut Report
         found.len()
     );
     report.findings(mode == IsolationMode::Strict, &head, found);
+}
+
+/// Tags no run will ever keep, because they show what the project hides (BLOK-423).
+fn hidden_tags_report(project_dir: &Path, loaded: &LoadedProject, report: &mut Report) {
+    let redact = BlokProjectConfig::load(project_dir).map(|project| project.redact);
+    let redactor = blok_engine::Redactor::new(redact.unwrap_or_default());
+    let hides = |name: &str| redactor.hides(name);
+    let mut found = Vec::new();
+    for (id, workflow) in &loaded.workflows {
+        for (name, template) in &workflow.tags {
+            if blok_engine::hidden_tag(name, template, &hides) {
+                found.push(format!(
+                    "{id} never keeps its tag \"{name}\": it shows a name that is redacted, and tags are stored in clear."
+                ));
+            }
+        }
+    }
+    let head = format!("\nTags: {} warning(s) (BLOK-423).\n", found.len());
+    let hint = "Tag the run with something that is not a secret.";
+    report.findings(false, &head, warnings("hidden-tag", hint, found));
 }
 
 /// Writes `.blok/runtime-profile.json` and warns about synchronous routes that call out.

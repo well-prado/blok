@@ -5,7 +5,7 @@
 //! its spans, so the exporter sees every span with its run id. On the request path a save only
 //! pushes the row onto a bounded queue; one export a batch window later encodes and sends it.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -13,7 +13,10 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use blok_domain::{BlokError, CODE_RUN_CANCELLED, CODE_WORKFLOW_SUSPENDED, UnitKind};
-use blok_engine::{ExternalSpan, TraceQuery, TraceRun, TraceSpan, TraceStore};
+use blok_engine::{
+    DeletedRuns, ExternalSpan, PathStep, RunPage, RunRow, RunSearch, RunState, TraceQuery,
+    TraceRun, TraceSpan, TraceStore,
+};
 
 use crate::telemetry::incoming_trace;
 use crate::trace_context::{TraceContext, run_trace_id, step_span_id};
@@ -228,6 +231,25 @@ impl TraceStore for OtlpTraceStore {
 
     async fn get_spans(&self, run_id: &str) -> Result<Vec<TraceSpan>, BlokError> {
         self.inner.get_spans(run_id).await
+    }
+
+    async fn search_runs(&self, search: &RunSearch) -> Result<RunPage, BlokError> {
+        self.inner.search_runs(search).await
+    }
+
+    async fn count_runs(&self, search: &RunSearch) -> Result<BTreeMap<RunState, u64>, BlokError> {
+        self.inner.count_runs(search).await
+    }
+
+    async fn run_paths(
+        &self,
+        runs: &[RunRow],
+    ) -> Result<BTreeMap<String, Vec<PathStep>>, BlokError> {
+        self.inner.run_paths(runs).await
+    }
+
+    async fn delete_runs(&self, ids: &[String], now_ms: u64) -> Result<DeletedRuns, BlokError> {
+        self.inner.delete_runs(ids, now_ms).await
     }
 
     async fn save_external_spans(&self, spans: &[ExternalSpan]) -> Result<(), BlokError> {
@@ -699,6 +721,7 @@ mod tests {
             started_at_ms: 991,
             trace_id: None,
             parent_span_id: None,
+            facts: blok_engine::RunFacts::default(),
         };
         let save = async {
             store.save_run(&run).await.unwrap();
@@ -771,6 +794,7 @@ mod tests {
                 started_at_ms: 5,
                 trace_id: None,
                 parent_span_id: None,
+                facts: blok_engine::RunFacts::default(),
             };
             store.save_run(&run).await.unwrap();
             for name in ["first", "second"] {
@@ -808,6 +832,7 @@ mod tests {
             started_at_ms: 5,
             trace_id: None,
             parent_span_id: None,
+            facts: blok_engine::RunFacts::default(),
         };
         let tenth = ratio("0.1").unwrap();
         let kept = (0..10_000)
@@ -881,6 +906,7 @@ mod tests {
             started_at_ms: 5,
             trace_id: None,
             parent_span_id: None,
+            facts: blok_engine::RunFacts::default(),
         };
         let span = run_json(&run);
         assert_eq!(span["traceId"], format!("{:032x}", run_trace_id("run_b")));

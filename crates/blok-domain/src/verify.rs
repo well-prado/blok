@@ -787,6 +787,7 @@ mod tests {
             steps: Vec::new(),
             result: None,
             response: None,
+            tags: std::collections::BTreeMap::new(),
             timeout: None,
         });
         verify_workflows(&[("workflows/pay@1".to_owned(), workflow)], &contracts())
@@ -1011,6 +1012,7 @@ mod tests {
             steps: Vec::new(),
             result: None,
             response: None,
+            tags: std::collections::BTreeMap::new(),
             timeout: None,
         }
     }

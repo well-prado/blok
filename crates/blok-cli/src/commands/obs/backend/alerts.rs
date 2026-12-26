@@ -253,6 +253,7 @@ impl RunStarter for JournalStarter {
                 next_at_ms: Some(now),
                 ..RunLease::default()
             },
+            facts: blok_engine::RunFacts::default(),
         };
         self.journal.start_child(&record).await?;
         blok_engine::wakeups().wake_runs();
