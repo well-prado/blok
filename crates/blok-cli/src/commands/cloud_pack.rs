@@ -24,14 +24,11 @@ pub fn macos_junk(rel: &str) -> bool {
 }
 
 /// The gzipped tar of `files` (paths relative to `dir`, `/`-separated), skipping macOS junk, with
-/// one `extra` file (its path and text) that is not in the folder.
-pub fn tar_gz(
-    dir: &Path,
-    files: &[String],
-    extra: Option<(&str, &str)>,
-) -> Result<Vec<u8>, BlokError> {
+/// the `texts` (path and text) that go in as given, in place of the folder's file of that path if it has one.
+pub fn tar_gz(dir: &Path, files: &[String], texts: &[(&str, &str)]) -> Result<Vec<u8>, BlokError> {
     let mut gz = GzEncoder::new(Vec::new(), Compression::default());
-    for rel in files.iter().filter(|f| !macos_junk(f)) {
+    let given = |rel: &str| texts.iter().any(|(path, _)| *path == rel);
+    for rel in files.iter().filter(|f| !macos_junk(f) && !given(f)) {
         let path = dir.join(rel);
         let data = std::fs::read(&path).map_err(|e| cli_io(&format!("read {rel}"), &e))?;
         let mode = file_mode(&path);
@@ -40,7 +37,7 @@ pub fn tar_gz(
         gz.write_all(&out)
             .map_err(|e| cli_io("pack the project", &e))?;
     }
-    if let Some((rel, text)) = extra {
+    for (rel, text) in texts {
         let mut out = Vec::new();
         append_entry(&mut out, rel, 0o644, text.as_bytes());
         gz.write_all(&out)
@@ -157,7 +154,10 @@ mod tests {
         let bytes = tar_gz(
             &dir,
             &list,
-            Some(("client/.env.production.local", "VITE_A='1'\n")),
+            &[
+                ("client/.env.production.local", "VITE_A='1'\n"),
+                ("Dockerfile", "FROM the/copy:1\n"),
+            ],
         )?;
         let mut raw = Vec::new();
         std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&bytes[..]), &mut raw)?;
@@ -201,6 +201,7 @@ mod tests {
             String::from_utf8_lossy(&x.stdout),
             format!("body of {long}")
         );
+        assert!(text.contains("FROM the/copy:1") && !text.contains("body of Dockerfile"));
         std::fs::remove_dir_all(&dir)?;
         Ok(())
     }

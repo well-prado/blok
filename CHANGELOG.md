@@ -15,6 +15,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 - **`blokctl cloud hosts add --no-ssh` (CLOUD-438).** It sends no SSH key and prints one command to paste on the machine, whose SSH then need not
   be open to the control plane.
+- **`blokctl cloud deploy` takes the base images from the panel's copies (BLOK-390).** The Dockerfile it uploads names the copies that BLOK
+  Cloud's registry holds of `debian:trixie-slim`, `oven/bun:1` and the language images, so a deploy no longer depends on Docker Hub being up.
+  The Dockerfile in your folder stays as it is, and a panel without copies builds as before.
 
 ### Fixed
 
