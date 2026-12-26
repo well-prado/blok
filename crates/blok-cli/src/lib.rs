@@ -480,6 +480,11 @@ pub enum Command {
         #[command(subcommand)]
         action: CloudAction,
     },
+    /// Bring workflows of another tool into this project.
+    Import {
+        #[command(subcommand)]
+        source: ImportSource,
+    },
     /// Manage opt-in modular observability packages (`metrics`, `logging`, `tracing`, `alerting`, `dashboards`, `stack`).
     #[command(alias = "observability")]
     Obs {
@@ -691,6 +696,26 @@ pub enum MigrateAction {
     },
     /// Create `migrations/NNNN_<name>.sql` with the next number.
     New { name: String },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ImportSource {
+    /// Exported n8n workflows (`.json`) as BLOK workflows: a ready Node or a small handler for each
+    /// node, and a report with what is missing, what to review and the connections to create.
+    N8n {
+        /// The files n8n downloaded, or folders of them. Give together the ones that call each other.
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// A catalog folder or git URL for the ready Nodes.
+        #[arg(long)]
+        from: Option<String>,
+        /// Print the report as JSON.
+        #[arg(long)]
+        json: bool,
+        /// Write again a workflow that was imported before, over your changes.
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1455,10 +1480,10 @@ pub async fn execute_cli(
         Command::Install { .. } | Command::Publish { .. } => {
             dispatch_registry(dir, cli.command).await
         }
-        Command::Blocks {
-            action: BlocksAction::List,
-        } => Ok(cmd_blocks_list()),
-        Command::Catalog { .. } | Command::Node { .. } => dispatch_catalog(dir, cli.command),
+        Command::Blocks { .. }
+        | Command::Catalog { .. }
+        | Command::Node { .. }
+        | Command::Import { .. } => dispatch_catalog(dir, cli.command),
         Command::Add { .. } | Command::Upgrade { .. } | Command::Remove { .. } => {
             dispatch_ejectable(dir, cli.command).await
         }
@@ -1502,6 +1527,22 @@ pub async fn execute_cli(
         Command::Objects { action } => commands::objects::cmd_objects(action).await,
         Command::Obs { action } => dispatch_obs(dir, action),
     }
+}
+
+fn dispatch_import(dir: &Path, source: &ImportSource) -> Result<String, BlokError> {
+    let ImportSource::N8n {
+        files,
+        from,
+        json,
+        force,
+    } = source;
+    let ask = commands::import_n8n::ImportN8n {
+        files,
+        from: from.as_deref(),
+        force: *force,
+        json: *json,
+    };
+    commands::import_n8n::cmd_import_n8n(dir, &ask)
 }
 
 /// The commands that read the project (or a server) and write a report.
@@ -1801,6 +1842,10 @@ fn dispatch_catalog(dir: &Path, command: Command) -> Result<String, BlokError> {
             action: CatalogAction::Search { words, from },
         } => cmd_catalog_search(&words, from.as_deref()),
         Command::Node { action } => dispatch_node(dir, action),
+        Command::Blocks {
+            action: BlocksAction::List,
+        } => Ok(cmd_blocks_list()),
+        Command::Import { source } => dispatch_import(dir, &source),
         _ => Err(BlokError::unexpected(
             "unexpected command in dispatch_catalog",
             "cli",

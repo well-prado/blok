@@ -35,6 +35,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   [Finding a run](docs/guides/finding-runs.md).
 - **Many runs at once (BLOK-435).** Under `/__blok/api/v1/runs`: `compare` two runs step by step, `rerun` up to 100 and see how many passed,
   `export` as CSV or NDJSON, and `delete` with a reason, which is recorded. Runs have a number within their workflow.
+- **Workflows come over from n8n (BLOK-426).** `blokctl import n8n <file or folder>` turns the file n8n downloads into BLOK workflows: triggers, IF,
+  Switch, Merge, loops, waits, expressions, code, HTTP calls and the services that have a connector. A step with no translation stays in place, stops
+  the run with `not_translated` and is in the report, with the connections to create. Of the nodes in 1,062 public templates, 76% are translated.
+  Thirteen common workflows give the same answers and make the same calls as in n8n. See the guide
+  [Bringing workflows from n8n](docs/guides/import-n8n.md).
 - **A workflow can start when any run fails (BLOK-418, ADR 0075).** `"trigger": { "runs": { "workflows": ["billing/*"] } }` hears of runs that failed
   for good, got stuck or missed a deadline, whatever started them, with the step, the error and how many like it. A crash loses none, a
   burst becomes one message a minute, and an alert that fails starts no other. See the guide [When a run fails](docs/guides/failed-runs.md). Host migration 30.
@@ -50,6 +55,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   a person or a retry as failed. Each run now has its `status`, and `ok` is `null` while it is open. The average time leaves out what runs waited.
 - **`GET /__blok/api/runs` refuses a filter it does not know (BLOK-423)** with 400: `?statu=failed` used to answer every run.
 - **A workflow can read one item of a list the caller sent (BLOK-467).** `${request.body.items.0.id}` refused every request as missing it.
+- **A `runs` trigger hears of an error its route answers with 500 (BLOK-487).** A route that gives a code a status of 500 or more
+  (`errors`, `defaults.httpErrors`) had that failure left out when the error itself was of a 4xx kind; and a code it answers with a 404 is an answer.
 - **`blokctl add recipe` adds each block with an adapter it has (BLOK-468).** A recipe with `@blok/mail` stopped at "Adapter "sql" is not supported".
 - **A terminal deploy lists a connection by the name the app gives it (CLOUD-539).** `blokctl cloud deploy` told the panel the node's own name for a
   connection. It now tells the names in each step's `"connect"` (also on `http/request@1` and the `crypto/*` nodes, in `auth.verify`, a stream's

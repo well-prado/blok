@@ -94,6 +94,19 @@ impl<S: RunJournal + 'static> Bed<S> {
                 "workflows/billing/find@1",
                 workflow(json!({ "name": "find", "steps": [step("read", "t/missing@1")] })),
             )
+            // Two routes that choose the status of their errors.
+            .workflow(
+                "workflows/billing/chosen-500@1",
+                workflow(json!({ "name": "chosen-500",
+                    "trigger": { "http": { "method": "GET", "path": "/a", "errors": { "refused": 500 } } },
+                    "steps": [step("read", "t/missing@1")] })),
+            )
+            .workflow(
+                "workflows/billing/chosen-404@1",
+                workflow(json!({ "name": "chosen-404",
+                    "trigger": { "http": { "method": "GET", "path": "/b", "errors": { "refused": 404 } } },
+                    "steps": [step("read", "t/plain@1")] })),
+            )
             .workflow(
                 NO_UNDO,
                 workflow(json!({ "name": "stuck", "steps": [undone, step("last", "t/fails@1")] })),
@@ -193,6 +206,17 @@ async fn a_run_without_a_journal_is_told_too<S: RunJournal + 'static>(bed: &Bed<
     assert_eq!(engine.tell_failures(10).await.unwrap(), 1);
     let run = bed.told("f_502", "failed", now).await.unwrap();
     assert_eq!(run.input["body"]["step"], "read");
+
+    // The status is the one the route gives the code, whatever the error's own is.
+    bed.clock.advance_ms(2 * FAILURE_GAP_MS);
+    let now = bed.clock.now_ms();
+    for (id, run) in [("404", "f_chosen_404"), ("500", "f_chosen_500")] {
+        let id = format!("workflows/billing/chosen-{id}@1");
+        let ran = engine.call_with_options(&id, json!({}), waits(run)).await;
+        ran.unwrap_err();
+    }
+    assert_eq!(engine.tell_failures(10).await.unwrap(), 1);
+    assert!(bed.told("f_chosen_500", "failed", now).await.is_some());
 
     // With no id at all, as a cron's.
     bed.clock.advance_ms(2 * FAILURE_GAP_MS);

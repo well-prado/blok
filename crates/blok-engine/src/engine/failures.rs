@@ -82,13 +82,16 @@ impl Engine {
         let Some(err) = err else { return };
         // A stream that tries without end says once that it is stuck (`note_stuck`), not each time.
         let endless = options.caller_retries == Some(u32::MAX);
-        if kind == FailureKind::Failed && (endless || answered(options, err)) {
+        if kind == FailureKind::Failed && endless {
             return;
         }
         let noted = async {
             let Some(run) = journal.get_run(run_id).await? else {
                 return Ok(());
             };
+            if kind == FailureKind::Failed && self.answered(&run.workflow_id, options, err) {
+                return Ok(());
+            }
             let failure = self.failure((run_id, &run.workflow_id), kind, err);
             let failure = RunFailure {
                 step: step_of(options),
@@ -107,7 +110,7 @@ impl Engine {
         let (Some(journal), None) = (&self.journal, &options.parent) else {
             return;
         };
-        if unfinished || answered(options, err) {
+        if unfinished || self.answered(workflow, options, err) {
             return;
         }
         let now = self.clock.now_ms();
@@ -152,6 +155,22 @@ impl Engine {
             at_ms: self.clock.now_ms(),
         };
         self.note(journal, &failure).await
+    }
+
+    /// Whether the caller heard the error as an answer to what it asked (a 404, a refused body),
+    /// so nothing broke. One that got a 202 hears no more of the run. The status is the one the
+    /// route gives the code (BLOK-487), else the error's own.
+    fn answered(&self, workflow: &str, options: &CallOptions, err: &BlokError) -> bool {
+        if !options.caller_waits && !options.hears_error {
+            return false;
+        }
+        let route = self.workflow(workflow);
+        let route = route.and_then(|wf| wf.trigger.as_ref()?.http.as_ref());
+        let status = route
+            .and_then(|http| http.errors.get(&err.code).copied())
+            .or(err.http_status)
+            .unwrap_or_else(|| err.category.default_http_status());
+        status < 500
     }
 
     fn failure(
@@ -274,15 +293,6 @@ impl Engine {
 fn step_of(options: &CallOptions) -> String {
     let step = options.failed_step.as_ref();
     step.map(FailedStep::get).unwrap_or_default()
-}
-
-/// Whether the caller heard the error as an answer to what it asked (a 404, a refused body), so
-/// nothing broke. One that got a 202 hears no more of the run.
-fn answered(options: &CallOptions, err: &BlokError) -> bool {
-    let status = err
-        .http_status
-        .unwrap_or_else(|| err.category.default_http_status());
-    (options.caller_waits || options.hears_error) && status < 500
 }
 
 /// The run of the workflow `id` that tells of `failure`, and of `count` like it.

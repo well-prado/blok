@@ -377,10 +377,22 @@ pub fn cmd_node_add(
     from: Option<&str>,
     force: bool,
 ) -> Result<String, BlokError> {
+    // An id that is wrong is said without asking the catalog.
+    NodeId::parse(id)?;
+    add_from(project_dir, &Catalog::open(from, None)?, id, version, force)
+}
+
+/// The same from a catalog already open, for a command that adds several.
+pub(crate) fn add_from(
+    project_dir: &Path,
+    catalog: &Catalog,
+    id: &str,
+    version: Option<&str>,
+    force: bool,
+) -> Result<String, BlokError> {
     let node = NodeId::parse(id)?;
-    let catalog = Catalog::open(from, None)?;
-    let all = offers(&catalog);
-    let offer = find(&all, &catalog, &node.id(), version)?;
+    let all = offers(catalog);
+    let offer = find(&all, catalog, &node.id(), version)?;
     if let Some(connector) = offer.connector
         && block_manifest(project_dir, connector).exists()
     {
@@ -391,7 +403,7 @@ pub fn cmd_node_add(
             return Err(fail("node_already_added", msg, ErrorCategory::Conflict));
         }
     }
-    let template = node_template(&catalog, offer, &node)?;
+    let template = node_template(catalog, offer, &node)?;
     let report = add_block(project_dir, &template, ADAPTER, force)?;
     let mut out = format!(
         "Added {} version {} from {} ({}): {} file(s) in {}, tracked in {}.\n",
@@ -403,7 +415,7 @@ pub fn cmd_node_add(
         node.folder(),
         report.manifest_path.display()
     );
-    finish(project_dir, &template, &catalog, offer, &mut out)?;
+    finish(project_dir, &template, catalog, offer, &mut out)?;
     Ok(out)
 }
 

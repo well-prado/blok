@@ -92,6 +92,8 @@ blokctl runtime add go --endpoint http://127.0.0.1:9001
 
 **Does it already exist? (reuse ladder, before any `blokctl new node`)** Stop at the first rung that fits: (1) a built-in node: `db/query@1` / `db/write@1` for SQL on the project database (`queries/<name>.sql`), `http/request@1` for an HTTP call, `queue/enqueue@1` for a job, `render/template@1` for HTML/text, `data/map@1` to reshape data, `run/signal@1` to wake a run (`blokctl doctor --reuse` prints the full list); (2) an official block (`blokctl blocks list`, `blokctl add block @blok/<name>`); (3) a tested catalog node or connector (`blokctl node search <words>`, `blokctl catalog search <words>`); (4) a node this project already has (look in `nodes/` before adding a twin). Only then write a node, one operation per node, and answer in its contract: `"reuse": { "checked": ["db/query@1", "node search: stripe"], "why": "why none fits" }` (`blokctl new node` writes it empty). `blokctl doctor --reuse` fails while a custom node looks like a built-in, a block or a catalog connector, duplicates another node, packs several operations behind an `op` input, or has no `why`; run it after every node you add (`--json` for tools).
 
+**A workflow that comes from n8n:** `blokctl import n8n <file.json>` brings a workflow exported from n8n: its triggers, steps, expressions and services as workflows, handlers and catalog nodes, with a report in `import-n8n/` of what is missing and the connections to create. Then work through **Missing** and **To review** there (docs/guides/import-n8n.md).
+
 Always scaffold first so the contract, handler, and `.blok/project-workflow.schema.json` stay in sync:
 
 ```bash

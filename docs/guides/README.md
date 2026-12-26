@@ -43,6 +43,7 @@ the others can be read in any order.
 | [Requests that talk both ways](two-way-requests.md) | `frames` on an http trigger: a client that keeps its request open and waits for the answer to each message. |
 | [Connected accounts](connected-accounts.md) | Gmail, Outlook, HubSpot and others by OAuth: sign in once, BLOK renews the token. |
 | [A connection for each customer](customer-connections.md) | `sealed`: customers connect their own Slack, Stripe or Google, and each call gets the right token. |
+| [Bringing workflows from n8n](import-n8n.md) | `blokctl import n8n`: an exported workflow becomes a BLOK one, with a report of what is missing. |
 | [Edge](edge.md) | HTTPS in front of your apps: `blok.json` `"edge"`, `blokctl edge`, certificates, ACME, upgrades without downtime. |
 | [OpenID Connect provider](oidc-provider.md) | One sign-in for all your apps: `@blok/auth --with provider` and `--with oidc`. |
 | [Query builders](query-builders.md) | A builder such as Kysely that renders SQL for `ctx.sql`, when a fixed query is not enough. |

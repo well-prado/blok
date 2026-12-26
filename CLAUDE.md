@@ -26,6 +26,7 @@ blokctl install @blok/stripe --require-provenance        # Install Layer 1 SRI-v
 blokctl catalog search <words> && blokctl add connector <name>  # Ready connectors (Slack, Stripe, MongoDB, OpenAI, ...) ejected into nodes/, pinned in blok.lock
 blokctl node search <words> [--json] && blokctl node add <family/name@1>  # One tested catalog node (alone or one of a connector's) into nodes/v1/<family>/<name>/, pinned in blok.lock `nodes`
 blokctl node publish <family/name@1> --to <catalog checkout>  # Share an app's node as a catalog pack (closed contract, errors/effects, a test beside it, no env secrets, no imports from outside its folder); writes index.json + NODES.md
+blokctl import n8n <file.json|folder>... [--from <catalog>] [--json] [--force]  # An exported n8n workflow becomes BLOK workflows, handlers and catalog Nodes; what has no translation is a step that fails with `not_translated` and is in import-n8n/<workflow>.md, with the connections to create (docs/guides/import-n8n.md)
 blokctl add recipe <name>                                # Whole features: crud-api, webhook-to-slack, signup-with-team, recurring-billing (workflows, queries, numbered migrations)
 blokctl new node <domain/name@1> --runtime <lang>        # Scaffold closed contract + starter handler + <name>.test.json (13 languages, all on persistent local workers)
 blokctl test [<node id or path>...] [--json]             # Run each node's own <name>.test.json in its worker: fresh SQLite + migrations, only the test's connections

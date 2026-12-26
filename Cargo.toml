@@ -87,6 +87,7 @@ oxc_allocator = "0.109"
 oxc_ast = "0.109"
 oxc_diagnostics = "0.109"
 oxc_parser = "0.109"
+oxc_ast_visit = "0.109"
 oxc_span = "0.109"
 
 # Ring 2 (Application / Engine)

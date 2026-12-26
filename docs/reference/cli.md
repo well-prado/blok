@@ -150,6 +150,8 @@ Options every command takes:
     - [`blokctl cloud backups switch`](#blokctl-cloud-backups-switch): Switch the app to a restored database and redeploy it
   - [`blokctl cloud open`](#blokctl-cloud-open): Print the project's URL and its page in the panel
   - [`blokctl cloud logs`](#blokctl-cloud-logs): Print the app's console logs
+- [`blokctl import`](#blokctl-import): Bring workflows of another tool into this project
+  - [`blokctl import n8n`](#blokctl-import-n8n): Exported n8n workflows (`.json`) as BLOK workflows: a ready Node or a small handler for each node, and a report with what is missing, what to review and the connections to create
 - [`blokctl obs`](#blokctl-obs): Manage opt-in modular observability packages (`metrics`, `logging`, `tracing`, `alerting`, `dashboards`, `stack`)
   - [`blokctl obs list`](#blokctl-obs-list): The observability modules and which of them the project has
   - [`blokctl obs add`](#blokctl-obs-add): Add a module to `blok.json` and write its files
@@ -1915,6 +1917,29 @@ blokctl cloud logs [OPTIONS]
 | `-f, --follow` | Keep streaming new lines. |
 | `--name <NAME>` | The project's name in the panel (defaults to the slug of `blok.json` `name`) |
 | `--direct` | Read them with your own `az login` and install profile, outside the panel (v0) |
+
+## blokctl import
+
+Bring workflows of another tool into this project
+
+```text
+blokctl import [OPTIONS] <COMMAND>
+```
+
+## blokctl import n8n
+
+Exported n8n workflows (`.json`) as BLOK workflows: a ready Node or a small handler for each node, and a report with what is missing, what to review and the connections to create
+
+```text
+blokctl import n8n [OPTIONS] <FILES>...
+```
+
+| Argument | Description |
+| --- | --- |
+| `<FILES>` | The files n8n downloaded, or folders of them. Give together the ones that call each other. |
+| `--from <FROM>` | A catalog folder or git URL for the ready Nodes. |
+| `--json` | Print the report as JSON. |
+| `--force` | Write again a workflow that was imported before, over your changes. |
 
 ## blokctl obs
 
