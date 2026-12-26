@@ -1063,6 +1063,7 @@ fn read_workflow(
                 )
             };
             let mut doc: Value = serde_json::from_str(raw).map_err(bad)?;
+            known_keys(&doc, path)?;
             resolve_schema_refs(&mut doc, path, project_dir)?;
             return Ok(Some((None, serde_json::from_value(doc).map_err(bad)?)));
         }
@@ -1070,8 +1071,25 @@ fn read_workflow(
     let Some(lowered) = lowered else {
         return Ok(None);
     };
+    known_keys(&lowered.ir, path)?;
     let wf = serde_json::from_value(lowered.ir).map_err(|e| invalid(format!(" {e}")))?;
     Ok(Some((lowered.id, wf)))
+}
+
+/// Refuses a workflow with keys BLOK does not read: one misspelled (`ratelimit`) would otherwise
+/// be the same as one left out (BLOK-413). Runs already stored are never read through here.
+fn known_keys(doc: &Value, path: &Path) -> Result<(), BlokError> {
+    let unknown = blok_domain::unknown_keys(doc);
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    let list: Vec<String> = unknown.iter().map(|key| format!("\n  - {key}")).collect();
+    Err(BlokError::new(
+        "unknown_workflow_key",
+        format!("Invalid workflow {}:{}", path.display(), list.concat()),
+        "cli.project",
+        ErrorCategory::Configuration,
+    ))
 }
 
 /// The one `#[workflow]` of a Rust workflow file, its node paths read as node ids. An error is

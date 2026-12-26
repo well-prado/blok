@@ -37,6 +37,7 @@ pub mod schemas;
 mod sealed;
 pub mod shape;
 pub mod verify;
+mod workflow_keys;
 
 pub use access::{ACCESS_STEP, AccessRule, access_step, apply_access};
 pub use capability::{
@@ -121,3 +122,4 @@ pub use verify::{
     Finding, RULE_BLOCKED_STREAM, RULE_KEPT_WRITES, RULE_MONEY_GUARD, RULE_NO_UNDO,
     RULE_UNREACHABLE, RULE_WAIT_FOREVER, verify_workflows,
 };
+pub use workflow_keys::{UnknownKey, unknown_keys};

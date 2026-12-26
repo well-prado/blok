@@ -11,8 +11,17 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Upgrade
+
+- A workflow with a key BLOK does not know no longer loads. Run `blokctl check` before you publish: it names each one and the key it was
+  likely meant to be. Such a key never did anything, so removing it changes nothing, and correcting it turns the rule on.
+
 ### Changed
 
+- **A misspelled key in a workflow is refused (BLOK-413).** `ratelimit` for `rateLimit`, `retires` or `onErorr` used to load as if they were
+  not there, so a route went out with no limit and `blokctl check` said nothing. Now `check`, `dev` and `serve` stop with
+  `unknown_workflow_key`, where the key is and the name it was likely meant to have. JSON, TypeScript and Rust workflows alike; runs already
+  stored go on.
 - **`blokctl cloud deploy` refuses an app on a newer BLOK than the image it would run on (BLOK-400).** Before anything is sent, it names both
   versions and says to update `blokctl`. Such an app used to build and then not start.
 
