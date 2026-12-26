@@ -21,6 +21,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **A handler's worker is no longer killed with requests in flight in an app that evaluates its own alerts (BLOK-391).** Since
   `blokctl obs add alerting --backend blok`, a request now and then failed with `worker_lost` (503) on Linux: a worker died with the
   runtime thread it was started on. Workers now start on a thread that lives as long as the process.
+- **An app whose blok.json `mcp.enabled` is `"${env.NAME}"` starts again (BLOK-396).** Since beta.36 `serve` and `dev` stopped with
+  `invalid_mcp_trigger`, whatever the variable held, while `blokctl check` passed.
 
 ## [3.0.0-beta.37] — 2026-12-25
 

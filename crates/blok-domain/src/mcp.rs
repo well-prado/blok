@@ -104,8 +104,9 @@ impl McpServerConfig {
     #[must_use]
     pub fn with_env(mut self, env: &BTreeMap<String, String>) -> Self {
         let read = |text: &mut String| *text = fill(text, env);
-        if let Some(McpSwitch::Env(text)) = &mut self.enabled {
-            read(text);
+        // On or off from here on: a value left as text would read as one blok.json may not hold.
+        if let Some(McpSwitch::Env(text)) = &self.enabled {
+            self.enabled = Some(McpSwitch::Fixed(is_on(&fill(text, env))));
         }
         self.texts().into_iter().for_each(read);
         self.resource_metadata = self.resource_metadata.filter(|url| !url.is_empty());
@@ -329,6 +330,18 @@ mod tests {
             );
         }
         assert!(!by_env.with_env(&BTreeMap::new()).answers(3));
+    }
+
+    #[test]
+    fn what_the_environment_filled_in_is_no_problem() {
+        let by_env = config(json!({
+            "enabled": "${env.MCP_ON}",
+            "servers": { "admin": { "path": "/admin/mcp", "enabled": "${env.MCP_ON}" } }
+        }));
+        for vars in [env("true"), env("false"), env(""), BTreeMap::new()] {
+            let read = by_env.clone().with_env(&vars);
+            assert_eq!(read.problems(|_| true), Vec::<String>::new(), "{vars:?}");
+        }
     }
 
     #[test]
