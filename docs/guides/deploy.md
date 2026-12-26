@@ -58,6 +58,9 @@ that runs `blokctl serve`):
 blokctl cloud verify
 ```
 
+`blokctl cloud deploy` also refuses an app whose `"blok"` is newer than the image it builds on, which is
+your `blokctl`'s own release: update `blokctl` first.
+
 Before you build an image, run the production server locally the way the
 container will: `serve` instead of `dev`, with a JWT secret (the container
 sets the port with `PORT`; here `--port`). It uses `.blok/dev.sqlite`; in

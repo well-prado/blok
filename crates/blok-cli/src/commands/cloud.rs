@@ -26,6 +26,7 @@ use crate::commands::deploy::{
     DEFAULT_BLOKCTL_IMAGE, DOCKERIGNORE_CONTENT, min_replicas, render_project_dockerfile,
 };
 use crate::commands::engine_loader::connections_from_json;
+use crate::commands::release_notes::Version;
 use crate::project::{BlokProjectConfig, cli_io, sanitize_slug, write_project_file};
 
 const ARM: &str = "https://management.azure.com";
@@ -255,6 +256,7 @@ async fn deploy_one(
     ensure_dockerignore(dir)?;
     let connections = load_cloud_connections(dir, opts.connections.as_deref())?;
     let base_image = opts.base_image.as_deref().unwrap_or(DEFAULT_BLOKCTL_IMAGE);
+    refuse_newer_app(BlokProjectConfig::load(dir)?.blok.as_deref(), base_image)?;
     for rel in ensure_dockerfile(dir, base_image)? {
         eprintln!("blok cloud: wrote {rel}");
     }
@@ -299,6 +301,10 @@ async fn deploy_direct(project_dir: &Path, opts: &CloudDeployOptions) -> Result<
         .as_deref()
         .or(install.base_image.as_deref())
         .unwrap_or(DEFAULT_BLOKCTL_IMAGE);
+    refuse_newer_app(
+        BlokProjectConfig::load(project_dir)?.blok.as_deref(),
+        base_image,
+    )?;
     for rel in ensure_dockerfile(project_dir, base_image)? {
         eprintln!("blok cloud: wrote {rel}");
     }
@@ -638,6 +644,38 @@ fn ensure_dockerignore(project_dir: &Path) -> Result<(), BlokError> {
     )?;
     eprintln!("blok cloud: wrote .dockerignore");
     Ok(())
+}
+
+/// Refuses an app whose blok.json names a newer BLOK than the image it would run on, whose
+/// `blokctl` may not start it (BLOK-400). An image whose tag names no release is not compared.
+fn refuse_newer_app(blok: Option<&str>, base_image: &str) -> Result<(), BlokError> {
+    let (Some(raw), Some(base)) = (blok, image_release(base_image)) else {
+        return Ok(());
+    };
+    if Version::parse(raw).is_none_or(|app| app <= base) {
+        return Ok(());
+    }
+    Err(BlokError::invalid_input(
+        format!("the app asks for BLOK {raw} in blok.json, and would be built on {base}"),
+        NODE,
+    )
+    .with_remediation(format!(
+        "update blokctl (`blokctl upgrade`), or name an image of BLOK {raw} with --base-image"
+    )))
+}
+
+/// The BLOK release in an image's tag, `<release>` or `<release>-<digest>` (a registry's own copy).
+fn image_release(image: &str) -> Option<Version> {
+    let tag = image.split('@').next()?.rsplit_once(':')?.1;
+    let release = match tag.rsplit_once('-') {
+        Some((release, build))
+            if build.len() >= 7 && build.bytes().all(|b| b.is_ascii_hexdigit()) =>
+        {
+            release
+        }
+        _ => tag,
+    };
+    Version::parse(release)
 }
 
 /// Writes the `deploy init` Dockerfile when the project has none.
@@ -1151,6 +1189,37 @@ mod tests {
             "environments": { "hibernate": "cae-xp", "always_on": "cae-std" },
         }}))
         .unwrap()
+    }
+
+    #[test]
+    fn an_app_on_a_newer_blok_than_its_image_is_refused() {
+        let copy = "crblokcloudcus.azurecr.io/blokctl:3.0.0-beta.37-0123abcd";
+        let err = refuse_newer_app(Some("3.0.0-beta.38"), copy).unwrap_err();
+        assert_eq!(err.code, "invalid_input");
+        assert!(
+            err.message.contains("BLOK 3.0.0-beta.38"),
+            "{}",
+            err.message
+        );
+        assert!(
+            err.message.contains("built on 3.0.0-beta.37"),
+            "{}",
+            err.message
+        );
+        assert!(refuse_newer_app(Some("3.0.0"), copy).is_err());
+        for same_or_older in ["3.0.0-beta.37", "3.0.0-beta.9"] {
+            refuse_newer_app(Some(same_or_older), copy).unwrap();
+        }
+        let own = env!("CARGO_PKG_VERSION");
+        refuse_newer_app(Some(own), DEFAULT_BLOKCTL_IMAGE).unwrap();
+        assert!(refuse_newer_app(Some("3.999.0"), DEFAULT_BLOKCTL_IMAGE).is_err());
+        for unnamed in [
+            "reg:5000/blokctl",
+            "blokctl:test",
+            "reg/blokctl@sha256:0123",
+        ] {
+            refuse_newer_app(Some("3.999.0"), unnamed).unwrap();
+        }
     }
 
     fn spec(tier: Tier) -> AppSpec<'static> {
