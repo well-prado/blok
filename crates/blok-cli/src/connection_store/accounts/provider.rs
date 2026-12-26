@@ -9,17 +9,19 @@ use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD as B64, URL_SAFE_NO_PAD as B64_URL};
 use ring::rand::SystemRandom;
 use ring::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use super::config::{AccountConfig, AccountGrant, ClientAuth};
+use super::config::{AccountChoice, AccountConfig, AccountGrant, ClientAuth, TokenTrade};
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 /// A token answer is a few KiB; more than this is not one.
 const MAX_ANSWER: usize = 1024 * 1024;
 /// What a provider says of a refresh token that no longer works, beside RFC 6749's
 /// `invalid_grant`: GitHub, Slack, Microsoft.
-const GONE: [&str; 9] = [
+/// Meta's 190 is a token that ended or was withdrawn.
+const GONE: [&str; 10] = [
     "invalid_grant",
     "bad_refresh_token",
     "invalid_refresh_token",
@@ -29,7 +31,10 @@ const GONE: [&str; 9] = [
     "account_inactive",
     "interaction_required",
     "consent_required",
+    "OAuthException 190",
 ];
+/// Meta's codes for "try again later": an outage or a limit.
+const META_BUSY: [&str; 4] = [" 1", " 2", " 4", " 17"];
 
 /// The fields of a connection.
 pub(crate) type Fields = BTreeMap<String, String>;
@@ -45,8 +50,15 @@ pub(crate) enum TokenError {
     Later { why: String, wait_ms: Option<u64> },
 }
 
+/// Something the person may pick after signing in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Choice {
+    pub label: String,
+    pub fields: Fields,
+}
+
 /// What a token answer holds.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Grant {
     /// The connection's fields.
     pub fields: Fields,
@@ -215,6 +227,63 @@ impl TokenClient {
         self.ask(config, client, form).await
     }
 
+    /// Trades `token` for one that lasts longer. It holds itself what renews it next, when the
+    /// account has a `renew`.
+    pub(crate) async fn trade(
+        &self,
+        config: &AccountConfig,
+        client: &Fields,
+        trade: &TokenTrade,
+        token: &str,
+    ) -> Result<(Value, Grant), TokenError> {
+        let refused = TokenError::Refused;
+        let mut url = address(&trade.url, client).map_err(refused)?;
+        let mut held = client.clone();
+        held.insert("accessToken".into(), token.to_owned());
+        for (key, value) in &trade.params {
+            let value = fill_value(value, &held).map_err(refused)?;
+            url.query_pairs_mut().append_pair(key, &value);
+        }
+        let secret = client.get("clientSecret").cloned().unwrap_or_default();
+        let request = self.0.get(url.clone());
+        let answer = send(request, url.as_str(), &[token.to_owned(), secret]).await?;
+        let mut grant = read_grant(config, &answer).map_err(refused)?;
+        grant.renewed_by_itself(config, &answer);
+        Ok((answer, grant))
+    }
+
+    /// What the person may pick from. One that lacks a field the account needs is left out.
+    pub(crate) async fn choices(
+        &self,
+        config: &AccountConfig,
+        choose: &AccountChoice,
+        client: &Fields,
+        token: &str,
+    ) -> Result<Vec<Choice>, TokenError> {
+        let url = address(&choose.url, client).map_err(TokenError::Refused)?;
+        let request = self.0.get(url.clone()).bearer_auth(token);
+        let answer = send(request, url.as_str(), &[token.to_owned()]).await?;
+        let mut list = &answer;
+        for part in choose.items.iter().flat_map(|path| path.split('.')) {
+            list = list.get(part).unwrap_or(&Value::Null);
+        }
+        let paths = config.chosen_paths();
+        let one = |item: &Value| {
+            let fields = paths
+                .iter()
+                .map(|(name, path)| Some((name.clone(), at(item, path)?)))
+                .collect::<Option<Fields>>()?;
+            let label = at(item, &choose.label)?.chars().take(200).collect();
+            Some(Choice { label, fields })
+        };
+        Ok(list
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(one)
+            .collect())
+    }
+
     async fn ask(
         &self,
         config: &AccountConfig,
@@ -229,7 +298,7 @@ impl TokenClient {
             .filter(|(key, _)| !matches!(*key, "grant_type" | "scope" | "redirect_uri"))
             .map(|(_, value)| value.clone())
             .collect();
-        let mut request = self.0.post(&url).header("Accept", "application/json");
+        let mut request = self.0.post(&url);
         if config.grant != AccountGrant::JwtBearer {
             let id = field(client, "clientId").map_err(refused)?;
             let secret = client.get("clientSecret").map_or("", |s| s.trim());
@@ -252,19 +321,56 @@ impl TokenClient {
         for (key, value) in &config.token_params {
             form.push((key, value.clone()));
         }
-        let sent = request.form(&form).send().await;
-        let response = sent.map_err(|e| later(&url, &e, None))?;
-        let status = response.status().as_u16();
-        let wait_ms = retry_after(&response);
-        let body = read(response).await.map_err(|why| TokenError::Later {
-            why: format!("{} {why}", host(&url)),
-            wait_ms: None,
-        })?;
-        let answer = parse(&body);
-        judge(&url, status, wait_ms, &answer, &secrets)?;
-        let grant = read_grant(config, &answer).map_err(refused)?;
+        let answer = send(request.form(&form), &url, &secrets).await?;
+        let mut grant = read_grant(config, &answer).map_err(refused)?;
+        grant.renewed_by_itself(config, &answer);
         Ok((answer, grant))
     }
+}
+
+impl Grant {
+    /// Where a token renews itself, it stands where a refresh token would, and ends with itself.
+    fn renewed_by_itself(&mut self, config: &AccountConfig, answer: &Value) {
+        if config.renew.is_some() {
+            self.refresh_token = at(answer, "access_token");
+            self.refresh_expires_in = self.expires_in;
+        }
+    }
+}
+
+/// `text`, filled from the client connection, as an address.
+fn address(text: &str, client: &Fields) -> Result<reqwest::Url, String> {
+    let url = fill(text, client)?;
+    reqwest::Url::parse(&url).map_err(|e| format!("\"{text}\" is not a URL: {e}"))
+}
+
+/// A parameter that is one `{field}` of `held`, or a plain text. The address encodes it, so
+/// any value goes.
+fn fill_value(text: &str, held: &Fields) -> Result<String, String> {
+    match text.strip_prefix('{').and_then(|t| t.strip_suffix('}')) {
+        Some(name) => field(held, name).map(str::to_owned),
+        None => Ok(text.to_owned()),
+    }
+}
+
+/// Sends `request` and gives its answer, unless it is a refusal. No message holds one of
+/// `secrets`, nor the address beyond its host.
+async fn send(
+    request: reqwest::RequestBuilder,
+    url: &str,
+    secrets: &[String],
+) -> Result<Value, TokenError> {
+    let sent = request.header("Accept", "application/json").send().await;
+    let response = sent.map_err(|e| later(url, &e, None))?;
+    let status = response.status().as_u16();
+    let wait_ms = retry_after(&response);
+    let body = read(response).await.map_err(|why| TokenError::Later {
+        why: format!("{} {why}", host(url)),
+        wait_ms: None,
+    })?;
+    let answer = parse(&body);
+    judge(url, status, wait_ms, &answer, secrets)?;
+    Ok(answer)
 }
 
 /// Percent-encoding of the pair in `Authorization: Basic` (RFC 6749 §2.3.1).
@@ -326,10 +432,16 @@ async fn read(mut response: reqwest::Response) -> Result<Vec<u8>, &'static str> 
     Ok(body)
 }
 
-/// The answer as an object: JSON, else a form (what GitHub sends by default).
+/// The answer: JSON, else a form (what GitHub sends by default). A token alone in a list
+/// (`{"data": [{"access_token": ..}]}`, Instagram's) is that token.
 fn parse(body: &[u8]) -> Value {
-    if let Ok(value @ Value::Object(_)) = serde_json::from_slice(body) {
-        return value;
+    if let Ok(value @ (Value::Object(_) | Value::Array(_))) = serde_json::from_slice(body) {
+        return match value.pointer("/data/0") {
+            Some(one) if one.get("access_token").is_some() && one.get("user_id").is_some() => {
+                one.clone()
+            }
+            _ => value,
+        };
     }
     let text = String::from_utf8_lossy(body);
     let mut map = Map::new();
@@ -353,12 +465,16 @@ fn judge(
     secrets: &[String],
 ) -> Result<(), TokenError> {
     let said = answer.get("error").map(|error| match error {
-        Value::Object(inner) => inner
-            .get("code")
-            .or_else(|| inner.get("type"))
-            .and_then(Value::as_str)
-            .unwrap_or("error")
-            .to_owned(),
+        // Meta: { "type": "OAuthException", "code": 190, "message": ".." }.
+        Value::Object(inner) => {
+            let text = |key: &str| inner.get(key).and_then(Value::as_str);
+            let number = inner.get("code").and_then(Value::as_i64);
+            match (text("code"), number, text("type")) {
+                (Some(code), ..) => code.to_owned(),
+                (None, Some(n), kind) => format!("{} {n}", kind.unwrap_or("error")),
+                (None, None, kind) => kind.unwrap_or("error").to_owned(),
+            }
+        }
         Value::String(code) => code.clone(),
         other => other.to_string(),
     });
@@ -372,6 +488,7 @@ fn judge(
     let more = ["error_description", "message", "error_message"]
         .iter()
         .find_map(|key| answer.get(*key).and_then(Value::as_str))
+        .or_else(|| answer.pointer("/error/message").and_then(Value::as_str))
         .unwrap_or_default();
     let mut why = format!("{} answered {status}", host(url));
     for part in [code.as_str(), more] {
@@ -387,7 +504,9 @@ fn judge(
         || matches!(
             code.as_str(),
             "temporarily_unavailable" | "server_error" | "ratelimited" | "slow_down"
-        );
+        )
+        || (answer.pointer("/error/fbtrace_id").is_some()
+            && META_BUSY.iter().any(|busy| code.ends_with(busy)));
     Err(if GONE.contains(&code.as_str()) {
         TokenError::Gone(why)
     } else if busy {
@@ -421,7 +540,7 @@ fn seconds(answer: &Value, keys: &[&str]) -> Option<i64> {
 fn read_grant(config: &AccountConfig, answer: &Value) -> Result<Grant, String> {
     let mut fields = Fields::new();
     for (name, path) in config.field_paths() {
-        if path.starts_with("callback.") {
+        if path.starts_with("callback.") || path.starts_with("chosen.") {
             continue;
         }
         if let Some(value) = at(answer, &path) {
@@ -432,7 +551,8 @@ fn read_grant(config: &AccountConfig, answer: &Value) -> Result<Grant, String> {
         .field_paths()
         .iter()
         .any(|(name, path)| path.ends_with("access_token") && fields.contains_key(name));
-    if !holds_token {
+    let to_choose = config.token_is_chosen() && at(answer, "access_token").is_some();
+    if !holds_token && !to_choose {
         return Err(
             "the provider's answer has no access token where \"fields\" looks for it.".into(),
         );
@@ -447,7 +567,7 @@ fn read_grant(config: &AccountConfig, answer: &Value) -> Result<Grant, String> {
             answer,
             &["refresh_token_expires_in", "x_refresh_token_expires_in"],
         ),
-        scope: at(answer, "scope"),
+        scope: at(answer, "scope").or_else(|| at(answer, "permissions")),
         account: whose(answer),
     })
 }
@@ -593,6 +713,28 @@ mod tests {
             TokenError::Gone(_)
         ));
         assert!(judge(url, 200, None, &json!({ "access_token": "a" }), &[]).is_ok());
+    }
+
+    #[test]
+    fn meta_says_why_with_a_number() {
+        let say = |code: i64| {
+            let error = json!({ "type": "OAuthException", "code": code, "message": "Told s3cret", "fbtrace_id": "A" });
+            let answer = json!({ "error": error });
+            judge("https://g.example/", 400, None, &answer, &["s3cret".into()]).unwrap_err()
+        };
+        assert!(
+            matches!(say(190), TokenError::Gone(why) if why.ends_with("OAuthException 190: Told [REDACTED]"))
+        );
+        assert!(matches!(say(4), TokenError::Later { .. }));
+        assert!(matches!(say(101), TokenError::Refused(_)));
+    }
+
+    #[test]
+    fn a_token_alone_in_a_list_is_the_token_and_a_list_of_pages_is_not() {
+        let one = br#"{"data":[{"access_token":"a","user_id":"7"}]}"#;
+        assert_eq!(parse(one)["access_token"], "a");
+        let page = br#"{"data":[{"access_token":"a","id":"7","name":"Shop"}]}"#;
+        assert_eq!(parse(page)["data"][0]["name"], "Shop");
     }
 
     #[test]

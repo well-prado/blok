@@ -32,16 +32,27 @@ The project's manifest at its root: its name, the BLOK release it is on, its run
 | `connections.accounts` | map of object |  | Connections whose access token BLOK gets and renews by OAuth 2.0 (BLOK-414), by name: a node reads them like any other. Kept sealed in the project database under BLOK_SECRETS_KEY, with any store. blokctl connection connect &lt;name&gt; --connector &lt;catalog connector&gt; writes one. |
 | `connections.accounts.<key>.authorizeParams` | map of string |  | More parameters of the sign-in address, such as access_type: offline. |
 | `connections.accounts.<key>.authorizeUrl` | string |  | Where the person signs in, for authorization_code. {field} or {field:default} reads the client connection (https://login.microsoftonline.com/{tenant:common}/oauth2/v2.0/authorize). |
+| `connections.accounts.<key>.choose` | object |  | What the person picks once signed in (a Facebook Page, one of several organizations), on a page BLOK shows when there is more than one. At least one of fields reads it, as chosen.&lt;path&gt;. |
+| `connections.accounts.<key>.choose.items` | string |  | Where the answer keeps the list (data); the answer itself when unset. |
+| `connections.accounts.<key>.choose.label` | string | yes | The path, in one of them, of the name the person knows it by. |
+| `connections.accounts.<key>.choose.url` | string | yes | The list, asked with GET and the token as Authorization: Bearer; takes {field} as authorizeUrl does. |
 | `connections.accounts.<key>.client` | string | yes | The connection with the OAuth client: clientId and clientSecret, or, for jwt_bearer, serviceAccount (the text of Google's JSON key file) or clientEmail and privateKey, and subject for the user it acts for. |
 | `connections.accounts.<key>.clientAuth` | `"body"` \| `"basic"` |  | Where the client's id and secret go in a token request: the form (default) or Authorization: Basic. |
+| `connections.accounts.<key>.exchange` | object |  | Asked right after the sign-in, for a token that lasts in place of the first one (Meta's fb_exchange_token, ig_exchange_token). |
+| `connections.accounts.<key>.exchange.params` | map of string | yes | Its parameters: {accessToken} is the token at hand, {clientSecret} and the like read the client connection. |
+| `connections.accounts.<key>.exchange.url` | string | yes | Asked with GET; takes {field} as authorizeUrl does. |
 | `connections.accounts.<key>.expiresIn` | integer |  | Seconds a token lasts, when the provider's answer does not say. |
-| `connections.accounts.<key>.fields` | map of string |  | The connection's fields, each a path in the token answer (access_token, instance_url, authed_user.access_token) or, as callback.&lt;name&gt;, a parameter the provider sent back with the person (callback.realmId). { "accessToken": "access_token" } when unset. |
+| `connections.accounts.<key>.fields` | map of string |  | The connection's fields, each a path in the token answer (access_token, instance_url, authed_user.access_token) or, as callback.&lt;name&gt;, a parameter the provider sent back with the person (callback.realmId). chosen.&lt;path&gt; reads what the person picked (choose). { "accessToken": "access_token" } when unset. |
 | `connections.accounts.<key>.grant` | `"authorization_code"` \| `"client_credentials"` \| `"jwt_bearer"` |  | How the first token is obtained: authorization_code (default), a person signs in and consents; client_credentials, the app's own id and secret; jwt_bearer, a signed assertion (a Google service account). |
 | `connections.accounts.<key>.pkce` | boolean |  | Whether the sign-in uses PKCE S256 (default true). |
+| `connections.accounts.<key>.renew` | object |  | How a token renews itself, where the service gives no refresh token (Meta's ig_refresh_token). BLOK asks at half its life. |
+| `connections.accounts.<key>.renew.params` | map of string | yes | Its parameters: {accessToken} is the token at hand, {clientSecret} and the like read the client connection. |
+| `connections.accounts.<key>.renew.url` | string | yes | Asked with GET; takes {field} as authorizeUrl does. |
 | `connections.accounts.<key>.scopeSeparator` | string |  | Between scopes: a space when unset, a comma for Slack and Shopify. |
 | `connections.accounts.<key>.scopes` | array of string |  | What the account lets the app do. |
 | `connections.accounts.<key>.tokenParams` | map of string |  | More parameters of every token request, such as audience. |
 | `connections.accounts.<key>.tokenUrl` | string | yes | Where tokens are asked for; takes {field} as authorizeUrl does. |
+| `connections.accounts.<key>.values` | map of string |  | Fields every token goes with, not secret, such as apiBase. The token's fields and an ordinary connection with the account's name come first. |
 | `connections.cacheSeconds` | integer |  | How long a resolved connection is reused before the store is asked again (default 60; 0 asks on every step). A rotation reaches running replicas within it. |
 | `connections.readLogDays` | integer |  | How many days the db store keeps its read log (default 90). |
 | `connections.store` | `"env"` \| `"db"` \| `"cloud"` |  | env (default): BLOK_CONNECTIONS_JSON, BLOK_CONN_* and .blok/connections.secret.json, read once at boot; db: versioned connections in the app's own database, sealed under BLOK_SECRETS_KEY, resolved per step through a cache and logged (blokctl connection rotate\|versions\|destroy\|audit); cloud: fetched from BLOK Cloud (BLOK_CONNECTIONS_URL, BLOK_CONNECTIONS_TOKEN), the rest still from env. |

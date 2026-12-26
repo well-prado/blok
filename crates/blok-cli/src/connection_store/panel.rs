@@ -200,11 +200,13 @@ impl ConnectionsPanel for Connections {
             name,
             result,
             return_to,
+            choose,
         } = self.accounts()?.callback(query).await?;
         Ok(SignedIn {
             name,
             result,
             return_to,
+            choose,
         })
     }
 }

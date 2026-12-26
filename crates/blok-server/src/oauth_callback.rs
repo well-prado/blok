@@ -3,6 +3,7 @@
 //! it ends. The page it answers holds no token and runs no script.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use axum::Router;
@@ -11,7 +12,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 
-use crate::studio_api::v1::connections::{ConnectionsPanel, SignedIn};
+use crate::studio_api::v1::connections::{Choosing, ConnectionsPanel, SignedIn};
 
 /// Outside `/__blok`, which a front may refuse to visitors.
 pub const CALLBACK_PATH: &str = "/.well-known/blok/oauth/callback";
@@ -40,6 +41,7 @@ async fn callback(
                 name: None,
                 result: Err("The app could not finish it now. Start it again.".to_owned()),
                 return_to: None,
+                choose: None,
             }
         }
     };
@@ -48,7 +50,7 @@ async fn callback(
     } else {
         StatusCode::BAD_REQUEST
     };
-    if let (Ok(()), Some(path)) = (&ended.result, &ended.return_to) {
+    if let (Ok(()), Some(path), None) = (&ended.result, &ended.return_to, &ended.choose) {
         let headers = [
             (header::LOCATION, path.clone()),
             (header::CACHE_CONTROL, "no-store".to_owned()),
@@ -83,8 +85,35 @@ fn escape(text: &str) -> String {
     })
 }
 
+/// A button for each option. A form with GET: under `no-referrer` a POST would come from no
+/// origin, which a page app refuses; the state in the address is worth nothing after it.
+fn buttons(choosing: &Choosing) -> String {
+    let mut out = format!(
+        "<form action=\"{CALLBACK_PATH}\"><input type=\"hidden\" name=\"state\" value=\"{}\">",
+        escape(&choosing.state)
+    );
+    for (place, label) in choosing.options.iter().enumerate() {
+        let label = escape(label);
+        let _ = write!(
+            out,
+            "<button name=\"choice\" value=\"{place}\">{label}</button>"
+        );
+    }
+    out.push_str("</form>");
+    out
+}
+
 fn page(ended: &SignedIn, portuguese: bool) -> String {
     let name = escape(ended.name.as_deref().unwrap_or(""));
+    if let Some(choosing) = &ended.choose {
+        let (lang, title, text) = if portuguese {
+            ("pt-BR", "Escolha qual conectar", "Vai para a conta")
+        } else {
+            ("en", "Choose which one to connect", "It goes to account")
+        };
+        let text = format!("{text} {name}.</p>{}<p>", buttons(choosing));
+        return html(lang, title, &text);
+    }
     let (lang, title, text) = match (&ended.result, portuguese) {
         (Ok(()), true) => (
             "pt-BR",
@@ -99,8 +128,12 @@ fn page(ended: &SignedIn, portuguese: bool) -> String {
         (Err(why), true) => ("pt-BR", format!("Conta {name} não conectada"), escape(why)),
         (Err(why), false) => ("en", format!("Account {name} not connected"), escape(why)),
     };
+    html(lang, &title, &text)
+}
+
+fn html(lang: &str, title: &str, text: &str) -> String {
     format!(
-        "<!doctype html><html lang=\"{lang}\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{title}</title><style>body{{font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:20vh auto;padding:0 1.5rem;color-scheme:light dark}}h1{{font-size:1.25rem}}</style><h1>{title}</h1><p>{text}</p></html>\n"
+        "<!doctype html><html lang=\"{lang}\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{title}</title><style>body{{font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:20vh auto;padding:0 1.5rem;color-scheme:light dark}}h1{{font-size:1.25rem}}button{{display:block;width:100%;margin:.5rem 0;padding:.75rem 1rem;font:inherit;text-align:left;border:1px solid;border-radius:.5rem;background:none;color:inherit;cursor:pointer}}</style><h1>{title}</h1><p>{text}</p></html>\n"
     )
 }
 
@@ -114,9 +147,27 @@ mod tests {
             name: Some("gmail".to_owned()),
             result: Err("<script>alert(1)</script>".to_owned()),
             return_to: None,
+            choose: None,
         };
         let html = page(&ended, false);
         assert!(!html.contains("<script"));
         assert!(html.contains("&lt;script&gt;"));
+    }
+
+    #[test]
+    fn what_is_left_to_pick_is_a_button_each() {
+        let ended = SignedIn {
+            name: Some("page".to_owned()),
+            result: Ok(()),
+            return_to: None,
+            choose: Some(Choosing {
+                state: "s1".to_owned(),
+                options: vec!["Padaria <Sol>".to_owned(), "Loja".to_owned()],
+            }),
+        };
+        let html = page(&ended, true);
+        assert!(html.contains("name=\"state\" value=\"s1\""));
+        assert!(html.contains("value=\"0\">Padaria &lt;Sol&gt;</button>"));
+        assert!(html.contains("value=\"1\">Loja</button>") && !html.contains("conectada"));
     }
 }
