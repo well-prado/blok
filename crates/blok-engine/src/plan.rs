@@ -28,6 +28,15 @@ pub(crate) struct LoadedWorkflow {
 pub struct RunPlan {
     root: String,
     workflows: BTreeMap<String, LoadedWorkflow>,
+    /// Blocks side by side in a `parallel` have step keys of their own, by the branch's
+    /// position. A plan stored before that (BLOK-461) lacks it: its runs keep the keys they
+    /// already wrote. Only set where two branches are blocks, so no other plan changes its hash.
+    #[serde(
+        default,
+        rename = "branchKeys",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    branch_keys: bool,
     #[serde(skip)]
     hash: String,
     #[serde(skip)]
@@ -129,12 +138,27 @@ impl RunPlan {
         self.keeps == Keeps::OneCommit
     }
 
+    /// Whether a block in a `parallel` takes its branch's position in its step keys.
+    #[must_use]
+    pub const fn branch_keys(&self) -> bool {
+        self.branch_keys
+    }
+
+    /// The workflow `id` as a run of this plan executes it.
+    #[must_use]
+    pub fn definition(&self, id: &str) -> Option<&Workflow> {
+        self.workflows.get(id).map(|loaded| &loaded.workflow)
+    }
+
     pub(crate) fn workflow(&self, id: &str) -> Option<&LoadedWorkflow> {
         self.workflows.get(id)
     }
 
     /// Reads a stored plan back; `hash` is the key it was stored under.
-    pub(crate) fn from_stored(hash: &str, json: &str) -> Result<Self, BlokError> {
+    ///
+    /// # Errors
+    /// `run_plan_invalid` when this BLOK cannot read it.
+    pub fn from_stored(hash: &str, json: &str) -> Result<Self, BlokError> {
         let mut plan: Self = serde_json::from_str(json).map_err(|err| {
             BlokError::new(
                 "run_plan_invalid",
@@ -186,6 +210,9 @@ impl RunPlan {
         };
         let mut plan = Self {
             root: root.to_owned(),
+            branch_keys: workflows
+                .values()
+                .any(|wf| blocks_side_by_side(&wf.workflow.steps)),
             workflows,
             hash: String::new(),
             json: String::new(),
@@ -202,6 +229,31 @@ impl RunPlan {
         );
         plan
     }
+}
+
+/// Whether a `parallel` somewhere in `entries` has two branches that are blocks themselves.
+fn blocks_side_by_side(entries: &[Entry]) -> bool {
+    entries.iter().any(|entry| match entry {
+        Entry::Parallel { parallel } => {
+            let block = |one: &&Entry| {
+                matches!(
+                    one,
+                    Entry::Conditions { .. } | Entry::Parallel { .. } | Entry::Transaction(_)
+                )
+            };
+            parallel.iter().filter(block).count() > 1 || blocks_side_by_side(parallel)
+        }
+        Entry::Conditions { conditions } => conditions.iter().any(|branch| {
+            let (Branch::If { steps, .. } | Branch::Else { steps }) = branch;
+            blocks_side_by_side(steps)
+        }),
+        Entry::Transaction(block) => blocks_side_by_side(&block.steps),
+        Entry::Step(step) => {
+            step.on_error.as_deref().is_some_and(blocks_side_by_side)
+                || step.undo.as_deref().is_some_and(blocks_side_by_side)
+        }
+        Entry::Wait(_) | Entry::Fail(_) => false,
+    })
 }
 
 /// What a node does; `None` for an id that is not a node.

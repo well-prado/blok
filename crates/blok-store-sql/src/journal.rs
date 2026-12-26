@@ -421,18 +421,28 @@ impl RunJournal for SqlStore {
             check_fence(&mut conn, fence).await?;
             return Ok(None);
         };
-        let payload: String = row
-            .try_get("payload_json")
-            .map_err(|e| map_sql_err("take_signal.payload", &e))?;
-        let payload = opened(self.seal(), &signal_place(&fence.run_id, name), payload)?;
-        let at_ms: i64 = row
-            .try_get("at_ms")
-            .map_err(|e| map_sql_err("take_signal.at", &e))?;
-        Ok(Some(Signal {
-            payload: serde_json::from_str(&payload)
-                .map_err(|e| map_json_err("take_signal.payload", &e))?,
-            at_ms: from_i64(at_ms),
-        }))
+        signal_of(&row, self.seal(), &fence.run_id, name).map(Some)
+    }
+
+    async fn taken_signals(&self, run_id: &str) -> Result<Vec<(String, Signal)>, BlokError> {
+        let rows = sqlx::query(
+            "SELECT name, taken_by, payload_json, at_ms FROM blok_run_signals
+             WHERE run_id = $1 AND taken_by IS NOT NULL ORDER BY at_ms, dedupe_key",
+        )
+        .bind(run_id)
+        .fetch_all(&mut *self.conn().await?)
+        .await
+        .map_err(|e| map_sql_err("taken_signals", &e))?;
+        let text = |row: &AnyRow, column: &str| -> Result<String, BlokError> {
+            row.try_get(column)
+                .map_err(|e| map_sql_err("taken_signals.row", &e))
+        };
+        rows.iter()
+            .map(|row| {
+                let signal = signal_of(row, self.seal(), run_id, &text(row, "name")?)?;
+                Ok((text(row, "taken_by")?, signal))
+            })
+            .collect()
     }
 
     async fn claim_runs(
@@ -1257,6 +1267,26 @@ pub(crate) async fn insert_event(
         check_fence(conn, &event_fence(event)).await?;
     }
     Ok(())
+}
+
+/// The signal `name` of a `blok_run_signals` row, opened.
+fn signal_of(
+    row: &AnyRow,
+    seal: Option<&JournalSeal>,
+    run_id: &str,
+    name: &str,
+) -> Result<Signal, BlokError> {
+    let payload: String = row
+        .try_get("payload_json")
+        .map_err(|e| map_sql_err("signal.payload", &e))?;
+    let payload = opened(seal, &signal_place(run_id, name), payload)?;
+    let at_ms: i64 = row
+        .try_get("at_ms")
+        .map_err(|e| map_sql_err("signal.at", &e))?;
+    Ok(Signal {
+        payload: serde_json::from_str(&payload).map_err(|e| map_json_err("signal.payload", &e))?,
+        at_ms: from_i64(at_ms),
+    })
 }
 
 fn event_fence(event: &RunEvent) -> Fence {

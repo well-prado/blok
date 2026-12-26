@@ -571,6 +571,10 @@ pub trait RunJournal: Send + Sync {
     async fn redact_finished_input(&self, _run_id: &str, _input: &Value) -> Result<(), BlokError> {
         Ok(())
     }
+    /// The signals the run's waits took, by the wait's step key: which wait passed, and with what.
+    async fn taken_signals(&self, _run_id: &str) -> Result<Vec<(String, Signal)>, BlokError> {
+        Ok(Vec::new())
+    }
     /// What the run stored besides its input, for `redact_finished`.
     async fn stored_values(&self, _run_id: &str) -> Result<RunValues, BlokError> {
         Ok(RunValues::default())

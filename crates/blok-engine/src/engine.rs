@@ -939,6 +939,12 @@ impl Engine {
         self.plans.get(id).map(|plan| plan.hash())
     }
 
+    /// The plan a new run of workflow `id` takes.
+    #[must_use]
+    pub fn plan(&self, id: &str) -> Option<&Arc<RunPlan>> {
+        self.plans.get(id)
+    }
+
     /// Whether `id` names a workflow, in the run's plan or loaded now.
     fn is_workflow(&self, id: &str, options: &CallOptions) -> bool {
         options
@@ -2082,8 +2088,21 @@ impl Engine {
         undos: &'a mut Vec<UndoRecord>,
         options: &'a CallOptions,
     ) -> Pin<Box<dyn std::future::Future<Output = Result<(), BlokError>> + Send + 'a>> {
+        self.run_entries_from(wf_id, (0, entries), scope, undos, options)
+    }
+
+    /// Runs `entries`, the first of them at position `first` of its list: a block's position is
+    /// part of its steps' keys.
+    fn run_entries_from<'a>(
+        &'a self,
+        wf_id: &'a str,
+        (first, entries): (usize, &'a [Entry]),
+        scope: &'a mut Scope,
+        undos: &'a mut Vec<UndoRecord>,
+        options: &'a CallOptions,
+    ) -> Pin<Box<dyn std::future::Future<Output = Result<(), BlokError>> + Send + 'a>> {
         Box::pin(async move {
-            for (idx, entry) in entries.iter().enumerate() {
+            for (idx, entry) in (first..).zip(entries) {
                 match entry {
                     Entry::Conditions { conditions } => {
                         let nested = child_prefix_options(options, &format!("c{idx}"));
@@ -2241,29 +2260,19 @@ impl Engine {
         undos: &mut Vec<UndoRecord>,
         options: &CallOptions,
     ) -> Result<(), BlokError> {
+        let own_keys = options.plan.as_ref().is_some_and(|p| p.branch_keys());
         // Every branch runs to completion so any finished work can still be undone on failure.
         let futures = parallel.iter().enumerate().map(|(idx, one)| {
             let mut branch_scope = scope.child();
             async move {
                 let mut branch_undos = Vec::new();
-                let res = match one {
-                    // Each branch's wait has its own key: the branch's position.
-                    Entry::Wait(wait) => {
-                        let key = wait_key(options, wait, idx);
-                        self.run_wait(wf_id, &key, wait, &mut branch_scope, options)
-                            .await
-                    }
-                    _ => {
-                        self.run_entries(
-                            wf_id,
-                            std::slice::from_ref(one),
-                            &mut branch_scope,
-                            &mut branch_undos,
-                            options,
-                        )
-                        .await
-                    }
-                };
+                // A wait has its branch's position in its key, and so has a block, so two of them
+                // side by side never share one (BLOK-461).
+                let positioned = own_keys || matches!(one, Entry::Wait(_));
+                let entry = (if positioned { idx } else { 0 }, std::slice::from_ref(one));
+                let res = self
+                    .run_entries_from(wf_id, entry, &mut branch_scope, &mut branch_undos, options)
+                    .await;
                 (branch_scope, branch_undos, res)
             }
         });

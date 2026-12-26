@@ -3287,6 +3287,11 @@ where
         .signal(&key, "go", &json!(1), "s2", 98_581)
         .await
         .unwrap();
+    // The Studio reads which wait took which signal (ADR 0072); one no wait took is not there.
+    assert_eq!(store.taken_signals("run_cas_later").await.unwrap(), []);
+    let taken = store.take_signal(&fence, "go", "wait").await.unwrap();
+    let listed = store.taken_signals("run_cas_later").await.unwrap();
+    assert_eq!(listed, [("wait".to_owned(), taken.unwrap())]);
     store
         .complete_run(&fence, RunStatus::Completed, None, None, 98_590)
         .await

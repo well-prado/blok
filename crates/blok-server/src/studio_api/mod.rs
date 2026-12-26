@@ -10,6 +10,7 @@ pub mod runs;
 pub mod runtimes;
 pub mod static_ui;
 pub mod trace_view;
+pub mod v1;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -86,6 +87,7 @@ pub fn studio_router(state: StudioState) -> Router {
         .merge(runtimes::router())
         .merge(edge::router())
         .merge(observability::router())
+        .merge(v1::router())
         .merge(static_ui::router())
         .with_state(state);
     if require_auth {
