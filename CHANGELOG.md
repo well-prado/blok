@@ -13,10 +13,6 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
-- **Percentiles that count every run (BLOK-406).** The project database counts each run by how long it took, in the new table
-  `blok_run_durations` (host migration 25): a row per workflow and ten minutes, the buckets of `blok_workflow_duration_ms`, kept 8 days.
-  Above the trace budget the rows of `blok_trace_runs` are mostly slow and failed runs, so a p95 taken from them was too high.
-  The query is in the observability guide.
 - **The Studio API, v1 (BLOK-431, BLOK-434, ADR 0073).** `GET /__blok/api/v1/runs/:id` answers a run on the workflow it executed: every step in
   order with its state (`succeeded`, `failed`, `running`, `waiting`, `interrupted`, `not_run`), times, tries, error, undo and output, or that no
   output was kept. `GET /__blok/api/v1` says the version, what a caller may do and what the app keeps. The guide is `docs/guides/studio-api.md`.
@@ -28,6 +24,17 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   same way. Runs that are open during the upgrade keep the keys they already wrote.
 - **`/__blok/health` says the BLOK version that runs**, not `3.0.0` (BLOK-433).
 
+## [3.0.0-beta.40] — 2026-12-26
+
+Every handler language writes logs and metrics that carry their run, a misspelled key in a workflow is refused, and replicas on Neon hear each other.
+
+### Upgrade
+
+- A workflow with a key BLOK does not know no longer loads. Run `blokctl check` before you publish: it names each one and the key it was
+  likely meant to be. Such a key never did anything, so removing it changes nothing, and correcting it turns the rule on.
+- If you open Studio or realtime of `blokctl dev` under another name (a tunnel, a name in `/etc/hosts`, a container's name), start it with
+  `BLOK_DEV_ALLOWED_HOSTS=name,other-name`.
+
 ### Security
 
 - **`blokctl dev` no longer answers other sites on `/__blok` (BLOK-432).** Dev has no sign-in, so any page open in the browser could signal,
@@ -35,24 +42,43 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `localhost`, `*.localhost` and IP addresses as its `Host`, and only this machine's pages as the `Origin`; anything else gets `403`
   (`forbidden_host`, `cross_origin_request`). The app's own routes and `serve` do not change.
 
-### Upgrade
+### Added
 
-- If you open Studio or realtime of `blokctl dev` under another name (a tunnel, a name in `/etc/hosts`, a container's name), start it with
-  `BLOK_DEV_ALLOWED_HOSTS=name,other-name`.
-
+- **Percentiles that count every run (BLOK-406).** The project database counts each run by how long it took, in the new table
+  `blok_run_durations` (host migration 25): a row per workflow and ten minutes, the buckets of `blok_workflow_duration_ms`, kept 8 days.
+  Above the trace budget the rows of `blok_trace_runs` are mostly slow and failed runs, so a p95 taken from them was too high.
+  The query is in the observability guide.
 - **`ctx.log` in every handler language (BLOK-407).** `ctx.log.info("paid", { cents: 990 })` writes a JSON line with the run, the step, the
   workflow, the attempt and the trace filled by the host, and the fields named in `redact` hidden. In JavaScript, Python, Ruby, PHP and Dart
   what a handler prints is such a line too. Each language's form is in the observability guide.
 - **`ctx.metrics` in every handler language (BLOK-408).** `count`, `gauge` and `time` feed metrics of the app, on `/metrics` and in the `blok`
   backend. Past 2,000 label sets a metric's new ones are summed under `__other__`.
+- **`blokctl upgrade --db <postgres server>` (BLOK-402).** The check at the end describes `queries/*.sql` there, as `blokctl check --db` does. At
+  the root of a project of services, `check --db` now reaches every service too.
 
 ### Changed
 
 - **`console.log` of an object prints the object.** A JavaScript handler's `console.log({ a: 1 })` used to write `[object Object]`. Under `serve` a
   line printed during a request is now JSON on stderr, with its text in `msg`; a log filter on the bare text must look there.
+- **A misspelled key in a workflow is refused (BLOK-413).** `ratelimit` for `rateLimit`, `retires` or `onErorr` used to load as if they were
+  not there, so a route went out with no limit and `blokctl check` said nothing. Now `check`, `dev` and `serve` stop with
+  `unknown_workflow_key`, where the key is and the name it was likely meant to have. JSON, TypeScript and Rust workflows alike; runs already
+  stored go on.
 - **`blokctl cloud deploy` refuses an app on a newer BLOK than the image it would run on (BLOK-400).** Before anything is sent, it names both
   versions and says to update `blokctl`. Such an app used to build and then not start.
 - **The counts of runs left out of the history reach the database 5 s after the runs (BLOK-406).** They used to wait for a later run.
+
+### Fixed
+
+- **Replicas hear each other on Neon (BLOK-409).** Through a pooler in transaction mode, `LISTEN` answers without an error and hears nothing: with
+  two replicas, a realtime event stayed on the one that sent it, `ctx.kv` read values up to 5 s old and queued jobs waited for the next poll.
+  `serve` now opens its `LISTEN` connections (up to three a replica) at Neon's direct address, the same name without `-pooler`, and
+  everything else keeps the pooler. For another pooler set `BLOK_DB_LISTEN_URL`; `serve` checks at boot, and warns when nothing is heard.
+- **`blokctl upgrade` and `blokctl check` no longer empty `.blok/queries.json` and `.blok/queries.d.ts` (BLOK-402).** On an app whose tables exist
+  only on Postgres, a check without `--db` described the few queries SQLite could run and wrote both files again with only those, and still said
+  OK. When queries already typed would be lost, the files now stay as they are and the check says so.
+- **`blokctl cloud deploy` ends when the deploy is staged (BLOK-460).** With automatic promotion off it kept waiting after `deploy staged`,
+  up to 25 minutes, and then failed. It now ends well, says the version is not live and where to promote it.
 
 ## [3.0.0-beta.39] — 2026-12-26
 

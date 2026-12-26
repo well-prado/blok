@@ -545,6 +545,7 @@ blokctl upgrade [OPTIONS]
 | `--from <FROM>` | The BLOK version the project is on, when blok.json has no `"blok"` yet. |
 | `--skip-connectors` | Leave catalog connectors as they are. |
 | `--catalog <CATALOG>` | Catalog folder or git URL for the connectors (default: `BLOK_CATALOG`, else the official one) |
+| `--db <POSTGRES_URL>` | The Postgres server the check describes `queries/*.sql` on, as `blokctl check --db`: for an app whose migrations or queries run only on Postgres. |
 
 ## blokctl upgrade block
 

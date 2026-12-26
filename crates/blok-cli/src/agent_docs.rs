@@ -113,7 +113,7 @@ Scaffold with `blokctl new workflow <name|group/name> --method POST --path /<rou
 ```bash
 blokctl check              # Static contract, path, auth, and transaction check + schema regen; types db/query@1 rows from queries/*.sql on the migrated database, .blok/queries.d.ts + .blok/queries.json (row types for compiled handlers; ADR 0046)
 blokctl doctor             # Verify host runtimes, blok.lock SRI digests, and workflows
-blokctl upgrade            # Newest BLOK release: blokctl, blocks, connectors, these guides, deploy files (your edits kept); --check to preview
+blokctl upgrade            # Newest BLOK release: blokctl, blocks, connectors, these guides, deploy files (your edits kept); --check to preview, --db <postgres server> when the tables exist only there
 blokctl doctor --reuse     # Reuse lint: fails while a custom node duplicates a built-in, block or catalog node, or has no "reuse"."why" (--min 60: or fewer than 60% of the steps are ready-made)
 blokctl doctor --workflows # Workflow lint: fails on a workflow copied for one more route, a name that is not its path or ends in a number, no description, a write with no `body` schema
 blokctl openapi            # Preview OpenAPI 3.1 spec

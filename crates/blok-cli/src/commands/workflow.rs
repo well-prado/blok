@@ -32,7 +32,7 @@ pub async fn cmd_check(project_dir: &Path) -> Result<String, BlokError> {
 
 /// `blokctl check [--db <postgres server>]`: the database `queries/*.sql` are described on.
 pub async fn cmd_check_with(project_dir: &Path, db: Option<&str>) -> Result<String, BlokError> {
-    if let Some(out) = crate::commands::services::check_services(project_dir).await? {
+    if let Some(out) = crate::commands::services::check_services(project_dir, db).await? {
         return Ok(out);
     }
     let mut loaded = load_project_units(project_dir)?;
@@ -195,20 +195,28 @@ fn channel_rule_problems(
 
 /// Types `db/query@1` / `db/write@1` rows from the migrated database, checks SQL columns against
 /// the database and any declared `step.output` row schema, and writes `.blok/queries.d.ts`
-/// (ADR 0046, BLOK-216); a database that could not be migrated is a note, not a problem.
+/// (ADR 0046, BLOK-216); a database that could not be migrated is a note, not a problem. Without
+/// `--db` a scratch SQLite may not describe what Postgres did: the files then stay (BLOK-402).
 async fn query_types_report(
     project_dir: &Path,
     loaded: &mut crate::project::LoadedProject,
     db: Option<&str>,
 ) -> (Vec<String>, String) {
     use crate::commands::query_types::{
-        check_query_steps, describe_project, type_query_steps, write_query_types,
+        check_query_steps, describe_project, lost_types, type_query_steps, write_query_types,
     };
     match describe_project(project_dir, &loaded.queries, db).await {
         Ok(report) => {
             let mut problems =
                 check_query_steps(project_dir, &loaded.workflows, &report, db.is_some());
             type_query_steps(&mut loaded.workflows, &report.columns);
+            let lost = match db {
+                Some(_) => 0,
+                None => lost_types(project_dir, &loaded.queries, &report.columns),
+            };
+            if lost > 0 {
+                return (problems, kept_types_note(lost));
+            }
             if !report.columns.is_empty() {
                 let written = write_query_types(project_dir, &report.columns);
                 problems.extend(written.err().map(|e| e.message));
@@ -222,6 +230,14 @@ async fn query_types_report(
             ),
         ),
     }
+}
+
+fn kept_types_note(lost: usize) -> String {
+    format!(
+        "\nQuery types: .blok/queries.d.ts and .blok/queries.json were left as they are, because \
+         SQLite cannot describe {lost} of the queries they type; pass --db <postgres server> to \
+         write them again.\n"
+    )
 }
 
 /// Node isolation (`blok.json` `isolation`): under `strict` each finding joins `problems`; under
