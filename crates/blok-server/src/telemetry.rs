@@ -218,7 +218,7 @@ fn encode_otlp_span(span: &Span) -> serde_json::Value {
     })
 }
 
-fn now_unix_ms() -> u64 {
+pub(crate) fn now_unix_ms() -> u64 {
     let dur = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();

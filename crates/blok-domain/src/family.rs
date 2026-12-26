@@ -21,8 +21,12 @@ pub const COMMON_ERRORS: &[&str] = &[
     "rate_limited",
     "upstream_unavailable",
     "timeout",
+    "maybe_sent",
     "invalid_signature",
 ];
+
+/// Common codes that mean the effect may have happened, so a retry could do it twice (BLOK-398).
+const NEVER_RETRY: &[&str] = &["maybe_sent"];
 
 /// Common codes that mean nothing was done and always go in `"retryable"`.
 pub const MUST_RETRY: &[&str] = &["rate_limited", "upstream_unavailable"];
@@ -87,8 +91,9 @@ pub fn is_provider(contract: &NodeContract) -> bool {
 /// Where a node with a connection strays from the standard's errors: a code neither common nor
 /// prefixed with its provider, a prefixed code that renames a common one, or `rate_limited` /
 /// `upstream_unavailable` declared but not retryable. A node without a service connection (none,
-/// or only a local key) is not a provider, so its own business codes are its business.
-pub fn standard_findings(contract: &NodeContract) -> Vec<String> {
+/// or only a local key) is not a provider, so its own business codes are its business. `fixed` are
+/// codes the project cannot rename: the ones an official block's node was released with.
+pub fn standard_findings(contract: &NodeContract, fixed: &BTreeSet<String>) -> Vec<String> {
     if !is_provider(contract) {
         return Vec::new();
     }
@@ -96,12 +101,12 @@ pub fn standard_findings(contract: &NodeContract) -> Vec<String> {
     let prefix = format!("{}_", provider_prefix(id));
     let mut out = Vec::new();
     for code in contract.all_error_codes() {
-        if COMMON_ERRORS.contains(&code.as_str()) {
+        if COMMON_ERRORS.contains(&code.as_str()) || fixed.contains(&code) {
             continue;
         }
         let Some(own) = code.strip_prefix(&prefix) else {
             out.push(format!(
-                "{id}: error \"{code}\" is neither a common code (invalid_input, unauthorized, forbidden, not_found, conflict, provider_rejected, quota_exceeded, rate_limited, upstream_unavailable, timeout, invalid_signature) nor prefixed \"{prefix}\"."
+                "{id}: error \"{code}\" is neither a common code (invalid_input, unauthorized, forbidden, not_found, conflict, provider_rejected, quota_exceeded, rate_limited, upstream_unavailable, timeout, maybe_sent, invalid_signature) nor prefixed \"{prefix}\"."
             ));
             continue;
         };
@@ -118,6 +123,13 @@ pub fn standard_findings(contract: &NodeContract) -> Vec<String> {
         if contract.declares_error(code) && !contract.retryable.iter().any(|r| r == code) {
             out.push(format!(
                 "{id}: \"{code}\" means nothing was done: list it in \"retryable\" so a durable run retries the step."
+            ));
+        }
+    }
+    for code in NEVER_RETRY {
+        if contract.retryable.iter().any(|r| r == code) {
+            out.push(format!(
+                "{id}: \"{code}\" means the effect may have happened: take it out of \"retryable\", or a durable run could do it twice."
             ));
         }
     }
@@ -253,7 +265,7 @@ mod tests {
             "connections": { "asaas": { "provider": "asaas" } },
             "errors": ["invalid_input", "asaas_customer_blocked", "card_declined", "asaas_unreachable", "rate_limited"]
         }));
-        let found = standard_findings(&node).join("\n");
+        let found = standard_findings(&node, &BTreeSet::new()).join("\n");
         assert!(found.contains("\"card_declined\" is neither"), "{found}");
         assert!(found.contains("\"asaas_unreachable\" renames"), "{found}");
         assert!(
@@ -263,12 +275,38 @@ mod tests {
         assert!(!found.contains("asaas_customer_blocked"), "{found}");
         let mut own = node.clone();
         own.connections.clear();
-        assert_eq!(standard_findings(&own), Vec::<String>::new());
+        assert_eq!(
+            standard_findings(&own, &BTreeSet::new()),
+            Vec::<String>::new()
+        );
         let mut signs = node.clone();
         signs.connections =
             serde_json::from_value(serde_json::json!({ "jwt": { "provider": "jwt" } }))
                 .unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(standard_findings(&signs), Vec::<String>::new());
+        assert_eq!(
+            standard_findings(&signs, &BTreeSet::new()),
+            Vec::<String>::new()
+        );
+    }
+
+    /// BLOK-398: the code of a send nobody can confirm is common, and never retried.
+    #[test]
+    fn a_send_that_may_have_happened_is_a_common_code_and_never_retried() {
+        let mut node = contract(&serde_json::json!({
+            "id": "mail/send-template@2", "input": {}, "output": {},
+            "connections": { "mail": { "provider": "mail" } },
+            "errors": ["maybe_sent"]
+        }));
+        assert_eq!(
+            standard_findings(&node, &BTreeSet::new()),
+            Vec::<String>::new()
+        );
+        node.retryable = vec!["maybe_sent".to_owned()];
+        let found = standard_findings(&node, &BTreeSet::new());
+        assert!(
+            found.len() == 1 && found[0].contains("may have happened"),
+            "{found:?}"
+        );
     }
 
     #[test]

@@ -19,6 +19,7 @@ pub mod layer1;
 pub mod layer2;
 pub mod lockfile;
 pub mod merge;
+pub mod released;
 
 pub use block_features::{
     BlockFeature, block_features, feature_access, installed_features, with_features,
@@ -43,3 +44,4 @@ pub use lockfile::{
     ProvenanceRecord,
 };
 pub use merge::{MergeOutcome, merge_three_way};
+pub use released::released_block_errors;

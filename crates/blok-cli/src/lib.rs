@@ -730,6 +730,10 @@ pub enum CloudAction {
         /// that exists stays in its region.
         #[arg(long)]
         region: Option<String>,
+        /// The team a new project goes to, by name or id (default: your personal one). With it, a project of
+        /// this name in another team is left alone.
+        #[arg(long)]
+        team: Option<String>,
         /// Container app name (defaults to the slug of `blok.json` `name`).
         #[arg(long)]
         name: Option<String>,
@@ -1354,6 +1358,7 @@ async fn dispatch_cloud(dir: &Path, action: CloudAction) -> Result<String, BlokE
         CloudAction::Deploy {
             tier,
             region,
+            team,
             name,
             base_image,
             local_docker,
@@ -1366,6 +1371,7 @@ async fn dispatch_cloud(dir: &Path, action: CloudAction) -> Result<String, BlokE
             let opts = CloudDeployOptions {
                 tier,
                 region,
+                team,
                 name,
                 base_image,
                 local_docker,

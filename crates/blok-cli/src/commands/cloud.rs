@@ -85,6 +85,8 @@ pub struct CloudDeployOptions {
     pub tier: Tier,
     /// The region of a new project in the panel.
     pub region: Option<String>,
+    /// The team of a new project in the panel, by name or id.
+    pub team: Option<String>,
     /// The container app's name; defaults to the slug of `blok.json` `name`.
     pub name: Option<String>,
     pub base_image: Option<String>,
@@ -197,6 +199,14 @@ pub async fn cmd_cloud_deploy(
         )
         .with_remediation("sign in with `blokctl cloud login`, then deploy without --direct"));
     }
+    if opts.team.is_some() {
+        return Err(
+            cloud_error("--team is a team of the panel: a direct deploy belongs to none")
+                .with_remediation(
+                    "sign in with `blokctl cloud login`, then deploy without --direct",
+                ),
+        );
+    }
     deploy_direct(project_dir, opts).await
 }
 
@@ -268,6 +278,7 @@ async fn deploy_one(
         app,
         plan,
         region: opts.region.as_deref(),
+        team: opts.team.as_deref(),
         base_image,
         connections: connections.map(cloud_api::Redacted),
         env: &env,

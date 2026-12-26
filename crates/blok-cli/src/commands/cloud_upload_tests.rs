@@ -55,6 +55,7 @@ async fn deployed(name: &str, dockerfile: &str, answer: Option<&'static str>) ->
         env: &[],
         service: None,
         database: None,
+        team: None,
     };
     let body = deploy_body(&dir, &mut api, "prj_1", &opts).await.unwrap();
     assert_eq!(body["source_path"], "source/x.tar.gz");

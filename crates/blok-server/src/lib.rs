@@ -25,6 +25,7 @@ pub mod otlp_ingest;
 pub mod outbound;
 pub mod protection;
 pub mod realtime;
+mod refusals;
 pub mod studio_api;
 pub mod telemetry;
 mod trust;

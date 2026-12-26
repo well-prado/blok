@@ -114,6 +114,9 @@ chooses for you, because a database may cost money.
 BLOK Cloud keeps copies of the Docker Hub images that `deploy init` starts a Dockerfile from. The Dockerfile that
 goes up names those copies, so a deploy does not wait on Docker Hub; the one in your folder stays as it is.
 
+A new project goes to your personal team. `--team <name or id>` puts it in another team you can deploy to, and leaves
+a project of the same name in any other team alone.
+
 ## Pitfalls
 
 - **Scale to zero stops your workers too.** While no replica runs, no queue job
