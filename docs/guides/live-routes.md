@@ -230,7 +230,8 @@ Every replica hears them on Postgres.
 - **The route's channels are the app's own.** Nobody can join, read or publish to a channel that `live.on` names through
   `/__blok/realtime`, unless blok.json `realtime.authorize` has a rule for it. `user:` and `tenant:` channels stay their
   owner's. Who may call the route is the trigger's `auth`, as for any route.
-- **A sign-in that expires ends the stream** at that moment, and the client connects again with a new token.
+- **A sign-in that expires ends the stream** at that moment, and the client connects again with a new token. One that
+  `jwt/revoke@1` ended gets nothing more: the stream ends at its next look, and a long poll answers 401.
 - **Give each event an `id`**, or a `cursor` next to `events`. Without them a client that comes back starts over.
 - **`stream/read@1` reads a [stream](queues.md)'s records after a cursor** without a consumer group, for a page that follows it.
   Records moved to segment files are not among them.

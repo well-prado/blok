@@ -22,7 +22,6 @@ pub(super) async fn get_run(State(state): State<StudioState>, Path(id): Path<Str
         Ok(Some(mut answer)) => {
             // A run answers without it when its usage cannot be read.
             answer["ai"] = super::ai::of_run(&state, &id).await.unwrap_or_default();
-            state.engine.redactor().redact(&mut answer);
             (StatusCode::OK, Json(answer))
         }
         Ok(None) => {
@@ -37,7 +36,16 @@ pub(super) async fn get_run(State(state): State<StudioState>, Path(id): Path<Str
     }
 }
 
-async fn read(state: &StudioState, id: &str) -> Result<Option<Value>, BlokError> {
+/// The run as the API answers it, without its secrets; `None` when none is kept.
+pub(super) async fn read(state: &StudioState, id: &str) -> Result<Option<Value>, BlokError> {
+    let mut answer = kept_run(state, id).await?;
+    if let Some(answer) = &mut answer {
+        state.engine.redactor().redact(answer);
+    }
+    Ok(answer)
+}
+
+async fn kept_run(state: &StudioState, id: &str) -> Result<Option<Value>, BlokError> {
     let (trace, spans) = history(state, id).await?;
     if let Some(journal) = &state.journal
         && let Some(run) = journal.get_run(id).await?

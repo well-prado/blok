@@ -806,6 +806,7 @@ impl BlokServerBuilder {
             contracts: self.contracts,
             studio_dist_dir: self.studio_dist_dir,
             dashboards_dir: self.dashboards_dir,
+            realtime_hub: self.realtime_hub,
             workflow_sources: self.workflow_sources,
             clock: self.clock,
             trace_store: self.trace_store,

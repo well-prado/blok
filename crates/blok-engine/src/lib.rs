@@ -14,6 +14,7 @@ pub mod freeze;
 mod kept_values;
 pub mod kv;
 pub mod layers;
+pub mod live;
 pub mod nodes;
 pub mod pieces;
 mod plan;
@@ -61,6 +62,7 @@ pub use layers::{
     ConnectionInjectionLayer, IdempotencyLayer, JournalLayer, Next, RetryTimeoutLayer, SpanLayer,
     SqlCapabilityLayer, StepCall, StepFailure, StepLayer, StepOutcome, ValidationLayer,
 };
+pub use live::{LIVE_CHANNEL, LIVE_WATCH, Live, LiveCursor, LiveNews, LiveState, Numbered, live};
 pub use nodes::contracts as system_contracts;
 pub use nodes::system_node_tests;
 pub use pieces::{CODE_CLIENT_CLOSED, PieceWriter, Pieces, StreamOut};
@@ -85,7 +87,7 @@ pub use redact::{
     DEFAULT_REDACT_KEYS, REDACTED, Redactor, input_lost_secrets, is_sensitive_header,
     redact_run_input,
 };
-pub use revocation::{revoked_id_key, revoked_token_key};
+pub use revocation::{REVOKED_CHANNEL, revoked_id_key, revoked_token_key};
 pub use runtime::{FakeBinaryProbe, HostBinaryProbe, RuntimeManager, RuntimePlugin};
 pub use telling::{LogLevel, Measure, MeasureKind, NodeLine, NodeOrigin};
 pub use trace_context::TraceContext;
