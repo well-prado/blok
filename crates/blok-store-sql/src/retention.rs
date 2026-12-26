@@ -23,7 +23,7 @@ use std::hash::{BuildHasher, Hasher};
 use std::time::{Duration, Instant};
 
 use blok_domain::BlokError;
-use blok_engine::ConcurrencyLeaseStore;
+use blok_engine::{ConcurrencyLeaseStore, rest};
 use sqlx::AnyConnection;
 use sqlx::AssertSqlSafe;
 
@@ -339,10 +339,11 @@ impl SqlStore {
         Some(tokio::spawn(async move {
             tokio::time::sleep(FIRST_PASS_AFTER).await;
             loop {
-                if let Err(err) = store.leased_pass(&owner, ages).await {
+                let pass = store.leased_pass(&owner, ages);
+                if let Err(err) = rest().looking(pass).await {
                     eprintln!("[blok-retention] pass failed: {}", err.message);
                 }
-                tokio::time::sleep(PERIOD).await;
+                rest().pause(PERIOD).await;
             }
         }))
     }

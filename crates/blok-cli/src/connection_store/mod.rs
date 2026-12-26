@@ -473,9 +473,7 @@ pub(crate) fn housekeeping(
     let keep_ms = i64::try_from(days.saturating_mul(86_400_000)).unwrap_or(i64::MAX);
     let accounts = connections.accounts.clone();
     Some(SecretsListener(tokio::spawn(async move {
-        let mut tick = tokio::time::interval(Duration::from_hours(1));
         loop {
-            tick.tick().await;
             if let Err(err) = log.sweep("blok:housekeeping").await {
                 eprintln!("blok: retiring connection versions failed: {}", err.message);
             }
@@ -491,6 +489,7 @@ pub(crate) fn housekeeping(
             {
                 eprintln!("blok: looking after the accounts failed: {}", err.message);
             }
+            blok_engine::rest().pause(Duration::from_hours(1)).await;
         }
     })))
 }

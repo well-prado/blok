@@ -7,7 +7,7 @@ use std::sync::{Arc, Once, OnceLock};
 use std::time::Duration;
 
 use blok_domain::{BlokError, ErrorCategory};
-use blok_engine::{KvDeliver, TraceStore, freeze};
+use blok_engine::{KvDeliver, TraceStore, freeze, rest};
 use sqlx::any::AnyPoolOptions;
 use sqlx::pool::PoolConnection;
 use sqlx::postgres::PgConnection;
@@ -392,6 +392,7 @@ impl SqlStore {
 
     pub(crate) async fn conn_of(db: &Db) -> Result<Conn<'_>, BlokError> {
         freeze().open().await;
+        rest().used();
         match db {
             Db::Pool(pool) => pool
                 .acquire()

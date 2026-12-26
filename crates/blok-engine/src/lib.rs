@@ -22,6 +22,7 @@ pub mod ports;
 pub mod queries;
 pub mod redact;
 mod response;
+pub mod rest;
 mod revocation;
 pub mod run_search;
 mod run_trace;
@@ -89,6 +90,7 @@ pub use redact::{
     DEFAULT_REDACT_KEYS, REDACTED, Redactor, input_lost_secrets, is_sensitive_header,
     redact_run_input,
 };
+pub use rest::{Rest, rest};
 pub use revocation::{REVOKED_CHANNEL, revoked_id_key, revoked_token_key};
 pub use run_search::{
     BATCH_TAG, DeletedRuns, KeptWhy, OpenSteps, PATH_MAX, PathStep, RunCursor, RunFacts, RunPage,

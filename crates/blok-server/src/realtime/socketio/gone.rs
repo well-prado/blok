@@ -257,6 +257,7 @@ impl Leaving {
         ];
         match self.db.run(&[statement(TAKE, of)]).await {
             Ok(done) if done.first().is_some_and(|r| r.rows_affected == 1) => {
+                blok_engine::rest().wake();
                 self.tell(gone).await;
             }
             Ok(_) => {}
@@ -279,12 +280,12 @@ pub(super) async fn watch(io: Weak<SocketIo>) {
             let Some(io) = io.upgrade() else { return };
             let _work = blok_engine::freeze().background().await;
             if let Some(leaving) = &io.leaving
-                && let Err(err) = leaving.look().await
+                && let Err(err) = blok_engine::rest().looking(leaving.look()).await
             {
                 leaving.log("(all)", err.code.as_str());
             }
         }
-        tokio::time::sleep(EVERY).await;
+        blok_engine::rest().pause(EVERY).await;
     }
 }
 

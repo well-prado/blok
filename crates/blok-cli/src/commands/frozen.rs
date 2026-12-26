@@ -139,7 +139,7 @@ async fn prepare(host: &Host) -> Response {
 }
 
 /// The first tick of `crons` after `now`.
-fn next_cron_ms(crons: &[CronJob], now: DateTime<Utc>) -> Option<u64> {
+pub(crate) fn next_cron_ms(crons: &[CronJob], now: DateTime<Utc>) -> Option<u64> {
     let next = crons
         .iter()
         .filter_map(|job| next_run(&job.schedule, now, job.timezone.name()).ok())

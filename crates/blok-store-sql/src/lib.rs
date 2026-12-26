@@ -36,6 +36,7 @@ mod metadata;
 mod objects;
 mod outside_spans;
 mod realtime;
+mod rest_look;
 mod retention;
 mod run_counts;
 mod run_labels;
@@ -60,8 +61,10 @@ pub use realtime::{
     REALTIME_CHANNEL, REALTIME_MAX_BYTES, SECRETS_CHANNEL, realtime_listen, secrets_listen,
     wake_listen,
 };
+pub use rest_look::RestLook;
 pub use retention::{RETENTION_BATCH, RetentionAges, RetentionReport};
 pub use scratch::ScratchDatabase;
 pub use seal::JournalSeal;
 pub use segments::{FsyncPolicy, SegmentConfig, SegmentStore};
 pub use store::SqlStore;
+pub use trace::RunGauge;

@@ -66,6 +66,13 @@ Workflows brought from n8n, runs found by what they are about, what AI costs wit
   connection. It now tells the names in each step's `"connect"` (also on `http/request@1` and the `crypto/*` nodes, in `auth.verify`, a stream's
   source, a room's guard and a `sealed` key). A node no workflow uses asks for nothing.
 
+### Changed
+
+- **An idle app lets its Postgres sleep (BLOK-480).** One `serve --workers` with nothing to do stops asking the database after 30 s, so Neon suspends it
+  and stops billing. A request wakes everything at once, timers and crons stay on time, and two replicas or more keep asking as before. Work written by
+  something else while the database slept (`psql`, `blokctl rerun`) waits for the next request or at most `BLOK_DB_REST` (1 hour; `off` turns
+  the rest off). See [ADR 0078](docs/architecture/adr-0078-a-database-that-may-sleep.md).
+
 ## [3.0.0-beta.41] — 2026-12-26
 
 Runs that can be stopped, run again, limited in time and answered by a person; accounts BLOK keeps signed in; and a Studio API that shows a run step by step.
