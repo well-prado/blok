@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 /// Lines written each minute; a flood is counted, not logged.
 const PER_MINUTE: u32 = 10;
-const MINUTE: Duration = Duration::from_secs(60);
+const MINUTE: Duration = Duration::from_mins(1);
 /// The longest text of the caller's that a line keeps.
 const MAX_CHARS: usize = 200;
 
