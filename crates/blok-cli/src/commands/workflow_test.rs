@@ -44,6 +44,10 @@ pub struct WorkflowTestFile {
     /// Statements run once on the file's fresh database, after the migrations.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub setup: Vec<SetupStatement>,
+    /// Answers of a fake HTTP service on a loopback port, running while the file does; every
+    /// `{{http}}` in the file is its base URL (`node_test_http`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub http: Vec<crate::commands::node_test_http::FakeResponse>,
     #[serde(default)]
     pub cases: Vec<WorkflowTestCase>,
 }

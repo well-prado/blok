@@ -387,7 +387,9 @@ async fn run_workflow_files(
         if !(filters.is_empty() || filters.iter().any(|f| id.contains(f) || shown.contains(f))) {
             continue;
         }
-        let file = read_workflow_test(&path)?;
+        // Lives until the file's cases are done.
+        let (file, _fake_http) =
+            crate::commands::node_test_http::with_fake_http(read_workflow_test(&path)?).await?;
         report.add(run_workflow_test(site, &id, &file, shown).await);
     }
     Ok(())

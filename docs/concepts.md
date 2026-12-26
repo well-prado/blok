@@ -100,6 +100,8 @@ What starts a run:
 | `http` | A request: `method`, `path`, `auth`, `query`/`body` schemas, `errors`, `idempotency`, `rateLimit` |
 | `cron` | A schedule (`"0 3 * * *"`, with `timezone`) |
 | `queue` | A job queued by `queue/enqueue@1` (`concurrency`) |
+| `stream` | A record of a stream, in order per partition: from `stream/append@1`, or from a broker through `source` (RabbitMQ, Kafka, MQTT) |
+| `channel` | A notice on a realtime channel (`realtime/publish@1`): one background run that takes all that is ready |
 | `mcp` | An agent's tool call on `POST /mcp` |
 
 A workflow without a trigger runs only as a step of another or with `blokctl run`. The
