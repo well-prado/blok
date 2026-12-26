@@ -8,7 +8,7 @@ use blok_domain::BlokError;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use super::config::{AccountConfig, ClientAuth};
+use super::config::{AccountChoice, AccountConfig, ClientAuth, TokenTrade};
 
 /// The scopes every Node needs, in `"scopes"`.
 const EVERY: &str = "*";
@@ -39,6 +39,14 @@ struct Described {
     expires_in: Option<u64>,
     #[serde(default)]
     fields: BTreeMap<String, String>,
+    #[serde(default)]
+    values: BTreeMap<String, String>,
+    #[serde(default)]
+    exchange: Option<TokenTrade>,
+    #[serde(default)]
+    renew: Option<TokenTrade>,
+    #[serde(default)]
+    choose: Option<AccountChoice>,
 }
 
 fn invalid(message: String) -> BlokError {
@@ -85,6 +93,10 @@ pub(crate) fn account(
         token_params: auth.token_params,
         expires_in: auth.expires_in,
         fields: auth.fields,
+        values: auth.values,
+        exchange: auth.exchange,
+        renew: auth.renew,
+        choose: auth.choose,
         ..AccountConfig::default()
     })
 }
@@ -96,12 +108,20 @@ pub(crate) fn join(one: AccountConfig, other: AccountConfig) -> Result<AccountCo
             "These connectors sign in at different places: connect an account for each.".into(),
         ));
     }
+    let steps = |a: &AccountConfig| (a.exchange.clone(), a.renew.clone(), a.choose.clone());
+    if steps(&one) != steps(&other) {
+        return Err(invalid(
+            "These connectors get their tokens in different ways: connect an account for each."
+                .into(),
+        ));
+    }
     let mut joined = one;
     let scopes: BTreeSet<String> = joined.scopes.drain(..).chain(other.scopes).collect();
     joined.scopes = scopes.into_iter().collect();
     joined.authorize_params.extend(other.authorize_params);
     joined.token_params.extend(other.token_params);
     joined.fields.extend(other.fields);
+    joined.values.extend(other.values);
     Ok(joined)
 }
 

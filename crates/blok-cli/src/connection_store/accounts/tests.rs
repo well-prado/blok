@@ -132,7 +132,7 @@ fn person(provider: &Provider) -> AccountConfig {
 }
 
 /// One replica: its own caches on the shared database.
-fn replica(sql: &Arc<SqlStore>, config: &AccountConfig) -> Arc<Accounts> {
+pub(super) fn replica(sql: &Arc<SqlStore>, config: &AccountConfig) -> Arc<Accounts> {
     let mut env = MemorySecretStore::new();
     let client = [("clientId", "app-1"), ("clientSecret", "app-secret")];
     env.insert(
@@ -158,7 +158,7 @@ fn on(
     Arc::new(Accounts::new(configs, Arc::new(db), Arc::new(env), Duration::ZERO).unwrap())
 }
 
-fn query_of(url: &str) -> BTreeMap<String, String> {
+pub(super) fn query_of(url: &str) -> BTreeMap<String, String> {
     let url = reqwest::Url::parse(url).unwrap();
     url.query_pairs().into_owned().collect()
 }
@@ -191,14 +191,15 @@ async fn connect(accounts: &Accounts, provider: &Provider) {
     assert_eq!(ended.result, Ok(()));
 }
 
-async fn access(accounts: &Accounts) -> Result<String, BlokError> {
+pub(super) async fn access(accounts: &Accounts) -> Result<String, BlokError> {
     let fields = accounts.resolve_for_step("mail", &reader("run_1")).await?;
     Ok(fields.unwrap()["accessToken"].clone())
 }
 
 /// Moves the account `ms` into the past, as if that much time had gone by.
-async fn age(sql: &Arc<SqlStore>, ms: i64) {
-    let text = "UPDATE blok_accounts SET expires_at_ms = expires_at_ms - $1,
+pub(super) async fn age(sql: &Arc<SqlStore>, ms: i64) {
+    let text = "UPDATE blok_accounts SET
+        expires_at_ms = CASE WHEN expires_at_ms > 0 THEN expires_at_ms - $1 ELSE 0 END,
         refreshed_at_ms = refreshed_at_ms - $1,
         next_try_ms = CASE WHEN next_try_ms > 0 THEN next_try_ms - $1 ELSE 0 END";
     super::super::tests::exec(sql, text, vec![json!(ms)])
@@ -206,7 +207,7 @@ async fn age(sql: &Arc<SqlStore>, ms: i64) {
         .unwrap();
 }
 
-async fn state(accounts: &Accounts) -> String {
+pub(super) async fn state(accounts: &Accounts) -> String {
     let status = accounts.status().await.unwrap();
     status[0]["state"].as_str().unwrap().to_owned()
 }

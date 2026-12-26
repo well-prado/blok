@@ -56,6 +56,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   refresh token sealed in the project's database and renews before the end, one replica at a time. A consent somebody withdrew becomes the state
   `reconnect` and an error no run retries. App tokens (`client_credentials`) and Google service accounts (`jwt_bearer`) need no person. Guide:
   `docs/guides/connected-accounts.md`; ADR 0074.
+- **Accounts of services with no refresh token, such as Meta's (BLOK-475).** An account can trade its first token for one that lasts (`exchange`),
+  renew a token with itself at half its life (`renew`), and let the person pick a Facebook Page or an organization on a page BLOK shows (`choose`, read
+  as `chosen.<path>` in `fields`). `values` gives fields that go with every token. What Meta says of a refusal is told in the error. See "A
+  service with no refresh token" in `docs/guides/connected-accounts.md`.
 - **Connections in the app's database, with versions (BLOK-415).** blok.json `"connections": { "store": "db" }` keeps them sealed under
   `BLOK_SECRETS_KEY`. `blokctl connection rotate <name> --from <file|->` writes a new version, and every running replica uses it from its next
   step on, without a restart: at once on Postgres, within `cacheSeconds` on SQLite. `connection versions`, `destroy` and `audit` show who wrote each one and
