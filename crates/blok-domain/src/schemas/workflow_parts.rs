@@ -62,7 +62,7 @@ pub(crate) fn http_trigger_props() -> Value {
             &["run"],
         ),
         "form": closed(
-            "Serves a page on GET at this route's path that asks for the body, made from its schema, and answers the browser that sends it with a page too (ADR 0077). It works without JavaScript. A form sent twice counts once. The JSON clients of the route stay as they are.",
+            "Serves a page on GET at this route's path that asks for the body, made from its schema, and answers the browser that sends it with a page too (ADR 0080). It works without JavaScript. A form sent twice counts once. The JSON clients of the route stay as they are.",
             form_props(),
             &["title"],
         ),

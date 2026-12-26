@@ -1,4 +1,4 @@
-# ADR 0077: A form from the body's schema
+# ADR 0080: A form from the body's schema
 
 Status: accepted (2026-12-26). Issue: BLOK-428. Builds on ADR 0028 (idempotency) and ADR 0030 (redaction).
 

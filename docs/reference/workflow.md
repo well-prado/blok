@@ -198,7 +198,7 @@ What starts the workflow. A workflow without one runs only as a step of another 
 | `http.errorBody.contentType` | string |  | The error's content type instead of application/json (application/problem+json). |
 | `http.errorBody.headers` | map of string |  | Header name to a template as body has ({ "x-should-retry": "false" }); one that renders to nothing sends no header. They go on every error. |
 | `http.errors` | map of integer |  | An error code (a node's declared error or a fail entry's) to the http status it answers with, over blok.json defaults.httpErrors. |
-| `http.form` | object |  | Serves a page on GET at this route's path that asks for the body, made from its schema, and answers the browser that sends it with a page too (ADR 0077). It works without JavaScript. A form sent twice counts once. The JSON clients of the route stay as they are. |
+| `http.form` | object |  | Serves a page on GET at this route's path that asks for the body, made from its schema, and answers the browser that sends it with a page too (ADR 0080). It works without JavaScript. A form sent twice counts once. The JSON clients of the route stay as they are. |
 | `http.form.captcha` | object |  | Shows a captcha, which needs JavaScript. The workflow's first step checks it: captcha/verify@1 with "token": "${request.captcha}". |
 | `http.form.captcha.provider` | `"turnstile"` \| `"hcaptcha"` | yes | Whose widget. |
 | `http.form.captcha.siteKey` | string | yes | The widget's public key. |

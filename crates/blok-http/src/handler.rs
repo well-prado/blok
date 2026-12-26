@@ -154,7 +154,7 @@ pub struct HttpBinding {
     pub refused: Option<HttpRefused>,
     /// Which other sites' pages may call (`"cors"` on the trigger, ADR 0065).
     pub cors: Option<HttpCors>,
-    /// The page that asks for the body, served on GET (`"form"`, ADR 0077).
+    /// The page that asks for the body, served on GET (`"form"`, ADR 0080).
     pub form: Option<Box<FormBinding>>,
 }
 

@@ -1,4 +1,4 @@
-//! `form` on an http trigger (BLOK-428, ADR 0077) on `blokctl serve` as a real process, spoken to
+//! `form` on an http trigger (BLOK-428, ADR 0080) on `blokctl serve` as a real process, spoken to
 //! as a browser without JavaScript: the page, what a wrong answer shows, a form sent twice, the
 //! route's own limits and sign-in, the captcha, and a flow of two steps.
 #![cfg(unix)]

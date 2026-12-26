@@ -1,5 +1,5 @@
 //! `trigger.http.form`: a page that asks for the route's `body`, made from its schema, for a flow
-//! that needs a form and no page of its own (ADR 0077). The page works without JavaScript; a host
+//! that needs a form and no page of its own (ADR 0080). The page works without JavaScript; a host
 //! draws it, this says what it asks for and when a schema cannot be asked for.
 
 use std::collections::BTreeMap;

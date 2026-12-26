@@ -218,7 +218,7 @@ pub struct HttpTrigger {
     /// Which other sites' pages may call the route from the browser (ADR 0065).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cors: Option<crate::http_cors::HttpCors>,
-    /// Serves a page on GET that asks for the `body` (ADR 0077).
+    /// Serves a page on GET that asks for the `body` (ADR 0080).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub form: Option<Box<crate::http_form::HttpForm>>,
     /// Whether limits of blok.json `rateLimits` count every route of the trigger: set as the
