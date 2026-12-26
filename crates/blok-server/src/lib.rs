@@ -18,6 +18,7 @@ pub mod app;
 pub mod around;
 pub mod health;
 pub mod http_client;
+pub mod local_only;
 pub mod metrics;
 pub mod operator;
 pub mod otlp;
