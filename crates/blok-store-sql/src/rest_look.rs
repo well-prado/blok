@@ -1,4 +1,4 @@
-//! The one look a process takes before it leaves its database alone (BLOK-480, ADR 0075): whether
+//! The one look a process takes before it leaves its database alone (BLOK-480, ADR 0078): whether
 //! another process uses it, and when work next falls due.
 
 use blok_domain::BlokError;
@@ -17,7 +17,8 @@ const NO_WORKERS_MS: u64 = 7 * 86_400_000;
 const LISTENERS: &str = "SELECT COUNT(*) FROM pg_stat_activity
     WHERE datname = current_database() AND query LIKE 'LISTEN \"blok_kv\"%'";
 
-/// The soonest retry, resume, `wait` timeout or step deadline of a run, and the soonest job of the
+/// The soonest retry, resume, `wait` timeout or step deadline of a run, failure to
+/// tell, and the soonest job of the
 /// queues in `$3` (a JSON list), as `next_wake_ms` has them.
 const NEXT_DUE: &str = "SELECT MIN(t) FROM (
         SELECT MIN(next_at_ms) AS t FROM blok_runs
@@ -25,6 +26,8 @@ const NEXT_DUE: &str = "SELECT MIN(t) FROM (
         UNION ALL
         SELECT MIN(d.due_at_ms) FROM blok_run_deadlines d JOIN blok_runs r ON r.run_id = d.run_id
          WHERE d.alerted_at_ms IS NULL AND r.status IN ('running', 'waiting', 'queued', 'unwinding')
+        UNION ALL
+        SELECT MIN(due_at_ms) FROM blok_run_failures WHERE told_at_ms IS NULL
         UNION ALL
         SELECT MIN(CASE WHEN status = 'pending' THEN COALESCE(run_after_ms, created_at_ms)
                         ELSE lease_until_ms END)

@@ -1,4 +1,4 @@
-# ADR 0075: A database that may sleep
+# ADR 0078: A database that may sleep
 
 - Status: Accepted
 - Date: 2026-12-26

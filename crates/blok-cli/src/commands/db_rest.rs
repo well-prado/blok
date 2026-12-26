@@ -1,5 +1,5 @@
 //! `serve` on Postgres leaves its database alone while the app has nothing to do (BLOK-480, ADR
-//! 0075), so one that suspends when unused (Neon) does. `BLOK_DB_REST` is how long a rest lasts at
+//! 0078), so one that suspends when unused (Neon) does. `BLOK_DB_REST` is how long a rest lasts at
 //! most before the workers look again (default `1h`), or `off`.
 
 use std::sync::Arc;

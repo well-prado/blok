@@ -325,7 +325,7 @@ fn add_parts(dir: &Path, bp: &Blueprint, from: Option<&str>) -> Result<String, B
 
 /// `@blok/mail:smtp` names its adapter; otherwise the project database (`sql`) when the block
 /// keeps data there, else the block's first adapter.
-fn block_adapter(entry: &str) -> (&str, String) {
+pub(crate) fn block_adapter(entry: &str) -> (&str, String) {
     if let Some((name, adapter)) = entry.split_once(':') {
         return (name, adapter.to_owned());
     }

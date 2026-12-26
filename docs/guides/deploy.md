@@ -45,7 +45,7 @@ else wrote while the database slept, like a row from `psql` or `blokctl rerun`; 
 
 These keep the database awake: more than one replica, a `serve` apart from its `--workers`, a `channel` trigger, a
 stream with a `source`, a cron every few minutes, and `observability.metrics` read by a scrape. During a rest `/ready` answers without asking
-the database. Why it works this way: [ADR 0075](../architecture/adr-0075-a-database-that-may-sleep.md).
+the database. Why it works this way: [ADR 0078](../architecture/adr-0078-a-database-that-may-sleep.md).
 
 ## Example: generate every target and run the production server
 

@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use blok_domain::{BlokError, NodeContract, Principal, Span};
+use blok_domain::{BlokError, FailureKind, NodeContract, Principal, Span};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -608,6 +608,60 @@ pub struct OverdueDeadline {
     pub due_at_ms: u64,
 }
 
+/// A run that failed for good, got stuck or is late, until a worker told the workflows that hear
+/// about it (`trigger.runs`, ADR 0075).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunFailure {
+    pub run_id: String,
+    pub kind: FailureKind,
+    pub workflow_id: String,
+    /// The key of the step it failed in; empty when none is known.
+    pub step: String,
+    pub node: String,
+    pub code: String,
+    /// Without what the project hides.
+    pub message: String,
+    pub attempt: u64,
+    pub started_at_ms: u64,
+    pub at_ms: u64,
+}
+
+impl RunFailure {
+    /// A run has one failure of each kind.
+    #[must_use]
+    pub fn key(&self) -> (String, FailureKind) {
+        (self.run_id.clone(), self.kind)
+    }
+
+    /// What failures alike share: the workflow, the kind, the node and the code.
+    #[must_use]
+    pub fn group(&self) -> (String, FailureKind, String, String) {
+        let owned = |text: &String| text.clone();
+        let (node, code) = (owned(&self.node), owned(&self.code));
+        (owned(&self.workflow_id), self.kind, node, code)
+    }
+}
+
+/// A failure a worker took to tell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotedFailure {
+    pub failure: RunFailure,
+    /// Its run's, when it kept a journal.
+    pub run_status: Option<RunStatus>,
+    /// When one like it was last told.
+    pub last_told_ms: Option<u64>,
+}
+
+/// What became of a failure a worker took.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailureEnd {
+    Told(u64),
+    /// To be taken again at this time.
+    Later(u64),
+    /// The run ended well after all.
+    Dropped,
+}
+
 /// Segregated Port 1/6: DBOS-style durable workflow run & step memoization journal.
 ///
 /// Every write takes the writer's `Fence` and fails with `lease_lost` when the run has moved to
@@ -884,6 +938,28 @@ pub trait RunJournal: Send + Sync {
         _limit: u32,
     ) -> Result<Vec<OverdueDeadline>, BlokError> {
         Ok(Vec::new())
+    }
+    /// Keeps a failure until a worker tells it (ADR 0075). One not told yet stays as it is; one
+    /// told before starts over, as its run failed again.
+    async fn note_failure(&self, _failure: &RunFailure) -> Result<(), BlokError> {
+        Ok(())
+    }
+    /// Takes up to `limit` failures due at `now_ms`, oldest first, which no other worker gets
+    /// before `until_ms`.
+    async fn take_failures(
+        &self,
+        _now_ms: u64,
+        _until_ms: u64,
+        _limit: u32,
+    ) -> Result<Vec<NotedFailure>, BlokError> {
+        Ok(Vec::new())
+    }
+    async fn settle_failures(
+        &self,
+        _failures: &[(String, FailureKind)],
+        _end: FailureEnd,
+    ) -> Result<(), BlokError> {
+        Ok(())
     }
 }
 

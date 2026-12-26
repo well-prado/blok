@@ -205,7 +205,7 @@ fn parse(text: &str) -> Result<RuleSet, BlokError> {
 }
 
 /// The alerts as the loop sees them: what every pass asks is no use of the database, and while the
-/// process leaves it alone (ADR 0075) the silences stay as last read. Setting one ends the rest.
+/// process leaves it alone (ADR 0078) the silences stay as last read. Setting one ends the rest.
 struct RestfulAlerts {
     inner: Arc<dyn AlertStore>,
     silences: Mutex<Option<Vec<Silence>>>,

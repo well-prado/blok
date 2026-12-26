@@ -11,7 +11,8 @@
 //! - queue jobs that ran, enqueued before the age, and leases past their end;
 //! - idempotency rows past their expiry, and the expired rows of the concurrency nodes' tables
 //!   (`blok_locks`, `blok_limits`, `blok_once`, `blok_counters`), counted with them;
-//! - counts of runs by duration (`blok_run_durations`) after 8 days.
+//! - counts of runs by duration (`blok_run_durations`) and failures told to the workflows that hear
+//!   of them (`blok_run_failures`) after 8 days.
 //!
 //! A run is finished only in a status of [`FINISHED`]; any other status, including one added
 //! later, is kept.
@@ -112,6 +113,10 @@ const EXPIRED_KEYS: &[&str] = &[
     "DELETE FROM blok_counters WHERE (counter_key, window_start_ms) IN (
         SELECT counter_key, window_start_ms FROM blok_counters
         WHERE expires_at_ms IS NOT NULL AND expires_at_ms <= $1 LIMIT $2)",
+    // 8 days too: told, or no workflow hears of them any more.
+    "DELETE FROM blok_run_failures WHERE (run_id, kind) IN (
+        SELECT run_id, kind FROM blok_run_failures
+        WHERE at_ms <= CAST($1 AS BIGINT) - 691200000 LIMIT $2)",
     // 8 days, as the counts of the runs left out (`run_counts::KEPT_MS`).
     "DELETE FROM blok_run_durations WHERE (window_start_ms, workflow_id) IN (
         SELECT window_start_ms, workflow_id FROM blok_run_durations
@@ -529,7 +534,8 @@ mod tests {
             (EXPIRED_KEYS[1], "blok_limits_expiry"),
             (EXPIRED_KEYS[2], "blok_once_expiry"),
             (EXPIRED_KEYS[3], "blok_counters_expiry"),
-            (EXPIRED_KEYS[4], "sqlite_autoindex_blok_run_durations_1"),
+            (EXPIRED_KEYS[4], "blok_run_failures_at"),
+            (EXPIRED_KEYS[5], "sqlite_autoindex_blok_run_durations_1"),
         ] {
             let text = text.replace("$1", "5").replace("$2", "500");
             let plan: Vec<String> = sql(&store, &format!("EXPLAIN QUERY PLAN {text}"))

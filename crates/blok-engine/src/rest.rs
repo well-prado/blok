@@ -1,4 +1,4 @@
-//! A database left alone while the app has nothing to do (BLOK-480, ADR 0075): some hosts (Neon)
+//! A database left alone while the app has nothing to do (BLOK-480, ADR 0078): some hosts (Neon)
 //! suspend a Postgres nobody asks anything of for a few minutes, and bill it by the time it runs.
 //!
 //! - *Use* is any statement but a background look for work ([`Rest::looking`]). The store counts it

@@ -91,6 +91,12 @@ impl Gathered {
     }
 
     /// A run's own request, its credentials gone.
+    pub(crate) fn hide(&self, text: &str) -> String {
+        let mut text = text.to_owned();
+        self.secrets.scrub_text(&mut text);
+        text
+    }
+
     pub(crate) fn request(&mut self, input: &Value) -> StepValues {
         let mut shown = redact_run_input(input);
         blank_headers(&mut shown, &self.keeping.never_store);
