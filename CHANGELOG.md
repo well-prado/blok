@@ -11,6 +11,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A terminal deploy lists a connection by the name the app gives it (CLOUD-539).** `blokctl cloud deploy` told the panel the node's own name for a
+  connection. It now tells the names in each step's `"connect"` (also on `http/request@1` and the `crypto/*` nodes, in `auth.verify`, a stream's
+  source, a room's guard and a `sealed` key). A node no workflow uses asks for nothing.
+
 ## [3.0.0-beta.41] — 2026-12-26
 
 Runs that can be stopped, run again, limited in time and answered by a person; accounts BLOK keeps signed in; and a Studio API that shows a run step by step.
