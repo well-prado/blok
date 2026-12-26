@@ -377,6 +377,8 @@ pub fn cmd_node_add(
     from: Option<&str>,
     force: bool,
 ) -> Result<String, BlokError> {
+    // An id that is wrong is said without asking the catalog.
+    NodeId::parse(id)?;
     add_from(project_dir, &Catalog::open(from, None)?, id, version, force)
 }
 
