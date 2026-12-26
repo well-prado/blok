@@ -50,6 +50,11 @@ Workflows brought from n8n, runs found by what they are about, what AI costs wit
 - **What AI costs, and a limit on it (BLOK-424, ADR 0077).** BLOK adds up the tokens of every call to a model by run, workflow, model and day, with
   their cost at the prices of blok.json `"ai"`. A monthly limit stops the next call, on every replica, with `budget_exceeded`. `GET /__blok/api/v1/ai/usage`,
   metrics `ai_tokens`, `ai_cost` and `ai_limit_used`, and the node `ai/cost@1`. See the guide [What AI costs](docs/guides/ai-costs.md). Host migration 33.
+- **`http/request@1` sends and takes files (BLOK-483).** `"answerAs": "file"` keeps an answer as `{ contentBase64, contentType, size, filename? }`,
+  `file` sends one as the body and `form` sends a multipart form with files, up to 10 MB. See the guide
+  [Calling an outside service](docs/guides/outside-services.md).
+- **`http/request@1` takes a key in the address from its connection (BLOK-484).** `"queryAuth": ["key"]` sends that field of `auth` in the query.
+  No run, log, trace or error shows it, not even when the service's answer repeats the address.
 - **An approval is answered from a chat (BLOK-420).** `@blok/approvals` 1.1.0 has `workflows/approvals/press@1`, which a connector's route calls when somebody
   presses a button. Slack, Telegram and WhatsApp come with the catalog recipes `approvals-slack`, `approvals-telegram` and `approvals-whatsapp`.
 - **An agent without a terminal can build a project (BLOK-427).** `blokctl mcp` is an MCP server on stdin and stdout for Claude Desktop, an IDE
@@ -68,6 +73,8 @@ Workflows brought from n8n, runs found by what they are about, what AI costs wit
 - **A run that waits is no failure anymore in the lists and counts (BLOK-422).** `GET /__blok/api/runs` and `/__blok/metrics` counted a run waiting for
   a person or a retry as failed. Each run now has its `status`, and `ok` is `null` while it is open. The average time leaves out what runs waited.
 - **`GET /__blok/api/runs` refuses a filter it does not know (BLOK-423)** with 400: `?statu=failed` used to answer every run.
+- **A redirect to another host takes no key along (BLOK-493).** `http/request@1` dropped only `authorization` and cookies; now it drops every
+  header of its connection, `x-api-key` too. Its error messages no longer hold the query of the address.
 - **A workflow can read one item of a list the caller sent (BLOK-467).** `${request.body.items.0.id}` refused every request as missing it.
 - **A `runs` trigger hears of an error its route answers with 500 (BLOK-487).** A route that gives a code a status of 500 or more
   (`errors`, `defaults.httpErrors`) had that failure left out when the error itself was of a 4xx kind; and a code it answers with a 404 is an answer.
