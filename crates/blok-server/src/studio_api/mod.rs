@@ -33,6 +33,23 @@ use serde_json::{Value, json};
 /// resumes them, so an app's own roles (a merchant's `admin`) never reach it.
 pub const STUDIO_SCOPE: &str = "blok:studio";
 
+/// The file a workflow was read from, as it was when it loaded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowSource {
+    /// From the project's folder, with `/`: `workflows/v1/orders/create/create.json`.
+    pub file: String,
+    /// `json`, `rust` or `typescript`.
+    pub language: &'static str,
+    /// SHA-256 of the file.
+    pub hash: String,
+    /// The first and last line of each entry, by its JSON pointer in the file's workflow.
+    pub lines: BTreeMap<String, (u32, u32)>,
+    /// Entries BLOK put before the file's own, for its access rule.
+    pub added: usize,
+}
+
+pub type WorkflowSources = BTreeMap<String, WorkflowSource>;
+
 /// Dependencies injected into the modular Studio API router (all segregated ISP ports are optional).
 #[derive(Clone)]
 pub struct StudioState {
@@ -42,6 +59,8 @@ pub struct StudioState {
     pub studio_dist_dir: Option<PathBuf>,
     /// The app's `dashboards/` folder, served read-only at `/__blok/api/dashboards`.
     pub dashboards_dir: Option<PathBuf>,
+    /// The file each workflow was read from, by workflow id.
+    pub workflow_sources: Arc<WorkflowSources>,
     pub clock: Arc<dyn Clock>,
     pub trace_store: Option<Arc<dyn TraceStore>>,
     pub metadata_store: Option<Arc<dyn StudioMetadataStore>>,

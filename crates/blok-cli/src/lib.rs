@@ -23,6 +23,7 @@ mod inside;
 pub mod isolation;
 mod isolation_imports;
 mod journal_key;
+mod json_lines;
 mod node_types;
 pub mod project;
 mod schema_notes;

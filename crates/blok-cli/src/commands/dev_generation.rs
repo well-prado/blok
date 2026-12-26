@@ -203,6 +203,8 @@ mod tests {
         let edited = first.edited(&[WorkflowEdit::Written(b)]).unwrap();
         assert_eq!(ids(&edited), all);
         assert_eq!(route(&edited, "workflows/b@1"), "/b-edited");
+        let hash = |of: &Generation| of.reader.sources()["workflows/b@1"].hash.clone();
+        assert_ne!(hash(&edited), hash(&first));
         for id in ["workflows/a@1", "workflows/c@1"] {
             assert_eq!(edited.engine.plan_hash(id), first.engine.plan_hash(id));
         }
