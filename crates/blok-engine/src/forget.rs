@@ -25,30 +25,24 @@ pub(crate) async fn allowed(
     run: &RunRecord,
     options: &CallOptions,
 ) -> Result<Option<Forgets>, BlokError> {
-    if !has_ended(run.status) {
+    if !run.status.has_ended() {
         return Ok(None);
     }
-    let failed = run.status != RunStatus::Completed;
+    // Nothing starts a cancelled run again.
+    let failed = !matches!(run.status, RunStatus::Completed | RunStatus::Cancelled);
     // A dead letter or a tool call sent again starts a failed run again, from the steps it did.
     let started_again = options.caller_retries.is_some() || options.answers_again;
     let awaited = match &options.parent_run {
         Some(parent) => journal
             .get_run(parent)
             .await?
-            .is_some_and(|parent| !has_ended(parent.status)),
+            .is_some_and(|parent| !parent.status.has_ended()),
         None => false,
     };
     Ok(Some(Forgets {
         steps: !(failed && started_again),
         output: !options.answers_again && !awaited,
     }))
-}
-
-const fn has_ended(status: RunStatus) -> bool {
-    matches!(
-        status,
-        RunStatus::Completed | RunStatus::Failed | RunStatus::Compensated | RunStatus::Abandoned
-    )
 }
 
 /// Replaces the ended run's stored values that hide something. Returns whether one it may not

@@ -18,6 +18,7 @@ A workflow: a trigger that starts it, the steps that run, and what it answers. E
 | `response` | [response](#response) |  | What an http route answers besides result: headers and cookies, an Inertia page, or where to send the browser. Values are ${} templates. |
 | `result` | any |  | What the run answers (the http body, the MCP result, a sub-workflow step's output): any JSON, its strings ${} templates. An http route may answer { "$http": { "status": 204 } } for no body, or { "$http": { "rawText": "..", "headers": { "Content-Type": "text/plain" } } } for a text (rawBase64 for bytes, body for JSON). Without a result the run answers the last step's output. |
 | `steps` | [entries](#entries) |  | What runs, in order: steps, conditions, parallel groups, fails, waits and transactions. |
+| `timeout` | string or object |  | How long a whole run may take. Past it the run starts no more steps, undoes the finished ones, stops the runs it started and fails with run_timeout (504 on an http route). Wins over blok.json defaults.timeout. A workflow called as a step runs in its caller's time, so its own is not read there. |
 | `trigger` | [trigger](#trigger) |  | What starts the workflow. A workflow without one runs only as a step of another or with blokctl run. |
 | `version` | string |  | Its version ("1.0.0"); the major is the @&lt;major&gt; of its id (workflows/&lt;file&gt;@1) and defaults to 1. |
 
@@ -299,7 +300,8 @@ Pauses a durable run.
 | --- | --- | --- | --- |
 | `name` | string |  | The wait's key in the run's journal (unnamed waits use their position); an event wait's payload reads as ${&lt;name&gt;.payload}. Pattern: `^[A-Za-z0-9_-]+$`. |
 | `wait` | object | yes | What the run waits for: a duration (for), a time (until) or a signal (event). |
-| `wait.event` | string |  | A signal's name: the run waits until run/signal@1 or POST /__blok/api/runs/:id/signals/:name sends it, and reads it as ${&lt;wait name&gt;.payload}. |
+| `wait.event` | string |  | A signal's name: the run waits until run/signal@1 or POST /__blok/api/runs/:id/signals/:name sends it, and reads it as ${&lt;wait name&gt;.payload}. A ${} template. |
 | `wait.for` | string |  | How long to wait (500ms, 30s, 5m, 2h, 1d). Pattern: `^\s*[0-9]+\s*(ms\|s\|m\|h\|d)\s*$`. |
-| `wait.timeout` | string |  | How long an event wait waits before it fails with wait_timeout. Pattern: `^\s*[0-9]+\s*(ms\|s\|m\|h\|d)\s*$`. |
+| `wait.onTimeout` | `"fail"` \| `"continue"` |  | When the timeout passes with no signal: fail ends the run with wait_timeout; continue goes on, with ${&lt;wait name&gt;.timedOut} true and a null payload. Default: `"fail"`. |
+| `wait.timeout` | string |  | How long an event wait waits (3d, 15m; a ${} template) before onTimeout says what happens. |
 | `wait.until` | string |  | An RFC 3339 time (a ${} template) to wait until. |

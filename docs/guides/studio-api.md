@@ -69,7 +69,7 @@ kill %1
 | `moreSteps` | `true` when the run has more than the 2,000 steps answered. |
 
 `status` is `running`, `waiting`, `retrying` (a passing error, and another try is due), `queued`, `unwinding`, `stuck`, `completed`, `failed`,
-`compensated` or `abandoned`. A waiting run is not a failed one.
+`compensated`, `cancelled` or `abandoned`. A waiting run is not a failed one, and neither is a cancelled one: `cancel` says who stopped it and why.
 
 | Of a step | What it is |
 |---|---|

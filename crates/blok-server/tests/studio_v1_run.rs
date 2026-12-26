@@ -495,3 +495,23 @@ async fn failures_keeps_the_values_of_the_failed_run_alone() {
     let kept = json!({ "kept": true, "value": { "v": "boom" } });
     assert_eq!(step(&bad, "one")["input"], kept);
 }
+
+/// `"onTimeout": "continue"` (BLOK-420): the wait passed, with no signal and no error.
+#[tokio::test]
+async fn a_wait_the_run_went_on_after_passed_and_says_its_time_ran_out() {
+    let steps = json!([
+        { "name": "answer", "wait": { "event": "answered", "timeout": "5ms", "onTimeout": "continue" } },
+        { "name": "after", "node": "t/say@1", "inputs": { "v": "${answer.timedOut}" } },
+    ]);
+    let bench = bench(&[(ROOT, steps)]);
+    bench.run("r9").await.unwrap_err();
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    let (status, body) = bench
+        .call("POST", "/__blok/api/runs/r9/resume", json!({}))
+        .await;
+    assert!(status.is_success(), "{body}");
+    let answer = bench.view("r9").await;
+    assert_eq!(states(&answer), ["answer succeeded", "after succeeded"]);
+    let output = &step(&answer, "answer")["output"]["value"];
+    assert_eq!(output["timedOut"], true, "{output}");
+}

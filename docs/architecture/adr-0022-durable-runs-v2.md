@@ -304,6 +304,56 @@ that is not safe to repeat; and a hop that could not connect after a redirect (o
 `Lost`, not `NotSent`, since the first receiver answered the request (a POST answered 303 was taken). The host's
 client follows redirects itself, hop by hop, for every call, so it knows which hop failed.
 
+*A run stops when asked (BLOK-416, 2026-12-26):* a run could only be abandoned after it had failed. `cancel_run` writes the request on the
+run (host migration 26: `cancel_reason`, `cancelled_by`, `cancel_at_ms`, `cancel_undo`), so any replica takes it and nothing has to
+reach the process that holds the run.
+
+- **A run nobody holds** (waiting, queued, released for a retry, or past its holder's lease) becomes `unwinding` in the same statement, with a new
+  generation and `run_cancelled` as its error. From there it is the unwinding of CLOUD-35: a claim resumes it, after a crash too.
+- **A run under way** keeps its lease. The journal refuses its next `started` event, in the statement that would write it, so a step with effects either
+  started before the request or never does. Steps without effects write no `started`: the watchdog that renews the lease reads the request and
+  raises a flag they look at.
+- **The handler that is working is not interrupted.** It may have acted already, and its result is needed for its undo.
+- **New status `cancelled`:** ended, never claimed, deleted by retention like the others. Not `compensated`, which says a step failed: lists, metrics and alerts
+  must tell them apart. A failing undo still ends `stuck`.
+- **Descendants** get the same request in the same transaction. A child cancelled alone ends its parent's wait with `child_failed`.
+- **By key** the open run is meant, else the oldest one queued behind it. `run/cancel@1` records `<run>:<step>` as who asked, and a replay of that step answers the
+  run it already stopped instead of the key's next holder.
+- **The caller's own retry** (a queue job, a stream record) of a run that is unwinding now only goes on undoing. Before, a redelivery could start its steps again.
+- The conformance suite (`conformance/cancel.rs`) runs on memory, SQLite and Postgres; the fault kit stops the saga before each step.
+
+*A run runs again with its input (BLOK-417, 2026-12-26):* `resume` goes on with a failed run on its own plan, so it cannot take a fix, and a
+completed run could not run again at all. A rerun is a new run with the first one's input and caller, linked by `retry_of` and `retried_by`
+(host migration 27). It never touches the first one.
+
+- **Only ended runs.** An open run would act twice at once: `run_not_finished`.
+- **The workflow of now** unless `original` is asked for, which takes the plan the first run kept.
+- **Secrets.** An ended run no longer has them, and `[REDACTED]` would reach a provider as if it were a value. The places the workflow reads are
+  refused with `input_not_kept` and can be given in `fill`; headers and cookies it does not read are dropped. `neverStore` headers cannot be given, since the new run is stored.
+- **Once per key.** The id of the new run is a hash of the first run and the `Idempotency-Key`, so two replicas asked at once make one. In a batch the key is
+  the first run itself.
+- **The HTTP idempotency key is not copied:** its answer stays the first run's. A business `key` is, so the new run queues behind whoever holds it.
+- The process that is asked holds the lease and runs it; `blokctl rerun` leaves it for a worker.
+
+*A wait that goes on (BLOK-420, 2026-12-26):* `onTimeout: "continue"` returns `{payload: null, at, timedOut: true}` where a wait failed with `wait_timeout`. That the
+time ran out is written in the journal under `<wait>:timed-out` before the run goes on, so a replay takes the same path even if the signal has come since; the next wait
+for that event takes it. `event` and `timeout` are templates: `@blok/approvals` waits for `approval:<id>`, so two questions in one run never take each
+other's answer. The block keeps its own row as the truth: the signal only wakes the run, and of an answer and the end of the time, the first `UPDATE` of an open row wins.
+
+*A run has a time limit (BLOK-421, 2026-12-26):* each step and each wait could have a limit, the whole run could not. `timeout` on a workflow counts from
+`created_at_ms`, so a crash, a retry or another replica never starts it again.
+
+- **Two counts.** `total` is the clock on the wall, the time in line for a key included. `running` leaves out waits and the line: the journal adds what the run spent
+  there to `waited_ms` (host migration 31) when it goes on, in the statement that claims it.
+- **Nothing is cut in half.** A step under way goes on to its end, as when a run is stopped, and the next one never starts. If the last step ends late the
+  run is complete: its work is done, and undoing it would be worse than being late.
+- **It ends like a stop, but it is a failure:** no `onError` and no `catch`, the undos run, and the runs it started are cancelled. The status is a failure's, with the
+  code `run_timeout`, since a limit that passes is something to look at.
+- **A waiting run is woken for its limit:** its wakeup is the earlier of the wait's own end and the run's.
+- **A workflow called as a step runs in its caller's time.** Its own `timeout` counts only when it is a run of its own.
+- `resume` of a run that timed out times out again, since its age is the same. `rerun` makes a new run with a new clock.
+- The conformance suite (`conformance/timeout.rs`) runs on memory, SQLite and Postgres.
+
 ## Not decided here
 
 - Whether `blok_run_events` replaces `blok_trace_spans` for Studio's timeline, or only feeds it.

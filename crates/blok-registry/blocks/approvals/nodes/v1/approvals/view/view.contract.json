@@ -1,0 +1,189 @@
+{
+  "id": "approvals/view@1",
+  "description": "What the page of a question shows to the person whose link it is ({{ADAPTER}} adapter): the question with its form, or how it ended. Shows nothing without the secret of a link. Used by workflows/approvals/page@1.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 100
+      },
+      "token": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 200
+      },
+      "choice": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 20
+      },
+      "problem": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 300
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "status": {
+        "type": "integer",
+        "enum": [
+          200,
+          404
+        ]
+      },
+      "id": {
+        "type": "string"
+      },
+      "token": {
+        "type": "string"
+      },
+      "title": {
+        "type": "string"
+      },
+      "details": {
+        "type": "string"
+      },
+      "person": {
+        "type": "string"
+      },
+      "requestedBy": {
+        "type": "string"
+      },
+      "until": {
+        "type": "string"
+      },
+      "open": {
+        "type": "boolean"
+      },
+      "decision": {
+        "type": "boolean"
+      },
+      "text": {
+        "type": "boolean"
+      },
+      "form": {
+        "type": "boolean"
+      },
+      "refusing": {
+        "type": "boolean"
+      },
+      "fields": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "required": {
+              "type": "boolean"
+            },
+            "text": {
+              "type": "boolean"
+            },
+            "area": {
+              "type": "boolean"
+            },
+            "select": {
+              "type": "boolean"
+            },
+            "checkbox": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string"
+            },
+            "options": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "name",
+            "label",
+            "required",
+            "text",
+            "area",
+            "select",
+            "checkbox",
+            "input",
+            "options"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "problem": {
+        "type": "string"
+      },
+      "ended": {
+        "type": "string"
+      },
+      "comment": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "status",
+      "id",
+      "token",
+      "title",
+      "details",
+      "person",
+      "requestedBy",
+      "until",
+      "open",
+      "decision",
+      "text",
+      "form",
+      "refusing",
+      "fields",
+      "problem",
+      "ended",
+      "comment"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [],
+  "effects": [
+    "db.read"
+  ],
+  "uses": {
+    "modules": [
+      "approvals/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "db/query@1",
+      "render/template@1"
+    ],
+    "why": "Checks the link's secret and turns a question and its form into the flags a template can show; a query alone answers the row to whoever asks."
+  },
+  "properties": [
+    {
+      "name": "without the secret of a link nothing is shown",
+      "when": "input.token == null",
+      "holds": "output.status == 404 && output.title == \"\" && output.details == \"\""
+    }
+  ]
+}

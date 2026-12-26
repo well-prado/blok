@@ -1,0 +1,181 @@
+{
+  "id": "approvals/decide@1",
+  "description": "Takes one person's answer to a question ({{ADAPTER}} adapter). The person is known by the secret of their link (`token`), by their address on a channel whose message was verified (`via` and `address`: a Slack, Telegram or WhatsApp button), or by who is signed in (`subject`). The first answer settles the question; the same person sending the same answer again gets it back with replayed: true. Send the signal `event` to `run` after it, as workflows/approvals/answer@1 does.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 100
+      },
+      "token": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 200
+      },
+      "via": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "enum": [
+          "slack",
+          "telegram",
+          "whatsapp",
+          null
+        ]
+      },
+      "address": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 320
+      },
+      "subject": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 200
+      },
+      "decision": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "enum": [
+          "approve",
+          "refuse",
+          null
+        ]
+      },
+      "text": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 20000
+      },
+      "fields": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "description": "A form's values, by field name or by f_<name> (as the page sends them); other keys are ignored."
+      },
+      "comment": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 5000
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "run": {
+        "type": "string"
+      },
+      "event": {
+        "type": "string"
+      },
+      "outcome": {
+        "type": "string",
+        "enum": [
+          "approved",
+          "refused",
+          "answered"
+        ]
+      },
+      "replayed": {
+        "type": "boolean"
+      },
+      "title": {
+        "type": "string"
+      },
+      "by": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "required": [
+      "id",
+      "run",
+      "event",
+      "outcome",
+      "replayed",
+      "title",
+      "by"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "invalid_input",
+    "invalid_link",
+    "not_approver",
+    "already_answered",
+    "approval_closed"
+  ],
+  "errorMeanings": {
+    "invalid_input": "Not exactly one of token, address and subject, or an answer that does not fit the question (details.field names a form's field).",
+    "invalid_link": "No such question, or not the secret of one of its links.",
+    "not_approver": "This person may not answer this question. The try is kept in the trail.",
+    "already_answered": "Somebody answered first; details has the outcome and who.",
+    "approval_closed": "The time is over, the question was handed to other people, or the run that asked ended."
+  },
+  "keepsWrites": [
+    "not_approver"
+  ],
+  "effects": [
+    "db"
+  ],
+  "uses": {
+    "modules": [
+      "approvals/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "db/write@1",
+      "auth/magic-link-verify@1",
+      "validate/schema@1",
+      "node search: approval"
+    ],
+    "why": "Checks who answers in three ways, checks the answer against the question's own form, and settles the question once with its line in the trail; two clicks are one answer."
+  },
+  "properties": [
+    {
+      "name": "the answer given is the outcome",
+      "when": "input.decision != null",
+      "holds": "output.outcome == \"answered\" || (input.decision == \"approve\") == (output.outcome == \"approved\")"
+    }
+  ]
+}

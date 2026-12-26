@@ -90,6 +90,7 @@ fn ping_workflow() -> Workflow {
         })],
         result: None,
         response: None,
+        timeout: None,
     }
 }
 

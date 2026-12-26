@@ -41,17 +41,23 @@ export interface Request<Body> {
   rawBase64: string;
 }
 export interface Auth { subject: string; roles: string[]; scopes: string[] }
-export interface Signal<T> { payload: T; at: number }
+export interface Signal<T> { payload: T; at: number; timedOut: boolean }
 export interface Flow<Body> {
   request: Request<Body>;
   auth: Auth;
   step<I, O>(node: Node<I, O>, input: I, options?: { undo?: (output: O) => unknown; retries?: number }): Promise<O>;
-  waitFor<T = any>(event: string, options?: { timeout?: string }): Promise<Signal<T>>;
+  waitFor<T = any>(event: string, options?: { timeout?: string; onTimeout?: "fail" | "continue" }): Promise<Signal<T>>;
   sleep(duration: string): Promise<void>;
   fail(code: string): never;
 }
 export declare function workflow<Body = any>(
-  options: { id?: string; name?: string; trigger?: Trigger },
+  options: {
+    id?: string;
+    name?: string;
+    /** How long a whole run may take: "10m", or { running: "10m" } to leave its waits out. */
+    timeout?: string | { total?: string; running?: string };
+    trigger?: Trigger;
+  },
   run: (flow: Flow<Body>) => Promise<unknown>,
 ): unknown;
 export declare const http: {

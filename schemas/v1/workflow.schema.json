@@ -1331,7 +1331,7 @@
           "description": "What the run waits for: a duration (for), a time (until) or a signal (event).",
           "properties": {
             "event": {
-              "description": "A signal's name: the run waits until run/signal@1 or POST /__blok/api/runs/:id/signals/:name sends it, and reads it as ${<wait name>.payload}.",
+              "description": "A signal's name: the run waits until run/signal@1 or POST /__blok/api/runs/:id/signals/:name sends it, and reads it as ${<wait name>.payload}. A ${} template.",
               "type": "string"
             },
             "for": {
@@ -1339,9 +1339,16 @@
               "pattern": "^\\s*[0-9]+\\s*(ms|s|m|h|d)\\s*$",
               "type": "string"
             },
+            "onTimeout": {
+              "default": "fail",
+              "description": "When the timeout passes with no signal: fail ends the run with wait_timeout; continue goes on, with ${<wait name>.timedOut} true and a null payload.",
+              "enum": [
+                "fail",
+                "continue"
+              ]
+            },
             "timeout": {
-              "description": "How long an event wait waits before it fails with wait_timeout.",
-              "pattern": "^\\s*[0-9]+\\s*(ms|s|m|h|d)\\s*$",
+              "description": "How long an event wait waits (3d, 15m; a ${} template) before onTimeout says what happens.",
               "type": "string"
             },
             "until": {
@@ -1384,6 +1391,30 @@
     "steps": {
       "$ref": "#/$defs/entries",
       "description": "What runs, in order: steps, conditions, parallel groups, fails, waits and transactions."
+    },
+    "timeout": {
+      "anyOf": [
+        {
+          "description": "\"10m\" counts everything since the run was made, waits included; \"none\" goes without the project's default.",
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The two counts, either or both.",
+          "properties": {
+            "running": {
+              "description": "Without the time spent in wait entries or in line for the run's key (\"10m\").",
+              "type": "string"
+            },
+            "total": {
+              "description": "Since the run was made, waits included (\"1d\").",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        }
+      ],
+      "description": "How long a whole run may take. Past it the run starts no more steps, undoes the finished ones, stops the runs it started and fails with run_timeout (504 on an http route). Wins over blok.json defaults.timeout. A workflow called as a step runs in its caller's time, so its own is not read there."
     },
     "trigger": {
       "$ref": "#/$defs/trigger"

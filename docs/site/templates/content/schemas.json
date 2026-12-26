@@ -274,9 +274,117 @@
           "description": "Calls all replicas together may make with a connection, by the name steps bind it with: { \"asaas\": { \"limit\": 25000, \"per\": \"12h\" } }. A call over it is not made: the step fails with the retryable rate_limited (503 over http).",
           "type": "object"
         },
+        "connections": {
+          "additionalProperties": false,
+          "description": "Where serve and dev read the app's connections (CLOUD-21, ADR 0055).",
+          "properties": {
+            "accounts": {
+              "additionalProperties": {
+                "additionalProperties": false,
+                "description": "One account. Nothing here is secret: the OAuth client's id and secret are in the connection client names.",
+                "properties": {
+                  "authorizeParams": {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "description": "More parameters of the sign-in address, such as access_type: offline.",
+                    "type": "object"
+                  },
+                  "authorizeUrl": {
+                    "description": "Where the person signs in, for authorization_code. {field} or {field:default} reads the client connection (https://login.microsoftonline.com/{tenant:common}/oauth2/v2.0/authorize).",
+                    "type": "string"
+                  },
+                  "client": {
+                    "description": "The connection with the OAuth client: clientId and clientSecret, or, for jwt_bearer, serviceAccount (the text of Google's JSON key file) or clientEmail and privateKey, and subject for the user it acts for.",
+                    "type": "string"
+                  },
+                  "clientAuth": {
+                    "description": "Where the client's id and secret go in a token request: the form (default) or Authorization: Basic.",
+                    "enum": [
+                      "body",
+                      "basic"
+                    ]
+                  },
+                  "expiresIn": {
+                    "description": "Seconds a token lasts, when the provider's answer does not say.",
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "fields": {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "description": "The connection's fields, each a path in the token answer (access_token, instance_url, authed_user.access_token) or, as callback.<name>, a parameter the provider sent back with the person (callback.realmId). { \"accessToken\": \"access_token\" } when unset.",
+                    "type": "object"
+                  },
+                  "grant": {
+                    "description": "How the first token is obtained: authorization_code (default), a person signs in and consents; client_credentials, the app's own id and secret; jwt_bearer, a signed assertion (a Google service account).",
+                    "enum": [
+                      "authorization_code",
+                      "client_credentials",
+                      "jwt_bearer"
+                    ]
+                  },
+                  "pkce": {
+                    "description": "Whether the sign-in uses PKCE S256 (default true).",
+                    "type": "boolean"
+                  },
+                  "scopeSeparator": {
+                    "description": "Between scopes: a space when unset, a comma for Slack and Shopify.",
+                    "type": "string"
+                  },
+                  "scopes": {
+                    "description": "What the account lets the app do.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "tokenParams": {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "description": "More parameters of every token request, such as audience.",
+                    "type": "object"
+                  },
+                  "tokenUrl": {
+                    "description": "Where tokens are asked for; takes {field} as authorizeUrl does.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "client",
+                  "tokenUrl"
+                ],
+                "type": "object"
+              },
+              "description": "Connections whose access token BLOK gets and renews by OAuth 2.0 (BLOK-414), by name: a node reads them like any other. Kept sealed in the project database under BLOK_SECRETS_KEY, with any store. blokctl connection connect <name> --connector <catalog connector> writes one.",
+              "type": "object"
+            },
+            "cacheSeconds": {
+              "description": "How long a resolved connection is reused before the store is asked again (default 60; 0 asks on every step). A rotation reaches running replicas within it.",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "readLogDays": {
+              "description": "How many days the db store keeps its read log (default 90).",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "store": {
+              "description": "env (default): BLOK_CONNECTIONS_JSON, BLOK_CONN_* and .blok/connections.secret.json, read once at boot; db: versioned connections in the app's own database, sealed under BLOK_SECRETS_KEY, resolved per step through a cache and logged (blokctl connection rotate|versions|destroy|audit); cloud: fetched from BLOK Cloud (BLOK_CONNECTIONS_URL, BLOK_CONNECTIONS_TOKEN), the rest still from env.",
+              "enum": [
+                "env",
+                "db",
+                "cloud"
+              ]
+            }
+          },
+          "type": "object"
+        },
         "defaults": {
           "additionalProperties": false,
-          "description": "Project-wide defaults for every http workflow.",
+          "description": "Project-wide defaults for the workflows.",
           "properties": {
             "cors": {
               "description": "cors by route prefix; the longest prefix wins, and a route's own cors wins over it.",
@@ -413,6 +521,30 @@
                 }
               },
               "type": "object"
+            },
+            "timeout": {
+              "anyOf": [
+                {
+                  "description": "\"10m\" counts everything since the run was made, waits included; \"none\" goes without the project's default.",
+                  "type": "string"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "The two counts, either or both.",
+                  "properties": {
+                    "running": {
+                      "description": "Without the time spent in wait entries or in line for the run's key (\"10m\").",
+                      "type": "string"
+                    },
+                    "total": {
+                      "description": "Since the run was made, waits included (\"1d\").",
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "description": "How long a whole run of any workflow may take, unless the workflow has its own timeout (\"none\" for no limit). { \"running\": \"10m\" } leaves the waits out."
             }
           },
           "type": "object"
@@ -3719,7 +3851,7 @@
               "description": "What the run waits for: a duration (for), a time (until) or a signal (event).",
               "properties": {
                 "event": {
-                  "description": "A signal's name: the run waits until run/signal@1 or POST /__blok/api/runs/:id/signals/:name sends it, and reads it as ${<wait name>.payload}.",
+                  "description": "A signal's name: the run waits until run/signal@1 or POST /__blok/api/runs/:id/signals/:name sends it, and reads it as ${<wait name>.payload}. A ${} template.",
                   "type": "string"
                 },
                 "for": {
@@ -3727,9 +3859,16 @@
                   "pattern": "^\\s*[0-9]+\\s*(ms|s|m|h|d)\\s*$",
                   "type": "string"
                 },
+                "onTimeout": {
+                  "default": "fail",
+                  "description": "When the timeout passes with no signal: fail ends the run with wait_timeout; continue goes on, with ${<wait name>.timedOut} true and a null payload.",
+                  "enum": [
+                    "fail",
+                    "continue"
+                  ]
+                },
                 "timeout": {
-                  "description": "How long an event wait waits before it fails with wait_timeout.",
-                  "pattern": "^\\s*[0-9]+\\s*(ms|s|m|h|d)\\s*$",
+                  "description": "How long an event wait waits (3d, 15m; a ${} template) before onTimeout says what happens.",
                   "type": "string"
                 },
                 "until": {
@@ -3772,6 +3911,30 @@
         "steps": {
           "$ref": "#/$defs/entries",
           "description": "What runs, in order: steps, conditions, parallel groups, fails, waits and transactions."
+        },
+        "timeout": {
+          "anyOf": [
+            {
+              "description": "\"10m\" counts everything since the run was made, waits included; \"none\" goes without the project's default.",
+              "type": "string"
+            },
+            {
+              "additionalProperties": false,
+              "description": "The two counts, either or both.",
+              "properties": {
+                "running": {
+                  "description": "Without the time spent in wait entries or in line for the run's key (\"10m\").",
+                  "type": "string"
+                },
+                "total": {
+                  "description": "Since the run was made, waits included (\"1d\").",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            }
+          ],
+          "description": "How long a whole run may take. Past it the run starts no more steps, undoes the finished ones, stops the runs it started and fails with run_timeout (504 on an http route). Wins over blok.json defaults.timeout. A workflow called as a step runs in its caller's time, so its own is not read there."
         },
         "trigger": {
           "$ref": "#/$defs/trigger"

@@ -1,0 +1,76 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "approvals/deliver-email",
+  "description": "Tells one person by e-mail that their answer is needed (a job of the queue approvals-email, from workflows/approvals/ask@1), through @blok/mail, with a link to the page of the question. Set BLOK_PUBLIC_APP_URL to the app's address. A mail that cannot be sent is kept in the trail as send_failed.",
+  "version": "1.0.0",
+  "trigger": {
+    "queue": {
+      "name": "approvals-email",
+      "deadLetter": true,
+      "concurrency": 4
+    }
+  },
+  "steps": [
+    {
+      "name": "link",
+      "node": "url/build@1",
+      "inputs": {
+        "base": "${env.BLOK_PUBLIC_APP_URL}/approvals/${request.body.id}",
+        "query": {
+          "token": "${request.body.token}"
+        }
+      }
+    },
+    {
+      "name": "html",
+      "node": "render/template@1",
+      "inputs": {
+        "template": "approvals/email.html",
+        "data": {
+          "name": "${request.body.name}",
+          "title": "${request.body.title}",
+          "details": "${request.body.details}",
+          "requestedBy": "${request.body.requestedBy}",
+          "until": "${request.body.until}",
+          "link": "${link.url}"
+        }
+      }
+    },
+    {
+      "name": "sent",
+      "node": "mail/send-template@2",
+      "inputs": {
+        "to": "${request.body.to}",
+        "template": "approvals/ask",
+        "subject": "${request.body.title}",
+        "html": "${html.text}"
+      },
+      "onError": [
+        {
+          "name": "failed",
+          "node": "approvals/record@1",
+          "inputs": {
+            "id": "${request.body.id}",
+            "kind": "send_failed",
+            "who": "${request.body.approverId}",
+            "via": "email",
+            "detail": "${error.message}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "recorded",
+      "node": "approvals/record@1",
+      "inputs": {
+        "id": "${request.body.id}",
+        "kind": "${request.body.kind}",
+        "who": "${request.body.approverId}",
+        "via": "email"
+      }
+    }
+  ],
+  "result": {
+    "messageId": "${sent.messageId}"
+  }
+}

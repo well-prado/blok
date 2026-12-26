@@ -27,8 +27,51 @@ pub trait NodeHandler: Send + Sync {
 }
 
 /// Port for resolving managed external connection credentials (`S10`) outside `process.env`.
+///
+/// `resolve_connection` answers from what the store holds now (the `env` store: values read once
+/// at boot). A store that resolves per call (`db`, `cloud`; CLOUD-21) overrides
+/// `resolve_for_step`, which the connection layer calls when a step starts, so it can read
+/// through its cache, log the read against the step, and fail with a retryable error when the
+/// store is out of reach.
+#[async_trait]
 pub trait SecretStore: Send + Sync {
     fn resolve_connection(&self, name: &str) -> Option<BTreeMap<String, String>>;
+
+    /// The connection `name` for the step `reader` is about to start.
+    async fn resolve_for_step(
+        &self,
+        name: &str,
+        reader: &SecretReader,
+    ) -> Result<Option<BTreeMap<String, String>>, BlokError> {
+        let _ = reader;
+        Ok(self.resolve_connection(name))
+    }
+
+    /// A step that got `name` failed with `unauthorized`: the service refused what the store
+    /// gave. A store that can renew it does so for the next step (BLOK-414).
+    async fn refused(&self, name: &str, reader: &SecretReader) {
+        let _ = (name, reader);
+    }
+}
+
+/// Who resolves a connection: the run and step (`ctx.stepKey`) about to start, and its node.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SecretReader {
+    pub run_id: Option<String>,
+    pub step: Option<String>,
+    pub node: String,
+}
+
+impl SecretReader {
+    /// `<run id>:<step>` as the read log and `X-Blok-Reader` name it; `node:<id>` outside a run.
+    pub fn label(&self) -> String {
+        match (&self.run_id, &self.step) {
+            (Some(run), Some(step)) => format!("{run}:{step}"),
+            (Some(run), None) => run.clone(),
+            (None, Some(step)) => format!("-:{step}"),
+            (None, None) => format!("node:{}", self.node),
+        }
+    }
 }
 
 /// Simple in-memory `SecretStore` (fed from `.blok/connections.secret.json` at boot or in tests).
@@ -66,6 +109,14 @@ impl MemorySecretStore {
             .cloned()
             .unwrap_or_else(|| name.to_owned());
         self.entries.entry(name).or_default().extend(fields);
+    }
+
+    /// Each connection it holds with the names of its fields, never a value.
+    pub fn field_names(&self) -> BTreeMap<String, Vec<String>> {
+        self.entries
+            .iter()
+            .map(|(name, fields)| (name.clone(), fields.keys().cloned().collect()))
+            .collect()
     }
 
     /// The connection names it holds.
@@ -111,6 +162,8 @@ pub enum RunStatus {
     Stuck,
     /// A `stuck` or `failed` run a person gave up on, with their reason (CLOUD-35).
     Abandoned,
+    /// Stopped by a person or another run before it ended, its finished steps undone (BLOK-416).
+    Cancelled,
 }
 
 impl RunStatus {
@@ -125,6 +178,7 @@ impl RunStatus {
             Self::Unwinding => "unwinding",
             Self::Stuck => "stuck",
             Self::Abandoned => "abandoned",
+            Self::Cancelled => "cancelled",
         }
     }
 
@@ -139,6 +193,7 @@ impl RunStatus {
             "unwinding" => Some(Self::Unwinding),
             "stuck" => Some(Self::Stuck),
             "abandoned" => Some(Self::Abandoned),
+            "cancelled" => Some(Self::Cancelled),
             _ => None,
         }
     }
@@ -150,6 +205,19 @@ impl RunStatus {
             self,
             Self::Running | Self::Waiting | Self::Queued | Self::Unwinding
         )
+    }
+
+    /// Whether a queue job whose run ended so goes to the dead letters: not when somebody stopped
+    /// the run.
+    #[must_use]
+    pub const fn fails_job(self) -> bool {
+        !self.is_open() && !matches!(self, Self::Completed | Self::Cancelled)
+    }
+
+    /// Whether nothing is left to do, by the run or a person: a `stuck` run still needs one.
+    #[must_use]
+    pub const fn has_ended(self) -> bool {
+        !self.is_open() && !matches!(self, Self::Stuck)
     }
 }
 
@@ -178,13 +246,45 @@ pub struct RunRecord {
     /// The run whose `run/start@1` step started this one (CLOUD-33): its end signals that run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_run_id: Option<String>,
+    /// The run this one runs again, with its input (BLOK-417).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_of: Option<RetryOf>,
     /// Who gave the run up and why, once it is `abandoned` (CLOUD-35).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub abandoned: Option<RunAbandon>,
+    /// Who asked to stop the run and why (BLOK-416): set as soon as it was asked, so a run that
+    /// is not `cancelled` yet is still stopping, or ended by itself first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel: Option<RunCancel>,
+    /// How long it was suspended by its waits, or in line for its key (BLOK-421).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub waited_ms: u64,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
     #[serde(flatten)]
     pub lease: RunLease,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference
+const fn is_zero(ms: &u64) -> bool {
+    *ms == 0
+}
+
+impl RunRecord {
+    /// Whether its key is the app's own (`run/start@1`), and not a request's `Idempotency-Key`.
+    #[must_use]
+    pub const fn holds_business_key(&self) -> bool {
+        self.run_key.is_some() && (self.parent_run_id.is_some() || self.retry_of.is_some())
+    }
+}
+
+/// The run another one runs again, and who asked (BLOK-417).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetryOf {
+    pub run_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
 }
 
 /// A person's giving up on a run (CLOUD-35).
@@ -196,6 +296,54 @@ pub struct RunAbandon {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
     pub at_ms: u64,
+}
+
+/// A request to stop a run (BLOK-416).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunCancel {
+    pub reason: String,
+    /// The principal's subject, or the run and step of the `run/cancel@1` that asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    pub at_ms: u64,
+    /// Whether the steps that finished are undone.
+    pub undo: bool,
+}
+
+/// A run `cancel_run` reached, as it stands after the request: `unwinding` when a claim ends it,
+/// `running` when its holder does. The run named comes back in any status, reached or not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CancelledRun {
+    pub run_id: String,
+    pub status: RunStatus,
+    /// Whether somebody asked to stop it, now or before.
+    pub asked: bool,
+}
+
+impl CancelledRun {
+    /// Whether the run is `cancelled` or on its way there: not one that ended by itself or that
+    /// already undoes a failure.
+    #[must_use]
+    pub const fn stops(&self) -> bool {
+        self.asked && (self.status.is_open() || matches!(self.status, RunStatus::Cancelled))
+    }
+
+    /// The error for a request to stop a run that ended, or already undoes a failure.
+    #[must_use]
+    pub fn not_going(&self) -> BlokError {
+        BlokError::new(
+            "run_already_finished",
+            format!(
+                "Run \"{}\" is {}: only a run still going forward can be cancelled.",
+                self.run_id,
+                self.status.as_str()
+            ),
+            "run/cancel@1",
+            blok_domain::ErrorCategory::Conflict,
+        )
+        .with_http_status(409)
+    }
 }
 
 /// Who runs a run and until when (ADR 0022): a run is its own queue entry. A worker claims it
@@ -309,6 +457,22 @@ impl SignalTarget {
             Self::Run(id) => &run.run_id == id,
             Self::Key(key) => run.run_key.as_ref() == Some(key),
         }
+    }
+
+    /// The error for a request to stop a run that is not there.
+    pub fn not_cancellable(&self) -> BlokError {
+        let message = match self {
+            Self::Run(id) => format!("There is no durable run \"{id}\" to cancel."),
+            Self::Key(key) => format!("No unfinished run holds the key \"{key}\"."),
+        };
+        let node = "run/cancel@1";
+        BlokError::new(
+            CODE_RUN_NOT_FOUND,
+            message,
+            node,
+            blok_domain::ErrorCategory::NotFound,
+        )
+        .with_http_status(404)
     }
 
     /// The error for a signal no unfinished run takes.
@@ -670,6 +834,32 @@ pub trait RunJournal: Send + Sync {
     }
     /// Gives up on a `stuck` or `failed` run (CLOUD-35); `false` when the run is not one.
     async fn abandon_run(&self, _run_id: &str, _abandon: &RunAbandon) -> Result<bool, BlokError> {
+        Ok(false)
+    }
+    /// Stops a run and every unfinished run it started, at any depth (BLOK-416), in one atomic
+    /// write; the run comes first in the answer, then the ones the request reached now. A run
+    /// nobody executes becomes `unwinding` with the error `run_cancelled` and due now, its
+    /// generation moved on. A run under way keeps its holder, whose
+    /// next `started` event is refused with `run_cancelled`, and whose suspension or release
+    /// leaves the run `unwinding` and due. A run that ended, or was asked to stop before, stays as
+    /// it is. By key: the unfinished run that holds it, else the first in line for it.
+    /// With `once`, `cancel.by` names one request: by key it answers the run it stopped before,
+    /// never the next one to hold the key.
+    async fn cancel_run(
+        &self,
+        target: &SignalTarget,
+        _cancel: &RunCancel,
+        _once: bool,
+    ) -> Result<Vec<CancelledRun>, BlokError> {
+        Err(target.not_cancellable())
+    }
+    /// Asks the runs a run started, at any depth, to stop as `cancel_run` does, and not the run
+    /// itself: it went past its `timeout` (BLOK-421).
+    async fn cancel_children(&self, _run_id: &str, _cancel: &RunCancel) -> Result<(), BlokError> {
+        Ok(())
+    }
+    /// Whether the run `fence` holds was asked to stop.
+    async fn cancel_asked(&self, _fence: &Fence) -> Result<bool, BlokError> {
         Ok(false)
     }
     /// Records that step `step_key` is due by `due_at_ms` (CLOUD-34), unless it already is: a

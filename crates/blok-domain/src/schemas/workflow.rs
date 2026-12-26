@@ -35,7 +35,8 @@ fn workflow_properties() -> Value {
         "trigger": { "$ref": "#/$defs/trigger" },
         "steps": { "$ref": "#/$defs/entries", "description": "What runs, in order: steps, conditions, parallel groups, fails, waits and transactions." },
         "result": { "description": "What the run answers (the http body, the MCP result, a sub-workflow step's output): any JSON, its strings ${} templates. An http route may answer { \"$http\": { \"status\": 204 } } for no body, or { \"$http\": { \"rawText\": \"..\", \"headers\": { \"Content-Type\": \"text/plain\" } } } for a text (rawBase64 for bytes, body for JSON). Without a result the run answers the last step's output." },
-        "response": { "$ref": "#/$defs/response" }
+        "response": { "$ref": "#/$defs/response" },
+        "timeout": super::workflow_parts::run_timeout("How long a whole run may take. Past it the run starts no more steps, undoes the finished ones, stops the runs it started and fails with run_timeout (504 on an http route). Wins over blok.json defaults.timeout. A workflow called as a step runs in its caller's time, so its own is not read there.")
     })
 }
 
@@ -154,8 +155,9 @@ fn wait() -> Value {
         json!({
             "for": duration("How long to wait (500ms, 30s, 5m, 2h, 1d)."),
             "until": string("An RFC 3339 time (a ${} template) to wait until."),
-            "event": string("A signal's name: the run waits until run/signal@1 or POST /__blok/api/runs/:id/signals/:name sends it, and reads it as ${<wait name>.payload}."),
-            "timeout": duration("How long an event wait waits before it fails with wait_timeout.")
+            "event": string("A signal's name: the run waits until run/signal@1 or POST /__blok/api/runs/:id/signals/:name sends it, and reads it as ${<wait name>.payload}. A ${} template."),
+            "timeout": string("How long an event wait waits (3d, 15m; a ${} template) before onTimeout says what happens."),
+            "onTimeout": { "enum": ["fail", "continue"], "default": "fail", "description": "When the timeout passes with no signal: fail ends the run with wait_timeout; continue goes on, with ${<wait name>.timedOut} true and a null payload." }
         }),
         &[],
     );

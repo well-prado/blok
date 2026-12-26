@@ -37,6 +37,7 @@ const GUIDES: &[&str] = &[
     "streaming",
     "two-way-requests",
     "customer-connections",
+    "connected-accounts",
     "live-routes",
     "streamed-answers",
     "studio-api",
@@ -50,6 +51,10 @@ const GUIDES: &[&str] = &[
     "query-builders",
     "realtime",
     "socketio",
+    "stopping-runs",
+    "time-limits",
+    "running-again",
+    "approvals",
     "studio-dashboards",
 ];
 
@@ -331,6 +336,7 @@ guide_tests! {
     guide_streaming => "streaming",
     guide_two_way_requests => "two-way-requests",
     guide_customer_connections => "customer-connections",
+    guide_connected_accounts => "connected-accounts",
     guide_live_routes => "live-routes",
     guide_streamed_answers => "streamed-answers",
     guide_studio_api => "studio-api",
@@ -344,6 +350,10 @@ guide_tests! {
     guide_query_builders => "query-builders",
     guide_realtime => "realtime",
     guide_socketio => "socketio",
+    guide_stopping_runs => "stopping-runs",
+    guide_time_limits => "time-limits",
+    guide_running_again => "running-again",
+    guide_approvals => "approvals",
     guide_studio_dashboards => "studio-dashboards",
 }
 

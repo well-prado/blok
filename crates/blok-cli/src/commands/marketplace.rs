@@ -316,6 +316,8 @@ fn needed_blocks_note(
     adapter: &str,
     contracts: &std::collections::BTreeMap<String, blok_domain::NodeContract>,
 ) -> String {
+    // `queue/enqueue@1` is BLOK's own node, not `@blok/queue`'s.
+    let contracts = &crate::project::with_system_contracts(contracts);
     let mut needed = std::collections::BTreeSet::new();
     for file in template.files_for(adapter) {
         if !file.relative_path.starts_with("workflows/") {

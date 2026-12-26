@@ -455,6 +455,7 @@ async fn unified_workflow_chains_native_rust_wasi_sandbox_and_grpc_with_blob_cla
             "runtime": "${score.runtime}"
         })),
         response: None,
+        timeout: None,
     };
 
     let mut builder = EngineBuilder::new()

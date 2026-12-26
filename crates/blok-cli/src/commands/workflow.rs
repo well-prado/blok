@@ -12,7 +12,9 @@ use blok_http::openapi_document;
 use blok_store_sql::SqlStore;
 use serde_json::Value;
 
-pub(crate) use crate::commands::engine_loader::{SharedWorkers, build_project_engine};
+pub(crate) use crate::commands::engine_loader::{
+    SharedWorkers, build_project_engine, project_connections,
+};
 pub use crate::commands::engine_loader::{
     cmd_run, merge_connections_from_env, merge_connections_from_json, stray_connection_env,
 };
@@ -101,6 +103,7 @@ fn config_problems(project_dir: &Path, loaded: &crate::project::LoadedProject) -
         &contracts,
     ));
     found.extend(mcp_problems(&project, &contracts));
+    found.extend(project.connections.problems());
     let sockets = project.realtime.socketio.iter();
     found.extend(sockets.flat_map(|io| socketio_problems(io, &contracts)));
     found

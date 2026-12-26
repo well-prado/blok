@@ -44,7 +44,7 @@ pub(crate) async fn settle(store: &SqlStore, queue: &str, now_ms: u64) -> Result
         let status: Option<String> = row.try_get("status").map_err(err)?;
         match status.as_deref().and_then(RunStatus::parse_str) {
             Some(status) if status.is_open() => still += 1,
-            Some(status) if status != RunStatus::Completed => {
+            Some(status) if status.fails_job() => {
                 let error: Option<String> = row.try_get("error").map_err(err)?;
                 let error = run_error(error.as_deref()).to_string();
                 let filter = "id = $1 AND status = $2";

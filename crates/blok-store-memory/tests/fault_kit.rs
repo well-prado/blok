@@ -76,8 +76,8 @@ async fn a_saga_keeps_its_promises_under_every_fault() {
         .await
         .unwrap();
     assert_eq!((report.steps, report.undos), (3, 2), "{report:#?}");
-    // 5 plans per step, then one per undo.
-    assert_eq!(report.outcomes.len(), 17);
+    // 6 plans per step, then one per undo.
+    assert_eq!(report.outcomes.len(), 20);
     let broken: Vec<_> = report
         .outcomes
         .iter()
@@ -87,6 +87,8 @@ async fn a_saga_keeps_its_promises_under_every_fault() {
     let statuses: Vec<&str> = report.outcomes.iter().map(|o| o.status.as_str()).collect();
     assert!(statuses.contains(&"compensated"), "{statuses:?}");
     assert!(statuses.contains(&"completed"), "{statuses:?}");
+    let stopped = statuses.iter().filter(|s| **s == "cancelled").count();
+    assert_eq!(stopped, 3, "{statuses:?}");
 }
 
 /// A journal that never finds a stored step: every replay runs the steps again.

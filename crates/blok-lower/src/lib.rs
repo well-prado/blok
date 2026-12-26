@@ -123,6 +123,7 @@ pub fn file(source: &str) -> syn::Result<Vec<Workflow>> {
 struct Options {
     id: Option<String>,
     name: Option<String>,
+    timeout: Option<Value>,
     trigger: Map<String, Value>,
     http: Map<String, Value>,
 }
@@ -162,6 +163,15 @@ fn options(attr: TokenStream) -> syn::Result<Options> {
             o.trigger.insert("mcp".into(), Value::Object(mcp(&meta)?));
             return Ok(());
         }
+        if key == "timeout" {
+            // `timeout = "10m"`, or `timeout(total = "1d", running = "10m")`.
+            o.timeout = Some(if meta.input.peek(syn::token::Paren) {
+                Value::Object(literals(&meta)?)
+            } else {
+                json!(meta.value()?.parse::<LitStr>()?.value())
+            });
+            return Ok(());
+        }
         if key == "status" {
             let status: LitInt = meta.value()?.parse()?;
             o.http
@@ -179,7 +189,7 @@ fn options(attr: TokenStream) -> syn::Result<Options> {
             }
             "cron" => drop(o.trigger.insert("cron".into(), json!({ "schedule": value }))),
             "queue" => drop(o.trigger.insert("queue".into(), json!({ "name": value }))),
-            _ => return Err(meta.error("a workflow takes id, name, http, auth (required, optional or public), status, errors, idempotency(..), rate_limit(..), cron, queue or mcp(..)")),
+            _ => return Err(meta.error("a workflow takes id, name, timeout, http, auth (required, optional or public), status, errors, idempotency(..), rate_limit(..), cron, queue or mcp(..)")),
         }
         Ok(())
     });
@@ -293,6 +303,9 @@ pub fn workflow(attr: TokenStream, item: &ItemFn) -> syn::Result<Workflow> {
         json!({ "name": o.name.unwrap_or_else(|| fn_name.clone()), "steps": lowered.steps });
     if !o.trigger.is_empty() {
         ir["trigger"] = Value::Object(o.trigger);
+    }
+    if let Some(timeout) = o.timeout {
+        ir["timeout"] = timeout;
     }
     if let Some(result) = lowered.result {
         ir["result"] = result;

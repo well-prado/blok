@@ -170,13 +170,18 @@ fn lower_workflow(
     lower.params(&arrow.params)?;
     let (mut steps, result) = lower.stmts(&arrow.body.statements, true)?;
     let lines = lines::take(&mut steps);
-    let (id, title, trigger) = match options {
-        Some(options) => workflow_options(options)?,
-        None => (None, None, Map::new()),
-    };
+    let Options {
+        id,
+        title,
+        timeout,
+        trigger,
+    } = options.map_or_else(|| Ok(Options::default()), workflow_options)?;
     let mut ir = json!({ "name": title.unwrap_or_else(|| name.to_owned()), "steps": steps });
     if !trigger.is_empty() {
         ir["trigger"] = Value::Object(trigger);
+    }
+    if let Some(timeout) = timeout {
+        ir["timeout"] = timeout;
     }
     if let Some(result) = result {
         ir["result"] = result;
@@ -199,8 +204,15 @@ fn expressions<'e, 'a>(args: &'e [Argument<'a>]) -> Lowered<Vec<&'e Expression<'
         .collect()
 }
 
-/// `{ id, name, trigger }`: the workflow's id, its name and what starts it.
-type Options = (Option<String>, Option<String>, Map<String, Value>);
+/// `{ id, name, timeout, trigger }`: the workflow's id, its name, how long a run may take and what
+/// starts it.
+#[derive(Default)]
+struct Options {
+    id: Option<String>,
+    title: Option<String>,
+    timeout: Option<Value>,
+    trigger: Map<String, Value>,
+}
 
 fn workflow_options(expr: &Expression<'_>) -> Lowered<Options> {
     let Expression::ObjectExpression(object) = expr.get_inner_expression() else {
@@ -209,13 +221,24 @@ fn workflow_options(expr: &Expression<'_>) -> Lowered<Options> {
             "the options are an object: `{ trigger: http.post(\"/path\") }`",
         );
     };
-    let mut options: Options = (None, None, Map::new());
+    let mut options = Options::default();
     for (key, value) in properties(object)? {
         match key.as_str() {
-            "id" => options.0 = Some(text(value, "the id")?),
-            "name" => options.1 = Some(text(value, "the name")?),
-            "trigger" => options.2 = trigger(value)?,
-            _ => return refuse(value.span(), "a workflow takes id, name and trigger"),
+            "id" => options.id = Some(text(value, "the id")?),
+            "name" => options.title = Some(text(value, "the name")?),
+            "trigger" => options.trigger = trigger(value)?,
+            "timeout" => {
+                options.timeout = Some(match value.get_inner_expression() {
+                    Expression::ObjectExpression(_) => plain_object(value)?,
+                    _ => json!(text(value, "the timeout")?),
+                });
+            }
+            _ => {
+                return refuse(
+                    value.span(),
+                    "a workflow takes id, name, timeout and trigger",
+                );
+            }
         }
     }
     Ok(options)
@@ -696,10 +719,12 @@ impl Lower<'_> {
                 return refuse(options.span(), usage);
             };
             for (key, value) in properties(object)? {
-                if key != "timeout" {
-                    return refuse(value.span(), usage);
-                }
-                spec["timeout"] = Value::String(text(value, "the timeout")?);
+                let what = match key.as_str() {
+                    "timeout" => "the timeout",
+                    "onTimeout" => "what a timeout does (\"fail\" or \"continue\")",
+                    _ => return refuse(value.span(), usage),
+                };
+                spec[&key] = Value::String(text(value, what)?);
             }
         }
         let fallback = if kind == "event" { arg } else { String::new() };
@@ -1268,6 +1293,26 @@ mod tests {
                 let name = name.rsplit(['/', ':']).next().unwrap_or_default();
                 assert!(code.contains(name), "{at} {first}..{last}: {code}");
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_time_a_run_may_take_lowers_alike_in_both_languages() -> Result<(), String> {
+        for (rust, ts, ir) in [
+            (r#"timeout = "10m""#, r#"timeout: "10m""#, json!("10m")),
+            (
+                r#"timeout(total = "1d", running = "10m")"#,
+                r#"timeout: { total: "1d", running: "10m" }"#,
+                json!({ "total": "1d", "running": "10m" }),
+            ),
+        ] {
+            let rust = RUST.replacen("#[workflow(", &format!("#[workflow({rust}, "), 1);
+            let ts = TS.replacen("trigger:", &format!("{ts}, trigger:"), 1);
+            let mut rust = crate::file(&rust).map_err(|e| e.to_string())?.remove(0);
+            rust.resolve(ids).map_err(|e| e.to_string())?;
+            assert_eq!(rust.ir["timeout"], ir);
+            assert_eq!(lower_ts(&ts)?, rust.ir);
         }
         Ok(())
     }

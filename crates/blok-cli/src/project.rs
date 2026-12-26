@@ -166,6 +166,9 @@ pub struct ProjectDefaultsConfig {
     /// Which other sites' pages may call, by route prefix (a route's own `cors` wins).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cors: Vec<blok_domain::CorsOfPrefix>,
+    /// How long a whole run of a workflow with no `timeout` of its own may take (BLOK-421).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<blok_domain::RunTimeout>,
 }
 
 impl ProjectDefaultsConfig {
@@ -174,6 +177,7 @@ impl ProjectDefaultsConfig {
             && self.response.is_empty()
             && self.error_body.is_empty()
             && self.cors.is_empty()
+            && self.timeout.is_none()
     }
 }
 
@@ -296,6 +300,10 @@ pub struct BlokProjectConfig {
     /// rooms that reach every replica (BLOK-137) and who may use them (BLOK-233).
     #[serde(default, skip_serializing_if = "ProjectRealtimeConfig::is_empty")]
     pub realtime: ProjectRealtimeConfig,
+    /// `"connections": { "store": "env" | "db" | "cloud", "cacheSeconds": 60 }`: where `serve`
+    /// and `dev` read connections from (CLOUD-21, ADR 0055).
+    #[serde(default, skip_serializing_if = "ProjectConnectionsConfig::is_empty")]
+    pub connections: ProjectConnectionsConfig,
     /// Who may use a route, by name (ADR 0060); a route picks one in `auth.access`. With any rule,
     /// a route that names none does not load.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -304,6 +312,51 @@ pub struct BlokProjectConfig {
     /// written; `commands::edge::config::ProjectEdge` reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edge: Option<serde_json::Value>,
+}
+
+/// `"connections"` in blok.json: the connection store (CLOUD-21).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectConnectionsConfig {
+    /// `env` (unset): read once at boot; `db`: the app's database; `cloud`: BLOK Cloud.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store: Option<ConnectionStoreKind>,
+    /// How long a resolved connection is reused before the store is asked again (default 60).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_seconds: Option<u64>,
+    /// How many days the `db` store keeps its read log (default 90).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_log_days: Option<u64>,
+    /// Connections whose token BLOK gets and renews by OAuth, by name (BLOK-414).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub accounts: BTreeMap<String, crate::connection_store::accounts::AccountConfig>,
+}
+
+impl ProjectConnectionsConfig {
+    /// Whether anything of it is kept in the project's database.
+    pub fn uses_db(&self) -> bool {
+        self.store == Some(ConnectionStoreKind::Db) || !self.accounts.is_empty()
+    }
+
+    /// What is wrong with its accounts.
+    pub fn problems(&self) -> Vec<String> {
+        let accounts = self.accounts.iter();
+        accounts.flat_map(|(name, a)| a.problems(name)).collect()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Where connections live.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ConnectionStoreKind {
+    #[default]
+    Env,
+    Db,
+    Cloud,
 }
 
 /// One entry of `blok.json` `services`.
@@ -999,6 +1052,9 @@ impl WorkflowReader {
 
     /// blok.json `defaults` (http errors, response headers) and the Inertia shared props.
     fn apply_defaults(&self, wf: &mut Workflow) {
+        if wf.timeout.is_none() {
+            wf.timeout.clone_from(&self.defaults.timeout);
+        }
         if let Some(http) = wf.trigger.as_mut().and_then(|t| t.http.as_mut()) {
             for (code, status) in &self.defaults.http_errors {
                 http.errors.entry(code.clone()).or_insert(*status);
@@ -1676,6 +1732,36 @@ mod tests {
         assert_eq!(shape.codes["not_found"].status, Some(410));
         let cors = http.cors.as_ref().unwrap();
         assert_eq!((cors.origins[0].as_str(), cors.max_age), ("*", Some(5)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_default_timeout_reaches_the_workflows_that_say_nothing() {
+        let dir = std::env::temp_dir().join(format!("blok-default-timeout-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("workflows")).unwrap();
+        let config = r#"{"name":"demo","version":"0.1.0","defaults":{"timeout":{"running":"5m"}}}"#;
+        std::fs::write(dir.join("blok.json"), config).unwrap();
+        for (name, own) in [
+            ("bare", ""),
+            ("own", r#","timeout":"1h""#),
+            ("without", r#","timeout":"none""#),
+        ] {
+            let wf = format!(r#"{{"name":"{name}","version":"1.0.0","steps":[]{own}}}"#);
+            std::fs::write(dir.join(format!("workflows/{name}.json")), wf).unwrap();
+        }
+        let loaded = load_project_units(&dir).unwrap();
+        let limits = |name: &str| {
+            let (_, wf) = loaded
+                .workflows
+                .iter()
+                .find(|(_, wf)| wf.name == name)
+                .unwrap();
+            let found = wf.timeout.as_ref().unwrap().limits().unwrap();
+            (found.total, found.running)
+        };
+        assert_eq!(limits("bare"), (None, Some(300_000)));
+        assert_eq!(limits("own"), (Some(3_600_000), None));
+        assert_eq!(limits("without"), (None, None));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

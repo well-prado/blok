@@ -31,9 +31,14 @@ the others can be read in any order.
 | [The Studio API](studio-api.md) | `/__blok/api/v1`: one run on its own workflow, each step with its state and output, for a screen or a script of yours. |
 | [Answers that arrive in pieces](streamed-answers.md) | `stream` on an http trigger: a node sends its text while it still writes it, with `ctx.write`. |
 | [Background work that starts at once](channel-triggers.md) | `channel` trigger: a workflow that runs a few milliseconds after a commit tells its channel. |
+| [Stopping a run](stopping-runs.md) | `run/cancel@1`, `blokctl cancel` and the API: a run stops, undoes its steps and ends `cancelled`. |
+| [Time limits](time-limits.md) | `timeout` on a workflow: how long a whole run may take, with or without its waits, and what happens then. |
+| [Asking a person](approvals.md) | `@blok/approvals`: a step that waits for somebody to approve, write or fill a form, with a time limit. |
+| [Running a run again](running-again.md) | `rerun`: the same input on the fixed workflow, one run or all that failed with an error. |
 | [Socket.IO clients](socketio.md) | `realtime.socketio`: a node lets a Socket.IO client in, others answer its events, channels reach it as events. |
 | [Long and binary bodies](streaming.md) | `lines` on an http trigger: an NDJSON body of any length, taken while it arrives; `${request.rawBase64}`. |
 | [Requests that talk both ways](two-way-requests.md) | `frames` on an http trigger: a client that keeps its request open and waits for the answer to each message. |
+| [Connected accounts](connected-accounts.md) | Gmail, Outlook, HubSpot and others by OAuth: sign in once, BLOK renews the token. |
 | [A connection for each customer](customer-connections.md) | `sealed`: customers connect their own Slack, Stripe or Google, and each call gets the right token. |
 | [Edge](edge.md) | HTTPS in front of your apps: `blok.json` `"edge"`, `blokctl edge`, certificates, ACME, upgrades without downtime. |
 | [OpenID Connect provider](oidc-provider.md) | One sign-in for all your apps: `@blok/auth --with provider` and `--with oidc`. |

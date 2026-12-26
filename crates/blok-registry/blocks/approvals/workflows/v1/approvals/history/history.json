@@ -1,0 +1,62 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "approvals/history",
+  "description": "Exports the trail as CSV, oldest first: who was asked, who answered, when, through what, and who tried without the right to ({{ADAPTER}}). `?approval=<id>` for one question, `?since=<RFC 3339>` for the newer lines; at most 10,000 lines.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "GET",
+      "path": "/approvals/history",
+      "auth": {
+        "mode": "required",
+        "roles": [
+          "admin"
+        ]
+      },
+      "errors": {
+        "invalid_input": 422,
+        "too_large": 413
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "found",
+      "node": "db/query@1",
+      "inputs": {
+        "query": "approvals/history",
+        "params": {
+          "approval": "${request.query.approval}",
+          "since": "${request.query.since}"
+        }
+      }
+    },
+    {
+      "name": "csv",
+      "node": "csv/write@1",
+      "inputs": {
+        "rows": "${found.rows}",
+        "columns": [
+          "at",
+          "approval_id",
+          "title",
+          "requested_by",
+          "kind",
+          "who",
+          "via",
+          "detail",
+          "outcome"
+        ]
+      }
+    }
+  ],
+  "result": {
+    "$http": {
+      "rawText": "${csv.text}",
+      "headers": {
+        "Content-Type": "text/csv; charset=utf-8",
+        "Content-Disposition": "attachment; filename=\"approvals.csv\""
+      }
+    }
+  }
+}

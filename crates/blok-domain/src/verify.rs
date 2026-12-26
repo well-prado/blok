@@ -19,7 +19,8 @@
 //!   and `rateLimit`, or by an `mcp` trigger that is not `idempotent` (ADR 0028); or such a
 //!   route, or one that requires an `Idempotency-Key`, has a number in its body that an empty
 //!   form input leaves out or makes null, while it takes forms.
-//! - `wait-forever`: a `wait` for an event without `timeout`: that path may never end.
+//! - `wait-forever`: a `wait` for an event without `timeout`, in a workflow whose own `timeout`
+//!   does not count its waits: that path may never end.
 //! - `blocked-stream`: a `stream` trigger without `maxAttempts`: a record that always fails holds
 //!   every record after it in its partition, for good.
 //! - `unreachable`: entries after a `fail` with no `if` never run.
@@ -31,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use crate::contract::NodeContract;
-use crate::ir::{Branch, Entry, HttpTrigger, Step, Workflow};
+use crate::ir::{Branch, Entry, HttpTrigger, OnTimeout, Step, WaitEntry, Workflow};
 use crate::schema::{JsonSchema, SchemaType};
 
 pub const RULE_NO_UNDO: &str = "no-undo";
@@ -67,6 +68,12 @@ pub struct Finding {
     pub message: String,
 }
 
+/// Whether the wait can end its run: an event that does not come before the timeout.
+fn fails_late(wait: &WaitEntry) -> bool {
+    let spec = &wait.wait;
+    spec.event.is_some() && spec.timeout.is_some() && spec.on_timeout == OnTimeout::Fail
+}
+
 impl std::fmt::Display for Finding {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
@@ -98,6 +105,7 @@ pub fn verify_workflows(
         let mut walker = Walker {
             workflow: id,
             units: &units,
+            ends: ends_by_itself(workflow),
             findings: Vec::new(),
             seen: BTreeSet::new(),
             later: BTreeMap::new(),
@@ -111,6 +119,12 @@ pub fn verify_workflows(
     findings.sort();
     findings.dedup();
     findings
+}
+
+/// The workflow's own `timeout` counts its waits, so none of them lasts for good.
+fn ends_by_itself(workflow: &Workflow) -> bool {
+    let limits = workflow.timeout.as_ref().map(crate::RunTimeout::limits);
+    limits.is_some_and(|limits| limits.is_ok_and(|limits| limits.total.is_some()))
 }
 
 /// A stream consumer that never gives up on a record (BLOK-251).
@@ -184,7 +198,7 @@ impl<'a> Units<'a> {
                     }
                 }
                 Entry::Fail(fail) => into.errors.push(fail.fail.clone()),
-                Entry::Wait(wait) if wait.wait.event.is_some() && wait.wait.timeout.is_some() => {
+                Entry::Wait(wait) if fails_late(wait) => {
                     into.errors.push("wait_timeout".to_owned());
                 }
                 Entry::Wait(_) => {}
@@ -272,6 +286,8 @@ struct Pending {
 
 struct Walker<'a> {
     workflow: &'a str,
+    /// The workflow's own `timeout` ends its waits.
+    ends: bool,
     units: &'a Units<'a>,
     findings: Vec<Finding>,
     seen: BTreeSet<(String, String, String)>,
@@ -317,15 +333,15 @@ impl Walker<'_> {
             Entry::Wait(wait) => {
                 let name = wait.name.clone().unwrap_or_else(|| "wait".to_owned());
                 if let Some(event) = &wait.wait.event {
-                    if wait.wait.timeout.is_some() {
+                    if fails_late(wait) {
                         let at = format!("wait \"{name}\"");
                         self.fails(&pending, trail, &at, &["wait_timeout".to_owned()], None);
-                    } else {
+                    } else if wait.wait.timeout.is_none() && !self.ends {
                         self.push(
                             RULE_WAIT_FOREVER,
                             trail.show(&format!("wait \"{name}\"")),
                             format!(
-                                "waits for event \"{event}\" with no \"timeout\", so this path may never end; give the wait a timeout"
+                                "waits for event \"{event}\" with no \"timeout\", so this path may never end; give the wait or the workflow a timeout"
                             ),
                         );
                     }
@@ -706,6 +722,7 @@ mod tests {
             steps: Vec::new(),
             result: None,
             response: None,
+            timeout: None,
         });
         verify_workflows(&[("workflows/pay@1".to_owned(), workflow)], &contracts())
     }
@@ -878,6 +895,11 @@ mod tests {
         let timed =
             json!([{ "name": "approval", "wait": { "event": "approved", "timeout": "1d" } }]);
         assert_eq!(run(json!({ "name": "w", "steps": timed })), NONE);
+        let open = json!([{ "name": "approval", "wait": { "event": "approved" } }]);
+        let whole = json!({ "name": "w", "timeout": "1d", "steps": open });
+        assert_eq!(run(whole), NONE);
+        let running = json!({ "name": "w", "timeout": { "running": "1h" }, "steps": open });
+        assert_eq!(rules(&run(running)), [RULE_WAIT_FOREVER]);
     }
 
     #[test]
@@ -924,6 +946,7 @@ mod tests {
             steps: Vec::new(),
             result: None,
             response: None,
+            timeout: None,
         }
     }
 }

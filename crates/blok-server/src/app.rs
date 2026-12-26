@@ -37,6 +37,7 @@ use crate::realtime::{
     realtime_router, socketio_router,
 };
 use crate::studio_api::static_ui::{page_errors, serve_public_spa};
+use crate::studio_api::v1::connections::ConnectionsPanel;
 use crate::studio_api::{StudioState, studio_router};
 
 /// High-level metadata for a `BlokServer` instance.
@@ -199,6 +200,7 @@ pub struct BlokServerBuilder {
     binary_probe: Arc<dyn HostBinaryProbe>,
     edge: Option<Arc<dyn crate::studio_api::edge::EdgeStatus>>,
     observability: crate::studio_api::observability::Backends,
+    connections: Option<Arc<dyn ConnectionsPanel>>,
 }
 
 impl std::fmt::Debug for BlokServerBuilder {
@@ -248,6 +250,7 @@ impl BlokServerBuilder {
             binary_probe: Arc::new(SystemBinaryProbe::new()),
             edge: None,
             observability: crate::studio_api::observability::Backends::default(),
+            connections: None,
         }
     }
 
@@ -264,6 +267,13 @@ impl BlokServerBuilder {
     /// The edge in front of the app, shown by Studio's edge panel (`/__blok/api/edge`).
     pub fn edge_status(mut self, edge: Arc<dyn crate::studio_api::edge::EdgeStatus>) -> Self {
         self.edge = Some(edge);
+        self
+    }
+
+    /// The app's connections: Studio's Connections screen, and, when blok.json declares accounts,
+    /// the address a provider sends a person back to.
+    pub fn connections(mut self, panel: Arc<dyn ConnectionsPanel>) -> Self {
+        self.connections = Some(panel);
         self
     }
 
@@ -450,6 +460,10 @@ impl BlokServerBuilder {
                 &self.http_config(),
             ))
             .merge(self.guarded(self.openapi_router(), !self.config.public_openapi, false));
+
+        if let Some(panel) = self.connections.clone().filter(|panel| panel.can_connect()) {
+            router = router.merge(crate::oauth_callback::router(panel));
+        }
 
         let (mcp, mcp_paths, mcp_tools_count) = self.mcp_router()?;
         router = router.merge(mcp);
@@ -806,6 +820,7 @@ impl BlokServerBuilder {
             require_auth: self.config.studio_require_auth,
             edge: self.edge,
             observability: self.observability,
+            connections: self.connections,
         }
     }
 }
@@ -828,6 +843,7 @@ fn takes(route: &str, path: &str) -> bool {
 
 fn is_reserved_path(path: &str) -> bool {
     matches!(path, "/health" | "/openapi.json" | "/mcp" | "/metrics")
+        || path == crate::oauth_callback::CALLBACK_PATH
         || path == "/__blok"
         || path.starts_with("/__blok/")
 }

@@ -1,0 +1,81 @@
+{
+  "id": "approvals/record@1",
+  "description": "Adds a line to a question's trail ({{ADAPTER}} adapter): it was sent to a person, could not be sent, or was sent again as a reminder. A retried step adds it once.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string",
+        "minLength": 1
+      },
+      "kind": {
+        "type": "string",
+        "enum": [
+          "sent",
+          "send_failed",
+          "reminded"
+        ]
+      },
+      "who": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 200
+      },
+      "via": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 20
+      },
+      "detail": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 2000
+      }
+    },
+    "required": [
+      "id",
+      "kind"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "recorded": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "recorded"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [],
+  "effects": [
+    "db"
+  ],
+  "uses": {
+    "modules": [
+      "approvals/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "db/write@1",
+      "audit/append@1"
+    ],
+    "why": "Writes the line with the run's own time and the step's key as its id, so a retried step adds it once."
+  },
+  "properties": [
+    {
+      "name": "it always records",
+      "holds": "output.recorded"
+    }
+  ]
+}
