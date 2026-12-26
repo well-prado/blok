@@ -246,27 +246,17 @@ fn same(a: &Value, b: &Value) -> bool {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn common_workflows_answer_and_call_as_they_did_in_n8n() {
-    let catalog = std::env::var("BLOK_TEST_CATALOG").ok();
-    let (base, calls) = fake().await;
-    let given = fresh_dir("files");
-    let names = workflows(&given, &base, catalog.is_some());
-    assert!(names.len() >= 10, "{names:?}");
-
+/// A new app with all of them imported and checked.
+fn imported(given: &Path, base: &str, catalog: Option<&str>, count: usize) -> PathBuf {
     let app = fresh_dir("app");
     ok(&app, &["init", "."]);
     let files = given.to_str().unwrap();
     let mut args = vec!["import", "n8n", files];
-    if let Some(from) = &catalog {
+    if let Some(from) = catalog {
         args.extend(["--from", from]);
     }
     let report = ok(&app, &args);
-    assert_eq!(
-        report.matches("100% translated").count(),
-        names.len(),
-        "{report}"
-    );
+    assert_eq!(report.matches("100% translated").count(), count, "{report}");
     assert!(!report.contains("MISSING"), "{report}");
     if catalog.is_some() {
         let install = Command::new("bun")
@@ -280,7 +270,18 @@ async fn common_workflows_answer_and_call_as_they_did_in_n8n() {
         connect(&app, "openai", &["apiKey=fake", &openai]);
     }
     ok(&app, &["check"]);
+    app
+}
 
+#[tokio::test(flavor = "multi_thread")]
+async fn common_workflows_answer_and_call_as_they_did_in_n8n() {
+    let catalog = std::env::var("BLOK_TEST_CATALOG").ok();
+    let (base, calls) = fake().await;
+    let given = fresh_dir("files");
+    let names = workflows(&given, &base, catalog.is_some());
+    assert!(names.len() >= 10, "{names:?}");
+
+    let app = imported(&given, &base, catalog.as_deref(), names.len());
     let dev = Dev::start(&app).await;
     let text = std::fs::read_to_string(fixtures().join("expected/answers.json")).unwrap();
     let expected: Vec<Value> = serde_json::from_str(&text).unwrap();
@@ -344,9 +345,9 @@ fn what_is_not_translated_stops_the_run_and_is_in_the_report() {
     let app = fresh_dir("half");
     ok(&app, &["init", "."]);
     // An empty folder in place of the catalog: the report says it could not be read.
-    let none = fresh_dir("no-catalog");
-    let (file, none) = (file.to_str().unwrap(), none.to_str().unwrap());
-    let args = ["import", "n8n", file, "--from", none, "--json"];
+    let bare = fresh_dir("no-catalog");
+    let (file, bare) = (file.to_str().unwrap(), bare.to_str().unwrap());
+    let args = ["import", "n8n", file, "--from", bare, "--json"];
     let report: Value = serde_json::from_str(&ok(&app, &args)).unwrap();
     let report = &report["workflows"][0];
     assert_eq!(report["missing"], 1, "{report}");
@@ -371,7 +372,7 @@ fn what_is_not_translated_stops_the_run_and_is_in_the_report() {
     );
 
     // A second import of the same workflow keeps what a person changed, unless told to replace it.
-    let again = blokctl(&app, &["import", "n8n", file, "--from", none]);
+    let again = blokctl(&app, &["import", "n8n", file, "--from", bare]);
     assert!(!again.status.success());
-    ok(&app, &["import", "n8n", file, "--from", none, "--force"]);
+    ok(&app, &["import", "n8n", file, "--from", bare, "--force"]);
 }

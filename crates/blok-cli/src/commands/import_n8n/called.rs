@@ -28,7 +28,8 @@ impl Index {
     }
 }
 
-pub(super) fn translate(wf: &Workflow, node: &Node, index: &Index) -> Result<Made, String> {
+/// The id here of the workflow a node calls, and whether it is the one it belongs to.
+fn target<'a>(wf: &Workflow, node: &Node, index: &'a Index) -> Result<(&'a str, bool), String> {
     let picked = node.param("workflowId");
     let id = picked
         .as_str()
@@ -49,24 +50,34 @@ pub(super) fn translate(wf: &Workflow, node: &Node, index: &Index) -> Result<Mad
             "it calls the workflow \"{name}\": give that file to the same import"
         ));
     };
-    let mut js = Js::default();
-    let mut review = Vec::new();
+    Ok((target, own))
+}
+
+/// The item it sends: the inputs written on the node, or the item that arrived.
+fn item(node: &Node, js: &mut Js) -> String {
     let values = node.param("workflowInputs.value").as_object();
-    let waits = node.param("options.waitForSubWorkflow") != &Value::Bool(false);
-    // A run of its own: when nobody waits for it, and for a workflow that calls itself.
-    let apart = !waits || own;
     let own: Vec<String> = values
         .into_iter()
         .flatten()
         .filter(|(_, v)| !v.is_null())
         .map(|(name, value)| format!("{}: {}", key(name), js.value(value)))
         .collect();
-    let item = if own.is_empty() {
+    if own.is_empty() {
         js.scope.insert("$json".to_owned());
         "$json".to_owned()
     } else {
         wrap("{ ", &own, " }")
-    };
+    }
+}
+
+pub(super) fn translate(wf: &Workflow, node: &Node, index: &Index) -> Result<Made, String> {
+    let (target, own) = target(wf, node, index)?;
+    let mut js = Js::default();
+    let mut review = Vec::new();
+    let waits = node.param("options.waitForSubWorkflow") != &Value::Bool(false);
+    // A run of its own: when nobody waits for it, and for a workflow that calls itself.
+    let apart = !waits || own;
+    let item = item(node, &mut js);
     js.scope.insert("$binary".to_owned());
     let mut call = format!("{{ items: [{{ json: {item}, binary: $binary }}] }}");
     let mut fields = vec!["items".to_owned()];
@@ -109,7 +120,7 @@ pub(super) fn translate(wf: &Workflow, node: &Node, index: &Index) -> Result<Mad
             node: if apart {
                 "run/start@1".to_owned()
             } else {
-                target.clone()
+                target.to_owned()
             },
             fields,
             connect: Vec::new(),
@@ -119,7 +130,7 @@ pub(super) fn translate(wf: &Workflow, node: &Node, index: &Index) -> Result<Mad
         after,
     );
     Ok(Made {
-        became: target.clone(),
+        became: target.to_owned(),
         review,
         ..made
     })
