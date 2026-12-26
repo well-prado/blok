@@ -292,6 +292,33 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
         statements: SOCKETS,
         postgres: &[],
     },
+    Migration {
+        version: 25,
+        name: "run_durations",
+        // BLOK-406: how many runs of a workflow took how long, in windows of ten minutes, with the
+        // bounds of `DURATION_BOUNDS_MS`. Each run is in one column, not in every one above it.
+        statements: &["CREATE TABLE IF NOT EXISTS blok_run_durations (
+                window_start_ms BIGINT NOT NULL,
+                workflow_id TEXT NOT NULL,
+                ms_1 BIGINT NOT NULL,
+                ms_2_5 BIGINT NOT NULL,
+                ms_5 BIGINT NOT NULL,
+                ms_10 BIGINT NOT NULL,
+                ms_25 BIGINT NOT NULL,
+                ms_50 BIGINT NOT NULL,
+                ms_100 BIGINT NOT NULL,
+                ms_250 BIGINT NOT NULL,
+                ms_500 BIGINT NOT NULL,
+                ms_1000 BIGINT NOT NULL,
+                ms_2500 BIGINT NOT NULL,
+                ms_5000 BIGINT NOT NULL,
+                ms_10000 BIGINT NOT NULL,
+                ms_30000 BIGINT NOT NULL,
+                ms_over BIGINT NOT NULL,
+                PRIMARY KEY (window_start_ms, workflow_id)
+            )"],
+        postgres: &[],
+    },
 ];
 
 /// Version 24 (BLOK-373): the Socket.IO connections of a namespace with a `disconnect` node, and
