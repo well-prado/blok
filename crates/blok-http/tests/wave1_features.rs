@@ -153,6 +153,7 @@ async fn declarative_auth_enforces_401_403_200_fail_closed_and_openapi() {
         version: Some("1.0.0".to_owned()),
         trigger: Some(Trigger {
             http: Some(HttpTrigger {
+                form: None,
                 lines: None,
                 frames: None,
                 max_body_bytes: None,
@@ -207,6 +208,7 @@ async fn declarative_auth_enforces_401_403_200_fail_closed_and_openapi() {
         })],
         result: None,
         response: None,
+        tags: std::collections::BTreeMap::new(),
         timeout: None,
     };
 
@@ -281,6 +283,7 @@ fn static_checker_rejects_auth_placeholder_on_public_route() {
         version: Some("1.0.0".to_owned()),
         trigger: Some(Trigger {
             http: Some(HttpTrigger {
+                form: None,
                 lines: None,
                 frames: None,
                 max_body_bytes: None,
@@ -328,6 +331,7 @@ fn static_checker_rejects_auth_placeholder_on_public_route() {
         })],
         result: None,
         response: None,
+        tags: std::collections::BTreeMap::new(),
         timeout: None,
     };
 
@@ -376,6 +380,7 @@ async fn managed_connections_and_durable_journal_replay_work_end_to_end() {
         })],
         result: None,
         response: None,
+        tags: std::collections::BTreeMap::new(),
         timeout: None,
     };
 
@@ -457,6 +462,7 @@ fn static_checker_blocks_external_effects_inside_transaction_and_unbound_connect
         })],
         result: None,
         response: None,
+        tags: std::collections::BTreeMap::new(),
         timeout: None,
     };
 
@@ -577,6 +583,7 @@ async fn each_loop_with_durable_journal_executes_every_item_distinctly() {
         })],
         result: None,
         response: None,
+        tags: std::collections::BTreeMap::new(),
         timeout: None,
     };
     let (engine, _) = EngineBuilder::new()
@@ -617,6 +624,7 @@ async fn durable_wait_and_resume_preserves_authenticated_principal() {
         version: Some("1.0.0".to_owned()),
         trigger: Some(Trigger {
             http: Some(HttpTrigger {
+                form: None,
                 lines: None,
                 frames: None,
                 max_body_bytes: None,
@@ -683,6 +691,7 @@ async fn durable_wait_and_resume_preserves_authenticated_principal() {
         ],
         result: None,
         response: None,
+        tags: std::collections::BTreeMap::new(),
         timeout: None,
     };
 
@@ -733,6 +742,7 @@ async fn durable_run_header_never_persists_credential_headers_or_cookies() {
         version: Some("1.0.0".to_owned()),
         trigger: Some(Trigger {
             http: Some(HttpTrigger {
+                form: None,
                 lines: None,
                 frames: None,
                 max_body_bytes: None,
@@ -780,6 +790,7 @@ async fn durable_run_header_never_persists_credential_headers_or_cookies() {
         })],
         result: None,
         response: None,
+        tags: std::collections::BTreeMap::new(),
         timeout: None,
     };
     // Effects make the run durable, so its input is stored, and must be redacted.

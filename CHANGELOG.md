@@ -11,25 +11,85 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.42] — 2026-12-26
+
+Workflows brought from n8n, runs found by what they are about, what AI costs with a limit on it, and a Studio API that searches every node and places each problem.
+
+### Upgrade
+
+- A script that reads `GET /__blok/api/runs`: `ok` is now `null` while a run is open, and a filter BLOK does not know is a 400.
+- Host migration 32 builds indexes over the runs you keep, before the first replica of this version answers. Writes to the run tables
+  wait for it, so on a database with millions of runs publish it at a quiet hour.
+
 ### Added
 
 - **Accounts of services with no refresh token, such as Meta's (BLOK-475).** An account can trade its first token for one that lasts (`exchange`),
   renew a token with itself at half its life (`renew`), and let the person pick a Facebook Page or an organization on a page BLOK shows (`choose`, read
   as `chosen.<path>` in `fields`). `values` gives fields that go with every token. What Meta says of a refusal is told in the error. See "A
   service with no refresh token" in `docs/guides/connected-accounts.md`.
+- **One search over every node, for Studio (BLOK-438).** `GET /__blok/api/v1/nodes?q=` finds nodes of the project, of BLOK, of its blocks and of its
+  catalog, and says which connections are missing and how to add the ones the project does not have. `/nodes/<id>` answers one with its contract, its
+  tests and their last run, its proof and the steps that use it. A contract takes an optional `"title"` and `"icon"`.
+- **`blokctl check --json`: each problem with its place (BLOK-443).** A code, whether it is an error or a warning, the workflow, the step, the field,
+  the file with its lines, the sentence and what to do. `POST /__blok/api/v1/check` answers the same for a workflow that is still being written,
+  and for the workflows that call it, without writing it or building the app again.
+- **A run found by what it is about (BLOK-423).** `"tags": { "order": "${request.body.order}" }` in a workflow (JSON, TypeScript and Rust), and
+  `GET /__blok/api/v1/runs` finds its runs by tag, state, time, duration, who started them, error code or number, page by page, in a few milliseconds
+  among a million. Tags go away with the run, and one that reads a redacted name is never kept. Host migration 32. See the guide
+  [Finding a run](docs/guides/finding-runs.md).
+- **Many runs at once (BLOK-435).** Under `/__blok/api/v1/runs`: `compare` two runs step by step, `rerun` up to 100 and see how many passed,
+  `export` as CSV or NDJSON, and `delete` with a reason, which is recorded. Runs have a number within their workflow.
+- **Workflows come over from n8n (BLOK-426).** `blokctl import n8n <file or folder>` turns the file n8n downloads into BLOK workflows: triggers, IF,
+  Switch, Merge, loops, waits, expressions, code, HTTP calls and the services that have a connector. A step with no translation stays in place, stops
+  the run with `not_translated` and is in the report, with the connections to create. Of the nodes in 1,062 public templates, 76% are translated.
+  Thirteen common workflows give the same answers and make the same calls as in n8n. See the guide
+  [Bringing workflows from n8n](docs/guides/import-n8n.md).
 - **A workflow can start when any run fails (BLOK-418, ADR 0075).** `"trigger": { "runs": { "workflows": ["billing/*"] } }` hears of runs that failed
   for good, got stuck or missed a deadline, whatever started them, with the step, the error and how many like it. A crash loses none, a
   burst becomes one message a minute, and an alert that fails starts no other. See the guide [When a run fails](docs/guides/failed-runs.md). Host migration 30.
 - **What AI costs, and a limit on it (BLOK-424, ADR 0077).** BLOK adds up the tokens of every call to a model by run, workflow, model and day, with
   their cost at the prices of blok.json `"ai"`. A monthly limit stops the next call, on every replica, with `budget_exceeded`. `GET /__blok/api/v1/ai/usage`,
   metrics `ai_tokens`, `ai_cost` and `ai_limit_used`, and the node `ai/cost@1`. See the guide [What AI costs](docs/guides/ai-costs.md). Host migration 33.
+- **`http/request@1` sends and takes files (BLOK-483).** `"answerAs": "file"` keeps an answer as `{ contentBase64, contentType, size, filename? }`,
+  `file` sends one as the body and `form` sends a multipart form with files, up to 10 MB. See the guide
+  [Calling an outside service](docs/guides/outside-services.md).
+- **`http/request@1` takes a key in the address from its connection (BLOK-484).** `"queryAuth": ["key"]` sends that field of `auth` in the query.
+  No run, log, trace or error shows it, not even when the service's answer repeats the address.
 - **An approval is answered from a chat (BLOK-420).** `@blok/approvals` 1.1.0 has `workflows/approvals/press@1`, which a connector's route calls when somebody
   presses a button. Slack, Telegram and WhatsApp come with the catalog recipes `approvals-slack`, `approvals-telegram` and `approvals-whatsapp`.
+- **An agent without a terminal can build a project (BLOK-427).** `blokctl mcp` is an MCP server on stdin and stdout for Claude Desktop, an IDE
+  assistant or your own agent. It finds ready nodes, writes workflows and their tests in a draft, runs `check` and the tests, reads why a run
+  failed with a test case that repeats it, and proposes the change. Only a person brings a draft into the project (`blokctl mcp diff`, then
+  `blokctl mcp apply`), no tool shows a secret or publishes, and node code is off unless you start it with `--allow-code`. See the guide
+  [Building with an AI agent](docs/guides/building-with-agents.md) and ADR 0076.
+- **A route serves its own form (BLOK-428).** `"form": { "title": "Talk to us" }` beside a trigger's `body` schema gives the path a page on `GET` that asks
+  for that body: texts, numbers, dates, choices and files. It works without JavaScript, on a phone and with a screen reader, in English or
+  Portuguese, with your color and logo. Errors come back beside their fields; the route's `auth`, `rateLimit` and `maxBodyBytes` hold; a form sent
+  twice counts once; programs that post JSON see no difference. The new node `captcha/verify@1` checks a Turnstile or hCaptcha answer. See the guide
+  [Forms](docs/guides/forms.md) and ADR 0080.
 
 ### Fixed
 
+- **A run that waits is no failure anymore in the lists and counts (BLOK-422).** `GET /__blok/api/runs` and `/__blok/metrics` counted a run waiting for
+  a person or a retry as failed. Each run now has its `status`, and `ok` is `null` while it is open. The average time leaves out what runs waited.
+- **`GET /__blok/api/runs` refuses a filter it does not know (BLOK-423)** with 400: `?statu=failed` used to answer every run.
+- **A redirect to another host takes no key along (BLOK-493).** `http/request@1` dropped only `authorization` and cookies; now it drops every
+  header of its connection, `x-api-key` too. Its error messages no longer hold the query of the address.
 - **A workflow can read one item of a list the caller sent (BLOK-467).** `${request.body.items.0.id}` refused every request as missing it.
+- **A `runs` trigger hears of an error its route answers with 500 (BLOK-487).** A route that gives a code a status of 500 or more
+  (`errors`, `defaults.httpErrors`) had that failure left out when the error itself was of a 4xx kind; and a code it answers with a 404 is an answer.
 - **`blokctl add recipe` adds each block with an adapter it has (BLOK-468).** A recipe with `@blok/mail` stopped at "Adapter "sql" is not supported".
+- **A terminal deploy lists a connection by the name the app gives it (CLOUD-539).** `blokctl cloud deploy` told the panel the node's own name for a
+  connection. It now tells the names in each step's `"connect"` (also on `http/request@1` and the `crypto/*` nodes, in `auth.verify`, a stream's
+  source, a room's guard and a `sealed` key). A node no workflow uses asks for nothing.
+- **`blokctl ... | head` no longer ends in a panic (BLOK-427).** A command whose reader leaves early just stops writing.
+
+### Changed
+
+- **An idle app lets its Postgres sleep (BLOK-480).** One `serve --workers` with nothing to do stops asking the database after 30 s, so Neon suspends it
+  and stops billing. A request wakes everything at once, timers and crons stay on time, and two replicas or more keep asking as before. Work written by
+  something else while the database slept (`psql`, `blokctl rerun`) waits for the next request or at most `BLOK_DB_REST` (1 hour; `off` turns
+  the rest off). See [ADR 0078](docs/architecture/adr-0078-a-database-that-may-sleep.md).
 
 ## [3.0.0-beta.41] — 2026-12-26
 
@@ -119,6 +179,9 @@ Runs that can be stopped, run again, limited in time and answered by a person; a
   load balancer goes on sending it requests for some seconds. In Kubernetes and Azure Container Apps the port now stays open for 5 s more,
   with `/ready` at 503 and no new job, cron or run taken; then it closes and the requests in flight end as before. `BLOK_STOP_DELAY_SECONDS`
   sets another time (0: none), also on other platforms. Ctrl-C, or a second signal, does not wait.
+- **`blokctl test` runs in an app that uses `run/signal@1`, `run/start@1` or `run/cancel@1` (BLOK-465).** Every node test failed with "not a known node".
+- `blokctl add block` no longer says that a block needs `@blok/queue` when it only uses the built-in `queue/enqueue@1`.
+- **A queue job delivered again while its run was undoing no longer runs its steps again (BLOK-416).** It goes on with the undo.
 - **Two `transaction` blocks side by side in a `parallel` both commit (BLOK-461).** They shared one mark in the journal, so the run never finished:
   `run_retrying` again and again on Postgres, an error on SQLite. Two `conditions` side by side with unnamed waits shared a wait the
   same way. Runs that are open during the upgrade keep the keys they already wrote.

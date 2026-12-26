@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use blok_domain::{BlokError, ErrorCategory};
-use blok_engine::{Phase, freeze};
+use blok_engine::{Phase, freeze, rest};
 use tokio::sync::{mpsc, watch};
 
 use crate::store::{SqlStore, map_sql_err};
@@ -156,6 +156,8 @@ async fn forward(
     loop {
         let Some((listener, _)) = open.as_mut() else {
             freeze().open().await;
+            // A database that sleeps ends its sessions: opening one again would wake it for nothing.
+            rest().over().await;
             if tx.is_closed() {
                 return;
             }
@@ -181,9 +183,11 @@ async fn forward(
             }
             Heard::Frozen => open = None,
             Heard::Lost(err) => {
-                eprintln!(
-                    "blok: LISTEN {channel} lost its Postgres connection ({err}); reconnecting"
-                );
+                if !rest().is_resting() {
+                    eprintln!(
+                        "blok: LISTEN {channel} lost its Postgres connection ({err}); reconnecting"
+                    );
+                }
                 open = None;
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }

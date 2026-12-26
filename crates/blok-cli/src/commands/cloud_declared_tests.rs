@@ -37,22 +37,45 @@ fn workflow(dir: &Path, name: &str, steps: &Value) {
 }
 
 #[test]
-fn a_connection_lists_its_nodes_and_is_optional_only_when_all_can_do_without() {
-    let dir = app("nodes", &json!({ "name": "x", "blok": "3.0.0" }));
+fn a_connection_is_listed_by_the_apps_name_wherever_a_workflow_gives_it() {
+    let guard = json!({ "connect": { "node": "app/enter@1", "connect": { "key": "room-key" } }, "channels": ["a"] });
+    let blok = json!({
+        "name": "x", "blok": "3.0.0",
+        "realtime": { "socketio": { "namespaces": { "/w": guard } } },
+    });
+    let dir = app("nodes", &blok);
     let slack = |optional: bool| json!({ "slack": { "provider": "slack", "optional": optional } });
     node(&dir, "tell", &slack(true));
     node(&dir, "ask", &slack(false));
+    node(&dir, "track", &slack(true));
     node(
         &dir,
-        "track",
-        &json!({ "sentry": { "provider": "sentry", "optional": true } }),
+        "unused",
+        &json!({ "stripe": { "provider": "stripe" } }),
     );
+    node(&dir, "enter", &json!({ "key": { "provider": "secret" } }));
+    let row = json!({ "slack": { "value": "${a.b}", "key": "row-key" } });
+    let steps = json!([
+        { "name": "a", "node": "app/tell@1", "connect": { "slack": "team" } },
+        { "name": "b", "node": "app/ask@1", "connect": { "slack": "team" } },
+        { "name": "c", "node": "app/tell@1", "connect": { "slack": "maybe" } },
+        { "name": "d", "node": "app/track@1" },
+        { "name": "e", "node": "app/tell@1", "sealed": row },
+        { "name": "f", "node": "crypto/encrypt@1", "connect": { "key": "row-key" } },
+        { "name": "h", "node": "app/track@1", "connect": { "slack": "partner" } },
+        { "name": "g", "node": "http/request@1", "connect": { "auth": "partner" },
+          "inputs": { "body": { "node": "x@1", "connect": { "key": "not-one" } } } },
+    ]);
+    workflow(&dir, "all", &steps);
     let found = detection(&dir, "img:1");
     assert_eq!(
         found["connections"],
         json!([
-            { "name": "sentry", "provider": "sentry", "optional": true, "nodes": ["app/track@1"] },
-            { "name": "slack", "provider": "slack", "optional": false, "nodes": ["app/ask@1", "app/tell@1"] },
+            { "name": "maybe", "provider": "slack", "optional": true, "nodes": ["app/tell@1"] },
+            { "name": "partner", "provider": "slack", "optional": false, "nodes": ["app/track@1", "http/request@1"] },
+            { "name": "room-key", "provider": "secret", "optional": false, "nodes": ["app/enter@1"] },
+            { "name": "row-key", "provider": "secret", "optional": false, "nodes": ["crypto/decrypt@1", "crypto/encrypt@1"] },
+            { "name": "team", "provider": "slack", "optional": false, "nodes": ["app/ask@1", "app/tell@1"] },
         ])
     );
     assert_eq!(found["accounts"], json!([]));
@@ -69,7 +92,6 @@ fn a_database_a_step_binds_is_listed_wherever_the_step_is() {
         &json!([
             step("a", "db/query@1", "reports"),
             { "transaction": "save", "steps": [step("b", "db/write@1", "reports")] },
-            step("c", "app/other@1", "elsewhere"),
         ]),
     );
     let found = detection(&dir, "img:1");
@@ -98,6 +120,11 @@ fn an_account_is_listed_by_itself_and_its_client_as_a_connection_to_fill() {
     );
     let maybe = json!({ "crm-app": { "provider": "crm", "optional": true } });
     node(&dir, "sync", &maybe);
+    let steps = json!([
+        { "name": "a", "node": "app/read-mail@1", "connect": { "mail": "mail" } },
+        { "name": "b", "node": "app/sync@1", "connect": { "crm-app": "crm-app" } },
+    ]);
+    workflow(&dir, "sync-mail", &steps);
     let found = detection(&dir, "img:1");
     assert_eq!(
         found["accounts"],

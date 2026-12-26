@@ -1,17 +1,19 @@
 //! The connections and connected accounts an app declares, as `blokctl cloud deploy` tells the
-//! panel (BLOK-471). The panel lists the same from a GitHub checkout, by the same rules.
+//! panel (BLOK-471). The panel lists the same from a GitHub checkout, by the same rules
+//! (blok-cloud `control-plane/lib/bindings.ts` and `detect.ts`): change both together.
 
+use blok_domain::{ConnectionRequirement, NodeContract};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-/// The built-in nodes a step gives a `sql` connection with `"connect": { "db": "<name>" }` (ADR 0032).
-const SQL_NODES: [&str; 2] = ["db/query@1", "db/write@1"];
+/// Data, not places where a node is named.
+const DATA: [&str; 5] = ["inputs", "output", "body", "query", "result"];
 
 /// One connection by name, from every node that uses it.
 struct Declared {
-    provider: String,
-    /// True only while every node that uses it can do without it.
+    provider: Option<String>,
+    /// True only while every use of it can do without.
     optional: bool,
     nodes: BTreeSet<String>,
     /// The fields to ask for, when the provider alone does not say.
@@ -20,18 +22,24 @@ struct Declared {
 
 type ByName = BTreeMap<String, Declared>;
 
+/// A node, its own name for a connection, and the app's name for it.
+type Uses = BTreeSet<(String, String, String)>;
+
 /// The `connections` and `accounts` of the deploy's detection: what the person must fill in the panel.
 pub(super) fn declared(dir: &Path, project: &crate::project::LoadedProject) -> (Value, Value) {
-    let mut found = node_connections(project);
-    for (_, workflow) in &project.workflows {
-        if let Ok(steps) = serde_json::to_value(workflow) {
-            sql_connections(&steps, &mut found);
-        }
-    }
     let config: Value = std::fs::read_to_string(dir.join("blok.json"))
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default();
+    let mut uses = Uses::new();
+    for (_, workflow) in &project.workflows {
+        if let Ok(workflow) = serde_json::to_value(workflow) {
+            collect(&workflow["trigger"], &mut uses);
+            collect(&workflow["steps"], &mut uses);
+        }
+    }
+    collect(&config["realtime"], &mut uses);
+    let mut found = by_name(uses, &project.contracts, &config["providers"]);
     let accounts = accounts(&config["connections"]["accounts"], &mut found);
     (found.into_iter().map(entry).collect(), accounts)
 }
@@ -46,44 +54,79 @@ fn entry((name, c): (String, Declared)) -> Value {
     out
 }
 
-fn node_connections(project: &crate::project::LoadedProject) -> ByName {
-    let mut found = ByName::new();
-    for (id, contract) in &project.contracts {
-        for (name, needs) in &contract.connections {
-            let c = found.entry(name.clone()).or_insert_with(|| Declared {
-                provider: needs.provider.clone(),
-                optional: true,
-                nodes: BTreeSet::new(),
-                fields: None,
-            });
-            c.optional &= needs.optional;
-            c.nodes.insert(id.clone());
+/// The connections given to the nodes named in `value` (CLOUD-539), steps wherever they are, an
+/// `auth.verify`, a stream's source, a room's guard: a node runs with a connection only when its
+/// `connect` names one, so the app's names come from there.
+fn collect(value: &Value, uses: &mut Uses) {
+    let place = match value {
+        Value::Array(items) => return items.iter().for_each(|v| collect(v, uses)),
+        Value::Object(place) => place,
+        _ => return,
+    };
+    let node = place.get("node").and_then(Value::as_str);
+    if let Some(node) = node {
+        for (handle, name) in value["connect"].as_object().into_iter().flatten() {
+            add(uses, node, handle, name);
+        }
+        // A row holds the values; the app's connection is the key that opens them.
+        for (_, sealed) in value["sealed"].as_object().into_iter().flatten() {
+            add(uses, "crypto/decrypt@1", "key", &sealed["key"]);
         }
     }
-    found
+    for (key, inner) in place {
+        let read = node.is_some() && (key == "connect" || key == "sealed");
+        if !read && !DATA.contains(&key.as_str()) {
+            collect(inner, uses);
+        }
+    }
 }
 
-/// The databases steps bind to the built-in SQL nodes, wherever a step may be (a branch, a
-/// transaction, a loop). Optional: the panel gives an empty one the app's managed database.
-fn sql_connections(value: &Value, found: &mut ByName) {
-    match value {
-        Value::Array(items) => items.iter().for_each(|v| sql_connections(v, found)),
-        Value::Object(step) => {
-            let node = step.get("node").and_then(Value::as_str).unwrap_or_default();
-            let name = value["connect"]["db"].as_str().unwrap_or_default();
-            if SQL_NODES.contains(&node) && is_name(name, 64, "_.-") {
-                let c = found.entry(name.to_owned()).or_insert_with(|| Declared {
-                    provider: "sql".to_owned(),
-                    optional: true,
-                    nodes: BTreeSet::new(),
-                    fields: None,
-                });
-                c.nodes.insert(node.to_owned());
-            }
-            step.values().for_each(|v| sql_connections(v, found));
-        }
-        _ => {}
+fn add(uses: &mut Uses, node: &str, handle: &str, name: &Value) {
+    if let Some(name) = name.as_str().filter(|name| is_name(name, 64, "_.-")) {
+        uses.insert((node.to_owned(), handle.to_owned(), name.to_owned()));
     }
+}
+
+/// `providers` is blok.json's: the node that stands for a family interface (`email/send@1`).
+fn by_name(uses: Uses, own: &BTreeMap<String, NodeContract>, providers: &Value) -> ByName {
+    let real = |node: String| {
+        providers[&node]
+            .as_str()
+            .map_or(node.clone(), str::to_owned)
+    };
+    // The app's own nodes first: their provider says more than a built-in's "secret" or "http".
+    let (mine, others): (Uses, Uses) = uses
+        .into_iter()
+        .map(|(node, handle, name)| (real(node), handle, name))
+        .partition(|(node, _, _)| own.contains_key(node));
+    let built_in = blok_engine::system_contracts();
+    let mut found = ByName::new();
+    for (node, handle, name) in mine.into_iter().chain(others) {
+        let needs: Option<&ConnectionRequirement> = match own.get(&node) {
+            Some(contract) => contract.connections.get(&handle),
+            None => built_in
+                .iter()
+                .find(|c| c.id == node)
+                .and_then(|c| c.connections.get(&handle)),
+        };
+        let provider = needs.map(|n| n.provider.clone());
+        // A built-in node was given it on purpose; a database nobody fills gets the app's own.
+        let optional = if own.contains_key(&node) {
+            needs.is_some_and(|n| n.optional)
+        } else {
+            provider.as_deref() == Some("sql")
+        };
+        let c = found.entry(name).or_insert_with(|| Declared {
+            provider: None,
+            optional: true,
+            nodes: BTreeSet::new(),
+            fields: None,
+        });
+        c.provider = c.provider.take().or(provider);
+        c.optional &= optional;
+        c.nodes.insert(node);
+    }
+    found
 }
 
 /// blok.json `connections.accounts`. Nobody types an account's values, a person connects it, so it
@@ -104,7 +147,7 @@ fn accounts(declared: &Value, found: &mut ByName) -> Value {
     }
     for (client, grant, nodes) in clients {
         let c = found.entry(client.to_owned()).or_insert_with(|| Declared {
-            provider: "oauth-client".to_owned(),
+            provider: Some("oauth-client".to_owned()),
             optional: false,
             nodes: BTreeSet::new(),
             fields: Some(match grant {

@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use blok_domain::{BlokError, Branch, Entry, Step, Workflow};
+use blok_domain::{BlokError, Branch, Entry, Problem, Step, Workflow};
 use serde_json::Value;
 
 use crate::ports::{SqlExpect, SqlStatement};
@@ -71,14 +71,18 @@ fn closing(chars: &[char], from: usize, end: &str) -> usize {
 /// Parses every query; a query that does not parse is a problem named by its file.
 pub fn named_queries(
     texts: &BTreeMap<String, String>,
-) -> (BTreeMap<String, NamedQuery>, Vec<String>) {
+) -> (BTreeMap<String, NamedQuery>, Vec<Problem>) {
     let mut problems = Vec::new();
     let parsed = texts
         .iter()
         .filter_map(|(name, text)| match parse(text) {
             Ok(query) => Some((name.clone(), query)),
             Err(why) => {
-                problems.push(format!("queries/{name}.sql: {why}"));
+                let hint = "Fix the file: a parameter is written as :name.";
+                let line = format!("queries/{name}.sql: {why}");
+                let mut problem = Problem::new("bad-query", hint, line);
+                problem.file = Some(format!("queries/{name}.sql"));
+                problems.push(problem);
                 None
             }
         })
@@ -91,12 +95,16 @@ pub fn named_queries(
 pub fn check_queries(
     workflows: &[(String, Workflow)],
     queries: &BTreeMap<String, NamedQuery>,
-) -> Vec<String> {
+) -> Vec<Problem> {
     let mut problems = Vec::new();
     for (id, wf) in workflows {
         visit(&wf.steps, &mut |step| {
             if let Some(why) = step_problem(step, queries) {
-                problems.push(format!("{id}: step \"{}\": {why}", step.name));
+                let hint = "Name the query in \"query\" and pass its parameters in \"params\".";
+                let line = format!("{id}: step \"{}\": {why}", step.name);
+                let mut problem = Problem::new("bad-query", hint, line).placed(workflows);
+                problem.field = Some("inputs".to_owned());
+                problems.push(problem);
             }
         });
     }

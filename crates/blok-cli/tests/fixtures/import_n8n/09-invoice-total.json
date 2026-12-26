@@ -1,0 +1,60 @@
+{
+  "id": "09invoicetotalxx",
+  "name": "Invoice total",
+  "nodes": [
+    {
+      "name": "When called",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "parameters": {
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "lines",
+              "type": "array"
+            },
+            {
+              "name": "discount",
+              "type": "number"
+            }
+          ]
+        }
+      },
+      "id": "00000000-0000-4000-8000-000000000000",
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "name": "Add up",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "jsCode": "const { lines, discount } = $input.first().json;\nconst sum = lines.reduce((all, l) => all + l.price * l.quantity, 0);\nreturn [{ json: { total: sum - discount } }];"
+      },
+      "id": "00000000-0000-4000-8000-000000000001",
+      "position": [
+        200,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "When called": {
+      "main": [
+        [
+          {
+            "node": "Add up",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": true
+}

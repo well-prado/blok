@@ -74,13 +74,13 @@ impl NodeId {
 }
 
 /// One node the catalog offers, published alone or as part of a connector.
-struct Offer<'a> {
-    id: String,
-    version: String,
+pub(crate) struct Offer<'a> {
+    pub(crate) id: String,
+    pub(crate) version: String,
     /// `node`, or the connector that carries it.
-    connector: Option<&'a str>,
-    entry: &'a Value,
-    contract: Value,
+    pub(crate) connector: Option<&'a str>,
+    pub(crate) entry: &'a Value,
+    pub(crate) contract: Value,
 }
 
 impl Offer<'_> {
@@ -89,7 +89,7 @@ impl Offer<'_> {
             .map_or_else(|| "node".to_owned(), |c| format!("connector {c}"))
     }
 
-    fn keywords(&self) -> Vec<String> {
+    pub(crate) fn keywords(&self) -> Vec<String> {
         let items = self.entry.get("keywords").and_then(Value::as_array);
         let words = items.into_iter().flatten().filter_map(Value::as_str);
         words.map(str::to_lowercase).collect()
@@ -111,8 +111,14 @@ impl Offer<'_> {
     }
 }
 
+/// The whole contract of the catalog's node `id`, as published.
+pub(crate) fn published_contract(catalog: &Catalog, id: &str) -> Option<Value> {
+    let found = offers(catalog).into_iter().find(|offer| offer.id == id)?;
+    Some(json!({ "from": found.source(), "contract": found.contract }))
+}
+
 /// Every node in the catalog: the published ones, then each connector's.
-fn offers(catalog: &Catalog) -> Vec<Offer<'_>> {
+pub(crate) fn offers(catalog: &Catalog) -> Vec<Offer<'_>> {
     let mut all: Vec<Offer<'_>> = catalog
         .nodes
         .iter()
@@ -377,10 +383,22 @@ pub fn cmd_node_add(
     from: Option<&str>,
     force: bool,
 ) -> Result<String, BlokError> {
+    // An id that is wrong is said without asking the catalog.
+    NodeId::parse(id)?;
+    add_from(project_dir, &Catalog::open(from, None)?, id, version, force)
+}
+
+/// The same from a catalog already open, for a command that adds several.
+pub(crate) fn add_from(
+    project_dir: &Path,
+    catalog: &Catalog,
+    id: &str,
+    version: Option<&str>,
+    force: bool,
+) -> Result<String, BlokError> {
     let node = NodeId::parse(id)?;
-    let catalog = Catalog::open(from, None)?;
-    let all = offers(&catalog);
-    let offer = find(&all, &catalog, &node.id(), version)?;
+    let all = offers(catalog);
+    let offer = find(&all, catalog, &node.id(), version)?;
     if let Some(connector) = offer.connector
         && block_manifest(project_dir, connector).exists()
     {
@@ -391,7 +409,7 @@ pub fn cmd_node_add(
             return Err(fail("node_already_added", msg, ErrorCategory::Conflict));
         }
     }
-    let template = node_template(&catalog, offer, &node)?;
+    let template = node_template(catalog, offer, &node)?;
     let report = add_block(project_dir, &template, ADAPTER, force)?;
     let mut out = format!(
         "Added {} version {} from {} ({}): {} file(s) in {}, tracked in {}.\n",
@@ -403,7 +421,7 @@ pub fn cmd_node_add(
         node.folder(),
         report.manifest_path.display()
     );
-    finish(project_dir, &template, &catalog, offer, &mut out)?;
+    finish(project_dir, &template, catalog, offer, &mut out)?;
     Ok(out)
 }
 

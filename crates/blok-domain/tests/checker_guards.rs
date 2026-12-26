@@ -64,14 +64,16 @@ fn problems(steps: &Value) -> Vec<String> {
         "result": { "ok": true }
     }))
     .unwrap();
-    check_workflow(&wf, &lookup).problems
+    let found = check_workflow(&wf, &lookup).problems;
+    found.iter().map(ToString::to_string).collect()
 }
 
 #[test]
 fn a_run_with_a_timeout_has_room_for_its_waits_and_deadlines() {
-    let found = |timeout: Value, steps: Value| {
+    let found = |timeout: Value, steps: Value| -> Vec<String> {
         let wf = json!({ "name": "limits", "timeout": timeout, "steps": steps, "result": {} });
-        check_workflow(&serde_json::from_value(wf).unwrap(), &lookup).problems
+        let checked = check_workflow(&serde_json::from_value(wf).unwrap(), &lookup);
+        checked.problems.iter().map(ToString::to_string).collect()
     };
     let wait = || json!([{ "name": "paid", "wait": { "event": "paid", "timeout": "1h" } }]);
     let late = || json!([{ "name": "g", "node": "t/give@1", "inputs": {}, "deadline": "20m" }]);
@@ -367,7 +369,9 @@ fn an_http_path_starts_with_a_slash() {
     .unwrap();
     let problems = check_workflow(&wf, &lookup).problems;
     assert!(
-        problems.iter().any(|p| p.contains("A path starts with")),
+        problems
+            .iter()
+            .any(|p| p.to_string().contains("A path starts with")),
         "{problems:?}"
     );
 }

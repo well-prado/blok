@@ -15,6 +15,7 @@ use crate::ports::{
     CODE_RUN_NOT_FOUND, RetryOf, RunEventKind, RunJournal, RunLease, RunRecord, RunStatus,
 };
 use crate::redact::REDACTED;
+use crate::run_search::{BATCH_TAG, RunFacts};
 
 /// The run stored no input, or one whose secrets are gone and were not given again.
 pub const CODE_INPUT_NOT_KEPT: &str = "input_not_kept";
@@ -30,6 +31,8 @@ pub struct RerunAsk {
     pub original_version: bool,
     /// Values for `missing` places, by JSON pointer (`/body/password`).
     pub fill: Map<String, Value>,
+    /// The request that runs many again, which the new run is found by (`BATCH_TAG`).
+    pub batch: Option<String>,
 }
 
 /// What running a run again means, before it is done.
@@ -108,6 +111,7 @@ impl Engine {
             waited_ms: 0,
             created_at_ms: now,
             updated_at_ms: now,
+            facts: again(&run.facts, ask),
             lease: if hold {
                 self.new_lease(now, true)
             } else {
@@ -230,6 +234,22 @@ impl Engine {
             }
         }
         Ok(steps)
+    }
+}
+
+/// The new run is about the same, and was started by who asked.
+fn again(first: &RunFacts, ask: &RerunAsk) -> RunFacts {
+    let mut tags = first.tags.clone();
+    tags.remove(BATCH_TAG);
+    tags.extend(
+        ask.batch
+            .iter()
+            .map(|id| (BATCH_TAG.to_owned(), id.clone())),
+    );
+    RunFacts {
+        started_by: Some("rerun".to_owned()),
+        subject: ask.by.clone(),
+        tags,
     }
 }
 

@@ -1,0 +1,737 @@
+//! Puts the translated nodes together: one workflow file for each trigger, one more for each loop.
+//! A step gets the items of the ones before it; a branch with no items goes through its steps with
+//! an empty list, so nothing is skipped by an `if`.
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use serde_json::{Value, json};
+
+use super::export::{Link, Workflow};
+use super::made::{Arg, Call, Code, Made, Shape};
+use super::triggers::{Answer, Start};
+
+/// A line the original draws back to an earlier node, outside Loop Over Items.
+#[derive(Debug, Clone)]
+pub(super) struct Back {
+    pub from: String,
+    pub to: String,
+}
+
+/// Everything the importer writes for one exported workflow.
+#[derive(Default)]
+pub(super) struct Output {
+    /// `workflows/v1/<group>/<name>/<name>.json`.
+    pub workflows: BTreeMap<String, Value>,
+    /// `nodes/v1/<group>/<name>/`, by name.
+    pub nodes: BTreeMap<String, Code>,
+    pub backs: Vec<Back>,
+    /// The nodes that found a place in a workflow.
+    pub placed: BTreeSet<usize>,
+}
+
+pub(super) struct Flow<'a> {
+    pub wf: &'a Workflow,
+    pub made: &'a mut [Made],
+    pub out: Output,
+    /// What the files of this trigger's loops start with.
+    prefix: String,
+}
+
+/// One workflow file being written.
+#[derive(Default)]
+struct Space {
+    /// The templates of a node's items, by output.
+    sources: HashMap<usize, Vec<Vec<String>>>,
+    /// The same, for a step that reads them by the node's name.
+    named: HashMap<usize, Value>,
+    in_loop: bool,
+    /// The nodes of the file around it whose items it reads.
+    needs: BTreeSet<usize>,
+    entries: Vec<Value>,
+    /// The steps that answer the webhook.
+    answers: Vec<String>,
+}
+
+struct Loop {
+    node: usize,
+    body: BTreeSet<usize>,
+    /// Whether the body comes back for the next batch.
+    closed: bool,
+}
+
+impl<'a> Flow<'a> {
+    pub(super) fn new(wf: &'a Workflow, made: &'a mut [Made]) -> Self {
+        Self {
+            wf,
+            made,
+            out: Output::default(),
+            prefix: String::new(),
+        }
+    }
+
+    fn slug(&self, node: usize) -> &str {
+        &self.wf.nodes[node].slug
+    }
+
+    fn id(&self, name: &str) -> String {
+        format!("{}/{name}@1", self.wf.slug)
+    }
+
+    /// Writes the workflow one trigger starts.
+    pub(super) fn trigger(&mut self, at: usize, start: &Start, several: bool) {
+        let slug = self.slug(at).to_owned();
+        self.prefix = if several {
+            format!("{slug}-")
+        } else {
+            String::new()
+        };
+        let mut space = Space {
+            entries: start.before.clone(),
+            ..Space::default()
+        };
+        let inputs = start.inputs.clone();
+        space.entries.push(self.step(&slug, &slug, &inputs));
+        self.out.nodes.insert(slug.clone(), start.code.clone());
+        self.out.placed.insert(at);
+        let items = vec![vec![format!("${{{slug}.items}}")]];
+        space.named.insert(at, json!(items));
+        space.sources.insert(at, items);
+        let next: Vec<usize> = self.next(at, None);
+        let none = BTreeSet::from([at]);
+        let scope = self.wf.reach(&next, &none);
+        self.fill(&scope, &mut space);
+        let ends = self.ends(&scope, &space, at);
+        let result = self.finish(&slug, start, &mut space, &ends);
+        let about = format!(
+            "\"{}\" from n8n, started by its step \"{}\".",
+            self.wf.name, self.wf.nodes[at].name
+        );
+        self.write(&slug, &about, start.trigger.clone(), space.entries, result);
+        for (letter, trigger) in ('b'..='z').zip(&start.also) {
+            let name = format!("{slug}-again-{letter}");
+            let run = json!({ "name": "run", "node": self.workflow_id(&slug), "inputs": {} });
+            let about = format!("Another time of the day for \"{}\".", self.wf.name);
+            self.write(&name, &about, Some(trigger.clone()), vec![run], None);
+        }
+    }
+
+    fn workflow_id(&self, name: &str) -> String {
+        format!("workflows/{}/{name}@1", self.wf.slug)
+    }
+
+    fn write(
+        &mut self,
+        name: &str,
+        about: &str,
+        trigger: Option<Value>,
+        steps: Vec<Value>,
+        result: Option<Value>,
+    ) {
+        let mut file = json!({
+            "$schema": "../../../../.blok/project-workflow.schema.json",
+            "name": format!("{}/{name}", self.wf.slug),
+            "version": "1.0.0",
+            "description": about
+        });
+        if let Some(trigger) = trigger {
+            file["trigger"] = trigger;
+        }
+        file["steps"] = Value::Array(steps);
+        if let Some(result) = result {
+            file["result"] = result;
+        }
+        self.out.workflows.insert(name.to_owned(), file);
+    }
+
+    /// The step that answers, and the workflow's `result`.
+    fn finish(
+        &mut self,
+        slug: &str,
+        start: &Start,
+        space: &mut Space,
+        ends: &[String],
+    ) -> Option<Value> {
+        match &start.answer {
+            Answer::None => None,
+            Answer::Items => Some(json!({ "items": ends })),
+            Answer::Http(options) => {
+                let name = format!("{slug}-answer");
+                let args = Vec::new();
+                let mut code = Code::new("answer", args, super::js::Js::default());
+                code.about = format!("What the caller of \"{slug}\" gets.");
+                code.input = Some(vec![("answers", "array"), ("items", "array")]);
+                code.others.push(("answer", "object"));
+                code.whole_options = Some(options.clone());
+                self.out.nodes.insert(name.clone(), code);
+                let answers = json!({ "answers": space.answers, "items": ends });
+                space.entries.push(self.step("answer", &name, &answers));
+                Some(json!({ "$http": "${answer.answer}" }))
+            }
+        }
+    }
+
+    /// The items of the steps nothing comes after, in order.
+    fn ends(&self, scope: &BTreeSet<usize>, space: &Space, start: usize) -> Vec<String> {
+        let last = |at: &usize| {
+            let mut out = self.wf.links.iter().filter(|l| l.from == *at);
+            out.all(|l| !scope.contains(&l.to))
+        };
+        let mut ends: Vec<usize> = scope.iter().copied().filter(last).collect();
+        if scope.is_empty() {
+            ends.push(start);
+        }
+        let of = |at: &usize| space.sources.get(at).cloned().unwrap_or_default();
+        let mut seen = BTreeSet::new();
+        let all = ends.iter().flat_map(of).flatten();
+        all.filter(|s| seen.insert(s.clone())).collect()
+    }
+
+    fn step(&self, name: &str, node: &str, inputs: &Value) -> Value {
+        json!({ "name": name, "node": self.id(node), "inputs": inputs })
+    }
+
+    /// The nodes after one, through an output or all of them.
+    fn next(&self, at: usize, output: Option<usize>) -> Vec<usize> {
+        let links = self.wf.links.iter().filter(|l| l.from == at);
+        links
+            .filter(|l| output.is_none_or(|o| o == l.output))
+            .map(|l| l.to)
+            .collect()
+    }
+
+    // -------------------------------------------------------------- order
+
+    /// Writes the steps of a set of nodes.
+    fn fill(&mut self, scope: &BTreeSet<usize>, space: &mut Space) {
+        let loops = self.loops(scope);
+        let mut inside: HashMap<usize, usize> = HashMap::new();
+        for one in &loops {
+            inside.extend(one.body.iter().map(|n| (*n, one.node)));
+        }
+        let outer: BTreeSet<usize> = scope
+            .iter()
+            .copied()
+            .filter(|n| !inside.contains_key(n))
+            .collect();
+        let backs = self.backs(&outer);
+        for at in self.order(&outer, &inside, &backs) {
+            self.out.placed.insert(at);
+            match loops.iter().find(|l| l.node == at) {
+                Some(one) => self.place_loop(one, scope, space, &inside, &backs),
+                None => self.place(at, space, &inside, &backs),
+            }
+        }
+        for link in backs {
+            self.back(link, space);
+        }
+    }
+
+    /// The loops of this level: one inside another waits for its turn.
+    fn loops(&self, scope: &BTreeSet<usize>) -> Vec<Loop> {
+        let is_loop = |n: &&usize| matches!(self.made[**n].shape, Shape::Loop { .. });
+        let all: Vec<Loop> = scope
+            .iter()
+            .filter(is_loop)
+            .map(|n| self.body(*n, scope))
+            .collect();
+        let within = |l: &Loop| {
+            let holds = |o: &Loop| o.node != l.node && o.body.contains(&l.node);
+            all.iter()
+                .any(|o| holds(o) && !(l.body.contains(&o.node) && l.node < o.node))
+        };
+        let nested: Vec<bool> = all.iter().map(within).collect();
+        let pairs = all.into_iter().zip(nested);
+        pairs
+            .filter(|(_, nested)| !nested)
+            .map(|(l, _)| l)
+            .collect()
+    }
+
+    fn body(&self, node: usize, scope: &BTreeSet<usize>) -> Loop {
+        let place = |name: &str| self.made[node].outputs.iter().position(|o| o == name);
+        let outside: BTreeSet<usize> = (0..self.wf.nodes.len())
+            .filter(|n| !scope.contains(n) || *n == node)
+            .collect();
+        let after = self.wf.reach(&self.next(node, place("done")), &outside);
+        let mut body = self.wf.reach(&self.next(node, place("loop")), &outside);
+        body.retain(|n| !after.contains(n));
+        let mut back = self.wf.links.iter().filter(|l| l.to == node);
+        Loop {
+            node,
+            closed: back.any(|l| body.contains(&l.from)),
+            body,
+        }
+    }
+
+    /// The links that go back to a node before them.
+    fn backs(&self, scope: &BTreeSet<usize>) -> Vec<Link> {
+        let (mut open, mut done) = (BTreeSet::new(), BTreeSet::new());
+        let mut backs = Vec::new();
+        for root in scope {
+            self.visit(*root, scope, &mut open, &mut done, &mut backs);
+        }
+        backs
+    }
+
+    fn visit(
+        &self,
+        at: usize,
+        scope: &BTreeSet<usize>,
+        open: &mut BTreeSet<usize>,
+        done: &mut BTreeSet<usize>,
+        backs: &mut Vec<Link>,
+    ) {
+        if done.contains(&at) || !open.insert(at) {
+            return;
+        }
+        for link in self
+            .wf
+            .links
+            .iter()
+            .filter(|l| l.from == at && scope.contains(&l.to))
+        {
+            if open.contains(&link.to) {
+                backs.push(*link);
+            } else {
+                self.visit(link.to, scope, open, done, backs);
+            }
+        }
+        open.remove(&at);
+        done.insert(at);
+    }
+
+    /// Each node after the ones it gets items from and, when it can be, the ones it reads by name.
+    /// Of two that are ready, the one of the branch being written comes first, the higher first.
+    fn order(
+        &self,
+        scope: &BTreeSet<usize>,
+        inside: &HashMap<usize, usize>,
+        backs: &[Link],
+    ) -> Vec<usize> {
+        let place = |n: usize| *inside.get(&n).unwrap_or(&n);
+        let mut before: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+        for link in self.wf.links.iter().filter(|l| !backs.contains(l)) {
+            let (from, to) = (place(link.from), place(link.to));
+            if from != to && scope.contains(&from) && scope.contains(&to) {
+                before.entry(to).or_default().insert(from);
+            }
+        }
+        let read = self.readers(scope, inside);
+        let none = BTreeSet::new();
+        let mut left: Vec<usize> = scope.iter().copied().collect();
+        let height = |n: usize| self.wf.nodes[n].place.1;
+        left.sort_by(|a, b| height(*a).total_cmp(&height(*b)));
+        let mut order: Vec<usize> = Vec::new();
+        while !left.is_empty() {
+            let free = |set: &BTreeMap<usize, BTreeSet<usize>>, n: usize| {
+                set.get(&n)
+                    .unwrap_or(&none)
+                    .iter()
+                    .all(|b| order.contains(b))
+            };
+            let ready: Vec<usize> = left.iter().copied().filter(|n| free(&before, *n)).collect();
+            let best: Vec<usize> = ready.iter().copied().filter(|n| free(&read, *n)).collect();
+            let from = if best.is_empty() { ready } else { best };
+            let recent = |n: &usize| {
+                let of = before.get(n).unwrap_or(&none);
+                order.iter().rposition(|o| of.contains(o))
+            };
+            let mut pick = from.first().copied().unwrap_or(left[0]);
+            for n in from {
+                if recent(&n) > recent(&pick) {
+                    pick = n;
+                }
+            }
+            order.push(pick);
+            left.retain(|n| *n != pick);
+        }
+        order
+    }
+
+    fn readers(
+        &self,
+        scope: &BTreeSet<usize>,
+        inside: &HashMap<usize, usize>,
+    ) -> BTreeMap<usize, BTreeSet<usize>> {
+        let place = |n: usize| *inside.get(&n).unwrap_or(&n);
+        let mut out: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+        for reader in scope.iter().chain(inside.keys()) {
+            for name in self.made[*reader].reads() {
+                let Some(read) = self.wf.find(&name).map(place) else {
+                    continue;
+                };
+                if read != place(*reader) && scope.contains(&read) {
+                    out.entry(place(*reader)).or_default().insert(read);
+                }
+            }
+        }
+        out
+    }
+
+    // -------------------------------------------------------------- steps
+
+    /// What arrives at a node, a list of sources for each input.
+    fn arrives(
+        &mut self,
+        at: usize,
+        space: &Space,
+        inside: &HashMap<usize, usize>,
+        backs: &[Link],
+    ) -> Vec<Vec<String>> {
+        let mut inputs: Vec<Vec<String>> = vec![Vec::new()];
+        let links: Vec<Link> = self
+            .wf
+            .links
+            .iter()
+            .filter(|l| l.to == at)
+            .copied()
+            .collect();
+        for link in links.into_iter().filter(|l| !backs.contains(l)) {
+            if inputs.len() <= link.input {
+                inputs.resize(link.input + 1, Vec::new());
+            }
+            match space.sources.get(&link.from) {
+                Some(outputs) => {
+                    let found = outputs.get(link.output).cloned().unwrap_or_default();
+                    inputs[link.input].extend(found);
+                }
+                None if inside.get(&link.from).is_some_and(|l| *l != at) => {
+                    let from = &self.wf.nodes[link.from].name;
+                    let why = format!("it gets items from \"{from}\", in the middle of a loop");
+                    self.lack(at, why);
+                }
+                None if space.in_loop && self.out.placed.contains(&link.from) => {
+                    let from = &self.wf.nodes[link.from].name;
+                    let why = format!("inside a loop, it gets items from \"{from}\", outside it");
+                    self.lack(at, why);
+                }
+                None => {}
+            }
+        }
+        inputs
+    }
+
+    fn lack(&mut self, at: usize, why: String) {
+        if !self.made[at].missing.contains(&why) {
+            self.made[at].missing.push(why);
+        }
+    }
+
+    fn place(
+        &mut self,
+        at: usize,
+        space: &mut Space,
+        inside: &HashMap<usize, usize>,
+        backs: &[Link],
+    ) {
+        let mut inputs = self.arrives(at, space, inside, backs);
+        let slug = self.slug(at).to_owned();
+        let shape = self.made[at].shape.clone();
+        let outputs = self.made[at].outputs.clone();
+        match shape {
+            Shape::Skip | Shape::Loop { .. } => {
+                let first = inputs.swap_remove(0);
+                space.named.insert(at, json!([first]));
+                space.sources.insert(at, vec![first]);
+                return;
+            }
+            Shape::Step(code) => {
+                let given = self.inputs(&code, &inputs, space);
+                space.entries.push(self.step(&slug, &slug, &given));
+                if code.make == "respond" {
+                    if space.in_loop {
+                        self.lack(at, "it answers the caller inside a loop".to_owned());
+                    }
+                    space.answers.push(format!("${{{slug}.answer}}"));
+                }
+            }
+            Shape::Wait(code) => {
+                let given = self.inputs(&code, &inputs, space);
+                space.entries.push(self.step(&slug, &slug, &given));
+                space.entries.push(json!({ "conditions": [{
+                    "if": format!("${{{slug}.items.0}} != null"),
+                    "steps": [{ "wait": { "until": format!("${{{slug}.until}}") } }]
+                }] }));
+                if space.in_loop {
+                    let note =
+                        "inside a loop, a long wait lets the next batch start before it ends";
+                    self.made[at].review.push(note.to_owned());
+                }
+            }
+            Shape::Service { prepare, call, .. } => {
+                let given = self.inputs(&prepare, &inputs, space);
+                let name = format!("{slug}-in");
+                space.entries.push(self.step(&name, &name, &given));
+                self.call(&slug, &call, space);
+            }
+        }
+        let of = |name: &String| vec![format!("${{{slug}.{name}}}")];
+        let sources: Vec<Vec<String>> = outputs.iter().map(of).collect();
+        space.named.insert(at, json!(sources));
+        space.sources.insert(at, sources);
+    }
+
+    /// The step that calls the service, and the one that reads what it gave.
+    fn call(&self, slug: &str, call: &Call, space: &mut Space) {
+        let fields: serde_json::Map<String, Value> = call
+            .fields
+            .iter()
+            .map(|f| (f.clone(), json!(format!("${{item.{f}}}"))))
+            .collect();
+        let mut step = json!({
+            "name": format!("{slug}-call"), "node": call.node,
+            "each": format!("${{{slug}-in.items}}"), "inputs": fields
+        });
+        if !call.connect.is_empty() {
+            let all: serde_json::Map<String, Value> = call
+                .connect
+                .iter()
+                .map(|(handle, name)| (handle.clone(), json!(name)))
+                .collect();
+            step["connect"] = Value::Object(all);
+        }
+        // An error that goes on is not tried again first, unless the node asked for it.
+        if let Some(retries) = call.retries.or(call.catches.then_some(0)) {
+            step["retries"] = json!(retries);
+        }
+        let sent = json!(format!("${{{slug}-in}}"));
+        let given = json!({ "results": format!("${{{slug}-call}}"), "sent": sent });
+        if !call.catches {
+            space.entries.push(step);
+            space.entries.push(self.step(slug, slug, &given));
+            return;
+        }
+        let error = format!("{}_error", slug.replace('-', "_"));
+        step["catch"] = json!({ "as": error });
+        space.entries.push(step);
+        let failed = json!({ "error": format!("${{{error}}}"), "sent": sent });
+        space.entries.push(json!({ "conditions": [
+            { "if": format!("${{{error}}} == null"), "steps": [self.step(slug, slug, &given)] },
+            { "else": [self.step(slug, slug, &failed)] }
+        ] }));
+    }
+
+    fn inputs(&self, code: &Code, inputs: &[Vec<String>], space: &mut Space) -> Value {
+        let mut given = if code.many_inputs {
+            let wide = json!(inputs);
+            json!({ "inputs": wide })
+        } else {
+            let all: Vec<&String> = inputs.iter().flatten().collect();
+            json!({ "items": all })
+        };
+        let mut nodes = serde_json::Map::new();
+        for name in &code.js.steps {
+            if let Some(value) = self.wf.find(name).and_then(|n| self.named(n, space)) {
+                nodes.insert(name.clone(), value);
+            }
+        }
+        if !nodes.is_empty() {
+            given["nodes"] = Value::Object(nodes);
+        }
+        if !code.js.env.is_empty() {
+            let of = |name: &String| (name.clone(), json!(format!("${{env.{name}}}")));
+            let all: serde_json::Map<String, Value> = code.js.env.iter().map(of).collect();
+            given["env"] = Value::Object(all);
+        }
+        if space.in_loop && code.js.scope.contains("$runIndex") {
+            given["run"] = json!("${request.body.run}");
+        }
+        given
+    }
+
+    /// How a step of this file reads another by its name; none when it did not run before it.
+    fn named(&self, node: usize, space: &mut Space) -> Option<Value> {
+        if let Some(value) = space.named.get(&node) {
+            return Some(value.clone());
+        }
+        if !space.in_loop || !self.out.placed.contains(&node) {
+            return None;
+        }
+        space.needs.insert(node);
+        Some(json!(format!(
+            "${{request.body.nodes.{}}}",
+            self.slug(node)
+        )))
+    }
+
+    // -------------------------------------------------------------- loops
+
+    fn place_loop(
+        &mut self,
+        one: &Loop,
+        scope: &BTreeSet<usize>,
+        space: &mut Space,
+        inside: &HashMap<usize, usize>,
+        backs: &[Link],
+    ) {
+        let slug = self.slug(one.node).to_owned();
+        let mut inputs = self.arrives(one.node, space, inside, backs);
+        // What comes back from the body is not an input here: the batches do that.
+        let arrived = inputs.swap_remove(0);
+        let file = format!("{}{slug}", self.prefix);
+        let read = self.read_outside(one, scope);
+        let needs = self.loop_file(one, &file, &read);
+        let batches = format!("{slug}-batches");
+        let given = json!({ "items": arrived });
+        space.entries.push(self.step(&batches, &batches, &given));
+        let mut nodes = serde_json::Map::new();
+        for need in needs {
+            if let Some(value) = self.named(need, space) {
+                nodes.insert(self.slug(need).to_owned(), value);
+            }
+        }
+        let mut inputs = json!({ "items": "${item.items}" });
+        let body = self.out.workflows.get(&file).map(Value::to_string);
+        if body.is_some_and(|b| b.contains("${request.body.run}")) {
+            inputs["run"] = json!("${item.run}");
+        }
+        if !nodes.is_empty() {
+            inputs["nodes"] = Value::Object(nodes);
+        }
+        space.entries.push(json!({
+            "name": format!("{slug}-each"), "node": self.workflow_id(&file),
+            "each": format!("${{{batches}.batches}}"), "inputs": inputs
+        }));
+        let given = json!({ "results": format!("${{{slug}-each}}") });
+        space.entries.push(self.step(&slug, &slug, &given));
+        self.loop_handlers(one, &batches, &slug, &read);
+        for node in &read {
+            let value = json!(format!("${{{slug}.nodes.{}}}", self.slug(*node)));
+            space.named.insert(*node, value);
+        }
+        let items = vec![format!("${{{slug}.items}}")];
+        let of = |name: &String| {
+            if name == "done" {
+                items.clone()
+            } else {
+                Vec::new()
+            }
+        };
+        let sources: Vec<Vec<String>> = self.made[one.node].outputs.iter().map(of).collect();
+        space.named.insert(one.node, json!(sources));
+        space.sources.insert(one.node, sources);
+    }
+
+    /// The nodes of the body somebody outside it reads by name.
+    fn read_outside(&self, one: &Loop, scope: &BTreeSet<usize>) -> BTreeSet<usize> {
+        let outside = scope
+            .iter()
+            .filter(|n| !one.body.contains(n) && **n != one.node);
+        outside
+            .flat_map(|n| self.made[*n].reads())
+            .filter_map(|name| self.wf.find(&name))
+            .filter(|n| one.body.contains(n))
+            .collect()
+    }
+
+    fn loop_handlers(&mut self, one: &Loop, batches: &str, slug: &str, read: &BTreeSet<usize>) {
+        let node = &self.wf.nodes[one.node];
+        let size = match &self.made[one.node].shape {
+            Shape::Loop { size } => size.clone(),
+            _ => "1".to_owned(),
+        };
+        let mut args = vec![Arg::Plain(size)];
+        if !one.closed {
+            args.push(Arg::Plain("true".to_owned()));
+        }
+        let name = super::js::literal(&node.name);
+        let mut first = Code::new("batches", args, super::js::Js::default());
+        first.about = format!("The batches of \"{}\".", node.name);
+        first.option("name", name.clone());
+        first.others.push(("batches", "array"));
+        let mut last = Code::new("collected", Vec::new(), super::js::Js::default());
+        last.about = format!("What \"{}\" gives once every batch ended.", node.name);
+        last.input = Some(vec![("results", "array")]);
+        last.option("name", name);
+        let names: Vec<&str> = read.iter().map(|n| self.slug(*n)).collect();
+        if !names.is_empty() {
+            last.option("nodes", json!(names).to_string());
+        }
+        last.outputs = vec!["items".to_owned()];
+        last.others.push(("nodes", "object"));
+        self.out.nodes.insert(batches.to_owned(), first);
+        self.out.nodes.insert(slug.to_owned(), last);
+        if !one.closed {
+            self.made[one.node].review.push(
+                "its loop never comes back, so n8n runs the first batch alone, and so does this"
+                    .to_owned(),
+            );
+        }
+    }
+
+    /// The workflow that runs one batch. Gives the nodes it reads from the file around it.
+    fn loop_file(&mut self, one: &Loop, file: &str, read: &BTreeSet<usize>) -> BTreeSet<usize> {
+        let mut space = Space {
+            in_loop: true,
+            ..Space::default()
+        };
+        let batch = "${request.body.items}".to_owned();
+        let of = |name: &String| {
+            if name == "loop" {
+                vec![batch.clone()]
+            } else {
+                Vec::new()
+            }
+        };
+        let sources: Vec<Vec<String>> = self.made[one.node].outputs.iter().map(of).collect();
+        space.named.insert(one.node, json!(sources));
+        space.sources.insert(one.node, sources);
+        self.fill(&one.body, &mut space);
+        let mut back = Vec::new();
+        for link in self.wf.links.iter().filter(|l| l.to == one.node) {
+            if let Some(outputs) = space
+                .sources
+                .get(&link.from)
+                .filter(|_| link.from != one.node)
+            {
+                back.extend(outputs.get(link.output).cloned().unwrap_or_default());
+            }
+        }
+        let mut nodes = serde_json::Map::new();
+        for node in read {
+            if let Some(value) = space.named.get(node) {
+                nodes.insert(self.slug(*node).to_owned(), value.clone());
+            }
+        }
+        let result = json!({ "items": back, "nodes": nodes });
+        let about = format!(
+            "One batch of \"{}\", a loop of \"{}\" from n8n.",
+            self.wf.nodes[one.node].name, self.wf.name
+        );
+        if space.entries.is_empty() {
+            let pass =
+                json!({ "name": "batch", "node": "data/map@1", "inputs": { "value": batch } });
+            space.entries.push(pass);
+        }
+        self.write(file, &about, None, space.entries, Some(result));
+        space.needs
+    }
+
+    /// A line drawn back: what would go through it stops the run, by name.
+    fn back(&mut self, link: Link, space: &mut Space) {
+        let (from, to) = (&self.wf.nodes[link.from], &self.wf.nodes[link.to]);
+        let name = format!("{}-again", from.slug);
+        let mut code = Code::new("pass", Vec::new(), super::js::Js::default());
+        code.about = format!("The line from \"{}\" back to \"{}\".", from.name, to.name);
+        let label = format!("{} back to {}", from.name, to.name);
+        code.option("name", super::js::literal(&label));
+        code.option(
+            "pending",
+            super::js::literal("the original goes back to an earlier step here"),
+        );
+        code.outputs = vec!["items".to_owned()];
+        let outputs = space.sources.get(&link.from).cloned().unwrap_or_default();
+        let items = outputs.get(link.output).cloned().unwrap_or_default();
+        self.out.backs.push(Back {
+            from: from.name.clone(),
+            to: to.name.clone(),
+        });
+        let taken = self.out.nodes.contains_key(&name)
+            && space.entries.iter().any(|e| e["name"] == json!(name));
+        if !taken {
+            space
+                .entries
+                .push(self.step(&name, &name, &json!({ "items": items })));
+            self.out.nodes.insert(name, code);
+        }
+    }
+}

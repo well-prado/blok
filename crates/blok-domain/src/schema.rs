@@ -248,6 +248,12 @@ impl JsonSchema {
         }
     }
 
+    #[must_use]
+    pub fn with_description(mut self, text: &str) -> Self {
+        self.description = Some(text.to_owned());
+        self
+    }
+
     pub fn with_default(mut self, default: Value) -> Self {
         self.default = Some(default);
         self

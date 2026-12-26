@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use blok_domain::BlokError;
+use blok_engine::rest;
 use blok_store_sql::SqlStore;
 use chrono::{DateTime, SecondsFormat};
 use serde_json::{Value, json};
@@ -162,9 +163,9 @@ pub fn spawn_wake_reporter(
             if *shutdown.borrow() {
                 break;
             }
-            reporter.report(&store, false).await;
+            rest().looking(reporter.report(&store, false)).await;
             tokio::select! {
-                () = tokio::time::sleep(every) => {},
+                () = rest().pause(every) => {},
                 _ = shutdown.changed() => break,
             }
         }

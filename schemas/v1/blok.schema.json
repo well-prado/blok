@@ -448,6 +448,29 @@
           },
           "type": "array"
         },
+        "form": {
+          "additionalProperties": false,
+          "description": "The look of every page an http trigger's form serves; the form's own wins.",
+          "properties": {
+            "color": {
+              "description": "The app's color (#0a7d4f), for the button and the focus ring.",
+              "pattern": "^#[0-9A-Fa-f]{6}$",
+              "type": "string"
+            },
+            "lang": {
+              "description": "The language of the page's own texts (en when absent).",
+              "enum": [
+                "en",
+                "pt-BR"
+              ]
+            },
+            "logo": {
+              "description": "A picture above the title: a path of the app (/logo.svg) or an https:// address.",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
         "httpErrors": {
           "additionalProperties": {
             "maximum": 599,

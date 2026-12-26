@@ -33,11 +33,21 @@ fn workflow_properties() -> Value {
         "description": string("What the workflow does: the OpenAPI description of an http route and the description of an MCP tool without its own."),
         "version": string("Its version (\"1.0.0\"); the major is the @<major> of its id (workflows/<file>@1) and defaults to 1."),
         "trigger": { "$ref": "#/$defs/trigger" },
+        "tags": tags(),
         "steps": { "$ref": "#/$defs/entries", "description": "What runs, in order: steps, conditions, parallel groups, fails, waits and transactions." },
         "result": { "description": "What the run answers (the http body, the MCP result, a sub-workflow step's output): any JSON, its strings ${} templates. An http route may answer { \"$http\": { \"status\": 204 } } for no body, or { \"$http\": { \"rawText\": \"..\", \"headers\": { \"Content-Type\": \"text/plain\" } } } for a text (rawBase64 for bytes, body for JSON). Without a result the run answers the last step's output." },
         "response": { "$ref": "#/$defs/response" },
         "timeout": super::workflow_parts::run_timeout("How long a whole run may take. Past it the run starts no more steps, undoes the finished ones, stops the runs it started and fails with run_timeout (504 on an http route). Wins over blok.json defaults.timeout. A workflow called as a step runs in its caller's time, so its own is not read there.")
     })
+}
+
+fn tags() -> Value {
+    let mut tags = map_of(
+        json!({ "type": "string" }),
+        "What a run is about, so a person finds it by a value of the business: { \"order\": \"${request.body.orderId}\", \"customer\": \"${auth.subject}\" }. Read when the run starts, from request, auth and env only; kept as written for as long as the run, at most 200 characters each. One whose name or path blok.json \"redact\" hides is not kept.",
+    );
+    tags["maxProperties"] = json!(crate::run_tags::MAX_TAGS);
+    tags
 }
 
 fn workflow_defs() -> Map<String, Value> {

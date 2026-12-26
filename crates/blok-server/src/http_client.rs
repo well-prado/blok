@@ -139,7 +139,7 @@ impl ReqwestHttpClient {
             if let Some(body) = &body {
                 req = req.body(body.clone());
             }
-            let res = req.send().await.map_err(|e| after_hops(fault(&e), hop))?;
+            let res = req.send().await.map_err(|e| after_hops(fault(e), hop))?;
             let next = redirect_to(&res, &url).filter(|_| !call.keep_redirect);
             let Some(next) = next else {
                 return Ok(res);
@@ -151,7 +151,10 @@ impl ReqwestHttpClient {
             if next.host_str() != url.host_str()
                 || next.port_or_known_default() != url.port_or_known_default()
             {
-                call.headers.retain(|(name, _)| !is_credential(name));
+                let ours = std::mem::take(&mut call.secret_headers);
+                let secret = |name: &str| ours.iter().any(|s| s.eq_ignore_ascii_case(name));
+                call.headers
+                    .retain(|(name, _)| !is_credential(name) && !secret(name));
             }
             url = next;
         }
@@ -217,8 +220,26 @@ impl HttpClient for ReqwestHttpClient {
         if !call.query.is_empty() {
             url.query_pairs_mut().extend_pairs(&call.query);
         }
+        add_keys(&mut url, &call.secret_query);
         let res = self.send_hops(method, url, &call).await?;
         read(res, call.max_bytes).await
+    }
+}
+
+/// Puts the connection's keys in the query, each in place of a pair of its name: the link to a
+/// next page, as a step reads it, has `[REDACTED]` there.
+fn add_keys(url: &mut reqwest::Url, keys: &[(String, String)]) {
+    let ours = |name: &str| keys.iter().any(|(key, _)| key == name);
+    if url.query_pairs().any(|(name, _)| ours(&name)) {
+        let others: Vec<(String, String)> = url
+            .query_pairs()
+            .filter(|(name, _)| !ours(name))
+            .map(|(name, value)| (name.into_owned(), value.into_owned()))
+            .collect();
+        url.query_pairs_mut().clear().extend_pairs(others);
+    }
+    if !keys.is_empty() {
+        url.query_pairs_mut().extend_pairs(keys);
     }
 }
 
@@ -241,7 +262,7 @@ async fn read(mut res: reqwest::Response, max: Option<u64>) -> Result<HttpReply,
     while let Some(chunk) = res
         .chunk()
         .await
-        .map_err(|e| HttpFault::Lost(e.to_string()))?
+        .map_err(|e| HttpFault::Lost(chain(&e.without_url())))?
     {
         if body.len() + chunk.len() > limit {
             return Err(match max {
@@ -259,19 +280,31 @@ async fn read(mut res: reqwest::Response, max: Option<u64>) -> Result<HttpReply,
 }
 
 /// A request that failed to build or to connect never reached the receiver; any later failure
-/// may have.
-fn fault(e: &reqwest::Error) -> HttpFault {
-    if refused_by_guard(e) {
-        HttpFault::Refused(chain(e))
-    } else if e.is_builder() || e.is_connect() {
-        let why = chain(e);
+/// may have. The text names the host and the path, never the query: a key may be in it, and an
+/// error goes to logs, traces and the run (BLOK-484).
+fn fault(e: reqwest::Error) -> HttpFault {
+    let to = e.url().map(place).unwrap_or_default();
+    let e = e.without_url();
+    let refused = refused_by_guard(&e);
+    let unsent = e.is_builder() || e.is_connect();
+    let why = format!("{}{to}", chain(&e));
+    if refused {
+        HttpFault::Refused(why)
+    } else if unsent {
         HttpFault::NotSent(match advice(&why) {
             Some(advice) => format!("{why} ({advice})"),
             None => why,
         })
     } else {
-        HttpFault::Lost(e.to_string())
+        HttpFault::Lost(why)
     }
+}
+
+/// ` (https://api.example.com/v1/items)`: where a request went, without its query or a password.
+fn place(url: &reqwest::Url) -> String {
+    let host = url.host_str().unwrap_or_default();
+    let port = url.port().map(|p| format!(":{p}")).unwrap_or_default();
+    format!(" ({}://{host}{port}{})", url.scheme(), url.path())
 }
 
 /// A hop that could not connect after a redirect is not "never sent": the first receiver answered
@@ -331,7 +364,9 @@ mod tests {
             method: "GET".to_owned(),
             url: "http://localhost:9/metadata".to_owned(),
             query: vec![],
+            secret_query: vec![],
             headers: vec![],
+            secret_headers: vec![],
             body: None,
             timeout_ms: 1_000,
             keep_redirect: false,

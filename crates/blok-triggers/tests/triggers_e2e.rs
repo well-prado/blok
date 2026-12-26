@@ -161,6 +161,7 @@ async fn axum_http_and_mcp_routers_serve_workflows_and_enforce_auth() {
         version: Some("1.0.0".to_owned()),
         trigger: Some(Trigger {
             http: Some(HttpTrigger {
+                form: None,
                 aliases: vec![],
                 lines: None,
                 frames: None,
@@ -225,6 +226,7 @@ async fn axum_http_and_mcp_routers_serve_workflows_and_enforce_auth() {
         })],
         result: None,
         response: None,
+        tags: std::collections::BTreeMap::new(),
         timeout: None,
     };
 
@@ -427,6 +429,7 @@ async fn distributed_cron_executes_once_across_competing_replicas_and_queue_work
         })],
         result: None,
         response: None,
+        tags: std::collections::BTreeMap::new(),
         timeout: None,
     };
     let queue_wf = Workflow {
@@ -454,6 +457,7 @@ async fn distributed_cron_executes_once_across_competing_replicas_and_queue_work
         })],
         result: None,
         response: None,
+        tags: std::collections::BTreeMap::new(),
         timeout: None,
     };
 
@@ -582,6 +586,7 @@ async fn a_queue_job_longer_than_its_lease_is_not_claimed_twice() {
         })],
         result: None,
         response: None,
+        tags: std::collections::BTreeMap::new(),
         timeout: None,
     };
     let (engine, _) = EngineBuilder::new()
@@ -675,6 +680,7 @@ async fn a_queue_job_whose_second_step_fails_once_runs_its_first_step_once() {
         steps: vec![step("one", "queue/one@1"), step("two", "queue/two@1")],
         result: None,
         response: None,
+        tags: std::collections::BTreeMap::new(),
         timeout: None,
     };
     let node = |id: &str, calls: &Arc<AtomicU32>, fail_first_retryable| EchoNode {

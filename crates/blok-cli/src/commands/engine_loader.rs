@@ -194,10 +194,13 @@ pub(crate) fn run_lease_ms(raw: Option<&str>) -> Result<u64, BlokError> {
 /// Where `http/request@1` may send: anywhere (`dev`, `run`, `test`), or, under `serve`, nowhere
 /// inside the server's own network but the project's services (`BLOK_HTTP_ALLOW_PRIVATE=1`
 /// opens it again).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Outbound {
     Open,
     Guarded,
+    /// `Guarded`, and of this machine only the test file's fake service, when it has one
+    /// (`blokctl mcp`).
+    Fake(Option<String>),
 }
 
 impl Outbound {
@@ -211,8 +214,16 @@ impl Outbound {
         }
     }
 
-    fn client(self, services: &BTreeMap<String, String>) -> blok_server::ReqwestHttpClient {
+    fn client(&self, services: &BTreeMap<String, String>) -> blok_server::ReqwestHttpClient {
         match self {
+            Self::Fake(base) => {
+                let guard = blok_server::OutboundGuard::default();
+                let guard = match base {
+                    Some(base) => guard.and_only(base),
+                    None => guard,
+                };
+                blok_server::ReqwestHttpClient::guarded(guard)
+            }
             Self::Open => blok_server::ReqwestHttpClient::new(),
             Self::Guarded => blok_server::ReqwestHttpClient::guarded(
                 blok_server::OutboundGuard::trusting(services.values()),
@@ -654,6 +665,7 @@ pub async fn cmd_run(
             CallOptions {
                 run_id,
                 connect,
+                started_by: Some("cli"),
                 ..CallOptions::default()
             },
         )
@@ -722,7 +734,7 @@ pub(crate) async fn project_connections(
     connection_store::build(sources).await.map(Arc::new)
 }
 
-fn load_secret_store(
+pub(crate) fn load_secret_store(
     project_dir: &Path,
     jwt_secret: Option<&str>,
 ) -> Result<MemorySecretStore, BlokError> {

@@ -82,6 +82,7 @@ pub(crate) async fn answer_streamed(
         auth: principal,
         caller_waits: true,
         stream: Some(out),
+        started_by: Some("http"),
         ..CallOptions::default()
     };
     let input = payload(binding, request, options);

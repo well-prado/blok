@@ -6,8 +6,8 @@ use async_trait::async_trait;
 use blok_domain::{BlokError, FailureKind};
 use blok_engine::{
     CancelledRun, FailureEnd, Fence, NotedFailure, OverdueDeadline, RetryOf, RunAbandon, RunCancel,
-    RunEvent, RunEventKind, RunFailure, RunJournal, RunLease, RunRecord, RunStatus, RunValues,
-    Signal, SignalTarget, UndoEntry, jitter_permille, run_key_busy,
+    RunEvent, RunEventKind, RunFacts, RunFailure, RunJournal, RunLease, RunRecord, RunStatus,
+    RunValues, Signal, SignalTarget, UndoEntry, jitter_permille, run_key_busy,
 };
 use serde_json::Value;
 use sqlx::AssertSqlSafe;
@@ -15,6 +15,7 @@ use sqlx::any::AnyRow;
 use sqlx::{AnyConnection, Connection, Row};
 
 use crate::retention::FINISHED;
+use crate::run_labels::{self, TagRow};
 use crate::seal::{JournalSeal, Place, opened, readable_runs, sealed};
 use crate::store::{SqlStore, from_i64, map_json_err, map_sql_err, to_i64};
 use crate::wake_send::RUNS;
@@ -813,11 +814,8 @@ impl SqlStore {
         let place = |column| Place::of_run(&record.run_id, column);
         let json = |column, v: &Value| sealed_json(self.seal(), &place(column), v);
         let input_json = json(INPUT, &record.input)?;
-        let output_json = record
-            .output
-            .as_ref()
-            .map(|v| json(OUTPUT, v))
-            .transpose()?;
+        let output = record.output.as_ref();
+        let output_json = output.map(|v| json(OUTPUT, v)).transpose()?;
         let auth_json = record
             .auth
             .as_ref()
@@ -832,13 +830,17 @@ impl SqlStore {
                 (run_id, workflow_id, status, input_json, auth_json, output_json, error_text,
                  wakeup_step_key, wakeup_at_ms, created_at_ms, updated_at_ms, plan_hash,
                  owner, generation, attempt, lease_until_ms, next_at_ms, run_key, parent_run_id,
-                 retry_of, retried_by)
+                 retry_of, retried_by, started_by, subject)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
-                 $18, $19, $20, $21)
+                 $18, $19, $20, $21, $22, $23)
              {suffix}"
         );
         let lease = &record.lease;
-        sqlx::query(AssertSqlSafe(sql))
+        // A sealed journal keeps who the caller was sealed.
+        let subject = record.facts.subject.as_deref();
+        let subject = subject.filter(|_| self.seal().is_none());
+        let mut conn = self.conn().await?;
+        let row = sqlx::query(AssertSqlSafe(sql))
             .bind(&record.run_id)
             .bind(&record.workflow_id)
             .bind(record.status.as_str())
@@ -860,14 +862,18 @@ impl SqlStore {
             .bind(record.parent_run_id.as_deref())
             .bind(record.retry_of.as_ref().map(|of| of.run_id.as_str()))
             .bind(record.retry_of.as_ref().and_then(|of| of.by.as_deref()))
-            .fetch_optional(&mut *self.conn().await?)
+            .bind(record.facts.started_by.as_deref())
+            .bind(subject)
+            .fetch_optional(&mut *conn)
             .await
-            .map_err(|e| start_run_error(record, &e))
-            .inspect(|_| {
-                if lease.owner.is_none() && record.status == RunStatus::Running {
-                    self.announce_run(lease.next_at_ms);
-                }
-            })
+            .map_err(|e| start_run_error(record, &e))?;
+        // The run is there: what it is about may come with its trace, and never stops it.
+        let _ = insert_tags(&mut conn, record).await;
+        drop(conn);
+        if lease.owner.is_none() && record.status == RunStatus::Running {
+            self.announce_run(lease.next_at_ms);
+        }
+        Ok(row)
     }
 
     /// Makes the oldest queued run of each key no open run holds `running` and due now
@@ -900,6 +906,13 @@ impl SqlStore {
             Err(e) => Err(map_sql_err("promote_queued", &e)),
         }
     }
+}
+
+async fn insert_tags(conn: &mut AnyConnection, run: &RunRecord) -> Result<(), sqlx::Error> {
+    let rows: Vec<TagRow<'_>> = (run.facts.tags.iter())
+        .map(|(name, value)| (&*run.run_id, &**name, &**value, run.created_at_ms))
+        .collect();
+    run_labels::insert(conn, &rows).await
 }
 
 fn decode_event(run_id: &str, row: &AnyRow) -> Result<RunEvent, BlokError> {
@@ -1034,6 +1047,11 @@ fn decode_run_row(row: &AnyRow, seal: Option<&JournalSeal>) -> Result<RunRecord,
         row.try_get(col)
             .map_err(|e| map_sql_err(&format!("decode_run.{col}"), &e))
     };
+    let int = |col: &str| -> Result<Option<i64>, BlokError> {
+        row.try_get(col)
+            .map_err(|e| map_sql_err(&format!("decode_run.{col}"), &e))
+    };
+    let count = |col: &str| int(col).map(|n| from_i64(n.unwrap_or_default()));
     let status_raw: String = row
         .try_get("status")
         .map_err(|e| map_sql_err("decode_run.status", &e))?;
@@ -1054,19 +1072,14 @@ fn decode_run_row(row: &AnyRow, seal: Option<&JournalSeal>) -> Result<RunRecord,
         workflow_id: row
             .try_get("workflow_id")
             .map_err(|e| map_sql_err("decode_run.wf", &e))?,
-        plan_hash: row
-            .try_get("plan_hash")
-            .map_err(|e| map_sql_err("decode_run.plan", &e))?,
+        plan_hash: opt_text("plan_hash")?,
         status,
         input,
         auth,
         output,
         error: opt_text("error_text")?,
         wakeup_step_key: opt_text("wakeup_step_key")?,
-        wakeup_at_ms: row
-            .try_get::<Option<i64>, _>("wakeup_at_ms")
-            .map_err(|e| map_sql_err("decode_run.wake_at", &e))?
-            .map(from_i64),
+        wakeup_at_ms: int("wakeup_at_ms")?.map(from_i64),
         run_key: opt_text("run_key")?,
         parent_run_id: opt_text("parent_run_id")?,
         retry_of: match opt_text("retry_of")? {
@@ -1078,18 +1091,15 @@ fn decode_run_row(row: &AnyRow, seal: Option<&JournalSeal>) -> Result<RunRecord,
         },
         abandoned: decode_abandon(row)?,
         cancel: crate::cancel::decode(row)?,
-        waited_ms: from_i64(
-            row.try_get("waited_ms")
-                .map_err(|e| map_sql_err("decode_run.waited", &e))?,
-        ),
-        created_at_ms: from_i64(
-            row.try_get("created_at_ms")
-                .map_err(|e| map_sql_err("decode_run.created", &e))?,
-        ),
-        updated_at_ms: from_i64(
-            row.try_get("updated_at_ms")
-                .map_err(|e| map_sql_err("decode_run.updated", &e))?,
-        ),
+        waited_ms: count("waited_ms")?,
+        created_at_ms: count("created_at_ms")?,
+        updated_at_ms: count("updated_at_ms")?,
+        // Its tags are read by the ones that show them.
+        facts: RunFacts {
+            started_by: opt_text("started_by")?,
+            subject: opt_text("subject")?,
+            ..RunFacts::default()
+        },
         lease: decode_lease(row)?,
     })
 }
@@ -1128,7 +1138,7 @@ const RUN_COLUMNS: &str = "run_id, workflow_id, status, input_json, auth_json, o
     error_text, wakeup_step_key, wakeup_at_ms, created_at_ms, updated_at_ms, plan_hash, owner, \
     generation, attempt, lease_until_ms, next_at_ms, run_key, parent_run_id, abandon_reason, \
     abandoned_by, abandoned_at_ms, cancel_reason, cancelled_by, cancel_at_ms, cancel_undo, \
-    retry_of, retried_by, waited_ms";
+    retry_of, retried_by, waited_ms, started_by, subject";
 
 /// How a run ended, as `complete_run` records it.
 pub(crate) struct RunEnd<'a> {

@@ -33,6 +33,7 @@ use std::fmt::Write as _;
 
 use crate::contract::NodeContract;
 use crate::ir::{Branch, Entry, HttpTrigger, OnTimeout, Step, WaitEntry, Workflow};
+use crate::problem::Problem;
 use crate::schema::{JsonSchema, SchemaType};
 
 pub const RULE_NO_UNDO: &str = "no-undo";
@@ -66,6 +67,37 @@ pub struct Finding {
     /// The path in the workflow's own words: the branches taken and the steps involved.
     pub path: String,
     pub message: String,
+    /// The step or wait to change; `None` when it is the trigger or a `fail`.
+    pub step: Option<String>,
+}
+
+impl Finding {
+    /// This finding as `blokctl check --json` gives it, a warning.
+    pub fn problem(&self, workflows: &[(String, Workflow)]) -> Problem {
+        let hint = match self.rule {
+            RULE_NO_UNDO => "Give the step an \"undo\", or move it after the steps that can fail.",
+            RULE_MONEY_GUARD => {
+                "Set \"idempotency\": { \"required\": true }, \"rateLimit\" and \"accept\": \"application/json\" on the trigger."
+            }
+            RULE_WAIT_FOREVER => "Give the wait a \"timeout\".",
+            RULE_BLOCKED_STREAM => "Set \"maxAttempts\" on the stream trigger.",
+            RULE_KEPT_WRITES => "Move the step out of the \"transaction\" block.",
+            _ => "Take it out, or give the \"fail\" before it an \"if\".",
+        };
+        let mut problem = Problem::new(self.rule, hint, self.to_string()).warning();
+        problem.message = format!("{}: {}", self.path, self.message);
+        let own = workflows.iter().find(|(id, _)| *id == self.workflow);
+        if let Some((id, workflow)) = own {
+            problem = problem
+                .in_workflow(id)
+                .in_step(self.step.as_deref(), workflow);
+        }
+        if self.path.starts_with("trigger") {
+            let field = self.path.split(' ').take(2).collect::<Vec<_>>().join(".");
+            problem.field = Some(field);
+        }
+        problem
+    }
 }
 
 /// Whether the wait can end its run: an event that does not come before the timeout.
@@ -99,23 +131,12 @@ pub fn verify_workflows(
     workflows: &[(String, Workflow)],
     contracts: &BTreeMap<String, NodeContract>,
 ) -> Vec<Finding> {
-    let units = Units::new(workflows, contracts);
-    let mut findings = Vec::new();
-    for (id, workflow) in workflows {
-        let mut walker = Walker {
-            workflow: id,
-            units: &units,
-            ends: ends_by_itself(workflow),
-            findings: Vec::new(),
-            seen: BTreeSet::new(),
-            later: BTreeMap::new(),
-        };
-        walker.walk(&workflow.steps, &Trail::default(), Vec::new());
-        findings.extend(walker.finish());
-        findings.extend(money_guard(id, workflow, &units));
-        findings.extend(empty_amount(id, workflow, &units));
-        findings.extend(blocked_stream(id, workflow));
-    }
+    let contract = |id: &str| contracts.get(id);
+    let units = Units::new(workflows, &contract);
+    let each = workflows.iter();
+    let mut findings: Vec<Finding> = each
+        .flat_map(|(id, workflow)| verify_one(id, workflow, &units))
+        .collect();
     findings.sort();
     findings.dedup();
     findings
@@ -125,6 +146,37 @@ pub fn verify_workflows(
 fn ends_by_itself(workflow: &Workflow) -> bool {
     let limits = workflow.timeout.as_ref().map(crate::RunTimeout::limits);
     limits.is_some_and(|limits| limits.is_ok_and(|limits| limits.total.is_some()))
+}
+
+/// What [`verify_workflows`] finds in the workflow `id` alone, on the contracts of `contract`.
+pub fn verify_workflow<'a>(
+    id: &str,
+    workflows: &'a [(String, Workflow)],
+    contract: &'a dyn Fn(&str) -> Option<&'a NodeContract>,
+) -> Vec<Finding> {
+    let units = Units::new(workflows, contract);
+    let own = workflows.iter().find(|(known, _)| known == id);
+    let mut findings = own.map_or_else(Vec::new, |(id, wf)| verify_one(id, wf, &units));
+    findings.sort();
+    findings.dedup();
+    findings
+}
+
+fn verify_one(id: &str, workflow: &Workflow, units: &Units<'_>) -> Vec<Finding> {
+    let mut walker = Walker {
+        workflow: id,
+        units,
+        ends: ends_by_itself(workflow),
+        findings: Vec::new(),
+        seen: BTreeSet::new(),
+        later: BTreeMap::new(),
+    };
+    walker.walk(&workflow.steps, &Trail::default(), Vec::new());
+    let mut findings = walker.finish();
+    findings.extend(money_guard(id, workflow, units));
+    findings.extend(empty_amount(id, workflow, units));
+    findings.extend(blocked_stream(id, workflow));
+    findings
 }
 
 /// A stream consumer that never gives up on a record (BLOK-251).
@@ -138,12 +190,13 @@ fn blocked_stream(id: &str, workflow: &Workflow) -> Option<Finding> {
             "has no \"maxAttempts\", so a record that always fails is retried without end and holds every record after it in its partition; with \"maxAttempts\": 10 it moves to the stream \"{}\" and the group goes on",
             stream.dead_stream()
         ),
+        step: None,
     })
 }
 
 /// Unit info for nodes (from contracts) and workflows used as steps (from their own steps).
 struct Units<'a> {
-    contracts: &'a BTreeMap<String, NodeContract>,
+    contract: &'a dyn Fn(&str) -> Option<&'a NodeContract>,
     workflows: BTreeMap<&'a str, &'a Workflow>,
     memo: std::cell::RefCell<BTreeMap<String, UnitInfo>>,
 }
@@ -151,17 +204,17 @@ struct Units<'a> {
 impl<'a> Units<'a> {
     fn new(
         workflows: &'a [(String, Workflow)],
-        contracts: &'a BTreeMap<String, NodeContract>,
+        contract: &'a dyn Fn(&str) -> Option<&'a NodeContract>,
     ) -> Self {
         Self {
-            contracts,
+            contract,
             workflows: workflows.iter().map(|(id, w)| (id.as_str(), w)).collect(),
             memo: std::cell::RefCell::new(BTreeMap::new()),
         }
     }
 
     fn info(&self, id: &str) -> UnitInfo {
-        if let Some(contract) = self.contracts.get(id) {
+        if let Some(contract) = (self.contract)(id) {
             return contract_info(contract);
         }
         if let Some(known) = self.memo.borrow().get(id) {
@@ -284,18 +337,18 @@ struct Pending {
     trail: Trail,
 }
 
-struct Walker<'a> {
+struct Walker<'a, 'u> {
     workflow: &'a str,
     /// The workflow's own `timeout` ends its waits.
     ends: bool,
-    units: &'a Units<'a>,
+    units: &'a Units<'u>,
     findings: Vec<Finding>,
     seen: BTreeSet<(String, String, String)>,
     /// Failure points counted after the first, by effect step.
     later: BTreeMap<String, usize>,
 }
 
-impl Walker<'_> {
+impl Walker<'_, '_> {
     /// Walks `entries` from `pending`; the pending effects where the list ends, or `None` when
     /// every path through it ends in a `fail`.
     fn walk(
@@ -339,6 +392,7 @@ impl Walker<'_> {
                     } else if wait.wait.timeout.is_none() && !self.ends {
                         self.push(
                             RULE_WAIT_FOREVER,
+                            wait.name.as_ref(),
                             trail.show(&format!("wait \"{name}\"")),
                             format!(
                                 "waits for event \"{event}\" with no \"timeout\", so this path may never end; give the wait or the workflow a timeout"
@@ -456,6 +510,7 @@ impl Walker<'_> {
             );
             self.push(
                 RULE_NO_UNDO,
+                Some(&open.step),
                 path,
                 format!(
                     "{at} can fail with \"{code}\"{more} after step \"{}\" did {}, and \"{}\" has no undo: give it an \"undo\", handle the error with \"onError\", or move the effect after the steps that can fail",
@@ -496,10 +551,11 @@ impl Walker<'_> {
         for entry in entries {
             match entry {
                 Entry::Step(step) => {
-                    let contract = self.units.contracts.get(&step.node);
+                    let contract = (self.units.contract)(&step.node);
                     if let Some(code) = contract.and_then(|c| c.keeps_writes.first()) {
                         self.push(
                             RULE_KEPT_WRITES,
+                            Some(&step.name),
                             trail.show(&describe(entry)),
                             format!(
                                 "\"{code}\" of {} keeps what the step wrote, but it fails the block, which rolls everything back: move the step out of the transaction",
@@ -522,19 +578,26 @@ impl Walker<'_> {
     }
 
     fn unreachable(&mut self, trail: &Trail, next: &Entry) {
+        let name = match next {
+            Entry::Step(step) => Some(&step.name),
+            Entry::Wait(wait) => wait.name.as_ref(),
+            _ => None,
+        };
         self.push(
             RULE_UNREACHABLE,
+            name,
             trail.show(&describe(next)),
             "a fail with no \"if\" comes before it, so it never runs".to_owned(),
         );
     }
 
-    fn push(&mut self, rule: &'static str, path: String, message: String) {
+    fn push(&mut self, rule: &'static str, step: Option<&String>, path: String, message: String) {
         self.findings.push(Finding {
             workflow: self.workflow.to_owned(),
             rule,
             path,
             message,
+            step: step.cloned(),
         });
     }
 }
@@ -603,6 +666,7 @@ fn money_guard(id: &str, workflow: &Workflow, units: &Units<'_>) -> Vec<Finding>
         rule: RULE_MONEY_GUARD,
         path: path.to_owned(),
         message,
+        step: None,
     };
     let mut out = Vec::new();
     if !missing.is_empty() {
@@ -642,6 +706,7 @@ fn empty_amount(id: &str, workflow: &Workflow, units: &Units<'_>) -> Option<Find
              or make it required and not null",
             numbers.join(" or ")
         ),
+        step: None,
     })
 }
 
@@ -722,6 +787,7 @@ mod tests {
             steps: Vec::new(),
             result: None,
             response: None,
+            tags: std::collections::BTreeMap::new(),
             timeout: None,
         });
         verify_workflows(&[("workflows/pay@1".to_owned(), workflow)], &contracts())
@@ -946,6 +1012,7 @@ mod tests {
             steps: Vec::new(),
             result: None,
             response: None,
+            tags: std::collections::BTreeMap::new(),
             timeout: None,
         }
     }

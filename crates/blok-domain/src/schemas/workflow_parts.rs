@@ -61,11 +61,66 @@ pub(crate) fn http_trigger_props() -> Value {
             }),
             &["run"],
         ),
+        "form": closed(
+            "Serves a page on GET at this route's path that asks for the body, made from its schema, and answers the browser that sends it with a page too (ADR 0080). It works without JavaScript. A form sent twice counts once. The JSON clients of the route stay as they are.",
+            form_props(),
+            &["title"],
+        ),
         "cors": closed(
             "Lets pages of other sites call this route from the browser, over blok.json defaults.cors (ADR 0065). BLOK answers the browser's OPTIONS with no run and no sign-in, and every answer of the route, a refusal too, carries the headers that let the page read it. Cookies are never part of it: the page sends a token.",
             cors_props(),
             &["origins"],
         )
+    })
+}
+
+fn form_props() -> Value {
+    let mut props = json!({
+        "title": string("The page's title."),
+        "intro": string("A paragraph under the title."),
+        "submit": string("The button's text (\"Send\" when absent, in the page's language)."),
+        "done": {
+            "description": "What the person sees once the workflow answered: a text, or { title, text, goTo }. {{name}} reads the answer's field (the run's runId when the workflow waits).",
+            "anyOf": [
+                { "type": "string" },
+                closed("The page after the form.", json!({
+                    "title": string("Its title."),
+                    "text": string("Its text."),
+                    "goTo": { "type": "string", "pattern": "^/", "description": "Goes to this path of the app instead, such as the next step's form (/apply/{{runId}}/documents)." }
+                }), &[])
+            ]
+        },
+        "fields": {
+            "type": "array",
+            "minItems": 1,
+            "description": "The fields to ask for, in order. Every property of the body when absent: the required ones as \"required\" lists them, then the others by name.",
+            "items": { "anyOf": [
+                { "type": "string" },
+                closed("A field with its words.", json!({
+                    "name": string("The body's property."),
+                    "label": string("The question (the name in words when absent)."),
+                    "help": string("A line under it (the property's description when absent)."),
+                    "options": map_of(json!({ "type": "string" }), "What a person reads for each value of an enum.")
+                }), &["name"])
+            ] }
+        },
+        "captcha": closed("Shows a captcha, which needs JavaScript. The workflow's first step checks it: captcha/verify@1 with \"token\": \"${request.captcha}\".", json!({
+            "provider": { "enum": ["turnstile", "hcaptcha"], "description": "Whose widget." },
+            "siteKey": string("The widget's public key.")
+        }), &["provider", "siteKey"])
+    });
+    if let (Value::Object(props), Value::Object(look)) = (&mut props, form_look_props()) {
+        props.extend(look);
+    }
+    props
+}
+
+/// The look of a form, on the trigger and in blok.json `defaults.form`.
+pub(crate) fn form_look_props() -> Value {
+    json!({
+        "lang": { "enum": ["en", "pt-BR"], "description": "The language of the page's own texts (en when absent)." },
+        "color": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$", "description": "The app's color (#0a7d4f), for the button and the focus ring." },
+        "logo": string("A picture above the title: a path of the app (/logo.svg) or an https:// address.")
     })
 }
 

@@ -1045,6 +1045,7 @@ pub fn skipped(rel: &str) -> bool {
     }
     rel.starts_with(".blok/build/")
         || rel.starts_with(".blok/vm/")
+        || rel.starts_with(".blok/drafts/")
         || (rel.starts_with(".blok/") && name.contains(".sqlite"))
 }
 

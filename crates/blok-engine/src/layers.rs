@@ -22,6 +22,11 @@ use crate::ports::{
 };
 use crate::run_trace::{keep_ended, keep_input};
 
+/// Whether the run stopped to wait: nothing failed (BLOK-422).
+pub(crate) fn is_waiting(err: &BlokError) -> bool {
+    err.code == blok_domain::CODE_WORKFLOW_SUSPENDED
+}
+
 /// Request envelope passing through the `StepLayer` pipeline.
 pub struct StepCall {
     pub handler: Arc<dyn NodeHandler>,
@@ -228,7 +233,8 @@ impl StepLayer for SpanLayer {
                 key,
                 ms,
                 attempts: failure.attempts,
-                ok: false,
+                // A step that waits did not fail (BLOK-422).
+                ok: is_waiting(&failure.error),
                 error: Some(failure.error.code.clone()),
                 path,
                 within,

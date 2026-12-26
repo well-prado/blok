@@ -4,6 +4,8 @@
 
 mod cors;
 pub mod credential;
+pub mod form;
+mod form_page;
 pub mod frames;
 pub mod guard_metrics;
 pub mod handler;
@@ -25,6 +27,7 @@ mod webhook_once;
 
 pub use cors::preflight;
 pub use credential::{CredentialError, credential_of, header_credential, verify_credential};
+pub use form::FormBinding;
 pub use frames::{FrameSlot, FrameStream, framed, join_frames, split_frames};
 pub use handler::{
     AnswerOptions, Authenticator, HeaderValue, HttpAnswer, HttpBinding, HttpRequest, answer,

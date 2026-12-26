@@ -837,22 +837,22 @@ async fn run_case_file(filename: &str) {
 
 #[tokio::test]
 async fn conformance_call() {
-    run_case_file("call.json").await;
+    Box::pin(run_case_file("call.json")).await;
 }
 
 #[tokio::test]
 async fn conformance_workflow() {
-    run_case_file("workflow.json").await;
+    Box::pin(run_case_file("workflow.json")).await;
 }
 
 #[tokio::test]
 async fn conformance_request() {
-    run_case_file("request.json").await;
+    Box::pin(run_case_file("request.json")).await;
 }
 
 #[tokio::test]
 async fn conformance_http() {
-    run_case_file("http.json").await;
+    Box::pin(run_case_file("http.json")).await;
 }
 
 // ---- Schedule Conformance (1,344 croner grid run times + DST + errors) -------------------

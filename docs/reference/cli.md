@@ -150,6 +150,8 @@ Options every command takes:
     - [`blokctl cloud backups switch`](#blokctl-cloud-backups-switch): Switch the app to a restored database and redeploy it
   - [`blokctl cloud open`](#blokctl-cloud-open): Print the project's URL and its page in the panel
   - [`blokctl cloud logs`](#blokctl-cloud-logs): Print the app's console logs
+- [`blokctl import`](#blokctl-import): Bring workflows of another tool into this project
+  - [`blokctl import n8n`](#blokctl-import-n8n): Exported n8n workflows (`.json`) as BLOK workflows: a ready Node or a small handler for each node, and a report with what is missing, what to review and the connections to create
 - [`blokctl obs`](#blokctl-obs): Manage opt-in modular observability packages (`metrics`, `logging`, `tracing`, `alerting`, `dashboards`, `stack`)
   - [`blokctl obs list`](#blokctl-obs-list): The observability modules and which of them the project has
   - [`blokctl obs add`](#blokctl-obs-add): Add a module to `blok.json` and write its files
@@ -157,6 +159,11 @@ Options every command takes:
   - [`blokctl obs remove`](#blokctl-obs-remove): Take a module out of `blok.json` and remove its generated files
   - [`blokctl obs status`](#blokctl-obs-status): The active modules and their configured endpoints
 - [`blokctl monitor`](#blokctl-monitor): Live terminal monitor connected to a running Blok server (`/__blok/metrics`, `/__blok/runs`, `/metrics`)
+- [`blokctl mcp`](#blokctl-mcp): Let an AI agent build this project without a terminal: an MCP server on stdin and stdout that finds ready nodes, writes workflows in a draft, checks and tests them and reads failed runs. A person brings a draft into the project with `blokctl mcp apply`
+  - [`blokctl mcp drafts`](#blokctl-mcp-drafts): List the drafts and which ones wait for you
+  - [`blokctl mcp diff`](#blokctl-mcp-diff): Show what a draft changes in the project
+  - [`blokctl mcp apply`](#blokctl-mcp-apply): Bring a proposed draft into the project, all of it or nothing, and delete the draft
+  - [`blokctl mcp discard`](#blokctl-mcp-discard): Delete a draft
 
 ## blokctl init
 
@@ -318,6 +325,7 @@ blokctl check [OPTIONS]
 | Argument | Description |
 | --- | --- |
 | `--db <POSTGRES_URL>` | Describe `queries/*.sql` on a fresh database of this Postgres server (migrated, then dropped) instead of a scratch SQLite file, to type `db/query@1` rows (ADR 0046) |
+| `--json` | Print one JSON report: each problem and warning with its code, workflow, entry, field, file, lines and what to do (on failure, the error message is that JSON) |
 
 ## blokctl openapi
 
@@ -1915,6 +1923,29 @@ blokctl cloud logs [OPTIONS]
 | `--name <NAME>` | The project's name in the panel (defaults to the slug of `blok.json` `name`) |
 | `--direct` | Read them with your own `az login` and install profile, outside the panel (v0) |
 
+## blokctl import
+
+Bring workflows of another tool into this project
+
+```text
+blokctl import [OPTIONS] <COMMAND>
+```
+
+## blokctl import n8n
+
+Exported n8n workflows (`.json`) as BLOK workflows: a ready Node or a small handler for each node, and a report with what is missing, what to review and the connections to create
+
+```text
+blokctl import n8n [OPTIONS] <FILES>...
+```
+
+| Argument | Description |
+| --- | --- |
+| `<FILES>` | The files n8n downloaded, or folders of them. Give together the ones that call each other. |
+| `--from <FROM>` | A catalog folder or git URL for the ready Nodes. |
+| `--json` | Print the report as JSON. |
+| `--force` | Write again a workflow that was imported before, over your changes. |
+
 ## blokctl obs
 
 Manage opt-in modular observability packages (`metrics`, `logging`, `tracing`, `alerting`, `dashboards`, `stack`)
@@ -1998,3 +2029,61 @@ blokctl monitor [OPTIONS]
 | `--token <TOKEN>` | Optional bearer token for authenticated remote servers. |
 | `--interval <INTERVAL>` | Refresh interval in seconds. Default: `2`. |
 | `--once` | Print a single snapshot and exit (useful in scripts/CI) |
+
+## blokctl mcp
+
+Let an AI agent build this project without a terminal: an MCP server on stdin and stdout that finds ready nodes, writes workflows in a draft, checks and tests them and reads failed runs. A person brings a draft into the project with `blokctl mcp apply`
+
+```text
+blokctl mcp [OPTIONS] [COMMAND]
+```
+
+| Argument | Description |
+| --- | --- |
+| `--app <APP>` | The app whose runs the agent may read: a `blokctl dev` or a published app, whose token (scope `blok:studio`) goes in `BLOK_STUDIO_TOKEN`. Default: `http://127.0.0.1:3000`. |
+| `--allow-code` | Also let the agent write the code of nodes, which its tests then run on this machine with your rights. |
+
+## blokctl mcp drafts
+
+List the drafts and which ones wait for you
+
+```text
+blokctl mcp drafts [OPTIONS]
+```
+
+## blokctl mcp diff
+
+Show what a draft changes in the project
+
+```text
+blokctl mcp diff [OPTIONS] <DRAFT>
+```
+
+| Argument | Description |
+| --- | --- |
+| `<DRAFT>` |  |
+
+## blokctl mcp apply
+
+Bring a proposed draft into the project, all of it or nothing, and delete the draft
+
+```text
+blokctl mcp apply [OPTIONS] <DRAFT>
+```
+
+| Argument | Description |
+| --- | --- |
+| `<DRAFT>` |  |
+| `--force` | Also when the agent did not propose it, or changed it since: its checks may not pass. |
+
+## blokctl mcp discard
+
+Delete a draft
+
+```text
+blokctl mcp discard [OPTIONS] <DRAFT>
+```
+
+| Argument | Description |
+| --- | --- |
+| `<DRAFT>` |  |

@@ -1,0 +1,142 @@
+{
+  "id": "08datesandtextsx",
+  "name": "Dates and texts",
+  "nodes": [
+    {
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "dates-and-texts",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "webhookId": "dates-and-texts",
+      "id": "00000000-0000-4000-8000-000000000000",
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "name": "Work it out",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "0",
+              "name": "due",
+              "value": "={{ $json.body.date.toDateTime().plus(3, 'days').toFormat('dd/MM/yyyy') }}",
+              "type": "string"
+            },
+            {
+              "id": "1",
+              "name": "week",
+              "value": "={{ DateTime.fromISO($json.body.date).weekNumber }}",
+              "type": "number"
+            },
+            {
+              "id": "2",
+              "name": "days",
+              "value": "={{ Math.round($json.body.end.toDateTime().diff($json.body.date.toDateTime(), 'days').days) }}",
+              "type": "number"
+            },
+            {
+              "id": "3",
+              "name": "future",
+              "value": "={{ $now.plus({ days: 1 }) > $now }}",
+              "type": "boolean"
+            },
+            {
+              "id": "4",
+              "name": "slug",
+              "value": "={{ $json.body.title.toSnakeCase() }}",
+              "type": "string"
+            },
+            {
+              "id": "5",
+              "name": "short",
+              "value": "={{ $json.body.title.length > 10 ? $json.body.title.slice(0, 10) + \"…\" : $json.body.title }}",
+              "type": "string"
+            },
+            {
+              "id": "6",
+              "name": "hash",
+              "value": "={{ $json.body.title.hash(\"sha256\") }}",
+              "type": "string"
+            },
+            {
+              "id": "7",
+              "name": "tags",
+              "value": "={{ $json.body.tags.removeDuplicates().compact() }}",
+              "type": "array"
+            },
+            {
+              "id": "8",
+              "name": "sum",
+              "value": "={{ $json.body.numbers.sum() }}",
+              "type": "number"
+            },
+            {
+              "id": "9",
+              "name": "first",
+              "value": "={{ $json.body.tags.first() }}",
+              "type": "string"
+            },
+            {
+              "id": "10",
+              "name": "missing",
+              "value": "=[{{ $json.body.nothing.here }}]",
+              "type": "string"
+            },
+            {
+              "id": "11",
+              "name": "mix",
+              "value": "=Total: {{ $json.body.numbers.max() }} / {{ $json.body.tags }} / {{ $json.body.deep }}",
+              "type": "string"
+            },
+            {
+              "id": "12",
+              "name": "nested.value",
+              "value": "={{ $if($json.body.numbers.length > 2, \"many\", \"few\") }}",
+              "type": "string"
+            },
+            {
+              "id": "13",
+              "name": "empty",
+              "value": "={{ $ifEmpty($json.body.none, \"nobody\") }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000001",
+      "position": [
+        200,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Work it out",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/Sao_Paulo"
+  },
+  "active": true
+}

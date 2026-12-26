@@ -141,6 +141,7 @@ fn login_workflow() -> Workflow {
         ],
         result: None,
         response: None,
+        tags: std::collections::BTreeMap::new(),
         timeout: None,
     }
 }

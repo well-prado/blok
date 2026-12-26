@@ -1,0 +1,646 @@
+[
+  {
+    "name": "guide",
+    "title": "Read the guide",
+    "description": "How to build with BLOK. With no topic: the order to work in, and the topics. Read it once before you write.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "topic": {
+          "type": "string",
+          "description": "One of the topics it lists."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "project_overview",
+    "title": "See the project",
+    "description": "The project's workflows with their triggers, its nodes, blocks, queries and the names of its connections (never their values), and the drafts. With \"draft\", the same of a draft.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "draft": {
+          "type": "string",
+          "description": "A draft, instead of the project."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "search_catalog",
+    "title": "Search ready nodes",
+    "description": "Finds ready nodes, connectors, blocks and recipes for a service or a task, in BLOK itself and in its catalog. Every word must match, so search with one or two: \"slack\", \"send email\".",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "words": {
+          "type": "string",
+          "description": "One or two words, in English."
+        }
+      },
+      "required": [
+        "words"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "node_contract",
+    "title": "Read a node's contract",
+    "description": "What a node takes, answers, may fail with and needs connected. Finds nodes of BLOK, of the draft or project, and of the catalog before you add them.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "slack/send-message@1"
+        },
+        "draft": {
+          "type": "string",
+          "description": "The draft to look in."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "start_draft",
+    "title": "Start a draft",
+    "description": "Copies the project into a new draft, where everything is written and tested. The project itself does not change until a person applies the draft.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Lowercase words with \"-\", for what you will do: alert-on-failed-order."
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "list_files",
+    "title": "List files",
+    "description": "The draft's files, or those of a folder.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "draft": {
+          "type": "string",
+          "description": "The draft's name, from start_draft."
+        },
+        "folder": {
+          "type": "string",
+          "description": "workflows/v1/orders"
+        }
+      },
+      "required": [
+        "draft"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "read_file",
+    "title": "Read a file",
+    "description": "One text file of the draft.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "draft": {
+          "type": "string",
+          "description": "The draft's name, from start_draft."
+        },
+        "path": {
+          "type": "string",
+          "description": "From the project's folder, with \"/\": workflows/v1/orders/create/create.json."
+        }
+      },
+      "required": [
+        "draft",
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "write_file",
+    "title": "Write a file",
+    "description": "Writes one file of the draft whole. You write workflows (*.json), tests (<name>.test.json beside a workflow or a node), queries, new migrations and seeds (*.sql), templates, schemas and dashboards.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "draft": {
+          "type": "string",
+          "description": "The draft's name, from start_draft."
+        },
+        "path": {
+          "type": "string",
+          "description": "From the project's folder, with \"/\": workflows/v1/orders/create/create.json."
+        },
+        "content": {
+          "type": "string",
+          "description": "The whole file."
+        }
+      },
+      "required": [
+        "draft",
+        "path",
+        "content"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "edit_file",
+    "title": "Edit a file",
+    "description": "Replaces one piece of a file of the draft. The old text must be there exactly once.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "draft": {
+          "type": "string",
+          "description": "The draft's name, from start_draft."
+        },
+        "path": {
+          "type": "string",
+          "description": "From the project's folder, with \"/\": workflows/v1/orders/create/create.json."
+        },
+        "old": {
+          "type": "string",
+          "description": "The text to replace."
+        },
+        "new": {
+          "type": "string",
+          "description": "What takes its place."
+        }
+      },
+      "required": [
+        "draft",
+        "path",
+        "old",
+        "new"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "delete_file",
+    "title": "Delete a file",
+    "description": "Deletes a file you could write from the draft.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "draft": {
+          "type": "string",
+          "description": "The draft's name, from start_draft."
+        },
+        "path": {
+          "type": "string",
+          "description": "From the project's folder, with \"/\": workflows/v1/orders/create/create.json."
+        }
+      },
+      "required": [
+        "draft",
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "add_from_catalog",
+    "title": "Add a ready piece",
+    "description": "Brings a connector, one node, a block or a recipe from BLOK's catalog into the draft, with its tests.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "draft": {
+          "type": "string",
+          "description": "The draft's name, from start_draft."
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "connector",
+            "node",
+            "block",
+            "recipe"
+          ]
+        },
+        "name": {
+          "type": "string",
+          "description": "What search_catalog calls it: slack, slack/send-message@1, @blok/auth, contact-form."
+        }
+      },
+      "required": [
+        "draft",
+        "kind",
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "check",
+    "title": "Check the draft",
+    "description": "Checks every workflow, query and schema of the draft without running it, and says what to improve. Run it after each change.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "draft": {
+          "type": "string",
+          "description": "The draft's name, from start_draft."
+        }
+      },
+      "required": [
+        "draft"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "test",
+    "title": "Run the tests",
+    "description": "Runs the tests of the draft on a fresh database, with only the connections written in each test. With \"faults\" it runs one workflow under every fault instead (a crash before and after each step, a step delivered twice): do so when a workflow changes something outside or has an undo.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "draft": {
+          "type": "string",
+          "description": "The draft's name, from start_draft."
+        },
+        "filter": {
+          "type": "string",
+          "description": "Only the tests whose node, workflow or file has this in its name."
+        },
+        "faults": {
+          "type": "object",
+          "description": "The workflow and its request.",
+          "properties": {
+            "workflow": {
+              "type": "string",
+              "description": "The workflow's id, as project_overview and check show it: workflows/orders/create@1."
+            },
+            "input": {
+              "type": "object",
+              "description": "{\"body\": {..}}"
+            },
+            "auth": {
+              "type": "string",
+              "description": "The user id it runs as."
+            }
+          },
+          "required": [
+            "workflow"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "draft"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "run_workflow",
+    "title": "Run a workflow once",
+    "description": "Runs a workflow of the draft on made-up data and a fresh database, and answers what the caller would get and what every step took and returned. The project's real connections are never used.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "draft": {
+          "type": "string",
+          "description": "The draft's name, from start_draft."
+        },
+        "workflow": {
+          "type": "string",
+          "description": "The workflow's id, as project_overview and check show it: workflows/orders/create@1."
+        },
+        "request": {
+          "type": "object",
+          "description": "What is sent. The method and path are the route's own; give \"path\" when it has parameters. \"auth\" signs in as that user id. A workflow with no route takes \"body\" as its input.",
+          "properties": {
+            "method": {
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            },
+            "query": {
+              "type": "object"
+            },
+            "headers": {
+              "type": "object"
+            },
+            "body": {},
+            "auth": {
+              "type": "string"
+            },
+            "lines": {
+              "type": "array"
+            },
+            "rawBase64": {
+              "type": "string"
+            },
+            "frames": {
+              "type": "array"
+            }
+          },
+          "additionalProperties": false
+        },
+        "connections": {
+          "type": "object",
+          "description": "Made-up connections by the name a step binds: {\"slack\": {\"botToken\": \"fake\", \"apiBase\": \"{{http}}\"}}.",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "http": {
+          "type": "array",
+          "description": "What a made-up outside service answers. Its address is {{http}} anywhere in connections and request.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "method": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "status": {
+                "type": "integer"
+              },
+              "body": {}
+            },
+            "required": [
+              "path"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "setup": {
+          "type": "array",
+          "description": "SQL that puts rows in the database first.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "sql": {
+                "type": "string"
+              },
+              "params": {
+                "type": "array"
+              },
+              "on": {
+                "type": "string",
+                "enum": [
+                  "sqlite",
+                  "postgres"
+                ]
+              }
+            },
+            "required": [
+              "sql"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "draft",
+        "workflow"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "list_runs",
+    "title": "List runs",
+    "description": "The newest runs of the app this server reads.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "workflow": {
+          "type": "string",
+          "description": "The workflow's id, as project_overview and check show it: workflows/orders/create@1."
+        },
+        "failed": {
+          "type": "boolean",
+          "description": "Only those that failed."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "read_run",
+    "title": "Read a run",
+    "description": "One run of the app: every step with its state, error and what the app kept of its input and output, and a test case that sends the same request. Use it to find why a run failed: copy the case into <workflow>.test.json, see it fail, then fix the workflow.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "run": {
+          "type": "string",
+          "description": "The run's id, from list_runs."
+        }
+      },
+      "required": [
+        "run"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "show_changes",
+    "title": "Show the changes",
+    "description": "What the draft changes in the project, line by line.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "draft": {
+          "type": "string",
+          "description": "The draft's name, from start_draft."
+        }
+      },
+      "required": [
+        "draft"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "propose_change",
+    "title": "Propose the draft",
+    "description": "Checks and tests the whole draft and, when all passes, leaves it waiting for a person, who reads it and applies it. A new route needs a test beside it.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "draft": {
+          "type": "string",
+          "description": "The draft's name, from start_draft."
+        },
+        "title": {
+          "type": "string",
+          "description": "What it does, in one line."
+        },
+        "description": {
+          "type": "string",
+          "description": "Why, what was tested, and what the person must do: connections to save, packages to install."
+        }
+      },
+      "required": [
+        "draft",
+        "title",
+        "description"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "discard_draft",
+    "title": "Delete a draft",
+    "description": "Deletes a draft and all that was written in it.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "draft": {
+          "type": "string",
+          "description": "The draft's name, from start_draft."
+        }
+      },
+      "required": [
+        "draft"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  }
+]

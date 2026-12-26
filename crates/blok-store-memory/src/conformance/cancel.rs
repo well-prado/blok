@@ -288,16 +288,21 @@ async fn assert_a_run_under_way_stops_at_its_next_step<S: RunJournal + 'static>(
 
 async fn assert_a_loop_without_effects_stops<S: RunJournal + 'static>(store: S) {
     let bed = Bed::new(store);
-    let engine = bed.engine_with(300);
+    // It looks for a request each second. A lease of 300 ms ran out on a busy machine before the
+    // first items, and the run ended with nobody to stop.
+    let engine = bed.engine_with(3_000);
     let holder = Arc::clone(&engine);
-    let items: Vec<u32> = (0..60_000).collect();
-    let call = tokio::spawn(async move {
+    let items: Vec<u32> = (0..20_000).collect();
+    let mut call = tokio::spawn(async move {
         let input = json!({ "body": { "items": items } });
         holder
             .call_with_options("workflows/loop@1", input, run_opts("loop"))
             .await
     });
-    wait_until(|| count(&bed.pure) > 3).await;
+    tokio::select! {
+        () = wait_until(|| count(&bed.pure) > 3) => {}
+        ended = &mut call => panic!("the loop ended before it was stopped: {ended:?}"),
+    }
     stop(&engine, "loop").await.unwrap();
     let ended = tokio::time::timeout(Duration::from_secs(20), call).await;
     let err = ended

@@ -24,6 +24,7 @@ pub mod isolation;
 mod isolation_imports;
 mod journal_key;
 mod json_lines;
+mod mcp;
 mod node_types;
 pub mod project;
 mod schema_notes;
@@ -157,6 +158,10 @@ pub enum Command {
         /// dropped) instead of a scratch SQLite file, to type `db/query@1` rows (ADR 0046).
         #[arg(long, value_name = "POSTGRES_URL")]
         db: Option<String>,
+        /// Print one JSON report: each problem and warning with its code, workflow, entry, field,
+        /// file, lines and what to do (on failure, the error message is that JSON).
+        #[arg(long)]
+        json: bool,
     },
     /// Generate `OpenAPI` 3.1 JSON for all HTTP workflows.
     Openapi {
@@ -476,6 +481,11 @@ pub enum Command {
         #[command(subcommand)]
         action: CloudAction,
     },
+    /// Bring workflows of another tool into this project.
+    Import {
+        #[command(subcommand)]
+        source: ImportSource,
+    },
     /// Manage opt-in modular observability packages (`metrics`, `logging`, `tracing`, `alerting`, `dashboards`, `stack`).
     #[command(alias = "observability")]
     Obs {
@@ -496,6 +506,21 @@ pub enum Command {
         /// Print a single snapshot and exit (useful in scripts/CI).
         #[arg(long)]
         once: bool,
+    },
+    /// Let an AI agent build this project without a terminal: an MCP server on stdin and stdout that
+    /// finds ready nodes, writes workflows in a draft, checks and tests them and reads failed runs.
+    /// A person brings a draft into the project with `blokctl mcp apply`.
+    Mcp {
+        #[command(subcommand)]
+        action: Option<McpAction>,
+        /// The app whose runs the agent may read: a `blokctl dev` or a published app, whose token
+        /// (scope `blok:studio`) goes in `BLOK_STUDIO_TOKEN`.
+        #[arg(long, default_value = "http://127.0.0.1:3000")]
+        app: String,
+        /// Also let the agent write the code of nodes, which its tests then run on this machine
+        /// with your rights.
+        #[arg(long)]
+        allow_code: bool,
     },
     /// Write the generated reference of the BLOK repository: `schemas/v1/*.schema.json` and
     /// `docs/reference/*.md` (this command reference from the CLI itself, one page per schema).
@@ -687,6 +712,26 @@ pub enum MigrateAction {
     },
     /// Create `migrations/NNNN_<name>.sql` with the next number.
     New { name: String },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ImportSource {
+    /// Exported n8n workflows (`.json`) as BLOK workflows: a ready Node or a small handler for each
+    /// node, and a report with what is missing, what to review and the connections to create.
+    N8n {
+        /// The files n8n downloaded, or folders of them. Give together the ones that call each other.
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// A catalog folder or git URL for the ready Nodes.
+        #[arg(long)]
+        from: Option<String>,
+        /// Print the report as JSON.
+        #[arg(long)]
+        json: bool,
+        /// Write again a workflow that was imported before, over your changes.
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1447,14 +1492,16 @@ pub async fn execute_cli(
         Command::Check { .. }
         | Command::Openapi { .. }
         | Command::Reference { .. }
+        | Command::Mcp { .. }
+        | Command::Edge { .. }
         | Command::Monitor { .. } => dispatch_tools(dir, cli.command).await,
         Command::Install { .. } | Command::Publish { .. } => {
             dispatch_registry(dir, cli.command).await
         }
-        Command::Blocks {
-            action: BlocksAction::List,
-        } => Ok(cmd_blocks_list()),
-        Command::Catalog { .. } | Command::Node { .. } => dispatch_catalog(dir, cli.command),
+        Command::Blocks { .. }
+        | Command::Catalog { .. }
+        | Command::Node { .. }
+        | Command::Import { .. } => dispatch_catalog(dir, cli.command),
         Command::Add { .. } | Command::Upgrade { .. } | Command::Remove { .. } => {
             dispatch_ejectable(dir, cli.command).await
         }
@@ -1466,9 +1513,6 @@ pub async fn execute_cli(
         Command::Dev { .. } | Command::Serve { .. } => {
             // Boxed: the largest future of all, which every other command would carry on its stack.
             Box::pin(dispatch_server(dir, cli.command, probe)).await
-        }
-        Command::Edge { config, check } => {
-            commands::edge::cmd_edge(&commands::edge::config_path(dir, &config), check).await
         }
         Command::Migrate { .. }
         | Command::Db { .. }
@@ -1500,6 +1544,43 @@ pub async fn execute_cli(
     }
 }
 
+fn dispatch_import(dir: &Path, source: &ImportSource) -> Result<String, BlokError> {
+    let ImportSource::N8n {
+        files,
+        from,
+        json,
+        force,
+    } = source;
+    let ask = commands::import_n8n::ImportN8n {
+        files,
+        from: from.as_deref(),
+        force: *force,
+        json: *json,
+    };
+    commands::import_n8n::cmd_import_n8n(dir, &ask)
+}
+
+/// `blokctl mcp ...`: what a person does with the drafts an agent made.
+#[derive(Debug, Subcommand)]
+pub enum McpAction {
+    /// List the drafts and which ones wait for you.
+    Drafts,
+    /// Show what a draft changes in the project.
+    Diff { draft: String },
+    /// Bring a proposed draft into the project, all of it or nothing, and delete the draft.
+    Apply {
+        draft: String,
+        /// Also when the agent did not propose it, or changed it since: its checks may not pass.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Delete a draft.
+    Discard { draft: String },
+    /// Answer one request, read from stdin, on a workflow of a draft (used by the server itself).
+    #[command(hide = true)]
+    Answer,
+}
+
 /// The commands that read the project (or a server) and write a report.
 async fn dispatch_tools(dir: &Path, command: Command) -> Result<String, BlokError> {
     match command {
@@ -1521,7 +1602,18 @@ async fn dispatch_tools(dir: &Path, command: Command) -> Result<String, BlokErro
             })
             .await
         }
-        Command::Check { db } => commands::workflow::cmd_check_with(dir, db.as_deref()).await,
+        Command::Check { db, json: true } => {
+            commands::check::cmd_check_json(dir, db.as_deref()).await
+        }
+        Command::Check { db, .. } => commands::workflow::cmd_check_with(dir, db.as_deref()).await,
+        Command::Edge { config, check } => {
+            commands::edge::cmd_edge(&commands::edge::config_path(dir, &config), check).await
+        }
+        Command::Mcp {
+            action,
+            app,
+            allow_code,
+        } => Box::pin(mcp::execute(dir, action, &app, allow_code)).await,
         _ => cmd_check(dir).await,
     }
 }
@@ -1794,6 +1886,10 @@ fn dispatch_catalog(dir: &Path, command: Command) -> Result<String, BlokError> {
             action: CatalogAction::Search { words, from },
         } => cmd_catalog_search(&words, from.as_deref()),
         Command::Node { action } => dispatch_node(dir, action),
+        Command::Blocks {
+            action: BlocksAction::List,
+        } => Ok(cmd_blocks_list()),
+        Command::Import { source } => dispatch_import(dir, &source),
         _ => Err(BlokError::unexpected(
             "unexpected command in dispatch_catalog",
             "cli",

@@ -1,0 +1,158 @@
+{
+  "id": "06reportxxxxxxxx",
+  "name": "Sales report",
+  "nodes": [
+    {
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "report",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "webhookId": "report",
+      "id": "00000000-0000-4000-8000-000000000000",
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "name": "Flatten",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "jsCode": "const rows = [];\nfor (const store of $input.first().json.body.stores) {\n  for (const sale of store.sales) {\n    rows.push({ json: { store: store.name, amount: sale, big: sale > 100 } });\n  }\n}\nreturn rows;"
+      },
+      "id": "00000000-0000-4000-8000-000000000001",
+      "position": [
+        200,
+        0
+      ]
+    },
+    {
+      "name": "Tax",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const rate = $('Webhook').first().json.body.rate;\n$json.tax = Math.round($json.amount * rate) / 100;\nreturn { json: { ...$json, position: $itemIndex } };"
+      },
+      "id": "00000000-0000-4000-8000-000000000002",
+      "position": [
+        400,
+        0
+      ]
+    },
+    {
+      "name": "Per store",
+      "type": "n8n-nodes-base.summarize",
+      "typeVersion": 1.1,
+      "parameters": {
+        "fieldsToSummarize": {
+          "values": [
+            {
+              "aggregation": "sum",
+              "field": "amount"
+            },
+            {
+              "aggregation": "max",
+              "field": "tax"
+            },
+            {
+              "aggregation": "countUnique",
+              "field": "big"
+            }
+          ]
+        },
+        "fieldsToSplitBy": "store",
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000003",
+      "position": [
+        600,
+        0
+      ]
+    },
+    {
+      "name": "Report",
+      "type": "n8n-nodes-base.aggregate",
+      "typeVersion": 1,
+      "parameters": {
+        "fieldsToAggregate": {
+          "fieldToAggregate": [
+            {
+              "fieldToAggregate": "store"
+            },
+            {
+              "fieldToAggregate": "sum_amount",
+              "renameField": true,
+              "outputFieldName": "amounts"
+            },
+            {
+              "fieldToAggregate": "max_tax"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000004",
+      "position": [
+        800,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Flatten",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Flatten": {
+      "main": [
+        [
+          {
+            "node": "Tax",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tax": {
+      "main": [
+        [
+          {
+            "node": "Per store",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Per store": {
+      "main": [
+        [
+          {
+            "node": "Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": true
+}

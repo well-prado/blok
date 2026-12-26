@@ -52,6 +52,7 @@ async fn waiting_runs(store: &SqlStore, prefix: &str) -> Vec<String> {
                 lease_until_ms: Some(1_000 + LEASE_MS),
                 next_at_ms: Some(2_000),
             },
+            facts: blok_engine::RunFacts::default(),
         };
         store.start_run(&record).await.unwrap();
         let fence = Fence {

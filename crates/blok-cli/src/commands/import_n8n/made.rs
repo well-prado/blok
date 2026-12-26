@@ -1,0 +1,354 @@
+//! What a node becomes: the handlers written for it, the ready Node it calls, and what the
+//! report says of it.
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+
+use serde_json::{Value, json};
+
+use super::js::{Js, indent, key};
+
+/// The names files/items.mjs gives to a handler.
+pub(super) const ITEMS: &[&str] = &[
+    "list",
+    "get",
+    "file",
+    "fileText",
+    "binary",
+    "put",
+    "idFromUrl",
+    "isEmpty",
+    "typed",
+    "text",
+    "written",
+    "json",
+    "read",
+    "ext",
+    "form",
+    "digest",
+    "called",
+    "whole",
+    "nested",
+    "moment",
+    "withoutKeys",
+];
+/// And the ones files/services.mjs gives.
+pub(super) const SERVICES: &[&str] = &[
+    "row",
+    "cells",
+    "fields",
+    "filters",
+    "properties",
+    "page",
+    "when",
+    "mail",
+    "attachments",
+    "conversation",
+    "shape",
+    "inside",
+    "answered",
+    "without",
+];
+
+/// An argument of the shared function that makes a handler.
+#[derive(Debug, Clone)]
+pub(super) enum Arg {
+    Plain(String),
+    /// The body of `(scope) => ..`.
+    Scoped(String),
+    /// The statements of `async (scope) => { .. }`.
+    Block(String),
+}
+
+/// One generated handler.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Code {
+    /// The shared function that makes it: `set`, `branch`, `prepare`, ...
+    pub make: &'static str,
+    pub args: Vec<Arg>,
+    pub js: Js,
+    pub outputs: Vec<String>,
+    /// More outputs, which hold something else than items: name and JSON Schema type.
+    pub others: Vec<(&'static str, &'static str)>,
+    /// Its `options`, as JavaScript.
+    pub options: Vec<(&'static str, String)>,
+    /// Its input has one list for each input of the node (Merge).
+    pub many_inputs: bool,
+    /// Its input is not a list of items: name and type of each field.
+    pub input: Option<Vec<(&'static str, &'static str)>>,
+    pub errors: Vec<&'static str>,
+    pub about: String,
+    /// Its options as a whole, in place of `options`.
+    pub whole_options: Option<String>,
+}
+
+/// A step that calls a ready Node, or another workflow, once for each item.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Call {
+    pub node: String,
+    pub fields: Vec<String>,
+    /// The Node's handle and the connection's name in the app.
+    pub connect: Vec<(String, String)>,
+    pub retries: Option<u64>,
+    /// An error of the call reaches the step after it, instead of ending the run.
+    pub catches: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(super) enum Shape {
+    /// Nothing to do: what arrives goes on.
+    #[default]
+    Skip,
+    Step(Box<Code>),
+    Service {
+        prepare: Box<Code>,
+        call: Call,
+        results: Box<Code>,
+    },
+    /// Loop Over Items.
+    Loop {
+        size: String,
+    },
+    /// A wait the workflow makes itself, until the time the step gives.
+    Wait(Box<Code>),
+}
+
+#[derive(Debug, Clone, Default)]
+pub(super) struct Made {
+    pub shape: Shape,
+    pub outputs: Vec<String>,
+    /// What is still missing: the run stops there.
+    pub missing: Vec<String>,
+    /// What a person has to look at.
+    pub review: Vec<String>,
+    /// How the report names what it became.
+    pub became: String,
+}
+
+impl Made {
+    pub(super) fn missing(why: impl Into<String>) -> Self {
+        Self {
+            missing: vec![why.into()],
+            ..Self::default()
+        }
+    }
+
+    /// The steps its expressions read.
+    pub(super) fn reads(&self) -> BTreeSet<String> {
+        let codes = self.codes();
+        codes.iter().flat_map(|c| c.js.steps.clone()).collect()
+    }
+
+    pub(super) fn codes(&self) -> Vec<&Code> {
+        match &self.shape {
+            Shape::Step(code) | Shape::Wait(code) => vec![code],
+            Shape::Service {
+                prepare, results, ..
+            } => vec![prepare, results],
+            Shape::Skip | Shape::Loop { .. } => Vec::new(),
+        }
+    }
+
+    pub(super) fn codes_mut(&mut self) -> Vec<&mut Code> {
+        match &mut self.shape {
+            Shape::Step(code) | Shape::Wait(code) => vec![code],
+            Shape::Service {
+                prepare, results, ..
+            } => vec![prepare, results],
+            Shape::Skip | Shape::Loop { .. } => Vec::new(),
+        }
+    }
+}
+
+impl Code {
+    pub(super) fn new(make: &'static str, args: Vec<Arg>, js: Js) -> Self {
+        Self {
+            make,
+            args,
+            js,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn uses_services(&self) -> bool {
+        let of = |h: &String| SERVICES.contains(&h.as_str());
+        self.js.helpers.iter().any(of)
+    }
+
+    pub(super) fn option(&mut self, name: &'static str, value: impl Into<String>) {
+        self.options.push((name, value.into()));
+    }
+
+    /// The handler's file, for a step in `nodes/v1/<workflow>/<step>/`.
+    pub(super) fn handler(&self) -> String {
+        let mut out = String::new();
+        for line in self.about.lines() {
+            let _ = writeln!(out, "// {line}");
+        }
+        out.push_str(&self.imports());
+        let names: BTreeSet<&str> = self.js.scope.iter().map(String::as_str).collect();
+        let scope = if names.is_empty() {
+            "()".to_owned()
+        } else {
+            let names: Vec<&str> = names.into_iter().collect();
+            format!("({{ {} }})", names.join(", "))
+        };
+        let options: Vec<String> = self
+            .options
+            .iter()
+            .map(|(k, v)| format!("{}: {v}", key(k)))
+            .collect();
+        let options = match &self.whole_options {
+            Some(whole) => whole.clone(),
+            None => super::js::wrap("{ ", &options, " }"),
+        };
+        let _ = writeln!(out, "\nconst options = {options};\n");
+        let mut args = vec!["options".to_owned()];
+        args.extend(self.args.iter().map(|arg| match arg {
+            Arg::Plain(code) => code.clone(),
+            Arg::Scoped(body) if body.starts_with('{') => format!("{scope} => ({body})"),
+            Arg::Scoped(body) => format!("{scope} => {body}"),
+            Arg::Block(body) => format!("async {scope} => {{\n{body}\n}}"),
+        }));
+        let _ = writeln!(out, "export default {}({});", self.make, args.join(", "));
+        out
+    }
+
+    fn imports(&self) -> String {
+        let mut out = String::new();
+        let picked = |all: &[&str]| -> Vec<String> {
+            let of = |h: &&String| all.contains(&h.as_str());
+            self.js.helpers.iter().filter(of).cloned().collect()
+        };
+        if self.js.helpers.contains("require") {
+            out.push_str("import { createRequire } from \"node:module\";\n");
+        }
+        let mut names = picked(ITEMS);
+        names.push(self.make.to_owned());
+        names.sort_unstable();
+        names.dedup();
+        let _ = writeln!(
+            out,
+            "import {{ {} }} from \"../../n8n/lib/items.mjs\";",
+            names.join(", ")
+        );
+        let services = picked(SERVICES);
+        if !services.is_empty() {
+            let _ = writeln!(
+                out,
+                "import {{ {} }} from \"../../n8n/services/services.mjs\";",
+                services.join(", ")
+            );
+        }
+        if self.js.uses_dates {
+            let names: Vec<&str> = self.js.dates.iter().map(String::as_str).collect();
+            let from = if names.is_empty() {
+                String::new()
+            } else {
+                format!("{{ {} }} from ", names.join(", "))
+            };
+            let _ = writeln!(out, "import {from}\"../../n8n/dates/dates.mjs\";");
+        }
+        if self.js.helpers.contains("require") {
+            out.push_str("\nconst require = createRequire(import.meta.url);\n");
+        }
+        out
+    }
+
+    /// The handler's contract.
+    pub(super) fn contract(&self, id: &str) -> Value {
+        let mut modules = vec!["n8n/lib@1"];
+        if self.uses_services() {
+            modules.push("n8n/services@1");
+        }
+        if self.js.uses_dates {
+            modules.push("n8n/dates@1");
+        }
+        let mut effects: Vec<&str> = Vec::new();
+        if self.js.keeps_state {
+            effects.push("kv");
+        }
+        if self.js.calls_out {
+            effects.push("network");
+        }
+        let contract = json!({
+            "id": id,
+            "description": self.about.lines().next().unwrap_or("A step brought from n8n."),
+            "input": self.input_schema(),
+            "output": self.output_schema(),
+            "errors": self.errors(),
+            "effects": effects,
+            "uses": { "modules": modules },
+            "reuse": {
+                "checked": ["data/map@1", "data/filter@1", "http/request@1"],
+                "why": "It keeps what this step of the n8n workflow did with its list of items."
+            }
+        });
+        contract
+    }
+
+    pub(super) fn errors(&self) -> Vec<&'static str> {
+        let mut errors = self.errors.clone();
+        if !matches!(self.make, "results" | "start" | "answer" | "collected") {
+            errors.push("expression_failed");
+        }
+        if self.options.iter().any(|(k, _)| *k == "pending") {
+            errors.push("not_translated");
+        }
+        if self.options.iter().any(|(k, _)| *k == "never") {
+            errors.push("call_failed");
+        }
+        errors.sort_unstable();
+        errors.dedup();
+        errors
+    }
+
+    fn input_schema(&self) -> Value {
+        if let Some(fields) = &self.input {
+            let of = |(name, kind): &(&str, &str)| ((*name).to_owned(), typed(kind));
+            let all: serde_json::Map<String, Value> = fields.iter().map(of).collect();
+            return json!({ "type": "object", "properties": all });
+        }
+        let list = if self.many_inputs { "inputs" } else { "items" };
+        let mut all = json!({ list: { "type": "array" } });
+        if !self.js.steps.is_empty() {
+            all["nodes"] = json!({ "type": "object" });
+        }
+        if !self.js.env.is_empty() {
+            all["env"] = json!({ "type": "object" });
+        }
+        if self.js.scope.contains("$runIndex") {
+            all["run"] = json!({ "type": "integer" });
+        }
+        json!({ "type": "object", "properties": all, "required": [list] })
+    }
+
+    fn output_schema(&self) -> Value {
+        let mut all = serde_json::Map::new();
+        for name in &self.outputs {
+            all.insert(name.clone(), json!({ "type": "array" }));
+        }
+        for (name, kind) in &self.others {
+            all.insert((*name).to_owned(), typed(kind));
+        }
+        let names: Vec<&String> = all.keys().collect();
+        json!({
+            "type": "object", "properties": all, "required": names,
+            "additionalProperties": false
+        })
+    }
+}
+
+/// A schema of one type; `any` takes everything.
+fn typed(kind: &str) -> Value {
+    if kind == "any" {
+        json!({})
+    } else {
+        json!({ "type": kind })
+    }
+}
+
+/// `const p = {..}; return {..}` as a handler's body.
+pub(super) fn with_params(params: &str, given: &str) -> String {
+    let body = format!("const p = {params};\nreturn {given};");
+    format!("  {}", indent(&body))
+}
