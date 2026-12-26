@@ -51,6 +51,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **`GET /__blok/api/runs` refuses a filter it does not know (BLOK-423)** with 400: `?statu=failed` used to answer every run.
 - **A workflow can read one item of a list the caller sent (BLOK-467).** `${request.body.items.0.id}` refused every request as missing it.
 - **`blokctl add recipe` adds each block with an adapter it has (BLOK-468).** A recipe with `@blok/mail` stopped at "Adapter "sql" is not supported".
+- **A terminal deploy lists a connection by the name the app gives it (CLOUD-539).** `blokctl cloud deploy` told the panel the node's own name for a
+  connection. It now tells the names in each step's `"connect"` (also on `http/request@1` and the `crypto/*` nodes, in `auth.verify`, a stream's
+  source, a room's guard and a `sealed` key). A node no workflow uses asks for nothing.
 
 ## [3.0.0-beta.41] — 2026-12-26
 
