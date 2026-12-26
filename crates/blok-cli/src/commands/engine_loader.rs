@@ -721,7 +721,7 @@ pub(crate) async fn project_connections(
     connection_store::build(sources).await.map(Arc::new)
 }
 
-fn load_secret_store(
+pub(crate) fn load_secret_store(
     project_dir: &Path,
     jwt_secret: Option<&str>,
 ) -> Result<MemorySecretStore, BlokError> {

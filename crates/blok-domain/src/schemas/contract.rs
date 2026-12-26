@@ -30,6 +30,8 @@ fn contract_basics() -> Value {
         "$schema": schema_key(),
         "id": string("The node's id, domain/name@<major> (orders/create@1): steps call it by this."),
         "kind": { "enum": ["node", "workflow"], "description": "node (the default) or workflow." },
+        "title": string("What people call it in Studio (Charge a card); made from the id when absent."),
+        "icon": { "type": "string", "pattern": "^[a-z0-9-]+$", "description": "The name of its icon in Studio: a service (stripe) or a thing (mail)." },
         "description": string("What the node does, shown in Studio, the catalog and generated types."),
         "input": user_schema("What the node takes; a call with an input it refuses fails with invalid_input before the handler runs."),
         "output": user_schema("What the node returns; keep it closed (additionalProperties: false). An output it refuses fails the call with invalid_output."),

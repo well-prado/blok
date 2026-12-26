@@ -74,13 +74,13 @@ impl NodeId {
 }
 
 /// One node the catalog offers, published alone or as part of a connector.
-struct Offer<'a> {
-    id: String,
-    version: String,
+pub(crate) struct Offer<'a> {
+    pub(crate) id: String,
+    pub(crate) version: String,
     /// `node`, or the connector that carries it.
-    connector: Option<&'a str>,
-    entry: &'a Value,
-    contract: Value,
+    pub(crate) connector: Option<&'a str>,
+    pub(crate) entry: &'a Value,
+    pub(crate) contract: Value,
 }
 
 impl Offer<'_> {
@@ -89,7 +89,7 @@ impl Offer<'_> {
             .map_or_else(|| "node".to_owned(), |c| format!("connector {c}"))
     }
 
-    fn keywords(&self) -> Vec<String> {
+    pub(crate) fn keywords(&self) -> Vec<String> {
         let items = self.entry.get("keywords").and_then(Value::as_array);
         let words = items.into_iter().flatten().filter_map(Value::as_str);
         words.map(str::to_lowercase).collect()
@@ -112,7 +112,7 @@ impl Offer<'_> {
 }
 
 /// Every node in the catalog: the published ones, then each connector's.
-fn offers(catalog: &Catalog) -> Vec<Offer<'_>> {
+pub(crate) fn offers(catalog: &Catalog) -> Vec<Offer<'_>> {
     let mut all: Vec<Offer<'_>> = catalog
         .nodes
         .iter()

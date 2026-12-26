@@ -1446,7 +1446,7 @@ pub(crate) fn sanitize_slug(raw: &str) -> String {
         .to_owned()
 }
 
-fn collect_files_with_suffix(
+pub(crate) fn collect_files_with_suffix(
     dir: &Path,
     suffix: &str,
     out: &mut Vec<PathBuf>,

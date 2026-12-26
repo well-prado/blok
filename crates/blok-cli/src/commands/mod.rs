@@ -72,6 +72,8 @@ pub mod services;
 pub(crate) mod sql_function_lint;
 pub mod stream;
 pub mod stream_workers;
+pub(crate) mod studio_shelf;
+pub(crate) mod test_record;
 pub mod upgrade;
 pub mod wake;
 pub(crate) mod wake_listen;

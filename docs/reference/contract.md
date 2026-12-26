@@ -23,6 +23,7 @@ A node's language-neutral contract: its id, input and output schemas, the errors
 | `errorInputs` | map of array of string |  | A declared error the node raises only when a step gives it one of these inputs ({ "unknown_timezone": ["timezone"] }): blokctl check asks a route to map it only for a step that sets one of them. |
 | `errorMeanings` | map of string |  | An error code to what it means; a code here counts as declared. |
 | `errors` | array of string |  | The business error codes the handler may throw (snake_case). Any other code fails the call as an undeclared error. |
+| `icon` | string |  | The name of its icon in Studio: a service (stripe) or a thing (mail). Pattern: `^[a-z0-9-]+$`. |
 | `id` | string | yes | The node's id, domain/name@&lt;major&gt; (orders/create@1): steps call it by this. |
 | `idempotent` | boolean |  | Calling the node again with the same input changes nothing more. |
 | `implemented` | boolean |  | false marks a contract whose handler is not written yet (true when absent). |
@@ -48,6 +49,7 @@ A node's language-neutral contract: its id, input and output schemas, the errors
 | `reuse.checked` | array of string |  | The built-in nodes, blocks and catalog nodes looked at before writing this one. |
 | `reuse.why` | string |  | Why none of them does the job. |
 | `timeoutMs` | integer |  | How long a call may take, in milliseconds, before it fails with timeout. |
+| `title` | string |  | What people call it in Studio (Charge a card); made from the id when absent. |
 | `uses` | object |  | What the node's code may import from outside its own folder; blokctl check flags any other import that leaves it. |
 | `uses.modules` | array of string |  | Shared modules by id (orders/lib@1): a folder holding a module.json with that id. |
 | `uses.packages` | map of string |  | Third-party packages by name, with the version they need (npm, PyPI, RubyGems ranges; Go and Rust versions, locked by blokctl deps lock). |

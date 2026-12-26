@@ -62,6 +62,10 @@ curl -s "$api/v1/workflows/workflows/orders/approve@1" > workflow.json
 grep -q '"file":"workflows/v1/orders/approve/approve.json"' workflow.json
 grep -q '"lines":{"first":7,"last":7}' workflow.json
 curl -s "$api/v1/map"      # every workflow, and which one hands work to which
+
+# The nodes a workflow can use, by word.
+curl -s "$api/v1/nodes?q=unique+id" > nodes.json
+grep -q '"id":"id/uuid@1"' nodes.json
 kill %1
 ```
 
@@ -175,3 +179,24 @@ second: the steps say when they start and end.
   is read again every 15 seconds.
 - A step that calls a workflow only says when it ends: while a step with its path before the `:` runs, it is running. So does a wait: the run
   says `waiting`.
+
+## The nodes a workflow can use
+
+`GET /__blok/api/v1/nodes` finds nodes in one search, whatever they come from: `?q=` takes words (each must be found), `?from=` keeps some sources
+(`project,builtin,block,catalog`), and `?skip=` and `?limit=` (50, at most 200) page through the `total`. The best hits come first, and between equals
+the project's own.
+
+| Field | What it is |
+|---|---|
+| `id`, `title`, `family`, `icon`, `description` | The title and the icon are the contract's (`"title"`, `"icon"`); without a title, the id's own words. |
+| `source` | `kind`, and the block or connector's `name` and `version`. |
+| `connections` | Each `handle` and `provider`, and whether that connection is set (`connected`), never what it holds. |
+| `effects`, `implements`, `uses` | What it changes, the interface it provides and how many steps here call it. |
+| `add` | The command that adds a node the project does not have. |
+
+BLOK's catalog is fetched the first time somebody asks, and only under `blokctl dev`: `catalog` says `loading` (ask again in a moment), `ready`,
+`unreachable` or, on a server, `off`. `BLOK_CATALOG` points at another one.
+
+`GET /__blok/api/v1/nodes/<id>` answers one with its whole `contract`, `leavesAChange` (a step that calls it wants an `undo`), `usedBy` (the steps, by
+workflow and place) and `facts`: its files, the block it was added from, its `tests` (each case, and the `last` run of `blokctl test` here) and
+whether it was `proved`. `"stale": true` means that its files changed since. A node to be added has `fields` instead: what each connection asks for.

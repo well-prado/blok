@@ -333,6 +333,7 @@ pub async fn cmd_test_with(
     if let Some(path) = &extras.junit {
         crate::commands::junit::write(path, &report)?;
     }
+    crate::commands::test_record::write(project_dir, &loaded, &report);
     finish(&report, as_json)
 }
 

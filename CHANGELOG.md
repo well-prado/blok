@@ -53,6 +53,9 @@ Runs that can be stopped, run again, limited in time and answered by a person; a
 - **A run followed step by step, for Studio (BLOK-436).** `GET /__blok/api/v1/live?run=<id>` or `?workflow=<id>` sends each step as it starts and ends
   (server-sent events), from any replica that shares the Postgres, and goes on where it was after a dropped connection. A run nobody follows pays
   nothing you can measure.
+- **One search over every node, for Studio (BLOK-438).** `GET /__blok/api/v1/nodes?q=` finds nodes of the project, of BLOK, of its blocks and of its
+  catalog, and says which connections are missing and how to add the ones the project does not have. `/nodes/<id>` answers one with its contract, its
+  tests and their last run, its proof and the steps that use it. A contract takes an optional `"title"` and `"icon"`.
 - **A BLOK Cloud host keeps its apps' log lines for 7 days (CLOUD-491).** `blokctl agent run` stores what each instance writes on the host, with
   up to a tenth of its disk and never over 10 GB, so a line is found after a deploy, a restart or a sleep. An instance that runs already keeps its
   output where it was until its app's next deploy.

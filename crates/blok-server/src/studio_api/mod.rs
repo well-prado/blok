@@ -8,6 +8,7 @@ pub mod observability;
 pub mod queues;
 pub mod runs;
 pub mod runtimes;
+pub mod shelf;
 pub mod static_ui;
 pub mod trace_view;
 pub mod v1;
@@ -63,6 +64,8 @@ pub struct StudioState {
     pub realtime_hub: Arc<crate::realtime::RealtimeHub>,
     /// The file each workflow was read from, by workflow id.
     pub workflow_sources: Arc<WorkflowSources>,
+    /// What the project knows of its nodes beside their contracts, and what it could add.
+    pub shelf: Option<Arc<dyn shelf::Shelf>>,
     pub clock: Arc<dyn Clock>,
     pub trace_store: Option<Arc<dyn TraceStore>>,
     pub metadata_store: Option<Arc<dyn StudioMetadataStore>>,
