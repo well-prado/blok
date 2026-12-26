@@ -12,6 +12,8 @@ use syn::{
     Lit, Local, Macro, Member, Pat, Stmt, Token, UnOp,
 };
 
+use crate::lines::{self, Lines};
+
 /// Names the engine gives meaning to; a step or wait cannot take them.
 pub(crate) const RESERVED: &[&str] = &["request", "env", "prev", "item", "error", "auth"];
 
@@ -23,6 +25,7 @@ pub(crate) struct Lowered {
     pub(crate) result: Option<Value>,
     /// Each node path once, as written: resolved later to the node's id.
     pub(crate) nodes: Vec<(String, syn::Path)>,
+    pub(crate) lines: Lines,
 }
 
 #[derive(Default)]
@@ -36,6 +39,12 @@ pub(crate) struct Lower {
 
 fn error<T>(span: &impl Spanned, message: &str) -> syn::Result<T> {
     Err(syn::Error::new(span.span(), message))
+}
+
+fn place(entry: &mut Value, written: &impl Spanned) {
+    let span = written.span();
+    let line = |at: usize| u32::try_from(at).unwrap_or(u32::MAX);
+    lines::note(entry, line(span.start().line), line(span.end().line));
 }
 
 pub fn unraw(ident: &Ident) -> String {
@@ -99,10 +108,12 @@ impl Lower {
     }
 
     pub(crate) fn body(mut self, block: &Block) -> syn::Result<Lowered> {
-        let (steps, result) = self.stmts(&block.stmts, true)?;
+        let (mut steps, result) = self.stmts(&block.stmts, true)?;
+        let lines = lines::take(&mut steps);
         Ok(Lowered {
             steps,
             result,
+            lines,
             nodes: self.nodes,
         })
     }
@@ -127,6 +138,9 @@ impl Lower {
                     out.push(self.parallel(&m.mac, None)?);
                 }
                 other => return error(other, "a workflow runs steps; move this into a node"),
+            }
+            if let Some(entry) = out.last_mut() {
+                place(entry, stmt);
             }
         }
         Ok((out, None))
@@ -334,7 +348,12 @@ impl Lower {
             Expr::Block(b) => self.stmts(&b.block.stmts, false).map(|(steps, _)| steps),
             other => {
                 let mut out = Vec::new();
-                self.expr_stmt(other, &mut out).map(|()| out)
+                self.expr_stmt(other, &mut out).map(|()| {
+                    for entry in &mut out {
+                        place(entry, other);
+                    }
+                    out
+                })
             }
         };
         self.names = saved;
@@ -393,7 +412,8 @@ impl Lower {
         };
         let mut branches = Vec::new();
         for (arg, name) in args.iter().zip(names) {
-            let branch = self.action(arg, name)?;
+            let mut branch = self.action(arg, name)?;
+            place(&mut branch, arg);
             if branch.get("node").is_none() {
                 return error(arg, "`parallel!` runs steps");
             }

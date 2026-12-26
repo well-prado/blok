@@ -48,6 +48,12 @@ curl -s "$api/v1/runs/$run" > done.json
 grep -q '"status":"completed"' done.json
 grep -q '"payload":{"ok":true}' done.json
 grep -q '"input":{"kept":true,"value":{"data":"Order ' done.json   # what the last step was given
+
+# The workflow, to draw it: each block says its lines in the file.
+curl -s "$api/v1/workflows/workflows/orders/approve@1" > workflow.json
+grep -q '"file":"workflows/v1/orders/approve/approve.json"' workflow.json
+grep -q '"lines":{"first":7,"last":7}' workflow.json
+curl -s "$api/v1/map"      # every workflow, and which one hands work to which
 kill %1
 ```
 
@@ -97,3 +103,43 @@ yours to choose in blok.json:
 
 Secrets are hidden as everywhere (`"redact"` in blok.json), before they are written: a password, a session cookie or a `neverStore` header stays hidden also when a later step takes it under another name. Under `blokctl serve` the API asks for a token with the `blok:studio`
 scope, like all of `/__blok`.
+
+## A workflow, to draw it
+
+`GET /__blok/api/v1/workflows` lists them, and `/workflows/<id>` answers one (its slashes stay as they are):
+
+| Field | What it is |
+|---|---|
+| `workflow` | Its id, name, `triggers`, and its `file`, `language` (`json`, `rust`, `typescript`), `hash` and `editable`: Studio writes JSON files only. |
+| `definition` | The workflow as BLOK loaded it. |
+| `entries` | Its blocks, one inside the other. |
+| `links` | What ties it to the other workflows, as in the map below. |
+
+A block has:
+
+| Field | What it is |
+|---|---|
+| `at` | Its JSON pointer in `definition`, and its name on the canvas: two branches may hold steps of one name. |
+| `kind` | `step`, `wait`, `fail`, `conditions`, `parallel` or `transaction`. |
+| `path` | The path the same step has in a run, so a run is drawn on the same blocks. An `each` step adds `[0]`, `[1]`, ... |
+| `lines` | `first` and `last` line in `file`, in JSON, Rust and TypeScript alike. |
+| `calls` | The workflow the step calls. |
+| `fromAccessRule` | BLOK put it there for the trigger's `access` rule. It is in no file. |
+| `branches`, `entries`, `onError`, `undo` | The blocks inside it. |
+
+## Which workflow hands work to which
+
+`GET /__blok/api/v1/map` answers every workflow and the `links` between them: `kind`, `from`, `at` (the step), `through` (the queue, stream or
+channel) and `to`.
+
+| `kind` | What ties them |
+|---|---|
+| `call` | A step whose node is the other workflow. |
+| `start` | `run/start@1`. |
+| `queue` | `queue/enqueue@1` and the other's `queue` trigger. |
+| `stream` | `stream/append@1` or `stream/append-batch@1` and the other's `stream` trigger. |
+| `channel` | `realtime/publish@1` and the other's `channel` trigger, or a `live` route. `run:${order.id}` reaches a route on `run:${request.params.id}`. |
+| `lines`, `frames`, `refused` | What an `http` trigger hands to its `run`. |
+
+`"to": null` means that no workflow here takes it: an outside worker does, or the name is misspelled. With `"why": "dynamic"` the name is only known
+when the step runs. The links come from the workflows as written: a job that a node's own code queues is not among them.

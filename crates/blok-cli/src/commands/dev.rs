@@ -1733,7 +1733,8 @@ pub(crate) async fn serve_generation(
     .env(std::env::vars().collect())
     .contracts(Arc::clone(&generation.contracts))
     .project_runtimes(project.runtimes.clone())
-    .binary_probe(Arc::clone(&parts.probe));
+    .binary_probe(Arc::clone(&parts.probe))
+    .workflow_sources(generation.reader.sources().clone());
     let secret = parts.surface.jwt_secret.clone();
     let mut builder = parts.finish(builder);
     if let Some(connections) = &generation.connections {
