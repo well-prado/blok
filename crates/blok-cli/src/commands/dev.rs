@@ -310,6 +310,9 @@ impl ServerParts {
             SqlKv::cache_entries_from(std::env::var("BLOK_KV_CACHE_ENTRIES").ok().as_deref()),
         ));
         kv.start(stores.listen_dsn.as_deref());
+        if stores.sql.is_postgres() {
+            blok_engine::live().connect(Arc::clone(&kv) as Arc<dyn blok_engine::KvStore>);
+        }
         Ok(Self {
             project_dir: project_dir.to_path_buf(),
             studio_dir: studio_dir.map(Path::to_path_buf),

@@ -19,10 +19,7 @@ type Answer = (StatusCode, Json<Value>);
 
 pub(super) async fn get_run(State(state): State<StudioState>, Path(id): Path<String>) -> Answer {
     match read(&state, &id).await {
-        Ok(Some(mut answer)) => {
-            state.engine.redactor().redact(&mut answer);
-            (StatusCode::OK, Json(answer))
-        }
+        Ok(Some(answer)) => (StatusCode::OK, Json(answer)),
         Ok(None) => {
             let message = format!("No run \"{id}\" is kept.");
             let body = json!({ "error": "run_not_found", "message": message });
@@ -35,7 +32,16 @@ pub(super) async fn get_run(State(state): State<StudioState>, Path(id): Path<Str
     }
 }
 
-async fn read(state: &StudioState, id: &str) -> Result<Option<Value>, BlokError> {
+/// The run as the API answers it, without its secrets; `None` when none is kept.
+pub(super) async fn read(state: &StudioState, id: &str) -> Result<Option<Value>, BlokError> {
+    let mut answer = kept_run(state, id).await?;
+    if let Some(answer) = &mut answer {
+        state.engine.redactor().redact(answer);
+    }
+    Ok(answer)
+}
+
+async fn kept_run(state: &StudioState, id: &str) -> Result<Option<Value>, BlokError> {
     let (trace, spans) = history(state, id).await?;
     if let Some(journal) = &state.journal
         && let Some(run) = journal.get_run(id).await?

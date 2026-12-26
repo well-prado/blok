@@ -27,6 +27,7 @@ use crate::layers::{
     ConnectionInjectionLayer, IdempotencyLayer, JournalLayer, Next, RetryTimeoutLayer, SpanLayer,
     SqlCapabilityLayer, StepCall, StepLayer, ValidationLayer,
 };
+use crate::live::{LiveState, Subject};
 use crate::nodes::SystemDeps;
 use crate::nodes::parse_named_files;
 use crate::nodes::signal::fresh_dedupe_key;
@@ -1393,6 +1394,14 @@ impl Engine {
         if path.is_some() {
             options.within.clone_from(&path);
         }
+        let root = options
+            .plan
+            .as_ref()
+            .map_or(wf.id.as_str(), |plan| plan.root());
+        let subject = Subject::new(options.run_id.clone(), root.to_owned());
+        if path.is_none() {
+            subject.tell(None, None, LiveState::Running);
+        }
         // A step that calls a workflow gives it a request made of its inputs.
         let kept = match &path {
             Some(_) => keep_input(given.get("body").unwrap_or(&Value::Null)),
@@ -1400,6 +1409,8 @@ impl Engine {
         };
         let outcome = self.run_workflow_held(wf, &given, options).await;
         let ms = start.elapsed().as_secs_f64() * 1000.0;
+        let node = path.as_ref().map(|_| wf.id.as_str());
+        subject.ended(path.as_deref(), node, ms, outcome.as_ref().err());
         self.spans.record(Span {
             id: wf.id.clone(),
             kind: UnitKind::Workflow,
