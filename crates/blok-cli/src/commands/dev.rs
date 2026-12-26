@@ -851,7 +851,11 @@ fn idle_workers_line(workflows: &[(String, Workflow)]) -> String {
         .iter()
         .filter(|(_, wf)| {
             wf.trigger.as_ref().is_some_and(|t| {
-                t.cron.is_some() || t.queue.is_some() || t.stream.is_some() || t.channel.is_some()
+                t.cron.is_some()
+                    || t.queue.is_some()
+                    || t.stream.is_some()
+                    || t.channel.is_some()
+                    || t.runs.is_some()
             })
         })
         .map(|(id, _)| id.as_str())
@@ -1060,6 +1064,9 @@ async fn claim_and_scan(engine: &Arc<Engine>, free: u32, running: &mut tokio::ta
     }
     if let Err(err) = engine.alert_deadlines(100).await {
         eprintln!("[blok-worker] deadline scan error: {}", err.message);
+    }
+    if let Err(err) = engine.tell_failures(200).await {
+        eprintln!("[blok-worker] failure scan error: {}", err.message);
     }
 }
 

@@ -17,6 +17,16 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   renew a token with itself at half its life (`renew`), and let the person pick a Facebook Page or an organization on a page BLOK shows (`choose`, read
   as `chosen.<path>` in `fields`). `values` gives fields that go with every token. What Meta says of a refusal is told in the error. See "A
   service with no refresh token" in `docs/guides/connected-accounts.md`.
+- **A workflow can start when any run fails (BLOK-418, ADR 0075).** `"trigger": { "runs": { "workflows": ["billing/*"] } }` hears of runs that failed
+  for good, got stuck or missed a deadline, whatever started them, with the step, the error and how many like it. A crash loses none, a
+  burst becomes one message a minute, and an alert that fails starts no other. See the guide [When a run fails](docs/guides/failed-runs.md). Host migration 30.
+- **An approval is answered from a chat (BLOK-420).** `@blok/approvals` 1.1.0 has `workflows/approvals/press@1`, which a connector's route calls when somebody
+  presses a button. Slack, Telegram and WhatsApp come with the catalog recipes `approvals-slack`, `approvals-telegram` and `approvals-whatsapp`.
+
+### Fixed
+
+- **A workflow can read one item of a list the caller sent (BLOK-467).** `${request.body.items.0.id}` refused every request as missing it.
+- **`blokctl add recipe` adds each block with an adapter it has (BLOK-468).** A recipe with `@blok/mail` stopped at "Adapter "sql" is not supported".
 
 ## [3.0.0-beta.41] — 2026-12-26
 

@@ -1,5 +1,5 @@
 //! The soonest moment the app has work that needs it awake (BLOK-136 wake hints): a durable
-//! run's next attempt, resume or `wait` timeout, or a queued job falling due.
+//! run's next attempt, resume or `wait` timeout, a queued job falling due, or a failure to tell.
 
 use blok_domain::BlokError;
 use sqlx::Row;
@@ -14,6 +14,8 @@ use crate::store::{SqlStore, from_i64, map_sql_err};
 const NEXT_WAKE_SQL: &str = "SELECT MIN(t) AS next_at FROM (
         SELECT MIN(next_at_ms) AS t FROM blok_runs
          WHERE status IN ('running', 'waiting', 'unwinding') AND next_at_ms IS NOT NULL
+        UNION ALL
+        SELECT MIN(due_at_ms) AS t FROM blok_run_failures WHERE told_at_ms IS NULL
         UNION ALL
         SELECT MIN(CASE WHEN status = 'pending' THEN COALESCE(run_after_ms, created_at_ms)
                         ELSE lease_until_ms END) AS t
@@ -93,6 +95,14 @@ mod tests {
         assert_eq!(store.next_wake_ms().await.unwrap(), Some(60_000));
         job(&store, "orphan", "claimed", 10, "NULL", "50000").await;
         assert_eq!(store.next_wake_ms().await.unwrap(), Some(50_000));
+        exec(
+            &store,
+            "INSERT INTO blok_run_failures VALUES
+             ('a', 'failed', 'wf@1', '', '', 'c', 'm', 1, 1, 1, 40000, NULL),
+             ('b', 'failed', 'wf@1', '', '', 'c', 'm', 1, 1, 1, 30, 31)",
+        )
+        .await;
+        assert_eq!(store.next_wake_ms().await.unwrap(), Some(40_000));
         // A pending job with no delay is due since it was queued.
         job(&store, "now", "pending", 20, "NULL", "NULL").await;
         assert_eq!(store.next_wake_ms().await.unwrap(), Some(20));
