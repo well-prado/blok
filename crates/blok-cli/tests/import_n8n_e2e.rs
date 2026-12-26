@@ -161,7 +161,7 @@ impl Drop for Dev {
 }
 
 impl Dev {
-    async fn start(dir: &Path) -> Self {
+    async fn start(dir: &Path, more: &[&str]) -> Self {
         let port = std::net::TcpListener::bind("127.0.0.1:0")
             .and_then(|l| l.local_addr())
             .unwrap()
@@ -171,6 +171,7 @@ impl Dev {
             .arg("--cwd")
             .arg(dir)
             .args(["dev", "--port", &port.to_string()])
+            .args(more)
             .env_remove("DATABASE_URL")
             .stdout(Stdio::null())
             .stderr(std::fs::File::create(&log).unwrap())
@@ -282,7 +283,7 @@ async fn common_workflows_answer_and_call_as_they_did_in_n8n() {
     assert!(names.len() >= 10, "{names:?}");
 
     let app = imported(&given, &base, catalog.as_deref(), names.len());
-    let dev = Dev::start(&app).await;
+    let dev = Dev::start(&app, &[]).await;
     let text = std::fs::read_to_string(fixtures().join("expected/answers.json")).unwrap();
     let expected: Vec<Value> = serde_json::from_str(&text).unwrap();
     let mut tried = 0;
@@ -321,6 +322,63 @@ async fn common_workflows_answer_and_call_as_they_did_in_n8n() {
         tried += 1;
     }
     assert!(tried >= 13, "only {tried} requests were compared");
+}
+
+/// The workflow n8n called on errors hears of the failures of the ones that named it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_error_trigger_hears_of_the_runs_that_fail() {
+    let (base, calls) = fake().await;
+    let given = fresh_dir("errors");
+    let node = |name: &str, kind: &str, params: Value| {
+        json!({ "id": name, "name": name, "type": kind, "typeVersion": 2, "position": [0, 0],
+            "parameters": params })
+    };
+    let next = |to: &str| json!({ "main": [[{ "node": to, "type": "main", "index": 0 }]] });
+    let breaks = json!({
+        "id": "breaks1", "name": "Breaks", "settings": { "errorWorkflow": "alarm1" },
+        "nodes": [
+            node("Webhook", "n8n-nodes-base.webhook", json!({ "httpMethod": "POST", "path": "breaks" })),
+            node("Boom", "n8n-nodes-base.code", json!({ "jsCode": "throw new Error('no stock left');" }))
+        ],
+        "connections": { "Webhook": next("Boom") }
+    });
+    let tell = json!({ "method": "POST", "url": format!("{base}/alarm"), "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { text: $json.workflow.name + ': ' + $json.execution.error.message, step: $json.execution.lastNodeExecuted } }}" });
+    let alarm = json!({
+        "id": "alarm1", "name": "Alarm", "settings": {},
+        "nodes": [node("On error", "n8n-nodes-base.errorTrigger", json!({})),
+            node("Tell", "n8n-nodes-base.httpRequest", tell)],
+        "connections": { "On error": next("Tell") }
+    });
+    std::fs::write(given.join("breaks.json"), breaks.to_string()).unwrap();
+    std::fs::write(given.join("alarm.json"), alarm.to_string()).unwrap();
+    let app = fresh_dir("alarmed");
+    ok(&app, &["init", "."]);
+    ok(&app, &["import", "n8n", given.to_str().unwrap()]);
+    ok(&app, &["check"]);
+    let file = app.join("workflows/v1/alarm/on-error/on-error.json");
+    let made: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+    assert_eq!(made["trigger"]["runs"]["workflows"], json!(["breaks/*"]));
+
+    let dev = Dev::start(&app, &["--workers"]).await;
+    let (status, answer) = dev.post("breaks", &json!({})).await;
+    assert_eq!(status, 500, "{answer}");
+    for _ in 0..200 {
+        if !calls.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let calls = calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1, "{calls:?}\n{}", dev.said());
+    let body = &calls[0]["body"];
+    assert_eq!(body["step"], "boom", "{body}");
+    let text = body["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("workflows/breaks/webhook@1: ") && text.contains("no stock left"),
+        "{text}"
+    );
 }
 
 /// What has no translation stays in the app as a step that stops the run, named in the report.

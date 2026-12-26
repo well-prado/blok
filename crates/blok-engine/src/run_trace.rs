@@ -108,6 +108,11 @@ pub(crate) fn learn_secrets(value: &Value) {
     let _ = gathering(|values| values.learn(value));
 }
 
+/// `text` without the secrets the run read so far, when it keeps values.
+pub(crate) fn without_secrets(text: &str) -> String {
+    gathering(|values| values.hide(text)).unwrap_or_else(|| text.to_owned())
+}
+
 /// Puts how a call ended beside its input, on the span just recorded for it.
 pub(crate) fn keep_ended(kept: Option<Box<StepValues>>, ended: Result<&Value, &BlokError>) {
     let Some(mut kept) = kept else { return };

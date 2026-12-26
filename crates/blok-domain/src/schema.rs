@@ -666,11 +666,15 @@ pub fn json_kind_name(value: &Value) -> &'static str {
     }
 }
 
-/// Traverses nested JSON objects along `path`, returning `None` if any segment is absent.
+/// Traverses nested JSON along `path` (a list by its position, `items.0`), returning `None` if any
+/// segment is absent.
 pub fn dig_json<'a>(value: &'a Value, path: &[String]) -> Option<&'a Value> {
     let mut cur = value;
     for field in path {
-        cur = cur.as_object()?.get(field)?;
+        cur = match cur {
+            Value::Array(items) => items.get(field.parse::<usize>().ok()?)?,
+            _ => cur.as_object()?.get(field)?,
+        };
     }
     Some(cur)
 }

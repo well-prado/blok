@@ -176,10 +176,18 @@ another path for each. `answer` is the text, or the form's values by name. `by` 
 
 ## Slack, Telegram and WhatsApp
 
-Each channel is a queue: `approvals-email`, `approvals-slack`, `approvals-telegram`, `approvals-whatsapp`. The job has `id`, `kind` (`sent` or `reminded`),
-`approverId`, `name`, `to`, `token`, `title`, `details`, `question`, `requestedBy` and `until`. The block runs the first; a workflow of yours on another queue
-sends through any connector. When the service calls back with a button, check its signature, then run `approvals/decide@1` with `via` and `address` (the id of
-who pressed it) and `run/signal@1`, as `workflows/approvals/decide@1` does.
+A recipe of the catalog adds each one, with its buttons:
+
+```bash
+blokctl add recipe approvals-slack       # or approvals-telegram, approvals-whatsapp
+```
+
+Then give the approvers their address there: `{ "id": "ana", "slack": "U0123ABCD" }`. The person presses Approve or Refuse in the chat; the message has a link too,
+which is where a text or a form is filled. The recipe checks the service's signature, and only the person asked can press. Its steps print what to set up.
+
+For another service, each channel is a queue: `approvals-email`, `approvals-slack`, `approvals-telegram`, `approvals-whatsapp`. The job has `id`, `kind` (`sent` or
+`reminded`), `approverId`, `name`, `to`, `token`, `title`, `details`, `question`, `requestedBy` and `until`. When a button calls back, check the service's signature,
+then run `workflows/approvals/press@1` with `id`, `via`, `address` (who pressed it) and `decision`. It wakes the run and answers the text to show.
 
 ## Pitfalls
 

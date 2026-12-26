@@ -58,10 +58,28 @@ struct Translated {
     starts: Vec<(usize, Start)>,
 }
 
+/// Tells each workflow with an Error Trigger which ones of this import named it for their errors.
+fn listen_to_failures(all: &mut [Workflow]) {
+    let sent: Vec<(String, String)> = all
+        .iter()
+        .filter_map(|wf| Some((wf.errors_to.clone()?, wf.slug.clone())))
+        .collect();
+    for wf in all.iter_mut().filter(|wf| !wf.id.is_empty()) {
+        let from = sent.iter().filter(|(to, _)| *to == wf.id);
+        wf.hears = from.map(|(_, slug)| slug.clone()).collect();
+    }
+    let known: BTreeSet<String> = all.iter().map(|wf| wf.id.clone()).collect();
+    for wf in all {
+        // One that is here hears of it: nothing is left to say.
+        wf.errors_to = wf.errors_to.take().filter(|id| !known.contains(id));
+    }
+}
+
 pub fn cmd_import_n8n(project_dir: &Path, ask: &ImportN8n<'_>) -> Result<String, BlokError> {
     let mut config = BlokProjectConfig::load(project_dir)?;
     let mut all = read_all(ask.files)?;
     distinct_groups(&mut all);
+    listen_to_failures(&mut all);
     let index = called::Index::of(&all);
     let done: Vec<Translated> = all.into_iter().map(|wf| translate(wf, &index)).collect();
     for one in &done {
@@ -434,9 +452,9 @@ fn describe(one: &Translated, catalog: Option<&Catalog>) -> Report {
         ));
     }
     report.connections = needed(one, catalog);
-    if one.wf.handles_errors {
+    if one.wf.errors_to.is_some() {
         report.notes.push(
-            "This workflow had another one for its errors: BLOK's trigger for failed runs is not ready yet."
+            "This workflow had another one for its errors, which is not in this import: import the two together, or name this one in that one's `runs` trigger."
                 .to_owned(),
         );
     }

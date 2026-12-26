@@ -18,6 +18,18 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   the run with `not_translated` and is in the report, with the connections to create. Of the nodes in 1,062 public templates, 76% are translated.
   Thirteen common workflows give the same answers and make the same calls as in n8n. See the guide
   [Bringing workflows from n8n](docs/guides/import-n8n.md).
+- **A workflow can start when any run fails (BLOK-418, ADR 0075).** `"trigger": { "runs": { "workflows": ["billing/*"] } }` hears of runs that failed
+  for good, got stuck or missed a deadline, whatever started them, with the step, the error and how many like it. A crash loses none, a
+  burst becomes one message a minute, and an alert that fails starts no other. See the guide [When a run fails](docs/guides/failed-runs.md). Host migration 30.
+- **An approval is answered from a chat (BLOK-420).** `@blok/approvals` 1.1.0 has `workflows/approvals/press@1`, which a connector's route calls when somebody
+  presses a button. Slack, Telegram and WhatsApp come with the catalog recipes `approvals-slack`, `approvals-telegram` and `approvals-whatsapp`.
+
+### Fixed
+
+- **A workflow can read one item of a list the caller sent (BLOK-467).** `${request.body.items.0.id}` refused every request as missing it.
+- **A `runs` trigger hears of an error its route answers with 500 (BLOK-487).** A route that gives a code a status of 500 or more
+  (`errors`, `defaults.httpErrors`) had that failure left out when the error itself was of a 4xx kind; and a code it answers with a 404 is an answer.
+- **`blokctl add recipe` adds each block with an adapter it has (BLOK-468).** A recipe with `@blok/mail` stopped at "Adapter "sql" is not supported".
 
 ## [3.0.0-beta.41] — 2026-12-26
 

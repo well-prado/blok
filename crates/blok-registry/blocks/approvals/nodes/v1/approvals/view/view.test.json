@@ -18,13 +18,14 @@
       ]
     },
     {
-      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, whatsapp, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
       "params": [
         "a1",
         1,
         "ana",
         "Ana",
         "ana@example.com",
+        null,
         null,
         "628b49d96dcde97a430dd4f597705899e09a968f793491e4b704cae33a40dc02"
       ]
@@ -45,13 +46,14 @@
       ]
     },
     {
-      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, whatsapp, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
       "params": [
         "f1",
         1,
         "ana",
         null,
         "ana@example.com",
+        null,
         null,
         "8541c2d149faea7b7e534fcd56f5d352c7ed5a620d81394c002a17f07e18a567"
       ]
@@ -72,13 +74,14 @@
       ]
     },
     {
-      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, whatsapp, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
       "params": [
         "d1",
         1,
         "ana",
         null,
         "ana@example.com",
+        null,
         null,
         "30fc9e3356c21227177859ff28b144526d9bcaf9802b1bc19ed5709ca482f8ae"
       ]
@@ -99,13 +102,14 @@
       ]
     },
     {
-      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, whatsapp, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
       "params": [
         "o1",
         1,
         "ana",
         null,
         "ana@example.com",
+        null,
         null,
         "663ea1bfffe5038f3f0cf667f14c4257eff52d77ce7f2a218f72e9286616ea39"
       ]

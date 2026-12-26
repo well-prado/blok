@@ -3,11 +3,11 @@
 use std::collections::HashSet;
 
 use async_trait::async_trait;
-use blok_domain::BlokError;
+use blok_domain::{BlokError, FailureKind};
 use blok_engine::{
-    CancelledRun, Fence, OverdueDeadline, RetryOf, RunAbandon, RunCancel, RunEvent, RunEventKind,
-    RunJournal, RunLease, RunRecord, RunStatus, RunValues, Signal, SignalTarget, UndoEntry,
-    jitter_permille, run_key_busy,
+    CancelledRun, FailureEnd, Fence, NotedFailure, OverdueDeadline, RetryOf, RunAbandon, RunCancel,
+    RunEvent, RunEventKind, RunFailure, RunJournal, RunLease, RunRecord, RunStatus, RunValues,
+    Signal, SignalTarget, UndoEntry, jitter_permille, run_key_busy,
 };
 use serde_json::Value;
 use sqlx::AssertSqlSafe;
@@ -739,6 +739,27 @@ impl RunJournal for SqlStore {
                 })
             })
             .collect()
+    }
+
+    async fn note_failure(&self, failure: &RunFailure) -> Result<(), BlokError> {
+        self.keep_failure(failure).await
+    }
+
+    async fn take_failures(
+        &self,
+        now_ms: u64,
+        until_ms: u64,
+        limit: u32,
+    ) -> Result<Vec<NotedFailure>, BlokError> {
+        self.lease_failures((now_ms, until_ms), limit).await
+    }
+
+    async fn settle_failures(
+        &self,
+        failures: &[(String, FailureKind)],
+        end: FailureEnd,
+    ) -> Result<(), BlokError> {
+        self.end_failures(failures, end).await
     }
 
     async fn count_step_starts(

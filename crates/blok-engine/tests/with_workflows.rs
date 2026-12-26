@@ -129,3 +129,30 @@ async fn a_removed_workflow_is_gone_and_a_caller_left_without_it_fails_the_check
         "{problems:?}"
     );
 }
+
+/// A workflow may read one item of a list the caller sent (BLOK-467): it counts as sent when the
+/// list has it, and as missing when it does not.
+#[tokio::test]
+async fn a_request_may_be_read_by_its_position_in_a_list() {
+    let mut needs = Say(say().0.clone());
+    needs.0.input.required = Some(vec!["word".to_owned()]);
+    let wf = serde_json::from_value(json!({ "name": "w",
+        "steps": [{ "name": "s", "node": "t/say@1", "inputs": { "word": "${request.body.items.0.word}" } }],
+        "result": { "word": "${s.word}" } }))
+    .unwrap();
+    let (engine, _) = EngineBuilder::new()
+        .node(Arc::new(needs))
+        .workflow("workflows/first@1", wf)
+        .build()
+        .unwrap();
+    let ask =
+        |items: Value| engine.call("workflows/first@1", json!({ "body": { "items": items } }));
+    assert_eq!(ask(json!([{ "word": "hi" }])).await.unwrap()["word"], "hi");
+    let refused = ask(json!([])).await.unwrap_err();
+    assert_eq!(refused.code, "invalid_input");
+    assert!(
+        refused.message.contains("body.items.0.word"),
+        "{}",
+        refused.message
+    );
+}

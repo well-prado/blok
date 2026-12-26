@@ -109,15 +109,13 @@ pub(super) fn translate(wf: &Workflow, at: usize, reads_headers: bool) -> Start 
         "formTrigger" => form(wf, node),
         "chatTrigger" | "manualChatTrigger" => chat(wf),
         "telegramTrigger" => telegram(wf, node),
+        "errorTrigger" => failed(wf),
         _ => stream(wf, node).unwrap_or_else(|why| other(node, why)),
     }
 }
 
 fn other(node: &Node, why: Option<String>) -> Start {
     let why = why.unwrap_or_else(|| {
-        if node.kind == "errorTrigger" {
-            return "it starts when another workflow fails: BLOK's trigger for failed runs is not ready yet, so run this one by hand or point an alert at it".to_owned();
-        }
         format!("nothing starts it: \"{}\" has no translation, so give the workflow a trigger that sends its items in the body", node.kind)
     });
     Start {
@@ -390,6 +388,35 @@ fn telegram(wf: &Workflow, node: &Node) -> Start {
 }
 
 // ------------------------------------------------------------------ schedules
+
+/// A run of another workflow failed: the item says what n8n's said, as its documentation shows it.
+fn failed(wf: &Workflow) -> Start {
+    let body = "[{ execution: { id: input.body.runId, url: `/__blok/api/v1/runs/${input.body.runId}`, \
+        error: { message: input.body.error.message, name: input.body.error.code }, \
+        lastNodeExecuted: input.body.step, mode: 'trigger' }, \
+        workflow: { id: input.body.workflow, name: input.body.workflow } }]";
+    let mut runs = json!({ "on": ["failed", "stuck"] });
+    if !wf.hears.is_empty() {
+        let groups: Vec<String> = wf.hears.iter().map(|g| format!("{g}/*")).collect();
+        runs["workflows"] = json!(groups);
+    }
+    let mut made = start(
+        Some(json!({ "runs": runs })),
+        body,
+        json!({ "body": "${request.body}" }),
+    );
+    if wf.hears.is_empty() {
+        made.review.push(
+            "no workflow of this import named it for its errors, so it hears of every one: name them in `runs.workflows`"
+                .to_owned(),
+        );
+    }
+    made.review.push(
+        "it runs under `--workers`, failures alike within a minute start it once (`count` says how many), and the workflow and step it names are the ones here"
+            .to_owned(),
+    );
+    made
+}
 
 fn schedule(wf: &Workflow, node: &Node) -> Start {
     let zone = wf.zone.clone();

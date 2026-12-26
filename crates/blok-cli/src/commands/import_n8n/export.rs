@@ -63,7 +63,10 @@ pub(super) struct Workflow {
     pub slug: String,
     pub id: String,
     pub zone: Option<String>,
-    pub handles_errors: bool,
+    /// n8n's id of the workflow that heard of this one's failures.
+    pub errors_to: Option<String>,
+    /// The groups of this import whose failures this one hears of.
+    pub hears: Vec<String>,
     pub nodes: Vec<Node>,
     pub links: Vec<Link>,
     pub parts: Vec<Part>,
@@ -168,7 +171,11 @@ pub(super) fn read(file: &Value, file_name: &str) -> Result<Workflow, String> {
         slug: slug(name, "workflow"),
         id: root["id"].as_str().unwrap_or_default().to_owned(),
         zone: zone(&root["settings"]["timezone"]),
-        handles_errors: root["settings"]["errorWorkflow"].is_string(),
+        errors_to: root["settings"]["errorWorkflow"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned),
+        hears: Vec::new(),
         nodes,
         links,
         parts,

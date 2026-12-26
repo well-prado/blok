@@ -90,6 +90,7 @@ The first line says how much was translated: `92% translated: 23 of 25 nodes, 4 
 |---|---|
 | Webhook, Form, Chat, Telegram | An `http` trigger. The webhook keeps its path under `/webhook/`. |
 | Schedule, Cron, Interval | A `cron` trigger, in the workflow's time zone. |
+| Error Trigger | A [`runs` trigger](failed-runs.md) for the workflows of the same import that named it for their errors, or for every one. |
 | Gmail, IMAP, RSS, Drive, Sheets, Airtable, Notion triggers | A `stream` trigger fed by the catalog's `listen` Node. |
 | Execute Workflow | A step that calls that workflow. When n8n did not wait for it, `run/start@1`. |
 | Edit Fields, IF, Filter, Switch, Merge, Sort, Limit, Split Out, Aggregate, Summarize, Remove Duplicates | A handler each. |
@@ -101,7 +102,7 @@ The first line says how much was translated: `92% translated: 23 of 25 nodes, 4 
 | Basic LLM Chain, Information Extractor, a plain Agent, OpenAI, Gemini, Anthropic | The connector's chat Node, with a JSON schema when the answer has a shape. |
 
 These are always in **Missing**: loops drawn with arrows, agents with tools or memory, files sent or received by HTTP Request, Python code, data tables,
-SQL databases, multi-page forms, the Error Trigger, and "send and wait for an answer", for which [`@blok/approvals`](approvals.md) is the ready block.
+SQL databases, multi-page forms, and "send and wait for an answer", for which [`@blok/approvals`](approvals.md) is the ready block.
 
 ## Before you publish
 
