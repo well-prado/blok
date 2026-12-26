@@ -90,6 +90,9 @@ Workflows brought from n8n, runs found by what they are about, what AI costs wit
   and stops billing. A request wakes everything at once, timers and crons stay on time, and two replicas or more keep asking as before. Work written by
   something else while the database slept (`psql`, `blokctl rerun`) waits for the next request or at most `BLOK_DB_REST` (1 hour; `off` turns
   the rest off). See [ADR 0078](docs/architecture/adr-0078-a-database-that-may-sleep.md).
+- **Studio's API writes workflows under `blokctl dev` (BLOK-442).** A changed field changes only that field in the file; drafts wait beside it; two
+  windows never undo each other; a moved workflow takes its test, its drawing and its callers along. Writing needs the key each start of `dev`
+  makes, and a server writes nothing.
 
 ## [3.0.0-beta.41] — 2026-12-26
 

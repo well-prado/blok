@@ -31,8 +31,7 @@ together has to know the engine's step keys, and shows a waiting run as a failed
   execution remembers the values it hid (credentials of the request, `neverStore` headers, hidden keys of any step or signal) and hides them again
   wherever they show, also inside a longer text. Values are hidden before they are written, and sealed when `BLOK_JOURNAL_KEY` is set. A secret a
   step changed (encoded, cut) and returned under a plain name is not recognised: name that key in `redact`.
-- **Writing waits for its key.** Nothing in v1 writes yet. The first route that writes a file needs a key made at each start of
-  `blokctl dev`, on top of the local `Host` and `Origin` (BLOK-432), and `can.edit` says `false` until then.
+- **Writing needs a key** made at each start of `blokctl dev`, on top of the local `Host` and `Origin` (BLOK-432). See the addendum of BLOK-442.
 
 ## Consequences
 
@@ -111,3 +110,23 @@ together has to know the engine's step keys, and shows a waiting run as a failed
   tag 1 ms on SQLite and 5 ms on Postgres, by state 8 to 40 ms, the other filters 5 to 15 ms; 95 of 100 pages of each under 100 ms. Counting all of them takes
   1.1 s and 0.2 s. The three indexes on `blok_runs` make the two bare statements that start and end a run about 14% dearer on Postgres
   (`pgbench`, 8 clients: 8.0 to 6.9 thousand a second).
+
+## Addendum: writing a workflow (BLOK-442)
+
+- **The browser sends the whole workflow and BLOK writes the difference.** The file and what came are read side by side: what says the same keeps its
+  bytes (order of keys, spaces, escapes, line ends, unknown fields), what is new is written the way the file is. A list of edits (JSON Patch) would
+  need every client to describe its change, and to get it right. Saved with no change, all 2,241 workflow files of our seven repositories stay the
+  same to the byte, and 23,102 changes of one value each touched only that value. A number is the same when a browser sees it so (`1.0` and `1`).
+- **The file is the truth, and its hash is the lock.** Whoever saves says the hash of what they opened. If the file has another one now, nothing is
+  written (`file_changed`). A draft has a hash too (`draft_changed`), so two windows, or a window and an editor, never undo each other.
+- **A draft lives in `.blok/studio/drafts/`**, out of Git and of the app that runs. It stays when the file changes under it, and says `fileChanged`.
+- **A move takes the callers along.** Every text of the project's workflows and `blok.json` that is exactly the id of the workflow becomes the new
+  one, its test and drawing go with it, and paths to schemas are written again. Code is not edited: `byHand` says the lines that name it. It is
+  all done or nothing is, and `dryRun` shows the files first.
+- **A copy is a draft**, since two workflows on one route would stop the app. **What is deleted goes to `.blok/studio/trash/`**, and a workflow others
+  call is only deleted with `force`.
+- **The drawing is in `studio/layout/`**, in Git beside the project, and not in `workflows/`, where every JSON file is a workflow. It is the
+  Studio's own and BLOK reads nothing in it: the last one saved wins.
+- **The key is in `.blok/studio.secret.json`**, readable by its user only, new at each start. `blokctl` hands it to the page it opens; a page of another
+  site or another user of the machine cannot write.
+- **`serve` writes nothing** (`read_only`, `can.edit: false`): a workflow gets to production through Git.

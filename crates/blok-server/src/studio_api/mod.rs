@@ -3,6 +3,7 @@
 pub mod catalog;
 pub mod dashboards;
 pub mod edge;
+pub mod files;
 pub mod metadata;
 pub mod observability;
 pub mod queues;
@@ -82,6 +83,8 @@ pub struct StudioState {
     pub workflow_sources: Arc<WorkflowSources>,
     /// What the project knows of its nodes beside their contracts, and what it could add.
     pub shelf: Option<Arc<dyn shelf::Shelf>>,
+    /// The project's workflow files, where they may be edited (`blokctl dev`).
+    pub files: Option<Arc<dyn files::ProjectFiles>>,
     pub clock: Arc<dyn Clock>,
     pub trace_store: Option<Arc<dyn TraceStore>>,
     pub metadata_store: Option<Arc<dyn StudioMetadataStore>>,

@@ -224,3 +224,23 @@ workflows that call it are checked on the nodes, queries and templates of the ap
 - **`at` counts the entries of the file.** The graph also counts the step an `access` rule puts first, its `fromAccessRule` block.
 - **On a failure, `blokctl check --json` prints the report on stderr**, after `error [workflow_check_failed]: `, and ends with 1.
 - In a project of services the report has one for each of them under `services`.
+
+## Writing a workflow
+
+Only `blokctl dev` writes, and only for who has its key: each start makes a new one in `.blok/studio.secret.json`, sent in the header
+`x-blok-studio-key`. An app under `serve` answers `read_only`, since a workflow reaches it through Git.
+
+| Route | What it does |
+|---|---|
+| `GET /files/<file>` | The `text` and `hash` of `workflows/v1/orders/create/create.json`, and its `draft`. |
+| `PUT /files/<file>` | Saves it. `text` is the whole workflow, `base` the `hash` you opened (none for a new file), `draft` the hash of the draft it came from. |
+| `GET /drafts`, `PUT` and `DELETE /drafts/<file>` | Work that is not saved yet, with the same body. `DELETE` takes `?draft=<its hash>`. |
+| `POST /changes` | `{ "action": "move", "file", "to" }`, `copy` or `delete`. With `"dryRun": true` it only lists the files. |
+| `GET` and `PUT /layout/<file>` | Where the blocks are on the canvas: any JSON object, kept in `studio/layout/`. |
+
+- **Only what you changed is changed in the file.** Order, spaces and fields the Studio does not know stay. `"exact": true` writes `text` as it is.
+- **`409 file_changed`**: somebody changed the file since you opened it. `409 draft_changed`: another window has a newer draft. Nothing was written.
+- **A move edits whoever calls the workflow**, and `blok.json`. `byHand` lists the lines of code that name it, for you to change. Runs that already
+  started keep the workflow they started with, under its old name.
+- **A delete is refused with `in_use`** while others call it, unless you send `"force": true`. The files go to `.blok/studio/trash/`.
+- Only JSON workflows are written. Check a draft with `POST /check` before you save it: `dev` keeps the last app that loaded.

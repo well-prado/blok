@@ -5,6 +5,7 @@
 mod ai;
 mod check;
 pub mod connections;
+mod files;
 mod graph;
 mod links;
 mod live;
@@ -33,6 +34,7 @@ pub fn router() -> Router<StudioState> {
         .route("/__blok/api/v1/runs/deletions", get(runs::deletions))
         .route("/__blok/api/v1/runs/:id", get(run::get_run))
         .merge(connections::router())
+        .merge(files::router())
         .route("/__blok/api/v1/workflows", get(graph::list))
         .route("/__blok/api/v1/workflows/*id", get(graph::get_workflow))
         .route("/__blok/api/v1/nodes", get(nodes::list))
@@ -54,7 +56,7 @@ async fn about(State(state): State<StudioState>) -> Json<Value> {
             "see": true,
             "operate": state.journal.is_some(),
             "seeValues": true,
-            "edit": false,
+            "edit": state.files.is_some(),
         },
         "keeps": {
             "history": state.trace_store.is_some(),

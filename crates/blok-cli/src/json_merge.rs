@@ -70,6 +70,8 @@ enum Kind {
 struct Item {
     /// Empty in an array.
     key: String,
+    /// Where the key is written; `None` in an array.
+    key_span: Option<Range<usize>>,
     /// The key included.
     span: Range<usize>,
     node: Node,
@@ -134,17 +136,24 @@ impl Scan<'_> {
             }
             let start = self.at;
             let mut key = String::new();
+            let mut key_span = None;
             if close == b'}' {
                 self.scalar();
                 let raw = self.text.get(start..self.at).unwrap_or_default();
                 key = serde_json::from_str(raw).unwrap_or_default();
+                key_span = Some(start..self.at);
             }
             let node = self.value();
             if self.at == start {
                 break;
             }
             let span = start..self.at;
-            items.push(Item { key, span, node });
+            items.push(Item {
+                key,
+                key_span,
+                span,
+                node,
+            });
         }
         items
     }
@@ -205,6 +214,9 @@ impl Style {
             style.colon = if tight("\": ") { ":" } else { ": " };
             style.comma = if tight(", ") { "," } else { ", " };
             style.pad = Some("");
+        }
+        if root.items().is_empty() {
+            style.pad = Some(" ");
         }
         style.look(text, root);
         style
@@ -318,7 +330,7 @@ impl Merger<'_> {
     }
 
     fn key(&self, item: &Item, out: &mut String) {
-        if !item.key.is_empty() || item.span.start != item.node.span.start {
+        if item.key_span.is_some() {
             out.push_str(&Value::from(item.key.as_str()).to_string());
             out.push_str(self.style.colon);
         }
@@ -438,7 +450,7 @@ fn items<'n>(old: &[Item], new: &'n [Item]) -> Vec<Slot<'n>> {
             let Some(slot) = from.get_mut(at).filter(|slot| slot.is_none()) else {
                 continue;
             };
-            let near = Some(at).filter(|_| fits(at));
+            let near = fits(at).then_some(at);
             let far = || (0..old.len().min(MOST_COMPARED)).find(|i| fits(*i));
             let Some(found) = near.or_else(far) else {
                 continue;
@@ -485,6 +497,58 @@ fn pair_in_place(old: &[Item], new: &[Item], from: &mut [Option<usize>]) {
         {
             *slot = Some(guess);
         }
+    }
+}
+
+/// A text in a document: a key, or a value and the key it is under (`""` in an array).
+pub enum Text<'t> {
+    Key(&'t str),
+    Value { key: &'t str, text: &'t str },
+}
+
+/// `source` with every key and text `change` answers for taking that answer; `None` when nothing
+/// changes. The rest keeps its bytes.
+///
+/// # Errors
+/// When `source` is not JSON.
+pub fn rewrite(
+    source: &str,
+    change: &dyn Fn(&Text<'_>) -> Option<String>,
+) -> Result<Option<String>, serde_json::Error> {
+    let _: serde::de::IgnoredAny = serde_json::from_str(source)?;
+    let mut found = Vec::new();
+    texts(&Node::read(source), "", change, &mut found);
+    if found.is_empty() {
+        return Ok(None);
+    }
+    let (mut out, mut at) = (String::with_capacity(source.len()), 0);
+    for (span, text) in found {
+        out.push_str(source.get(at..span.start).unwrap_or_default());
+        out.push_str(&Value::from(text).to_string());
+        at = span.end;
+    }
+    out.push_str(source.get(at..).unwrap_or_default());
+    Ok(Some(out))
+}
+
+fn texts(
+    node: &Node,
+    key: &str,
+    change: &dyn Fn(&Text<'_>) -> Option<String>,
+    found: &mut Vec<(Range<usize>, String)>,
+) {
+    if let Some(text) = node.value.as_str()
+        && let Some(new) = change(&Text::Value { key, text })
+    {
+        found.push((node.span.clone(), new));
+    }
+    for item in node.items() {
+        if let Some(span) = &item.key_span
+            && let Some(new) = change(&Text::Key(&item.key))
+        {
+            found.push((span.clone(), new));
+        }
+        texts(&item.node, &item.key, change, found);
     }
 }
 

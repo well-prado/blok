@@ -180,6 +180,7 @@ pub struct BlokServerBuilder {
     dashboards_dir: Option<PathBuf>,
     workflow_sources: Arc<crate::studio_api::WorkflowSources>,
     shelf: Option<Arc<dyn crate::studio_api::shelf::Shelf>>,
+    files: Option<Arc<dyn crate::studio_api::files::ProjectFiles>>,
     public_dir: Option<PathBuf>,
     cors_origins: Vec<String>,
     env: BTreeMap<String, String>,
@@ -231,6 +232,7 @@ impl BlokServerBuilder {
             dashboards_dir: None,
             workflow_sources: Arc::default(),
             shelf: None,
+            files: None,
             public_dir: None,
             cors_origins: Vec::new(),
             env: BTreeMap::new(),
@@ -308,6 +310,13 @@ impl BlokServerBuilder {
     #[must_use]
     pub fn shelf(mut self, nodes: Arc<dyn crate::studio_api::shelf::Shelf>) -> Self {
         self.shelf = Some(nodes);
+        self
+    }
+
+    /// The project's workflow files, for Studio to edit.
+    #[must_use]
+    pub fn files(mut self, files: Arc<dyn crate::studio_api::files::ProjectFiles>) -> Self {
+        self.files = Some(files);
         self
     }
 
@@ -819,6 +828,7 @@ impl BlokServerBuilder {
             realtime_hub: self.realtime_hub,
             workflow_sources: self.workflow_sources,
             shelf: self.shelf,
+            files: self.files,
             clock: self.clock,
             trace_store: self.trace_store,
             metadata_store: self.metadata_store,
