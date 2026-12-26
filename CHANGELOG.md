@@ -11,6 +11,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.41] — 2026-12-26
+
+Runs that can be stopped, run again, limited in time and answered by a person; accounts BLOK keeps signed in; and a Studio API that shows a run step by step.
+
 ### Upgrade
 
 - Run `blokctl check` before you publish: a read inside a value that may be null now stops `check`, `dev` and `serve` (BLOK-466). Put
