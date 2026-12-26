@@ -18,7 +18,7 @@ use hyper::service::service_fn;
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioIo};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::Notify;
 use tokio::time::error::Elapsed;
 use tokio_tungstenite::tungstenite::Message;
@@ -181,9 +181,11 @@ async fn start_proxy(table: RouteTable) -> std::io::Result<(SocketAddr, Proxy)> 
     Ok((addr, proxy))
 }
 
-/// A port nothing listens on.
-async fn dead_port() -> std::io::Result<SocketAddr> {
-    TcpListener::bind("127.0.0.1:0").await?.local_addr()
+/// A port that refuses, for as long as the socket is kept: another test cannot get it.
+fn dead_port() -> std::io::Result<(SocketAddr, TcpSocket)> {
+    let socket = TcpSocket::new_v4()?;
+    socket.bind(SocketAddr::from(([127, 0, 0, 1], 0)))?;
+    Ok((socket.local_addr()?, socket))
 }
 
 struct Harness {
@@ -284,7 +286,7 @@ async fn fallback_route_takes_unknown_hosts() -> TestResult {
 
 #[tokio::test]
 async fn upstream_down_is_bad_gateway() -> TestResult {
-    let dead = dead_port().await?;
+    let (dead, _held) = dead_port()?;
     let (proxy_addr, proxy) = start_proxy(
         RouteTable::new().with_route("down.test", route(&[dead], RouteOptions::default())?)?,
     )
@@ -306,7 +308,7 @@ async fn upstream_down_is_bad_gateway() -> TestResult {
 async fn refused_upstream_is_skipped_and_round_robin_alternates() -> TestResult {
     let (a, _) = spawn_app("a").await?;
     let (b, _) = spawn_app("b").await?;
-    let dead = dead_port().await?;
+    let (dead, _held) = dead_port()?;
     let table = RouteTable::new()
         .with_route("rr.test", route(&[a, b], RouteOptions::default())?)?
         .with_route("half.test", route(&[dead, a], RouteOptions::default())?)?;
@@ -337,7 +339,7 @@ async fn refused_upstream_is_skipped_and_round_robin_alternates() -> TestResult 
 #[tokio::test]
 async fn a_refused_post_reaches_the_next_upstream_with_its_body() -> TestResult {
     let (live, _) = spawn_app("live").await?;
-    let dead = dead_port().await?;
+    let (dead, _held) = dead_port()?;
     let options = RouteOptions::default();
     let table = RouteTable::new().with_route("a.test", route(&[dead, live], options)?)?;
     let (addr, proxy) = start_proxy(table).await?;
@@ -357,7 +359,8 @@ async fn a_refused_post_reaches_the_next_upstream_with_its_body() -> TestResult 
 /// `retry_for`: an app that is starting again answers the request that came meanwhile.
 #[tokio::test]
 async fn a_route_that_retries_waits_for_its_app() -> TestResult {
-    let later = dead_port().await?;
+    let (later, starts) = dead_port()?;
+    let (gone, _held) = dead_port()?;
     let options = |retry_for| RouteOptions {
         retry_for,
         ..RouteOptions::default()
@@ -366,7 +369,7 @@ async fn a_route_that_retries_waits_for_its_app() -> TestResult {
         .with_route("back.test", route(&[later], options(WAIT))?)?
         .with_route(
             "gone.test",
-            route(&[dead_port().await?], options(Duration::from_millis(600)))?,
+            route(&[gone], options(Duration::from_millis(600)))?,
         )?
         .with_route("off.test", Route::without_upstreams(options(WAIT)))?;
     let (proxy_addr, proxy) = start_proxy(table).await?;
@@ -379,7 +382,7 @@ async fn a_route_that_retries_waits_for_its_app() -> TestResult {
     };
     let start = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(700)).await;
-        let listener = TcpListener::bind(later).await?;
+        let listener = starts.listen(8)?;
         let (stream, _) = listener.accept().await?;
         let service = service_fn(|_| async { Ok::<_, Infallible>(text("back".to_owned())) });
         hyper::server::conn::http1::Builder::new()
