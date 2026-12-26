@@ -35,8 +35,9 @@ use crate::deferred::{DeferredJournal, Tracked};
 use crate::forget::Replay;
 use crate::kept_values::{KeepValues, Keeping};
 use crate::layers::{
-    ConnectionInjectionLayer, IdempotencyLayer, JournalLayer, Next, RetryTimeoutLayer, SpanLayer,
-    SqlCapabilityLayer, StepCall, StepLayer, ValidationLayer, is_waiting,
+    ConnectionInjectionLayer, ConnectionOutcomeLayer, IdempotencyLayer, JournalLayer, Next,
+    RetryTimeoutLayer, SpanLayer, SqlCapabilityLayer, StepCall, StepLayer, ValidationLayer,
+    is_waiting,
 };
 use crate::live::{LiveState, Subject};
 use crate::nodes::SystemDeps;
@@ -388,6 +389,10 @@ impl EngineBuilder {
         let mut layers: Vec<Arc<dyn StepLayer>> = std::mem::take(&mut self.outer_layers);
         layers.push(Arc::new(SpanLayer::new(Arc::clone(spans))));
         layers.push(Arc::new(ValidationLayer));
+        layers.push(Arc::new(ConnectionOutcomeLayer {
+            secrets: Arc::clone(&self.secrets),
+            health: health.clone(),
+        }));
         if self.sql.is_some() {
             layers.push(Arc::new(TxStepLayer {
                 journal: journal.cloned(),
@@ -412,7 +417,7 @@ impl EngineBuilder {
         }
         layers.push(Arc::new(ConnectionInjectionLayer::new(
             Arc::clone(&self.secrets),
-            health.clone(),
+            Arc::clone(&self.clock),
         )));
         if let Some(gateway) = &self.sql {
             layers.push(Arc::new(SqlCapabilityLayer::new(Arc::clone(gateway))));

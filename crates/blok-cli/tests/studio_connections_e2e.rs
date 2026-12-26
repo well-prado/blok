@@ -119,9 +119,14 @@ fn project(root: &Path) {
 
 impl App {
     async fn start(port: u16) -> Self {
+        Self::start_with(port, |_| {}).await
+    }
+
+    async fn start_with(port: u16, more: fn(&Path)) -> Self {
         let nanos = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
         let root = std::env::temp_dir().join(format!("blok-connections-{port}-{nanos}"));
         project(&root);
+        more(&root);
         let mut child = Command::new(BIN);
         child
             .current_dir(&root)
@@ -187,8 +192,13 @@ impl App {
     }
 
     async fn balance(&self) -> u16 {
-        let res = self.http.get(format!("{}/balance", self.base)).send().await;
-        res.unwrap().status().as_u16()
+        self.get("/balance").await
+    }
+
+    async fn get(&self, path: &str) -> u16 {
+        let call = self.http.get(format!("{}{path}", self.base));
+        let res = call.timeout(Duration::from_secs(20)).send().await;
+        res.expect("an answer in time").status().as_u16()
     }
 }
 
@@ -275,4 +285,41 @@ async fn a_connection_is_written_judged_tested_and_taken_away() {
     assert_eq!(status, 200);
     assert_eq!(app.psp().await["state"], "missing");
     assert_eq!(app.balance().await, 500);
+}
+
+/// The balance, kept in the project's database by the node that reads it.
+fn and_keeps_it(root: &Path) {
+    let handler = HANDLER.replace(
+        "const said",
+        "await ctx.sql('INSERT INTO balances (at) VALUES ($1)', [Date.now()]);\n  const said",
+    );
+    write(root, "nodes/v1/psp/balance/balance.mjs", &json!(handler));
+    let file = "nodes/v1/psp/balance/balance.contract.json";
+    let contract = std::fs::read_to_string(root.join(file)).unwrap();
+    let mut contract: Value = serde_json::from_str(&contract).unwrap();
+    contract["effects"] = json!(["db", "http.read"]);
+    write(root, file, &contract);
+    write(
+        root,
+        "migrations/0001_balances.sql",
+        &json!("CREATE TABLE balances (at BIGINT NOT NULL);"),
+    );
+}
+
+/// What a service said of a connection is written once the step's transaction ended: before, it
+/// waited for that transaction and the step for it, without end (BLOK-502).
+#[tokio::test]
+async fn a_step_with_a_connection_and_the_database_ends() {
+    let service = service().await;
+    let app = App::start_with(3248, and_keeps_it).await;
+    let bad = json!({ "fields": { "apiKey": BAD, "base": service } });
+    assert_eq!(app.call("PUT", "/psp", bad).await.0, 200);
+    assert_eq!(app.balance().await, 502);
+    assert_eq!(app.psp().await["state"], "refused");
+
+    let file = app.root.join(".blok/connections.secret.json");
+    let kept = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, kept.replace(BAD, GOOD)).unwrap();
+    assert_eq!(app.balance().await, 200);
+    assert_eq!(app.psp().await["state"], "ok");
 }

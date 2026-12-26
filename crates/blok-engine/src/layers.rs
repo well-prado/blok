@@ -3,7 +3,7 @@
 //! Each concern (Validation, Managed Connections, Journal Memoization, Retry/Timeout, Telemetry Spans)
 //! is an isolated, independently testable layer wrapped around `NodeHandler::run`.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -318,11 +318,84 @@ fn judged(options: &CallOptions, contract: &NodeContract, given: &[String]) -> V
         .collect()
 }
 
+tokio::task_local! {
+    static SENT: Mutex<Option<Sent>>;
+}
+
+/// A call that got its connections and ran: who made it, with what.
+struct Sent {
+    reader: SecretReader,
+    workflow: Option<String>,
+    /// Every connection it was given, and the ones its service judges.
+    given: Vec<String>,
+    judged: Vec<String>,
+    began: i64,
+}
+
+/// Hands `sent` to the `ConnectionOutcomeLayer` around this step.
+fn keep_sent(sent: Sent) {
+    let _ = SENT.try_with(|slot| {
+        if let Ok(mut slot) = slot.lock() {
+            *slot = Some(sent);
+        }
+    });
+}
+
+/// Tells the store and the health of a call's connections how it ended. Outside the step's
+/// transaction: both write to the database, which on `SQLite`, or with every connection of a pool
+/// taken, waits for that transaction to end (BLOK-502). A step the journal answers sent nothing.
+pub(crate) struct ConnectionOutcomeLayer {
+    pub(crate) secrets: Arc<dyn SecretStore>,
+    pub(crate) health: Option<Arc<ConnectionHealth>>,
+}
+
+#[async_trait]
+impl StepLayer for ConnectionOutcomeLayer {
+    fn applies(&self, req: &StepCall) -> bool {
+        !req.contract.connections.is_empty()
+    }
+
+    async fn call(&self, req: StepCall, next: Next<'_>) -> Result<StepOutcome, StepFailure> {
+        let ran = async {
+            let outcome = next.run(req).await;
+            let sent = SENT.with(|sent| sent.lock().ok().and_then(|mut sent| sent.take()));
+            (outcome, sent)
+        };
+        let (outcome, sent) = SENT.scope(Mutex::default(), ran).await;
+        if let Some(sent) = sent {
+            self.tell(&sent, outcome.as_ref().err().map(|failure| &failure.error))
+                .await;
+        }
+        outcome
+    }
+}
+
+impl ConnectionOutcomeLayer {
+    async fn tell(&self, sent: &Sent, error: Option<&BlokError>) {
+        let reader = &sent.reader;
+        if error.is_some_and(|err| err.code == "unauthorized") {
+            // Has the store renew what it can.
+            for name in &sent.given {
+                self.secrets.refused(name, reader).await;
+            }
+        }
+        let Some(health) = &self.health else { return };
+        let by = Caller {
+            node: &reader.node,
+            workflow: sent.workflow.as_deref(),
+            step: reader.step.as_deref(),
+            run_id: reader.run_id.as_deref(),
+        };
+        for name in &sent.judged {
+            health.heard(name, by, sent.began, error).await;
+        }
+    }
+}
+
 /// Layer 3: injects managed connection credentials (`S10`) strictly for this call.
 pub struct ConnectionInjectionLayer {
     secrets: Arc<dyn SecretStore>,
-    /// Told what the services answered.
-    health: Option<Arc<ConnectionHealth>>,
+    clock: Arc<dyn Clock>,
 }
 
 impl std::fmt::Debug for ConnectionInjectionLayer {
@@ -333,44 +406,8 @@ impl std::fmt::Debug for ConnectionInjectionLayer {
 }
 
 impl ConnectionInjectionLayer {
-    pub fn new(secrets: Arc<dyn SecretStore>, health: Option<Arc<ConnectionHealth>>) -> Self {
-        Self { secrets, health }
-    }
-
-    /// Has the store renew what it can of the connections a service refused.
-    async fn renew_refused(
-        &self,
-        given: &[String],
-        reader: &SecretReader,
-        outcome: &Result<StepOutcome, StepFailure>,
-    ) {
-        if matches!(outcome, Err(failure) if failure.error.code == "unauthorized") {
-            for name in given {
-                self.secrets.refused(name, reader).await;
-            }
-        }
-    }
-
-    /// Notes what a call that began at `began` says of the connections it was `given`.
-    async fn note(
-        &self,
-        given: &[String],
-        workflow: Option<&str>,
-        reader: &SecretReader,
-        began: i64,
-        outcome: &Result<StepOutcome, StepFailure>,
-    ) {
-        let Some(health) = &self.health else { return };
-        let by = Caller {
-            node: &reader.node,
-            workflow,
-            step: reader.step.as_deref(),
-            run_id: reader.run_id.as_deref(),
-        };
-        let error = outcome.as_ref().err().map(|failure| &failure.error);
-        for name in given {
-            health.heard(name, by, began, error).await;
-        }
+    pub fn new(secrets: Arc<dyn SecretStore>, clock: Arc<dyn Clock>) -> Self {
+        Self { secrets, clock }
     }
 }
 
@@ -438,14 +475,15 @@ impl StepLayer for ConnectionInjectionLayer {
             let bound = req.connections.entry(handle.clone()).or_default();
             bound.extend(fields);
         }
-        let judged = judged(&req.options, contract, &given);
-        let workflow = req.options.parent.clone();
-        let began = self.health.as_ref().map_or(0, |health| health.now());
-        let outcome = next.run(req).await;
-        self.renew_refused(&given, &reader, &outcome).await;
-        self.note(&judged, workflow.as_deref(), &reader, began, &outcome)
-            .await;
-        outcome
+        let sent = Sent {
+            judged: judged(&req.options, contract, &given),
+            workflow: req.options.parent.clone(),
+            began: crate::stdlib_db::now(self.clock.now_ms()),
+            given,
+            reader,
+        };
+        keep_sent(sent);
+        next.run(req).await
     }
 }
 
