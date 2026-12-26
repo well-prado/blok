@@ -559,6 +559,20 @@ impl RunJournal for MemoryStore {
         Ok(())
     }
 
+    async fn taken_signals(&self, run_id: &str) -> Result<Vec<(String, Signal)>, BlokError> {
+        let st = self.read()?;
+        let ours = st.signals.iter().filter(|((run, _), _)| run == run_id);
+        Ok(ours
+            .filter_map(|(_, signal)| {
+                let taken = Signal {
+                    payload: signal.payload.clone(),
+                    at_ms: signal.at_ms,
+                };
+                Some((signal.taken_by.clone()?, taken))
+            })
+            .collect())
+    }
+
     async fn stored_values(&self, run_id: &str) -> Result<RunValues, BlokError> {
         let st = self.read()?;
         let of_run = |(id, _): &(String, String)| id == run_id;

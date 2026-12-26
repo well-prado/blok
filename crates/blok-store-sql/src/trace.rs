@@ -6,7 +6,7 @@
 //! than holding them all in memory, as an OpenTelemetry batch processor does.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -17,10 +17,14 @@ use sqlx::AssertSqlSafe;
 use sqlx::{AnyConnection, Connection, Row};
 
 use crate::run_counts::{self, COUNTS_EVERY, RunCounts};
+use crate::seal::{Place, opened, sealed};
 use crate::store::{SqlStore, from_i64, map_json_err, map_sql_err, to_i64};
 
 /// How long the background writer waits for more rows, so one transaction carries many runs.
 const BATCH_WINDOW: Duration = Duration::from_millis(10);
+
+/// Most text of steps' values waiting at once; past it a span is written without them.
+const MAX_QUEUED_VALUES: usize = 32 * 1024 * 1024;
 
 /// Rows per transaction. A span locks its run until the commit, and Postgres holds about 64 locks
 /// per connection, shared by all: one transaction of a whole backlog ran out of them.
@@ -44,6 +48,8 @@ const WORKFLOW_LEAST: u64 = 10;
 #[derive(Debug, Default)]
 pub(crate) struct TraceQueue {
     rows: Mutex<Vec<TraceRow>>,
+    /// The text of steps' values among `rows`.
+    values_queued: AtomicUsize,
     /// One writer at a time, so spans keep their order within a run.
     writer: tokio::sync::Mutex<()>,
     /// The last background write that failed, reported by the next `flush`.
@@ -124,6 +130,15 @@ enum TraceRow {
     },
 }
 
+/// Where the values of a run's span are sealed for.
+fn values_of<'a>(run_id: &'a str, span: &'a Span) -> Place<'a> {
+    Place {
+        run_id,
+        column: "values",
+        key: span.path.as_deref().unwrap_or_default(),
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -136,6 +151,23 @@ impl SqlStore {
         self.traces
             .plain_per_second
             .store(u64::from(per_second), Ordering::Relaxed);
+    }
+
+    fn stored_span(&self, saved: TraceSpan) -> StoredSpan {
+        let TraceSpan {
+            run_id,
+            span,
+            values,
+            ..
+        } = saved;
+        let text = values.and_then(|values| serde_json::to_string(&values).ok());
+        let text = text.filter(|text| {
+            let queued = &self.traces.values_queued;
+            queued.fetch_add(text.len(), Ordering::Relaxed) + text.len() <= MAX_QUEUED_VALUES
+        });
+        let place = values_of(&run_id, &span);
+        let values = text.and_then(|text| sealed(self.seal(), &place, text).ok());
+        StoredSpan { span, values }
     }
 
     fn queue_trace(&self, row: TraceRow) {
@@ -207,6 +239,7 @@ impl SqlStore {
     /// The caller holds `writer`.
     async fn write_rows(&self) -> Result<(), BlokError> {
         let rows = std::mem::take(&mut *lock(&self.traces.rows));
+        self.traces.values_queued.store(0, Ordering::Relaxed);
         if rows.is_empty() {
             return Ok(());
         }
@@ -302,7 +335,17 @@ impl SqlStore {
 struct WholeRun {
     run: TraceRun,
     /// Each span and when it was recorded, in order.
-    spans: Vec<(Span, u64)>,
+    spans: Vec<(StoredSpan, u64)>,
+}
+
+/// A span as its column holds it: the span's own JSON, and what is kept of its values as text,
+/// sealed when the journal is.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct StoredSpan {
+    #[serde(flatten)]
+    span: Span,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    values: Option<String>,
 }
 
 impl WholeRun {
@@ -551,8 +594,8 @@ impl TraceStore for SqlStore {
     }
 
     async fn save_span(&self, span: &TraceSpan) -> Result<(), BlokError> {
-        let span_json =
-            serde_json::to_string(&span.span).map_err(|e| map_json_err("trace.save_span", &e))?;
+        let span_json = serde_json::to_string(&self.stored_span(span.clone()))
+            .map_err(|e| map_json_err("trace.save_span", &e))?;
         self.queue_trace(TraceRow::Span {
             run_id: span.run_id.clone(),
             span_json,
@@ -570,7 +613,10 @@ impl TraceStore for SqlStore {
         self.count_run(&run, false);
         let spans = spans
             .into_iter()
-            .map(|saved| (saved.span, saved.recorded_at_ms))
+            .map(|saved| {
+                let at = saved.recorded_at_ms;
+                (self.stored_span(saved), at)
+            })
             .collect();
         self.queue_trace(TraceRow::Whole(Box::new(WholeRun { run, spans })));
         Ok(())
@@ -643,13 +689,18 @@ impl TraceStore for SqlStore {
                 let raw: String = r
                     .try_get("span_json")
                     .map_err(|e| map_sql_err("trace.get_spans.json", &e))?;
-                let span: Span =
+                let StoredSpan { span, values } =
                     serde_json::from_str(&raw).map_err(|e| map_json_err("trace.get_spans", &e))?;
+                // Sealed under a key this process lacks, or written by another BLOK: not kept.
+                let values = values
+                    .and_then(|text| opened(self.seal(), &values_of(run_id, &span), text).ok())
+                    .and_then(|text| serde_json::from_str(&text).ok());
                 Ok(TraceSpan {
                     run_id: r
                         .try_get("run_id")
                         .map_err(|e| map_sql_err("trace.get_spans.id", &e))?,
                     span,
+                    values,
                     recorded_at_ms: from_i64(
                         r.try_get("recorded_at_ms")
                             .map_err(|e| map_sql_err("trace.get_spans.ts", &e))?,
@@ -843,6 +894,7 @@ mod tests {
                 within: None,
             },
             recorded_at_ms: 1,
+            values: None,
         }
     }
 

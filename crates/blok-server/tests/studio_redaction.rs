@@ -174,6 +174,7 @@ async fn every_studio_run_route_hides_the_login_secrets() {
         .node(Arc::new(Verify(verify)))
         .node(Arc::new(Finish(finish)))
         .workflow("workflows/auth/login@1", wf.clone())
+        .keep_values(blok_engine::KeepValues::All)
         .journal(Arc::clone(&store) as Arc<dyn RunJournal>)
         .trace_store(Arc::clone(&store) as Arc<dyn TraceStore>)
         .build()
@@ -238,6 +239,7 @@ async fn every_studio_run_route_hides_the_login_secrets() {
             "/__blok/runs".to_owned(),
             format!("/__blok/api/runs/{run}"),
             format!("/__blok/runs/{run}"),
+            format!("/__blok/api/v1/runs/{run}"),
             format!("/__blok/api/runs/{run}/spans"),
         ] {
             let (status, body) = call(&app, "GET", &uri, None).await;
@@ -268,6 +270,7 @@ async fn every_studio_run_route_hides_the_login_secrets() {
         ("GET", "/__blok/health".to_owned()),
         ("GET", "/__blok/workflows".to_owned()),
         ("GET", "/__blok/nodes".to_owned()),
+        ("GET", format!("/__blok/api/v1/runs/{RUN}")),
     ] {
         seen.push((uri.clone(), call(&app, method, &uri, None).await));
     }

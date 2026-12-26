@@ -7,6 +7,7 @@ use blok_domain::{
     BlokError, ConnectionBudget, ErrorCategory, NodeContract, ProjectRuntimeConfig, Workflow,
     workflow_id,
 };
+use blok_engine::KeepValues;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -37,6 +38,10 @@ pub struct ProjectObservabilityConfig {
     /// The app's own gauges, each a query of `queries/` read when `/metrics` is scraped.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub metrics: Vec<AppMetric>,
+    /// Which runs keep their steps' inputs and outputs for Studio (BLOK-434): every one in
+    /// `dev` and none under `serve` when absent; `BLOK_KEEP_VALUES` wins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_values: Option<KeepValues>,
 }
 
 /// `{ "name": "payments_unknown", "query": "ops/unknown-payments", "help"?: ".." }`: the query's
@@ -125,6 +130,7 @@ impl ProjectObservabilityConfig {
             && self.logging_backend.is_none()
             && self.alerts.is_empty()
             && self.metrics.is_empty()
+            && self.keep_values.is_none()
     }
 
     pub fn has(&self, module_id: &str) -> bool {

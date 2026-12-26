@@ -10,11 +10,23 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use blok_domain::{BlokError, Span};
+use serde_json::Value;
 
+use crate::kept_values::{Gathered, Keeping, StepValues};
 use crate::ports::{Clock, Logger, SpanSink, TraceRun, TraceSpan, TraceStore};
 use crate::telling::Measure;
 
-type Collector = Arc<Mutex<Vec<(Span, u64)>>>;
+/// A span, when it was recorded, and what is kept of its values.
+pub(crate) type Recorded = (Span, u64, Option<Box<StepValues>>);
+
+/// What one execution of a run leaves behind.
+#[derive(Default)]
+pub(crate) struct Collected {
+    spans: Vec<Recorded>,
+    values: Option<Gathered>,
+}
+
+type Collector = Arc<Mutex<Collected>>;
 
 tokio::task_local! {
     static RUN_COLLECTOR: Collector;
@@ -44,7 +56,7 @@ impl SpanSink for RunTraceSink {
         let now = self.clock.now_ms();
         let _ = RUN_COLLECTOR.try_with(|c| {
             if let Ok(mut guard) = c.lock() {
-                guard.push((span.clone(), now));
+                guard.spans.push((span.clone(), now, None));
             }
         });
         self.inner.record(span);
@@ -73,18 +85,57 @@ pub(crate) fn next_worker_id() -> String {
     format!("engine-{}-{}-{seq}", *INSTANCE_SALT, std::process::id())
 }
 
+/// Runs `with` on the values the run being traced gathers, if it keeps any.
+fn gathering<T>(with: impl FnOnce(&mut Gathered) -> T) -> Option<T> {
+    RUN_COLLECTOR
+        .try_with(|c| c.lock().ok()?.values.as_mut().map(with))
+        .ok()
+        .flatten()
+}
+
+/// Keeps a step's input, taken before the step runs; `None` when this run keeps no values.
+pub(crate) fn keep_input(input: &Value) -> Option<Box<StepValues>> {
+    gathering(|values| Box::new(values.input(input)))
+}
+
+/// Keeps the request of a run.
+pub(crate) fn keep_request(input: &Value) -> Option<Box<StepValues>> {
+    gathering(|values| Box::new(values.request(input)))
+}
+
+/// Learns the secrets of a value a run read, so no later value shows them.
+pub(crate) fn learn_secrets(value: &Value) {
+    let _ = gathering(|values| values.learn(value));
+}
+
+/// Puts how a call ended beside its input, on the span just recorded for it.
+pub(crate) fn keep_ended(kept: Option<Box<StepValues>>, ended: Result<&Value, &BlokError>) {
+    let Some(mut kept) = kept else { return };
+    let _ = gathering(|values| values.ended(&mut kept, ended));
+    let _ = RUN_COLLECTOR.try_with(|c| {
+        if let Ok(mut guard) = c.lock()
+            && let Some(last) = guard.spans.last_mut()
+        {
+            last.2 = Some(kept);
+        }
+    });
+}
+
 /// Executes `fut` inside a fresh collector scope and returns its output plus collected spans.
-pub(crate) async fn collect_spans<F, T>(fut: F) -> (T, Vec<(Span, u64)>)
+pub(crate) async fn collect_spans<F, T>(keeping: &Keeping, fut: F) -> (T, Collected)
 where
     F: std::future::Future<Output = T>,
 {
-    let collector: Collector = Arc::new(Mutex::new(Vec::new()));
+    let collector: Collector = Arc::new(Mutex::new(Collected {
+        spans: Vec::new(),
+        values: Gathered::new(keeping),
+    }));
     let out = RUN_COLLECTOR.scope(Arc::clone(&collector), fut).await;
-    let spans = collector
+    let collected = collector
         .lock()
         .map(|mut g| std::mem::take(&mut *g))
         .unwrap_or_default();
-    (out, spans)
+    (out, collected)
 }
 
 /// Persists one finished run and its spans; storage failures are logged, never propagated.
@@ -93,15 +144,21 @@ pub(crate) async fn persist_run(
     store: &dyn TraceStore,
     log: &dyn Logger,
     run: TraceRun,
-    spans: Vec<(Span, u64)>,
+    collected: Collected,
     whole: bool,
 ) {
+    let Collected { spans, values } = collected;
+    let values = values.filter(|values| values.wants(run.error_code.as_deref()));
     let spans = spans
         .into_iter()
-        .map(|(span, recorded_at_ms)| TraceSpan {
+        .map(|(span, recorded_at_ms, kept)| TraceSpan {
             run_id: run.run_id.clone(),
             span,
             recorded_at_ms,
+            values: values.as_ref().zip(kept).map(|(all, mut kept)| {
+                all.scrub(&mut kept);
+                kept
+            }),
         })
         .collect();
     let saved = if whole {

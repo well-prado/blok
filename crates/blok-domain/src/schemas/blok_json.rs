@@ -56,6 +56,7 @@ fn manifest_basics() -> Value {
             json!({
                 "modules": strings("The modules added: metrics, logging, tracing, alerting, dashboards."),
                 "stackTier": { "enum": ["lite", "full"], "description": "The tier of the stack module." },
+                "keepValues": { "enum": ["all", "failures", "none"], "description": "Which runs keep the input, output and error text of each step for Studio, as long as their trace: all (what blokctl dev does when absent), failures (the executions that failed) or none (what serve does when absent). Secrets are hidden first, by key and by value, and a value over 64 KiB is left out. BLOK_KEEP_VALUES wins." },
                 "otlpEndpoint": string("Where traces go (OTEL_EXPORTER_OTLP_ENDPOINT wins)."),
                 "dashboardsBackend": { "enum": ["grafana", "blok"], "description": "Where the dashboards module writes the BLOK overview: grafana (observability/grafana/, the default) or blok (dashboards/blok-overview.json, drawn by Studio)." },
                 "metricsBackend": { "enum": ["prometheus", "blok"], "description": "Who keeps the metrics module's series: prometheus (a scraper of /metrics, the default) or blok (the app scrapes itself into .blok/observability/metrics, for Studio's dashboards and BLOK's alert rules)." },
