@@ -906,9 +906,11 @@ fn workflow_files(project_dir: &Path) -> Result<Vec<PathBuf>, BlokError> {
     Ok(wf_files)
 }
 
-/// Whether `path` is a workflow's HTTP test file (`<name>.test.json`), not a workflow.
+/// Whether `path` is a workflow's HTTP test file (`<name>.test.json`) or its evaluation
+/// (`<name>.eval.json`), not a workflow.
 pub(crate) fn is_workflow_test_file(path: &Path) -> bool {
-    path.to_string_lossy().ends_with(".test.json")
+    let path = path.to_string_lossy();
+    path.ends_with(".test.json") || path.ends_with(crate::eval::EVAL_SUFFIX)
 }
 
 /// A route whose access rule is missing or does not run (ADR 0060).

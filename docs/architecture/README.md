@@ -61,6 +61,7 @@ unchanged (rule 5 below).
 - [ADR 0077: AI usage is counted by the host](adr-0077-ai-usage-is-counted-by-the-host.md)
 - [ADR 0078: A database that may sleep](adr-0078-a-database-that-may-sleep.md)
 - [ADR 0080: A form from the body's schema](adr-0080-a-form-from-the-body-schema.md)
+- [ADR 0081: A round of cases is compared with the last](adr-0081-a-round-of-cases-is-compared-with-the-last.md)
 - [Node isolation: `uses` and shared modules](node-isolation.md)
 - [blok-tsdb: BLOK's embedded metric store (CLOUD-10)](blok-tsdb.md)
 - [Streams on the host database (CLOUD-8)](streams.md)

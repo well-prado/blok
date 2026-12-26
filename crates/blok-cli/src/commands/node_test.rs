@@ -33,8 +33,8 @@ use async_trait::async_trait;
 use blok_domain::{BlokError, DB_READ, DB_TOUCH, ErrorCategory, NodeContract};
 use blok_engine::streams_source::{MessageSink, SourceFeed, SourceMessage};
 use blok_engine::{
-    CallOptions, EngineBuilder, MemorySecretStore, Pieces, RunJournal, SqlGateway, SqlStatement,
-    StreamOut,
+    CallOptions, EngineBuilder, MemorySecretStore, Pieces, RunJournal, SecretStore, SqlGateway,
+    SqlStatement, StreamOut,
 };
 use blok_store_sql::{ScratchDatabase, SqlStore};
 use serde::{Deserialize, Serialize};
@@ -328,6 +328,7 @@ pub async fn cmd_test_with(
         project: &project,
         workers: &workers,
         database,
+        secrets: None,
     };
     run_node_files(&site, &loaded, targets, properties, &mut report).await?;
     if extras.workflows {
@@ -454,6 +455,7 @@ async fn run_builtin_files(scratch: &Path, filters: &[String]) -> Result<TestRep
         project: &project,
         workers: &workers,
         database: None,
+        secrets: None,
     };
     let mut report = TestReport::default();
     for (name, raw) in blok_engine::system_node_tests() {
@@ -650,6 +652,8 @@ pub(crate) struct BenchSite<'a> {
     pub(crate) project: &'a BlokProjectConfig,
     pub(crate) workers: &'a SharedWorkers,
     pub(crate) database: Option<&'a str>,
+    /// The connections to lend in place of the file's made-up ones (`blokctl eval`).
+    pub(crate) secrets: Option<Arc<dyn SecretStore>>,
 }
 
 /// A bench's own database: a SQLite file, or a scratch Postgres database.
@@ -755,7 +759,10 @@ impl TestBench {
             site.dir,
             site.project,
             builder,
-            Arc::new(test_secrets(file)),
+            match &site.secrets {
+                Some(own) => Arc::clone(own),
+                None => Arc::new(test_secrets(file)),
+            },
             site.workers,
             crate::commands::contained::outbound(file)?,
         )

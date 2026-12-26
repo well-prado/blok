@@ -11,6 +11,14 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **How good is an AI step, and did the change help? (BLOK-425)** `blokctl eval <workflow>` asks a workflow the cases of its `<name>.eval.json` (or a CSV),
+  scores each answer (the same value, a close text, the right fields, the tools called, or a node or judge of yours), and shows the average, the
+  cost and what changed since the last round, which it keeps in `evals/`. It says what a round should cost before it spends, sends nothing
+  outside, and fails a build with `--min` and `--max-drop`. `--add-run <run id>` makes a case of a run the app kept. See the guide
+  [Is the AI step any good?](docs/guides/evaluating-ai.md) and ADR 0081.
+
 ## [3.0.0-beta.42] — 2026-12-26
 
 Workflows brought from n8n, runs found by what they are about, what AI costs with a limit on it, and a Studio API that searches every node and places each problem.
