@@ -24,6 +24,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   says "not now" fails with the retryable `upstream_unavailable` (over SMTP too, while the body has not gone out), a refused login with
   `unauthorized`, a refused mail with `provider_rejected`, and a connection lost after the body with `maybe_sent`, never tried again.
 
+### Changed
+
+- **A step that only asks an outside service (`http.read`, `network.read`) before a route's one commit no longer makes the route durable
+  (BLOK-393).** It did so for every call, even when an `if` skipped the step. A call that fails for a passing reason before its commit
+  still goes on as a durable run. Queue jobs, crons and routes with `idempotency` stay durable.
+
 ### Fixed
 
 - **A handler's worker is no longer killed with requests in flight in an app that evaluates its own alerts (BLOK-391).** Since
