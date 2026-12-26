@@ -56,6 +56,7 @@ unchanged (rule 5 below).
 - [ADR 0072: What a node says](adr-0072-what-a-node-says.md)
 - [ADR 0073: The Studio API, v1](adr-0073-the-studio-api.md)
 - [ADR 0074: Connected accounts: BLOK gets and renews the token](adr-0074-connected-accounts.md)
+- [ADR 0075: A workflow that hears of failed runs](adr-0075-a-workflow-that-hears-of-failed-runs.md)
 - [ADR 0076: An agent writes a draft, a person brings it in](adr-0076-an-agent-writes-a-draft.md)
 - [ADR 0077: A form from the body's schema](adr-0077-a-form-from-the-body-schema.md)
 - [Node isolation: `uses` and shared modules](node-isolation.md)

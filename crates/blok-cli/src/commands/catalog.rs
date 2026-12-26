@@ -14,6 +14,7 @@ use blok_registry::{
 };
 use serde_json::{Map, Value};
 
+use crate::commands::blueprint::block_adapter;
 use crate::commands::marketplace::{cmd_add_block_with, enable_block_runtime};
 use crate::commands::route_access::{name_rule, routes_to_name};
 use crate::project::{load_project_units, write_dynamic_workflow_schema};
@@ -434,20 +435,23 @@ pub fn cmd_add_recipe(
             .exists()
     };
     let command = format!("blokctl add recipe {spec}");
-    let blocks: Vec<&str> = strings(entry, "blocks")
+    let blocks: Vec<(&str, String)> = strings(entry, "blocks")
         .filter(|block| !added(block.rsplit('/').next().unwrap_or(block)))
+        .map(block_adapter)
         .collect();
     // Before anything is written: the routes of the recipe and of the blocks it brings.
     let mut brings = catalog.recipe_template(entry, version, project_dir)?.files;
-    let templates = blocks.iter().filter_map(|block| find_builtin_block(block));
-    brings.extend(templates.flat_map(|block| block.files_for("sql")));
+    for (block, adapter) in &blocks {
+        let template = find_builtin_block(block);
+        brings.extend(template.map_or_else(Vec::new, |block| block.files_for(adapter)));
+    }
     routes_to_name(project_dir, &brings, access, &command)?;
     let mut out = String::new();
-    for block in blocks {
+    for (block, adapter) in blocks {
         out.push_str(&cmd_add_block_with(
             project_dir,
             block,
-            "sql",
+            &adapter,
             &[],
             access,
             false,

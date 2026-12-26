@@ -46,7 +46,7 @@
       ]
     },
     {
-      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, whatsapp, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
       "params": [
         "a1",
         1,
@@ -54,17 +54,19 @@
         "Ana",
         "ana@example.com",
         null,
+        null,
         "ef4850986f5baa027f9a82101e4b521034bc04470dbf92439c75ddd9a75cfe58"
       ]
     },
     {
-      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, whatsapp, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
       "params": [
         "a1",
         1,
         "bia",
         null,
         "bia@example.com",
+        null,
         null,
         "6980ed2e1398fb38d57cba97fff62fbd08c51c7fdd1579cd6cb342431499b9e5"
       ]
@@ -85,7 +87,7 @@
       ]
     },
     {
-      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, whatsapp, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
       "params": [
         "a2",
         1,
@@ -93,7 +95,36 @@
         null,
         "ana@example.com",
         "U1",
+        null,
         "c44474038d459e40e4714afefa7bf8dae9f9834b22f5e8ec1dd434ecb62b512e"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_approvals (id, run_id, title, details, kind, form_json, requested_by, status, round, on_expire, expires_in_ms, expires_at_ms, created_at, decided_by, decided_name, answer_json) VALUES ($1, 'run_1', 'Refund R$ 900?', 'Order 42', $2, $3, 'rui', $4, $5, $6, 86400000, $7, '2026-03-01T00:00:00.000Z', $8, $9, $10)",
+      "params": [
+        "w1",
+        "decision",
+        "[]",
+        "open",
+        1,
+        "expire",
+        1772452800000,
+        null,
+        null,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, whatsapp, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+      "params": [
+        "w1",
+        1,
+        "ana",
+        null,
+        "ana@example.com",
+        null,
+        "+55 11 98765-4321",
+        "5ce08d03becca7976ac62ff24ddcd63bbce3c362f55e3852dcd6e55047f52e84"
       ]
     },
     {
@@ -112,7 +143,7 @@
       ]
     },
     {
-      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, whatsapp, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
       "params": [
         "a3",
         1,
@@ -120,17 +151,19 @@
         null,
         "ana@example.com",
         "U1",
+        null,
         "cece8a9cecfb6c7e7ee4f3346d5e2544138bfb6e33bec6042a17333a4d3180b0"
       ]
     },
     {
-      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, whatsapp, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
       "params": [
         "a3",
         2,
         "zoe",
         null,
         "zoe@example.com",
+        null,
         null,
         "9cb05509a71fe1be2a3c4ac781803ffb5f343a00ace633d6c170cc7f7c97f041"
       ]
@@ -151,13 +184,14 @@
       ]
     },
     {
-      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, whatsapp, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
       "params": [
         "late",
         1,
         "ana",
         null,
         "ana@example.com",
+        null,
         null,
         "d18739bc7309ea761722901fdae9ac0830167a7a174607bec2c5ea4bdced40ce"
       ]
@@ -178,7 +212,7 @@
       ]
     },
     {
-      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, whatsapp, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
       "params": [
         "over",
         1,
@@ -186,17 +220,19 @@
         null,
         "ana@example.com",
         null,
+        null,
         "eff20c49185457e2f21c63d40aba15d8f4ca7d4b385d8b5687bb95c21b290f2f"
       ]
     },
     {
-      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, whatsapp, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
       "params": [
         "over",
         2,
         "zoe",
         null,
         "zoe@example.com",
+        null,
         null,
         "5cdcd5d218f3e30633e1747ec9892d5f32875c1a15c0458d036bcc283464e6ba"
       ]
@@ -217,13 +253,14 @@
       ]
     },
     {
-      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, whatsapp, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
       "params": [
         "gone",
         1,
         "ana",
         null,
         "ana@example.com",
+        null,
         null,
         "3c34af23f9686e8730f7268e3472f387e46297acb440eb793da0c2af8c0e9908"
       ]
@@ -244,13 +281,14 @@
       ]
     },
     {
-      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, whatsapp, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
       "params": [
         "f1",
         1,
         "ana",
         null,
         "ana@example.com",
+        null,
         null,
         "c90b7d3d0518b8e07b34ad11b25d774ff3cde20284b0ef923da71029d06f0777"
       ]
@@ -271,13 +309,14 @@
       ]
     },
     {
-      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, whatsapp, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
       "params": [
         "x1",
         1,
         "ana",
         null,
         "ana@example.com",
+        null,
         null,
         "d16dbb89b9a7cc72d0da0301449577ad8ba2750ee43331a8f410cce8888880e1"
       ]
@@ -396,6 +435,31 @@
               {
                 "status": "refused",
                 "decided_via": "slack"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a WhatsApp button, from a mobile WhatsApp still knows without its 9",
+      "input": {
+        "id": "w1",
+        "via": "whatsapp",
+        "address": "551187654321",
+        "decision": "approve"
+      },
+      "expect": {
+        "output": {
+          "outcome": "approved"
+        },
+        "sql": [
+          {
+            "sql": "SELECT decided_by, decided_via FROM blok_approvals WHERE id = 'w1'",
+            "rows": [
+              {
+                "decided_by": "ana",
+                "decided_via": "whatsapp"
               }
             ]
           }

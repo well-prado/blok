@@ -269,6 +269,43 @@ fn check_called_requests(
     }
 }
 
+/// What each trigger hands the workflow: an MCP call also brings its HTTP request's headers.
+fn given_by(trigger: &crate::ir::Trigger) -> [(&'static str, bool, &'static [&'static str]); 6] {
+    let body_only: &'static [&'static str] = &["body"];
+    [
+        (
+            "a schedule, which hands it a body and nothing else",
+            trigger.cron.is_some(),
+            body_only,
+        ),
+        (
+            "a queue message, which hands it a body and nothing else",
+            trigger.queue.is_some(),
+            body_only,
+        ),
+        (
+            "a stream record, which hands it a body and params (stream, group, partition, offset, key)",
+            trigger.stream.is_some(),
+            &["body", "params"],
+        ),
+        (
+            "a channel, which hands it a body and nothing else",
+            trigger.channel.is_some(),
+            body_only,
+        ),
+        (
+            "a run that failed, which hands it a body and nothing else",
+            trigger.runs.is_some(),
+            body_only,
+        ),
+        (
+            "an agent calling it as a tool, which hands it a body and the request's headers and cookies",
+            trigger.mcp.is_some(),
+            &["body", "headers", "cookies", "method"],
+        ),
+    ]
+}
+
 /// Whether every run this trigger starts has a caller's address.
 fn only_http(trigger: &crate::ir::Trigger) -> bool {
     trigger.mcp.is_none()
@@ -276,6 +313,7 @@ fn only_http(trigger: &crate::ir::Trigger) -> bool {
         && trigger.queue.is_none()
         && trigger.stream.is_none()
         && trigger.channel.is_none()
+        && trigger.runs.is_none()
 }
 
 /// The ids in `changed` that are workflows, and every workflow that calls one, transitively.
@@ -2341,36 +2379,7 @@ impl<'a> WorkflowChecker<'a> {
             return;
         };
         let needed = required_paths(&self.request);
-        // What each trigger hands the workflow: an MCP call also brings its HTTP request's headers.
-        let body_only: &[&str] = &["body"];
-        let non_http: [(&str, bool, &[&str]); 5] = [
-            (
-                "a schedule, which hands it a body and nothing else",
-                trigger.cron.is_some(),
-                body_only,
-            ),
-            (
-                "a queue message, which hands it a body and nothing else",
-                trigger.queue.is_some(),
-                body_only,
-            ),
-            (
-                "a stream record, which hands it a body and params (stream, group, partition, offset, key)",
-                trigger.stream.is_some(),
-                &["body", "params"],
-            ),
-            (
-                "a channel, which hands it a body and nothing else",
-                trigger.channel.is_some(),
-                body_only,
-            ),
-            (
-                "an agent calling it as a tool, which hands it a body and the request's headers and cookies",
-                trigger.mcp.is_some(),
-                &["body", "headers", "cookies", "method"],
-            ),
-        ];
-        for (label, present, given) in non_http {
+        for (label, present, given) in given_by(trigger) {
             if !present {
                 continue;
             }
@@ -2399,6 +2408,10 @@ impl<'a> WorkflowChecker<'a> {
         if let Some(channel) = &trigger.channel {
             self.problems.extend(channel.problems(self.workflow));
             self.check_written_body(&channel.body(), &needed, ("channel", "The channel"));
+        }
+        if let Some(runs) = &trigger.runs {
+            self.problems.extend(runs.problems());
+            self.check_failure_body(&needed);
         }
         if let Some(mcp) = &trigger.mcp {
             self.check_mcp_trigger(mcp);
@@ -2480,6 +2493,31 @@ impl<'a> WorkflowChecker<'a> {
     }
 
     /// The body a `trigger` writes for its runs holds what the steps read.
+    /// The body is the host's, so what the steps need has to be in it.
+    fn check_failure_body(&mut self, needed: &[Vec<String>]) {
+        let body = serde_json::json!({ "body": crate::RunsTrigger::sample() });
+        let has: Vec<&String> = body["body"]
+            .as_object()
+            .into_iter()
+            .flat_map(|m| m.keys())
+            .collect();
+        for path in needed
+            .iter()
+            .filter(|p| p.first().is_some_and(|part| part == "body"))
+        {
+            if dig_json(&body, path).is_none() {
+                self.problems.push(format!(
+                    "The body of a workflow with a runs trigger has no {}. It has {}.",
+                    path[1..].join("."),
+                    has.iter()
+                        .map(|key| key.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+        }
+    }
+
     fn check_written_body(
         &mut self,
         body: &Value,
