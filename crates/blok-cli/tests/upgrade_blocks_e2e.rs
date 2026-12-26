@@ -255,6 +255,18 @@ async fn upgrading_every_edited_block_keeps_every_edit_and_reports_every_conflic
     }
 
     resolve_by_hand(&dir, &edits);
+    // The agent's model is a catalog node: a scripted one stands in for it.
+    let model = dir.join("nodes/v1/openai/chat");
+    std::fs::create_dir_all(&model).unwrap();
+    for (name, text) in [
+        ("chat.mjs", include_str!("agent_model/chat.mjs")),
+        (
+            "chat.contract.json",
+            include_str!("agent_model/chat.contract.json"),
+        ),
+    ] {
+        std::fs::write(model.join(name), text).unwrap();
+    }
     run(&dir, &["check"]).await.unwrap();
     let again = run(&dir, &["upgrade", "--no-self", "--skip-connectors"])
         .await

@@ -1598,7 +1598,10 @@ mod tests {
                 );
                 let effects = contract["effects"].as_array().cloned().unwrap_or_default();
                 // A handler reaches `ctx.sql` itself or through the auth module (`openSession`, ...).
-                let via_module = adapter != "memory" && handler.contains("../lib/lib.mjs");
+                // One that never names `ctx` cannot.
+                let via_module = adapter != "memory"
+                    && handler.contains("../lib/lib.mjs")
+                    && handler.contains("ctx");
                 if handler.contains("ctx.sql(") || via_module {
                     host_sql_variants += 1;
                     assert_ne!(adapter, "memory", "{contract_path}");
@@ -1623,10 +1626,10 @@ mod tests {
         // sql + drizzle: auth 34 nodes x2 (10 of them the OpenID Connect provider's), and the other
         // 24 again x2 with tenants; sql: billing, webhooks; notifications 5 nodes;
         // sql + nats: queue x2; sql + drizzle: teams x2; ledger 5 nodes x2; audit 5 nodes x2;
-        // flags 3 nodes x2; privacy 3 nodes x2; approvals 5 nodes x2.
+        // flags 3 nodes x2; privacy 3 nodes x2; approvals 5 nodes x2; agent 9 nodes x12.
         assert_eq!(
             host_sql_variants,
-            68 + 48 + 2 + 5 + 2 + 2 + 10 + 10 + 6 + 6 + 10
+            68 + 48 + 2 + 5 + 2 + 2 + 10 + 10 + 6 + 6 + 10 + 108
         );
     }
 
