@@ -1,4 +1,4 @@
-//! `GET /__blok/api/v1/runs/:id` (ADR 0072) says of each step what the engine did with it: every
+//! `GET /__blok/api/v1/runs/:id` (ADR 0073) says of each step what the engine did with it: every
 //! handler here notes its own calls, and the answer is compared with those notes.
 #![allow(clippy::unwrap_used, clippy::panic)]
 

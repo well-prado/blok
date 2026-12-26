@@ -1,4 +1,4 @@
-//! Studio API v1 (`/__blok/api/v1`, ADR 0072): what the new Studio reads, the same wherever it
+//! Studio API v1 (`/__blok/api/v1`, ADR 0073): what the new Studio reads, the same wherever it
 //! runs. A field is only ever added; one that changes its meaning needs a v2. What the engine did
 //! not keep is said (`kept: false`, `workflowFrom: "now"`), never guessed.
 

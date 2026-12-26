@@ -17,7 +17,7 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `blok_run_durations` (host migration 25): a row per workflow and ten minutes, the buckets of `blok_workflow_duration_ms`, kept 8 days.
   Above the trace budget the rows of `blok_trace_runs` are mostly slow and failed runs, so a p95 taken from them was too high.
   The query is in the observability guide.
-- **The Studio API, v1 (BLOK-431, BLOK-434, ADR 0072).** `GET /__blok/api/v1/runs/:id` answers a run on the workflow it executed: every step in
+- **The Studio API, v1 (BLOK-431, BLOK-434, ADR 0073).** `GET /__blok/api/v1/runs/:id` answers a run on the workflow it executed: every step in
   order with its state (`succeeded`, `failed`, `running`, `waiting`, `interrupted`, `not_run`), times, tries, error, undo and output, or that no
   output was kept. `GET /__blok/api/v1` says the version, what a caller may do and what the app keeps. The guide is `docs/guides/studio-api.md`.
 

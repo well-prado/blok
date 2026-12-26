@@ -1,4 +1,4 @@
-# ADR 0072: The Studio API, v1
+# ADR 0073: The Studio API, v1
 
 Status: accepted (2026-12-26). Issues: BLOK-431, BLOK-434. Builds on ADR 0022 (durable runs), ADR 0030 (redaction) and ADR 0059 (simple
 runs without a journal).

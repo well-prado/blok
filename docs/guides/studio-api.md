@@ -1,6 +1,6 @@
 # The Studio API
 
-`/__blok/api/v1` is what the Studio reads, and a script of yours can read it too (ADR 0072). It is the same API in `blokctl dev`, on a server
+`/__blok/api/v1` is what the Studio reads, and a script of yours can read it too (ADR 0073). It is the same API in `blokctl dev`, on a server
 and in BLOK Cloud. This guide asks it about one run: an order that waits for an approval.
 
 ```bash guide-test
