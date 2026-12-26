@@ -34,7 +34,7 @@ pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
         audit_block_template("1.1.1"),
         flags_block_template("1.0.1"),
         privacy_block_template("1.1.1"),
-        approvals_block_template("1.0.0"),
+        approvals_block_template("1.1.0"),
     ]
 }
 
