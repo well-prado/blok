@@ -13,6 +13,31 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Upgrade
 
+- A script that reads `GET /__blok/api/runs`: `ok` is now `null` while a run is open, and a filter BLOK does not know is a 400.
+- Host migration 32 builds indexes over the runs you keep, before the first replica of this version answers. Writes to the run tables
+  wait for it, so on a database with millions of runs publish it at a quiet hour.
+
+### Added
+
+- **A run found by what it is about (BLOK-423).** `"tags": { "order": "${request.body.order}" }` in a workflow (JSON, TypeScript and Rust), and
+  `GET /__blok/api/v1/runs` finds its runs by tag, state, time, duration, who started them, error code or number, page by page, in a few milliseconds
+  among a million. Tags go away with the run, and one that reads a redacted name is never kept. Host migration 32. See the guide
+  [Finding a run](docs/guides/finding-runs.md).
+- **Many runs at once (BLOK-435).** Under `/__blok/api/v1/runs`: `compare` two runs step by step, `rerun` up to 100 and see how many passed,
+  `export` as CSV or NDJSON, and `delete` with a reason, which is recorded. Runs have a number within their workflow.
+
+### Fixed
+
+- **A run that waits is no failure anymore in the lists and counts (BLOK-422).** `GET /__blok/api/runs` and `/__blok/metrics` counted a run waiting for
+  a person or a retry as failed. Each run now has its `status`, and `ok` is `null` while it is open. The average time leaves out what runs waited.
+- **`GET /__blok/api/runs` refuses a filter it does not know (BLOK-423)** with 400: `?statu=failed` used to answer every run.
+
+## [3.0.0-beta.41] — 2026-12-26
+
+Runs that can be stopped, run again, limited in time and answered by a person; accounts BLOK keeps signed in; and a Studio API that shows a run step by step.
+
+### Upgrade
+
 - Run `blokctl check` before you publish: a read inside a value that may be null now stops `check`, `dev` and `serve` (BLOK-466). Put
   `{ "fail": "<code>", "if": "${step.value} == null" }` before it when the value must be there, with the code's status in the trigger's `errors`,
   or give the step an `if` when it may be missing.
@@ -43,12 +68,6 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **`observability.keepValues` (BLOK-434): each step's input, output and error text, for Studio.** `all` (`blokctl dev`), `failures` or `none`
   (`serve`, unless you say otherwise); `BLOK_KEEP_VALUES` wins. They live as long as the run's trace. Secrets are hidden before they are written, by key
   and by value, so a session cookie a step takes as `who` is hidden too, and `BLOK_JOURNAL_KEY` seals them.
-- **A run found by what it is about (BLOK-423).** `"tags": { "order": "${request.body.order}" }` in a workflow (JSON, TypeScript and Rust), and
-  `GET /__blok/api/v1/runs` finds its runs by tag, state, time, duration, who started them, error code or number, page by page, in a few milliseconds
-  among a million. Tags go away with the run, and one that reads a redacted name is never kept. Host migration 32. See the guide
-  [Finding a run](docs/guides/finding-runs.md).
-- **Many runs at once (BLOK-435).** Under `/__blok/api/v1/runs`: `compare` two runs step by step, `rerun` up to 100 and see how many passed,
-  `export` as CSV or NDJSON, and `delete` with a reason, which is recorded. Runs have a number within their workflow.
 - **Each workflow as a drawing, for Studio (BLOK-437).** `GET /__blok/api/v1/workflows/<id>` answers its blocks with the lines that write them, in JSON,
   Rust and TypeScript, under the same paths its runs have. `GET /__blok/api/v1/map` says which workflow hands work to which: calls, `run/start@1`,
   queues, streams and channels, and the ones nobody takes.
@@ -85,12 +104,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
-- **A run that waits is no failure anymore in the lists and counts (BLOK-422).** `GET /__blok/api/runs` and `/__blok/metrics` counted a run waiting for
-  a person or a retry as failed. Each run now has its `status`, and `ok` is `null` while it is open. The average time leaves out what runs waited.
-- **`GET /__blok/api/runs` refuses a filter it does not know (BLOK-423)** with 400: `?statu=failed` used to answer every run.
 - **`blokctl test` runs in an app that uses `run/signal@1`, `run/start@1` or `run/cancel@1` (BLOK-465).** Every node test failed with "not a known node".
 - `blokctl add block` no longer says that a block needs `@blok/queue` when it only uses the built-in `queue/enqueue@1`.
 - **A queue job delivered again while its run was undoing no longer runs its steps again (BLOK-416).** It goes on with the undo.
+- **A revoked token closes the connections it holds open (BLOK-470).** After `jwt/revoke@1` (a sign-out, a new password) an open page went on
+  receiving its channels. Its WebSocket now closes with code 1008 `session_revoked` and its SSE stream ends, on every replica; a `live` route
+  sends nothing more, and a request with `frames` is cut at its next message.
+- **`blokctl cloud deploy` tells the panel which connections and accounts the app declares (BLOK-471).** The panel listed them only for an app it
+  builds from GitHub, so a folder deployed from the terminal showed nothing to fill in. A database a step names with `"connect": { "db": ".." }` and
+  nobody filled in now gets the app's managed database there too.
 - **`blokctl add block` no longer leaves half a block in a project with access rules (BLOK-411).** A block's route that names no access rule stops
   the app from loading, and the files were already written. `add block`, `add block --with` and `add recipe` now read the routes first: they stop with
   `access_rule_needed` and write nothing, or take `--access <rule>` and name that rule on each one. `blokctl upgrade` keeps it.

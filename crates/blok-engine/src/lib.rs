@@ -86,7 +86,7 @@ pub use redact::{
     DEFAULT_REDACT_KEYS, REDACTED, Redactor, input_lost_secrets, is_sensitive_header,
     redact_run_input,
 };
-pub use revocation::{revoked_id_key, revoked_token_key};
+pub use revocation::{REVOKED_CHANNEL, revoked_id_key, revoked_token_key};
 pub use run_search::{
     BATCH_TAG, DeletedRuns, KeptWhy, OpenSteps, PATH_MAX, PathStep, RunCursor, RunFacts, RunPage,
     RunRow, RunSearch, RunState, TAG_VALUE_MAX, hidden_tag, kept_because, path_of, tag_value,

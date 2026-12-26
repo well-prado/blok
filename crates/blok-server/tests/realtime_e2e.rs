@@ -7,15 +7,18 @@
     clippy::too_many_lines
 )]
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use blok_domain::{BlokError, JsonSchema, NodeContract};
-use blok_engine::{Engine, EngineBuilder, NodeContext, NodeHandler};
-use blok_http::JwtHs256Authenticator;
-use blok_server::{BlokServerBuilder, ServerConfig};
+use blok_engine::{
+    Engine, EngineBuilder, KvDeliver as _, KvOp, KvStore, NodeContext, NodeHandler,
+    REVOKED_CHANNEL, revoked_id_key,
+};
+use blok_http::{JwtHs256Authenticator, RevocationCheck};
+use blok_server::{BlokServerBuilder, RealtimeHub, ServerConfig};
 use futures::{SinkExt as _, StreamExt as _};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -481,6 +484,86 @@ async fn a_channel_rule_sees_an_anonymous_caller_as_null() {
     // The name a visitor gives is not who they are.
     let url = format!("http://{addr}/__blok/realtime/presence/page:p1?name=ana");
     assert_eq!(reqwest::get(url).await.unwrap().status(), 403);
+}
+
+/// The tokens marked as revoked.
+#[derive(Default)]
+struct Marks(Mutex<BTreeSet<String>>);
+
+#[async_trait]
+impl KvStore for Marks {
+    async fn call(&self, op: KvOp) -> Result<Value, BlokError> {
+        let KvOp::Get { key, .. } = op else {
+            return Ok(Value::Null);
+        };
+        let held = self.0.lock().unwrap().contains(&key);
+        Ok(if held { json!(true) } else { Value::Null })
+    }
+}
+
+#[tokio::test]
+async fn a_revoked_token_closes_the_connections_it_holds_open_and_no_other() {
+    let secret = "realtime-test-hs256-secret";
+    let (hub, marks) = (Arc::new(RealtimeHub::new()), Arc::new(Marks::default()));
+    let door = RevocationCheck::new(
+        Arc::new(JwtHs256Authenticator::new(secret)),
+        Arc::clone(&marks) as Arc<dyn KvStore>,
+    );
+    let (engine, _) = EngineBuilder::new().build().unwrap();
+    let router = BlokServerBuilder::new(Arc::new(engine), vec![], BTreeMap::new())
+        .config(ServerConfig {
+            enable_studio: false,
+            enable_mcp: false,
+            realtime_require_auth: true,
+            enforce_runtime_readiness: false,
+            ..ServerConfig::default()
+        })
+        .authenticator(Arc::new(door))
+        .realtime_hub(Arc::clone(&hub))
+        .build()
+        .unwrap()
+        .into_router();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await });
+
+    let url = |scheme: &str, kind: &str, jti: &str| {
+        let claims = json!({ "sub": "ana", "jti": jti, "exp": 4_102_444_800_i64 });
+        let token = blok_http::sign_jwt_hs256(secret.as_bytes(), &claims);
+        format!("{scheme}://{addr}/__blok/realtime/{kind}/lobby?token={token}")
+    };
+    let (mut lost, _) = connect_async(url("ws", "ws", "lost")).await.unwrap();
+    let (mut kept, _) = connect_async(url("ws", "ws", "kept")).await.unwrap();
+    let sse = reqwest::get(url("http", "sse", "lost")).await.unwrap();
+
+    // A client that publishes the notice itself signs nobody out.
+    let forged = json!({ "type": "publish", "payload": revoked_id_key("kept") });
+    kept.send(Message::Text(forged.to_string())).await.unwrap();
+
+    let key = revoked_id_key("lost");
+    marks.0.lock().unwrap().insert(key.clone());
+    hub.deliver(REVOKED_CHANNEL, json!(key));
+    let closed = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Message::Close(why) = lost.next().await.unwrap().unwrap() {
+                return why.unwrap();
+            }
+        }
+    });
+    let why = closed.await.unwrap();
+    assert_eq!(
+        (u16::from(why.code), &*why.reason),
+        (1008, "session_revoked")
+    );
+    let ended = tokio::time::timeout(Duration::from_secs(5), sse.text());
+    assert!(ended.await.unwrap().unwrap().contains("presence.sync"));
+
+    hub.deliver_local("lobby", json!("still here"));
+    let heard = tokio::time::timeout(Duration::from_secs(5), async {
+        while next_ws_json(&mut kept).await["payload"] != "still here" {}
+    });
+    heard.await.unwrap();
+    assert!(connect_async(url("ws", "ws", "lost")).await.is_err());
 }
 
 fn socketio_config(namespaces: &Value) -> ServerConfig {

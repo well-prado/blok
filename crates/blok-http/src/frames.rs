@@ -298,7 +298,7 @@ impl FrameStream {
             self.done = true;
             return Ok(None);
         };
-        self.check_caller(options)?;
+        check_caller(self.principal.as_ref(), options).await?;
         let mut input = payload(binding, &self.request, options);
         input["body"] = json!({ "frame": B64.encode(frame), "index": self.index });
         self.index += 1;
@@ -385,19 +385,25 @@ impl FrameStream {
             .transpose()
             .map_err(|why| invalid(&format!("The body broke off before its end: {why}.")))
     }
+}
 
-    /// A caller's token stops working in the middle of a request as it does between two.
-    fn check_caller(&self, options: &AnswerOptions) -> Result<(), HttpAnswer> {
-        let exp = self
-            .principal
-            .as_ref()
-            .and_then(|p| p.claims.get("exp")?.as_u64());
-        if exp.is_some_and(|exp| exp.saturating_mul(1_000) <= options.clock.now_ms()) {
-            let why = "The sign-in expired. Sign in and send the message again.";
-            return Err(refusal(401, "unauthenticated", why));
-        }
-        Ok(())
-    }
+/// A caller's token stops working in the middle of a request as it does between two.
+async fn check_caller(
+    principal: Option<&Principal>,
+    options: &AnswerOptions,
+) -> Result<(), HttpAnswer> {
+    let Some(principal) = principal else {
+        return Ok(());
+    };
+    let exp = principal.claims.get("exp").and_then(Value::as_u64);
+    let why = if exp.is_some_and(|exp| exp.saturating_mul(1_000) <= options.clock.now_ms()) {
+        "The sign-in expired. Sign in and send the message again."
+    } else if options.revoked(principal).await {
+        "The session was ended. Sign in and send the message again."
+    } else {
+        return Ok(());
+    };
+    Err(refusal(401, "unauthenticated", why))
 }
 
 #[cfg(test)]

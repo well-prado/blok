@@ -19,6 +19,7 @@ use crate::handler::{
     AnswerOptions, Asked, HttpAnswer, HttpBinding, HttpRequest, error_to_answer, failed, payload,
     respond, shape_error, take_http_bool, unwrap_http_response,
 };
+use crate::lines::refusal;
 use crate::signature::header_first;
 
 /// Two looks a busy channel asks for start at least this far apart.
@@ -145,7 +146,12 @@ pub(crate) async fn answer_live(
     };
     if !live.streams() {
         return match stream.hold(binding, engine, options).await {
-            Ok(out) => respond(binding.success, out, request, options),
+            Ok(Some(out)) => respond(binding.success, out, request, options),
+            Ok(None) => refusal(
+                401,
+                "unauthenticated",
+                "The session was ended. Sign in again.",
+            ),
             Err(err) => refused(&err),
         };
     }
@@ -210,6 +216,15 @@ fn render(template: &str, scope: &Scope, id: &str) -> Result<Option<String>, Blo
         Lookup::Present(other) => Some(other.to_string()),
     }
     .filter(|text| !text.is_empty()))
+}
+
+/// Whether the caller's token was revoked since the request began (`jwt/revoke@1`): nothing that
+/// changed after that is for them. The first look follows the sign-in at once.
+async fn signed_out(principal: Option<&Principal>, looks: u64, options: &AnswerOptions) -> bool {
+    match principal {
+        Some(principal) if looks > 0 => options.revoked(principal).await,
+        _ => false,
+    }
 }
 
 impl LiveStream {
@@ -299,18 +314,21 @@ impl LiveStream {
     }
 
     /// A long poll: looks until there is something to answer. The look at the end of the time, or
-    /// when the server stops, answers whatever it finds.
+    /// when the server stops, answers whatever it finds. `None` when its caller was signed out.
     async fn hold(
         &mut self,
         binding: &HttpBinding,
         engine: &Engine,
         options: &AnswerOptions,
-    ) -> Result<Value, BlokError> {
+    ) -> Result<Option<Value>, BlokError> {
         let mut last = self.listener.is_none();
         loop {
+            if signed_out(self.principal.as_ref(), self.looks, options).await {
+                return Ok(None);
+            }
             let mut out = self.look(binding, engine, options, last).await?;
             if take_http_bool(&mut out, "wait") != Some(true) || last {
-                return Ok(out);
+                return Ok(Some(out));
             }
             let again = self.next_look(options).min(self.ends);
             last = self.wait(again).await == Wake::Closing || Instant::now() >= self.ends;
@@ -361,6 +379,10 @@ impl LiveStream {
                     }
                     Wake::Quiet | Wake::Look => {}
                 }
+            }
+            if signed_out(self.principal.as_ref(), self.looks, options).await {
+                self.done = true;
+                return None;
             }
             let found = self.look(binding, engine, options, false).await;
             let found = found.and_then(|out| {

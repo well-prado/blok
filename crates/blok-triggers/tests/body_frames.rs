@@ -14,10 +14,10 @@ use axum::http::Request;
 use axum::response::Response;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
-use blok_domain::{BlokError, ErrorCategory, NodeContract, Workflow};
+use blok_domain::{BlokError, ErrorCategory, NodeContract, Principal, Workflow};
 use blok_engine::{EngineBuilder, NodeContext, NodeHandler};
-use blok_http::http_binding;
 use blok_http::live::{Heard, Listener, LiveHost};
+use blok_http::{Authenticator, HttpRequest, http_binding};
 use blok_triggers::{AxumHttpConfig, build_http_router};
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
@@ -71,7 +71,22 @@ impl Listener for Stops {
     }
 }
 
+/// Everyone is ana, whose token is revoked when the flag turns true.
+struct SignsIn(Arc<AtomicBool>);
+
+#[async_trait]
+impl Authenticator for SignsIn {
+    async fn authenticate(&self, _: &HttpRequest) -> Option<Principal> {
+        serde_json::from_value(json!({ "subject": "ana" })).ok()
+    }
+
+    async fn revoked(&self, _: &Principal) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
 struct App {
+    revoked: Arc<AtomicBool>,
     router: Router,
     seen: Arc<Mutex<Vec<Value>>>,
     stop: Arc<AtomicBool>,
@@ -86,7 +101,7 @@ fn app() -> App {
     let route: Workflow = serde_json::from_value(json!({
         "name": "chat",
         "trigger": { "http": {
-            "method": "POST", "path": "/chats/:id", "errors": { "bad_message": 422, "away": 503 },
+            "method": "POST", "path": "/chats/:id", "auth": { "mode": "required" }, "errors": { "bad_message": 422, "away": 503 },
             "body": { "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } },
             "frames": { "run": TAKE, "prefix": { "bytes": 3 }, "contentTypes": ["s2s/proto"],
                 "contentType": "application/protobuf", "maxFrameBytes": 64, "idle": "1s" }
@@ -113,11 +128,14 @@ fn app() -> App {
         .unwrap()
         .unwrap();
     let stop = Arc::new(AtomicBool::new(false));
+    let revoked = Arc::new(AtomicBool::new(false));
     let config = AxumHttpConfig {
+        authenticator: Some(Arc::new(SignsIn(Arc::clone(&revoked)))),
         live: Some(Arc::new(Stops(Arc::clone(&stop)))),
         ..AxumHttpConfig::default()
     };
     App {
+        revoked,
         router: build_http_router(vec![binding], &Arc::new(engine), &config),
         seen,
         stop,
@@ -251,6 +269,18 @@ async fn a_later_message_that_fails_cuts_the_answer() {
         assert_eq!(heard(&mut answer).await, Some(Err(())));
         drop(quiet);
     }
+}
+
+#[tokio::test]
+async fn a_revoked_token_gets_no_other_message_taken() {
+    let app = app();
+    let (send, res) = app.open(&["one"]).await;
+    let mut answer = res.into_body().into_data_stream();
+    assert_eq!(heard(&mut answer).await, Some(Ok(frame("ok:one"))));
+    app.revoked.store(true, Ordering::SeqCst);
+    send.unbounded_send(Ok(frame("two"))).unwrap();
+    assert_eq!(heard(&mut answer).await, Some(Err(())));
+    assert_eq!(app.seen.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
