@@ -54,6 +54,37 @@
       "turns": {
         "type": "integer"
       },
+      "calls": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "tool": {
+              "type": "string"
+            },
+            "input": {
+              "description": "What the tool was given, with the fields the app filled."
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "asked",
+                "running",
+                "refused",
+                "done",
+                "failed"
+              ]
+            }
+          },
+          "required": [
+            "tool",
+            "input",
+            "status"
+          ],
+          "additionalProperties": false
+        },
+        "description": "Every tool the model asked for, in order."
+      },
       "costNanos": {
         "type": "integer",
         "description": "What the conversation cost so far, in billionths."
@@ -66,6 +97,7 @@
       "text",
       "reason",
       "turns",
+      "calls",
       "costNanos"
     ],
     "additionalProperties": false

@@ -306,7 +306,7 @@ kill %1
 | `maxTokens` | The most one answer of the model may have: 4000. |
 | `maxCost` | The most the conversation may cost, at the prices of blok.json `"ai"`. |
 
-It answers `{ answer, conversation, outcome, text, reason, turns, costNanos }`. `outcome` is `answered`, `blocked` (a guard), `too_many_turns`, `budget_exceeded` or
+It answers `{ answer, conversation, outcome, text, reason, turns, calls, costNanos }`; `calls` is each tool the model asked for, `{ tool, input, status }`. `outcome` is `answered`, `blocked` (a guard), `too_many_turns`, `budget_exceeded` or
 `failed`, and `reason` says why there is no text.
 
 An agent with a tool, a guard or a person to wait for sleeps, so its route answers `202` with a `runId`; the client reads `GET /agents/conversations/:id?after=<last seq>`.

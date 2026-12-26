@@ -16,6 +16,7 @@ export default async function execute(input, ctx) {
   }
   const answer = await answerOf(ctx, input.answer);
   const { rows: [conversation] } = await ctx.sql("SELECT cost_nanos FROM blok_agent_conversations WHERE id = $1", [answer.conversation_id]);
+  const { rows: calls } = await ctx.sql("SELECT tool, input_json, status FROM blok_agent_calls WHERE answer_id = $1 ORDER BY seq", [answer.id]);
   return {
     answer: answer.id,
     conversation: answer.conversation_id,
@@ -23,6 +24,7 @@ export default async function execute(input, ctx) {
     text: answer.text,
     reason: answer.reason,
     turns: Number(answer.turns),
+    calls: calls.map((call) => ({ tool: call.tool, input: JSON.parse(call.input_json), status: call.status })),
     costNanos: Number(conversation.cost_nanos),
   };
 }

@@ -90,6 +90,15 @@
           ]
         },
         {
+          "sql": "INSERT INTO blok_agent_calls (answer_id, seq, conversation_id, tool, workflow, input_json, status, created_at) VALUES ('a1', 1001001, 'c1', $1, $2, $3, $4, 't')",
+          "params": [
+            "find",
+            "workflows/orders/find@1",
+            "{\"customer\": \"rui\"}",
+            "done"
+          ]
+        },
+        {
           "sql": "UPDATE blok_agent_answers SET outcome = 'answered', text = 'Hi'",
           "params": []
         }
@@ -105,6 +114,15 @@
           "text": "Hi",
           "reason": null,
           "turns": 0,
+          "calls": [
+            {
+              "tool": "find",
+              "input": {
+                "customer": "rui"
+              },
+              "status": "done"
+            }
+          ],
           "costNanos": 9
         }
       }
