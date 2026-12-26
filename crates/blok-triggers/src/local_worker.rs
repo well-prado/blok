@@ -11,6 +11,7 @@
 //! output and are forwarded to stderr, so a stray `print` can never corrupt the stream. A worker
 //! that echoes the request's `id` in its frames takes many requests at once (ADR 0025).
 
+mod launcher;
 mod output;
 mod pool;
 mod protocol;
@@ -141,9 +142,9 @@ impl WorkerLaunch {
 }
 
 /// A worker dies with the host, even one killed with SIGKILL, which runs no destructor (BLOK-182).
-/// Linux sends it SIGKILL when the thread that started it ends; workers start in tasks on the
-/// runtime's threads, which live as long as the runtime, and a runtime that ends kills its
-/// workers anyway (`kill_on_drop`). Elsewhere a worker exits when its stdin closes, which every
+/// Linux sends it SIGKILL when the thread that started it ends, so every worker starts on one that
+/// lives as long as the process (`launcher`); a runtime that ends kills its workers anyway
+/// (`kill_on_drop`). Elsewhere a worker exits when its stdin closes, which every
 /// worker loop reads between requests, so only one stuck in a handler outlives the host there.
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
@@ -367,6 +368,8 @@ pub fn discover_local_handler(
 mod faults;
 #[cfg(test)]
 mod kv_tests;
+#[cfg(test)]
+mod launcher_tests;
 #[cfg(test)]
 mod oversized;
 #[cfg(test)]
