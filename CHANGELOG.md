@@ -23,6 +23,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   what a handler prints is such a line too. Each language's form is in the observability guide.
 - **`ctx.metrics` in every handler language (BLOK-408).** `count`, `gauge` and `time` feed metrics of the app, on `/metrics` and in the `blok`
   backend. Past 2,000 label sets a metric's new ones are summed under `__other__`.
+### Fixed
+
+- **Replicas hear each other on Neon (BLOK-409).** Through a pooler in transaction mode, `LISTEN` answers without an error and hears nothing: with
+  two replicas, a realtime event stayed on the one that sent it, `ctx.kv` read values up to 5 s old and queued jobs waited for the next poll.
+  `serve` now opens its `LISTEN` connections (up to three a replica) at Neon's direct address, the same name without `-pooler`, and
+  everything else keeps the pooler. For another pooler set `BLOK_DB_LISTEN_URL`; `serve` checks at boot, and warns when nothing is heard.
 
 ### Changed
 

@@ -128,7 +128,8 @@ struct ServerStores {
     /// with the app migrations applied (ADR 0029).
     sql: Arc<SqlStore>,
     /// The project database's URL when it is Postgres (the realtime backplane listens on it).
-    postgres_dsn: Option<String>,
+    /// Where to `LISTEN` when the project database is Postgres.
+    listen_dsn: Option<String>,
     /// The project database's URL; `None` when it is in memory.
     dsn: Option<String>,
     label: String,
@@ -301,14 +302,14 @@ impl ServerParts {
             &realtime_hub,
             project,
             &stores.sql,
-            stores.postgres_dsn.as_deref(),
+            stores.listen_dsn.as_deref(),
         );
         let kv = Arc::new(SqlKv::new(
             Arc::clone(&stores.sql),
             Some(Arc::clone(&realtime_hub) as Arc<dyn blok_engine::KvDeliver>),
             SqlKv::cache_entries_from(std::env::var("BLOK_KV_CACHE_ENTRIES").ok().as_deref()),
         ));
-        kv.start(stores.postgres_dsn.as_deref());
+        kv.start(stores.listen_dsn.as_deref());
         Ok(Self {
             project_dir: project_dir.to_path_buf(),
             studio_dir: studio_dir.map(Path::to_path_buf),
@@ -513,7 +514,7 @@ pub async fn cmd_dev(
     // The OTLP-wrapped store, so a shutdown flush also sends what the exporter holds.
     let trace = Arc::clone(&parts.stores.trace);
     let readiness = parts.obs.readiness();
-    let dsn = parts.stores.postgres_dsn.clone();
+    let dsn = parts.stores.listen_dsn.clone();
     let (alerting, stores) = (parts.alerting(), parts.obs.stores());
     let workers = SharedWorkers {
         vm,
@@ -607,7 +608,7 @@ pub async fn cmd_serve(
     app.router = super::frozen::mount(app.router, &parts.stores.sql, &trace, crons);
     let draining = drain_on_signal(readiness);
     let wake = spawn_wake_hints(&parts.stores.sql, opts.memory, draining)?;
-    let _listen = wake_listen::start(parts.stores.postgres_dsn.as_deref(), opts.enable_workers);
+    let _listen = wake_listen::start(parts.stores.listen_dsn.as_deref(), opts.enable_workers);
     let retention = (opts.enable_workers && !opts.memory).then(|| {
         eprintln!("blok: {}", retention::describe(retention_ages));
         parts.stores.sql.spawn_retention(retention_ages)
@@ -1373,7 +1374,7 @@ async fn memory_stores(project_dir: &Path) -> Result<ServerStores, BlokError> {
         dispatch: Arc::clone(&mem) as Arc<dyn DispatchStore>,
         leases: mem as Arc<dyn ConcurrencyLeaseStore>,
         sql,
-        postgres_dsn: None,
+        listen_dsn: None,
         dsn: None,
         label: "memory (ephemeral)".to_owned(),
     })
@@ -1478,13 +1479,18 @@ async fn open_stores(
     store.keep_plain_runs(plain_runs_kept()?);
     let sql = Arc::new(crate::journal_key::sealed(store).await?);
     migrate::apply_at_boot(&sql, project_dir).await?;
+    let listen_at = sql
+        .is_postgres()
+        .then(|| super::listen_dsn::listen_dsn(&dsn))
+        .transpose()?;
+    super::listen_dsn::check(&sql, listen_at.as_deref());
     Ok(ServerStores {
         journal: Arc::clone(&sql) as Arc<dyn RunJournal>,
         trace: Arc::clone(&sql) as Arc<dyn TraceStore>,
         metadata: Arc::clone(&sql) as Arc<dyn StudioMetadataStore>,
         dispatch: Arc::clone(&sql) as Arc<dyn DispatchStore>,
         leases: Arc::clone(&sql) as Arc<dyn ConcurrencyLeaseStore>,
-        postgres_dsn: sql.is_postgres().then(|| dsn.clone()),
+        listen_dsn: listen_at,
         dsn: Some(dsn),
         sql,
         label,

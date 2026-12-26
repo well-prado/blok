@@ -12,6 +12,9 @@ use crate::store::{SqlStore, map_sql_err};
 
 /// The `LISTEN`/`NOTIFY` channel every replica of an app shares.
 pub const REALTIME_CHANNEL: &str = "blok_realtime";
+/// Where a replica checks at boot that it hears what it sends.
+const ECHO_CHANNEL: &str = "blok_echo";
+const ECHO: &str = "WITH t AS MATERIALIZED (SELECT md5(random()::text || clock_timestamp()::text) AS token) SELECT token FROM t, LATERAL pg_notify($1, token)";
 /// Postgres refuses a `NOTIFY` payload of 8000 bytes or more.
 pub const REALTIME_MAX_BYTES: usize = 7_999;
 
@@ -42,6 +45,32 @@ impl SqlStore {
             .await
             .map_err(|e| map_sql_err("realtime_notify", &e))?;
         Ok(())
+    }
+
+    /// Whether a notice sent through this pool reaches a `LISTEN` at `database_url` in time. It
+    /// does not through a pooler in transaction mode, which takes the `LISTEN` without an error.
+    pub async fn hears_itself(
+        &self,
+        database_url: &str,
+        within: Duration,
+    ) -> Result<bool, BlokError> {
+        let _open = freeze().keep_open();
+        let mut listener = listen(database_url, ECHO_CHANNEL).await?;
+        let token: String = sqlx::query_scalar(ECHO)
+            .bind(ECHO_CHANNEL)
+            .fetch_one(&mut *self.conn().await?)
+            .await
+            .map_err(|e| map_sql_err("hears_itself", &e))?;
+        let echo = async {
+            // Another replica that starts now sends its own token here.
+            while let Ok(note) = listener.recv().await {
+                if note.payload() == token {
+                    return true;
+                }
+            }
+            false
+        };
+        Ok(tokio::time::timeout(within, echo).await.unwrap_or(false))
     }
 }
 
