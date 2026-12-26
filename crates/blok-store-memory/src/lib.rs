@@ -11,13 +11,14 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use async_trait::async_trait;
-use blok_domain::BlokError;
+use blok_domain::{BlokError, FailureKind};
 use blok_engine::{
     CancelledRun, ConcurrencyLeaseStore, DeadLetter, DeadReason, DispatchItem, DispatchStatus,
-    DispatchStore, ExternalSpan, Fence, IdempotencyStore, MetadataRecord, OverdueDeadline,
-    QueueStats, RunAbandon, RunCancel, RunEvent, RunEventKind, RunJournal, RunLease, RunRecord,
-    RunStatus, RunValues, Signal, SignalTarget, StudioMetadataStore, TraceQuery, TraceRun,
-    TraceSpan, TraceStore, UndoEntry, run_backoff_ms, run_error, run_key_busy,
+    DispatchStore, ExternalSpan, FailureEnd, Fence, IdempotencyStore, MetadataRecord, NotedFailure,
+    OverdueDeadline, QueueStats, RunAbandon, RunCancel, RunEvent, RunEventKind, RunFailure,
+    RunJournal, RunLease, RunRecord, RunStatus, RunValues, Signal, SignalTarget,
+    StudioMetadataStore, TraceQuery, TraceRun, TraceSpan, TraceStore, UndoEntry, run_backoff_ms,
+    run_error, run_key_busy,
 };
 use serde_json::Value;
 
@@ -37,6 +38,8 @@ struct MemoryState {
     signals: BTreeMap<(String, String), StoredSignal>,
     /// Step deadlines by run and step: due time, and when it alerted.
     deadlines: BTreeMap<(String, String), (u64, Option<u64>)>,
+    /// Failures to tell by run and kind: when due, and when told.
+    failures: BTreeMap<(String, FailureKind), (RunFailure, u64, Option<u64>)>,
     idempotency: BTreeMap<IdemKey, (Value, Option<u64>)>,
     leases: BTreeMap<LeaseBucketKey, BTreeMap<String, u64>>,
     dispatch: Vec<DispatchItem>,
@@ -399,6 +402,64 @@ impl RunJournal for MemoryStore {
             });
         }
         Ok(taken)
+    }
+
+    async fn note_failure(&self, failure: &RunFailure) -> Result<(), BlokError> {
+        let mut st = self.write()?;
+        let waiting = |(_, _, told): &(RunFailure, u64, Option<u64>)| told.is_none();
+        if !st.failures.get(&failure.key()).is_some_and(waiting) {
+            let noted = (failure.clone(), failure.at_ms, None);
+            st.failures.insert(failure.key(), noted);
+        }
+        Ok(())
+    }
+
+    async fn take_failures(
+        &self,
+        now_ms: u64,
+        until_ms: u64,
+        limit: u32,
+    ) -> Result<Vec<NotedFailure>, BlokError> {
+        let mut st = self.write()?;
+        let due = st
+            .failures
+            .values()
+            .filter(|f| f.2.is_none() && f.1 <= now_ms);
+        let mut due: Vec<RunFailure> = due.map(|(failure, ..)| failure.clone()).collect();
+        due.sort_by_key(|failure| (failure.at_ms, failure.key()));
+        due.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+        for failure in &due {
+            if let Some(entry) = st.failures.get_mut(&failure.key()) {
+                entry.1 = until_ms;
+            }
+        }
+        let last_told = |group| {
+            let alike = st.failures.values().filter(|f| f.0.group() == group);
+            alike.filter_map(|f| f.2).max()
+        };
+        let noted = |failure: RunFailure| NotedFailure {
+            run_status: st.runs.get(&failure.run_id).map(|run| run.status),
+            last_told_ms: last_told(failure.group()),
+            failure,
+        };
+        Ok(due.into_iter().map(noted).collect())
+    }
+
+    async fn settle_failures(
+        &self,
+        failures: &[(String, FailureKind)],
+        end: FailureEnd,
+    ) -> Result<(), BlokError> {
+        let mut st = self.write()?;
+        for key in failures {
+            match (end, st.failures.get_mut(key)) {
+                (FailureEnd::Told(at), Some(entry)) => entry.2 = Some(at),
+                (FailureEnd::Later(at), Some(entry)) => entry.1 = at,
+                (FailureEnd::Dropped, _) => drop(st.failures.remove(key)),
+                (_, None) => {}
+            }
+        }
+        Ok(())
     }
 
     async fn start_child(&self, record: &RunRecord) -> Result<bool, BlokError> {

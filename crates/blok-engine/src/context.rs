@@ -120,6 +120,7 @@ impl NodeContext {
 
 /// Optional call metadata passed across workflow-to-step invocations.
 #[derive(Debug, Clone, Default)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct CallOptions {
     pub parent: Option<String>,
     pub key: Option<String>,
@@ -154,6 +155,11 @@ pub struct CallOptions {
     /// The caller waits for the answer and hears when the call fails (an http request): a run
     /// whose one change is one commit on the project database then needs no journal (ADR 0059).
     pub caller_waits: bool,
+    /// The caller hears the error a run ends with, though it waits for no single commit (an agent
+    /// calling a tool): an error below 500 is then an answer, not a failure to tell (ADR 0075).
+    pub hears_error: bool,
+    /// Set by the engine at a run's top level: the step whose failure ends it.
+    pub failed_step: Option<crate::engine::FailedStep>,
     /// Set by the engine on such a run: whether its commit is behind.
     pub one_commit: Option<OneCommit>,
     /// The run's attempt (ADR 0022) from 1, 0 when unknown; `RetryTimeoutLayer` turns it into the

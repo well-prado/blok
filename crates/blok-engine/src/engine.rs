@@ -1,6 +1,7 @@
 //! Workflow execution engine composing `NodeHandler`s, `Workflow` IR, and `StepLayer` middleware.
 
 mod cancel;
+mod failures;
 mod rerun;
 mod timeout;
 
@@ -22,6 +23,7 @@ use futures::future::join_all;
 use serde_json::{Map, Value, json};
 use tokio::sync::Semaphore;
 
+pub use failures::{FAILURE_GAP_MS, FailedStep};
 pub use rerun::{CODE_INPUT_NOT_KEPT, Rerun, RerunAsk, RerunPlan};
 
 use crate::budget::BudgetLayer;
@@ -1320,6 +1322,9 @@ impl Engine {
         if next == NextAttempt::GiveUp {
             let err = run_never_ended(&run.run_id, run.lease.attempt, run.error.as_deref());
             self.log.error(&err.to_string());
+            let end = (RunStatus::Stuck, Some(&err));
+            self.note_end(journal, &run.run_id, end, &CallOptions::default())
+                .await;
             journal
                 .complete_run(fence, RunStatus::Stuck, None, Some(&err.to_string()), now)
                 .await?;
@@ -1403,6 +1408,7 @@ impl Engine {
                 Err(err) if err.code != CODE_LEASE_LOST => return Err(err),
                 _ => {}
             }
+            self.note_late(journal, &run, late).await?;
         }
         Ok(overdue.len())
     }
@@ -1482,27 +1488,46 @@ impl Engine {
         given: &Value,
         mut options: CallOptions,
     ) -> Result<Value, BlokError> {
-        options.ends = timeout::ends(wf, &options, self.clock.now_ms());
-        if self.commits_once(&options) {
-            let ran = self.run_one_commit(wf, given, &mut options).await;
+        if options.parent.is_none() {
+            options.failed_step = Some(FailedStep::default());
+        }
+        // Boxed: what a run holds stays off the stack of the route that waits for it.
+        let outcome = Box::pin(self.run_taken(wf, given, &mut options)).await;
+        if let Err(err) = &outcome
+            && options.fence.is_none()
+        {
+            self.note_plain(&wf.id, &options, err).await;
+        }
+        outcome
+    }
+
+    async fn run_taken(
+        &self,
+        wf: &LoadedWorkflow,
+        given: &Value,
+        options: &mut CallOptions,
+    ) -> Result<Value, BlokError> {
+        options.ends = timeout::ends(wf, options, self.clock.now_ms());
+        if self.commits_once(options) {
+            let ran = self.run_one_commit(wf, given, options).await;
             if let Some(outcome) = ran {
                 return outcome;
             }
         }
-        let scope = self.workflow_scope(wf, given, &options)?;
-        if let Some(output) = self.record_run_start(wf, given, &mut options).await? {
+        let scope = self.workflow_scope(wf, given, options)?;
+        if let Some(output) = self.record_run_start(wf, given, options).await? {
             return Ok(output);
         }
         if options.age.is_some() {
             // The journal may know the run from before: a queue job delivered again.
-            options.ends = timeout::ends(wf, &options, self.clock.now_ms());
+            options.ends = timeout::ends(wf, options, self.clock.now_ms());
         }
-        options.cancel_seen = Some(cancel::flag(&options));
+        options.cancel_seen = Some(cancel::flag(options));
         // Effect-free steps of this run ride its next durable write (`deferred.rs`).
-        let _deferring = self.track_run(&options);
-        let body = self.execute_workflow_body(wf, scope, &options);
-        let outcome = self.keep_lease(&options, body).await;
-        self.forget_secrets(wf, given, &options).await;
+        let _deferring = self.track_run(options);
+        let body = self.execute_workflow_body(wf, scope, options);
+        let outcome = self.keep_lease(options, body).await;
+        self.forget_secrets(wf, given, options).await;
         outcome
     }
 
@@ -2165,6 +2190,8 @@ impl Engine {
         let (Some(journal), Some(fence)) = (&self.journal, &options.fence) else {
             return Ok(());
         };
+        self.note_end(journal, &fence.run_id, (status, err), options)
+            .await;
         let err_msg = err.map(ToString::to_string);
         journal
             .complete_run(
@@ -2490,6 +2517,9 @@ impl Engine {
             .catch
             .as_ref()
             .filter(|catch| catch.takes(&err.code) && options.unwinding.is_none());
+        if let Some(failed) = &options.failed_step {
+            failed.set(undo_key(options, &step.name));
+        }
         let Some(catch) = caught else {
             self.run_on_error(wf_id, step, error, scope, undos, options)
                 .await?;
@@ -2501,7 +2531,11 @@ impl Engine {
                 .await?;
         }
         self.go_on(wf_id, step, &catch.name, error, scope, undos, options)
-            .await
+            .await?;
+        if let Some(failed) = &options.failed_step {
+            failed.clear();
+        }
+        Ok(())
     }
 
     /// Goes on after a step whose `catch` took `error`, read as `name` from here.
@@ -2792,6 +2826,7 @@ impl Engine {
             now_ms: parent_options.now_ms,
             unwinding: parent_options.unwinding.clone(),
             cancel_seen: parent_options.cancel_seen.clone(),
+            failed_step: parent_options.failed_step.clone(),
             ends: parent_options.ends.clone(),
             one_commit: parent_options.one_commit.clone(),
             stream: Self::step_stream(wf_id, step, scope, parent_options)?,

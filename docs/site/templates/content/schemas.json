@@ -3760,6 +3760,34 @@
               ],
               "type": "object"
             },
+            "runs": {
+              "additionalProperties": false,
+              "description": "Runs when a run of another workflow fails for good, under serve --workers (ADR 0075). It reads ${request.body}: { runId, workflow, kind, step (null when none is known), error: { code, message, node }, startedAt, at, attempt, count (how many like it, of one minute, it speaks for) }. An answer below 500 to a caller who waits for it is no failure, and a run of a workflow with this trigger starts no other.",
+              "properties": {
+                "on": {
+                  "description": "What starts it: failed (no try is left), stuck (an undo failed: a person has to look), deadline_missed (a step was not done by its deadline). failed and stuck when unset.",
+                  "items": {
+                    "enum": [
+                      "failed",
+                      "stuck",
+                      "deadline_missed"
+                    ]
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "workflows": {
+                  "description": "The workflows it hears about: names (billing/charge) or how they begin (billing/*). Every one when unset.",
+                  "items": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                }
+              },
+              "type": "object"
+            },
             "stream": {
               "additionalProperties": false,
               "description": "Runs once for every record appended to this stream (stream/append@1), in order per partition, for one consumer group; the group's offset moves past a record only once its run succeeded, so a failing record is retried (with backoff) before the next one, up to maxAttempts.",
