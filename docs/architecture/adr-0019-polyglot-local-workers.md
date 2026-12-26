@@ -67,7 +67,9 @@ separately deployed services.
   a worker that runs one request per thread (Rust, ADR 0025) it is killed even
   if other requests answered meanwhile. Every worker dies with its host, even
   a host killed with SIGKILL: on Linux it is started with
-  `PR_SET_PDEATHSIG = SIGKILL`; elsewhere it exits when its stdin closes, which
+  `PR_SET_PDEATHSIG = SIGKILL`, by a thread that lives as long as the process
+  (Linux sends it when the *thread* that started the worker ends, and the
+  async runtime's threads may end: BLOK-391); elsewhere it exits when its stdin closes, which
   a worker stuck in a handler never reads (BLOK-182). The Node/Bun bootstrap exits on an
   uncaught exception or unhandled rejection. A worker gets 60 s to answer its
   boot probe.
