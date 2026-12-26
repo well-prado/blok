@@ -6,6 +6,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+/// Before the path, in `fields`, of something the person picked.
+const CHOSEN: &str = "chosen.";
+
 /// How the access token is obtained.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -28,6 +31,30 @@ pub enum ClientAuth {
     Body,
     /// `Authorization: Basic`.
     Basic,
+}
+
+/// A request that gives a token for a token, where a service has no refresh token (Meta).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TokenTrade {
+    /// Asked with GET; takes `{field}` as `authorizeUrl` does.
+    pub url: String,
+    /// Its parameters: `{accessToken}` is the token at hand, `{field}` reads the client
+    /// connection.
+    pub params: BTreeMap<String, String>,
+}
+
+/// What the person picks once signed in: a Facebook Page, one of several organizations.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountChoice {
+    /// Asked with GET and the token as `Authorization: Bearer`.
+    pub url: String,
+    /// Where the answer keeps the list (`data`); the answer itself when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub items: Option<String>,
+    /// The path, in one of them, of the name the person knows it by.
+    pub label: String,
 }
 
 /// One account.
@@ -67,6 +94,18 @@ pub struct AccountConfig {
     /// provider sent back with the person. `{ "accessToken": "access_token" }` when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub fields: BTreeMap<String, String>,
+    /// Fields every token of this account goes with, not secret (`apiBase`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub values: BTreeMap<String, String>,
+    /// Asked right after the sign-in: a token that lasts in place of the first one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exchange: Option<TokenTrade>,
+    /// How a token renews itself, where the service has no refresh token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renew: Option<TokenTrade>,
+    /// What the person picks after signing in; `chosen.<path>` in `fields` reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choose: Option<AccountChoice>,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -99,6 +138,54 @@ impl AccountConfig {
         self.fields.clone()
     }
 
+    /// The fields read from what the person picked, and where in it each is.
+    pub fn chosen_paths(&self) -> BTreeMap<String, String> {
+        self.field_paths()
+            .into_iter()
+            .filter_map(|(name, path)| Some((name, path.strip_prefix(CHOSEN)?.to_owned())))
+            .collect()
+    }
+
+    /// Whether the token itself comes with what the person picks (a Page's token).
+    pub fn token_is_chosen(&self) -> bool {
+        let mut paths = self.chosen_paths().into_values();
+        paths.any(|path| path.ends_with("access_token"))
+    }
+
+    fn trade_problems(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for (key, trade) in [("exchange", &self.exchange), ("renew", &self.renew)] {
+            let Some(trade) = trade else { continue };
+            if !secure(&trade.url) {
+                out.push(format!("{key}.url \"{}\" must be https.", trade.url));
+            }
+            if !trade.params.values().any(|v| v.contains("{accessToken}")) {
+                out.push(format!("{key}.params must send \"{{accessToken}}\"."));
+            }
+        }
+        let chosen = !self.chosen_paths().is_empty();
+        match &self.choose {
+            Some(choose) if !secure(&choose.url) => {
+                out.push(format!("choose.url \"{}\" must be https.", choose.url));
+            }
+            Some(_) if !chosen => {
+                out.push("\"choose\" needs a field that reads it, such as \"chosen.id\".".into());
+            }
+            None if chosen => {
+                out.push("a field reads \"chosen.\", and there is no \"choose\".".into());
+            }
+            _ => {}
+        }
+        if self.renew.is_some() && self.token_is_chosen() {
+            out.push("\"renew\" cannot renew a token that comes with what was chosen.".into());
+        }
+        let any = self.exchange.is_some() || self.renew.is_some() || self.choose.is_some();
+        if any && self.is_machine() {
+            out.push("\"exchange\", \"renew\" and \"choose\" are for authorization_code.".into());
+        }
+        out
+    }
+
     /// What is wrong with it, for `blokctl check` and before any request leaves.
     pub fn problems(&self, name: &str) -> Vec<String> {
         let mut out = Vec::new();
@@ -120,6 +207,7 @@ impl AccountConfig {
         if !secure(&self.token_url) {
             say(format!("tokenUrl \"{}\" must be https.", self.token_url));
         }
+        self.trade_problems().into_iter().for_each(&mut say);
         let reserved = [
             "client_id",
             "client_secret",
@@ -178,6 +266,25 @@ mod tests {
         assert_eq!(account.problems("gmail"), Vec::<String>::new());
         assert_eq!(account.scope(), "a b");
         assert_eq!(account.field_paths()["accessToken"], "access_token");
+    }
+
+    #[test]
+    fn a_trade_or_a_choice_that_cannot_work_is_named() {
+        let mut account = google();
+        let trade = |url: &str, value: &str| TokenTrade {
+            url: url.into(),
+            params: BTreeMap::from([("access_token".into(), value.into())]),
+        };
+        account.renew = Some(trade("https://g.example/renew", "{accessToken}"));
+        assert_eq!(account.problems("page"), Vec::<String>::new());
+        account.exchange = Some(trade("http://g.example/x", "fixed"));
+        assert_eq!(account.problems("page").len(), 2);
+        account.exchange = None;
+        account
+            .fields
+            .insert("accessToken".into(), "chosen.access_token".into());
+        // Nothing to choose from, and a chosen token is not the one `renew` holds.
+        assert_eq!(account.problems("page").len(), 2);
     }
 
     #[test]

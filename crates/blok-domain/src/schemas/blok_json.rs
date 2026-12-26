@@ -254,9 +254,32 @@ fn account() -> Value {
             "authorizeParams": texts("More parameters of the sign-in address, such as access_type: offline."),
             "tokenParams": texts("More parameters of every token request, such as audience."),
             "expiresIn": { "type": "integer", "minimum": 1, "description": "Seconds a token lasts, when the provider's answer does not say." },
-            "fields": texts("The connection's fields, each a path in the token answer (access_token, instance_url, authed_user.access_token) or, as callback.<name>, a parameter the provider sent back with the person (callback.realmId). { \"accessToken\": \"access_token\" } when unset.")
+            "fields": texts("The connection's fields, each a path in the token answer (access_token, instance_url, authed_user.access_token) or, as callback.<name>, a parameter the provider sent back with the person (callback.realmId). chosen.<path> reads what the person picked (choose). { \"accessToken\": \"access_token\" } when unset."),
+            "values": texts("Fields every token goes with, not secret, such as apiBase. The token's fields and an ordinary connection with the account's name come first."),
+            "exchange": token_trade("Asked right after the sign-in, for a token that lasts in place of the first one (Meta's fb_exchange_token, ig_exchange_token)."),
+            "renew": token_trade("How a token renews itself, where the service gives no refresh token (Meta's ig_refresh_token). BLOK asks at half its life."),
+            "choose": closed(
+                "What the person picks once signed in (a Facebook Page, one of several organizations), on a page BLOK shows when there is more than one. At least one of fields reads it, as chosen.<path>.",
+                json!({
+                    "url": string("The list, asked with GET and the token as Authorization: Bearer; takes {field} as authorizeUrl does."),
+                    "items": string("Where the answer keeps the list (data); the answer itself when unset."),
+                    "label": string("The path, in one of them, of the name the person knows it by.")
+                }),
+                &["url", "label"],
+            )
         }),
         &["client", "tokenUrl"],
+    )
+}
+
+fn token_trade(about: &str) -> Value {
+    closed(
+        about,
+        json!({
+            "url": string("Asked with GET; takes {field} as authorizeUrl does."),
+            "params": map_of(json!({ "type": "string" }), "Its parameters: {accessToken} is the token at hand, {clientSecret} and the like read the client connection.")
+        }),
+        &["url", "params"],
     )
 }
 

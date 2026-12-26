@@ -31,6 +31,15 @@ pub enum Connecting {
     Open(String),
 }
 
+/// What a person must still pick after signing in: a Facebook Page, one of several
+/// organizations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Choosing {
+    /// Good once: it goes back to the callback with `choice`, a place in `options`.
+    pub state: String,
+    pub options: Vec<String>,
+}
+
 /// How a sign-in at a provider ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignedIn {
@@ -38,6 +47,8 @@ pub struct SignedIn {
     pub result: Result<(), String>,
     /// A path of this app to go on to.
     pub return_to: Option<String>,
+    /// It has not ended: nothing is connected until the person picks.
+    pub choose: Option<Choosing>,
 }
 
 /// The app's connections, as the Studio may see and change them; `blokctl` implements it.

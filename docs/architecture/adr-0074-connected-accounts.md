@@ -59,6 +59,15 @@ An **account** is a connection the host keeps alive. blok.json says how, the Nod
    (`/__blok/api/v1/connections`) and `blokctl connection status` give names, states, times and
    scopes.
 
+9. **A service with no refresh token (BLOK-475).** Meta trades a token of an hour for one of 60 days
+   (`exchange`), renews an Instagram token with itself (`renew`), and keeps a Page's token in a list
+   the person picks from (`choose`). These are requests written in blok.json, with GET as Meta
+   documents them, and no provider has code of its own. A token that renews itself is worth nothing
+   once it ended, so BLOK renews it at half its life, and asks nothing with an ended one. With one
+   item in the list BLOK takes it. With more it shows a page with a button for each, and nothing is
+   connected until the person picks: what came back waits sealed in the sign-in's row, for ten
+   minutes, under a `state` of its own.
+
 ## Considered
 
 - *A block, `@blok/oauth`.* The renewal must happen between the step and its connection, where only
