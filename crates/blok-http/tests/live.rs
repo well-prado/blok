@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -60,12 +61,19 @@ impl NodeHandler for Look {
     }
 }
 
-struct SignsIn;
+#[derive(Default)]
+struct SignsIn {
+    signed_out: AtomicBool,
+}
 
 #[async_trait]
 impl Authenticator for SignsIn {
     async fn authenticate(&self, _: &HttpRequest) -> Option<Principal> {
         serde_json::from_value(json!({ "subject": "ana", "claims": { "exp": 1_010 } })).ok()
+    }
+
+    async fn revoked(&self, _: &Principal) -> bool {
+        self.signed_out.load(Ordering::Relaxed)
     }
 }
 
@@ -74,6 +82,7 @@ struct Bench {
     engine: Arc<Engine>,
     options: AnswerOptions,
     hub: Arc<Hub>,
+    door: Arc<SignsIn>,
     seen: Arc<Mutex<Vec<Value>>>,
 }
 
@@ -110,9 +119,10 @@ fn bench(live: &Value, more: Value, answers: Vec<Result<Value, &'static str>>) -
         asked: Mutex::default(),
         says: watch::Sender::new(None),
     });
+    let door = Arc::new(SignsIn::default());
     let options = AnswerOptions {
         live: Some(LiveSlot::new(Arc::clone(&hub) as Arc<dyn LiveHost>)),
-        authenticate: Some(Arc::new(SignsIn)),
+        authenticate: Some(Arc::clone(&door) as Arc<dyn Authenticator>),
         clock: Arc::new(FixedClock::new(0)),
         ..AnswerOptions::default()
     };
@@ -121,6 +131,7 @@ fn bench(live: &Value, more: Value, answers: Vec<Result<Value, &'static str>>) -
         engine: engine.into(),
         options,
         hub,
+        door,
         seen,
     }
 }
@@ -363,6 +374,33 @@ async fn a_long_poll_answers_at_the_end_of_its_time_and_when_the_server_stops() 
     let (ans, ()) = tokio::join!(bench.ask(&request), stop);
     assert_eq!((ans.status, start.elapsed()), (200, Duration::from_secs(2)));
     assert_eq!(last(&bench), [false, true]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_revoked_token_sees_nothing_that_changes_after() {
+    let secret = || Ok(json!({ "events": [{ "data": "secret" }], "empty": false }));
+    let quiet = || Ok(json!({ "events": [], "empty": true }));
+    let request = get();
+    let stream = bench(&on(json!({})), json!({}), vec![quiet(), secret()]);
+    let long_poll = poll(vec![quiet(), secret()]);
+    for bench in [&stream, &long_poll] {
+        let sign_out = async {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            bench.door.signed_out.store(true, Ordering::Relaxed);
+            bench.hub.says.send_replace(Some(Heard::Changed));
+        };
+        if std::ptr::eq(bench, &raw const stream) {
+            let (text, ()) = tokio::join!(bench.read(&request), sign_out);
+            assert_eq!(text, "");
+        } else {
+            let (ans, ()) = tokio::join!(bench.ask(&request), sign_out);
+            assert_eq!(
+                (ans.status, &ans.body["error"]),
+                (401, &json!("unauthenticated"))
+            );
+        }
+        assert_eq!(bench.cursors().len(), 1, "it never looked again");
+    }
 }
 
 #[tokio::test(start_paused = true)]

@@ -82,6 +82,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **`blokctl test` runs in an app that uses `run/signal@1`, `run/start@1` or `run/cancel@1` (BLOK-465).** Every node test failed with "not a known node".
 - `blokctl add block` no longer says that a block needs `@blok/queue` when it only uses the built-in `queue/enqueue@1`.
 - **A queue job delivered again while its run was undoing no longer runs its steps again (BLOK-416).** It goes on with the undo.
+- **A revoked token closes the connections it holds open (BLOK-470).** After `jwt/revoke@1` (a sign-out, a new password) an open page went on
+  receiving its channels. Its WebSocket now closes with code 1008 `session_revoked` and its SSE stream ends, on every replica; a `live` route
+  sends nothing more, and a request with `frames` is cut at its next message.
 - **`blokctl add block` no longer leaves half a block in a project with access rules (BLOK-411).** A block's route that names no access rule stops
   the app from loading, and the files were already written. `add block`, `add block --with` and `add recipe` now read the routes first: they stop with
   `access_rule_needed` and write nothing, or take `--access <rule>` and name that rule on each one. `blokctl upgrade` keeps it.

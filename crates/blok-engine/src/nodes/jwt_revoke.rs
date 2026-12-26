@@ -1,6 +1,6 @@
 //! `jwt/revoke@1`: makes the host refuse a JWT before its `exp` (a deleted API token, a sign-out
 //! everywhere). Every route with `auth`, on every replica, answers a revoked token as it answers
-//! an expired one. The mark lives in `ctx.kv` until the token would have expired.
+//! an expired one, and closes the realtime connections it holds open. The mark lives in `ctx.kv` until the token would have expired.
 //!
 //! The host looks the mark up only in an app with a workflow that uses this node, so the others
 //! pay nothing. A token's own signature is not checked here: pass an id or a token the app
@@ -17,7 +17,7 @@ use super::SystemDeps;
 use crate::context::NodeContext;
 use crate::kv::{CODE_KV_UNAVAILABLE, KvOp};
 use crate::ports::NodeHandler;
-use crate::revocation::{revoked_id_key, revoked_token_key};
+use crate::revocation::{REVOKED_CHANNEL, revoked_id_key, revoked_token_key};
 use crate::stdlib::{contract as parse, opt_text};
 use crate::stdlib_db::{INVALID, db_node};
 use crate::stdlib_tokens::b64url_decode;
@@ -32,7 +32,7 @@ pub fn contract() -> NodeContract {
     parse(
         ID,
         json!({
-            "description": "Revokes a JWT before its exp, by its jti or by the token itself: every route with auth refuses it from then on, on every replica.",
+            "description": "Revokes a JWT before its exp, by its jti or by the token itself: every route with auth refuses it from then on, on every replica, and its open realtime connections close.",
             "input": { "type": "object", "additionalProperties": false,
                 "properties": {
                     "jwtId": { "type": ["string", "null"], "maxLength": 512, "description": "The token's jti (jwt/sign@1's jwtId)." },
@@ -97,8 +97,11 @@ async fn revoke(input: &Value, ctx: &NodeContext, now: i64) -> Result<Value, Blo
             blok_domain::ErrorCategory::Dependency,
         )
     })?;
-    let value = json!(true);
+    let (value, payload) = (json!(true), json!(key));
     kv.call(KvOp::Set { key, value, ttl_ms }).await?;
+    // The mark is what revokes. A connection that misses this finds the mark within a minute.
+    let channel = REVOKED_CHANNEL.to_owned();
+    let _ = kv.call(KvOp::Publish { channel, payload }).await;
     Ok(json!({ "revoked": true }))
 }
 
