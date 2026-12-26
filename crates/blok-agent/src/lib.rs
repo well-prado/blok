@@ -13,6 +13,7 @@ pub mod control;
 pub mod edge;
 mod error;
 pub mod fsutil;
+pub mod history;
 pub mod identity;
 pub mod jobs;
 pub mod ledger;
@@ -25,6 +26,7 @@ pub mod sandbox;
 pub mod saved;
 pub mod sleep;
 pub mod sysinfo;
+pub mod traffic;
 
 pub use error::{AgentError, Result};
 

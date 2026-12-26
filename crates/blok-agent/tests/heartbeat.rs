@@ -15,10 +15,12 @@ use axum::{Json, Router};
 use blok_agent::AgentError;
 use blok_agent::agent::Agent;
 use blok_agent::control::{Control, HttpControl};
+use blok_agent::edge::HostTraffic;
+use blok_agent::history::{History, live_dir, live_file};
 use blok_agent::ledger::Ledger;
 use blok_agent::mesh::NoopMesh;
 use blok_agent::reconcile::{Reconciler, ReconcilerOptions};
-use blok_cloud_core::types::{HeartbeatReply, InstanceTarget, Inventory, LogRequest};
+use blok_cloud_core::types::{HeartbeatReply, HistoryQuery, InstanceTarget, Inventory, LogRequest};
 use common::{config, fakes, free_port, spec};
 use serde_json::{Value, json};
 
@@ -120,6 +122,7 @@ async fn heartbeat_applies_newer_configs_and_refuses_older_ones() {
         id: "lrq_1".into(),
         instance: "ins_a".into(),
         tail: 50,
+        history: None,
     };
     m.replies.lock().unwrap().push_back(HeartbeatReply {
         config: Some(cfg5.clone()),
@@ -165,6 +168,104 @@ async fn heartbeat_applies_newer_configs_and_refuses_older_ones() {
     let inv = m.inventories.lock().unwrap();
     let error = inv[2].error.clone().unwrap_or_default();
     assert!(error.contains("refused generation 3"), "{error}");
+}
+
+/// The inventory carries each app's requests by minute and the state of the log store; a request for a
+/// past period is answered from that store, of the app it names only.
+#[tokio::test]
+async fn heartbeat_sends_the_traffic_and_answers_with_kept_lines() {
+    let (url, m) = mock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let f = fakes();
+    let control = Arc::new(HttpControl::with_client(&url, TOKEN, client()));
+    let opts = ReconcilerOptions::new("127.0.0.1", dir.path().join("env"));
+    let rec = Reconciler::new(
+        f.0.clone(),
+        f.1.clone(),
+        Arc::new(NoopMesh),
+        control.clone(),
+        opts,
+    );
+    let ledger = Arc::new(Ledger::open(&dir.path().join("ledger")).unwrap());
+    let logs = dir.path().join("logs");
+    let history = Arc::new(History::with_cap(&logs, 1 << 30).unwrap());
+    for app in ["app_shop", "app_other"] {
+        std::fs::create_dir_all(live_dir(&logs).join(app)).unwrap();
+        let line = format!(
+            "{} stderr F ERROR in {app}\n",
+            chrono::Utc::now().to_rfc3339()
+        );
+        std::fs::write(live_file(&live_dir(&logs), app, "ins_gone"), line).unwrap();
+    }
+    history.collect(None).unwrap();
+    let agent = Agent::new(
+        "hst_1",
+        dir.path().to_path_buf(),
+        ledger,
+        Arc::new(rec.unwrap()),
+        None,
+        control,
+    )
+    .with_history(history);
+    agent.accept(config(1, vec![], &[])).unwrap();
+
+    let answered = |requests, errors| {
+        Some(vec![HostTraffic {
+            host: "shop.test".into(),
+            requests,
+            errors,
+            time_ms: requests * 10,
+        }])
+    };
+    *f.1.traffic.lock().unwrap() = answered(100, 50);
+    agent.heartbeat_once().await.unwrap();
+    // The edge does not answer once: the next reading has it all.
+    *f.1.traffic.lock().unwrap() = None;
+    agent.heartbeat_once().await.unwrap();
+    *f.1.traffic.lock().unwrap() = answered(130, 60);
+    let to = (chrono::Utc::now() + chrono::Duration::minutes(1)).to_rfc3339();
+    m.replies.lock().unwrap().push_back(HeartbeatReply {
+        log_requests: vec![LogRequest {
+            id: "lrq_h".into(),
+            instance: "history".into(),
+            tail: 1,
+            history: Some(HistoryQuery {
+                app: "app_shop".into(),
+                from: "2020-01-01T00:00:00Z".into(),
+                to,
+                q: "error in".into(),
+                warn: true,
+                limit: 300,
+            }),
+        }],
+        ..HeartbeatReply::default()
+    });
+    agent.heartbeat_once().await.unwrap();
+
+    let inv = m.inventories.lock().unwrap();
+    assert_eq!(
+        inv[0].traffic.as_deref(),
+        Some(&[][..]),
+        "an edge that counts says so"
+    );
+    assert_eq!(inv[1].traffic.as_deref(), Some(&[][..]));
+    let sums = inv[2]
+        .traffic
+        .iter()
+        .flatten()
+        .fold((0, 0, 0), |(r, e, t), m| {
+            assert_eq!(m.app, "app_shop");
+            (r + m.requests, e + m.errors, t + m.time_ms)
+        });
+    assert_eq!(sums, (30, 10, 300));
+    assert_eq!(inv[2].logs.unwrap().days, 7);
+    let posted = m.logs.lock().unwrap();
+    assert_eq!(posted[0].0, "lrq_h");
+    let lines = posted[0].1["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["text"], "ERROR in app_shop");
+    assert_eq!(lines[0]["replica"], "ins_gone");
+    assert_eq!(posted[0].1["until"], Value::Null);
 }
 
 #[tokio::test]

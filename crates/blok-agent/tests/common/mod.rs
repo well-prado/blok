@@ -14,7 +14,8 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use blok_agent::control::{CertBundle, Control, LogLine};
-use blok_agent::edge::{Edge, GateSpec, UpstreamLoad};
+use blok_agent::edge::{Edge, GateSpec, HostTraffic, UpstreamLoad};
+use blok_agent::history::HistoryPage;
 use blok_agent::render::EdgeCert;
 use blok_agent::runtime::{ImageStream, Runtime, Stats};
 use blok_agent::saved::Seal;
@@ -200,6 +201,7 @@ pub struct FakeControl {
     pub env: Mutex<BTreeMap<String, BTreeMap<String, String>>>,
     pub env_fetches: Mutex<Vec<String>>,
     pub logs: Mutex<Vec<(String, Vec<LogLine>)>>,
+    pub pages: Mutex<Vec<(String, HistoryPage)>>,
     /// Why env and certificate requests fail now.
     pub failing: Mutex<Option<fn() -> AgentError>>,
 }
@@ -257,6 +259,11 @@ impl Control for FakeControl {
     async fn git_auth(&self, _build: &str) -> Result<String> {
         Ok("Authorization: Basic Zm9yLXRlc3Rz".into())
     }
+    async fn post_history(&self, id: &str, page: &HistoryPage) -> Result<()> {
+        let mut pages = self.pages.lock().unwrap();
+        pages.push((id.to_owned(), page.clone()));
+        Ok(())
+    }
     async fn post_logs(&self, id: &str, lines: &[LogLine]) -> Result<()> {
         self.logs
             .lock()
@@ -272,6 +279,7 @@ pub struct RecordingEdge {
     pub applied: Mutex<Vec<(Instant, EdgeConfig, Vec<EdgeCert>)>>,
     /// Set when the edge restarted and lost its config, until the next `apply`.
     pub restarted: std::sync::atomic::AtomicBool,
+    pub traffic: Mutex<Option<Vec<HostTraffic>>>,
 }
 
 impl RecordingEdge {
@@ -303,6 +311,9 @@ impl Edge for RecordingEdge {
             .unwrap()
             .push((Instant::now(), edge.clone(), certs.to_vec()));
         Ok(())
+    }
+    async fn host_traffic(&self) -> Option<Vec<HostTraffic>> {
+        self.traffic.lock().unwrap().clone()
     }
     async fn upstream_load(&self) -> HashMap<String, UpstreamLoad> {
         HashMap::new()

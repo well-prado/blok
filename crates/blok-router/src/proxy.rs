@@ -20,9 +20,9 @@ use crate::acme::{ACME_CHALLENGE_PATH, ChallengeStore};
 use crate::compress::{Accepts, compress};
 use crate::headers::{Forwarded, restore_upgrade, strip_hop_by_hop, upgrade_request};
 use crate::health::Health;
-use crate::load::{CountedBody, InFlight, Load, UpstreamLoad};
+use crate::load::{CountedBody, HostTraffic, InFlight, Load, UpstreamLoad};
 use crate::outbound::Outbound;
-use crate::table::{Route, RouteTable, Upstream};
+use crate::table::{Route, RouteTable, Upstream, normalize_host};
 
 /// Any error a proxied body can end with.
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -103,11 +103,13 @@ impl Proxy {
         let client = Client::builder(TokioExecutor::new())
             .pool_idle_timeout(config.idle_timeout)
             .build(connector);
+        let load = Load::default();
+        load.keep_routed(&table);
         let inner = Inner {
             routes: ArcSwap::from_pointee(table),
             client,
             health: Health::new(config.unhealthy_for),
-            load: Load::default(),
+            load,
             config,
             challenges: RwLock::new(None),
         };
@@ -171,6 +173,11 @@ impl Proxy {
         self.inner.load.snapshot()
     }
 
+    /// What was answered for each host of the table. Only hosts that were asked for are listed.
+    pub fn host_traffic(&self) -> Vec<HostTraffic> {
+        self.inner.load.traffic()
+    }
+
     /// Whether the redirecting listener sends `host` to `https` (an unknown host included).
     pub(crate) fn redirects(&self, host: &str) -> bool {
         self.inner
@@ -215,7 +222,12 @@ impl Proxy {
             return plain(StatusCode::PAYLOAD_TOO_LARGE, "request body too large");
         }
         let accepts = route.options().compress.then(|| Accepts::of(&req));
+        let asked = Instant::now();
         let response = self.answer(req, peer, scheme, &host, &route).await;
+        if let Some(host) = normalize_host(&host) {
+            let status = response.status();
+            self.inner.load.answered(&host, status, asked.elapsed());
+        }
         match accepts {
             Some(accepts) => compress(response, accepts).await,
             None => response,

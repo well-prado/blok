@@ -17,7 +17,7 @@ use blok_cloud_core::types::{
 use tokio::sync::{Mutex, watch};
 
 use crate::control::Control;
-use crate::edge::{Edge, GateSpec};
+use crate::edge::{Edge, GateSpec, HostTraffic};
 use crate::mesh::Mesh;
 use crate::render::EdgeCert;
 use crate::runtime::{Runtime, render_env_file};
@@ -644,6 +644,11 @@ impl Reconciler {
                 }
             })
             .collect()
+    }
+
+    /// What the edge answered for each host since it started.
+    pub async fn host_traffic(&self) -> Option<Vec<HostTraffic>> {
+        self.edge.host_traffic().await
     }
 
     /// CPU and memory reserved by the instances running now (the planner's `used*`).

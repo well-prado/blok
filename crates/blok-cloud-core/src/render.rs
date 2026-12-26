@@ -243,9 +243,10 @@ pub fn job_args(
 pub struct Sleeper<'a> {
     /// The OCI runtime that restores it.
     pub runtime: &'a str,
-    /// Where its output goes, which outlives its containers.
-    pub log: &'a str,
 }
+
+/// Starts the line of a unit ([`quadlet`]) that says where the instance's output goes.
+pub const LOG_ARGS: &str = "PodmanArgs=--log-driver=k8s-file";
 
 /// The hardware address of the instance on `port`: its own, locally administered.
 fn app_mac(port: u16) -> String {
@@ -262,6 +263,7 @@ fn app_mac(port: u16) -> String {
 /// `/tmp`, every capability dropped and no privilege gain; CPU and memory are capped by the config.
 /// A `VOLUME` of the image is in that memory too: Podman's default is a folder on the host's disk with
 /// no limit, which goes with the container all the same.
+/// Its output goes to the file `log`, which outlives its containers.
 /// After a reboot the mesh address may come up later than the unit, so it retries without a limit.
 ///
 /// One that may sleep runs under `sleeper`'s runtime and publishes no port: the edge's gate listens on
@@ -272,6 +274,7 @@ pub fn quadlet(
     spec: &InstanceSpec,
     bind: &str,
     env_file_path: &str,
+    log: &str,
     sleeper: Option<&Sleeper<'_>>,
 ) -> Result<String, RenderError> {
     let id = check("instance id", &spec.id, ident)?;
@@ -292,11 +295,9 @@ pub fn quadlet(
         Some(s) => (
             String::new(),
             format!(
-                "PodmanArgs=--runtime={} --mac-address={}\n\
-                 PodmanArgs=--log-driver=k8s-file --log-opt=max-size=10mb --log-opt=path={}\n",
+                "PodmanArgs=--runtime={} --mac-address={}\n",
                 check("instance runtime", s.runtime, path_or_ref)?,
                 app_mac(port),
-                check("instance log", s.log, path_or_ref)?,
             ),
             "on-failure",
         ),
@@ -309,6 +310,7 @@ pub fn quadlet(
          Environment=PORT={port}\nEnvironmentFile={env}\n\
          Label=blok.instance={id}\nLabel=blok.app={app}\nLabel=blok.release={release}\n\
          PodmanArgs=--cpus={cpu} --memory={mem}m --image-volume=tmpfs\n{runtime}\
+         {LOG_ARGS} --log-opt=max-size=20mb --log-opt=path={log}\n\
          ReadOnly=true\nTmpfs=/tmp\nDropCapability=ALL\nNoNewPrivileges=true\n\n\
          [Service]\nRestart={restart}\nRestartSec=2\nTimeoutStopSec={STOP_TIMEOUT_SECS}\n\n\
          [Install]\nWantedBy=multi-user.target\n",
@@ -319,6 +321,7 @@ pub fn quadlet(
         env = check("env file path", env_file_path, path_or_ref)?,
         cpu = spec.cpu,
         mem = spec.mem_mb,
+        log = check("instance log", log, path_or_ref)?,
     ))
 }
 
