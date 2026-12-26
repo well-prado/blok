@@ -11,6 +11,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Upgrade
+
+- Run `blokctl check` before you publish: a read inside a value that may be null now stops `check`, `dev` and `serve` (BLOK-466). Put
+  `{ "fail": "<code>", "if": "${step.value} == null" }` before it when the value must be there, with the code's status in the trigger's `errors`,
+  or give the step an `if` when it may be missing.
+
 ### Added
 
 - **A run can be stopped (BLOK-416).** `blokctl cancel <run id> --reason ".."`, the step `run/cancel@1` (by run id or key) and
@@ -32,6 +38,13 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   output where it was until its app's next deploy.
 - **The edge counts what it answered for each host (CLOUD-491).** `GET /load` has `hosts` with the requests, the 5xx answers and the time taken,
   and the agent sends them to the control plane by app and minute, for its alerts. Not with `--edge caddy`.
+
+### Changed
+
+- **`blokctl check` refuses a read inside a value that may be null (BLOK-466).** `${d.o.id}`, when a called workflow answers `{"o": null}` or a node's
+  contract says `o` is an object or null, passed the check and failed the run with `workflow_ref` on the day the value came null. An `if` that
+  proves the value is there makes the read fine, and so does a `fail` before it: past `{ "fail": "gone", "if": "${d.o} == null" }`, `${d.o}` is
+  there for every later entry and for the `result`.
 
 ### Fixed
 

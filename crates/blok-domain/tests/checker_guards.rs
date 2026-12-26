@@ -214,6 +214,90 @@ fn a_field_of_a_nullable_object_may_be_null() {
     assert_eq!(read(Some("${c.customer.id} != null")), Vec::<String>::new());
 }
 
+/// A field of a null fails the run, wherever a template reads it: in a node's answer and in a
+/// called workflow's, a text and the result included (BLOK-466). A condition reads it as null.
+#[test]
+fn a_template_may_not_read_a_field_of_what_may_be_null() {
+    let called: Workflow = serde_json::from_value(json!({
+        "name": "t1", "steps": [{ "name": "g", "node": "t/give@1" }],
+        "result": { "o": null, "c": "${g.id}" }
+    }))
+    .unwrap();
+    let with = |steps: Value, result: Value| {
+        let wf: Workflow =
+            serde_json::from_value(json!({ "name": "w", "steps": steps, "result": result }))
+                .unwrap();
+        let all = [
+            ("workflows/t1@1".to_owned(), called.clone()),
+            ("workflows/w@1".to_owned(), wf),
+        ];
+        let nodes =
+            ["t/give@1", "t/take@1", "t/nest@1"].map(|id| (id.to_owned(), node(id).unwrap()));
+        check_workflows(&all, &nodes.into()).0
+    };
+    let d = json!({ "name": "d", "node": "workflows/t1@1" });
+    let take = |id: &str| json!({ "name": "t", "node": "t/take@1", "inputs": { "id": id } });
+    for id in ["${d.o.id}", "by ${d.o.id}"] {
+        let found = with(json!([d, take(id)]), json!({}));
+        assert!(
+            found
+                .iter()
+                .any(|p| p.contains("reads \"id\" of ${d.o}, which may be null")),
+            "{found:?}"
+        );
+    }
+    let found = with(json!([d]), json!({ "by": "${d.o.id}" }));
+    assert_eq!(found.len(), 1, "{found:?}");
+
+    let nest = json!({ "name": "c", "node": "t/nest@1" });
+    let mut read = take("by ${c.customer.id}");
+    assert_eq!(with(json!([nest, read]), json!({})).len(), 1);
+    read["if"] = json!("${c.customer} != null");
+    assert_eq!(with(json!([nest, read]), json!({})), Vec::<String>::new());
+    read["inputs"]["id"] = json!("x");
+    read["if"] = json!("${c.customer.id} == \"a\"");
+    assert_eq!(with(json!([nest, read]), json!({})), Vec::<String>::new());
+}
+
+/// Past a `fail` with an `if`, that `if` did not hold (BLOK-466); one in a branch that goes on, or
+/// in a step's `onError`, rules out nothing after it.
+#[test]
+fn a_fail_proves_what_it_ruled_out() {
+    let nest = json!({ "name": "c", "node": "t/nest@1" });
+    let read =
+        json!({ "name": "t", "node": "t/take@1", "inputs": { "id": "by ${c.customer.id}" } });
+    let gone = json!({ "fail": "boom", "if": "${c.customer} == null" });
+    let stop = json!([{ "fail": "boom" }]);
+    let on = json!([give()]);
+    let branch =
+        |cond: &str, steps: &Value| json!({ "conditions": [{ "if": cond, "steps": steps }] });
+    for steps in [
+        json!([nest, gone, read]),
+        json!([nest, { "transaction": "tx", "steps": [gone] }, read]),
+        json!([nest, branch("${c.customer} == null", &stop), read]),
+    ] {
+        assert_eq!(problems(&steps), Vec::<String>::new(), "{steps}");
+    }
+    let mut caught = give();
+    caught["onError"] = json!([gone]);
+    for steps in [
+        json!([nest, read, gone]),
+        json!([nest, caught, read]),
+        json!([nest, branch("${c.customer} == null", &on), read]),
+        json!([nest, branch("${c.customer} != null", &json!([gone])), read]),
+        json!([nest, { "conditions": [
+            { "if": "${c.customer.id} == 'a'", "steps": on },
+            { "if": "${c.customer} == null", "steps": stop },
+        ] }, read]),
+    ] {
+        let found = problems(&steps);
+        assert!(
+            found.iter().any(|p| p.contains("may be null")),
+            "{steps}: {found:?}"
+        );
+    }
+}
+
 /// CORE-28: one branch runs, so two of them may name a step alike, and each reads its own.
 #[test]
 fn exclusive_branches_may_use_the_same_step_names() {
