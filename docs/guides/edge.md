@@ -69,7 +69,8 @@ On BLOK Cloud, or behind any load balancer that has the certificates, the edge n
 It listens on `serve`'s own `--host` and `--port` over plain HTTP, answers every host (a platform's
 health checks use the container's address), and the app moves to a free port on loopback. The
 `X-Forwarded-*` headers the proxy sent reach the app as they came, so make sure only that proxy can
-reach the port: `BLOK_ORIGIN_SECRET` still refuses a request without the secret. When something in between turns an
+reach the port: `BLOK_ORIGIN_SECRET` still refuses a request without the secret, and logs its method,
+path (never the query), user agent and address, up to 10 lines a minute. When something in between turns an
 encoded slash into a plain one (`/files/a%2Fb`, as Azure Container Apps does), the proxy that holds the secret can send
 the path as it came in `x-blok-path`: the app routes by it when the two differ in nothing but those slashes. `static`,
 `maxRequestBody`, `compress` and `drainTimeout` work as above; `domains`, `certs`, `acme` and the ports

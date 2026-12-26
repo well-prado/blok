@@ -11,6 +11,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **`serve` logs who was refused for not coming through the edge (BLOK-399).** With `BLOK_ORIGIN_SECRET` set, each `403 forbidden_origin`
+  writes a line with the method, the path without its query, the user agent and the address, up to 10 a minute; the next line counts the rest.
+
 ## [3.0.0-beta.38] — 2026-12-26
 
 A mail and a handler say why they failed, an app that watches its own alerts loses no requests, and a queue costs Postgres far less.
