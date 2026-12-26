@@ -635,6 +635,7 @@ mod tests {
         key: Option<&str>,
     ) -> TraceSpan {
         TraceSpan {
+            values: None,
             run_id: run_id.to_owned(),
             span: Span {
                 id: id.to_owned(),

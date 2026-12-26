@@ -161,7 +161,7 @@ wait %1 || true
   W3C `traceparent` joins the caller's trace, and `http/request@1` passes it on,
   so a call across services is one trace ([ADR 0038](../architecture/adr-0038-services-and-distributed-traces.md)).
 - **Studio** (`/__blok`, in `dev`; `serve --studio` to opt in): the runs with their
-  steps, inputs and outputs. Failed, slow (1 s or more) and durable runs, and those in a caller's trace, are always
+  steps and, where [`keepValues`](studio-api.md#what-the-app-keeps) says so, their inputs and outputs. Failed, slow (1 s or more) and durable runs, and those in a caller's trace, are always
   there. Of the plain ones each process keeps up to 200 a second, and up to 10 a second of one workflow, so a
   route polled all day does not fill the disk: `BLOK_TRACE_RUNS_PER_SECOND` changes the first number (a workflow
   gets a twentieth of it, or 10 when that is more), `all` keeps every run ([ADR 0059](../architecture/adr-0059-fast-runs-chosen-by-the-engine.md)). To count

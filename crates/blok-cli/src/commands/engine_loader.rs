@@ -12,9 +12,9 @@ use blok_domain::{
     Workflow, WorkflowShape,
 };
 use blok_engine::{
-    CallOptions, Clock, Engine, EngineBuilder, HostBinaryProbe, Logger, MemorySecretStore,
-    NodeContext, NodeHandler, RUN_LEASE_MS, RunJournal, RuntimeManager, RuntimePlugin, SecretStore,
-    SpanSink, SqlGateway, SystemClock, TraceStore, connection_key,
+    CallOptions, Clock, Engine, EngineBuilder, HostBinaryProbe, KeepValues, Logger,
+    MemorySecretStore, NodeContext, NodeHandler, RUN_LEASE_MS, RunJournal, RuntimeManager,
+    RuntimePlugin, SecretStore, SpanSink, SqlGateway, SystemClock, TraceStore, connection_key,
 };
 use blok_registry::{BlokLockfile, PackageKind, safe_rel_path, verify_sri};
 use blok_runtime_grpc::GrpcSidecarPlugin;
@@ -118,6 +118,11 @@ pub(crate) async fn build_project_engine(
     let mut builder = EngineBuilder::new().run_lease_ms(run_lease_ms(
         std::env::var("BLOK_RUN_LEASE_MS").ok().as_deref(),
     )?);
+    builder = builder.keep_values(keep_values(
+        std::env::var("BLOK_KEEP_VALUES").ok().as_deref(),
+        project.observability.keep_values,
+        workers.mode == Some("serve"),
+    )?);
     if let Some(j) = journal {
         let unsealed = workers.mode == Some("serve") && !crate::journal_key::is_set();
         builder = builder.journal(j).journal_unsealed(unsealed);
@@ -138,6 +143,31 @@ pub(crate) async fn build_project_engine(
         builder = builder.logger(log);
     }
     assemble_engine(project_dir, project, builder, secrets, workers, outbound).await
+}
+
+/// Which runs keep their steps' values: what `BLOK_KEEP_VALUES` says, then blok.json's
+/// `observability.keepValues`; else every run on the developer's machine and none in production,
+/// where they are customers' data.
+fn keep_values(
+    raw: Option<&str>,
+    set: Option<KeepValues>,
+    production: bool,
+) -> Result<KeepValues, BlokError> {
+    let default = if production {
+        KeepValues::None
+    } else {
+        KeepValues::All
+    };
+    match raw.map(str::trim) {
+        None | Some("") => Ok(set.unwrap_or(default)),
+        Some("all") => Ok(KeepValues::All),
+        Some("failures") => Ok(KeepValues::Failures),
+        Some("none") => Ok(KeepValues::None),
+        Some(raw) => Err(BlokError::invalid_input(
+            format!("BLOK_KEEP_VALUES must be all, failures or none, not \"{raw}\""),
+            "cli.serve",
+        )),
+    }
 }
 
 /// The lease a replica keeps on the durable runs it holds (`BLOK_RUN_LEASE_MS`, default 30 s,

@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::context::NodeContext;
+use crate::kept_values::StepValues;
 use crate::telling::{Measure, NodeLine};
 
 /// Core execution port implemented by every leaf node (Native Rust, N-API JS, `PyO3` Python, WASI, or gRPC).
@@ -623,6 +624,10 @@ pub trait RunJournal: Send + Sync {
     async fn redact_finished_input(&self, _run_id: &str, _input: &Value) -> Result<(), BlokError> {
         Ok(())
     }
+    /// The signals the run's waits took, by the wait's step key: which wait passed, and with what.
+    async fn taken_signals(&self, _run_id: &str) -> Result<Vec<(String, Signal)>, BlokError> {
+        Ok(Vec::new())
+    }
     /// What the run stored besides its input, for `redact_finished`.
     async fn stored_values(&self, _run_id: &str) -> Result<RunValues, BlokError> {
         Ok(RunValues::default())
@@ -1083,6 +1088,10 @@ pub struct TraceSpan {
     pub run_id: String,
     pub span: Span,
     pub recorded_at_ms: u64,
+    /// What the app keeps of the call's values (`keepValues`), its secrets already hidden. The
+    /// Studio API's v1 answers them; the span's own JSON does not carry them.
+    #[serde(skip)]
+    pub values: Option<Box<StepValues>>,
 }
 
 /// Upper bounds of the duration buckets, in milliseconds: fine below 100 ms for p99 of fast

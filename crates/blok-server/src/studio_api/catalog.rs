@@ -24,7 +24,7 @@ async fn studio_health(State(state): State<StudioState>) -> (StatusCode, Json<Va
         StatusCode::OK,
         Json(json!({
             "status": "ok",
-            "version": "3.0.0",
+            "version": env!("CARGO_PKG_VERSION"),
             "engine": "rust",
             "workflows": state.workflows.len(),
             "nodes": state.contracts.len(),

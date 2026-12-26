@@ -972,6 +972,14 @@
                 "blok"
               ]
             },
+            "keepValues": {
+              "description": "Which runs keep the input, output and error text of each step for Studio, as long as their trace: all (what blokctl dev does when absent), failures (the executions that failed) or none (what serve does when absent). Secrets are hidden first, by key and by value, and a value over 64 KiB is left out. BLOK_KEEP_VALUES wins.",
+              "enum": [
+                "all",
+                "failures",
+                "none"
+              ]
+            },
             "loggingBackend": {
               "description": "Where the logging module's lines go: stderr (the default) or blok (also kept and indexed in .blok/observability/logs, searched in Studio).",
               "enum": [
