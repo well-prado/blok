@@ -64,6 +64,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   one. What to do when the key is lost is in `docs/architecture/connection-stores.md`.
 - **The Studio's API for connections: `/__blok/api/v1/connections`.** Names, states, versions, who used each one, connect and disconnect. No
   answer holds a value.
+- **A workflow test serves its own outside service (BLOK-412).** `<wf>.test.json` takes the `"http"` answers a node's test has, on a loopback port while
+  the file runs, with `{{http}}` for its address. `blokctl test --faults` uses them too.
 
 ### Changed
 
@@ -71,9 +73,6 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   contract says `o` is an object or null, passed the check and failed the run with `workflow_ref` on the day the value came null. An `if` that
   proves the value is there makes the read fine, and so does a `fail` before it: past `{ "fail": "gone", "if": "${d.o} == null" }`, `${d.o}` is
   there for every later entry and for the `result`.
-
-- **A workflow test serves its own outside service (BLOK-412).** `<wf>.test.json` takes the `"http"` answers a node's test has, on a loopback port while
-  the file runs, with `{{http}}` for its address. `blokctl test --faults` uses them too.
 
 ### Fixed
 
