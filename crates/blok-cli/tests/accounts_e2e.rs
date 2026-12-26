@@ -50,6 +50,7 @@ async fn provider() -> Shared {
     shared.lock().unwrap().base = format!("http://{}", listener.local_addr().unwrap());
     let app = Router::new()
         .route("/token", post(token))
+        .route("/boxes", get(boxes))
         .route("/inbox", get(inbox))
         .with_state(Arc::clone(&shared));
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -94,6 +95,16 @@ async fn token(State(shared): State<Shared>, body: String) -> (StatusCode, Json<
         "access_token": access, "refresh_token": refresh, "expires_in": LIFE, "scope": "mail.read",
     });
     (StatusCode::OK, Json(answer))
+}
+
+/// The mailboxes the person may pick from.
+async fn boxes(headers: HeaderMap) -> Json<Value> {
+    let known = headers["authorization"]
+        .to_str()
+        .unwrap()
+        .starts_with("Bearer access-xyz-");
+    assert!(known);
+    Json(json!([{ "id": "b1", "name": "Sales" }, { "id": "b2", "name": "Help & <b>care</b>" }]))
 }
 
 async fn inbox(State(shared): State<Shared>, headers: HeaderMap) -> (StatusCode, Json<Value>) {
@@ -355,6 +366,22 @@ async fn come_back(redirect_uri: &str, state: &str) {
     assert!(page.contains("Conta mail conectada") && !page.contains("-xyz"));
 }
 
+/// The browser comes back, and the person picks the second mailbox on the page BLOK shows.
+async fn pick(redirect_uri: &str, state: &str) {
+    let get = |query: String| {
+        let sent = client().get(format!("{redirect_uri}?{query}")).send();
+        async move { sent.await.unwrap().text().await.unwrap() }
+    };
+    let page = get(format!("code=code-xyz&state={state}")).await;
+    assert!(page.contains("Help &amp; &lt;b&gt;care&lt;/b&gt;</button>"));
+    assert!(!page.contains("-xyz"), "{page}");
+    let (_, rest) = page.split_once("name=\"state\" value=\"").unwrap();
+    let (next, _) = rest.split_once('"').unwrap();
+    assert_ne!(next, state);
+    let page = get(format!("state={next}&choice=1")).await;
+    assert!(page.contains("Account mail connected"), "{page}");
+}
+
 /// Steps on both replicas at once, for longer than three tokens last; none may fail.
 async fn work_through_three_tokens(replicas: &[Server; 2], provider: &Shared) {
     let until = Instant::now() + Duration::from_secs(3 * LIFE);
@@ -587,6 +614,33 @@ fn catalog(dir: &Path, url: &str) -> String {
     catalog.display().to_string()
 }
 
+/// One of the two mailboxes the person may read; the Node gets its id with the token.
+fn choose_a_box(dir: &Path, url: &str) {
+    let path = dir.join("catalog/connectors/mail/connector.json");
+    let mut doc: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    doc["auth"]["fields"] = json!({ "accessToken": "access_token", "boxId": "chosen.id" });
+    doc["auth"]["choose"] = json!({ "url": format!("{url}/boxes"), "label": "name" });
+    std::fs::write(&path, doc.to_string()).unwrap();
+}
+
+fn add_client(dir: &Path) {
+    let (ok, out) = run(&mut blokctl(
+        dir,
+        &[
+            "connection",
+            "add",
+            "oauth-client",
+            "--name",
+            "mail-app",
+            "--field",
+            "clientId=app-1",
+            "--field",
+            "clientSecret=client-secret-xyz",
+        ],
+    ));
+    assert!(ok, "{out}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_terminal_connects_an_account_for_a_catalog_connector() {
     let provider = provider().await;
@@ -611,21 +665,8 @@ async fn the_terminal_connects_an_account_for_a_catalog_connector() {
         !ok && out.contains("connection add oauth-client --name mail-app"),
         "{out}"
     );
-    let (ok, out) = run(&mut blokctl(
-        &dir,
-        &[
-            "connection",
-            "add",
-            "oauth-client",
-            "--name",
-            "mail-app",
-            "--field",
-            "clientId=app-1",
-            "--field",
-            "clientSecret=client-secret-xyz",
-        ],
-    ));
-    assert!(ok, "{out}");
+    add_client(&dir);
+    choose_a_box(&dir, &url);
 
     let mut child = blokctl(&dir, &args)
         .stderr(Stdio::piped())
@@ -636,7 +677,7 @@ async fn the_terminal_connects_an_account_for_a_catalog_connector() {
     let sent = query_of(&address);
     assert_eq!(sent["scope"], "mail.read", "only what the app uses");
     assert!(sent["redirect_uri"].starts_with(&format!("http://localhost:{port}/")));
-    come_back(&sent["redirect_uri"], &sent["state"]).await;
+    pick(&sent["redirect_uri"], &sent["state"]).await;
     let out = child.wait_with_output().unwrap();
     let mut said = String::new();
     rest.read_to_string(&mut said).unwrap();
@@ -650,7 +691,10 @@ async fn the_terminal_connects_an_account_for_a_catalog_connector() {
     assert!(!status.contains("-xyz"), "{status}");
     let count = ["run", "workflows/mail/count@1", "--input", "{}"];
     let (ok, out) = run(&mut blokctl(&dir, &count));
-    assert!(ok && out.contains("\"unread\""), "{out}");
+    assert!(
+        ok && out.contains("\"unread\"") && out.contains("boxId"),
+        "{out}"
+    );
     let (ok, out) = run(&mut blokctl(&dir, &["connection", "disconnect", "mail"]));
     assert!(ok, "{out}");
     let (_, status) = run(&mut blokctl(&dir, &["connection", "status", "--json"]));

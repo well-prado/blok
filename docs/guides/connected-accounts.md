@@ -67,6 +67,46 @@ The connector fills this in. For a service the catalog does not have, write it b
 
 The other keys are in the [blok.json reference](../reference/blok-json.md).
 
+## A service with no refresh token
+
+Meta gives a token of about an hour, trades it for one of 60 days, and keeps each Facebook Page's token in a list. Three more keys say so:
+
+```json
+{
+  "connections": {
+    "accounts": {
+      "page": {
+        "client": "meta-app",
+        "authorizeUrl": "https://www.facebook.com/v27.0/dialog/oauth",
+        "tokenUrl": "https://graph.facebook.com/v27.0/oauth/access_token",
+        "scopes": ["pages_show_list", "pages_manage_posts"],
+        "scopeSeparator": ",",
+        "pkce": false,
+        "exchange": {
+          "url": "https://graph.facebook.com/v27.0/oauth/access_token",
+          "params": {
+            "grant_type": "fb_exchange_token",
+            "client_id": "{clientId}",
+            "client_secret": "{clientSecret}",
+            "fb_exchange_token": "{accessToken}"
+          }
+        },
+        "choose": { "url": "https://graph.facebook.com/v27.0/me/accounts?limit=100", "items": "data", "label": "name" },
+        "fields": { "accessToken": "chosen.access_token", "pageId": "chosen.id" }
+      }
+    }
+  }
+}
+```
+
+- `exchange` is asked once, right after the sign-in. The first token is not kept.
+- `choose` asks for a list with the token. When it has more than one item, BLOK shows the person a page with a button for each, and nothing
+  is connected until they pick. `fields` reads what they picked as `chosen.<path>`; an item without one of those fields is left out. It works
+  for any service that lists what a person may use, such as organizations. BLOK reads one page of the list, so ask for enough items.
+- `renew` has the same shape as `exchange` and renews a token with itself, as Instagram does. BLOK asks at half the token's life. A token
+  that ended cannot be renewed: an account nobody uses for that long, in an app without `serve --workers`, has to be connected again.
+- `values` gives fields that are the same for every token and are not secret, such as `{ "apiBase": "https://graph.instagram.com/v27.0" }`.
+
 ## An account with no person: an example you can run
 
 Many services let the app itself ask for a token, with `"grant": "client_credentials"`. Google's service accounts use

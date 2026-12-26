@@ -11,9 +11,10 @@
 pub(crate) mod config;
 pub(crate) mod from_catalog;
 mod provider;
+mod sign_in;
 mod store;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -30,6 +31,7 @@ use provider::{Fields, Grant, TokenClient, TokenError};
 use store::{AccountRows, Login, Outcome, Row, Tokens, Trouble, lost_race};
 
 use blok_server::oauth_callback::CALLBACK_PATH;
+use blok_server::studio_api::v1::connections::Choosing;
 
 use super::db::{DbStore, now_ms};
 use super::{Gates, epoch_of, seal::sha256_hex};
@@ -93,6 +95,8 @@ pub(crate) struct Returned {
     pub name: Option<String>,
     pub result: Result<(), String>,
     pub return_to: Option<String>,
+    /// What the person must still pick before it ends.
+    pub choose: Option<Choosing>,
 }
 
 fn setup(code: &str, message: String) -> BlokError {
@@ -149,13 +153,19 @@ fn random() -> Result<String, BlokError> {
     Ok(B64_URL.encode(bytes))
 }
 
-/// When a token is renewed: five minutes before its end, or a quarter of a shorter life.
-fn renew_at(row: &Row) -> i64 {
+/// When a token is renewed: five minutes before its end, or a quarter of a shorter life. One that
+/// renews itself is worth nothing once it ended, so it has half its life to be renewed in.
+fn renew_at(row: &Row, config: &AccountConfig) -> i64 {
     if row.expires_at_ms == 0 {
         return i64::MAX;
     }
     let life = row.expires_at_ms.saturating_sub(row.refreshed_at_ms).max(0);
-    row.expires_at_ms.saturating_sub(EARLY_MS.min(life / 4))
+    let early = if config.renew.is_some() {
+        life / 2
+    } else {
+        EARLY_MS.min(life / 4)
+    };
+    row.expires_at_ms.saturating_sub(early)
 }
 
 /// How long to wait after the `failures`th failure in a row.
@@ -241,9 +251,13 @@ impl Accounts {
     /// Whether `row`'s token must be renewed before a step takes it.
     fn is_due(row: &Row, config: &AccountConfig, now: i64) -> bool {
         let can = config.is_machine() || row.renewable;
-        let changed = row.settings != Self::settings(&row.name, config)
+        // A token that renews itself keeps what it was given: only a sign-in changes it.
+        let changed = config.renew.is_none()
+            && row.settings != Self::settings(&row.name, config)
             && row.refreshed_at_ms + SETTLE_MS < now;
-        row.state == "new" || now >= renew_at(row) || (can && (changed || row.refused_at_ms > 0))
+        row.state == "new"
+            || now >= renew_at(row, config)
+            || (can && (changed || row.refused_at_ms > 0))
     }
 
     /// The account's fields for a step, renewed when due.
@@ -264,6 +278,10 @@ impl Accounts {
                 fields.entry(key).or_insert(value);
             }
         }
+        let config = self.config(name)?;
+        for (key, value) in &config.values {
+            fields.entry(key.clone()).or_insert_with(|| value.clone());
+        }
         self.rows
             .db()
             .log_read(name, row.generation, reader, "account")
@@ -271,7 +289,7 @@ impl Accounts {
         if let Ok(mut cache) = self.cache.lock() {
             let entry = Cached {
                 fields: fields.clone(),
-                renew_at_ms: renew_at(&row),
+                renew_at_ms: renew_at(&row, config),
                 at: Instant::now(),
                 epoch,
             };
@@ -348,12 +366,18 @@ impl Accounts {
         let usable = row.state == "connected"
             && (row.expires_at_ms == 0 || now + LAST_MS < row.expires_at_ms);
         let as_it_is = || usable.then(|| (row.clone(), tokens.fields.clone()));
-        if !config.is_machine() && tokens.refresh.is_none() {
+        let ended = config.renew.is_some() && row.expires_at_ms > 0 && now >= row.expires_at_ms;
+        if !config.is_machine() && (tokens.refresh.is_none() || ended) {
             if usable {
                 return Ok(as_it_is());
             }
             let trouble = Trouble {
-                why: "its token ended and the provider gave none to renew it with".into(),
+                why: if ended {
+                    "its token ended before it was renewed"
+                } else {
+                    "its token ended and the provider gave none to renew it with"
+                }
+                .into(),
                 passes: false,
             };
             self.rows.trouble(row, &trouble, 0, true, now).await?;
@@ -407,9 +431,10 @@ impl Accounts {
             }
         })?;
         let asked = match &tokens.refresh {
-            Some(refresh) if !config.is_machine() => {
-                self.http.refresh(config, &client, refresh).await
-            }
+            Some(refresh) if !config.is_machine() => match &config.renew {
+                Some(trade) => self.http.trade(config, &client, trade, refresh).await,
+                None => self.http.refresh(config, &client, refresh).await,
+            },
             _ => self.http.machine(config, &client, now).await,
         };
         let (_, mut grant) = asked?;
@@ -515,6 +540,7 @@ impl Accounts {
             verifier: random()?,
             redirect_uri: format!("{}{CALLBACK_PATH}", origin.trim_end_matches('/')),
             return_to: return_to.filter(|path| own_path(path)).map(str::to_owned),
+            pending: None,
         };
         let state = random()?;
         let url = provider::authorize_url(
@@ -584,6 +610,7 @@ impl Accounts {
             name: None,
             result: Err("This sign-in ended or was used already. Start it again.".into()),
             return_to: None,
+            choose: None,
         };
         let Some(given) = query.get("state").filter(|s| s.len() <= 200) else {
             return Ok(stale());
@@ -592,46 +619,23 @@ impl Accounts {
         let Some((name, actor, login)) = self.rows.take_login(&ticket, now_ms()).await? else {
             return Ok(stale());
         };
-        let result = self.exchange(&name, &actor, &login, query).await;
-        self.rows.end_login(&ticket, &result).await?;
+        let ended = self.sign_in(&name, &actor, &ticket, &login, query).await;
+        let (result, choose) = match ended {
+            Ok(choose) => (Ok(()), choose),
+            Err(why) => (Err(why), None),
+        };
+        if choose.is_none() {
+            let began = login.pending.as_ref().map(|pending| &pending.ticket);
+            for ticket in began.into_iter().chain([&ticket]) {
+                self.rows.end_login(ticket, &result).await?;
+            }
+        }
         Ok(Returned {
             name: Some(name),
             result,
             return_to: login.return_to,
+            choose,
         })
-    }
-
-    async fn exchange(
-        &self,
-        name: &str,
-        actor: &str,
-        login: &Login,
-        query: &BTreeMap<String, String>,
-    ) -> Result<(), String> {
-        let config = self.config(name).map_err(|e| e.message)?;
-        if let Some(error) = query.get("error") {
-            let more = query.get("error_description").map_or("", String::as_str);
-            let said: String = format!("{error} {more}").chars().take(300).collect();
-            return Err(format!("The provider did not connect it: {}", said.trim()));
-        }
-        let code = query.get("code").ok_or("The provider sent no code back.")?;
-        let client = self.client(name, config).await.map_err(|e| e.message)?;
-        let (_, mut grant) = self
-            .http
-            .code(config, &client, code, &login.redirect_uri, &login.verifier)
-            .await
-            .map_err(|error| refused_sign_in(name, error).message)?;
-        for (field, path) in config.field_paths() {
-            let sent = path
-                .strip_prefix("callback.")
-                .and_then(|key| query.get(key));
-            if let Some(value) = sent {
-                grant.fields.insert(field, value.clone());
-            }
-        }
-        self.write(name, &grant, config, actor)
-            .await
-            .map_err(|e| e.message)
     }
 
     pub(crate) async fn outcome(&self, ticket: &str) -> Result<Outcome, BlokError> {
@@ -758,7 +762,7 @@ fn describe(name: &str, config: &AccountConfig, row: Option<&Row>, now: i64) -> 
         "state": state_of(row, config, now),
         "stateSinceAtMs": time(row.since_ms),
         "version": row.generation,
-        "fields": config.field_paths().keys().collect::<Vec<_>>(),
+        "fields": config.field_paths().keys().chain(config.values.keys()).collect::<BTreeSet<_>>(),
         "account": row.account,
         "connectedBy": row.connected_by,
         "expiresAtMs": time(row.expires_at_ms),
@@ -835,5 +839,7 @@ impl SecretStore for Accounts {
     }
 }
 
+#[cfg(test)]
+mod meta_tests;
 #[cfg(test)]
 mod tests;

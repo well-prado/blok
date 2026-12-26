@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::provider::{Fields, Grant};
+use super::sign_in::Pending;
 use crate::connection_store::db::{Chain, DbStore, audit_row, bad, expect_one, int, stmt, text};
 
 /// The tokens of an account, sealed in its row.
@@ -86,6 +87,9 @@ pub(crate) struct Login {
     pub redirect_uri: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub return_to: Option<String>,
+    /// The person is back, and picks one of these.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending: Option<Pending>,
 }
 
 /// How a sign-in ended: `None` while it is under way.
