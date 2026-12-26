@@ -68,6 +68,9 @@ Every handler language writes logs and metrics that carry their run, a misspelle
 
 - **`console.log` of an object prints the object.** A JavaScript handler's `console.log({ a: 1 })` used to write `[object Object]`. Under `serve` a
   line printed during a request is now JSON on stderr, with its text in `msg`; a log filter on the bare text must look there.
+- **A JSON object a handler prints is read by the host (BLOK-407).** The host writes where the line comes from, so a printed `runId`, `workflow`,
+  `step`, `env` or `host` comes out as `field.runId`, `field.workflow` and so on: look for the run in `run_id`. A value under a key that ends in
+  a name of `redact` is hidden there too (`"redact": ["sealed"]` hides `ledger_unsealed`): put such a name in a value instead.
 - **A misspelled key in a workflow is refused (BLOK-413).** `ratelimit` for `rateLimit`, `retires` or `onErorr` used to load as if they were
   not there, so a route went out with no limit and `blokctl check` said nothing. Now `check`, `dev` and `serve` stop with
   `unknown_workflow_key`, where the key is and the name it was likely meant to have. JSON, TypeScript and Rust workflows alike; runs already
