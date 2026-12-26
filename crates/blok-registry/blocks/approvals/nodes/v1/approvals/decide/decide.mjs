@@ -1,23 +1,25 @@
 // Official @blok/approvals, answering (adapter: {{ADAPTER}}).
 // Finds who answers, checks the answer against the question, and settles it with one UPDATE that
 // only an open question takes: of two answers at once, one wins and the other is told who did.
-import { approval, event, fail, sha256 } from "../lib/lib.mjs";
+import { approval, event, fail, known, sha256 } from "../lib/lib.mjs";
 
-const COLUMN = { slack: "slack", telegram: "telegram", whatsapp: "whatsapp" };
+const BUTTONS = ["slack", "telegram", "whatsapp"];
 const DONE = ["approved", "refused", "answered"];
 
 /** The approver's row, whatever round they were asked in. */
 async function person(input, row, ctx) {
   const ways = [input.token, input.address, input.subject].filter((way) => way != null && way !== "");
   if (ways.length !== 1) fail("invalid_input", "Give one of token, address and subject.");
-  const find = async (where, value) => {
-    const { rows } = await ctx.sql(
-      `SELECT * FROM blok_approval_approvers WHERE approval_id = $1 AND ${where} = $2 ORDER BY round DESC`, [row.id, value]);
-    return rows.find((r) => Number(r.round) === Number(row.round)) ?? rows[0] ?? null;
+  const { rows } = await ctx.sql(
+    "SELECT * FROM blok_approval_approvers WHERE approval_id = $1 ORDER BY round DESC", [row.id]);
+  const find = (is) => {
+    const found = rows.filter(is);
+    return found.find((r) => Number(r.round) === Number(row.round)) ?? found[0] ?? null;
   };
-  if (input.token) return (await find("token_hash", sha256(input.token))) ?? fail("invalid_link", "This link is not valid.");
-  if (input.address && !COLUMN[input.via]) fail("invalid_input", "address goes with via: slack, telegram or whatsapp.");
-  const found = input.address ? await find(COLUMN[input.via], input.address) : await find("approver_id", input.subject);
+  if (input.token) return find((r) => r.token_hash === sha256(input.token)) ?? fail("invalid_link", "This link is not valid.");
+  if (input.address && !BUTTONS.includes(input.via)) fail("invalid_input", "address goes with via: slack, telegram or whatsapp.");
+  const pressed = known(input.via, input.address);
+  const found = find((r) => (input.address ? known(input.via, r[input.via]) === pressed : r.approver_id === input.subject));
   if (found && Number(found.round) <= Number(row.round)) return found;
   const who = input.subject ?? input.address;
   await ctx.sql([event(ctx, row.id, "denied", { who, via: input.via ?? "app" })]);
@@ -106,6 +108,6 @@ export default async function execute(input, ctx) {
   }
   return {
     id: row.id, run: row.run_id, event: `approval:${row.id}`, outcome: given.status, replayed,
-    title: row.title, by: { id: who.approver_id, name: who.name },
+    title: row.title, by: { id: who.approver_id, name: who.name ?? who.approver_id },
   };
 }

@@ -113,10 +113,8 @@
             "type": "string"
           },
           "name": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": "string",
+            "description": "Their id when they have no name."
           }
         },
         "required": [

@@ -6,7 +6,8 @@ use std::time::Duration;
 use blok_engine::{SqlGateway, SqlStatement};
 use blok_store_memory::conformance::{
     assert_all_store_traits_conformance, assert_durable_crash_replay_wait_and_undo,
-    assert_runs_can_be_cancelled, assert_runs_have_a_timeout,
+    assert_failed_runs_start_the_workflows_that_hear, assert_runs_can_be_cancelled,
+    assert_runs_have_a_timeout,
 };
 use blok_store_sql::SqlStore;
 use serde_json::{Value, json};
@@ -271,5 +272,41 @@ async fn postgres_stops_a_run_when_asked_when_dsn_configured() {
     let url = format!("{dsn}{sep}options=-c%20search_path%3D{schema}");
     assert_runs_can_be_cancelled(|| async { SqlStore::connect(&url).await.unwrap() }).await;
     assert_runs_have_a_timeout(|| async { SqlStore::connect(&url).await.unwrap() }).await;
+    admin.run(&[drop]).await.unwrap();
+}
+
+#[tokio::test]
+async fn sqlite_tells_of_failed_runs() {
+    let path =
+        std::env::temp_dir().join(format!("blok-sql-failures-{}.sqlite", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let url = format!("sqlite://{}?mode=rwc", path.display());
+    assert_failed_runs_start_the_workflows_that_hear(|| async {
+        SqlStore::connect(&url).await.unwrap()
+    })
+    .await;
+    let _ = std::fs::remove_file(&path);
+}
+
+/// In a schema of its own: the suite claims whatever run is due, other tests' included.
+#[tokio::test]
+async fn postgres_tells_of_failed_runs_when_dsn_configured() {
+    let Ok(dsn) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let schema = format!("blok_failures_{}", std::process::id());
+    let admin = SqlStore::connect(&dsn).await.unwrap();
+    let drop = st(
+        &format!("DROP SCHEMA IF EXISTS {schema} CASCADE"),
+        json!([]),
+    );
+    let create = st(&format!("CREATE SCHEMA {schema}"), json!([]));
+    admin.run(&[drop.clone(), create]).await.unwrap();
+    let sep = if dsn.contains('?') { '&' } else { '?' };
+    let url = format!("{dsn}{sep}options=-c%20search_path%3D{schema}");
+    assert_failed_runs_start_the_workflows_that_hear(|| async {
+        SqlStore::connect(&url).await.unwrap()
+    })
+    .await;
     admin.run(&[drop]).await.unwrap();
 }
