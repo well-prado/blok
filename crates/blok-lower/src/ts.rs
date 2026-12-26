@@ -18,6 +18,7 @@ use oxc_span::{GetSpan, SourceType, Span};
 use serde_json::{Map, Number, Value, json};
 
 use crate::Workflow;
+use crate::lines::{self, Lines};
 use crate::lower::{COMPARES, RESERVED};
 
 const ACTIONS: &str =
@@ -32,6 +33,10 @@ type Lowered<T> = Result<T, Refusal>;
 
 /// A binding's name and where it is written.
 type Name<'n> = (&'n str, Span);
+
+fn place(entry: &mut Value, span: Span) {
+    lines::note(entry, span.start, span.end);
+}
 
 fn refuse<T>(span: Span, message: impl Into<String>) -> Lowered<T> {
     Err(Refusal {
@@ -89,7 +94,25 @@ pub fn typescript(
         Some(Ok(call)) => lower_workflow(call, name, ids),
         Some(Err(refusal)) => Err(refusal),
     };
-    lowered.map(Some).map_err(|r| at(r.at as usize, &r.message))
+    lowered
+        .map(|mut workflow| {
+            workflow.lines = in_lines(workflow.lines, source);
+            Some(workflow)
+        })
+        .map_err(|r| at(r.at as usize, &r.message))
+}
+
+/// The parser knows offsets; a person reads lines.
+fn in_lines(offsets: Lines, source: &str) -> Lines {
+    let breaks: Vec<usize> = source.match_indices('\n').map(|(at, _)| at).collect();
+    let line = |offset: u32| {
+        let before = breaks.partition_point(|at| *at < offset as usize);
+        u32::try_from(before + 1).unwrap_or(u32::MAX)
+    };
+    offsets
+        .into_iter()
+        .map(|(at, (first, last))| (at, (line(first), line(last))))
+        .collect()
 }
 
 fn line_column(source: &str, offset: usize) -> String {
@@ -145,7 +168,8 @@ fn lower_workflow(
         ids,
     };
     lower.params(&arrow.params)?;
-    let (steps, result) = lower.stmts(&arrow.body.statements, true)?;
+    let (mut steps, result) = lower.stmts(&arrow.body.statements, true)?;
+    let lines = lines::take(&mut steps);
     let (id, title, trigger) = match options {
         Some(options) => workflow_options(options)?,
         None => (None, None, Map::new()),
@@ -162,6 +186,7 @@ fn lower_workflow(
         fn_name: name.to_owned(),
         ir,
         nodes: Vec::new(),
+        lines,
     })
 }
 
@@ -475,6 +500,9 @@ impl Lower<'_> {
                     return refuse(other.span(), "a workflow runs steps; move this into a node");
                 }
             }
+            if let Some(entry) = out.last_mut() {
+                place(entry, stmt.span());
+            }
         }
         Ok((out, None))
     }
@@ -705,7 +733,8 @@ impl Lower<'_> {
                 return refuse(element.span(), usage);
             };
             let name = names.and_then(|names| names.get(index).copied().flatten());
-            let branch = self.action(expr, name)?;
+            let mut branch = self.action(expr, name)?;
+            place(&mut branch, expr.span());
             if branch.get("node").is_none() {
                 return refuse(expr.span(), "`Promise.all` runs steps");
             }
@@ -1190,6 +1219,56 @@ mod tests {
             lower_ts("export interface Body { sku: string }")?,
             Value::Null
         );
+        Ok(())
+    }
+
+    /// The code from an entry's first line to its last names what the entry does, in both languages.
+    #[test]
+    fn every_entry_knows_the_lines_it_is_written_on() -> Result<(), String> {
+        fn entries(value: &Value, at: &str, out: &mut Vec<(String, String)>) {
+            match value {
+                Value::Object(map) => {
+                    let says = ["node", "name", "fail"];
+                    let says = says.iter().find_map(|key| map.get(*key)?.as_str());
+                    if at.ends_with(|c: char| c.is_ascii_digit()) && !map.contains_key("if") {
+                        out.push((at.to_owned(), says.unwrap_or_default().to_owned()));
+                    }
+                    for (key, inner) in map.iter().filter(|(key, _)| *key != "inputs") {
+                        entries(inner, &format!("{at}/{key}"), out);
+                    }
+                }
+                Value::Array(items) => {
+                    for (index, inner) in items.iter().enumerate() {
+                        entries(inner, &format!("{at}/{index}"), out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let rust = crate::file(RUST).map_err(|e| e.to_string())?.remove(0);
+        let ts = typescript(TS, "checkout", &|path| ids(path))?.ok_or("no workflow")?;
+        for (workflow, source) in [(&rust, RUST), (&ts, TS)] {
+            let mut found = Vec::new();
+            entries(&workflow.ir["steps"], "/steps", &mut found);
+            found.retain(|(at, _)| {
+                workflow
+                    .ir
+                    .pointer(at)
+                    .is_some_and(|e| e.get("else").is_none())
+            });
+            assert_eq!(found.len(), workflow.lines.len(), "{:?}", workflow.lines);
+            assert!(!workflow.ir.to_string().contains("@lines"));
+            for (at, name) in found {
+                let (first, last) = workflow.lines[&at];
+                let lines = source.lines().skip(first as usize - 1);
+                let code: Vec<&str> = lines.take((last - first + 1) as usize).collect();
+                let plain = |text: &str| text.to_lowercase().replace(['_', '-'], "");
+                let (code, name) = (plain(&code.join("\n")), plain(&name));
+                let name = name.split('@').next().unwrap_or_default();
+                let name = name.rsplit(['/', ':']).next().unwrap_or_default();
+                assert!(code.contains(name), "{at} {first}..{last}: {code}");
+            }
+        }
         Ok(())
     }
 
