@@ -9,7 +9,12 @@
 //! `http_busy` or `http_unreachable` did nothing, so the retry sends (BLOK-259). With
 //! `idempotencyHeader` the step's key goes in that header, so the receiver drops a repeat.
 //! Secrets go in the optional connection `auth`, whose fields are sent as headers; never in
-//! `headers`, which the run's journal keeps.
+//! `headers`, which the run's journal keeps. A service that takes its key in the address gets it
+//! with `"queryAuth": ["key"]`: those fields go in the query instead, and what the service answers
+//! has them hidden (BLOK-484).
+//!
+//! `file` sends a file as the body, `form` a form with files, and `"answerAs": "file"` keeps the
+//! answer as one, whatever its bytes are (BLOK-483; `request_parts`).
 //!
 //! A step that calls an address somebody else gave may say `"redirect": "error"` (a redirect then
 //! fails with `http_refused`) and `maxBytes` (a longer answer fails with `http_too_large`).
@@ -29,6 +34,7 @@ use serde_json::{Map, Value, json};
 use super::SystemDeps;
 use crate::context::NodeContext;
 use crate::ports::{HttpCall, HttpClient, HttpFault, HttpReply, NodeHandler};
+use crate::request_parts::{self, BadBody, Body, Hidden, MAX_FILE_BYTES};
 
 pub const ID: &str = "http/request@1";
 pub const CODE_REFUSED: &str = "http_refused";
@@ -36,14 +42,17 @@ pub const CODE_BUSY: &str = "http_busy";
 pub const CODE_UNREACHABLE: &str = "http_unreachable";
 pub const CODE_LOST: &str = "http_lost";
 pub const CODE_TOO_LARGE: &str = "http_too_large";
-/// The connection whose fields are sent as headers.
+/// The connection whose fields are sent as headers, or in the query (`queryAuth`).
 const AUTH: &str = "auth";
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 
-pub fn contract() -> NodeContract {
+fn input_shape() -> JsonSchema {
     let s = JsonSchema::kind;
-    let mut redirect = s("string").with_default(json!("follow"));
-    redirect.enum_values = Some(vec![json!("follow"), json!("error")]);
+    let one_of = |values: [&str; 2]| {
+        let mut shape = s("string").with_default(json!(values[0]));
+        shape.enum_values = Some(values.map(Value::from).to_vec());
+        shape
+    };
     let mut max_bytes = s("integer");
     max_bytes.minimum = Some(1.0);
     let input = BTreeMap::from([
@@ -53,12 +62,33 @@ pub fn contract() -> NodeContract {
         ("path".to_owned(), s("string")),
         ("headers".to_owned(), s("object")),
         ("query".to_owned(), s("object")),
+        (
+            "queryAuth".to_owned(),
+            JsonSchema::array(s("string")).with_description("Fields of the auth connection sent in the query instead of as headers, for a service that takes its key in the address."),
+        ),
         ("body".to_owned(), JsonSchema::any()),
+        (
+            "file".to_owned(),
+            s("object").with_description("A file sent as the whole body: { contentBase64, contentType?, filename? }, or one a route received in a form. Up to 10 MB."),
+        ),
+        (
+            "form".to_owned(),
+            s("object").with_description("The fields of a multipart form: a file as in file, anything else as text; a list repeats its field. Up to 10 MB in all."),
+        ),
+        (
+            "answerAs".to_owned(),
+            one_of(["text", "file"]).with_description("file: the body of a 2xx is { contentBase64, contentType, size, filename? }, up to maxBytes (10 MB without it)."),
+        ),
         ("timeoutMs".to_owned(), s("integer")),
-        ("redirect".to_owned(), redirect),
+        ("redirect".to_owned(), one_of(["follow", "error"])),
         ("maxBytes".to_owned(), max_bytes),
         ("idempotencyHeader".to_owned(), s("string")),
     ]);
+    JsonSchema::object(input, Vec::new()).closed()
+}
+
+pub fn contract() -> NodeContract {
+    let s = JsonSchema::kind;
     let output = BTreeMap::from([
         ("status".to_owned(), s("integer")),
         ("headers".to_owned(), s("object")),
@@ -67,7 +97,7 @@ pub fn contract() -> NodeContract {
     let required = output.keys().cloned().collect();
     let mut contract = NodeContract::new(
         ID,
-        JsonSchema::object(input, Vec::new()).closed(),
+        input_shape(),
         JsonSchema::object(output, required).closed(),
     );
     contract.effects = vec!["network".to_owned()];
@@ -80,8 +110,8 @@ pub fn contract() -> NodeContract {
     ]
     .map(str::to_owned)
     .to_vec();
-    contract.error_inputs =
-        BTreeMap::from([(CODE_TOO_LARGE.to_owned(), vec!["maxBytes".to_owned()])]);
+    let sized = ["maxBytes", "answerAs", "file", "form"].map(str::to_owned);
+    contract.error_inputs = BTreeMap::from([(CODE_TOO_LARGE.to_owned(), sized.to_vec())]);
     contract.nothing_done = vec![CODE_BUSY.to_owned(), CODE_UNREACHABLE.to_owned()];
     let auth = ConnectionRequirement {
         provider: "http".to_owned(),
@@ -156,7 +186,8 @@ impl NodeHandler for RequestNode {
 
     async fn run(&self, input: Value, ctx: &NodeContext) -> Result<Value, BlokError> {
         let url = target_url(&input, &self.services)?;
-        let call = build_call(&input, url, ctx);
+        let call = build_call(&input, url.clone(), ctx)?;
+        let hidden = Hidden::new(&call.secret_query);
         let keyed = input.get("idempotencyHeader").is_some_and(Value::is_string);
         let repeatable =
             keyed || ["GET", "HEAD", "OPTIONS", "PUT", "DELETE"].contains(&&*call.method);
@@ -165,39 +196,74 @@ impl NodeHandler for RequestNode {
             return Err(fail(CODE_LOST, why, false));
         }
         match self.client.send(call).await {
-            Ok(reply) => answer(&reply, repeatable),
+            Ok(reply) => {
+                let file = as_file(&input).then_some(url.as_str());
+                answer(&reply, repeatable, &hidden, file)
+            }
             Err(HttpFault::NotSent(why)) => Err(fail(CODE_UNREACHABLE, &why, true)),
             Err(HttpFault::Lost(why)) => Err(fail(CODE_LOST, &why, repeatable)),
             Err(HttpFault::Refused(why)) => Err(fail(CODE_UNREACHABLE, &why, false)),
             Err(HttpFault::TooLarge(max)) => {
-                let why = format!("The answer is over the step's maxBytes ({max}).");
+                let why = format!("The answer is over the {max} bytes the step takes (maxBytes).");
                 Err(fail(CODE_TOO_LARGE, &why, false))
             }
         }
     }
 }
 
-fn build_call(input: &Value, url: String, ctx: &NodeContext) -> HttpCall {
-    let pairs = |key: &str| -> Vec<(String, String)> {
-        input
-            .get(key)
-            .and_then(Value::as_object)
-            .map_or_else(Vec::new, |map| {
-                map.iter()
-                    .filter(|(_, v)| !v.is_null())
-                    .map(|(k, v)| {
-                        (
-                            k.clone(),
-                            v.as_str().map_or_else(|| v.to_string(), str::to_owned),
-                        )
-                    })
-                    .collect()
-            })
-    };
-    let mut headers = pairs("headers");
-    if let Some(fields) = ctx.connections.get(AUTH) {
-        headers.extend(fields.iter().map(|(k, v)| (k.clone(), v.clone())));
+/// Whether the step keeps a 2xx answer as a file.
+fn as_file(input: &Value) -> bool {
+    input.get("answerAs").and_then(Value::as_str) == Some("file")
+}
+
+/// The body to send; one that cannot be made fails before anything leaves.
+fn body_of(input: &Value) -> Result<Option<Body>, BlokError> {
+    request_parts::body(input).map_err(|bad| match bad {
+        BadBody::TooLarge => {
+            let why = format!("The files to send are over {MAX_FILE_BYTES} bytes.");
+            fail(CODE_TOO_LARGE, &why, false)
+        }
+        BadBody::Wrong(why) => fail(CODE_UNREACHABLE, &why, false),
+    })
+}
+
+type Pairs = Vec<(String, String)>;
+
+/// The fields of the `auth` connection: those `queryAuth` names, for the query, and the rest, for
+/// the headers. A name the connection does not have fails: the service would answer as if the
+/// key were wrong.
+fn credentials(input: &Value, ctx: &NodeContext) -> Result<(Pairs, Pairs), BlokError> {
+    let mut headers = ctx.connections.get(AUTH).cloned().unwrap_or_default();
+    let mut query = Vec::new();
+    let named = input.get("queryAuth").and_then(Value::as_array);
+    for name in named.into_iter().flatten().filter_map(Value::as_str) {
+        let Some(value) = headers.remove(name) else {
+            let why = format!("queryAuth names \"{name}\", which the auth connection does not have.");
+            return Err(fail(CODE_UNREACHABLE, &why, false));
+        };
+        query.push((name.to_owned(), value));
     }
+    Ok((query, headers.into_iter().collect()))
+}
+
+/// An object input as pairs of text, its nulls left out.
+fn pairs(input: &Value, key: &str) -> Pairs {
+    let map = input.get(key).and_then(Value::as_object);
+    map.into_iter()
+        .flatten()
+        .filter(|(_, v)| !v.is_null())
+        .map(|(k, v)| {
+            let text = v.as_str().map_or_else(|| v.to_string(), str::to_owned);
+            (k.clone(), text)
+        })
+        .collect()
+}
+
+fn build_call(input: &Value, url: String, ctx: &NodeContext) -> Result<HttpCall, BlokError> {
+    let (secret_query, secret_headers) = credentials(input, ctx)?;
+    let mut headers = pairs(input, "headers");
+    let secret_names = secret_headers.iter().map(|(k, _)| k.clone()).collect();
+    headers.extend(secret_headers);
     // `ctx.stepKey` as handlers see it (`<runId>:<step path>`): the step path alone is the same
     // in every run, so a receiver would take each run's charge for a repeat of the first one.
     if let (Some(name), Some(key)) = (
@@ -206,46 +272,45 @@ fn build_call(input: &Value, url: String, ctx: &NodeContext) -> HttpCall {
     ) {
         headers.push((name.to_owned(), key));
     }
+    let has = |headers: &Pairs, name: &str| headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(name));
     if let Some(parent) = &ctx.traceparent
-        && !headers
-            .iter()
-            .any(|(k, _)| k.eq_ignore_ascii_case("traceparent"))
+        && !has(&headers, "traceparent")
     {
         headers.push(("traceparent".to_owned(), parent.clone()));
     }
-    let body = match input.get("body") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(text)) => Some((text.clone().into_bytes(), "text/plain; charset=utf-8")),
-        Some(value) => Some((value.to_string().into_bytes(), "application/json")),
-    };
-    if let Some((_, kind)) = body
-        && !headers
-            .iter()
-            .any(|(k, _)| k.eq_ignore_ascii_case("content-type"))
-    {
-        headers.push(("content-type".to_owned(), kind.to_owned()));
+    let body = body_of(input)?;
+    if let Some(body) = &body {
+        if body.own_kind {
+            headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-type"));
+        }
+        if !has(&headers, "content-type") {
+            headers.push(("content-type".to_owned(), body.kind.clone()));
+        }
     }
-    HttpCall {
-        method: input
-            .get("method")
-            .and_then(Value::as_str)
-            .unwrap_or("GET")
-            .to_ascii_uppercase(),
+    let text = |key: &str| input.get(key).and_then(Value::as_str);
+    let number = |key: &str| input.get(key).and_then(Value::as_u64);
+    Ok(HttpCall {
+        method: text("method").unwrap_or("GET").to_ascii_uppercase(),
         url,
-        query: pairs("query"),
+        query: pairs(input, "query"),
+        secret_query,
         headers,
-        body: body.map(|(bytes, _)| bytes),
-        timeout_ms: input
-            .get("timeoutMs")
-            .and_then(Value::as_u64)
-            .unwrap_or(DEFAULT_TIMEOUT_MS),
-        keep_redirect: input.get("redirect").and_then(Value::as_str) == Some("error"),
-        max_bytes: input.get("maxBytes").and_then(Value::as_u64),
-    }
+        secret_headers: secret_names,
+        body: body.map(|body| body.bytes),
+        timeout_ms: number("timeoutMs").unwrap_or(DEFAULT_TIMEOUT_MS),
+        keep_redirect: text("redirect") == Some("error"),
+        max_bytes: number("maxBytes").or_else(|| as_file(input).then_some(MAX_FILE_BYTES as u64)),
+    })
 }
 
-/// A 2xx is the step's output; any other status is the failure it names.
-fn answer(reply: &HttpReply, repeatable: bool) -> Result<Value, BlokError> {
+/// A 2xx is the step's output, its body a file when the step asked `file_from` that address for
+/// one; any other status is the failure it names.
+fn answer(
+    reply: &HttpReply,
+    repeatable: bool,
+    hidden: &Hidden,
+    file_from: Option<&str>,
+) -> Result<Value, BlokError> {
     let mut headers = Map::new();
     for (name, value) in &reply.headers {
         let joined = match headers.get(name).and_then(Value::as_str) {
@@ -254,17 +319,25 @@ fn answer(reply: &HttpReply, repeatable: bool) -> Result<Value, BlokError> {
         };
         headers.insert(name.clone(), Value::String(joined));
     }
+    for value in headers.values_mut() {
+        hidden.value(value);
+    }
+    let status = reply.status;
+    if let (Some(url), 200..=299) = (file_from, status) {
+        let file = request_parts::answer_file(&reply.body, &headers, url);
+        return Ok(json!({ "status": status, "headers": headers, "body": file }));
+    }
     let json = headers
         .get("content-type")
         .and_then(Value::as_str)
         .is_some_and(|t| t.contains("json"));
-    let body = match serde_json::from_slice(&reply.body) {
+    let mut body = match serde_json::from_slice(&reply.body) {
         _ if reply.body.is_empty() => Value::Null,
         Ok(parsed) if json => parsed,
-        // shortcut: a binary body comes back as lossy text; return base64 when a flow needs bytes.
+        // Bytes that are not text are lost here: a step that wants them says answerAs file.
         _ => Value::String(String::from_utf8_lossy(&reply.body).into_owned()),
     };
-    let status = reply.status;
+    hidden.value(&mut body);
     let details = json!({ "status": status, "body": body });
     match status {
         200..=299 => Ok(json!({ "status": status, "headers": headers, "body": body })),
@@ -521,6 +594,30 @@ mod tests {
             .filter(|(k, _)| k.eq_ignore_ascii_case("traceparent"))
             .collect();
         assert_eq!(sent.len(), 1, "the flow's own traceparent wins");
+    }
+
+    #[tokio::test]
+    async fn a_file_answer_has_a_limit_of_its_own_and_a_refusal_stays_readable() {
+        let get = json!({ "url": "https://x.test/a.pdf", "answerAs": "file" });
+        let (out, calls) = run(reply(200, "application/pdf", "%PDF"), get.clone(), 1).await;
+        assert_eq!(calls[0].max_bytes, Some(MAX_FILE_BYTES as u64));
+        assert_eq!(
+            out.map(|o| o["body"].clone()),
+            Ok(json!({ "contentBase64": "JVBERg==", "contentType": "application/pdf", "size": 4,
+                "filename": "a.pdf" }))
+        );
+        let mut small = get.clone();
+        small["maxBytes"] = json!(9);
+        let (out, calls) = run(Err(HttpFault::TooLarge(9)), small, 1).await;
+        let code = out.map_err(|e| (e.code, e.retryable));
+        assert_eq!(code, Err((CODE_TOO_LARGE.to_owned(), false)));
+        assert_eq!(calls[0].max_bytes, Some(9));
+        let (out, _) = run(reply(404, "application/json", r#"{"why":"gone"}"#), get, 1).await;
+        let details = out.unwrap_err().extra.unwrap().details.unwrap();
+        assert_eq!(details["body"], json!({ "why": "gone" }));
+        let wrong = json!({ "method": "POST", "url": "https://x.test", "file": { "contentBase64": "%" } });
+        let (out, calls) = run(reply(200, "text/plain", ""), wrong, 1).await;
+        assert_eq!((out.is_err(), calls.len()), (true, 0), "nothing leaves");
     }
 
     #[tokio::test]

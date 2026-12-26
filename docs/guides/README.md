@@ -39,6 +39,7 @@ the others can be read in any order.
 | [Socket.IO clients](socketio.md) | `realtime.socketio`: a node lets a Socket.IO client in, others answer its events, channels reach it as events. |
 | [Long and binary bodies](streaming.md) | `lines` on an http trigger: an NDJSON body of any length, taken while it arrives; `${request.rawBase64}`. |
 | [Requests that talk both ways](two-way-requests.md) | `frames` on an http trigger: a client that keeps its request open and waits for the answer to each message. |
+| [Calling an outside service](outside-services.md) | `http/request@1`: a key in a header or in the address, downloading a file, sending files and forms. |
 | [Connected accounts](connected-accounts.md) | Gmail, Outlook, HubSpot and others by OAuth: sign in once, BLOK renews the token. |
 | [A connection for each customer](customer-connections.md) | `sealed`: customers connect their own Slack, Stripe or Google, and each call gets the right token. |
 | [Edge](edge.md) | HTTPS in front of your apps: `blok.json` `"edge"`, `blokctl edge`, certificates, ACME, upgrades without downtime. |

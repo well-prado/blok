@@ -1574,7 +1574,13 @@ pub struct HttpCall {
     pub method: String,
     pub url: String,
     pub query: Vec<(String, String)>,
+    /// Keys of the step's connection, sent in the query too, in place of a pair of the same name.
+    /// No fault may show them.
+    pub secret_query: Vec<(String, String)>,
     pub headers: Vec<(String, String)>,
+    /// Names of the headers that came from the step's connection: a redirect to another host does
+    /// not take them along.
+    pub secret_headers: Vec<String>,
     pub body: Option<Vec<u8>>,
     pub timeout_ms: u64,
     /// Answers a redirect as it came instead of following it.
