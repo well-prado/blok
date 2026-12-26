@@ -11,6 +11,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.42] — 2026-12-26
+
+Workflows brought from n8n, runs found by what they are about, what AI costs with a limit on it, and a Studio API that searches every node and places each problem.
+
 ### Upgrade
 
 - A script that reads `GET /__blok/api/runs`: `ok` is now `null` while a run is open, and a filter BLOK does not know is a 400.
