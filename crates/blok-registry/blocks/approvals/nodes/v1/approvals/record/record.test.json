@@ -1,0 +1,35 @@
+{
+  "node": "approvals/record@1",
+  "now": "2026-03-01T12:00:00Z",
+  "cases": [
+    {
+      "name": "adds a line to the trail",
+      "input": {
+        "id": "a1",
+        "kind": "sent",
+        "who": "ana",
+        "via": "email"
+      },
+      "expect": {
+        "output": {
+          "recorded": true
+        },
+        "sql": [
+          {
+            "sql": "SELECT approval_id, at, kind, who, via, detail FROM blok_approval_events",
+            "rows": [
+              {
+                "approval_id": "a1",
+                "at": "2026-03-01T12:00:00.000Z",
+                "kind": "sent",
+                "who": "ana",
+                "via": "email",
+                "detail": null
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "approvals/pending",
+  "description": "Lists the questions waiting for the signed-in user's answer, the next to expire first ({{ADAPTER}}).",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "GET",
+      "path": "/approvals",
+      "auth": {
+        "mode": "required"
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "now",
+      "node": "time/now@1",
+      "inputs": {}
+    },
+    {
+      "name": "found",
+      "node": "db/query@1",
+      "inputs": {
+        "query": "approvals/pending",
+        "params": {
+          "person": "${auth.subject}",
+          "now": "${now.unixMs}"
+        }
+      }
+    }
+  ],
+  "result": {
+    "approvals": "${found.rows}"
+  }
+}

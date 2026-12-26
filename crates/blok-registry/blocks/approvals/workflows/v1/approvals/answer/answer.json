@@ -1,0 +1,137 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "approvals/answer",
+  "description": "Takes the answer the page sends ({{ADAPTER}}), wakes the run that waits for it, and shows the page again with how it ended, or with what to correct.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/approvals/:id",
+      "rateLimit": {
+        "limit": 60,
+        "per": "1m",
+        "by": "ip"
+      },
+      "errors": {
+        "run_not_found": 410
+      },
+      "body": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "decision": {
+            "type": "string",
+            "enum": [
+              "approve",
+              "refuse"
+            ]
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 20000
+          },
+          "comment": {
+            "type": "string",
+            "maxLength": 5000
+          }
+        },
+        "required": [
+          "token"
+        ]
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "decided",
+      "node": "approvals/decide@1",
+      "inputs": {
+        "id": "${request.params.id}",
+        "token": "${request.body.token}",
+        "decision": "${request.body.decision}",
+        "text": "${request.body.text}",
+        "comment": "${request.body.comment}",
+        "fields": "${request.body}"
+      },
+      "catch": {
+        "as": "refused",
+        "codes": [
+          "invalid_input",
+          "invalid_link",
+          "not_approver",
+          "already_answered",
+          "approval_closed"
+        ]
+      }
+    },
+    {
+      "name": "woken",
+      "node": "run/signal@1",
+      "if": "${refused} == null",
+      "inputs": {
+        "run": "${decided.run}",
+        "name": "${decided.event}",
+        "payload": {
+          "outcome": "${decided.outcome}"
+        }
+      }
+    },
+    {
+      "conditions": [
+        {
+          "if": "${refused} != null",
+          "steps": [
+            {
+              "name": "shown",
+              "node": "approvals/view@1",
+              "inputs": {
+                "id": "${request.params.id}",
+                "token": "${request.body.token}",
+                "problem": "${refused.message}",
+                "choice": "${request.body.decision}"
+              }
+            }
+          ]
+        },
+        {
+          "else": [
+            {
+              "name": "shown",
+              "node": "approvals/view@1",
+              "inputs": {
+                "id": "${request.params.id}",
+                "token": "${request.body.token}"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "html",
+      "node": "render/template@1",
+      "inputs": {
+        "template": "approvals/page.html",
+        "data": "${shown}"
+      }
+    }
+  ],
+  "result": {
+    "$http": {
+      "status": "${shown.status}",
+      "headers": {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-store",
+        "Referrer-Policy": "same-origin",
+        "X-Robots-Tag": "noindex",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+      },
+      "rawText": "${html.text}"
+    }
+  }
+}

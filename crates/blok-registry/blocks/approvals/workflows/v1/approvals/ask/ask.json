@@ -1,0 +1,197 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "approvals/ask",
+  "description": "Asks people a question and waits for the first answer, for as long as expiresIn says ({{ADAPTER}}). Call it as a step (`\"node\": \"workflows/approvals/ask@1\"`) with the inputs of approvals/open@1; its output is { id, outcome: approved | refused | answered | expired, approved, by, byName, via, at, comment, answer }. The run sleeps in the database while it waits: a deploy or a restart loses nothing. Needs `--workers`. Each person is told through a queue per channel: approvals-email is workflows/approvals/deliver-email@1 (it needs @blok/mail); approvals-slack, approvals-telegram and approvals-whatsapp come with the catalog recipes of those names. Give an address only for the channels the app has.",
+  "version": "1.0.0",
+  "steps": [
+    {
+      "name": "opened",
+      "node": "approvals/open@1",
+      "inputs": {
+        "title": "${request.body.title}",
+        "details": "${request.body.details}",
+        "kind": "${request.body.kind}",
+        "form": "${request.body.form}",
+        "approvers": "${request.body.approvers}",
+        "escalateTo": "${request.body.escalateTo}",
+        "channels": "${request.body.channels}",
+        "expiresIn": "${request.body.expiresIn}",
+        "remindAfter": "${request.body.remindAfter}",
+        "onExpire": "${request.body.onExpire}",
+        "requestedBy": "${request.body.requestedBy}"
+      },
+      "undo": [
+        {
+          "name": "withdrawn",
+          "node": "db/write@1",
+          "inputs": {
+            "query": "approvals/withdraw",
+            "params": {
+              "id": "${opened.id}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "told",
+      "node": "queue/enqueue@1",
+      "each": "${opened.deliveries}",
+      "inputs": {
+        "queue": "approvals-${item.channel}",
+        "payload": {
+          "id": "${opened.id}",
+          "kind": "sent",
+          "approverId": "${item.approverId}",
+          "name": "${item.name}",
+          "to": "${item.to}",
+          "token": "${item.token}",
+          "title": "${request.body.title}",
+          "details": "${request.body.details}",
+          "question": "${request.body.kind}",
+          "requestedBy": "${request.body.requestedBy}",
+          "until": "${opened.expiresAt}"
+        }
+      }
+    },
+    {
+      "name": "first",
+      "wait": {
+        "event": "${opened.event}",
+        "timeout": "${opened.wait}",
+        "onTimeout": "continue"
+      }
+    },
+    {
+      "conditions": [
+        {
+          "if": "${opened.remind} == true && ${first.timedOut} == true",
+          "steps": [
+            {
+              "name": "reminded",
+              "node": "queue/enqueue@1",
+              "each": "${opened.deliveries}",
+              "inputs": {
+                "queue": "approvals-${item.channel}",
+                "payload": {
+                  "id": "${opened.id}",
+                  "kind": "reminded",
+                  "approverId": "${item.approverId}",
+                  "name": "${item.name}",
+                  "to": "${item.to}",
+                  "token": "${item.token}",
+                  "title": "${request.body.title}",
+                  "details": "${request.body.details}",
+                  "question": "${request.body.kind}",
+                  "requestedBy": "${request.body.requestedBy}",
+                  "until": "${opened.expiresAt}"
+                }
+              }
+            },
+            {
+              "name": "second",
+              "wait": {
+                "event": "${opened.event}",
+                "timeout": "${opened.waitAfterReminder}",
+                "onTimeout": "continue"
+              }
+            },
+            {
+              "name": "closed",
+              "node": "approvals/close@1",
+              "inputs": {
+                "id": "${opened.id}",
+                "timedOut": "${second.timedOut}",
+                "channels": "${request.body.channels}"
+              }
+            }
+          ]
+        },
+        {
+          "else": [
+            {
+              "name": "closed",
+              "node": "approvals/close@1",
+              "inputs": {
+                "id": "${opened.id}",
+                "timedOut": "${first.timedOut}",
+                "channels": "${request.body.channels}"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "conditions": [
+        {
+          "if": "${closed.handedOver} == true",
+          "steps": [
+            {
+              "name": "toldNext",
+              "node": "queue/enqueue@1",
+              "each": "${closed.deliveries}",
+              "inputs": {
+                "queue": "approvals-${item.channel}",
+                "payload": {
+                  "id": "${opened.id}",
+                  "kind": "sent",
+                  "approverId": "${item.approverId}",
+                  "name": "${item.name}",
+                  "to": "${item.to}",
+                  "token": "${item.token}",
+                  "title": "${request.body.title}",
+                  "details": "${request.body.details}",
+                  "question": "${request.body.kind}",
+                  "requestedBy": "${request.body.requestedBy}",
+                  "until": "${closed.expiresAt}"
+                }
+              }
+            },
+            {
+              "name": "third",
+              "wait": {
+                "event": "${opened.event}",
+                "timeout": "${closed.wait}",
+                "onTimeout": "continue"
+              }
+            },
+            {
+              "name": "ended",
+              "node": "approvals/close@1",
+              "inputs": {
+                "id": "${opened.id}",
+                "timedOut": "${third.timedOut}",
+                "channels": "${request.body.channels}"
+              }
+            }
+          ]
+        },
+        {
+          "else": [
+            {
+              "name": "ended",
+              "node": "approvals/close@1",
+              "inputs": {
+                "id": "${opened.id}",
+                "timedOut": false,
+                "channels": "${request.body.channels}"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "result": {
+    "id": "${ended.id}",
+    "outcome": "${ended.outcome}",
+    "approved": "${ended.approved}",
+    "by": "${ended.by}",
+    "byName": "${ended.byName}",
+    "via": "${ended.via}",
+    "at": "${ended.at}",
+    "comment": "${ended.comment}",
+    "answer": "${ended.answer}"
+  }
+}

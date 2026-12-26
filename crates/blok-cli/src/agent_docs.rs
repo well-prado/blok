@@ -31,6 +31,7 @@ before creating or editing nodes, workflows, or runtimes.
 | Double-entry ledger (wallets, credits, marketplace balances) | `@blok/ledger` | `blokctl add block @blok/ledger --db sql` | `ledger/{post,balance,hold,release,entries}@1` · `POST /ledger/transactions` (admin, idempotent) |
 | Hash-chained audit trail | `@blok/audit` | `blokctl add block @blok/audit --db sql` | `audit/{append,seal,verify,query}@1` · `GET /audit/events` (admin) |
 | Feature flags / gradual rollout | `@blok/flags` | `blokctl add block @blok/flags --db sql` | `flags/{evaluate,set,list}@1` · `GET /flags/:key` |
+| A person's answer inside a workflow (approve, a text, a form), with a time limit | `@blok/approvals` (with `@blok/mail`) | `blokctl add block @blok/approvals --db sql` | the step `workflows/approvals/ask@1` waits for the answer · `GET/POST /approvals/:id` (the link's page), `GET /approvals` (signed-in user), `GET /approvals/history` (admin, CSV); docs/guides/approvals.md |
 | LGPD/GDPR consent, data export and erasure | `@blok/privacy` (with `@blok/audit`) | `blokctl add block @blok/privacy --db sql` | `privacy/{consent-record,export,erase}@1` · `POST /privacy/consents`, `POST /privacy/export`, `POST /privacy/subjects/:subject/{export,erase}` (admin); tables and columns in `blok_privacy_map`, filled by the app's migrations |
 | Sandboxed Stripe charge (WASI 0.2) | `@blok/stripe` | `blokctl install @blok/stripe --require-provenance` | `stripe/charge@1` (runs in Wasmtime, zero host deps) |
 
@@ -139,7 +140,7 @@ Read `AGENTS.md` in this project root for full node/workflow rules and the built
 
 ```bash
 blokctl runtime list                                     # Check installed host runtimes
-blokctl blocks list                                      # See all 12 ready-made modular blocks
+blokctl blocks list                                      # See all 13 ready-made modular blocks
 blokctl add block @blok/<auth|billing|notifications|storage|queue|mail|webhooks|teams> --db <adapter>
 blokctl install @blok/stripe --require-provenance        # Install Layer 1 WASI 0.2 package
 blokctl catalog search <words>                           # Find a ready connector (Slack, Stripe, MongoDB, OpenAI, ...)

@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use blok_domain::error::RETRY_AFTER_MS;
 use blok_domain::{
     BlokError, Branch, CODE_LEASE_LOST, CODE_RUN_CANCELLED, CODE_WORKFLOW_SUSPENDED,
-    ConnectionBudget, Entry, ErrorCategory, Lookup, NodeContract, NodeShape, Principal, Scope,
-    Span, Step, UnitKind, WaitEntry, Workflow, WorkflowShape, access_step, check_workflows,
+    ConnectionBudget, Entry, ErrorCategory, Lookup, NodeContract, NodeShape, OnTimeout, Principal,
+    Scope, Span, Step, UnitKind, WaitEntry, Workflow, WorkflowShape, access_step, check_workflows,
     coerce_request, dig_json, eval_condition, normalize_json_in_place, parse_duration_ms,
     parse_rfc3339_ms, recheck_workflows, render_json, render_string, render_with_nulls,
     required_paths, validate_and_apply_defaults,
@@ -2199,21 +2199,9 @@ impl Engine {
             }
             return Ok(());
         };
-        // A row without `until` was a wait passed by a manual resume before targets existed.
-        let target = if let Some(recorded) = journal.get_step(&fence.run_id, wait_key).await? {
-            recorded.get("until").and_then(Value::as_u64)
-        } else {
-            let target = match &wait.wait.timeout {
-                Some(timeout) => parse_duration_ms(timeout)
-                    .map(|ms| Some(now.saturating_add(ms)))
-                    .map_err(|msg| BlokError::invalid_input(msg, wf_id))?,
-                None => resolve_wait_target(wait, scope, wf_id, now)?.1,
-            };
-            journal
-                .save_step(fence, wait_key, &json!({ "until": target }))
-                .await?;
-            target
-        };
+        let target = self
+            .wait_target(wf_id, wait_key, wait, scope, fence, now)
+            .await?;
         let suspend = |event| {
             // A run that only undoes never waits again: a wait not over yet is where it stops.
             Err(match options.unwinding.as_deref() {
@@ -2229,19 +2217,62 @@ impl Engine {
                 suspend(None)
             };
         };
-        if let Some(signal) = journal.take_signal(fence, event, wait_key).await? {
+        let event = &render_text(event, scope, wf_id)?;
+        let mut done = |payload: Value, at: u64, timed_out: bool| {
             if let Some(name) = &wait.name {
-                scope.set(
-                    name,
-                    json!({ "payload": signal.payload, "at": signal.at_ms }),
-                );
+                let output = json!({ "payload": payload, "at": at, "timedOut": timed_out });
+                scope.set(name, output);
             }
-            return Ok(());
+            Ok(())
+        };
+        // A replay after the timeout goes the same way, whatever signal came since.
+        let late_key = format!("{wait_key}:timed-out");
+        let goes_on = wait.wait.on_timeout == OnTimeout::Continue;
+        if goes_on && let Some(late) = journal.get_step(&fence.run_id, &late_key).await? {
+            return done(Value::Null, late["at"].as_u64().unwrap_or_default(), true);
         }
-        if over && options.unwinding.is_none() {
+        if let Some(signal) = journal.take_signal(fence, event, wait_key).await? {
+            return done(signal.payload, signal.at_ms, false);
+        }
+        if !over || options.unwinding.is_some() {
+            return suspend(Some(event));
+        }
+        if !goes_on {
             return Err(wait_timeout(event, wf_id));
         }
-        suspend(Some(event))
+        let at = json!({ "at": now });
+        journal.save_step(fence, &late_key, &at).await?;
+        done(Value::Null, now, true)
+    }
+
+    /// When the wait is over, written in the journal the first time (`None`: only its event ends it).
+    async fn wait_target(
+        &self,
+        wf_id: &str,
+        wait_key: &str,
+        wait: &WaitEntry,
+        scope: &Scope,
+        fence: &Fence,
+        now: u64,
+    ) -> Result<Option<u64>, BlokError> {
+        let Some(journal) = &self.journal else {
+            return Ok(None);
+        };
+        // A row without `until` was a wait passed by a manual resume before targets existed.
+        if let Some(recorded) = journal.get_step(&fence.run_id, wait_key).await? {
+            Ok(recorded.get("until").and_then(Value::as_u64))
+        } else {
+            let target = match &wait.wait.timeout {
+                Some(timeout) => parse_duration_ms(&render_text(timeout, scope, wf_id)?)
+                    .map(|ms| Some(now.saturating_add(ms)))
+                    .map_err(|msg| BlokError::invalid_input(msg, wf_id))?,
+                None => resolve_wait_target(wait, scope, wf_id, now)?.1,
+            };
+            journal
+                .save_step(fence, wait_key, &json!({ "until": target }))
+                .await?;
+            Ok(target)
+        }
     }
 
     async fn run_conditions(
@@ -2988,6 +3019,15 @@ fn reported(kept: Option<BlokError>, next: BlokError) -> BlokError {
     }
 }
 
+/// A field of a `wait` with its `${}` filled in.
+fn render_text(template: &str, scope: &Scope, wf_id: &str) -> Result<String, BlokError> {
+    Ok(match render_string(template, scope, wf_id)? {
+        Lookup::Present(Value::String(text)) => text,
+        Lookup::Present(value) => value.to_string(),
+        Lookup::Absent => String::new(),
+    })
+}
+
 fn resolve_wait_target(
     wait: &WaitEntry,
     scope: &Scope,
@@ -2995,20 +3035,12 @@ fn resolve_wait_target(
     now_ms: u64,
 ) -> Result<(Option<u64>, Option<u64>), BlokError> {
     if let Some(dur_tpl) = &wait.wait.duration {
-        let raw = match render_string(dur_tpl, scope, wf_id)? {
-            Lookup::Present(Value::String(s)) => s,
-            Lookup::Present(v) => v.to_string(),
-            Lookup::Absent => String::new(),
-        };
+        let raw = render_text(dur_tpl, scope, wf_id)?;
         let ms = parse_duration_ms(&raw).map_err(|msg| BlokError::invalid_input(msg, wf_id))?;
         return Ok((Some(ms), Some(now_ms.saturating_add(ms))));
     }
     if let Some(until_tpl) = &wait.wait.until {
-        let raw = match render_string(until_tpl, scope, wf_id)? {
-            Lookup::Present(Value::String(s)) => s,
-            Lookup::Present(v) => v.to_string(),
-            Lookup::Absent => String::new(),
-        };
+        let raw = render_text(until_tpl, scope, wf_id)?;
         let target_ms =
             parse_rfc3339_ms(&raw).map_err(|msg| BlokError::invalid_input(msg, wf_id))?;
         let delay = target_ms.saturating_sub(now_ms);

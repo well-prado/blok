@@ -652,6 +652,7 @@ async fn durable_wait_and_resume_preserves_authenticated_principal() {
                     until: None,
                     event: None,
                     timeout: None,
+                    on_timeout: blok_domain::OnTimeout::Fail,
                 },
             }),
             Entry::Step(Step {

@@ -1,0 +1,50 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "approvals/page",
+  "description": "The page a person's link opens ({{ADAPTER}}): the question with its buttons or form, or how it ended. Only reads, so a mail scanner that follows the link answers nothing.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "GET",
+      "path": "/approvals/:id",
+      "rateLimit": {
+        "limit": 60,
+        "per": "1m",
+        "by": "ip"
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "shown",
+      "node": "approvals/view@1",
+      "inputs": {
+        "id": "${request.params.id}",
+        "token": "${request.query.token}",
+        "choice": "${request.query.choice}"
+      }
+    },
+    {
+      "name": "html",
+      "node": "render/template@1",
+      "inputs": {
+        "template": "approvals/page.html",
+        "data": "${shown}"
+      }
+    }
+  ],
+  "result": {
+    "$http": {
+      "status": "${shown.status}",
+      "headers": {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-store",
+        "Referrer-Policy": "same-origin",
+        "X-Robots-Tag": "noindex",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+      },
+      "rawText": "${html.text}"
+    }
+  }
+}

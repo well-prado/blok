@@ -1,4 +1,9 @@
 {
+  "approvals/close@1": ["not_found", "still_open"],
+  "approvals/decide@1": ["already_answered", "approval_closed", "invalid_input", "invalid_link", "not_approver"],
+  "approvals/open@1": ["invalid_input"],
+  "approvals/record@1": [],
+  "approvals/view@1": [],
   "audit/append@1": ["append_conflict", "invalid_input"],
   "audit/query@1": ["invalid_input"],
   "audit/seal@1": [],

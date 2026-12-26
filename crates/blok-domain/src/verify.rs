@@ -31,7 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use crate::contract::NodeContract;
-use crate::ir::{Branch, Entry, HttpTrigger, Step, Workflow};
+use crate::ir::{Branch, Entry, HttpTrigger, OnTimeout, Step, WaitEntry, Workflow};
 use crate::schema::{JsonSchema, SchemaType};
 
 pub const RULE_NO_UNDO: &str = "no-undo";
@@ -65,6 +65,12 @@ pub struct Finding {
     /// The path in the workflow's own words: the branches taken and the steps involved.
     pub path: String,
     pub message: String,
+}
+
+/// Whether the wait can end its run: an event that does not come before the timeout.
+fn fails_late(wait: &WaitEntry) -> bool {
+    let spec = &wait.wait;
+    spec.event.is_some() && spec.timeout.is_some() && spec.on_timeout == OnTimeout::Fail
 }
 
 impl std::fmt::Display for Finding {
@@ -184,7 +190,7 @@ impl<'a> Units<'a> {
                     }
                 }
                 Entry::Fail(fail) => into.errors.push(fail.fail.clone()),
-                Entry::Wait(wait) if wait.wait.event.is_some() && wait.wait.timeout.is_some() => {
+                Entry::Wait(wait) if fails_late(wait) => {
                     into.errors.push("wait_timeout".to_owned());
                 }
                 Entry::Wait(_) => {}
@@ -317,10 +323,10 @@ impl Walker<'_> {
             Entry::Wait(wait) => {
                 let name = wait.name.clone().unwrap_or_else(|| "wait".to_owned());
                 if let Some(event) = &wait.wait.event {
-                    if wait.wait.timeout.is_some() {
+                    if fails_late(wait) {
                         let at = format!("wait \"{name}\"");
                         self.fails(&pending, trail, &at, &["wait_timeout".to_owned()], None);
-                    } else {
+                    } else if wait.wait.timeout.is_none() {
                         self.push(
                             RULE_WAIT_FOREVER,
                             trail.show(&format!("wait \"{name}\"")),

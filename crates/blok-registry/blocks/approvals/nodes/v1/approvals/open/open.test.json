@@ -1,0 +1,474 @@
+{
+  "node": "approvals/open@1",
+  "now": "2026-03-01T12:00:00Z",
+  "generate": {
+    "description": "Property inputs: one or two approvers, any channels, with or without a reminder.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "title",
+      "approvers",
+      "expiresIn"
+    ],
+    "properties": {
+      "title": {
+        "enum": [
+          "Refund?",
+          "Ship it?"
+        ]
+      },
+      "approvers": {
+        "enum": [
+          [
+            {
+              "id": "ana",
+              "name": "Ana",
+              "email": "ana@example.com",
+              "slack": "U1"
+            }
+          ],
+          [
+            {
+              "id": "ana",
+              "name": "Ana",
+              "email": "ana@example.com",
+              "slack": "U1"
+            },
+            {
+              "id": "bia",
+              "email": "bia@example.com"
+            }
+          ],
+          [
+            {
+              "id": "bia",
+              "email": "bia@example.com"
+            }
+          ]
+        ]
+      },
+      "channels": {
+        "enum": [
+          null,
+          [
+            "email"
+          ],
+          [
+            "slack"
+          ],
+          [
+            "email",
+            "slack"
+          ],
+          []
+        ]
+      },
+      "expiresIn": {
+        "enum": [
+          "3d",
+          "4h"
+        ]
+      },
+      "remindAfter": {
+        "enum": [
+          null,
+          "1h",
+          "30m"
+        ]
+      }
+    }
+  },
+  "cases": [
+    {
+      "name": "asks each approver on every address they have, and keeps only a hash of each link",
+      "input": {
+        "title": "Refund?",
+        "details": "Order 42",
+        "approvers": [
+          {
+            "id": "ana",
+            "name": "Ana",
+            "email": "ana@example.com",
+            "slack": "U1"
+          },
+          {
+            "id": "bia",
+            "email": "bia@example.com"
+          }
+        ],
+        "expiresIn": "3d",
+        "remindAfter": "1d",
+        "requestedBy": "rui"
+      },
+      "expect": {
+        "output": {
+          "wait": "86400000ms",
+          "remind": true,
+          "waitAfterReminder": "172800000ms",
+          "expiresAt": "2026-03-04T12:00:00.000Z",
+          "deliveries": [
+            {
+              "approverId": "ana",
+              "name": "Ana",
+              "channel": "email",
+              "to": "ana@example.com"
+            },
+            {
+              "approverId": "ana",
+              "channel": "slack",
+              "to": "U1"
+            },
+            {
+              "approverId": "bia",
+              "name": "bia",
+              "channel": "email"
+            }
+          ]
+        },
+        "sql": [
+          {
+            "sql": "SELECT title, kind, status, round, on_expire, requested_by FROM blok_approvals",
+            "rows": [
+              {
+                "title": "Refund?",
+                "kind": "decision",
+                "status": "open",
+                "round": 1,
+                "on_expire": "expire",
+                "requested_by": "rui"
+              }
+            ]
+          },
+          {
+            "sql": "SELECT approver_id, LENGTH(token_hash) AS size FROM blok_approval_approvers ORDER BY approver_id",
+            "rows": [
+              {
+                "approver_id": "ana",
+                "size": 64
+              },
+              {
+                "approver_id": "bia",
+                "size": 64
+              }
+            ]
+          },
+          {
+            "sql": "SELECT kind, who FROM blok_approval_events",
+            "rows": [
+              {
+                "kind": "asked",
+                "who": "rui"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "only the channels asked for",
+      "input": {
+        "title": "Refund?",
+        "approvers": [
+          {
+            "id": "ana",
+            "name": "Ana",
+            "email": "ana@example.com",
+            "slack": "U1"
+          }
+        ],
+        "channels": [
+          "slack"
+        ],
+        "expiresIn": "4h"
+      },
+      "expect": {
+        "output": {
+          "remind": false,
+          "wait": "14400000ms",
+          "deliveries": [
+            {
+              "channel": "slack"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "the people of a second round are kept, and not told yet",
+      "input": {
+        "title": "Second round",
+        "approvers": [
+          {
+            "id": "ana",
+            "name": "Ana",
+            "email": "ana@example.com",
+            "slack": "U1"
+          }
+        ],
+        "escalateTo": [
+          {
+            "id": "bia",
+            "email": "bia@example.com"
+          }
+        ],
+        "onExpire": "reassign",
+        "expiresIn": "3d",
+        "channels": [
+          "email"
+        ]
+      },
+      "expect": {
+        "output": {
+          "deliveries": [
+            {
+              "approverId": "ana"
+            }
+          ]
+        },
+        "sql": [
+          {
+            "sql": "SELECT p.approver_id, p.round FROM blok_approval_approvers p JOIN blok_approvals a ON a.id = p.approval_id WHERE a.title = 'Second round' ORDER BY p.round",
+            "rows": [
+              {
+                "approver_id": "ana",
+                "round": 1
+              },
+              {
+                "approver_id": "bia",
+                "round": 2
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a form keeps its fields",
+      "input": {
+        "title": "A form",
+        "approvers": [
+          {
+            "id": "ana",
+            "name": "Ana",
+            "email": "ana@example.com",
+            "slack": "U1"
+          }
+        ],
+        "kind": "form",
+        "form": [
+          {
+            "name": "amount",
+            "type": "number",
+            "required": true
+          },
+          {
+            "name": "why",
+            "label": "Why?"
+          }
+        ],
+        "expiresIn": "3d"
+      },
+      "expect": {
+        "output": {
+          "remind": false
+        },
+        "sql": [
+          {
+            "sql": "SELECT form_json FROM blok_approvals WHERE title = 'A form'",
+            "rows": [
+              {
+                "form_json": "[{\"name\":\"amount\",\"label\":\"amount\",\"type\":\"number\",\"required\":true,\"options\":[]},{\"name\":\"why\",\"label\":\"Why?\",\"type\":\"text\",\"required\":false,\"options\":[]}]"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "one person twice",
+      "input": {
+        "title": "Refund?",
+        "approvers": [
+          {
+            "id": "ana",
+            "name": "Ana",
+            "email": "ana@example.com",
+            "slack": "U1"
+          },
+          {
+            "id": "ana",
+            "name": "Ana",
+            "email": "ana@example.com",
+            "slack": "U1"
+          }
+        ],
+        "expiresIn": "3d"
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    },
+    {
+      "name": "a blank title",
+      "input": {
+        "title": "  ",
+        "approvers": [
+          {
+            "id": "ana",
+            "name": "Ana",
+            "email": "ana@example.com",
+            "slack": "U1"
+          }
+        ],
+        "expiresIn": "3d"
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    },
+    {
+      "name": "a time that is not one",
+      "input": {
+        "title": "Refund?",
+        "approvers": [
+          {
+            "id": "ana",
+            "name": "Ana",
+            "email": "ana@example.com",
+            "slack": "U1"
+          }
+        ],
+        "expiresIn": "soon"
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    },
+    {
+      "name": "a reminder after the end",
+      "input": {
+        "title": "Refund?",
+        "approvers": [
+          {
+            "id": "ana",
+            "name": "Ana",
+            "email": "ana@example.com",
+            "slack": "U1"
+          }
+        ],
+        "expiresIn": "3d",
+        "remindAfter": "3d"
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    },
+    {
+      "name": "a form with no field",
+      "input": {
+        "title": "Refund?",
+        "approvers": [
+          {
+            "id": "ana",
+            "name": "Ana",
+            "email": "ana@example.com",
+            "slack": "U1"
+          }
+        ],
+        "expiresIn": "3d",
+        "kind": "form"
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    },
+    {
+      "name": "a select with no option",
+      "input": {
+        "title": "Refund?",
+        "approvers": [
+          {
+            "id": "ana",
+            "name": "Ana",
+            "email": "ana@example.com",
+            "slack": "U1"
+          }
+        ],
+        "expiresIn": "3d",
+        "kind": "form",
+        "form": [
+          {
+            "name": "a",
+            "type": "select"
+          }
+        ]
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    },
+    {
+      "name": "a text cannot be approved by the clock",
+      "input": {
+        "title": "Refund?",
+        "approvers": [
+          {
+            "id": "ana",
+            "name": "Ana",
+            "email": "ana@example.com",
+            "slack": "U1"
+          }
+        ],
+        "expiresIn": "3d",
+        "kind": "text",
+        "onExpire": "approve"
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    },
+    {
+      "name": "reassign with nobody next",
+      "input": {
+        "title": "Refund?",
+        "approvers": [
+          {
+            "id": "ana",
+            "name": "Ana",
+            "email": "ana@example.com",
+            "slack": "U1"
+          }
+        ],
+        "expiresIn": "3d",
+        "onExpire": "reassign"
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    },
+    {
+      "name": "somebody next with no reassign",
+      "input": {
+        "title": "Refund?",
+        "approvers": [
+          {
+            "id": "ana",
+            "name": "Ana",
+            "email": "ana@example.com",
+            "slack": "U1"
+          }
+        ],
+        "expiresIn": "3d",
+        "escalateTo": [
+          {
+            "id": "bia",
+            "email": "bia@example.com"
+          }
+        ]
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    }
+  ]
+}

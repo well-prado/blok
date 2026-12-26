@@ -29,7 +29,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use blok_domain::{
     BlokError, CODE_LEASE_LOST, CODE_WORKFLOW_SUSPENDED, DB_READ, Entry, JsonSchema, NodeContract,
-    OrderedInputs, Span, Step, UnitKind, WaitEntry, WaitSpec, Workflow,
+    OnTimeout, OrderedInputs, Span, Step, UnitKind, WaitEntry, WaitSpec, Workflow,
 };
 use blok_engine::{
     CODE_RUN_KEY_BUSY, CODE_RUN_RETRYING, CallOptions, Clock, ConcurrencyLeaseStore, DeadReason,
@@ -1534,6 +1534,7 @@ where
                     until: None,
                     event: None,
                     timeout: None,
+                    on_timeout: OnTimeout::Fail,
                 },
             }),
             Entry::Step(Step {
@@ -1751,6 +1752,7 @@ where
                     until: None,
                     event: None,
                     timeout: None,
+                    on_timeout: OnTimeout::Fail,
                 },
             }),
             Entry::Step(Step {

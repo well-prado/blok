@@ -33,7 +33,8 @@ use async_trait::async_trait;
 use blok_domain::{BlokError, DB_READ, DB_TOUCH, ErrorCategory, NodeContract};
 use blok_engine::streams_source::{MessageSink, SourceFeed, SourceMessage};
 use blok_engine::{
-    CallOptions, EngineBuilder, MemorySecretStore, Pieces, SqlGateway, SqlStatement, StreamOut,
+    CallOptions, EngineBuilder, MemorySecretStore, Pieces, RunJournal, SqlGateway, SqlStatement,
+    StreamOut,
 };
 use blok_store_sql::{ScratchDatabase, SqlStore};
 use serde::{Deserialize, Serialize};
@@ -736,8 +737,10 @@ impl TestBench {
         }
         run_setup(database.as_ref(), &file.setup).await?;
         let kv = blok_store_sql::SqlKv::new(Arc::clone(database), None, 0);
+        // The journal is what gives the app's workflows `run/signal@1` and its like (BLOK-465).
         let builder = configure(
             EngineBuilder::new()
+                .journal(Arc::clone(database) as Arc<dyn RunJournal>)
                 .sql(Arc::clone(database) as Arc<dyn SqlGateway>)
                 .kv(Arc::new(kv)),
             database,

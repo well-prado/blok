@@ -21,7 +21,7 @@ use crate::expr::{
 use crate::guard::{add_null, implies, proven_present, strip_null};
 use crate::ids::{ErrorCode, StepName};
 use crate::ir::{
-    Branch, Catch, Entry, HttpMethod, HttpTrigger, SignatureScheme, Step, Workflow,
+    Branch, Catch, Entry, HttpMethod, HttpTrigger, OnTimeout, SignatureScheme, Step, Workflow,
     parse_duration_ms, parse_rfc3339_ms, tool_name,
 };
 use crate::response::MaxAge;
@@ -1000,8 +1000,8 @@ impl<'a> WorkflowChecker<'a> {
                     }
                 }
                 Entry::Wait(wait) => {
-                    self.check_wait(wait, in_tx);
-                    // A named event wait's output, `{payload, at}`, reads as `${name.payload}`.
+                    self.check_wait(wait, &visible, in_tx);
+                    // A named event wait's output, `{payload, at, timedOut}`, reads as `${name.payload}`.
                     if let (Some(name), Some(_)) = (&wait.name, &wait.wait.event) {
                         visible.insert(name.clone(), None);
                     }
@@ -1014,12 +1014,25 @@ impl<'a> WorkflowChecker<'a> {
         visible
     }
 
-    fn check_wait(&mut self, wait: &crate::ir::WaitEntry, in_tx: bool) {
+    fn check_wait(&mut self, wait: &crate::ir::WaitEntry, visible: &Visible, in_tx: bool) {
         if in_tx {
             self.problems
                 .push("a \"wait\" entry cannot run inside a \"transaction\" block.".to_owned());
         }
         let spec = &wait.wait;
+        for (field, text) in [("event", &spec.event), ("timeout", &spec.timeout)] {
+            if let Some(text) = text.as_ref().filter(|text| text.contains("${")) {
+                let at = format!("wait, {field}");
+                let kind = JsonSchema::kind("string");
+                self.check_value(
+                    &Value::String(text.clone()),
+                    Some(&kind),
+                    visible,
+                    &at,
+                    LOOSE,
+                );
+            }
+        }
         let kinds = [
             spec.duration.is_some(),
             spec.until.is_some(),
@@ -1034,10 +1047,13 @@ impl<'a> WorkflowChecker<'a> {
             if spec.event.is_none() {
                 self.problems
                     .push("\"wait.timeout\" only applies to an \"event\" wait.".to_owned());
-            } else if parse_duration_ms(timeout).is_err() {
+            } else if !timeout.contains("${") && parse_duration_ms(timeout).is_err() {
                 self.problems
                     .push(format!("invalid \"wait.timeout\" duration \"{timeout}\"."));
             }
+        } else if spec.on_timeout != OnTimeout::Fail {
+            self.problems
+                .push("\"wait.onTimeout\" needs a \"timeout\".".to_owned());
         }
         if let Some(dur) = &wait.wait.duration
             && !dur.contains("${")

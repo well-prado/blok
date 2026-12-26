@@ -21,9 +21,17 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   with an error) and `blokctl rerun <run id>` make a new run linked to the first, on the workflow of now or the original one. The answer names the
   steps that act again, and a secret the first run no longer keeps is asked for, never sent as `[REDACTED]`. See the guide
   [Running a run again](docs/guides/running-again.md). Host migration 27.
+- **A workflow can wait for a person (BLOK-420).** The new block `@blok/approvals` is one step, `workflows/approvals/ask@1`: it asks named people to
+  approve, to write or to fill a form, by e-mail link or in the app, for as long as you say. It can remind them, and when time runs out it expires, refuses, approves
+  or asks somebody else. Only the people named can answer, two clicks are one answer, and the trail exports as CSV. See the guide
+  [Asking a person](docs/guides/approvals.md).
+- **A `wait` can go on when its time runs out (BLOK-420).** `"onTimeout": "continue"` gives `${<wait>.timedOut}` instead of failing the run with
+  `wait_timeout` (JSON and TypeScript workflows), and a wait's `event` and `timeout` can be templates.
 
 ### Fixed
 
+- **`blokctl test` runs in an app that uses `run/signal@1`, `run/start@1` or `run/cancel@1` (BLOK-465).** Every node test failed with "not a known node".
+- `blokctl add block` no longer says that a block needs `@blok/queue` when it only uses the built-in `queue/enqueue@1`.
 - **A queue job delivered again while its run was undoing no longer runs its steps again (BLOK-416).** It goes on with the undo.
 
 ## [3.0.0-beta.40] — 2026-12-26

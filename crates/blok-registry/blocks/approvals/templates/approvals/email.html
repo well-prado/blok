@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="en">
+<body style="margin:0;padding:24px;font:16px/1.5 -apple-system,'Segoe UI',Arial,sans-serif;color:#1c1d1f">
+  <p>Hello {{name}},</p>
+  <p>{{#requestedBy}}{{requestedBy}} needs your answer:{{/requestedBy}}{{^requestedBy}}Your answer is needed:{{/requestedBy}}</p>
+  <p style="font-size:19px;font-weight:600;margin:0 0 8px">{{title}}</p>
+  {{#details}}<p style="white-space:pre-wrap">{{details}}</p>{{/details}}
+  <p><a href="{{link}}" style="display:inline-block;padding:12px 22px;background:#14653f;color:#fff;border-radius:6px;text-decoration:none;font-weight:600">Open and answer</a></p>
+  <p style="color:#62656b;font-size:14px">This link is yours alone: whoever has it answers for you. It works until {{until}}.</p>
+</body>
+</html>

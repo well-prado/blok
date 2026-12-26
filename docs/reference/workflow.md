@@ -299,7 +299,8 @@ Pauses a durable run.
 | --- | --- | --- | --- |
 | `name` | string |  | The wait's key in the run's journal (unnamed waits use their position); an event wait's payload reads as ${&lt;name&gt;.payload}. Pattern: `^[A-Za-z0-9_-]+$`. |
 | `wait` | object | yes | What the run waits for: a duration (for), a time (until) or a signal (event). |
-| `wait.event` | string |  | A signal's name: the run waits until run/signal@1 or POST /__blok/api/runs/:id/signals/:name sends it, and reads it as ${&lt;wait name&gt;.payload}. |
+| `wait.event` | string |  | A signal's name: the run waits until run/signal@1 or POST /__blok/api/runs/:id/signals/:name sends it, and reads it as ${&lt;wait name&gt;.payload}. A ${} template. |
 | `wait.for` | string |  | How long to wait (500ms, 30s, 5m, 2h, 1d). Pattern: `^\s*[0-9]+\s*(ms\|s\|m\|h\|d)\s*$`. |
-| `wait.timeout` | string |  | How long an event wait waits before it fails with wait_timeout. Pattern: `^\s*[0-9]+\s*(ms\|s\|m\|h\|d)\s*$`. |
+| `wait.onTimeout` | `"fail"` \| `"continue"` |  | When the timeout passes with no signal: fail ends the run with wait_timeout; continue goes on, with ${&lt;wait name&gt;.timedOut} true and a null payload. Default: `"fail"`. |
+| `wait.timeout` | string |  | How long an event wait waits (3d, 15m; a ${} template) before onTimeout says what happens. |
 | `wait.until` | string |  | An RFC 3339 time (a ${} template) to wait until. |

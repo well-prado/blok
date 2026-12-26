@@ -335,6 +335,11 @@ completed run could not run again at all. A rerun is a new run with the first on
 - **The HTTP idempotency key is not copied:** its answer stays the first run's. A business `key` is, so the new run queues behind whoever holds it.
 - The process that is asked holds the lease and runs it; `blokctl rerun` leaves it for a worker.
 
+*A wait that goes on (BLOK-420, 2026-12-26):* `onTimeout: "continue"` returns `{payload: null, at, timedOut: true}` where a wait failed with `wait_timeout`. That the
+time ran out is written in the journal under `<wait>:timed-out` before the run goes on, so a replay takes the same path even if the signal has come since; the next wait
+for that event takes it. `event` and `timeout` are templates: `@blok/approvals` waits for `approval:<id>`, so two questions in one run never take each
+other's answer. The block keeps its own row as the truth: the signal only wakes the run, and of an answer and the end of the time, the first `UPDATE` of an open row wins.
+
 ## Not decided here
 
 - Whether `blok_run_events` replaces `blok_trace_spans` for Studio's timeline, or only feeds it.
