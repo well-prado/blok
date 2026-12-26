@@ -49,6 +49,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   only on Postgres, a check without `--db` described the few queries SQLite could run and wrote both files again with only those, and still said
   OK. When queries already typed would be lost, the files now stay as they are and the check says so.
 
+### Fixed
+
+- **`blokctl cloud deploy` ends when the deploy is staged (BLOK-460).** With automatic promotion off it kept waiting after `deploy staged`,
+  up to 25 minutes, and then failed. It now ends well, says the version is not live and where to promote it.
+
 ## [3.0.0-beta.39] — 2026-12-26
 
 A deploy from the terminal can go to a team, and `blokctl check` stops asking apps to fix our own blocks.
