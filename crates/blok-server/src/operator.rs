@@ -127,10 +127,27 @@ pub const EDGE_CLIENT_HEADER: &str = "cf-connecting-ip";
 /// a proxy between the edge and the app (Azure Container Apps' Envoy) turns `%2F` into `/`.
 pub const PATH_HEADER: &str = "x-blok-path";
 
+/// What [`require_origin`] works with: the secrets it takes and the log of whom it refused.
+#[derive(Debug, Default)]
+pub struct OriginLock {
+    secrets: Vec<Secret>,
+    refusals: crate::refusals::Refusals,
+}
+
+impl OriginLock {
+    #[must_use]
+    pub fn new(secrets: Vec<Secret>) -> Self {
+        Self {
+            secrets,
+            refusals: crate::refusals::Refusals::default(),
+        }
+    }
+}
+
 /// Middleware (`BLOK_ORIGIN_SECRET`): a request passes only with the edge's secret header, sent by a
 /// process of the same machine (not through a proxy on it, such as BLOK's own edge), or to `/health`, `/ready` and `/metrics` (probes and the in-network scraper,
 /// which `/metrics` guards itself). The header is removed before the app sees it, so no workflow
-/// can read or log it. Anything else gets 403. While the secret is rotated the next one
+/// can read or log it. Anything else gets 403 and a line in the log with who asked. While the secret is rotated the next one
 /// (`BLOK_ORIGIN_SECRET_NEXT`) passes too.
 ///
 /// A request that carried the secret came through the edge, so its `CF-Connecting-IP` is the
@@ -138,12 +155,12 @@ pub const PATH_HEADER: &str = "x-blok-path";
 /// address, shared by every caller that edge serves (`rateLimit`, `${request.ip}`). Its
 /// [`PATH_HEADER`] gives the path back its encoded slashes, before any route is chosen.
 pub async fn require_origin(
-    State(secrets): State<Arc<Vec<Secret>>>,
+    State(lock): State<Arc<OriginLock>>,
     mut req: Request,
     next: Next,
 ) -> Response {
     let carried = req.headers_mut().remove(ORIGIN_HEADER).is_some_and(|v| {
-        secrets
+        lock.secrets
             .iter()
             .any(|secret| bool::from(v.as_bytes().ct_eq(secret.0.as_bytes())))
     });
@@ -157,6 +174,7 @@ pub async fn require_origin(
     if carried || origin_exempt(req.uri().path()) || from_loopback(&req) {
         return next.run(req).await;
     }
+    lock.refusals.note(&req);
     (
         StatusCode::FORBIDDEN,
         axum::Json(json!({

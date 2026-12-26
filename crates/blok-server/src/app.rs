@@ -887,7 +887,10 @@ fn with_origin_lock(router: Router, secrets: Vec<Secret>) -> Router {
     }
     crate::around(
         router,
-        middleware::from_fn_with_state(Arc::new(secrets), operator::require_origin),
+        middleware::from_fn_with_state(
+            Arc::new(operator::OriginLock::new(secrets)),
+            operator::require_origin,
+        ),
     )
 }
 

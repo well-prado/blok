@@ -1,10 +1,11 @@
 //! `blokctl check`'s view of the catalog node standard and family interfaces (ADR 0045).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
 use blok_domain::{implements_problems, standard_findings};
+use blok_registry::released_block_errors;
 
 use crate::project::{BlokProjectConfig, IsolationMode, LoadedProject};
 
@@ -26,11 +27,7 @@ pub fn family_report(
     if mode == IsolationMode::Off {
         return String::new();
     }
-    let found: Vec<String> = loaded
-        .contracts
-        .values()
-        .flat_map(standard_findings)
-        .collect();
+    let found = own_findings(loaded);
     if found.is_empty() {
         return String::new();
     }
@@ -48,6 +45,18 @@ pub fn family_report(
         let _ = writeln!(out, "  warning: {line}");
     }
     out
+}
+
+/// The standard's findings on codes the project can change: one an official block's node was
+/// released with keeps its name (ADR 0044), so a warning on it would ask for nothing (BLOK-398).
+fn own_findings(loaded: &LoadedProject) -> Vec<String> {
+    let released = released_block_errors();
+    let none = BTreeSet::new();
+    loaded
+        .contracts
+        .values()
+        .flat_map(|c| standard_findings(c, released.get(&c.id).unwrap_or(&none)))
+        .collect()
 }
 
 fn interface_problems(loaded: &LoadedProject, providers: &BTreeMap<String, String>) -> Vec<String> {

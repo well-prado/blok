@@ -11,6 +11,25 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.39] — 2026-12-26
+
+A deploy from the terminal can go to a team, and `blokctl check` stops asking apps to fix our own blocks.
+
+### Added
+
+- **`blokctl cloud deploy --team <name or id>` (CLOUD-459).** A new project goes to that team instead of your personal one, and a project of the
+  same name in another team is left alone. A panel that does not know the option yet stops the deploy before anything is uploaded.
+- **`serve` logs who was refused for not coming through the edge (BLOK-399).** With `BLOK_ORIGIN_SECRET` set, each `403 forbidden_origin`
+  writes a line with the method, the path without its query, the user agent and the address, up to 10 a minute; the next line counts the rest.
+
+### Fixed
+
+- **`blokctl check` no longer warns about the errors of our own blocks (BLOK-398).** An app with `@blok/mail` 1.5.0 (`maybe_sent`), `@blok/auth`
+  with `oidc` or `@blok/audit` with `ship` got `Standard:` warnings on codes it cannot rename, and failed under `"standard": "strict"`. The
+  codes a block's node was released with are accepted; one the app adds to it is still checked.
+- **`maybe_sent` is a common error code (BLOK-398, ADR 0045):** sent, but nobody can confirm it. `check` warns when a node lists it in
+  `"retryable"`, since a retry could send twice.
+
 ## [3.0.0-beta.38] — 2026-12-26
 
 A mail and a handler say why they failed, an app that watches its own alerts loses no requests, and a queue costs Postgres far less.
