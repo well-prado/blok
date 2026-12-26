@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use blok_router::{
-    Proxy, ProxyConfig, Route, RouteOptions, RouteTable, RouterError, Upstream, serve,
+    HostTraffic, Proxy, ProxyConfig, Route, RouteOptions, RouteTable, RouterError, Upstream, serve,
 };
 use bytes::Bytes;
 use futures::{SinkExt, StreamExt};
@@ -623,6 +623,49 @@ async fn load_with(proxy: &Proxy, upstream: SocketAddr, inflight: u64) -> Result
         }
     })
     .await
+}
+
+#[tokio::test]
+async fn answers_are_counted_per_host_with_the_errors_of_the_edge_itself() -> TestResult {
+    let h = harness().await?;
+    let app1 = h.apps[0].0;
+    // Nobody listens there: the edge answers 502 itself.
+    let gone = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+    h.proxy.replace_routes(
+        RouteTable::new()
+            .with_route("app1.test", route(&[app1], RouteOptions::default())?)?
+            .with_route("down.test", route(&[gone], RouteOptions::default())?)?
+            .with_route(
+                "idle.test",
+                Route::without_upstreams(RouteOptions::default()),
+            )?,
+    );
+    for _ in 0..3 {
+        h.get_text("App1.test", "/").await?;
+    }
+    h.get_text("down.test", "/").await?;
+    h.get_text("idle.test", "/").await?;
+    h.get_text("nobody.test", "/").await?;
+    let counted = |list: Vec<HostTraffic>| -> Vec<(String, u64, u64)> {
+        list.into_iter()
+            .map(|t| (t.host, t.requests, t.errors))
+            .collect()
+    };
+    let one = |host: &str, requests, errors| (host.to_owned(), requests, errors);
+    assert_eq!(
+        counted(h.proxy.host_traffic()),
+        [
+            one("app1.test", 3, 0),
+            one("down.test", 1, 1),
+            one("idle.test", 1, 1)
+        ]
+    );
+    // A new table keeps the totals of the hosts it still lists.
+    h.proxy.replace_routes(
+        RouteTable::new().with_route("app1.test", route(&[app1], RouteOptions::default())?)?,
+    );
+    assert_eq!(counted(h.proxy.host_traffic()), [one("app1.test", 3, 0)]);
+    Ok(())
 }
 
 #[tokio::test]

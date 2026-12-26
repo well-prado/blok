@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use blok_agent::control::{CertBundle, Control, LogLine};
 use blok_agent::edge::FileEdge;
+use blok_agent::history::HistoryPage;
 use blok_agent::mesh::NoopMesh;
 use blok_agent::reconcile::{Reconciler, ReconcilerOptions};
 use blok_agent::runtime::{PodmanRuntime, ProcessRuntime, Runtime};
@@ -51,6 +52,9 @@ impl Control for Env {
         Err(AgentError::Invalid("no certificates here".into()))
     }
     async fn post_logs(&self, _: &str, _: &[LogLine]) -> AgentResult<()> {
+        Ok(())
+    }
+    async fn post_history(&self, _: &str, _: &HistoryPage) -> AgentResult<()> {
         Ok(())
     }
     async fn git_auth(&self, _: &str) -> AgentResult<String> {

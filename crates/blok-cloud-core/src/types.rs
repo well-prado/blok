@@ -201,8 +201,38 @@ pub struct Inventory {
     pub builds: Vec<BuildStatus>,
     #[serde(default)]
     pub jobs: Vec<JobStatus>,
+    /// What this host's edge answered in the last minutes, per app. A minute is sent more than once:
+    /// the last one counts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub traffic: Vec<AppTraffic>,
+    /// The log lines kept here; absent: this host keeps none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logs: Option<LogStoreStatus>,
     #[serde(default)]
     pub error: Option<String>,
+}
+
+/// One app's requests through one host's edge in one minute.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppTraffic {
+    pub app: String,
+    /// Its first second (RFC 3339, UTC).
+    pub minute: String,
+    pub requests: u64,
+    /// Those answered 5xx, by the app or by the edge when no instance took them.
+    pub errors: u64,
+    /// Milliseconds until each answer began, added up.
+    pub time_ms: u64,
+}
+
+/// How a host keeps its apps' log lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogStoreStatus {
+    pub days: u32,
+    pub cap_bytes: u64,
+    pub used_bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -305,6 +335,25 @@ pub struct LogRequest {
     pub id: String,
     pub instance: String,
     pub tail: u32,
+    /// Asks for kept lines of an app instead, whatever `instance` says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<HistoryQuery>,
+}
+
+/// The newest `limit` kept lines of `app` from `from` up to, not including, `to` (RFC 3339).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryQuery {
+    pub app: String,
+    pub from: String,
+    pub to: String,
+    /// Only lines with this text, in any case.
+    #[serde(default)]
+    pub q: String,
+    /// Only warnings and errors.
+    #[serde(default)]
+    pub warn: bool,
+    pub limit: u32,
 }
 
 /// `POST /agent/v1/enroll` body.
