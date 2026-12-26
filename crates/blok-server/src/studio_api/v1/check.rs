@@ -139,6 +139,8 @@ pub(super) fn of_draft(state: &StudioState, draft: &Draft) -> Vec<Problem> {
             .map(|f| f.problem(&workflows));
         problems.extend(found.map(|p| if draft.strict { p.error() } else { p }));
     }
+    let redactor = state.engine.redactor();
+    problems.extend(blok_engine::hidden_tags(&id, &draft.workflow, redactor));
     for problem in &mut problems {
         let source = match &problem.workflow {
             Some(of) if *of == id => Some(&draft.source),

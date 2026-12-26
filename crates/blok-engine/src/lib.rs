@@ -5,6 +5,7 @@
 
 mod ai_usage;
 pub mod budget;
+mod connection_health;
 pub mod context;
 mod deferred;
 pub mod engine;
@@ -27,6 +28,7 @@ pub mod rest;
 mod revocation;
 pub mod run_search;
 mod run_trace;
+pub use connection_health::{ConnectionHealth, Refusal, Spent};
 pub use run_trace::fresh_id;
 pub mod runtime;
 mod sealed;
@@ -97,7 +99,8 @@ pub use rest::{Rest, rest};
 pub use revocation::{REVOKED_CHANNEL, revoked_id_key, revoked_token_key};
 pub use run_search::{
     BATCH_TAG, DeletedRuns, KeptWhy, OpenSteps, PATH_MAX, PathStep, RunCursor, RunFacts, RunPage,
-    RunRow, RunSearch, RunState, TAG_VALUE_MAX, hidden_tag, kept_because, path_of, tag_value,
+    RunRow, RunSearch, RunState, TAG_VALUE_MAX, hidden_tag, hidden_tags, kept_because, path_of,
+    tag_value,
 };
 pub use runtime::{FakeBinaryProbe, HostBinaryProbe, RuntimeManager, RuntimePlugin};
 pub use telling::{LogLevel, Measure, MeasureKind, NodeLine, NodeOrigin};

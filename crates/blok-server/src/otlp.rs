@@ -14,8 +14,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use blok_domain::{BlokError, CODE_RUN_CANCELLED, CODE_WORKFLOW_SUSPENDED, UnitKind};
 use blok_engine::{
-    DeletedRuns, ExternalSpan, PathStep, RunPage, RunRow, RunSearch, RunState,
-    TraceQuery, TraceRun, TraceSpan, TraceStore, is_try,
+    DeletedRuns, ExternalSpan, PathStep, RunPage, RunRow, RunSearch, RunState, TraceQuery,
+    TraceRun, TraceSpan, TraceStore, is_try,
 };
 
 use crate::telemetry::incoming_trace;

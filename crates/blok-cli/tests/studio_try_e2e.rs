@@ -206,8 +206,7 @@ impl App {
         let runs = self
             .get("/__blok/api/runs?workflow=workflows/shop/order@1")
             .await;
-        let real = |run: &&Value| run["try"] != true;
-        let run = runs["runs"].as_array().unwrap().iter().find(real).unwrap();
+        let run = &runs["runs"][0];
         run["runId"].as_str().unwrap().to_owned()
     }
 }
@@ -285,10 +284,11 @@ async fn a_draft_runs_from_a_step_without_the_ones_before_it_running_again() {
     assert_eq!(app.marks().await, ["stock", "charge", "charge"]);
     assert_eq!(sent(), 2);
 
-    // Tries are marked, and no metric counts them.
+    // No list has the tries, and no metric counts them.
     let runs = app.get("/__blok/api/runs").await;
-    let tries = runs["runs"].as_array().unwrap().iter();
-    assert_eq!(tries.filter(|run| run["try"] == true).count(), 2);
+    let listed = runs["runs"].as_array().unwrap().iter();
+    let ids = listed.map(|run| run["runId"].as_str().unwrap());
+    assert!(!ids.collect::<String>().contains("try_"), "{runs:#}");
     let metrics = app.http.get(format!("{}/metrics", app.base)).send().await;
     let metrics = metrics.unwrap().text().await.unwrap();
     let mut counted = metrics.lines().filter(|line| {

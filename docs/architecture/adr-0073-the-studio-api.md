@@ -90,6 +90,7 @@ together has to know the engine's step keys, and shows a waiting run as a failed
   database (ADR 0046) stay for `blokctl check`, which has to migrate one.
 - **`POST /check` writes nothing**, so it needs no more than reading does. Its `text` is the whole file, which gives lines, `$ref`s and Rust and
   TypeScript workflows for free.
+
 ## Addendum: runs found, and many at once (BLOK-422, BLOK-423, BLOK-435)
 
 - **The journal says a run's state; the history does not.** The history notes an execution that ended without an answer, and a run that waits is one
@@ -105,7 +106,7 @@ together has to know the engine's step keys, and shows a waiting run as a failed
   a workflow in one line. It has no gaps, and a run still in its first execution has none yet.
 - **v1 now writes, but only about runs**: run many again, and delete. Both ask for what the rest of the Studio asks for (`blok:studio` under `serve`,
   this machine's own `Origin` in `dev`). A deletion asks for a reason, is recorded before the first run goes, and leaves what something may still ask for: an
-  open run, a child its parent reads, a dead letter, an answer to an `Idempotency-Key` of the last 24 hours. `can.edit` is still `false`: nothing writes a file.
+  open run, a child its parent reads, a dead letter, an answer to an `Idempotency-Key` of the last 24 hours. Nothing here writes a file.
 - Cost, measured with `run_search_bench.rs` on a million runs, half with a journal, 50 a page with their paths (unoptimised build, 4 cores): by
   tag 1 ms on SQLite and 5 ms on Postgres, by state 8 to 40 ms, the other filters 5 to 15 ms; 95 of 100 pages of each under 100 ms. Counting all of them takes
   1.1 s and 0.2 s. The three indexes on `blok_runs` make the two bare statements that start and end a run about 14% dearer on Postgres
@@ -161,3 +162,16 @@ together has to know the engine's step keys, and shows a waiting run as a failed
 - **The request of `faults` goes through stdin**, never the command line, which other users of the machine can read.
 - **A case made from a request has nothing the project hides.** The test file goes to Git. Hidden values read `[REDACTED]` and the answer names them;
   headers and cookies enter only when the workflow reads them by name.
+
+## Addendum: connections (BLOK-447)
+
+- **The engine says when a key is refused, not a probe.** The layer that gives a step its connection sees how the call ended. `unauthorized` writes a
+  row (`blok_connection_refusals`, host migration 35) with the workflow, the step and the run; a call that gets through deletes the ones from before it
+  began. A process writes the same thing at most once a minute, so a busy connection costs one small write a minute.
+- **Not every `unauthorized` is about the key.** It is left out for a call outside a run (a guard judges its caller), for providers whose connection stays
+  in the app (`jwt`, `secret`, `sql`), for a node that only touches the project database, and for a field a customer's own secret fills.
+- **A refusal is about the value it was given.** One from before the current version began is not shown, so a rotation clears it on every replica.
+- **What to fill in and how to test come with the connector**, in `blok.lock`, since an app has only the connector's nodes. The test runs on the app's
+  own node; one that may change something runs only when the connector says why that call is harmless.
+- **A message of a service may quote the key.** The test's answer has every value of the connection replaced, and a refusal keeps only its code.
+- **Removing is refused first.** The names of who uses a connection are the answer, and `force` is the yes.

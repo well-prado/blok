@@ -29,6 +29,7 @@ pub use rerun::{CODE_INPUT_NOT_KEPT, Rerun, RerunAsk, RerunPlan, placeholders};
 
 use crate::ai_usage::{AiUsage, AiUsageLayer};
 use crate::budget::BudgetLayer;
+use crate::connection_health::ConnectionHealth;
 use crate::context::CallOptions;
 use crate::deferred::{DeferredJournal, Tracked};
 use crate::forget::Replay;
@@ -382,7 +383,7 @@ impl EngineBuilder {
         spans: &Arc<dyn SpanSink>,
         journal: Option<&Arc<DeferredJournal>>,
         journal_in_tx: bool,
-        ai_usage: Option<&Arc<AiUsage>>,
+        (ai_usage, health): &(Option<Arc<AiUsage>>, Option<Arc<ConnectionHealth>>),
     ) -> Vec<Arc<dyn StepLayer>> {
         let mut layers: Vec<Arc<dyn StepLayer>> = std::mem::take(&mut self.outer_layers);
         layers.push(Arc::new(SpanLayer::new(Arc::clone(spans))));
@@ -409,9 +410,10 @@ impl EngineBuilder {
                 ttl,
             )));
         }
-        layers.push(Arc::new(ConnectionInjectionLayer::new(Arc::clone(
-            &self.secrets,
-        ))));
+        layers.push(Arc::new(ConnectionInjectionLayer::new(
+            Arc::clone(&self.secrets),
+            health.clone(),
+        )));
         if let Some(gateway) = &self.sql {
             layers.push(Arc::new(SqlCapabilityLayer::new(Arc::clone(gateway))));
             layers.push(Arc::new(TxSqlLayer));
@@ -427,7 +429,7 @@ impl EngineBuilder {
         // Innermost, as the budgets: each try of a model node that answered counts.
         let ai_layer =
             |ai: &Arc<AiUsage>| Arc::new(AiUsageLayer(Arc::clone(ai))) as Arc<dyn StepLayer>;
-        layers.extend(ai_usage.map(ai_layer));
+        layers.extend(ai_usage.as_ref().map(ai_layer));
         layers
     }
 
@@ -435,6 +437,16 @@ impl EngineBuilder {
         let mut found = crate::budget::problems(&self.budgets);
         found.extend(self.ai.problems());
         found
+    }
+
+    fn connection_health(&self) -> Option<Arc<ConnectionHealth>> {
+        let sql = self.sql.clone()?;
+        let clock = Arc::clone(&self.clock);
+        Some(Arc::new(ConnectionHealth::new(
+            sql,
+            clock,
+            self.budgets.clone(),
+        )))
     }
 
     fn ai_usage(&self) -> Option<Arc<AiUsage>> {
@@ -496,8 +508,8 @@ impl EngineBuilder {
         let spans = self.spans_per_run();
         let journal_in_tx = self.journal_in_tx();
         let journal = self.deferred_journal();
-        let ai_usage = self.ai_usage();
-        let layers = self.step_layers(&spans, journal.as_ref(), journal_in_tx, ai_usage.as_ref());
+        let kept = (self.ai_usage(), self.connection_health());
+        let layers = self.step_layers(&spans, journal.as_ref(), journal_in_tx, &kept);
         let built_requests = Arc::new(std::mem::take(&mut self.built_requests));
         let loaded = load_workflows(self.workflows, &built_requests, &shapes);
 
@@ -537,7 +549,8 @@ impl EngineBuilder {
             queries,
             templates,
             built_requests,
-            ai_usage,
+            ai_usage: kept.0,
+            health: kept.1,
         };
         Ok((engine, shapes))
     }
@@ -622,6 +635,7 @@ pub struct Engine {
     built_requests: Arc<BTreeMap<String, blok_domain::JsonSchema>>,
     /// What AI models use here; none without a project database.
     ai_usage: Option<Arc<AiUsage>>,
+    health: Option<Arc<ConnectionHealth>>,
 }
 
 /// The fences of the runs an engine runs now, and the thaw their leases were last renewed after.
@@ -664,6 +678,10 @@ impl Drop for HeldRun<'_> {
 
 impl Engine {
     /// What AI models use and cost here; none without a project database.
+    pub fn connection_health(&self) -> Option<&ConnectionHealth> {
+        self.health.as_deref()
+    }
+
     pub fn ai_usage(&self) -> Option<&AiUsage> {
         self.ai_usage.as_deref()
     }
@@ -810,6 +828,7 @@ impl Engine {
             templates: Arc::clone(&self.templates),
             built_requests: Arc::clone(&self.built_requests),
             ai_usage: self.ai_usage.clone(),
+            health: self.health.clone(),
         };
         Ok((engine, recheck.shapes))
     }

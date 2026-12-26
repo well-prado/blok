@@ -1718,6 +1718,7 @@ pub(crate) async fn assemble_server(
         parts.surface.jwt_secret.as_deref(),
         Some(Arc::clone(&sql)),
         parts.on_dev_database(workers)?,
+        workers.mode != Some("serve"),
     )
     .await?;
     let assembled = build_project_engine(

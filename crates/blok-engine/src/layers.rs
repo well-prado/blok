@@ -12,13 +12,15 @@ use blok_domain::{
 };
 use serde_json::Value;
 
+use crate::connection_health::{Caller, ConnectionHealth, sends};
 use crate::context::{CallOptions, NodeContext, ResolvedConnections};
 use crate::deferred::DeferredJournal;
 use crate::live::{LiveState, Subject, live};
 use crate::pieces::{PieceWriter, StreamOut};
 use crate::ports::{
     Clock, Fence, IdempotencyStore, Logger, NodeHandler, RUN_LEASE_MS, RunEvent, RunEventKind,
-    RunJournal, SecretStore, SpanSink, SqlGateway, SqlResult, SqlStatement, SystemClock,
+    RunJournal, SecretReader, SecretStore, SpanSink, SqlGateway, SqlResult, SqlStatement,
+    SystemClock,
 };
 use crate::run_trace::{keep_ended, keep_input};
 
@@ -288,8 +290,8 @@ impl StepLayer for ValidationLayer {
 }
 
 /// The step a connection is resolved for: its run and `ctx.stepKey`, for the read log.
-fn secret_reader(options: &CallOptions, node: &str) -> crate::ports::SecretReader {
-    crate::ports::SecretReader {
+fn secret_reader(options: &CallOptions, node: &str) -> SecretReader {
+    SecretReader {
         run_id: options.run_id.clone(),
         step: options
             .key
@@ -302,9 +304,25 @@ fn secret_reader(options: &CallOptions, node: &str) -> crate::ports::SecretReade
     }
 }
 
+/// The connections of a call its service judges: not one a customer's own secret fills, nor any of
+/// a call outside a run (a guard), which judges its caller.
+fn judged(options: &CallOptions, contract: &NodeContract, given: &[String]) -> Vec<String> {
+    let bound = contract.connections.iter().filter_map(|(handle, needs)| {
+        let sent = sends(contract, &needs.provider) && !options.sealed.contains_key(handle);
+        options.connect.get(handle).filter(|_| sent)
+    });
+    let in_run = options.run_id.is_some();
+    bound
+        .filter(|name| in_run && given.contains(name))
+        .cloned()
+        .collect()
+}
+
 /// Layer 3: injects managed connection credentials (`S10`) strictly for this call.
 pub struct ConnectionInjectionLayer {
     secrets: Arc<dyn SecretStore>,
+    /// Told what the services answered.
+    health: Option<Arc<ConnectionHealth>>,
 }
 
 impl std::fmt::Debug for ConnectionInjectionLayer {
@@ -315,8 +333,44 @@ impl std::fmt::Debug for ConnectionInjectionLayer {
 }
 
 impl ConnectionInjectionLayer {
-    pub fn new(secrets: Arc<dyn SecretStore>) -> Self {
-        Self { secrets }
+    pub fn new(secrets: Arc<dyn SecretStore>, health: Option<Arc<ConnectionHealth>>) -> Self {
+        Self { secrets, health }
+    }
+
+    /// Has the store renew what it can of the connections a service refused.
+    async fn renew_refused(
+        &self,
+        given: &[String],
+        reader: &SecretReader,
+        outcome: &Result<StepOutcome, StepFailure>,
+    ) {
+        if matches!(outcome, Err(failure) if failure.error.code == "unauthorized") {
+            for name in given {
+                self.secrets.refused(name, reader).await;
+            }
+        }
+    }
+
+    /// Notes what a call that began at `began` says of the connections it was `given`.
+    async fn note(
+        &self,
+        given: &[String],
+        workflow: Option<&str>,
+        reader: &SecretReader,
+        began: i64,
+        outcome: &Result<StepOutcome, StepFailure>,
+    ) {
+        let Some(health) = &self.health else { return };
+        let by = Caller {
+            node: &reader.node,
+            workflow,
+            step: reader.step.as_deref(),
+            run_id: reader.run_id.as_deref(),
+        };
+        let error = outcome.as_ref().err().map(|failure| &failure.error);
+        for name in given {
+            health.heard(name, by, began, error).await;
+        }
     }
 }
 
@@ -384,12 +438,13 @@ impl StepLayer for ConnectionInjectionLayer {
             let bound = req.connections.entry(handle.clone()).or_default();
             bound.extend(fields);
         }
+        let judged = judged(&req.options, contract, &given);
+        let workflow = req.options.parent.clone();
+        let began = self.health.as_ref().map_or(0, |health| health.now());
         let outcome = next.run(req).await;
-        if matches!(&outcome, Err(failure) if failure.error.code == "unauthorized") {
-            for name in &given {
-                self.secrets.refused(name, &reader).await;
-            }
-        }
+        self.renew_refused(&given, &reader, &outcome).await;
+        self.note(&judged, workflow.as_deref(), &reader, began, &outcome)
+            .await;
         outcome
     }
 }

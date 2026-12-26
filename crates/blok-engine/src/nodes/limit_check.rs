@@ -202,6 +202,50 @@ pub(crate) struct Counted {
     pub retry_after_ms: i64,
 }
 
+/// What `key` counted in the windows that start at `start` and `previous`.
+async fn hits(
+    db: &dyn SqlGateway,
+    key: &str,
+    start: i64,
+    previous: i64,
+) -> Result<(i64, i64), BlokError> {
+    let counts = statement(COUNTS, vec![json!(key), json!(start), json!(previous)]);
+    let done = db.run(&[counts]).await?;
+    let hits_in = |at: i64| {
+        let rows = done.first().map(|r| r.rows.as_slice()).unwrap_or_default();
+        rows.iter()
+            .find(|row| cell(row, "window_start_ms") == Some(at))
+            .and_then(|row| cell(row, "hits"))
+            .unwrap_or(0)
+    };
+    Ok((hits_in(start), hits_in(previous)))
+}
+
+/// What is left of a window of `key`, without counting a call.
+pub(crate) async fn peek(
+    db: &dyn SqlGateway,
+    key: &str,
+    (limit, length, sliding): (i64, i64, bool),
+    now: i64,
+) -> Result<Counted, BlokError> {
+    let w = Window {
+        start: now - now.rem_euclid(length),
+        length,
+        sliding,
+        limit,
+        cost: 1,
+    };
+    let (hits, before) = hits(db, key, w.start, w.start - length).await?;
+    let before = if sliding { before } else { 0 };
+    let remaining = remaining(&w, now, hits, before);
+    Ok(Counted {
+        allowed: remaining > 0,
+        remaining,
+        reset_at: w.start.saturating_add(length),
+        retry_after_ms: 0,
+    })
+}
+
 /// Counts `cost` calls of `key` in a window of `(limit, length in ms, sliding)`, unless they
 /// would pass the limit: a refused count writes nothing.
 pub(crate) async fn count(
@@ -236,16 +280,7 @@ pub(crate) async fn count(
         let read = |name: &str| counted.rows.first().and_then(|row| cell(row, name));
         (read("hits").unwrap_or(cost), read("before").unwrap_or(0))
     } else {
-        let counts = statement(COUNTS, vec![json!(key), json!(start), json!(previous)]);
-        let done = db.sql().run(&[counts]).await?;
-        let hits_in = |at: i64| {
-            let rows = done.first().map(|r| r.rows.as_slice()).unwrap_or_default();
-            rows.iter()
-                .find(|row| cell(row, "window_start_ms") == Some(at))
-                .and_then(|row| cell(row, "hits"))
-                .unwrap_or(0)
-        };
-        (hits_in(start), hits_in(previous))
+        hits(db.sql(), key, start, previous).await?
     };
     let before = if sliding { before } else { 0 };
     Ok(Counted {

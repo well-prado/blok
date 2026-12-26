@@ -449,6 +449,23 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
         ],
         postgres: &[],
     },
+    // BLOK-447: the steps whose connection a service refused, until one gets through with it.
+    Migration {
+        version: 35,
+        name: "connection_refusals",
+        statements: &["CREATE TABLE IF NOT EXISTS blok_connection_refusals (
+                connection TEXT NOT NULL,
+                workflow TEXT NOT NULL,
+                step TEXT NOT NULL,
+                node TEXT NOT NULL,
+                code TEXT NOT NULL,
+                run_id TEXT,
+                since_ms BIGINT NOT NULL,
+                last_ms BIGINT NOT NULL,
+                PRIMARY KEY (connection, workflow, step)
+            )"],
+        postgres: &[],
+    },
 ];
 
 /// Version 32 (BLOK-423, BLOK-435): who started a run, what it is about and its number among the

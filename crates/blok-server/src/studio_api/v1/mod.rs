@@ -4,6 +4,8 @@
 
 mod ai;
 mod check;
+mod connection_state;
+mod connection_test;
 pub mod connections;
 mod files;
 mod graph;

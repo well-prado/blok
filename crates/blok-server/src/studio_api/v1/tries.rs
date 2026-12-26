@@ -12,7 +12,7 @@ use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use blok_domain::{AuthMode, BlokError, ErrorCategory, Principal, Workflow};
 use blok_domain::{JsonSchema, coerce_text_fields, validate_and_apply_defaults};
-use blok_engine::{Engine, RunPlan, TraceQuery, TryAsk, is_try};
+use blok_engine::{Engine, RunPlan, RunSearch, TryAsk};
 use blok_http::parse_cookie_header;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -24,8 +24,6 @@ use super::steps::StepState;
 use crate::studio_api::StudioState;
 
 const NODE: &str = "studio.try";
-/// Runs looked at for the last real one, among tries.
-const LOOK_BACK: u32 = 50;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -200,18 +198,17 @@ pub(super) fn no_request() -> BlokError {
 
 /// The last run of a workflow that was no try.
 pub(super) async fn last_run(state: &StudioState, id: &str) -> Result<Option<String>, BlokError> {
-    let query = TraceQuery {
+    let Some(store) = &state.trace_store else {
+        return Ok(None);
+    };
+    let search = RunSearch {
         workflow_id: Some(id.to_owned()),
-        limit: LOOK_BACK,
-        ..TraceQuery::default()
+        limit: 1,
+        now_ms: state.clock.now_ms(),
+        ..RunSearch::default()
     };
-    let runs = match &state.trace_store {
-        Some(store) => store.query_runs(&query).await?,
-        None => Vec::new(),
-    };
-    let real = runs.into_iter().filter(|run| !is_try(&run.run_id));
-    let last = real.max_by_key(|run| run.started_at_ms);
-    Ok(last.map(|run| run.run_id))
+    let found = store.search_runs(&search).await?;
+    Ok(found.runs.into_iter().next().map(|run| run.id))
 }
 
 /// The request of a run, as far as it was kept.

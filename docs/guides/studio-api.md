@@ -275,7 +275,7 @@ Steps go by their `path`, as in a run. The answer is that of `GET /runs/<id>`, o
 database, or queues work, nothing runs and the answer is 409 `needs_confirmation` with `effects: [{ step, node, effects }]`, undos and `onError`
 included. Ask again with those steps in `confirm`, or pin what they return. The project's own database is written without asking: it is the one of `dev`.
 
-A try is no run of the app: it is not durable nor retried, no metric counts it, no alert hears of it, and `GET /__blok/api/runs` marks it. If it fails,
+A try is no run of the app: it is not durable nor retried, no metric counts it, no alert hears of it, and it is in no list of runs: read it by its id. If it fails,
 its own steps are undone as in a run, never those of `from`. If it stops, nothing is undone, except inside a `transaction` block, whose writes are
 taken back. Closing the request ends it.
 
@@ -315,6 +315,41 @@ file writes it, to hold it to more. The file goes to Git, so it gets no secret: 
 cookies the workflow reads by name are written. The answer lists the hidden places in `hidden`; give made-up values in
 `"fill": { "/body/password": "made up" }` when the route needs one. What is not a secret by its name is written as it was sent, names and e-mails
 included. Refusals: `case_exists`, `no_request`, `needs_auth` (say who in `auth`), `case_not_supported`, `no_route`, `test_file_broken`.
+
+## Connections
+
+What the app's nodes sign in to other services with. A value goes in and never comes out: every answer names fields, never what they hold.
+
+| Route | What it does |
+|---|---|
+| `GET /connections`, `GET /connections/<name>` | Each connection, the ones a workflow names and nobody gave included. |
+| `PUT /connections/<name>` | Writes a value: `{ "fields": { "apiKey": "sk_.." }, "keep": ["region"] }`. The whole connection becomes this; `keep` names the fields that stay as they are. |
+| `POST /connections/<name>/test` | Calls the service once, reading only, and answers `ok`, or the `error` of the service. |
+| `DELETE /connections/<name>` | Takes it away. When workflows use it, 409 `in_use` with `usedBy`; `?force=true` does it anyway, and their steps fail with `missing_connection`. |
+| `GET .../versions`, `GET .../reads` | Its versions and who read it, where the store keeps them. |
+| `POST .../connect`, `POST .../disconnect` | Signs an account in or out ([connected accounts](connected-accounts.md)). |
+
+A connection says:
+
+| Field | What it is |
+|---|---|
+| `state` | `ok`, `missing`, `refused`, or a state of an [account](connected-accounts.md#when-an-account-stops-working). |
+| `asks` | The fields to fill in: `name`, `about`, `optional`, `secret` and whether one is `given`. |
+| `usedBy` | The workflows that name it. |
+| `refused` | `null`, or since when (`sinceAtMs`), the last time, the `code`, and in `stopped` each workflow and step it stopped, with the last run. |
+| `budget` | What is spent of its budget (blok.json `budgets`): `limit`, `used`, `perMs`. `null` without one. |
+| `canTest` | Whether its connector says how to test it. |
+
+- **`refused` comes from the app's own calls.** A step whose service answered `unauthorized` marks the connection, for every replica, and the next step
+  that gets through takes the mark away. BLOK never calls a service only to know. A key that nobody used since it broke still reads `ok`: test it.
+- **`forbidden` marks nothing.** It may be about the one thing that was asked for.
+- **`asks` and the test come from the catalog.** `blokctl add connector` and `blokctl upgrade` keep them in `blok.lock`. For a node you wrote, `asks` lists
+  the fields the connection already has.
+- **A test may ask first.** 422 `needs_inputs` lists in `ask` what only you know (a spreadsheet's id): send it in `inputs`. 409 `needs_confirmation`
+  says in `cost` what the service charges: send `"confirm": true`. 409 `no_test` says why there is none.
+- **Where it is written.** With `"connections": { "store": "db" }`, in the app's database, as a new version. Under `blokctl dev` without it, in
+  `.blok/connections.secret.json`, and the next step uses it with no restart. What the environment sets (`BLOK_CONN_*`) is changed there (`conflict`).
+- Under `dev`, what changes something needs the key of [writing a workflow](#writing-a-workflow).
 
 ## Queues, streams and schedules
 
