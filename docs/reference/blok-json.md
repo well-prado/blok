@@ -18,6 +18,12 @@ The project's manifest at its root: its name, the BLOK release it is on, its run
 | `access.<key>.inputs` | object |  | The node's input, as in a step: ${} templates over the request and auth. |
 | `access.<key>.node` | string |  | The node that decides: it only reads (db.read, db.touch, kv.read, http.read, network.read) and fails with one of its errors when the caller may not go on, unless allow reads its answer. |
 | `access.<key>.open` | string |  | Instead of node: the reason the routes that name this rule need no check here (they read only the caller's own rows, they are public). |
+| `ai` | object |  | What AI models cost and may cost (BLOK-424): BLOK adds up the tokens each model node reports, by run, workflow and day. |
+| `ai.limits` | map of object |  | Limits by name: { "support": { "workflows": ["support/*"], "perMonth": 50 } }. Once one is spent the next call to a model is not made: the step fails with budget_exceeded, which is not retried. |
+| `ai.limits.<key>.perMonth` | number | yes | The most they spend in a calendar month (UTC). |
+| `ai.limits.<key>.warnAt` | number |  | The share of perMonth from which the log says so (0.8 when absent). |
+| `ai.limits.<key>.workflows` | array of string |  | The workflows whose runs count, by name (support/answer) or by how the name begins (support/*); every one when absent. |
+| `ai.prices` | map of array of object |  | Prices by model, or by how its name begins (claude-haiku-*): { "gpt-x": [{ "since": "2026-12-01", "input": 1.25, "output": 10 }] }. A model without one shows its tokens and no cost. |
 | `blok` | string |  | The BLOK release the project was created or last upgraded with (3.x.y); blokctl upgrade reads it to show the notes of every release since, and writes it. Pattern: `^3\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`. |
 | `budgets` | map of object |  | Calls all replicas together may make with a connection, by the name steps bind it with: { "asaas": { "limit": 25000, "per": "12h" } }. A call over it is not made: the step fails with the retryable rate_limited (503 over http). |
 | `budgets.<key>.limit` | integer | yes | Calls allowed per window. |

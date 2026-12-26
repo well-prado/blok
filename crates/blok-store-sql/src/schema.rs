@@ -397,6 +397,43 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
         statements: &["ALTER TABLE blok_runs ADD COLUMN waited_ms BIGINT NOT NULL DEFAULT 0"],
         postgres: &[],
     },
+    Migration {
+        version: 33,
+        name: "ai_usage",
+        // BLOK-424 (ADR 0077): tokens and cost of the calls to AI models, by day and by run.
+        statements: &[
+            "CREATE TABLE IF NOT EXISTS blok_ai_usage (
+                day_ms BIGINT NOT NULL,
+                workflow_id TEXT NOT NULL,
+                node TEXT NOT NULL,
+                model TEXT NOT NULL,
+                connection TEXT NOT NULL,
+                calls BIGINT NOT NULL,
+                input_tokens BIGINT NOT NULL,
+                output_tokens BIGINT NOT NULL,
+                cache_read_tokens BIGINT NOT NULL,
+                cache_write_tokens BIGINT NOT NULL,
+                cost_nanos BIGINT NOT NULL,
+                unpriced_calls BIGINT NOT NULL,
+                PRIMARY KEY (day_ms, workflow_id, node, model, connection)
+            )",
+            "CREATE TABLE IF NOT EXISTS blok_ai_run_usage (
+                run_id TEXT NOT NULL,
+                model TEXT NOT NULL,
+                calls BIGINT NOT NULL,
+                input_tokens BIGINT NOT NULL,
+                output_tokens BIGINT NOT NULL,
+                cache_read_tokens BIGINT NOT NULL,
+                cache_write_tokens BIGINT NOT NULL,
+                cost_nanos BIGINT NOT NULL,
+                unpriced_calls BIGINT NOT NULL,
+                at_ms BIGINT NOT NULL,
+                PRIMARY KEY (run_id, model)
+            )",
+            "CREATE INDEX IF NOT EXISTS blok_ai_run_usage_at ON blok_ai_run_usage (at_ms)",
+        ],
+        postgres: &[],
+    },
 ];
 
 /// Version 26 (BLOK-416): who asked to stop a run, why, when and whether it undoes its steps; the

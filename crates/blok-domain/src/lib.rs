@@ -5,6 +5,7 @@
 //! `blok-pyo3`, `blok-server`, and the Rust SDK.
 
 pub mod access;
+mod ai;
 pub mod capability;
 mod channel_trigger;
 pub mod checker;
@@ -42,6 +43,7 @@ pub mod verify;
 mod workflow_keys;
 
 pub use access::{ACCESS_STEP, AccessRule, access_step, apply_access};
+pub use ai::{AiConfig, AiLimit, AiPrice, AiTokens, reports_ai_usage};
 pub use capability::{
     CapabilityAssessment, CapabilityClassification, CapabilityDeterminism, CapabilityEffect,
     CapabilityIdempotency, CapabilityManifestV1, CapabilityMaturity, CapabilityResourceBounds,

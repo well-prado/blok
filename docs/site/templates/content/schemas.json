@@ -244,6 +244,90 @@
           "description": "Who may use a route, by name (ADR 0060): { \"project\": { \"node\": \"teams/access@1\", \"inputs\": { \"userId\": \"${auth.subject}\" } }, \"own\": { \"open\": \"Reads only the caller's own rows.\" } }. A route picks one in auth.access; with any rule here, a route that names none does not load.",
           "type": "object"
         },
+        "ai": {
+          "additionalProperties": false,
+          "description": "What AI models cost and may cost (BLOK-424): BLOK adds up the tokens each model node reports, by run, workflow and day.",
+          "properties": {
+            "limits": {
+              "additionalProperties": {
+                "additionalProperties": false,
+                "description": "What the runs of some workflows may spend on models.",
+                "properties": {
+                  "perMonth": {
+                    "description": "The most they spend in a calendar month (UTC).",
+                    "exclusiveMinimum": 0,
+                    "type": "number"
+                  },
+                  "warnAt": {
+                    "description": "The share of perMonth from which the log says so (0.8 when absent).",
+                    "exclusiveMinimum": 0,
+                    "maximum": 1,
+                    "type": "number"
+                  },
+                  "workflows": {
+                    "description": "The workflows whose runs count, by name (support/answer) or by how the name begins (support/*); every one when absent.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "perMonth"
+                ],
+                "type": "object"
+              },
+              "description": "Limits by name: { \"support\": { \"workflows\": [\"support/*\"], \"perMonth\": 50 } }. Once one is spent the next call to a model is not made: the step fails with budget_exceeded, which is not retried.",
+              "type": "object"
+            },
+            "prices": {
+              "additionalProperties": {
+                "items": {
+                  "additionalProperties": false,
+                  "description": "What a model costs from a day on, for a million tokens, in the currency of your limits.",
+                  "properties": {
+                    "cacheRead": {
+                      "description": "Money for a million tokens it read from its cache (the price of input when absent).",
+                      "minimum": 0,
+                      "type": "number"
+                    },
+                    "cacheWrite": {
+                      "description": "Money for a million tokens it kept in its cache (the price of input when absent).",
+                      "minimum": 0,
+                      "type": "number"
+                    },
+                    "input": {
+                      "description": "Money for a million tokens it reads.",
+                      "minimum": 0,
+                      "type": "number"
+                    },
+                    "output": {
+                      "description": "Money for a million tokens it writes (0 when absent: a model that only embeds).",
+                      "minimum": 0,
+                      "type": "number"
+                    },
+                    "since": {
+                      "description": "The first day (UTC) it holds: 2026-12-01. The latest one that began counts.",
+                      "format": "date",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "since",
+                    "input"
+                  ],
+                  "type": "object"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              "description": "Prices by model, or by how its name begins (claude-haiku-*): { \"gpt-x\": [{ \"since\": \"2026-12-01\", \"input\": 1.25, \"output\": 10 }] }. A model without one shows its tokens and no cost.",
+              "type": "object"
+            }
+          },
+          "type": "object"
+        },
         "blok": {
           "description": "The BLOK release the project was created or last upgraded with (3.x.y); blokctl upgrade reads it to show the notes of every release since, and writes it.",
           "pattern": "^3\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.]+)?$",

@@ -26,6 +26,7 @@ use tokio::sync::Semaphore;
 pub use failures::{FAILURE_GAP_MS, FailedStep};
 pub use rerun::{CODE_INPUT_NOT_KEPT, Rerun, RerunAsk, RerunPlan};
 
+use crate::ai_usage::{AiUsage, AiUsageLayer};
 use crate::budget::BudgetLayer;
 use crate::context::CallOptions;
 use crate::deferred::{DeferredJournal, Tracked};
@@ -86,6 +87,8 @@ pub struct EngineBuilder {
     external_sql: Option<Arc<dyn crate::ports::ExternalSql>>,
     services: BTreeMap<String, String>,
     budgets: BTreeMap<String, ConnectionBudget>,
+    /// The project's AI prices and limits (blok.json `ai`).
+    ai: Arc<blok_domain::AiConfig>,
     extra_layers: Vec<Arc<dyn StepLayer>>,
     outer_layers: Vec<Arc<dyn StepLayer>>,
     run_lease_ms: u64,
@@ -134,6 +137,7 @@ impl EngineBuilder {
             external_sql: None,
             services: BTreeMap::new(),
             budgets: BTreeMap::new(),
+            ai: Arc::default(),
             extra_layers: Vec::new(),
             outer_layers: Vec::new(),
             run_lease_ms: RUN_LEASE_MS,
@@ -320,6 +324,13 @@ impl EngineBuilder {
         self
     }
 
+    /// What AI models cost and may cost (blok.json `ai`). Their usage is counted in the project
+    /// database either way; without one, it is not.
+    pub fn ai(mut self, ai: blok_domain::AiConfig) -> Self {
+        self.ai = Arc::new(ai);
+        self
+    }
+
     pub fn layer(mut self, layer: Arc<dyn StepLayer>) -> Self {
         self.extra_layers.push(layer);
         self
@@ -348,6 +359,7 @@ impl EngineBuilder {
             http: self.http.clone(),
             external_sql: self.external_sql.clone(),
             services: Arc::new(self.services.clone()),
+            ai: Arc::clone(&self.ai),
         };
         for node in crate::nodes::handlers(&deps) {
             let id = node.contract().id.clone();
@@ -364,6 +376,7 @@ impl EngineBuilder {
         spans: &Arc<dyn SpanSink>,
         journal: Option<&Arc<DeferredJournal>>,
         journal_in_tx: bool,
+        ai_usage: Option<&Arc<AiUsage>>,
     ) -> Vec<Arc<dyn StepLayer>> {
         let mut layers: Vec<Arc<dyn StepLayer>> = std::mem::take(&mut self.outer_layers);
         layers.push(Arc::new(SpanLayer::new(Arc::clone(spans))));
@@ -405,10 +418,25 @@ impl EngineBuilder {
         layers.extend(std::mem::take(&mut self.extra_layers));
         layers.push(Arc::new(RetryTimeoutLayer));
         layers.extend(self.budget_layer());
+        // Innermost, as the budgets: each try of a model node that answered counts.
+        let ai_layer =
+            |ai: &Arc<AiUsage>| Arc::new(AiUsageLayer(Arc::clone(ai))) as Arc<dyn StepLayer>;
+        layers.extend(ai_usage.map(ai_layer));
         layers
     }
 
-    /// The innermost layer, so each try of a step counts, when the project has budgets.
+    fn config_problems(&self) -> Vec<String> {
+        let mut found = crate::budget::problems(&self.budgets);
+        found.extend(self.ai.problems());
+        found
+    }
+
+    fn ai_usage(&self) -> Option<Arc<AiUsage>> {
+        let (sql, clock) = (self.sql.clone()?, Arc::clone(&self.clock));
+        Some(Arc::new(AiUsage::new(self.ai.as_ref().clone(), sql, clock)))
+    }
+
+    /// Near the handler, so each try of a step counts, when the project has budgets.
     fn budget_layer(&self) -> Option<Arc<dyn StepLayer>> {
         let sql = self.sql.clone().filter(|_| !self.budgets.is_empty())?;
         let clock = Arc::clone(&self.clock);
@@ -455,7 +483,7 @@ impl EngineBuilder {
             .collect();
         let (checked, shapes) = check_workflows(&self.workflows, &contracts);
         problems.extend(checked);
-        problems.extend(crate::budget::problems(&self.budgets));
+        problems.extend(self.config_problems());
         if !problems.is_empty() {
             return Err(problems);
         }
@@ -463,14 +491,12 @@ impl EngineBuilder {
         let spans = self.spans_per_run();
         let journal_in_tx = self.journal_in_tx();
         let journal = self.deferred_journal();
-        let layers = self.step_layers(&spans, journal.as_ref(), journal_in_tx);
+        let ai_usage = self.ai_usage();
+        let layers = self.step_layers(&spans, journal.as_ref(), journal_in_tx, ai_usage.as_ref());
         let built_requests = Arc::new(std::mem::take(&mut self.built_requests));
         let loaded = load_workflows(self.workflows, &built_requests, &shapes);
 
-        let effects = |id: &str| {
-            let node = self.nodes.get(id)?;
-            Some(Does::of(node.contract(), self.native.contains(id)))
-        };
+        let effects = |id: &str| does(&self.nodes, &self.native, id);
         let plans = seal_plans(&loaded, &effects);
         let engine = Engine {
             nodes: self.nodes,
@@ -506,9 +532,20 @@ impl EngineBuilder {
             queries,
             templates,
             built_requests,
+            ai_usage,
         };
         Ok((engine, shapes))
     }
+}
+
+/// What the node `id` does outside its run.
+fn does(
+    nodes: &BTreeMap<String, Arc<dyn NodeHandler>>,
+    native: &BTreeSet<String>,
+    id: &str,
+) -> Option<Does> {
+    let node = nodes.get(id)?;
+    Some(Does::of(node.contract(), native.contains(id)))
 }
 
 /// How long after a worker's death the stop signal that caused it may arrive.
@@ -578,6 +615,8 @@ pub struct Engine {
     queries: Arc<BTreeMap<String, NamedQuery>>,
     templates: Arc<BTreeMap<String, Template>>,
     built_requests: Arc<BTreeMap<String, blok_domain::JsonSchema>>,
+    /// What AI models use here; none without a project database.
+    ai_usage: Option<Arc<AiUsage>>,
 }
 
 /// The fences of the runs an engine runs now, and the thaw their leases were last renewed after.
@@ -615,6 +654,13 @@ impl Drop for HeldRun<'_> {
         if runs.get(&self.fence.run_id).is_some_and(mine) {
             runs.remove(&self.fence.run_id);
         }
+    }
+}
+
+impl Engine {
+    /// What AI models use and cost here; none without a project database.
+    pub fn ai_usage(&self) -> Option<&AiUsage> {
+        self.ai_usage.as_deref()
     }
 }
 
@@ -732,6 +778,7 @@ impl Engine {
             queries: Arc::clone(&self.queries),
             templates: Arc::clone(&self.templates),
             built_requests: Arc::clone(&self.built_requests),
+            ai_usage: self.ai_usage.clone(),
         };
         Ok((engine, recheck.shapes))
     }

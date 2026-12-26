@@ -20,6 +20,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **A workflow can start when any run fails (BLOK-418, ADR 0075).** `"trigger": { "runs": { "workflows": ["billing/*"] } }` hears of runs that failed
   for good, got stuck or missed a deadline, whatever started them, with the step, the error and how many like it. A crash loses none, a
   burst becomes one message a minute, and an alert that fails starts no other. See the guide [When a run fails](docs/guides/failed-runs.md). Host migration 30.
+- **What AI costs, and a limit on it (BLOK-424, ADR 0077).** BLOK adds up the tokens of every call to a model by run, workflow, model and day, with
+  their cost at the prices of blok.json `"ai"`. A monthly limit stops the next call, on every replica, with `budget_exceeded`. `GET /__blok/api/v1/ai/usage`,
+  metrics `ai_tokens`, `ai_cost` and `ai_limit_used`, and the node `ai/cost@1`. See the guide [What AI costs](docs/guides/ai-costs.md). Host migration 33.
 - **An approval is answered from a chat (BLOK-420).** `@blok/approvals` 1.1.0 has `workflows/approvals/press@1`, which a connector's route calls when somebody
   presses a button. Slack, Telegram and WhatsApp come with the catalog recipes `approvals-slack`, `approvals-telegram` and `approvals-whatsapp`.
 

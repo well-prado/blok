@@ -221,7 +221,7 @@ impl ProjectInertiaConfig {
 }
 
 /// Root project manifest saved at `blok.json`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BlokProjectConfig {
     /// The schema an editor checks this file against (`blokctl init` writes the published v1 one).
@@ -286,6 +286,9 @@ pub struct BlokProjectConfig {
     /// `{ "asaas": { "limit": 25000, "per": "12h" } }`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub budgets: BTreeMap<String, ConnectionBudget>,
+    /// What AI models cost and may cost (BLOK-424).
+    #[serde(default, skip_serializing_if = "blok_domain::AiConfig::is_empty")]
+    pub ai: blok_domain::AiConfig,
     /// Limits spent by every route under their paths, by name (ADR 0070):
     /// `{ "api": { "paths": ["/api/*"], "limit": 750, "refill": 250, "per": "10s" } }`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

@@ -2,6 +2,7 @@
 //! runs. A field is only ever added; one that changes its meaning needs a v2. What the engine did
 //! not keep is said (`kept: false`, `workflowFrom: "now"`), never guessed.
 
+mod ai;
 pub mod connections;
 mod graph;
 mod links;
@@ -25,6 +26,7 @@ pub fn router() -> Router<StudioState> {
         .route("/__blok/api/v1/workflows/*id", get(graph::get_workflow))
         .route("/__blok/api/v1/live", get(live::follow))
         .route("/__blok/api/v1/map", get(graph::map))
+        .route("/__blok/api/v1/ai/usage", get(ai::usage))
 }
 
 /// Which BLOK answers and what a caller may do here, so Studio turns the rest off with a reason

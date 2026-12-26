@@ -42,7 +42,7 @@ static TOOL_NAME_RE: LazyLock<Regex> = LazyLock::new(|| {
 const TRANSACTIONAL_EFFECTS: &[&str] = &["db", "db.read", "db.touch"];
 
 /// The errors the host itself ends any step with, which no contract lists.
-const HOST_ERRORS: [&str; 8] = [
+const HOST_ERRORS: [&str; 10] = [
     "invalid_input",
     "invalid_output",
     "timeout",
@@ -51,6 +51,8 @@ const HOST_ERRORS: [&str; 8] = [
     "input_too_large",
     "output_too_large",
     "rate_limited",
+    "budget_exceeded",
+    "ai_price_missing",
 ];
 
 /// Summary shape of a node or sub-workflow consulted by the static checker.

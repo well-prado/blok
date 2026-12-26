@@ -120,6 +120,7 @@ fn manifest_checks() -> Value {
             }),
             &["limit", "per"],
         ), "Calls all replicas together may make with a connection, by the name steps bind it with: { \"asaas\": { \"limit\": 25000, \"per\": \"12h\" } }. A call over it is not made: the step fails with the retryable rate_limited (503 over http)."),
+        "ai": ai(),
         "rateLimits": map_of(rate_limit(), "Limits by name, each spent by every route under its paths (ADR 0070): { \"api\": { \"paths\": [\"/api/*\"], \"limit\": 750, \"refill\": 250, \"per\": \"10s\", \"headers\": \"x-ratelimit\" } }. Where several take a path, the one that names it most closely counts; a route with a rateLimit of its own keeps only that one. A caller counts by its subject, by the key its auth.verify node gives (rateLimit: { key?, name? } beside subject; name picks another limit), by its hash when the credential is refused, or by address when it is anonymous."),
         "access": map_of(access_rule(), "Who may use a route, by name (ADR 0060): { \"project\": { \"node\": \"teams/access@1\", \"inputs\": { \"userId\": \"${auth.subject}\" } }, \"own\": { \"open\": \"Reads only the caller's own rows.\" } }. A route picks one in auth.access; with any rule here, a route that names none does not load."),
         "mcp": mcp(),
@@ -127,6 +128,38 @@ fn manifest_checks() -> Value {
         "connections": connections(),
         "edge": super::edge::project_edge()
     })
+}
+
+fn ai() -> Value {
+    let price = |what: &str| json!({ "type": "number", "minimum": 0, "description": format!("Money for a million {what}.") });
+    let of_a_day = closed(
+        "What a model costs from a day on, for a million tokens, in the currency of your limits.",
+        json!({
+            "since": { "type": "string", "format": "date", "description": "The first day (UTC) it holds: 2026-12-01. The latest one that began counts." },
+            "input": price("tokens it reads"),
+            "output": price("tokens it writes (0 when absent: a model that only embeds)"),
+            "cacheRead": price("tokens it read from its cache (the price of input when absent)"),
+            "cacheWrite": price("tokens it kept in its cache (the price of input when absent)")
+        }),
+        &["since", "input"],
+    );
+    let limit = closed(
+        "What the runs of some workflows may spend on models.",
+        json!({
+            "workflows": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "The workflows whose runs count, by name (support/answer) or by how the name begins (support/*); every one when absent." },
+            "perMonth": { "type": "number", "exclusiveMinimum": 0, "description": "The most they spend in a calendar month (UTC)." },
+            "warnAt": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "description": "The share of perMonth from which the log says so (0.8 when absent)." }
+        }),
+        &["perMonth"],
+    );
+    closed(
+        "What AI models cost and may cost (BLOK-424): BLOK adds up the tokens each model node reports, by run, workflow and day.",
+        json!({
+            "prices": map_of(json!({ "type": "array", "items": of_a_day, "minItems": 1 }), "Prices by model, or by how its name begins (claude-haiku-*): { \"gpt-x\": [{ \"since\": \"2026-12-01\", \"input\": 1.25, \"output\": 10 }] }. A model without one shows its tokens and no cost."),
+            "limits": map_of(limit, "Limits by name: { \"support\": { \"workflows\": [\"support/*\"], \"perMonth\": 50 } }. Once one is spent the next call to a model is not made: the step fails with budget_exceeded, which is not retried.")
+        }),
+        &[],
+    )
 }
 
 fn mcp() -> Value {

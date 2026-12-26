@@ -1,0 +1,10 @@
+{
+  "node": "ai/cost@1",
+  "cases": [
+    {
+      "name": "a model without a price costs nothing and says so",
+      "input": { "model": "gpt-x", "usage": { "input": 1000, "output": 10 } },
+      "expect": { "output": { "costNanos": 0, "priced": false } }
+    }
+  ]
+}

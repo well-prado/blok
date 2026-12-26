@@ -19,7 +19,11 @@ type Answer = (StatusCode, Json<Value>);
 
 pub(super) async fn get_run(State(state): State<StudioState>, Path(id): Path<String>) -> Answer {
     match read(&state, &id).await {
-        Ok(Some(answer)) => (StatusCode::OK, Json(answer)),
+        Ok(Some(mut answer)) => {
+            // A run answers without it when its usage cannot be read.
+            answer["ai"] = super::ai::of_run(&state, &id).await.unwrap_or_default();
+            (StatusCode::OK, Json(answer))
+        }
         Ok(None) => {
             let message = format!("No run \"{id}\" is kept.");
             let body = json!({ "error": "run_not_found", "message": message });
