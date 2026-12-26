@@ -32,7 +32,7 @@ struct Known {
 }
 
 fn known(n: u64) -> Known {
-    let durable = n % 5 != 0;
+    let durable = !n.is_multiple_of(5);
     let plain = [RunState::Completed, RunState::Failed, RunState::Cancelled];
     let state = if durable {
         RunState::ALL[usize::try_from(n / 5 + n).unwrap() % RunState::ALL.len()]
