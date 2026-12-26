@@ -41,7 +41,23 @@ fn conf(message: String) -> BlokError {
     )
 }
 
-fn decode_key(text: &str, from: &str) -> Result<[u8; 32], BlokError> {
+/// A 32-byte key written in base64, or `file:<path>` naming a file that holds it (in base64, or
+/// as 32 raw bytes).
+pub fn decode_key(text: &str, from: &str) -> Result<[u8; 32], BlokError> {
+    if let Some(path) = text.trim().strip_prefix("file:") {
+        let raw = std::fs::read(path.trim())
+            .map_err(|e| conf(format!("{from} names {path}, which cannot be read: {e}")))?;
+        if let Ok(key) = <[u8; 32]>::try_from(raw.as_slice()) {
+            return Ok(key);
+        }
+        let text = String::from_utf8(raw)
+            .map_err(|_| conf(format!("{from}: {path} holds neither base64 nor 32 bytes.")))?;
+        return decode_base64_key(text.trim(), from);
+    }
+    decode_base64_key(text, from)
+}
+
+fn decode_base64_key(text: &str, from: &str) -> Result<[u8; 32], BlokError> {
     let bytes = B64
         .decode(text.trim())
         .map_err(|_| conf(format!("{from} is not base64.")))?;

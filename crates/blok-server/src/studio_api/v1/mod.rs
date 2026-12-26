@@ -2,6 +2,7 @@
 //! runs. A field is only ever added; one that changes its meaning needs a v2. What the engine did
 //! not keep is said (`kept: false`, `workflowFrom: "now"`), never guessed.
 
+pub mod connections;
 mod graph;
 mod links;
 mod live;
@@ -28,6 +29,7 @@ pub fn router() -> Router<StudioState> {
         .route("/__blok/api/v1/runs/delete", post(runs::delete))
         .route("/__blok/api/v1/runs/deletions", get(runs::deletions))
         .route("/__blok/api/v1/runs/:id", get(run::get_run))
+        .merge(connections::router())
         .route("/__blok/api/v1/workflows", get(graph::list))
         .route("/__blok/api/v1/workflows/*id", get(graph::get_workflow))
         .route("/__blok/api/v1/live", get(live::follow))

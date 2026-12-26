@@ -27,6 +27,7 @@ use blok_triggers::{
 use serde_json::{Value, json};
 
 use crate::commands::dev_vm::DevVm;
+use crate::connection_store::{self, Connections};
 use crate::project::{
     BlokProjectConfig, ConnectionSecretsFile, WorkflowReader, cli_io, connection_field,
     load_project_units, with_system_contracts,
@@ -97,9 +98,8 @@ pub(crate) struct AssembledProjectEngine {
 }
 
 /// Shared DRY builder uniting S10 secrets, SRI-verified WASI 0.2 nodes, gRPC sidecars (all 10 Blok 2
-/// languages), persistent local workers (Node/Bun/Python), and workflows. `jwt_secret` is the
-/// server's token secret, bound as the `jwt` connection when the project binds none; `sql` is
-/// the project database lent to nodes that declare `effects: ["db"]` (ADR 0020), `kv` the
+/// languages), persistent local workers (Node/Bun/Python), and workflows. `secrets` is where its
+/// steps read their connections ([`project_connections`]); `sql` is the project database lent to nodes that declare `effects: ["db"]` (ADR 0020), `kv` the
 /// key-value store lent to those that declare `effects: ["kv"]` (ADR 0050).
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn build_project_engine(
@@ -112,10 +112,9 @@ pub(crate) async fn build_project_engine(
     span_sink: Option<Arc<dyn SpanSink>>,
     logger: Option<Arc<dyn Logger>>,
     workers: &SharedWorkers,
-    jwt_secret: Option<&str>,
+    secrets: Arc<dyn SecretStore>,
     outbound: Outbound,
 ) -> Result<AssembledProjectEngine, BlokError> {
-    let secret_store = load_secret_store(project_dir, jwt_secret)?;
     let mut builder = EngineBuilder::new().run_lease_ms(run_lease_ms(
         std::env::var("BLOK_RUN_LEASE_MS").ok().as_deref(),
     )?);
@@ -143,15 +142,7 @@ pub(crate) async fn build_project_engine(
     if let Some(log) = logger {
         builder = builder.logger(log);
     }
-    assemble_engine(
-        project_dir,
-        project,
-        builder,
-        secret_store,
-        workers,
-        outbound,
-    )
-    .await
+    assemble_engine(project_dir, project, builder, secrets, workers, outbound).await
 }
 
 /// Which runs keep their steps' values: what `BLOK_KEEP_VALUES` says, then blok.json's
@@ -237,7 +228,7 @@ pub(crate) async fn assemble_engine(
     project_dir: &Path,
     project: &BlokProjectConfig,
     builder: EngineBuilder,
-    secrets: MemorySecretStore,
+    secrets: Arc<dyn SecretStore>,
     workers: &SharedWorkers,
     outbound: Outbound,
 ) -> Result<AssembledProjectEngine, BlokError> {
@@ -247,7 +238,7 @@ pub(crate) async fn assemble_engine(
         .redact_keys(project.redact.iter().chain(&project.never_store))
         .never_store(&project.never_store)
         .env(project.workflow_env(super::local_env::vars()))
-        .secrets(Arc::new(secrets) as Arc<dyn SecretStore>)
+        .secrets(secrets)
         .queries(loaded.queries.clone())
         .templates(loaded.templates.clone())
         .http(Arc::new(outbound.client(&services)))
@@ -608,6 +599,9 @@ pub(crate) async fn engine_on(
         None,
         blok_store_sql::KV_CACHE_ENTRIES,
     ));
+    let sql = Arc::clone(&database) as Arc<dyn SqlGateway>;
+    let connections = project_connections(project_dir, project, None, Some(sql), db.is_none());
+    let connections = connections.await?;
     build_project_engine(
         project_dir,
         project,
@@ -618,7 +612,7 @@ pub(crate) async fn engine_on(
         None,
         None,
         &SharedWorkers::default(),
-        None,
+        Arc::clone(&connections.store),
         Outbound::Open,
     )
     .await
@@ -706,6 +700,26 @@ fn checked_request(wf: &Workflow, mut request: Value) -> Result<Value, BlokError
         request[part] = value;
     }
     Ok(request)
+}
+
+/// The project's connections, read from the store blok.json chose. `jwt_secret` is the server's
+/// token secret, bound as the `jwt` connection when the project binds none; `dev` says that `sql`
+/// is the folder's own dev database, whose key may be the folder's key file.
+pub(crate) async fn project_connections(
+    project_dir: &Path,
+    project: &BlokProjectConfig,
+    jwt_secret: Option<&str>,
+    sql: Option<Arc<dyn SqlGateway>>,
+    dev: bool,
+) -> Result<Arc<Connections>, BlokError> {
+    let sources = connection_store::Sources {
+        project_dir,
+        config: &project.connections,
+        env_store: load_secret_store(project_dir, jwt_secret)?,
+        sql,
+        dev,
+    };
+    connection_store::build(sources).await.map(Arc::new)
 }
 
 fn load_secret_store(
@@ -1123,7 +1137,7 @@ mod tests {
             None,
             None,
             &SharedWorkers::default(),
-            None,
+            Arc::new(MemorySecretStore::new()),
             Outbound::Open,
         )
         .await

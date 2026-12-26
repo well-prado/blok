@@ -459,10 +459,13 @@ impl SqlStore {
         for stmt in migration.statements {
             sqlx::query(*stmt).execute(&mut **tx).await.map_err(err)?;
         }
-        if self.is_postgres {
-            for stmt in migration.postgres {
-                sqlx::query(*stmt).execute(&mut **tx).await.map_err(err)?;
-            }
+        let dialect = if self.is_postgres {
+            migration.postgres
+        } else {
+            migration.sqlite()
+        };
+        for stmt in dialect {
+            sqlx::query(*stmt).execute(&mut **tx).await.map_err(err)?;
         }
         if migration.version == 1 {
             // Databases created before 2026-12-10 lack auth_json; SQLite has no ADD COLUMN IF NOT

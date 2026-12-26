@@ -28,8 +28,51 @@ pub trait NodeHandler: Send + Sync {
 }
 
 /// Port for resolving managed external connection credentials (`S10`) outside `process.env`.
+///
+/// `resolve_connection` answers from what the store holds now (the `env` store: values read once
+/// at boot). A store that resolves per call (`db`, `cloud`; CLOUD-21) overrides
+/// `resolve_for_step`, which the connection layer calls when a step starts, so it can read
+/// through its cache, log the read against the step, and fail with a retryable error when the
+/// store is out of reach.
+#[async_trait]
 pub trait SecretStore: Send + Sync {
     fn resolve_connection(&self, name: &str) -> Option<BTreeMap<String, String>>;
+
+    /// The connection `name` for the step `reader` is about to start.
+    async fn resolve_for_step(
+        &self,
+        name: &str,
+        reader: &SecretReader,
+    ) -> Result<Option<BTreeMap<String, String>>, BlokError> {
+        let _ = reader;
+        Ok(self.resolve_connection(name))
+    }
+
+    /// A step that got `name` failed with `unauthorized`: the service refused what the store
+    /// gave. A store that can renew it does so for the next step (BLOK-414).
+    async fn refused(&self, name: &str, reader: &SecretReader) {
+        let _ = (name, reader);
+    }
+}
+
+/// Who resolves a connection: the run and step (`ctx.stepKey`) about to start, and its node.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SecretReader {
+    pub run_id: Option<String>,
+    pub step: Option<String>,
+    pub node: String,
+}
+
+impl SecretReader {
+    /// `<run id>:<step>` as the read log and `X-Blok-Reader` name it; `node:<id>` outside a run.
+    pub fn label(&self) -> String {
+        match (&self.run_id, &self.step) {
+            (Some(run), Some(step)) => format!("{run}:{step}"),
+            (Some(run), None) => run.clone(),
+            (None, Some(step)) => format!("-:{step}"),
+            (None, None) => format!("node:{}", self.node),
+        }
+    }
 }
 
 /// Simple in-memory `SecretStore` (fed from `.blok/connections.secret.json` at boot or in tests).
@@ -67,6 +110,14 @@ impl MemorySecretStore {
             .cloned()
             .unwrap_or_else(|| name.to_owned());
         self.entries.entry(name).or_default().extend(fields);
+    }
+
+    /// Each connection it holds with the names of its fields, never a value.
+    pub fn field_names(&self) -> BTreeMap<String, Vec<String>> {
+        self.entries
+            .iter()
+            .map(|(name, fields)| (name.clone(), fields.keys().cloned().collect()))
+            .collect()
     }
 
     /// The connection names it holds.

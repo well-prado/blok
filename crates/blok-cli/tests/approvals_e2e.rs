@@ -181,6 +181,10 @@ async fn a_question_is_reminded_handed_over_and_answered_once_across_a_crash() {
         .await;
     app.until("zoe is asked", async || app.mails("zoe").len() == 1)
         .await;
+    // The mail is there before its step is kept: a crash between the two may have sent it or not,
+    // and the trail then does not say that it did.
+    app.until("it is kept as sent", async || app.trail().await.len() == 5)
+        .await;
     app.kill();
     app.start().await;
 
