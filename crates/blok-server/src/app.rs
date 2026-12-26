@@ -29,6 +29,7 @@ use blok_triggers::{
 };
 use serde_json::json;
 
+use crate::local_only;
 use crate::metrics::{PrometheusMetricsRegistry, metrics_router};
 use crate::operator::{self, OperatorGuard, Secret};
 use crate::realtime::{
@@ -81,6 +82,9 @@ pub struct ServerConfig {
     pub plain_http_cookies: bool,
     /// Deployment protection (`BLOK_PROTECTED_HOSTS` + `BLOK_PROTECTION_SECRET`, see `protection.rs`).
     pub protection: Option<crate::protection::Protection>,
+    /// Without `studio_require_auth`, `/__blok` answers only this machine's names and pages, and
+    /// these (`BLOK_DEV_ALLOWED_HOSTS`, see `local_only.rs`).
+    pub dev_allowed_hosts: local_only::AllowedHosts,
 }
 
 impl Default for ServerConfig {
@@ -107,6 +111,7 @@ impl Default for ServerConfig {
             deploy_id: None,
             plain_http_cookies: false,
             protection: None,
+            dev_allowed_hosts: local_only::AllowedHosts::default(),
         }
     }
 }
@@ -527,6 +532,8 @@ impl BlokServerBuilder {
             deploy_id: self.config.deploy_id.clone(),
             protection: self.config.protection.clone(),
             plain_http_cookies: self.config.plain_http_cookies,
+            local_only: (!self.config.studio_require_auth)
+                .then(|| self.config.dev_allowed_hosts.clone()),
         }
     }
 
@@ -824,6 +831,8 @@ struct Edge {
     protection: Option<crate::protection::Protection>,
     /// `blokctl dev`: drop `Secure` from the cookies set (see `operator::plain_http_cookies`).
     plain_http_cookies: bool,
+    /// `/__blok` has no sign-in: only this machine, and these names, may use it.
+    local_only: Option<local_only::AllowedHosts>,
 }
 
 /// The deployment protection (inside), the origin lock, the security headers and the deploy's name
@@ -835,6 +844,12 @@ fn with_edge(router: Router, edge: Edge) -> Router {
             crate::protection::protect,
         )),
         None => router,
+    };
+    let protected = match edge.local_only {
+        Some(allowed) => {
+            protected.layer(middleware::from_fn_with_state(allowed, local_only::guard))
+        }
+        None => protected,
     };
     let router = with_security_headers(
         with_origin_lock(protected, edge.origin_secrets),

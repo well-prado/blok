@@ -34,6 +34,17 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   two replicas, a realtime event stayed on the one that sent it, `ctx.kv` read values up to 5 s old and queued jobs waited for the next poll.
   `serve` now opens its `LISTEN` connections (up to three a replica) at Neon's direct address, the same name without `-pooler`, and
   everything else keeps the pooler. For another pooler set `BLOK_DB_LISTEN_URL`; `serve` checks at boot, and warns when nothing is heard.
+### Security
+
+- **`blokctl dev` no longer answers other sites on `/__blok` (BLOK-432).** Dev has no sign-in, so any page open in the browser could signal,
+  resume or abandon runs on the machine, and read them through a name of its own that resolves to 127.0.0.1. `/__blok` now takes only
+  `localhost`, `*.localhost` and IP addresses as its `Host`, and only this machine's pages as the `Origin`; anything else gets `403`
+  (`forbidden_host`, `cross_origin_request`). The app's own routes and `serve` do not change.
+
+### Upgrade
+
+- If you open Studio or realtime of `blokctl dev` under another name (a tunnel, a name in `/etc/hosts`, a container's name), start it with
+  `BLOK_DEV_ALLOWED_HOSTS=name,other-name`.
 
 ### Changed
 

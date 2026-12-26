@@ -1759,6 +1759,9 @@ fn server_config(project: &BlokProjectConfig, surface: &Surface) -> ServerConfig
             std::env::var("BLOK_PROTECTED_HOSTS").ok(),
             std::env::var("BLOK_PROTECTION_SECRET").ok(),
         ),
+        dev_allowed_hosts: blok_server::local_only::AllowedHosts::parse(
+            &std::env::var("BLOK_DEV_ALLOWED_HOSTS").unwrap_or_default(),
+        ),
     }
 }
 
