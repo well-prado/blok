@@ -1,50 +1,43 @@
 //! `blokctl check`'s view of the catalog node standard and family interfaces (ADR 0045).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
 use std::path::Path;
 
-use blok_domain::{implements_problems, standard_findings};
+use blok_domain::{Problem, implements_problems, standard_findings};
 use blok_registry::released_block_errors;
 
+use crate::commands::check::Report;
 use crate::project::{BlokProjectConfig, IsolationMode, LoadedProject};
 
 /// Interfaces as errors (a node that claims one it does not fit, a provider that does not
 /// implement its interface, a step naming an interface no provider serves), and the standard's
 /// error rules as warnings under blok.json `standard` (`warn` by default, `strict`, `off`).
-pub fn family_report(
-    project_dir: &Path,
-    loaded: &LoadedProject,
-    problems: &mut Vec<String>,
-) -> String {
+pub(crate) fn family_report(project_dir: &Path, loaded: &LoadedProject, report: &mut Report) {
     let project = BlokProjectConfig::load(project_dir).ok();
     let providers = project
         .as_ref()
         .map(|p| p.providers.clone())
         .unwrap_or_default();
-    problems.extend(interface_problems(loaded, &providers));
+    let found = interface_problems(loaded, &providers);
+    let hint = "Fit the node to the interface, or take \"implements\" out.";
+    report.errors("interface", hint, found);
     let mode = project.and_then(|p| p.standard).unwrap_or_default();
     if mode == IsolationMode::Off {
-        return String::new();
+        return;
     }
     let found = own_findings(loaded);
-    if found.is_empty() {
-        return String::new();
-    }
-    if mode == IsolationMode::Strict {
-        problems.extend(found);
-        return String::new();
-    }
-    let mut out = format!(
+    let head = format!(
         "\nStandard: {} warning(s) on nodes with a connection (ADR 0045): common error codes or \
          ones prefixed with the provider, outages retryable; blok.json \"standard\": \"strict\" \
          makes these errors.\n",
         found.len()
     );
-    for line in found {
-        let _ = writeln!(out, "  warning: {line}");
-    }
-    out
+    let hint = "Rename the error in the contract and in the handler.";
+    let found = found
+        .into_iter()
+        .map(|line| Problem::new("standard", hint, line))
+        .collect();
+    report.findings(mode == IsolationMode::Strict, &head, found);
 }
 
 /// The standard's findings on codes the project can change: one an official block's node was

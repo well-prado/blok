@@ -22,7 +22,9 @@ use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use blok_domain::{NodeContract, ProjectRuntimeConfig, Workflow};
+use blok_domain::{
+    Lines, NodeContract, Problem, ProjectRuntimeConfig, Workflow, WorkflowShape, pointer_in_file,
+};
 use blok_engine::{
     Clock, DispatchStore, Engine, HostBinaryProbe, RunJournal, RuntimeManager, StudioMetadataStore,
     TraceStore,
@@ -49,6 +51,17 @@ pub struct WorkflowSource {
     pub added: usize,
 }
 
+impl WorkflowSource {
+    /// Says where in this file a problem of its workflow is.
+    pub fn locate(&self, problem: &mut Problem) {
+        problem.file = Some(self.file.clone());
+        let at = problem.at.take();
+        problem.at = at.and_then(|at| pointer_in_file(&at, self.added));
+        let lines = problem.at.as_ref().and_then(|at| self.lines.get(at));
+        problem.lines = lines.map(|&(first, last)| Lines { first, last });
+    }
+}
+
 pub type WorkflowSources = BTreeMap<String, WorkflowSource>;
 
 /// Dependencies injected into the modular Studio API router (all segregated ISP ports are optional).
@@ -56,6 +69,8 @@ pub type WorkflowSources = BTreeMap<String, WorkflowSource>;
 pub struct StudioState {
     pub engine: Arc<Engine>,
     pub workflows: Arc<Vec<(String, Workflow)>>,
+    /// What the workflows were checked into, to check an edit of one without the others.
+    pub shapes: Arc<BTreeMap<String, WorkflowShape>>,
     pub contracts: Arc<Vec<NodeContract>>,
     pub studio_dist_dir: Option<PathBuf>,
     /// The app's `dashboards/` folder, served read-only at `/__blok/api/dashboards`.

@@ -3,16 +3,16 @@
 //! blocks and of its catalog, which is fetched once, the first time somebody opens the list.
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use blok_domain::NodeContract;
+use blok_domain::{BlokError, NodeContract};
 use blok_registry::{
     BlockFile, BlockInstallManifest, BlockTemplate, BlokLockfile, builtin_block_catalog,
 };
 use blok_server::studio_api::shelf::{
-    CatalogState, Checked, Facts, Offer, Offers, Shelf, Source, Tests,
+    CatalogState, Checked, Draft, Facts, Offer, Offers, Shelf, Source, Tests,
 };
 use serde_json::Value;
 
@@ -22,7 +22,10 @@ use crate::commands::node_test::{read_test_file, test_path_for};
 use crate::commands::prove::node_digest;
 use crate::commands::reuse::handler_files;
 use crate::commands::test_record;
-use crate::project::{ConnectionSecretsFile, collect_files_with_suffix};
+use crate::project::{
+    BlokProjectConfig, ConnectionSecretsFile, IsolationMode, WorkflowReader,
+    collect_files_with_suffix,
+};
 
 /// How long an unreachable catalog is left alone.
 const TRY_AGAIN: Duration = Duration::from_secs(60);
@@ -152,6 +155,35 @@ impl Shelf for ProjectShelf {
                 blocks(CatalogState::Loading)
             }
         }
+    }
+
+    fn draft(&self, file: &str, text: &str, nodes: &[String]) -> Result<Draft, BlokError> {
+        let refuse = |why: &str| BlokError::invalid_input(format!("{file}: {why}"), "studio.draft");
+        let mut parts = Path::new(file).components();
+        let inside = parts
+            .clone()
+            .all(|part| matches!(part, Component::Normal(_)));
+        if !inside || parts.next() != Some(Component::Normal("workflows".as_ref())) {
+            return Err(refuse("a workflow's file is in the workflows/ folder."));
+        }
+        let mut reader = WorkflowReader::new(&self.dir, nodes.iter());
+        for id in nodes.iter().filter(|id| id.starts_with("workflows/")) {
+            reader.add_workflow(id);
+        }
+        let read = reader.read_text(&self.dir.join(file), text)?;
+        let (id, workflow) = read.ok_or_else(|| refuse("it holds no workflow."))?;
+        let source = reader.sources().get(&id).cloned();
+        let source = source.ok_or_else(|| refuse("it holds no workflow."))?;
+        let project = BlokProjectConfig::load(&self.dir).ok();
+        let mode = project.as_ref().and_then(|p| p.verify).unwrap_or_default();
+        let accepts = project.and_then(|mut p| p.verify_allow.remove(&id));
+        Ok(Draft {
+            accepts: (mode != IsolationMode::Off).then(|| accepts.unwrap_or_default()),
+            strict: mode == IsolationMode::Strict,
+            id,
+            workflow,
+            source,
+        })
     }
 
     fn facts(&self, id: &str) -> Facts {

@@ -12,11 +12,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use blok_domain::error::RETRY_AFTER_MS;
 use blok_domain::{
     BlokError, Branch, CODE_LEASE_LOST, CODE_RUN_CANCELLED, CODE_WORKFLOW_SUSPENDED,
-    ConnectionBudget, Entry, ErrorCategory, Lookup, NodeContract, NodeShape, OnTimeout, Principal,
-    Scope, Span, Step, UnitKind, WaitEntry, Workflow, WorkflowShape, access_step, check_workflows,
-    coerce_request, dig_json, eval_condition, normalize_json_in_place, parse_duration_ms,
-    parse_rfc3339_ms, recheck_workflows, render_json, render_string, render_with_nulls,
-    required_paths, validate_and_apply_defaults,
+    ConnectionBudget, Entry, ErrorCategory, Finding, Lookup, NodeContract, NodeShape, OnTimeout,
+    Principal, Problem, Recheck, Scope, Span, Step, UnitKind, WaitEntry, Workflow, WorkflowShape,
+    access_step, coerce_request, dig_json, eval_condition, find_problems, normalize_json_in_place,
+    parse_duration_ms, parse_rfc3339_ms, recheck_workflows, render_json, render_string,
+    render_with_nulls, required_paths, validate_and_apply_defaults, verify_workflow,
 };
 use futures::future::join_all;
 use serde_json::{Map, Value, json};
@@ -446,18 +446,17 @@ impl EngineBuilder {
             parse_named_files(&self.workflows, &self.queries, &self.templates);
         let (queries, templates) = (Arc::new(queries), Arc::new(templates));
         self.register_system_nodes(Arc::clone(&queries), Arc::clone(&templates));
-        let contracts: BTreeMap<String, NodeContract> = self
-            .nodes
-            .iter()
+        let nodes = self.nodes.iter();
+        let contracts: BTreeMap<String, NodeContract> = nodes
             .map(|(id, h)| (id.clone(), h.contract().clone()))
             .collect();
-        let (checked, shapes) = check_workflows(&self.workflows, &contracts);
+        let (checked, shapes) = find_problems(&self.workflows, &contracts);
         problems.extend(checked);
+        let mut problems = said(&problems);
         problems.extend(crate::budget::problems(&self.budgets));
         if !problems.is_empty() {
             return Err(problems);
         }
-
         let spans = self.spans_per_run();
         let journal_in_tx = self.journal_in_tx();
         let journal = self.deferred_journal();
@@ -625,6 +624,11 @@ impl std::fmt::Debug for Engine {
     }
 }
 
+/// Each problem as the terminal shows it.
+fn said(problems: &[Problem]) -> Vec<String> {
+    problems.iter().map(Problem::to_string).collect()
+}
+
 #[derive(Clone)]
 pub(crate) struct UndoRecord {
     step_name: String,
@@ -672,6 +676,36 @@ impl SubUndos {
 }
 
 impl Engine {
+    /// What `blokctl check` would say of `workflows` after the `changed` ones (by id) were edited,
+    /// added or removed, on this engine's nodes, queries and templates. Nothing is built, so
+    /// Studio checks a draft with it. `shapes` is what this engine's workflows were checked into.
+    pub fn recheck(
+        &self,
+        workflows: &[(String, Workflow)],
+        changed: &BTreeSet<String>,
+        shapes: &BTreeMap<String, WorkflowShape>,
+    ) -> Recheck {
+        let node = |id: &str| self.nodes.get(id).map(|n| NodeShape::from(n.contract()));
+        let mut recheck = recheck_workflows(workflows, &node, changed, shapes);
+        let edited: Vec<(String, Workflow)> = workflows
+            .iter()
+            .filter(|(id, _)| recheck.rechecked.contains(id))
+            .cloned()
+            .collect();
+        let mut problems = check_queries(&edited, &self.queries);
+        problems.extend(check_templates(&edited, &self.templates));
+        problems.append(&mut recheck.problems);
+        recheck.problems = problems;
+        recheck
+    }
+
+    /// The verifier's findings (ADR 0041) in the workflow `id` of `workflows`, on this engine's
+    /// nodes.
+    pub fn verify(&self, id: &str, workflows: &[(String, Workflow)]) -> Vec<Finding> {
+        let contract = |id: &str| self.nodes.get(id).map(|node| node.contract());
+        verify_workflow(id, workflows, &contract)
+    }
+
     /// This engine with `workflows` as its workflows, after the `changed` ones (by id) were
     /// edited, added or removed: only those and the workflows that call them are checked again
     /// (against `shapes`, what this engine's workflows were checked into) and get a new plan;
@@ -683,18 +717,9 @@ impl Engine {
         changed: &BTreeSet<String>,
         shapes: &BTreeMap<String, WorkflowShape>,
     ) -> Result<(Self, BTreeMap<String, WorkflowShape>), Vec<String>> {
-        let node = |id: &str| self.nodes.get(id).map(|n| NodeShape::from(n.contract()));
-        let recheck = recheck_workflows(&workflows, &node, changed, shapes);
-        let edited: Vec<(String, Workflow)> = workflows
-            .iter()
-            .filter(|(id, _)| recheck.rechecked.contains(id))
-            .cloned()
-            .collect();
-        let mut problems = check_queries(&edited, &self.queries);
-        problems.extend(check_templates(&edited, &self.templates));
-        problems.extend(recheck.problems);
-        if !problems.is_empty() {
-            return Err(problems);
+        let recheck = self.recheck(&workflows, changed, shapes);
+        if !recheck.problems.is_empty() {
+            return Err(said(&recheck.problems));
         }
         let headers = credential_headers(&workflows);
         let (redactor, never_store) = hiding(&self.redactor, &self.never_store, &headers);

@@ -151,7 +151,7 @@ pub fn profile(project_dir: &Path, loaded: &LoadedProject) -> RuntimeProfile {
 pub(crate) fn write(
     project_dir: &Path,
     loaded: &LoadedProject,
-) -> Result<Vec<String>, blok_domain::BlokError> {
+) -> Result<Vec<(String, String)>, blok_domain::BlokError> {
     let profile = profile(project_dir, loaded);
     let text = serde_json::to_string_pretty(&profile).unwrap_or_default() + "\n";
     crate::inside::write(project_dir, ".blok/runtime-profile.json", &text)?;
@@ -160,7 +160,7 @@ pub(crate) fn write(
         .iter()
         .filter(|r| !r.in_pieces)
         .map(|r| {
-            format!(
+            let line = format!(
                 "{} {} ({}) waits on {} inside the request: a slow answer holds it open and \
                  counts against the platform's request timeout. Send the answer in pieces \
                  (`stream` on the trigger), do the call from @blok/queue, or give the workflow a `wait`.",
@@ -168,7 +168,8 @@ pub(crate) fn write(
                 r.path,
                 r.workflow,
                 r.calls.join(", ")
-            )
+            );
+            (r.workflow.clone(), line)
         })
         .collect())
 }
@@ -371,7 +372,7 @@ mod tests {
         assert_eq!(profile(&dir, &loaded).long_sync_routes.len(), 2);
         let warnings = super::write(&dir, &loaded).unwrap();
         assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert!(warnings[0].contains("/whole"));
+        assert!(warnings[0].1.contains("/whole"));
     }
 
     #[test]

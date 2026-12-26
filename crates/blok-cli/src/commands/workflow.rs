@@ -2,16 +2,18 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use blok_domain::{
-    BlokError, ErrorCategory, NodeContract, Workflow, check_workflows, verify_workflows,
+    BlokError, ErrorCategory, NodeContract, Problem, Workflow, WorkflowShape, check_workflows,
+    find_problems, verify_workflows,
 };
 use blok_engine::{SqlGateway, SqlStatement};
 use blok_http::openapi_document;
 use blok_store_sql::SqlStore;
 use serde_json::Value;
 
+use crate::commands::check::Report;
 pub(crate) use crate::commands::engine_loader::{
     SharedWorkers, build_project_engine, project_connections,
 };
@@ -23,8 +25,8 @@ pub use crate::commands::marketplace::{
     cmd_upgrade_block,
 };
 use crate::project::{
-    BlokProjectConfig, ConnectionSecretsFile, IsolationMode, StoredConnection, cli_io,
-    load_project_units, with_system_contracts, write_dynamic_workflow_schema,
+    BlokProjectConfig, ConnectionSecretsFile, IsolationMode, LoadedProject, StoredConnection,
+    cli_io, load_project_units, with_system_contracts, write_dynamic_workflow_schema,
 };
 
 /// `blokctl check` — statically checks all workflows and writes `.blok/project-workflow.schema.json`.
@@ -37,56 +39,108 @@ pub async fn cmd_check_with(project_dir: &Path, db: Option<&str>) -> Result<Stri
     if let Some(out) = crate::commands::services::check_services(project_dir, db).await? {
         return Ok(out);
     }
-    let mut loaded = load_project_units(project_dir)?;
-    let (query_problems, mut isolation) = query_types_report(project_dir, &mut loaded, db).await;
-    let (mut problems, shapes) =
-        check_workflows(&loaded.workflows, &with_system_contracts(&loaded.contracts));
-    problems.extend(blok_engine::nodes::check_named_files(
-        &loaded.workflows,
-        &loaded.queries,
-        &loaded.templates,
-    ));
-    problems.extend(query_problems);
-    let schema_path = write_dynamic_workflow_schema(project_dir, &loaded.contracts)?;
-    let all_contracts = with_system_contracts(&loaded.contracts);
-    crate::workflow_types::write_workflow_types_with(project_dir, &all_contracts, &shapes)?;
-    crate::workflow_types::write_page_types(project_dir, &loaded.workflows, &shapes)?;
-    crate::node_types::write_polyglot_types(project_dir, &loaded)?;
-    problems.extend(config_problems(project_dir, &loaded));
-    problems.extend(crate::commands::deps::check_problems(project_dir));
-    problems.extend(crate::capabilities::undeclared_kv(&loaded));
-    isolation.push_str(&isolation_report(project_dir, &loaded, &mut problems)?);
-    isolation.push_str(&verify_report(project_dir, &loaded, &mut problems));
-    isolation.push_str(&prove_report(project_dir, &loaded));
-    isolation.push_str(&crate::commands::family::family_report(
-        project_dir,
-        &loaded,
-        &mut problems,
-    ));
-    isolation.push_str(&migration_report(project_dir, &mut problems).await);
-    isolation.push_str(&function_report(project_dir));
-    isolation.push_str(&profile_report(project_dir, &loaded)?);
-    if !problems.is_empty() {
+    let Checked {
+        loaded,
+        report,
+        shapes,
+        schema,
+    } = check_project(project_dir, &[], db).await?;
+    if !report.problems.is_empty() {
+        let lines: Vec<String> = report.problems.iter().map(Problem::to_string).collect();
         return Err(BlokError::new(
             "workflow_check_failed",
-            problems.join("\n") + &isolation,
+            lines.join("\n") + &report.text,
             "cli.check",
             ErrorCategory::Validation,
         ));
     }
     let note = stale_runs_note(project_dir, &loaded.workflows).await
-        + &outside_writes_note(&loaded.workflows)
-        + &crate::schema_notes::note(&loaded);
+        + &outside_writes_note(&loaded.workflows);
     Ok(format!(
-        "Check OK: {} workflow(s) validated against {} contract(s). Schema written to {}.\n{note}{isolation}",
+        "Check OK: {} workflow(s) validated against {} contract(s). Schema written to {}.\n{note}{}",
         shapes.len(),
         loaded.contracts.len(),
-        schema_path.display()
+        schema.display(),
+        report.text
     ))
 }
 
+/// A project that loaded, and what the check says of it.
+pub(crate) struct Checked {
+    pub loaded: LoadedProject,
+    pub report: Report,
+    pub shapes: BTreeMap<String, WorkflowShape>,
+    /// The JSON schema of the project's workflows, just written.
+    pub schema: PathBuf,
+}
+
+/// Checks the project and writes what comes of it: the workflow schema, the types and the runtime
+/// profile. `siblings` are the other services of a project of services. Fails when a file does not
+/// read.
+pub(crate) async fn check_project(
+    project_dir: &Path,
+    siblings: &[String],
+    db: Option<&str>,
+) -> Result<Checked, BlokError> {
+    let mut loaded = load_project_units(project_dir)?;
+    let mut report = Report::default();
+    if !siblings.is_empty() {
+        let unknown = crate::commands::services::unknown_calls(project_dir, &loaded, siblings)?;
+        let hint = "Name a service of blok.json \"services\".";
+        report.errors("unknown-service", hint, unknown);
+    }
+    let query_problems = query_types_report(project_dir, &mut loaded, db, &mut report).await;
+    let contracts = with_system_contracts(&loaded.contracts);
+    let (problems, shapes) = find_problems(&loaded.workflows, &contracts);
+    report.problems.extend(problems);
+    report
+        .problems
+        .extend(blok_engine::nodes::check_named_files(
+            &loaded.workflows,
+            &loaded.queries,
+            &loaded.templates,
+        ));
+    let hint = "Fix the query, or the migration it reads from.";
+    report.errors("bad-query", hint, query_problems);
+    let schema = write_dynamic_workflow_schema(project_dir, &loaded.contracts)?;
+    crate::workflow_types::write_workflow_types_with(project_dir, &contracts, &shapes)?;
+    crate::workflow_types::write_page_types(project_dir, &loaded.workflows, &shapes)?;
+    crate::node_types::write_polyglot_types(project_dir, &loaded)?;
+    project_problems(project_dir, &loaded, &mut report);
+    isolation_report(project_dir, &loaded, &mut report)?;
+    verify_report(project_dir, &loaded, &mut report);
+    prove_report(project_dir, &loaded, &mut report);
+    crate::commands::family::family_report(project_dir, &loaded, &mut report);
+    migration_report(project_dir, &mut report).await;
+    function_report(project_dir, &mut report);
+    profile_report(project_dir, &loaded, &mut report)?;
+    crate::schema_notes::report(&loaded, &mut report);
+    Ok(Checked {
+        loaded,
+        report,
+        shapes,
+        schema,
+    })
+}
+
+/// Problems of blok.json, of the packages and of the contracts' effects.
+fn project_problems(project_dir: &Path, loaded: &LoadedProject, report: &mut Report) {
+    let found = config_problems(project_dir, loaded);
+    report.errors("bad-config", "Fix it in blok.json.", found);
+    let found = crate::commands::deps::check_problems(project_dir);
+    report.errors("packages-differ", "Run `blokctl deps lock`.", found);
+    let found = crate::capabilities::undeclared_kv(loaded);
+    let hint = "Add \"effects\": [\"kv\"] to the contract.";
+    report.errors("undeclared-effect", hint, found);
+}
+
+fn warnings(code: &'static str, hint: &str, lines: Vec<String>) -> Vec<Problem> {
+    let problem = |line| Problem::new(code, hint, line);
+    lines.into_iter().map(problem).collect()
+}
+
 /// What is wrong with blok.json `observability.metrics`, `budgets`, `rateLimits`, `mcp` and `realtime`.
-fn config_problems(project_dir: &Path, loaded: &crate::project::LoadedProject) -> Vec<String> {
+fn config_problems(project_dir: &Path, loaded: &LoadedProject) -> Vec<String> {
     let Ok(project) = BlokProjectConfig::load(project_dir) else {
         return Vec::new();
     };
@@ -202,9 +256,10 @@ fn channel_rule_problems(
 /// `--db` a scratch SQLite may not describe what Postgres did: the files then stay (BLOK-402).
 async fn query_types_report(
     project_dir: &Path,
-    loaded: &mut crate::project::LoadedProject,
+    loaded: &mut LoadedProject,
     db: Option<&str>,
-) -> (Vec<String>, String) {
+    out: &mut Report,
+) -> Vec<String> {
     use crate::commands::query_types::{
         check_query_steps, describe_project, lost_types, type_query_steps, write_query_types,
     };
@@ -218,20 +273,22 @@ async fn query_types_report(
                 None => lost_types(project_dir, &loaded.queries, &report.columns),
             };
             if lost > 0 {
-                return (problems, kept_types_note(lost));
+                out.text.push_str(&kept_types_note(lost));
+                return problems;
             }
             if !report.columns.is_empty() {
                 let written = write_query_types(project_dir, &report.columns);
                 problems.extend(written.err().map(|e| e.message));
             }
-            (problems, String::new())
+            problems
         }
-        Err(why) => (
-            Vec::new(),
-            format!(
-                "\nQuery types: skipped, the migrations did not apply on a scratch database ({why}); rows stay untyped.\n"
-            ),
-        ),
+        Err(why) => {
+            let _ = writeln!(
+                out.text,
+                "\nQuery types: skipped, the migrations did not apply on a scratch database ({why}); rows stay untyped."
+            );
+            Vec::new()
+        }
     }
 }
 
@@ -243,151 +300,121 @@ fn kept_types_note(lost: usize) -> String {
     )
 }
 
-/// Node isolation (`blok.json` `isolation`): under `strict` each finding joins `problems`; under
-/// `warn` (the default) they come back as a warning block for the check's output.
+/// Node isolation (`blok.json` `isolation`): findings are errors under `strict` and warnings under
+/// `warn`, the default.
 fn isolation_report(
     project_dir: &Path,
-    loaded: &crate::project::LoadedProject,
-    problems: &mut Vec<String>,
-) -> Result<String, BlokError> {
+    loaded: &LoadedProject,
+    report: &mut Report,
+) -> Result<(), BlokError> {
     let mode = BlokProjectConfig::load(project_dir)
         .ok()
         .and_then(|p| p.isolation)
         .unwrap_or_default();
     if mode == IsolationMode::Off {
-        return Ok(String::new());
+        return Ok(());
     }
     let found = crate::isolation::check_isolation(project_dir, loaded)?;
-    if found.is_empty() {
-        return Ok(String::new());
-    }
-    if mode == IsolationMode::Strict {
-        problems.extend(found);
-        return Ok(String::new());
-    }
-    let mut out = format!(
+    let head = format!(
         "\nIsolation: {} warning(s). A node imports only its own folder and what its contract \
          declares in \"uses\"; blok.json \"isolation\": \"strict\" makes these errors.\n",
         found.len()
     );
-    for line in found {
-        let _ = writeln!(out, "  warning: {line}");
-    }
-    Ok(out)
+    let hint = "Declare the module or package in the contract's \"uses\".";
+    let found = warnings("isolation", hint, found);
+    report.findings(mode == IsolationMode::Strict, &head, found);
+    Ok(())
 }
 
 /// Workflow verification (ADR 0041, blok.json `verify`): findings a workflow does not accept in
-/// `verifyAllow` join `problems` under `strict`, and come back as warnings under `warn`.
-fn verify_report(
-    project_dir: &Path,
-    loaded: &crate::project::LoadedProject,
-    problems: &mut Vec<String>,
-) -> String {
+/// `verifyAllow` are errors under `strict`, and warnings under `warn`.
+fn verify_report(project_dir: &Path, loaded: &LoadedProject, report: &mut Report) {
     let project = BlokProjectConfig::load(project_dir).ok();
     let mode = project.as_ref().and_then(|p| p.verify).unwrap_or_default();
     if mode == IsolationMode::Off {
-        return String::new();
+        return;
     }
     let allow = project.map(|p| p.verify_allow).unwrap_or_default();
     let contracts = with_system_contracts(&loaded.contracts);
-    let found: Vec<String> = verify_workflows(&loaded.workflows, &contracts)
+    let found: Vec<Problem> = verify_workflows(&loaded.workflows, &contracts)
         .into_iter()
         .filter(|f| {
             !allow
                 .get(&f.workflow)
                 .is_some_and(|rules| rules.iter().any(|r| r == f.rule))
         })
-        .map(|f| f.to_string())
+        .map(|f| f.problem(&loaded.workflows))
         .collect();
-    if found.is_empty() {
-        return String::new();
-    }
-    if mode == IsolationMode::Strict {
-        problems.extend(found);
-        return String::new();
-    }
-    let mut out = format!(
+    let head = format!(
         "\nVerify: {} warning(s) on the workflows' paths (ADR 0041). Accept one on purpose in \
          blok.json \"verifyAllow\": {{ \"<workflow id>\": [\"<rule>\"] }}; \"verify\": \"strict\" makes them errors.\n",
         found.len()
     );
-    for line in found {
-        let _ = writeln!(out, "  warning: {line}");
-    }
-    out
+    report.findings(mode == IsolationMode::Strict, &head, found);
 }
 
 /// Writes `.blok/runtime-profile.json` and warns about synchronous routes that call out.
 fn profile_report(
     project_dir: &Path,
-    loaded: &crate::project::LoadedProject,
-) -> Result<String, BlokError> {
+    loaded: &LoadedProject,
+    report: &mut Report,
+) -> Result<(), BlokError> {
     let found = crate::commands::runtime_profile::write(project_dir, loaded)?;
-    if found.is_empty() {
-        return Ok(String::new());
-    }
-    let mut out = format!(
+    let head = format!(
         "\nRuntime profile: {} warning(s) (.blok/runtime-profile.json).\n",
         found.len()
     );
-    for line in found {
-        let _ = writeln!(out, "  warning: {line}");
-    }
-    Ok(out)
+    let found = found.into_iter().map(|(workflow, line)| {
+        let mut problem = Problem::new("slow-route", "Send the answer in pieces.", line);
+        problem.workflow = Some(workflow);
+        problem.field = Some("trigger.http".to_owned());
+        problem
+    });
+    report.findings(false, &head, found.collect());
+    Ok(())
 }
 
 /// Destructive migrations not applied yet: warnings, or errors under blok.json `"verify": "strict"`.
-async fn migration_report(project_dir: &Path, problems: &mut Vec<String>) -> String {
+async fn migration_report(project_dir: &Path, report: &mut Report) {
     let mode = BlokProjectConfig::load(project_dir)
         .ok()
         .and_then(|p| p.verify)
         .unwrap_or_default();
     if mode == IsolationMode::Off {
-        return String::new();
+        return;
     }
     let found = crate::commands::migration_lint::destructive_warnings(project_dir).await;
-    if found.is_empty() {
-        return String::new();
-    }
-    if mode == IsolationMode::Strict {
-        problems.extend(found);
-        return String::new();
-    }
-    let mut out = format!(
+    let head = format!(
         "\nMigrations: {} warning(s); \"verify\": \"strict\" makes them errors.\n",
         found.len()
     );
-    for line in found {
-        let _ = writeln!(out, "  warning: {line}");
-    }
-    out
+    let hint = "Expand first and contract in a later release, or write -- blok:allow-destructive.";
+    let found = warnings("destructive-migration", hint, found);
+    report.findings(mode == IsolationMode::Strict, &head, found);
 }
 
 /// Functions Postgres plans again on every call: a matter of speed, so never an error.
-fn function_report(project_dir: &Path) -> String {
+fn function_report(project_dir: &Path, report: &mut Report) {
     let verify = BlokProjectConfig::load(project_dir)
         .ok()
         .and_then(|p| p.verify);
     if verify == Some(IsolationMode::Off) {
-        return String::new();
+        return;
     }
-    crate::commands::sql_function_lint::report(project_dir)
+    let (head, found) = crate::commands::sql_function_lint::report(project_dir);
+    let found = warnings("slow-function", "Write it in LANGUAGE plpgsql.", found);
+    report.findings(false, &head, found);
 }
 
 /// Proved nodes (ADR 0043) whose receipt in blok.lock is missing or stale, as warnings.
-fn prove_report(project_dir: &Path, loaded: &crate::project::LoadedProject) -> String {
+fn prove_report(project_dir: &Path, loaded: &LoadedProject, report: &mut Report) {
     let found = crate::commands::prove::proof_warnings(project_dir, loaded);
-    if found.is_empty() {
-        return String::new();
-    }
-    let mut out = format!(
+    let head = format!(
         "\nProve: {} warning(s) (ADR 0043); run `blokctl prove`.\n",
         found.len()
     );
-    for line in found {
-        let _ = writeln!(out, "  warning: {line}");
-    }
-    out
+    let found = warnings("proof", "Run `blokctl prove`.", found);
+    report.findings(false, &head, found);
 }
 
 /// A note per step that writes another database (`db/write@1` with a `db` connection): its write

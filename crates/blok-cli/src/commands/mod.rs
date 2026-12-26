@@ -8,6 +8,7 @@ pub mod build;
 pub mod cancel;
 pub mod catalog;
 mod channel_workers;
+pub mod check;
 pub mod client;
 mod client_env;
 pub mod cloud;

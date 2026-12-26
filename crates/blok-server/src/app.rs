@@ -812,6 +812,7 @@ impl BlokServerBuilder {
         StudioState {
             engine: self.engine,
             workflows: self.workflows,
+            shapes: self.shapes,
             contracts: self.contracts,
             studio_dist_dir: self.studio_dist_dir,
             dashboards_dir: self.dashboards_dir,

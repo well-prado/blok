@@ -100,7 +100,10 @@ fn a_removed_sub_workflow_fails_its_callers() {
     let after = recheck_workflows(&workflows, &node, &set(&["inner"]), &before);
     assert_eq!(after.rechecked, set(&["outer", "top"]));
     assert!(
-        after.problems.iter().any(|p| p.starts_with("outer:")),
+        after
+            .problems
+            .iter()
+            .any(|p| p.workflow.as_deref() == Some("outer")),
         "{:?}",
         after.problems
     );
@@ -123,7 +126,7 @@ fn route_conflicts_and_circles_are_found_across_every_workflow() {
         after
             .problems
             .iter()
-            .any(|p| p.contains("both answer POST /inner")),
+            .any(|p| p.to_string().contains("both answer POST /inner")),
         "{:?}",
         after.problems
     );
@@ -140,7 +143,7 @@ fn route_conflicts_and_circles_are_found_across_every_workflow() {
         after
             .problems
             .iter()
-            .any(|p| p.contains("call each other in a circle")),
+            .any(|p| p.to_string().contains("call each other in a circle")),
         "{:?}",
         after.problems
     );

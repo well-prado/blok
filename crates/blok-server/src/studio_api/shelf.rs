@@ -5,9 +5,11 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use blok_domain::NodeContract;
+use blok_domain::{BlokError, NodeContract, Workflow};
 use serde::Serialize;
 use serde_json::Value;
+
+use crate::studio_api::WorkflowSource;
 
 /// Read at each request, so a test run or a connection added a moment ago shows.
 pub trait Shelf: Send + Sync {
@@ -19,6 +21,22 @@ pub trait Shelf: Send + Sync {
 
     /// What is known of a node the app has.
     fn facts(&self, id: &str) -> Facts;
+
+    /// The workflow `text` would be as the project's `file`, which is not written. `nodes` are the
+    /// ids a Rust or TypeScript workflow may name.
+    fn draft(&self, file: &str, text: &str, nodes: &[String]) -> Result<Draft, BlokError>;
+}
+
+/// A workflow somebody is writing.
+#[derive(Debug, Clone)]
+pub struct Draft {
+    pub id: String,
+    pub workflow: Workflow,
+    pub source: WorkflowSource,
+    /// The verifier's rules this workflow accepts (blok.json `verifyAllow`); `None`: it is off.
+    pub accepts: Option<Vec<String>>,
+    /// Its findings stop the check (blok.json `"verify": "strict"`).
+    pub strict: bool,
 }
 
 /// Where a node comes from.

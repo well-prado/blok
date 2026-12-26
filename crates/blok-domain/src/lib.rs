@@ -26,6 +26,7 @@ pub mod ids;
 pub mod ir;
 pub mod mcp;
 mod named_limit;
+mod problem;
 pub mod property;
 pub mod property_balance;
 pub mod property_gen;
@@ -49,8 +50,8 @@ pub use capability::{
 pub use channel_trigger::ChannelTrigger;
 pub use checker::{
     CheckResult, MAX_NESTED_WORKFLOW_CALLS, NodeShape, Recheck, ShapeParts, SocketAsked,
-    WorkflowShape, check_workflow, check_workflows, recheck_workflows, referenced_units,
-    route_params, unfit_access_rule, unfit_channel_rule, unfit_socket_connect,
+    WorkflowShape, check_workflow, check_workflows, find_problems, recheck_workflows,
+    referenced_units, route_params, unfit_access_rule, unfit_channel_rule, unfit_socket_connect,
     unfit_socket_disconnect, unfit_socket_event, unfit_verifier,
 };
 pub use contract::{
@@ -97,6 +98,7 @@ pub use mcp::{MCP_PATH, McpServerConfig, McpSwitch, ToolAnnotations};
 pub use named_limit::{
     Allowance, Bucket, NamedLimit, RateLimitClaim, Refill, limit_for, limit_problems,
 };
+pub use problem::{Lines, Problem, Severity, pointer_in_file};
 pub use property::{
     Answer, ErrorPolicy, NodeProperty, PropExpr, PropScope, Verdict, eval_bool, eval_property,
     judge, parse_guard, parse_property, validate_properties,
@@ -123,6 +125,6 @@ pub use sealed::Sealed;
 pub use shape::{ConnectionShape, FieldShape, NodeTypes, ObjectShape, Shape};
 pub use verify::{
     Finding, RULE_BLOCKED_STREAM, RULE_KEPT_WRITES, RULE_MONEY_GUARD, RULE_NO_UNDO,
-    RULE_UNREACHABLE, RULE_WAIT_FOREVER, verify_workflows,
+    RULE_UNREACHABLE, RULE_WAIT_FOREVER, verify_workflow, verify_workflows,
 };
 pub use workflow_keys::{UnknownKey, unknown_keys};

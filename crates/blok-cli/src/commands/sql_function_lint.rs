@@ -5,7 +5,6 @@
 //! `inline_function` and `inline_set_returning_function`, as far as the text alone tells them.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -73,9 +72,9 @@ static WRITE: LazyLock<Regex> = LazyLock::new(|| {
 static CALL: LazyLock<Regex> = LazyLock::new(|| regex(r"([A-Za-z_]\w*)\s*\("));
 
 /// The section `blokctl check` prints, empty when no query calls such a function.
-pub(crate) fn report(project_dir: &Path) -> String {
+pub(crate) fn report(project_dir: &Path) -> (String, Vec<String>) {
     let Ok(files) = crate::commands::migrate::load(project_dir) else {
-        return String::new();
+        return Default::default();
     };
     let mut queries = Vec::new();
     read_queries(&project_dir.join("queries"), &mut queries);
@@ -94,23 +93,21 @@ fn read_queries(dir: &Path, out: &mut Vec<String>) {
     }
 }
 
-fn render(found: &BTreeMap<Kept, Vec<String>>) -> String {
+/// The heading, and a line for each reason.
+fn render(found: &BTreeMap<Kept, Vec<String>>) -> (String, Vec<String>) {
     let total: usize = found.values().map(Vec::len).sum();
-    if total == 0 {
-        return String::new();
-    }
-    let mut out = format!(
+    let head = format!(
         "\nSQL functions: {total} that the queries call are planned again on every call by Postgres before 18, which cannot inline them. Where they are called often, write them in LANGUAGE plpgsql, which keeps its plans (docs/guides/database.md).\n"
     );
-    for (why, names) in found {
+    let line = |(why, names): (&Kept, &Vec<String>)| {
         let shown = names.iter().take(LISTED).cloned().collect::<Vec<_>>();
         let more = match names.len().saturating_sub(LISTED) {
             0 => String::new(),
             n => format!(" and {n} more"),
         };
-        let _ = writeln!(out, "  warning: {}: {}{more}", why.text(), shown.join(", "));
-    }
-    out
+        format!("{}: {}{more}", why.text(), shown.join(", "))
+    };
+    (head, found.iter().map(line).collect())
 }
 
 /// The `LANGUAGE sql` functions, as the last migration left them, that a query calls (itself or
@@ -384,8 +381,9 @@ mod tests {
             found,
             BTreeMap::from([(Kept::Reads, vec!["inner_one".to_owned()])])
         );
-        assert_eq!(render(&BTreeMap::new()), "");
+        assert_eq!(render(&BTreeMap::new()).1, Vec::<String>::new());
         let many = BTreeMap::from([(Kept::Writes, (0..10).map(|n| format!("f{n}")).collect())]);
-        assert!(render(&many).contains("writes: f0, f1, f2, f3, f4, f5, f6, f7 and 2 more"));
+        let names = "writes: f0, f1, f2, f3, f4, f5, f6, f7 and 2 more";
+        assert!(render(&many).1[0].ends_with(names));
     }
 }

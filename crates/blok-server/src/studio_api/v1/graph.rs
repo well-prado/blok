@@ -4,7 +4,7 @@
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use blok_domain::{Branch, Entry, Step, Workflow};
+use blok_domain::{Branch, Entry, Step, Workflow, pointer_in_file};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
@@ -228,7 +228,7 @@ impl Walk<'_> {
 
     fn bare(&self, at: &str) -> Block {
         let added = self.source.map_or(0, |source| source.added);
-        let in_file = in_file(at, added);
+        let in_file = pointer_in_file(at, added);
         let lines = self
             .source
             .zip(in_file.as_ref())
@@ -250,15 +250,6 @@ impl Walk<'_> {
             undo: Vec::new(),
         }
     }
-}
-
-/// The pointer in the file of the entry at `at` in the loaded workflow, which has `added` entries
-/// before the file's; `None` for one of those.
-fn in_file(at: &str, added: usize) -> Option<String> {
-    let rest = at.strip_prefix("/steps/")?;
-    let (index, inside) = rest.find('/').map_or((rest, ""), |cut| rest.split_at(cut));
-    let index = index.parse::<usize>().ok()?.checked_sub(added)?;
-    Some(format!("/steps/{index}{inside}"))
 }
 
 fn join(prefix: &str, name: &str) -> String {

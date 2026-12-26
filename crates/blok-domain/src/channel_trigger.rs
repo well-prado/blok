@@ -110,6 +110,9 @@ mod tests {
         let shape = |_: &str| Some(NodeShape::default());
         crate::check_workflow(&serde_json::from_value(wf).unwrap(), &shape)
             .problems
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
             .join(" | ")
     }
 
