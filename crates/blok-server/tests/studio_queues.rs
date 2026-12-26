@@ -76,6 +76,7 @@ fn consumer() -> Workflow {
         })],
         result: None,
         response: None,
+        tags: std::collections::BTreeMap::new(),
     }
 }
 

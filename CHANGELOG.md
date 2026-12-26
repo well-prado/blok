@@ -33,6 +33,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **`observability.keepValues` (BLOK-434): each step's input, output and error text, for Studio.** `all` (`blokctl dev`), `failures` or `none`
   (`serve`, unless you say otherwise); `BLOK_KEEP_VALUES` wins. They live as long as the run's trace. Secrets are hidden before they are written, by key
   and by value, so a session cookie a step takes as `who` is hidden too, and `BLOK_JOURNAL_KEY` seals them.
+- **A run found by what it is about (BLOK-423).** `"tags": { "order": "${request.body.order}" }` in a workflow (JSON, TypeScript and Rust), and
+  `GET /__blok/api/v1/runs` finds its runs by tag, state, time, duration, who started them, error code or number, page by page, in a few milliseconds
+  among a million. Tags go away with the run, and one that reads a redacted name is never kept. Host migration 32. See the guide
+  [Finding a run](docs/guides/finding-runs.md).
+- **Many runs at once (BLOK-435).** Under `/__blok/api/v1/runs`: `compare` two runs step by step, `rerun` up to 100 and see how many passed,
+  `export` as CSV or NDJSON, and `delete` with a reason, which is recorded. Runs have a number within their workflow.
 - **Each workflow as a drawing, for Studio (BLOK-437).** `GET /__blok/api/v1/workflows/<id>` answers its blocks with the lines that write them, in JSON,
   Rust and TypeScript, under the same paths its runs have. `GET /__blok/api/v1/map` says which workflow hands work to which: calls, `run/start@1`,
   queues, streams and channels, and the ones nobody takes.
@@ -47,6 +53,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **A run that waits is no failure anymore in the lists and counts (BLOK-422).** `GET /__blok/api/runs` and `/__blok/metrics` counted a run waiting for
+  a person or a retry as failed. Each run now has its `status`, and `ok` is `null` while it is open. The average time leaves out what runs waited.
+- **`GET /__blok/api/runs` refuses a filter it does not know (BLOK-423)** with 400: `?statu=failed` used to answer every run.
 - **A replica that is being removed no longer loses requests (BLOK-464).** `serve` closed its port at the instant of `SIGTERM`, while the
   load balancer goes on sending it requests for some seconds. In Kubernetes and Azure Container Apps the port now stays open for 5 s more,
   with `/ready` at 503 and no new job, cron or run taken; then it closes and the requests in flight end as before. `BLOK_STOP_DELAY_SECONDS`

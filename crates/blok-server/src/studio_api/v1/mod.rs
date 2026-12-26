@@ -6,10 +6,11 @@ mod graph;
 mod links;
 mod live;
 mod run;
+mod runs;
 mod steps;
 
 use axum::extract::State;
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{Value, json};
 
@@ -18,6 +19,14 @@ use crate::studio_api::StudioState;
 pub fn router() -> Router<StudioState> {
     Router::new()
         .route("/__blok/api/v1", get(about))
+        .route("/__blok/api/v1/runs", get(runs::list))
+        .route("/__blok/api/v1/runs/count", get(runs::count))
+        .route("/__blok/api/v1/runs/compare", get(runs::compare))
+        .route("/__blok/api/v1/runs/export", get(runs::export))
+        .route("/__blok/api/v1/runs/rerun", post(runs::rerun))
+        .route("/__blok/api/v1/runs/rerun/:batch", get(runs::batch))
+        .route("/__blok/api/v1/runs/delete", post(runs::delete))
+        .route("/__blok/api/v1/runs/deletions", get(runs::deletions))
         .route("/__blok/api/v1/runs/:id", get(run::get_run))
         .route("/__blok/api/v1/workflows", get(graph::list))
         .route("/__blok/api/v1/workflows/*id", get(graph::get_workflow))

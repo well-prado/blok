@@ -489,6 +489,7 @@ async fn tell_refused(
     let call = CallOptions {
         auth: seen.principal.get().cloned(),
         caller_waits: true,
+        started_by: Some("http"),
         ..CallOptions::default()
     };
     match engine.call_with_options(&hook.run, input, call).await {
@@ -797,6 +798,7 @@ async fn run_route(
     let call_opts = CallOptions {
         auth: principal,
         caller_waits: true,
+        started_by: Some("http"),
         ..CallOptions::default()
     };
     let ans = match engine

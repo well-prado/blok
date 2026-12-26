@@ -170,19 +170,23 @@ fn lower_workflow(
     lower.params(&arrow.params)?;
     let (mut steps, result) = lower.stmts(&arrow.body.statements, true)?;
     let lines = lines::take(&mut steps);
-    let (id, title, trigger) = match options {
+    let options = match options {
         Some(options) => workflow_options(options)?,
-        None => (None, None, Map::new()),
+        None => Options::default(),
     };
-    let mut ir = json!({ "name": title.unwrap_or_else(|| name.to_owned()), "steps": steps });
-    if !trigger.is_empty() {
-        ir["trigger"] = Value::Object(trigger);
+    let title = options.name.unwrap_or_else(|| name.to_owned());
+    let mut ir = json!({ "name": title, "steps": steps });
+    if !options.trigger.is_empty() {
+        ir["trigger"] = Value::Object(options.trigger);
+    }
+    if let Some(tags) = options.tags {
+        ir["tags"] = tags;
     }
     if let Some(result) = result {
         ir["result"] = result;
     }
     Ok(Workflow {
-        id,
+        id: options.id,
         fn_name: name.to_owned(),
         ir,
         nodes: Vec::new(),
@@ -199,8 +203,15 @@ fn expressions<'e, 'a>(args: &'e [Argument<'a>]) -> Lowered<Vec<&'e Expression<'
         .collect()
 }
 
-/// `{ id, name, trigger }`: the workflow's id, its name and what starts it.
-type Options = (Option<String>, Option<String>, Map<String, Value>);
+/// `{ id, name, trigger, tags }`: the workflow's id, its name, what starts it and what its runs
+/// are about.
+#[derive(Default)]
+struct Options {
+    id: Option<String>,
+    name: Option<String>,
+    trigger: Map<String, Value>,
+    tags: Option<Value>,
+}
 
 fn workflow_options(expr: &Expression<'_>) -> Lowered<Options> {
     let Expression::ObjectExpression(object) = expr.get_inner_expression() else {
@@ -209,13 +220,14 @@ fn workflow_options(expr: &Expression<'_>) -> Lowered<Options> {
             "the options are an object: `{ trigger: http.post(\"/path\") }`",
         );
     };
-    let mut options: Options = (None, None, Map::new());
+    let mut options = Options::default();
     for (key, value) in properties(object)? {
         match key.as_str() {
-            "id" => options.0 = Some(text(value, "the id")?),
-            "name" => options.1 = Some(text(value, "the name")?),
-            "trigger" => options.2 = trigger(value)?,
-            _ => return refuse(value.span(), "a workflow takes id, name and trigger"),
+            "id" => options.id = Some(text(value, "the id")?),
+            "name" => options.name = Some(text(value, "the name")?),
+            "trigger" => options.trigger = trigger(value)?,
+            "tags" => options.tags = Some(plain_object(value)?),
+            _ => return refuse(value.span(), "a workflow takes id, name, trigger and tags"),
         }
     }
     Ok(options)

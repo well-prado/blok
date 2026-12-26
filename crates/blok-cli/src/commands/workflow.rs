@@ -64,6 +64,7 @@ pub async fn cmd_check_with(project_dir: &Path, db: Option<&str>) -> Result<Stri
     isolation.push_str(&migration_report(project_dir, &mut problems).await);
     isolation.push_str(&function_report(project_dir));
     isolation.push_str(&profile_report(project_dir, &loaded)?);
+    isolation.push_str(&hidden_tags_report(project_dir, &loaded));
     if !problems.is_empty() {
         return Err(BlokError::new(
             "workflow_check_failed",
@@ -310,6 +311,26 @@ fn verify_report(
     );
     for line in found {
         let _ = writeln!(out, "  warning: {line}");
+    }
+    out
+}
+
+/// Tags no run will ever keep, because they show what the project hides (BLOK-423).
+fn hidden_tags_report(project_dir: &Path, loaded: &crate::project::LoadedProject) -> String {
+    let redact = BlokProjectConfig::load(project_dir).map(|project| project.redact);
+    let redactor = blok_engine::Redactor::new(redact.unwrap_or_default());
+    let hides = |name: &str| redactor.hides(name);
+    let mut out = String::new();
+    for (id, workflow) in &loaded.workflows {
+        for (name, template) in &workflow.tags {
+            if blok_engine::hidden_tag(name, template, &hides) {
+                let _ = writeln!(
+                    out,
+                    "\nTags: warning: {id} never keeps its tag \"{name}\": it shows a name that \
+                     is redacted, and tags are stored in clear."
+                );
+            }
+        }
     }
     out
 }

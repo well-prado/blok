@@ -335,6 +335,49 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
         ],
         postgres: &[],
     },
+    Migration {
+        version: 32,
+        name: "run_search",
+        statements: RUN_SEARCH,
+        postgres: &[],
+    },
+];
+
+/// Version 32 (BLOK-423, BLOK-435): who started a run, what it is about and its number among the
+/// runs of its workflow, and the indexes its lists read in their order. `durable` is 1 on the
+/// history of a journaled run, so the indexes of the ones that kept no journal hold only those.
+const RUN_SEARCH: &[&str] = &[
+    "ALTER TABLE blok_runs ADD COLUMN started_by TEXT",
+    "ALTER TABLE blok_runs ADD COLUMN subject TEXT",
+    "ALTER TABLE blok_trace_runs ADD COLUMN started_by TEXT",
+    "ALTER TABLE blok_trace_runs ADD COLUMN subject TEXT",
+    "ALTER TABLE blok_trace_runs ADD COLUMN durable BIGINT",
+    // The name `#` is the run's number. `durable` is 1 when the run is in the journal, so a list by
+    // tag reads each table through only the tags of its own runs.
+    "CREATE TABLE IF NOT EXISTS blok_run_tags (
+        run_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        value TEXT NOT NULL,
+        started_at_ms BIGINT NOT NULL,
+        durable BIGINT NOT NULL,
+        PRIMARY KEY (run_id, name)
+    )",
+    "CREATE INDEX IF NOT EXISTS blok_run_tags_value
+        ON blok_run_tags (value, name, durable, started_at_ms DESC, run_id)",
+    "CREATE TABLE IF NOT EXISTS blok_run_numbers (
+        workflow_id TEXT PRIMARY KEY,
+        last BIGINT NOT NULL
+    )",
+    "CREATE INDEX blok_runs_listed ON blok_runs (created_at_ms DESC, run_id)",
+    "CREATE INDEX blok_runs_of_workflow ON blok_runs (workflow_id, created_at_ms DESC, run_id)",
+    "CREATE INDEX blok_runs_not_completed ON blok_runs (created_at_ms DESC, run_id)
+        WHERE status <> 'completed'",
+    "CREATE INDEX blok_trace_runs_plain ON blok_trace_runs (started_at_ms DESC, run_id)
+        WHERE durable IS NULL",
+    "CREATE INDEX blok_trace_runs_plain_of
+        ON blok_trace_runs (workflow_id, started_at_ms DESC, run_id) WHERE durable IS NULL",
+    "CREATE INDEX blok_trace_runs_plain_failed
+        ON blok_trace_runs (started_at_ms DESC, run_id) WHERE durable IS NULL AND ok = 0",
 ];
 
 /// Version 26 (BLOK-416): who asked to stop a run, why, when and whether it undoes its steps; the

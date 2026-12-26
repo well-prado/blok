@@ -18,6 +18,7 @@ A workflow: a trigger that starts it, the steps that run, and what it answers. E
 | `response` | [response](#response) |  | What an http route answers besides result: headers and cookies, an Inertia page, or where to send the browser. Values are ${} templates. |
 | `result` | any |  | What the run answers (the http body, the MCP result, a sub-workflow step's output): any JSON, its strings ${} templates. An http route may answer { "$http": { "status": 204 } } for no body, or { "$http": { "rawText": "..", "headers": { "Content-Type": "text/plain" } } } for a text (rawBase64 for bytes, body for JSON). Without a result the run answers the last step's output. |
 | `steps` | [entries](#entries) |  | What runs, in order: steps, conditions, parallel groups, fails, waits and transactions. |
+| `tags` | map of string |  | What a run is about, so a person finds it by a value of the business: { "order": "${request.body.orderId}", "customer": "${auth.subject}" }. Read when the run starts, from request, auth and env only; kept as written for as long as the run, at most 200 characters each. One whose name or path blok.json "redact" hides is not kept. |
 | `trigger` | [trigger](#trigger) |  | What starts the workflow. A workflow without one runs only as a step of another or with blokctl run. |
 | `version` | string |  | Its version ("1.0.0"); the major is the @&lt;major&gt; of its id (workflows/&lt;file&gt;@1) and defaults to 1. |
 

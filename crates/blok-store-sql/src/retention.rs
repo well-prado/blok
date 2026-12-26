@@ -33,15 +33,19 @@ pub(crate) const FINISHED: &str =
 
 /// Tables keyed by `run_id` whose rows go with their run. A table that adds rows to a run (a
 /// deadline, a child) adds itself here.
-const RUN_TABLES: &[&str] = &[
+pub(crate) const RUN_TABLES: &[&str] = &[
     "blok_run_steps",
     "blok_run_events",
     "blok_run_undos",
     "blok_run_signals",
     "blok_run_deadlines",
+    "blok_run_tags",
     "blok_trace_spans",
     "blok_trace_runs",
 ];
+
+/// The rows that go with a trace. Its run, when it stays, keeps its number and tags.
+const TRACE_TABLES: &[&str] = &["blok_trace_spans", "blok_run_tags"];
 
 /// Traces of runs with no journal row older than `$1`; returns their ids.
 const UNJOURNALED_TRACES: &str = "DELETE FROM blok_trace_runs WHERE run_id IN (
@@ -223,7 +227,7 @@ impl SqlStore {
     pub async fn trace_retention_step(&self, cutoff_ms: u64) -> Result<RetentionReport, BlokError> {
         let cutoff = to_i64(cutoff_ms);
         let traces = self
-            .delete_batch(&old_traces(), cutoff, &["blok_trace_spans"])
+            .delete_batch(&old_traces(), cutoff, TRACE_TABLES)
             .await?;
         let outside = self.delete_rows(OLD_OUTSIDE_SPANS, cutoff).await?;
         Ok(RetentionReport {
@@ -238,7 +242,7 @@ impl SqlStore {
         cutoff_ms: u64,
     ) -> Result<RetentionReport, BlokError> {
         let traces = self
-            .delete_batch(PLAIN_TRACES, to_i64(cutoff_ms), &["blok_trace_spans"])
+            .delete_batch(PLAIN_TRACES, to_i64(cutoff_ms), TRACE_TABLES)
             .await?;
         Ok(RetentionReport {
             traces,
@@ -400,7 +404,7 @@ fn finished_runs(postgres: bool) -> String {
 }
 
 /// Deletes the rows of `ids` in every table of `tables`.
-async fn delete_run_rows(
+pub(crate) async fn delete_run_rows(
     conn: &mut AnyConnection,
     tables: &[&str],
     ids: &[String],
@@ -410,7 +414,11 @@ async fn delete_run_rows(
         .collect::<Vec<_>>()
         .join(", ");
     for table in tables {
-        let sql = format!("DELETE FROM {table} WHERE run_id IN ({list})");
+        let mut sql = format!("DELETE FROM {table} WHERE run_id IN ({list})");
+        if *table == "blok_run_tags" {
+            sql += " AND NOT EXISTS (SELECT 1 FROM blok_runs r
+                WHERE r.run_id = blok_run_tags.run_id)";
+        }
         let mut query = sqlx::query(AssertSqlSafe(sql)).persistent(false);
         for id in ids {
             query = query.bind(id);

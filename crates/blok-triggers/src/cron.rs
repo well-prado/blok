@@ -204,6 +204,7 @@ impl CronScheduler {
         });
         let opts = CallOptions {
             run_id: Some(format!("cron:{}:{fire_ms}", job.workflow_id)),
+            started_by: Some("cron"),
             ..CallOptions::default()
         };
         let result = self

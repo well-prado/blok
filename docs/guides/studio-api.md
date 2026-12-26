@@ -91,6 +91,8 @@ kill %1
 | `childRunId` | The run a `run/start@1` step started. |
 | `input`, `output`, `message` | What it was given, what it returned and the text of its error. |
 
+The runs themselves are listed by `GET /__blok/api/v1/runs`, found by state, time, person or tag: see [Finding a run](finding-runs.md).
+
 ## What the app keeps
 
 A value is `{ "kept": true, "value": .. }`, or `{ "kept": false }` when the app stored none. A durable run always has its steps' outputs. The rest is

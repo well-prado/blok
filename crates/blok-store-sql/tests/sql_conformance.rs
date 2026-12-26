@@ -6,7 +6,7 @@ use std::time::Duration;
 use blok_engine::{SqlGateway, SqlStatement};
 use blok_store_memory::conformance::{
     assert_all_store_traits_conformance, assert_durable_crash_replay_wait_and_undo,
-    assert_runs_can_be_cancelled,
+    assert_run_search_conformance, assert_runs_can_be_cancelled,
 };
 use blok_store_sql::SqlStore;
 use serde_json::{Value, json};
@@ -51,6 +51,32 @@ async fn postgres_passes_conformance_and_crash_replay_when_dsn_configured() {
         async move { SqlStore::connect(&url).await.unwrap() }
     }))
     .await;
+}
+
+#[tokio::test]
+async fn sqlite_finds_runs() {
+    let store = SqlStore::in_memory_sqlite().await.unwrap();
+    assert_run_search_conformance(&store).await;
+    store.close().await;
+}
+
+/// In a schema of its own: the open runs of the suite are not for other tests' workers.
+#[tokio::test]
+async fn postgres_finds_runs_when_dsn_configured() {
+    let Ok(dsn) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let admin = SqlStore::connect(&dsn).await.unwrap();
+    let schema = format!("blok_find_{}", std::process::id());
+    let create = st(&format!("CREATE SCHEMA {schema}"), json!([]));
+    admin.run(&[create]).await.unwrap();
+    let sep = if dsn.contains('?') { '&' } else { '?' };
+    let url = format!("{dsn}{sep}options=-c%20search_path%3D{schema}");
+    let store = SqlStore::connect(&url).await.unwrap();
+    assert_run_search_conformance(&store).await;
+    store.close().await;
+    let drop = st(&format!("DROP SCHEMA {schema} CASCADE"), json!([]));
+    admin.run(&[drop]).await.unwrap();
 }
 
 /// Replicas booting together on a fresh Postgres all come up: `CREATE ... IF NOT EXISTS` alone

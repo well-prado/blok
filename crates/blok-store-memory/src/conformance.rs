@@ -12,6 +12,7 @@
 
 mod cancel;
 mod forget;
+mod search;
 
 pub use cancel::assert_runs_can_be_cancelled;
 use forget::{
@@ -19,6 +20,7 @@ use forget::{
     assert_a_failed_run_forgets_unless_it_is_started_again, assert_a_keyed_run_keeps_its_answer,
     assert_a_resumed_run_forgets_what_came_before, assert_an_ended_run_forgets_what_it_answered,
 };
+pub use search::assert_run_search_conformance;
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -92,6 +94,7 @@ pub async fn assert_run_journal_conformance<S: RunJournal>(store: &S) {
             lease_until_ms: Some(31_000),
             next_at_ms: Some(2_000),
         },
+        facts: blok_engine::RunFacts::default(),
     };
     assert_eq!(store.start_run(&run).await.unwrap(), run.lease);
     let loaded = store.get_run("run_j1").await.unwrap().unwrap();
@@ -797,6 +800,7 @@ pub async fn assert_waiting_jobs_conformance<S: DispatchStore + RunJournal>(stor
                     lease_until_ms: Some(60_000),
                     next_at_ms: None,
                 },
+                facts: blok_engine::RunFacts::default(),
             };
             store.start_run(&run).await.unwrap();
         }
@@ -853,6 +857,7 @@ pub async fn assert_trace_conformance<S: TraceStore>(store: &S) {
             started_at_ms: 1_000,
             trace_id: None,
             parent_span_id: None,
+            facts: blok_engine::RunFacts::default(),
         })
         .await
         .unwrap();
@@ -866,6 +871,7 @@ pub async fn assert_trace_conformance<S: TraceStore>(store: &S) {
             started_at_ms: 2_000,
             trace_id: None,
             parent_span_id: None,
+            facts: blok_engine::RunFacts::default(),
         })
         .await
         .unwrap();
@@ -927,6 +933,7 @@ async fn assert_runs_and_outside_spans_are_found_by_trace<S: TraceStore>(store: 
         started_at_ms: 50,
         trace_id: Some(trace_id.to_owned()),
         parent_span_id: parent.map(str::to_owned),
+        facts: blok_engine::RunFacts::default(),
     };
     store.save_run(&run("hop_a", trace, None)).await.unwrap();
     store
@@ -1021,6 +1028,7 @@ async fn assert_spans_keep_their_order_across_runs<S: TraceStore>(store: &S) {
         started_at_ms: 1,
         trace_id: None,
         parent_span_id: None,
+        facts: blok_engine::RunFacts::default(),
     };
     store.save_span(&span("order_1", "a")).await.unwrap();
     store.flush().await.unwrap();
@@ -1075,6 +1083,7 @@ async fn assert_whole_runs_come_back_as_saved<S: TraceStore>(store: &S) {
             started_at_ms: RUNS - n,
             trace_id: Some(format!("{n:032x}")),
             parent_span_id: n.is_multiple_of(3).then(|| format!("{n:016x}")),
+            facts: blok_engine::RunFacts::default(),
         };
         let span = |id: &str, at: u64| TraceSpan {
             values: (id == "second").then(|| Box::new(kept_values())),
@@ -1137,6 +1146,7 @@ async fn assert_a_burst_of_traces_is_kept<S: TraceStore>(store: &S) {
             started_at_ms: n,
             trace_id: None,
             parent_span_id: None,
+            facts: blok_engine::RunFacts::default(),
         };
         store.save_run(&run).await.unwrap();
         let span = Span {
@@ -1399,6 +1409,7 @@ where
         ],
         result: Some(json!({ "s1": "${s1.call}", "s2": "${s2.call}", "s3": "${s3.call}" })),
         response: None,
+        tags: std::collections::BTreeMap::new(),
     };
 
     // Process 1: runs s1, s2, then crashes on s3 -> drop Engine AND Store!
@@ -1572,6 +1583,7 @@ where
         ],
         result: Some(json!({ "before": "${before.call}", "after": "${after.call}" })),
         response: None,
+        tags: std::collections::BTreeMap::new(),
     };
 
     // Process 1: runs `before`, hits `wait: { for: "30s" }` -> suspends (202), NO undo executed!
@@ -1790,6 +1802,7 @@ where
         ],
         result: None,
         response: None,
+        tags: std::collections::BTreeMap::new(),
     };
 
     // Process 1: reserve + hold commit to journal, then workflow suspends at `wait` -> process dies
@@ -2017,6 +2030,7 @@ fn deferred_engine<S: RunJournal + 'static>(
             "p1": "${p1.call}", "e1": "${e1.call}", "p2": "${p2.call}", "last": "${last.call}"
         })),
         response: None,
+        tags: std::collections::BTreeMap::new(),
     };
     let (engine, _) = EngineBuilder::new()
         .node(Arc::new(counting(
@@ -2286,6 +2300,7 @@ where
         created_at_ms: 1,
         updated_at_ms: 1,
         lease: RunLease::default(),
+        facts: blok_engine::RunFacts::default(),
     };
     store.start_run(&legacy).await.unwrap();
     let err = after.resume_run("run_plan_legacy").await.unwrap_err();
@@ -3249,6 +3264,7 @@ where
             lease_until_ms: Some(128_000),
             next_at_ms: None,
         },
+        facts: blok_engine::RunFacts::default(),
     };
     for (run_id, awaited, woken) in [
         ("run_cas_go", "go", Some(98_500)),

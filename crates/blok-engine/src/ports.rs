@@ -17,6 +17,7 @@ use serde_json::Value;
 
 use crate::context::NodeContext;
 use crate::kept_values::StepValues;
+use crate::run_search::{DeletedRuns, PathStep, RunFacts, RunPage, RunRow, RunSearch, RunState};
 use crate::telling::{Measure, NodeLine};
 
 /// Core execution port implemented by every leaf node (Native Rust, N-API JS, `PyO3` Python, WASI, or gRPC).
@@ -207,6 +208,8 @@ pub struct RunRecord {
     pub cancel: Option<RunCancel>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
+    #[serde(flatten)]
+    pub facts: RunFacts,
     #[serde(flatten)]
     pub lease: RunLease,
 }
@@ -1122,6 +1125,8 @@ pub struct TraceRun {
     /// `traceparent`'s span, which may belong to an outside service.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_span_id: Option<String>,
+    #[serde(flatten)]
+    pub facts: RunFacts,
 }
 
 /// A span an outside (non-BLOK) service sent over OTLP (CLOUD-15), kept by trace id next to the
@@ -1209,6 +1214,32 @@ pub trait TraceStore: Send + Sync {
     }
     async fn query_runs(&self, query: &TraceQuery) -> Result<Vec<TraceRun>, BlokError>;
     async fn get_spans(&self, run_id: &str) -> Result<Vec<TraceSpan>, BlokError>;
+    /// The runs `search` finds, newest first, with their state now: the ones with a journal and
+    /// the ones only this history has (BLOK-423). A store that cannot search refuses with
+    /// `run_search_unsupported`, as it does the three below.
+    async fn search_runs(&self, search: &RunSearch) -> Result<RunPage, BlokError> {
+        let _ = search;
+        Err(no_run_search())
+    }
+    /// How many runs `search` finds in each state, whatever its page and limit.
+    async fn count_runs(&self, search: &RunSearch) -> Result<BTreeMap<RunState, u64>, BlokError> {
+        let _ = search;
+        Err(no_run_search())
+    }
+    /// The steps each of `runs` did, by its id, for the small drawing of its path in a list.
+    async fn run_paths(
+        &self,
+        runs: &[RunRow],
+    ) -> Result<BTreeMap<String, Vec<PathStep>>, BlokError> {
+        let _ = runs;
+        Err(no_run_search())
+    }
+    /// Deletes the runs named, with all that was kept of them: only the ended ones that nothing
+    /// may still ask for (`KeptWhy`).
+    async fn delete_runs(&self, run_ids: &[String], now_ms: u64) -> Result<DeletedRuns, BlokError> {
+        let _ = (run_ids, now_ms);
+        Err(no_run_search())
+    }
     /// Keeps spans an outside service sent (CLOUD-15); one already kept (same trace and span id)
     /// stays as it was. A store that keeps none refuses with `external_spans_unsupported`.
     async fn save_external_spans(&self, spans: &[ExternalSpan]) -> Result<(), BlokError> {
@@ -1234,6 +1265,15 @@ pub trait TraceStore: Send + Sync {
     async fn flush(&self) -> Result<(), BlokError> {
         Ok(())
     }
+}
+
+fn no_run_search() -> BlokError {
+    BlokError::new(
+        "run_search_unsupported",
+        "This trace store does not search runs.",
+        "trace_store",
+        blok_domain::ErrorCategory::Configuration,
+    )
 }
 
 /// Scoped key-value metadata document for Studio (dashboards, saved filters, samples, webhooks).

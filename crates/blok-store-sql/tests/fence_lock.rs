@@ -39,6 +39,7 @@ fn record(run_id: &str) -> RunRecord {
             lease_until_ms: Some(u64::MAX >> 2),
             next_at_ms: None,
         },
+        facts: blok_engine::RunFacts::default(),
     }
 }
 

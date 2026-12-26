@@ -79,6 +79,12 @@ pub(crate) fn next_run_id(now_ms: u64) -> String {
     format!("run_{now_ms}_{salt:08x}_{seq}")
 }
 
+/// A text no other call returns, in any process: a name for something that has no key of its own.
+#[must_use]
+pub fn fresh_id(now_ms: u64) -> String {
+    next_run_id(now_ms)
+}
+
 /// A name for one engine, unique across processes and engines, as the owner of the runs it holds.
 pub(crate) fn next_worker_id() -> String {
     let seq = RUN_SEQ.fetch_add(1, Ordering::Relaxed);

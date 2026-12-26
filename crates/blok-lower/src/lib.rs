@@ -125,6 +125,8 @@ struct Options {
     name: Option<String>,
     trigger: Map<String, Value>,
     http: Map<String, Value>,
+    /// What its runs are about: `tags(order = "${request.body.orderId}")`.
+    tags: Map<String, Value>,
 }
 
 fn options(attr: TokenStream) -> syn::Result<Options> {
@@ -158,6 +160,10 @@ fn options(attr: TokenStream) -> syn::Result<Options> {
             o.http.insert(field.into(), Value::Object(literals(&meta)?));
             return Ok(());
         }
+        if key == "tags" {
+            o.tags = literals(&meta)?;
+            return Ok(());
+        }
         if key == "mcp" {
             o.trigger.insert("mcp".into(), Value::Object(mcp(&meta)?));
             return Ok(());
@@ -179,7 +185,7 @@ fn options(attr: TokenStream) -> syn::Result<Options> {
             }
             "cron" => drop(o.trigger.insert("cron".into(), json!({ "schedule": value }))),
             "queue" => drop(o.trigger.insert("queue".into(), json!({ "name": value }))),
-            _ => return Err(meta.error("a workflow takes id, name, http, auth (required, optional or public), status, errors, idempotency(..), rate_limit(..), cron, queue or mcp(..)")),
+            _ => return Err(meta.error("a workflow takes id, name, http, auth (required, optional or public), status, errors, idempotency(..), rate_limit(..), tags(..), cron, queue or mcp(..)")),
         }
         Ok(())
     });
@@ -293,6 +299,9 @@ pub fn workflow(attr: TokenStream, item: &ItemFn) -> syn::Result<Workflow> {
         json!({ "name": o.name.unwrap_or_else(|| fn_name.clone()), "steps": lowered.steps });
     if !o.trigger.is_empty() {
         ir["trigger"] = Value::Object(o.trigger);
+    }
+    if !o.tags.is_empty() {
+        ir["tags"] = Value::Object(o.tags);
     }
     if let Some(result) = lowered.result {
         ir["result"] = result;

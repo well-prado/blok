@@ -713,6 +713,7 @@ impl<'a> WorkflowChecker<'a> {
     }
 
     fn run<F: Fn(&str) -> Option<NodeShape>>(&mut self, lookup: &F) {
+        crate::run_tags::check(self.workflow, &mut self.problems);
         if self.workflow.steps.is_empty() {
             self.problems
                 .push("It has no steps yet. Add at least one.".to_owned());

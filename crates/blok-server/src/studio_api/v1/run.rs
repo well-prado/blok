@@ -7,8 +7,8 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use blok_domain::BlokError;
 use blok_engine::{
-    RunJournal, RunPlan, RunRecord, RunStatus, RunValues, TraceQuery, TraceRun, TraceSpan,
-    redact_run_input,
+    RunJournal, RunPlan, RunRecord, RunSearch, RunState, RunStatus, RunValues, TraceQuery,
+    TraceRun, TraceSpan, redact_run_input,
 };
 use serde_json::{Value, json};
 
@@ -20,11 +20,7 @@ type Answer = (StatusCode, Json<Value>);
 pub(super) async fn get_run(State(state): State<StudioState>, Path(id): Path<String>) -> Answer {
     match read(&state, &id).await {
         Ok(Some(answer)) => (StatusCode::OK, Json(answer)),
-        Ok(None) => {
-            let message = format!("No run \"{id}\" is kept.");
-            let body = json!({ "error": "run_not_found", "message": message });
-            (StatusCode::NOT_FOUND, Json(body))
-        }
+        Ok(None) => none_kept(&id),
         Err(err) => {
             let body = json!({ "error": err.code, "message": err.message });
             (StatusCode::INTERNAL_SERVER_ERROR, Json(body))
@@ -32,13 +28,45 @@ pub(super) async fn get_run(State(state): State<StudioState>, Path(id): Path<Str
     }
 }
 
+pub(super) fn none_kept(id: &str) -> Answer {
+    let message = format!("No run \"{id}\" is kept.");
+    let body = json!({ "error": "run_not_found", "message": message });
+    (StatusCode::NOT_FOUND, Json(body))
+}
+
 /// The run as the API answers it, without its secrets; `None` when none is kept.
 pub(super) async fn read(state: &StudioState, id: &str) -> Result<Option<Value>, BlokError> {
     let mut answer = kept_run(state, id).await?;
     if let Some(answer) = &mut answer {
+        add_facts(state, id, answer).await?;
         state.engine.redactor().redact(answer);
     }
     Ok(answer)
+}
+
+/// Its number, who started it and what it is about, as the list of runs has them.
+async fn add_facts(state: &StudioState, id: &str, answer: &mut Value) -> Result<(), BlokError> {
+    let Some(store) = &state.trace_store else {
+        return Ok(());
+    };
+    let search = RunSearch {
+        run_ids: vec![id.to_owned()],
+        limit: 1,
+        now_ms: state.clock.now_ms(),
+        ..RunSearch::default()
+    };
+    let found = match store.search_runs(&search).await {
+        Ok(found) => found.runs.into_iter().next(),
+        Err(err) if err.code == "run_search_unsupported" => None,
+        Err(err) => return Err(err),
+    };
+    if let Some(run) = found {
+        answer["run"]["number"] = json!(run.number);
+        answer["run"]["startedBy"] = json!(run.facts.started_by);
+        answer["run"]["subject"] = json!(run.facts.subject);
+        answer["run"]["tags"] = json!(run.facts.tags);
+    }
+    Ok(())
 }
 
 async fn kept_run(state: &StudioState, id: &str) -> Result<Option<Value>, BlokError> {
@@ -179,7 +207,7 @@ fn plain(state: &StudioState, run: &TraceRun, spans: &[TraceSpan]) -> Value {
         "run": {
             "id": run.run_id,
             "workflow": run.workflow_id,
-            "status": if run.ok { "completed" } else { "failed" },
+            "status": RunState::of_trace(run.ok, run.error_code.as_deref()),
             "durable": false,
             "startedAtMs": run.started_at_ms,
             "endedAtMs": ended_at,

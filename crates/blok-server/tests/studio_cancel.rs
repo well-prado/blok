@@ -143,6 +143,7 @@ async fn studio_stops_a_run_and_keeps_who_asked_and_why() {
             started_at_ms: 1,
             trace_id: None,
             parent_span_id: None,
+            facts: blok_engine::RunFacts::default(),
         };
         TraceStore::save_run(&*store, &run).await.unwrap();
     }

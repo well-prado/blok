@@ -2,7 +2,7 @@
 use blok_store_memory::MemoryStore;
 use blok_store_memory::conformance::{
     assert_all_store_traits_conformance, assert_durable_crash_replay_wait_and_undo,
-    assert_runs_can_be_cancelled,
+    assert_run_search_conformance, assert_runs_can_be_cancelled,
 };
 
 #[tokio::test]
@@ -24,4 +24,9 @@ async fn memory_store_passes_durable_crash_replay_wait_and_lifo_undo() {
 #[tokio::test]
 async fn memory_store_stops_a_run_when_asked() {
     assert_runs_can_be_cancelled(|| async { MemoryStore::new() }).await;
+}
+
+#[tokio::test]
+async fn memory_store_finds_runs() {
+    assert_run_search_conformance(&MemoryStore::new()).await;
 }

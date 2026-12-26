@@ -755,6 +755,7 @@ mod tests {
             })],
             result: None,
             response: None,
+            tags: std::collections::BTreeMap::new(),
         };
         let (engine, _) = crate::EngineBuilder::new()
             .node(Arc::new(slow))

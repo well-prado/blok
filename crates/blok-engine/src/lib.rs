@@ -22,7 +22,9 @@ pub mod queries;
 pub mod redact;
 mod response;
 mod revocation;
+pub mod run_search;
 mod run_trace;
+pub use run_trace::fresh_id;
 pub mod runtime;
 mod sealed;
 mod stdlib;
@@ -85,6 +87,10 @@ pub use redact::{
     redact_run_input,
 };
 pub use revocation::{revoked_id_key, revoked_token_key};
+pub use run_search::{
+    BATCH_TAG, DeletedRuns, KeptWhy, OpenSteps, PATH_MAX, PathStep, RunCursor, RunFacts, RunPage,
+    RunRow, RunSearch, RunState, TAG_VALUE_MAX, hidden_tag, kept_because, path_of, tag_value,
+};
 pub use runtime::{FakeBinaryProbe, HostBinaryProbe, RuntimeManager, RuntimePlugin};
 pub use telling::{LogLevel, Measure, MeasureKind, NodeLine, NodeOrigin};
 pub use trace_context::TraceContext;

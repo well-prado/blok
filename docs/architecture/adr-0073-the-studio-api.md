@@ -69,3 +69,24 @@ together has to know the engine's step keys, and shows a waiting run as a failed
 - **Nothing is lost in silence.** Each process numbers its news, and the `id` of an event is the last number heard of each process. A number that is
   missing, or a place this process does not know, sends the run whole again. That also covers a reconnection to another replica, which heard the same news.
 - **The run is still read every 15 seconds** while it is open, for a step whose process died without a word, and once at its end.
+
+## Addendum: runs found, and many at once (BLOK-422, BLOK-423, BLOK-435)
+
+- **The journal says a run's state; the history does not.** The history notes an execution that ended without an answer, and a run that waits is one
+  of those: read alone it counted waiting runs as failed. A list reads the journal first and the history only for runs with no journal.
+- **What a run is about is written when it starts**, by the workflow's `tags`, from the request alone. Searching the stored inputs would read
+  secrets, find nothing once a run ended and lost them, and need an index per app. A tag is a row of `blok_run_tags`, found by its value; it goes with
+  the run, and one that reads a redacted name is never written.
+- **A page goes on from the last run seen** (`after`: its time and id), not from a count, so a run that starts meanwhile neither repeats nor hides
+  another. Two tables are read, each through an index that has the page's order, and merged.
+- **A filter nobody knows is refused.** Left out, `?statu=failed` answers every run as if all had failed. The unversioned `/__blok/runs`, which the
+  Studio of today reads with filters of its own, still leaves them out.
+- **A number is given once the first execution was recorded**, by the background writer: a counter that every start waited for would put the runs of
+  a workflow in one line. It has no gaps, and a run still in its first execution has none yet.
+- **v1 now writes, but only about runs**: run many again, and delete. Both ask for what the rest of the Studio asks for (`blok:studio` under `serve`,
+  this machine's own `Origin` in `dev`). A deletion asks for a reason, is recorded before the first run goes, and leaves what something may still ask for: an
+  open run, a child its parent reads, a dead letter, an answer to an `Idempotency-Key` of the last 24 hours. `can.edit` is still `false`: nothing writes a file.
+- Cost, measured with `run_search_bench.rs` on a million runs, half with a journal, 50 a page with their paths (unoptimised build, 4 cores): by
+  tag 1 ms on SQLite and 5 ms on Postgres, by state 8 to 40 ms, the other filters 5 to 15 ms; 95 of 100 pages of each under 100 ms. Counting all of them takes
+  1.1 s and 0.2 s. The three indexes on `blok_runs` make the two bare statements that start and end a run about 14% dearer on Postgres
+  (`pgbench`, 8 clients: 8.0 to 6.9 thousand a second).

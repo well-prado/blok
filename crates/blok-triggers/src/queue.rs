@@ -317,6 +317,7 @@ impl QueueWorker {
             run_id: Some(format!("job:{}", item.id)),
             caller_retries: Some(max),
             unwinding,
+            started_by: Some("queue"),
             ..CallOptions::default()
         };
 

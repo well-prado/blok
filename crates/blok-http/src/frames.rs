@@ -305,6 +305,7 @@ impl FrameStream {
         let call = CallOptions {
             auth: self.principal.clone(),
             caller_waits: true,
+            started_by: Some("http"),
             ..CallOptions::default()
         };
         let ran = engine

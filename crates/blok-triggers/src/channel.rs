@@ -145,9 +145,13 @@ impl ChannelWorker {
     /// does not stop it: a run that began ends.
     async fn run_once(&self, hold: &mut Hold) {
         let input = json!({ "body": self.trigger.body() });
+        let options = CallOptions {
+            started_by: Some("channel"),
+            ..CallOptions::default()
+        };
         let run = self
             .engine
-            .call_with_options(&self.workflow_id, input, CallOptions::default());
+            .call_with_options(&self.workflow_id, input, options);
         let out = tokio::select! {
             out = run => out,
             never = self.keep(hold) => match never {},

@@ -51,7 +51,7 @@ export interface Flow<Body> {
   fail(code: string): never;
 }
 export declare function workflow<Body = any>(
-  options: { id?: string; name?: string; trigger?: Trigger },
+  options: { id?: string; name?: string; trigger?: Trigger; tags?: Record<string, string> },
   run: (flow: Flow<Body>) => Promise<unknown>,
 ): unknown;
 export declare const http: {

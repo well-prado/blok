@@ -82,6 +82,7 @@ async fn check_reports_an_effect_without_undo_and_strict_fails_it() {
     );
     let workflow = json!({
         "name": "Checkout",
+        "tags": { "order": "${request.body.order}", "card": "${request.body.cardNumber}" },
         "trigger": { "http": { "method": "POST", "path": "/checkout",
             "errors": { "card_declined": 402, "out_of_stock": 409 } } },
         "steps": [
@@ -102,6 +103,8 @@ async fn check_reports_an_effect_without_undo_and_strict_fails_it() {
         "{warned}"
     );
     assert!(warned.contains("[money-guard]"), "{warned}");
+    assert!(warned.contains("never keeps its tag \"card\""), "{warned}");
+    assert!(!warned.contains("its tag \"order\""), "{warned}");
 
     set_blok_json(&dir, "verify", json!("strict"));
     let err = cli(&dir, &["check"]).await.unwrap_err();

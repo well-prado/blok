@@ -280,6 +280,7 @@ async fn the_failed_runs_of_an_error_run_again_each_once() {
             started_at_ms: 1,
             trace_id: None,
             parent_span_id: None,
+            facts: blok_engine::RunFacts::default(),
         };
         TraceStore::save_run(&*store, &run).await.unwrap();
     }

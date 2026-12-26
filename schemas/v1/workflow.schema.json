@@ -1392,6 +1392,14 @@
       "$ref": "#/$defs/entries",
       "description": "What runs, in order: steps, conditions, parallel groups, fails, waits and transactions."
     },
+    "tags": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "What a run is about, so a person finds it by a value of the business: { \"order\": \"${request.body.orderId}\", \"customer\": \"${auth.subject}\" }. Read when the run starts, from request, auth and env only; kept as written for as long as the run, at most 200 characters each. One whose name or path blok.json \"redact\" hides is not kept.",
+      "maxProperties": 8,
+      "type": "object"
+    },
     "trigger": {
       "$ref": "#/$defs/trigger"
     },
