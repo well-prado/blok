@@ -12,6 +12,7 @@ use crate::builds::Builder;
 use crate::control::{HttpControl, default_client};
 use crate::edge::{CaddyEdge, Edge, FileEdge, NoEdge};
 use crate::fsutil::Owner;
+use crate::history::{History, live_dir};
 use crate::identity::DataDir;
 use crate::jobs::Jobs;
 use crate::ledger::Ledger;
@@ -152,12 +153,14 @@ fn build_runtime(args: &RunArgs, dir: &DataDir, ledger: &Arc<Ledger>) -> Result<
             Arc::new(
                 PodmanRuntime::default()
                     .with_peers(peers)
-                    .with_frozen(frozen),
+                    .with_frozen(frozen)
+                    .with_live(live_dir(&dir.logs())),
             )
         }
         RuntimeKind::Process => {
             let command = args.exec.split_whitespace().map(str::to_owned).collect();
-            Arc::new(ProcessRuntime::new(command, &args.run_dir)?)
+            let live = live_dir(&dir.logs());
+            Arc::new(ProcessRuntime::new(command, &args.run_dir)?.with_live(live))
         }
     })
 }
@@ -241,11 +244,12 @@ async fn run(args: RunArgs) -> Result<String> {
         Some(builder),
         control,
     );
-    let mut agent = agent.with_jobs(jobs);
-    if args.sandboxes {
-        agent = agent.with_sandboxes(start_sandboxes(&args, &dir, sandbox_control).await?);
-    }
-    let agent = Arc::new(agent);
+    let agent = agent.with_jobs(jobs);
+    let agent = Arc::new(if args.sandboxes {
+        agent.with_sandboxes(start_sandboxes(&args, &dir, sandbox_control).await?)
+    } else {
+        start_history(agent, &dir)
+    });
     let every = Duration::from_secs(args.reconcile_seconds.max(1));
     tokio::spawn(Arc::clone(&reconciler).run(agent.subscribe(), every));
     if !args.no_peer {
@@ -258,6 +262,21 @@ async fn run(args: RunArgs) -> Result<String> {
     ));
     wait_for_shutdown().await;
     Ok("agent stopped\n".to_owned())
+}
+
+/// Keeps the apps' log lines. A store that does not open costs the history, never the apps.
+fn start_history(agent: Agent, dir: &DataDir) -> Agent {
+    match History::open(&dir.logs()) {
+        Ok(history) => {
+            let history = Arc::new(history);
+            tokio::spawn(Arc::clone(&history).run(agent.subscribe()));
+            agent.with_history(history)
+        }
+        Err(e) => {
+            note(&format!("log history: {e}"));
+            agent
+        }
+    }
 }
 
 /// The firewall and the metadata are there before the first sandbox is.

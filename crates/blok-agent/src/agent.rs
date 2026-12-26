@@ -7,17 +7,20 @@ use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::Duration;
 
 use blok_cloud_core::types::{
-    HeartbeatReply, HostConfig, Inventory, LogRequest, Resources, WIRE_VERSION,
+    AppTraffic, HeartbeatReply, HistoryQuery, HostConfig, Inventory, LogRequest, Resources,
+    WIRE_VERSION,
 };
 use tokio::sync::watch;
 
 use crate::builds::Builder;
 use crate::control::Control;
+use crate::history::History;
 use crate::jobs::Jobs;
 use crate::ledger::{Ledger, Stored};
 use crate::reconcile::Reconciler;
 use crate::runtime::now_rfc3339;
 use crate::sandbox::Sandboxes;
+use crate::traffic::Traffic;
 use crate::{AgentError, Result, note};
 
 /// The default heartbeat interval.
@@ -32,6 +35,8 @@ pub struct Agent {
     builder: Option<Arc<Builder>>,
     jobs: Option<Arc<Jobs>>,
     sandboxes: Option<Arc<Sandboxes>>,
+    history: Option<Arc<History>>,
+    traffic: StdMutex<Traffic>,
     control: Arc<dyn Control>,
     config: watch::Sender<Option<HostConfig>>,
     last_error: StdMutex<Option<String>>,
@@ -64,6 +69,8 @@ impl Agent {
             builder,
             jobs: None,
             sandboxes: None,
+            history: None,
+            traffic: StdMutex::default(),
             control,
             config,
             last_error: StdMutex::new(None),
@@ -82,6 +89,25 @@ impl Agent {
     pub fn with_sandboxes(mut self, sandboxes: Arc<Sandboxes>) -> Self {
         self.sandboxes = Some(sandboxes);
         self
+    }
+
+    /// Answers log requests for a past period from `history`.
+    #[must_use]
+    pub fn with_history(mut self, history: Arc<History>) -> Self {
+        self.history = Some(history);
+        self
+    }
+
+    /// The last minutes of each app's requests; `None` while no edge counts them. A reading the edge did
+    /// not answer is made up by the next.
+    async fn traffic(&self) -> Option<Vec<AppTraffic>> {
+        let read = self.reconciler.host_traffic().await;
+        let config = self.ledger.current();
+        let mut traffic = self.traffic.lock().unwrap_or_else(PoisonError::into_inner);
+        if let (Some(hosts), Some(config)) = (read, config) {
+            traffic.read(chrono::Utc::now(), &hosts, &config.edge.routes);
+        }
+        traffic.counted().then(|| traffic.minutes())
     }
 
     /// Hands the config's builds and jobs on; what already runs is left alone.
@@ -139,6 +165,8 @@ impl Agent {
                 .map(|b| b.statuses())
                 .unwrap_or_default(),
             jobs: self.jobs.as_ref().map(|j| j.statuses()).unwrap_or_default(),
+            traffic: self.traffic().await,
+            logs: self.history.as_ref().map(|h| h.status()),
             error,
         }
     }
@@ -181,6 +209,9 @@ impl Agent {
     }
 
     async fn answer_logs(&self, request: &LogRequest) -> Result<()> {
+        if let Some(query) = request.history.clone() {
+            return self.answer_history(&request.id, query).await;
+        }
         crate::check_id("instance", &request.instance)?;
         let tail = request.tail.min(10_000);
         let sandboxes = self.sandboxes.as_ref();
@@ -192,6 +223,17 @@ impl Agent {
             runtime.logs(&request.instance, tail).await?
         };
         self.control.post_logs(&request.id, &lines).await
+    }
+
+    async fn answer_history(&self, request: &str, query: HistoryQuery) -> Result<()> {
+        crate::check_id("app", &query.app)?;
+        let Some(history) = self.history.clone() else {
+            return Err(AgentError::Invalid("this host keeps no log lines".into()));
+        };
+        let page = tokio::task::spawn_blocking(move || history.page(&query))
+            .await
+            .map_err(|e| AgentError::Runtime(e.to_string()))??;
+        self.control.post_history(request, &page).await
     }
 
     /// Heartbeats forever, one at a time. A failed one is retried after the same interval.

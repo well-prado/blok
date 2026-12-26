@@ -57,6 +57,11 @@ impl DataDir {
         self.root.join("ledger")
     }
 
+    /// The apps' log lines ([`crate::history`]).
+    pub fn logs(&self) -> PathBuf {
+        self.root.join("logs")
+    }
+
     /// Sealed copies of environments and certificates ([`crate::saved`]).
     pub fn saved(&self) -> PathBuf {
         self.root.join("saved")

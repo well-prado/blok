@@ -10,6 +10,7 @@ use blok_cloud_core::types::{EnrollReply, EnrollRequest, HeartbeatReply, Invento
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::history::HistoryPage;
 use crate::{AgentError, Result, check_id};
 
 /// One log line answered to a log request.
@@ -45,6 +46,8 @@ pub trait Control: Send + Sync {
     async fn cert(&self, cert: &str) -> Result<CertBundle>;
     /// `POST /agent/v1/logs/:id`.
     async fn post_logs(&self, request: &str, lines: &[LogLine]) -> Result<()>;
+    /// `POST /agent/v1/logs/:id`, for a request with `history`.
+    async fn post_history(&self, request: &str, page: &HistoryPage) -> Result<()>;
     /// `GET /agent/v1/builds/:id/git-auth`: the HTTP header a private repository is fetched with.
     async fn git_auth(&self, build: &str) -> Result<String>;
 }
@@ -70,6 +73,13 @@ impl HttpControl {
             token: token.to_owned(),
             http,
         }
+    }
+
+    async fn answer_log_request(&self, id: &str, body: &(impl Serialize + Sync)) -> Result<()> {
+        check_id("log request", id)?;
+        let url = format!("{}/agent/v1/logs/{id}", self.base);
+        let _: serde_json::Value = self.send(self.http.post(url).json(body)).await?;
+        Ok(())
     }
 
     async fn send<T: DeserializeOwned>(&self, req: reqwest::RequestBuilder) -> Result<T> {
@@ -136,11 +146,12 @@ impl Control for HttpControl {
     }
 
     async fn post_logs(&self, request: &str, lines: &[LogLine]) -> Result<()> {
-        check_id("log request", request)?;
-        let url = format!("{}/agent/v1/logs/{request}", self.base);
-        let body = serde_json::json!({ "lines": lines });
-        let _: serde_json::Value = self.send(self.http.post(url).json(&body)).await?;
-        Ok(())
+        self.answer_log_request(request, &serde_json::json!({ "lines": lines }))
+            .await
+    }
+
+    async fn post_history(&self, request: &str, page: &HistoryPage) -> Result<()> {
+        self.answer_log_request(request, page).await
     }
 
     async fn git_auth(&self, build: &str) -> Result<String> {

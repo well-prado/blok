@@ -3,6 +3,8 @@
 //! variables and `PORT` are set. Output is kept in memory for log requests.
 
 use std::collections::{HashMap, VecDeque};
+use std::fs::File;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
@@ -18,6 +20,7 @@ use tokio::sync::Mutex;
 
 use super::{Frozen, ImageStream, JobRun, Runtime, Stats, now_rfc3339, parse_env_file};
 use crate::control::LogLine;
+use crate::history::live_file;
 use crate::{AgentError, Result, check_id};
 
 const LOG_LINES: usize = 2000;
@@ -57,6 +60,7 @@ fn inner_port(port: u16) -> u16 {
 pub struct ProcessRuntime {
     command: Vec<String>,
     workdir: PathBuf,
+    live: Option<PathBuf>,
     stop_timeout: Duration,
     procs: Mutex<HashMap<String, Proc>>,
     /// How each instance that may sleep was started, to start it again.
@@ -76,6 +80,7 @@ impl ProcessRuntime {
         Ok(Self {
             command,
             workdir: workdir.into(),
+            live: None,
             stop_timeout: Duration::from_secs(30),
             procs: Mutex::default(),
             started: Mutex::default(),
@@ -87,6 +92,13 @@ impl ProcessRuntime {
     /// How long a stopped instance has after `SIGTERM` before `SIGKILL` (default 30 s).
     pub fn with_stop_timeout(mut self, timeout: Duration) -> Self {
         self.stop_timeout = timeout;
+        self
+    }
+
+    /// Writes the instances' output under `live` too, as Podman does ([`crate::history`]).
+    #[must_use]
+    pub fn with_live(mut self, live: PathBuf) -> Self {
+        self.live = Some(live);
         self
     }
 
@@ -121,7 +133,15 @@ impl ProcessRuntime {
             .current_dir(&self.workdir)
             .env("PORT", spec.port.to_string())
             .env("BLOK_INSTANCE_ID", &spec.id);
-        launch(cmd, &argv[0], env_file)
+        let live = match &self.live {
+            Some(live) => {
+                check_id("app", &spec.app)?;
+                crate::fsutil::private_dir(&live.join(&spec.app))?;
+                Some(LiveFile::open(live_file(live, &spec.app, &spec.id))?)
+            }
+            None => None,
+        };
+        launch(cmd, &argv[0], env_file, live)
     }
 
     async fn terminate(&self, mut proc: Proc) -> Result<()> {
@@ -140,7 +160,13 @@ impl ProcessRuntime {
 }
 
 /// Starts `cmd` with the env file's variables, its output collected.
-fn launch(mut cmd: Command, name: &str, env_file: Option<&Path>) -> Result<Proc> {
+fn launch(
+    mut cmd: Command,
+    name: &str,
+    env_file: Option<&Path>,
+    live: Option<LiveFile>,
+) -> Result<Proc> {
+    let live = live.map(|file| Arc::new(StdMutex::new(file)));
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -156,10 +182,12 @@ fn launch(mut cmd: Command, name: &str, env_file: Option<&Path>) -> Result<Proc>
     let logs: LogBuf = Arc::new(StdMutex::new(VecDeque::new()));
     let mut readers = Vec::new();
     if let Some(out) = child.stdout.take() {
-        readers.push(tokio::spawn(collect(out, "stdout", Arc::clone(&logs))));
+        let logs = Arc::clone(&logs);
+        readers.push(tokio::spawn(collect(out, "stdout", logs, live.clone())));
     }
     if let Some(err) = child.stderr.take() {
-        readers.push(tokio::spawn(collect(err, "stderr", Arc::clone(&logs))));
+        let logs = Arc::clone(&logs);
+        readers.push(tokio::spawn(collect(err, "stderr", logs, live)));
     }
     Ok(Proc {
         child,
@@ -169,9 +197,51 @@ fn launch(mut cmd: Command, name: &str, env_file: Option<&Path>) -> Result<Proc>
     })
 }
 
-async fn collect(stream: impl tokio::io::AsyncRead + Unpin, name: &'static str, logs: LogBuf) {
+/// An instance's output in a file, as Podman's `k8s-file` driver writes it: full, it starts again.
+#[derive(Debug)]
+struct LiveFile {
+    path: PathBuf,
+    file: File,
+    written: u64,
+}
+
+const LIVE_BYTES: u64 = 20 << 20;
+
+impl LiveFile {
+    fn open(path: PathBuf) -> Result<Self> {
+        let file = File::options().create(true).append(true).open(&path)?;
+        let written = file.metadata()?.len();
+        Ok(Self {
+            path,
+            file,
+            written,
+        })
+    }
+
+    fn write(&mut self, stream: &str, text: &str) -> Result<()> {
+        if self.written > LIVE_BYTES {
+            std::fs::remove_file(&self.path)?;
+            *self = Self::open(self.path.clone())?;
+        }
+        let line = format!("{} {stream} F {text}\n", now_rfc3339());
+        self.written += u64::try_from(line.len()).unwrap_or(0);
+        Ok(self.file.write_all(line.as_bytes())?)
+    }
+}
+
+async fn collect(
+    stream: impl tokio::io::AsyncRead + Unpin,
+    name: &'static str,
+    logs: LogBuf,
+    live: Option<Arc<StdMutex<LiveFile>>>,
+) {
     let mut lines = BufReader::new(stream).lines();
     while let Ok(Some(text)) = lines.next_line().await {
+        if let Some(live) = &live {
+            let mut live = live.lock().unwrap_or_else(PoisonError::into_inner);
+            // The app goes on when the disk is full; only its history has a hole.
+            let _ = live.write(name, &text);
+        }
         let mut buf = logs.lock().unwrap_or_else(PoisonError::into_inner);
         if buf.len() == LOG_LINES {
             buf.pop_front();
@@ -327,7 +397,7 @@ impl Runtime for ProcessRuntime {
             .ok_or_else(|| AgentError::Invalid("a job needs a command".into()))?;
         let mut cmd = Command::new(program);
         cmd.args(args).current_dir(&self.workdir);
-        let proc = launch(cmd, program, Some(env_file))?;
+        let proc = launch(cmd, program, Some(env_file), None)?;
         let until = tokio::time::Instant::now() + Duration::from_secs(u64::from(job.timeout_secs));
         self.jobs.lock().await.insert(job.id.clone(), (proc, until));
         Ok(())
