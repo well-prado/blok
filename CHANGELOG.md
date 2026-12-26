@@ -11,6 +11,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.41] — 2026-12-26
+
+Runs that can be stopped, run again, limited in time and answered by a person; accounts BLOK keeps signed in; and a Studio API that shows a run step by step.
+
 ### Upgrade
 
 - Run `blokctl check` before you publish: a read inside a value that may be null now stops `check`, `dev` and `serve` (BLOK-466). Put
@@ -46,6 +50,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **Each workflow as a drawing, for Studio (BLOK-437).** `GET /__blok/api/v1/workflows/<id>` answers its blocks with the lines that write them, in JSON,
   Rust and TypeScript, under the same paths its runs have. `GET /__blok/api/v1/map` says which workflow hands work to which: calls, `run/start@1`,
   queues, streams and channels, and the ones nobody takes.
+- **A run followed step by step, for Studio (BLOK-436).** `GET /__blok/api/v1/live?run=<id>` or `?workflow=<id>` sends each step as it starts and ends
+  (server-sent events), from any replica that shares the Postgres, and goes on where it was after a dropped connection. A run nobody follows pays
+  nothing you can measure.
 - **A BLOK Cloud host keeps its apps' log lines for 7 days (CLOUD-491).** `blokctl agent run` stores what each instance writes on the host, with
   up to a tenth of its disk and never over 10 GB, so a line is found after a deploy, a restart or a sleep. An instance that runs already keeps its
   output where it was until its app's next deploy.
@@ -83,6 +90,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **`blokctl test` runs in an app that uses `run/signal@1`, `run/start@1` or `run/cancel@1` (BLOK-465).** Every node test failed with "not a known node".
 - `blokctl add block` no longer says that a block needs `@blok/queue` when it only uses the built-in `queue/enqueue@1`.
 - **A queue job delivered again while its run was undoing no longer runs its steps again (BLOK-416).** It goes on with the undo.
+- **A revoked token closes the connections it holds open (BLOK-470).** After `jwt/revoke@1` (a sign-out, a new password) an open page went on
+  receiving its channels. Its WebSocket now closes with code 1008 `session_revoked` and its SSE stream ends, on every replica; a `live` route
+  sends nothing more, and a request with `frames` is cut at its next message.
+- **`blokctl cloud deploy` tells the panel which connections and accounts the app declares (BLOK-471).** The panel listed them only for an app it
+  builds from GitHub, so a folder deployed from the terminal showed nothing to fill in. A database a step names with `"connect": { "db": ".." }` and
+  nobody filled in now gets the app's managed database there too.
 - **`blokctl add block` no longer leaves half a block in a project with access rules (BLOK-411).** A block's route that names no access rule stops
   the app from loading, and the files were already written. `add block`, `add block --with` and `add recipe` now read the routes first: they stop with
   `access_rule_needed` and write nothing, or take `--access <rule>` and name that rule on each one. `blokctl upgrade` keeps it.

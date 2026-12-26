@@ -172,6 +172,14 @@ pub trait Authenticator: Send + Sync {
         let _ = req;
         None
     }
+
+    /// Whether the token that signed `principal` in was revoked since (`jwt/revoke@1`), for a
+    /// request that goes on for long. `false` when that cannot be told right now: a store that is
+    /// down for a moment ends no connection.
+    async fn revoked(&self, principal: &Principal) -> bool {
+        let _ = principal;
+        false
+    }
 }
 
 /// Options supplied per request or per adapter mount.
@@ -215,6 +223,16 @@ impl std::fmt::Debug for AnswerOptions {
             .field("has_idempotency", &self.idempotency.is_some())
             .field("client_ip", &self.client_ip)
             .finish_non_exhaustive()
+    }
+}
+
+impl AnswerOptions {
+    /// [`Authenticator::revoked`], of the host's own.
+    pub(crate) async fn revoked(&self, principal: &Principal) -> bool {
+        match &self.authenticate {
+            Some(auth) => auth.revoked(principal).await,
+            None => false,
+        }
     }
 }
 

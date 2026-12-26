@@ -26,6 +26,16 @@ impl RevocationCheck {
     pub fn new(inner: Arc<dyn Authenticator>, kv: Arc<dyn KvStore>) -> Self {
         Self { inner, kv }
     }
+
+    async fn marked(&self, principal: &Principal) -> Result<bool, BlokError> {
+        // A principal without claims came from no token (`dev:<subject>`).
+        if principal.claims.is_empty() {
+            return Ok(false);
+        }
+        let key = revoked_token_key(&principal.claims);
+        let mark = self.kv.call(KvOp::Get { key, fresh: false }).await?;
+        Ok(mark != Value::Null)
+    }
 }
 
 #[async_trait]
@@ -39,13 +49,11 @@ impl Authenticator for RevocationCheck {
         let Some(principal) = self.inner.try_authenticate(req).await? else {
             return Ok(None);
         };
-        // A principal without claims came from no token (`dev:<subject>`).
-        if principal.claims.is_empty() {
-            return Ok(Some(principal));
-        }
-        let key = revoked_token_key(&principal.claims);
-        let mark = self.kv.call(KvOp::Get { key, fresh: false }).await?;
-        Ok((mark == Value::Null).then_some(principal))
+        Ok((!self.marked(&principal).await?).then_some(principal))
+    }
+
+    async fn revoked(&self, principal: &Principal) -> bool {
+        self.marked(principal).await.unwrap_or(false)
     }
 
     async fn refusal(&self, req: &HttpRequest) -> Option<&'static str> {
@@ -118,9 +126,12 @@ mod tests {
             marks.keys.lock().unwrap().insert(key);
             let auth = check(marks);
             let revoked = sign_jwt_hs256(SECRET, &claims);
+            let caller = auth.inner.authenticate(&bearer(&revoked)).await.unwrap();
+            assert!(auth.revoked(&caller).await);
             assert!(auth.authenticate(&bearer(&revoked)).await.is_none());
             let other = sign_jwt_hs256(SECRET, &json!({ "sub": "ada", "jti": "t2" }));
-            assert!(auth.authenticate(&bearer(&other)).await.is_some());
+            let caller = auth.authenticate(&bearer(&other)).await.unwrap();
+            assert!(!auth.revoked(&caller).await);
         }
     }
 
@@ -134,6 +145,8 @@ mod tests {
         let token = sign_jwt_hs256(SECRET, &json!({ "sub": "ada" }));
         assert!(auth.try_authenticate(&bearer(&token)).await.is_err());
         assert!(auth.authenticate(&bearer(&token)).await.is_none());
+        let caller = auth.inner.authenticate(&bearer(&token)).await.unwrap();
+        assert!(!auth.revoked(&caller).await, "who is in stays in");
         assert!(
             auth.try_authenticate(&bearer("junk"))
                 .await

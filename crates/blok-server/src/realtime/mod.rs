@@ -12,8 +12,9 @@
 //! `presence.*` events reach everyone (BLOK-137).
 
 mod access;
-mod live;
+pub(crate) mod live;
 mod routes;
+mod session;
 mod socketio;
 
 use std::collections::BTreeMap;
@@ -27,6 +28,7 @@ use tokio::sync::{broadcast, watch};
 
 pub use access::ChannelRules;
 pub use routes::{RealtimeRouterConfig, realtime_router};
+use session::Revoked;
 pub(crate) use socketio::{Beat, SocketIo, socketio_router};
 pub use socketio::{BoundNode, ConnectNode, SocketIoConfig, SocketNamespace};
 
@@ -109,6 +111,8 @@ pub struct RealtimeHub {
     backplane: OnceLock<Backplane>,
     /// True once the server is stopping ([`Self::close`]).
     closing: watch::Sender<bool>,
+    /// The keys of the tokens revoked from now on ([`blok_engine::REVOKED_CHANNEL`]).
+    revoked: Revoked,
 }
 
 /// RAII guard that automatically leaves a channel and broadcasts `presence.leave` on drop.
@@ -386,6 +390,14 @@ impl RealtimeHub {
 
 impl blok_engine::KvDeliver for RealtimeHub {
     fn deliver(&self, channel: &str, payload: Value) -> usize {
+        // The runs' live news travel the same road, for the Studio and no room of the app.
+        if channel == blok_engine::LIVE_CHANNEL {
+            blok_engine::live().receive(&payload);
+            return 0;
+        }
+        if channel == blok_engine::REVOKED_CHANNEL {
+            return self.revoked.tell(&payload);
+        }
         self.deliver_local(channel, payload)
     }
 }

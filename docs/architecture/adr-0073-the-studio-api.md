@@ -56,3 +56,16 @@ together has to know the engine's step keys, and shows a waiting run as a failed
 - The step of an access rule is marked (`fromAccessRule`): it is in no file, and the file's own steps keep their lines.
 - `GET /map` reads the links from the workflows as written. What a node's code sends is not there, and a name with a template is matched by the text
   around it (`run:${..}`). One that is all template is answered as `dynamic`: a guess would draw an arrow that is not there.
+
+## Addendum: a run as it happens (BLOK-436)
+
+- **The steps tell; the database is not asked.** The journal writes a step without effects only with the next durable write, and a plain run reaches
+  the trace store when it ends, so reading them every second would still not show a step running. The engine sends news instead, with
+  names, times and error codes, never a value. The journal and the trace stay the truth.
+- **Only what is watched is told.** Whoever follows a run or a workflow says so to every replica, for 45 seconds at a time. A step nobody watches
+  costs one atomic read. Measured with `live_cost.rs`, a plain run of three steps with its trace on Postgres: about 28 µs with nobody watching,
+  the same with another workflow watched, about 105 µs with this one watched (eight news a run, 20,000 runs one after the other).
+- **Replicas share news the way `ctx.kv.publish` does**, on a reserved channel that no room of the app sees. With SQLite they stay in the process.
+- **Nothing is lost in silence.** Each process numbers its news, and the `id` of an event is the last number heard of each process. A number that is
+  missing, or a place this process does not know, sends the run whole again. That also covers a reconnection to another replica, which heard the same news.
+- **The run is still read every 15 seconds** while it is open, for a step whose process died without a word, and once at its end.
