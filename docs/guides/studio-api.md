@@ -47,6 +47,7 @@ curl -s -X POST "$api/runs/$run/resume" > /dev/null
 curl -s "$api/v1/runs/$run" > done.json
 grep -q '"status":"completed"' done.json
 grep -q '"payload":{"ok":true}' done.json
+grep -q '"input":{"kept":true,"value":{"data":"Order ' done.json   # what the last step was given
 kill %1
 ```
 
@@ -74,7 +75,25 @@ kill %1
 | `undo` | `running`, `done` or `failed`, once its undo started. |
 | `event`, `untilMs` | What a wait waits for, and when it is due. |
 | `childRunId` | The run a `run/start@1` step started. |
+| `input`, `output`, `message` | What it was given, what it returned and the text of its error. |
 
-A value is `{ "kept": true, "value": .. }`, or `{ "kept": false }` when the app stored none: a run with no effect and no `wait` keeps its steps and
-times only. Secrets are hidden as everywhere (`"redact"` in blok.json). Under `blokctl serve` the API asks for a token with the `blok:studio`
+## What the app keeps
+
+A value is `{ "kept": true, "value": .. }`, or `{ "kept": false }` when the app stored none. A durable run always has its steps' outputs. The rest is
+yours to choose in blok.json:
+
+```json
+{ "observability": { "keepValues": "failures" } }
+```
+
+| `keepValues` | Which runs keep the input, output and error text of their steps |
+|---|---|
+| `all` | Every run in the history. What `blokctl dev` does when you say nothing. |
+| `failures` | The ones that failed. |
+| `none` | None. What `blokctl serve` does when you say nothing. |
+
+`BLOK_KEEP_VALUES` wins over blok.json. The values go away with the run's trace (`retention.traces`), and a value over 64 KiB is left out, with
+`"why": "too_large"`. Think before you keep them in production: they are your customers' data.
+
+Secrets are hidden as everywhere (`"redact"` in blok.json), before they are written: a password, a session cookie or a `neverStore` header stays hidden also when a later step takes it under another name. Under `blokctl serve` the API asks for a token with the `blok:studio`
 scope, like all of `/__blok`.

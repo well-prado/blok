@@ -24,13 +24,23 @@ together has to know the engine's step keys, and shows a waiting run as a failed
 - **The path is the engine's step key** (`charge`, `pay:charge`, `fan[1]`, `c3:yes`), the same on every retry and replay, and the
   `Idempotency-Key` a step sends out holds it. The Studio does not get a second name for a step.
 - **Redaction as everywhere (ADR 0030)**: the answer goes through the app's redactor whole.
+- **An app says what it keeps of its steps' values** (`observability.keepValues`: `all`, `failures` or `none`; `BLOK_KEEP_VALUES` wins). The input,
+  output and error text of each step sit in its span's row, so they live and go with the trace, and no table or migration was needed. The
+  default is `all` in `blokctl dev` and `none` under `serve`: in production they are customers' data, and keeping them is the app's decision.
+- **A secret is hidden by what it is, too.** Redaction by key is not enough for inputs, since a step may take a session cookie as `who`. An
+  execution remembers the values it hid (credentials of the request, `neverStore` headers, hidden keys of any step or signal) and hides them again
+  wherever they show, also inside a longer text. Values are hidden before they are written, and sealed when `BLOK_JOURNAL_KEY` is set. A secret a
+  step changed (encoded, cut) and returned under a plain name is not recognised: name that key in `redact`.
 - **Writing waits for its key.** Nothing in v1 writes yet. The first route that writes a file needs a key made at each start of
   `blokctl dev`, on top of the local `Host` and `Origin` (BLOK-432), and `can.edit` says `false` until then.
 
 ## Consequences
 
-- A plain run (ADR 0059) has its steps, times and errors, and no values: the engine kept none. `keepValues`, which lets an app keep
-  them, is the next step of BLOK-434, and so are the inputs of steps (`keeps.stepInputs: "none"`).
+- A plain run (ADR 0059) has its steps, times and errors, and its values only where `keepValues` keeps them (`keeps.stepValues`).
+- Limits: 64 KiB a value (`why: "too_large"`), 1 MiB an execution, and 32 MiB waiting to be written; past them a value is left out, never the step.
+- Cost, three steps with a 1 KB body and the trace on a local Postgres (`kept_values_cost.rs`): about 38 µs a run with `none` and 125 µs with
+  `all`. `failures` costs about as much as `all`, since nobody knows in advance which run fails; it saves the disk.
+- With `failures`, a durable run that waited keeps the values of the execution that failed; a replay reads the earlier steps back, so they are there too.
 - The journal port gained `taken_signals`: which wait took which signal. Before, nothing outside the engine could tell a wait whose event came
   from one still open beside it.
 - The tests compare the answer with notes the handlers take of their own calls. They found that two blocks side by side in a `parallel`

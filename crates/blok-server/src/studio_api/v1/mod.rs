@@ -34,7 +34,8 @@ async fn about(State(state): State<StudioState>) -> Json<Value> {
         "keeps": {
             "history": state.trace_store.is_some(),
             "stepOutputs": if state.journal.is_some() { "durable" } else { "none" },
-            "stepInputs": "none",
+            // The input of every step, and what a run without a journal returned.
+            "stepValues": state.engine.keeps_values().as_str(),
         },
     }))
 }

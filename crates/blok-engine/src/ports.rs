@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::context::NodeContext;
+use crate::kept_values::StepValues;
 use crate::telling::{Measure, NodeLine};
 
 /// Core execution port implemented by every leaf node (Native Rust, N-API JS, `PyO3` Python, WASI, or gRPC).
@@ -1036,6 +1037,10 @@ pub struct TraceSpan {
     pub run_id: String,
     pub span: Span,
     pub recorded_at_ms: u64,
+    /// What the app keeps of the call's values (`keepValues`), its secrets already hidden. The
+    /// Studio API's v1 answers them; the span's own JSON does not carry them.
+    #[serde(skip)]
+    pub values: Option<Box<StepValues>>,
 }
 
 /// Upper bounds of the duration buckets, in milliseconds: fine below 100 ms for p99 of fast

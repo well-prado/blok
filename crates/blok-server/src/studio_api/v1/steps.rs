@@ -7,7 +7,8 @@ use std::ops::Bound::{Included, Unbounded};
 use blok_domain::error::CODE_WORKFLOW_SUSPENDED;
 use blok_domain::{Branch, Entry, Step, Workflow};
 use blok_engine::{
-    CODE_WAIT_TIMEOUT, MAX_WORKFLOW_DEPTH, RunEvent, RunEventKind, RunPlan, Signal, TraceSpan,
+    CODE_WAIT_TIMEOUT, MAX_WORKFLOW_DEPTH, RunEvent, RunEventKind, RunPlan, Signal, StepValues,
+    TraceSpan,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -84,10 +85,15 @@ pub(super) struct StepView {
     attempts: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
+    /// The text of its error.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
     /// Its `catch` took the error and the run went on.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     caught: bool,
-    /// `{ kept, value? }`: what it returned; of an event wait, `{ payload, at }` of its signal.
+    /// `{ kept, value?, why? }`: what it was given.
+    input: Value,
+    /// The same, of what it returned; of an event wait, `{ payload, at }` of its signal.
     output: Value,
     /// When a wait is due; without it, it waits for its event alone.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -294,6 +300,7 @@ impl<'a> Facts<'a> {
 
     fn step(&self, path: &str, what: What<'_>, record: &Record<'_>, within: bool) -> StepView {
         let span = telling(&record.spans);
+        let values = values_of(&record.spans, span);
         let (kind, node) = match what {
             What::Step { node } => ("step", node),
             What::Wait { .. } => ("wait", None),
@@ -310,7 +317,12 @@ impl<'a> Facts<'a> {
             attempts: attempts(record, span),
             error: None,
             caught: record.caught,
-            output: kept(record.output.cloned()),
+            input: of_values(values, |v| v.input.as_ref()),
+            output: match record.output {
+                Some(output) => kept(Some(output.clone())),
+                None => of_values(values, |v| v.output.as_ref()),
+            },
+            message: None,
             until_ms: None,
             event: None,
             undo: record.events.iter().rev().find_map(|e| undo(e.kind)),
@@ -326,6 +338,7 @@ impl<'a> Facts<'a> {
         }
         if view.state == StepState::Failed && view.kind != "wait" {
             view.error = error(record, span);
+            view.message = values.and_then(|v| v.message.clone());
         }
         view
     }
@@ -409,6 +422,28 @@ fn telling<'a>(spans: &[&'a TraceSpan]) -> Option<&'a TraceSpan> {
     let first_ok = spans.iter().find(|s| s.span.ok);
     let failed = || spans.iter().rev().find(|s| !suspended(s));
     first_ok.or_else(failed).or_else(|| spans.last()).copied()
+}
+
+/// The values kept of a step: those of the span that tells its work, else the last there are (a
+/// replay's, which are the same).
+fn values_of<'a>(spans: &[&'a TraceSpan], span: Option<&'a TraceSpan>) -> Option<&'a StepValues> {
+    let of = |span: &'a TraceSpan| span.values.as_deref();
+    span.and_then(of)
+        .or_else(|| spans.iter().rev().find_map(|span| of(span)))
+}
+
+/// One of the values kept of a call, or that it was too large to keep.
+pub(super) fn of_values(
+    values: Option<&StepValues>,
+    pick: impl Fn(&StepValues) -> Option<&Value>,
+) -> Value {
+    match values {
+        Some(values) => match pick(values) {
+            None if values.too_large => json!({ "kept": false, "why": "too_large" }),
+            value => kept(value.cloned()),
+        },
+        None => kept(None),
+    }
 }
 
 /// A step that called a workflow which waits ends each time the run suspends, without failing.

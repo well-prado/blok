@@ -16,6 +16,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **The Studio API, v1 (BLOK-431, BLOK-434, ADR 0073).** `GET /__blok/api/v1/runs/:id` answers a run on the workflow it executed: every step in
   order with its state (`succeeded`, `failed`, `running`, `waiting`, `interrupted`, `not_run`), times, tries, error, undo and output, or that no
   output was kept. `GET /__blok/api/v1` says the version, what a caller may do and what the app keeps. The guide is `docs/guides/studio-api.md`.
+- **`observability.keepValues` (BLOK-434): each step's input, output and error text, for Studio.** `all` (`blokctl dev`), `failures` or `none`
+  (`serve`, unless you say otherwise); `BLOK_KEEP_VALUES` wins. They live as long as the run's trace. Secrets are hidden before they are written, by key
+  and by value, so a session cookie a step takes as `who` is hidden too, and `BLOK_JOURNAL_KEY` seals them.
 
 ### Fixed
 

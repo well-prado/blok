@@ -12,7 +12,7 @@ use blok_engine::{
 };
 use serde_json::{Value, json};
 
-use super::steps::{Facts, view};
+use super::steps::{Facts, of_values, view};
 use crate::studio_api::StudioState;
 
 type Answer = (StatusCode, Json<Value>);
@@ -144,7 +144,8 @@ async fn plan_of(
     Ok((state.engine.plan(&run.workflow_id).cloned(), "now"))
 }
 
-/// A run that needed no journal: the engine kept its times and nothing it read or answered.
+/// A run that needed no journal: the engine kept its times, and what it read and
+/// answered only as `keepValues` says.
 fn plain(state: &StudioState, run: &TraceRun, spans: &[TraceSpan]) -> Value {
     let plan = state.engine.plan(&run.workflow_id);
     let facts = Facts {
@@ -161,6 +162,9 @@ fn plain(state: &StudioState, run: &TraceRun, spans: &[TraceSpan]) -> Value {
         now_ms: state.clock.now_ms(),
     };
     let (steps, more) = view(&facts);
+    // The run's own span has no path: the engine kept its request and its answer there.
+    let own = spans.iter().find(|span| span.span.path.is_none());
+    let values = own.and_then(|span| span.values.as_deref());
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let ended_at = run.started_at_ms + run.duration_ms.max(0.0) as u64;
     json!({
@@ -174,8 +178,9 @@ fn plain(state: &StudioState, run: &TraceRun, spans: &[TraceSpan]) -> Value {
             "durationMs": run.duration_ms,
             "error": run.error_code,
             "traceId": run.trace_id,
-            "input": kept(None),
-            "output": kept(None),
+            "message": values.and_then(|v| v.message.as_deref()),
+            "input": of_values(values, |v| v.input.as_ref()),
+            "output": of_values(values, |v| v.output.as_ref()),
         },
         "workflowFrom": "now",
         "workflowIsCurrent": Value::Null,

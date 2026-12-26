@@ -34,8 +34,8 @@ use blok_engine::{
     DispatchItem, DispatchStatus, DispatchStore, EngineBuilder, Fence, FixedClock, HttpCall,
     HttpClient, HttpFault, HttpReply, IdempotencyStore, MetadataRecord, Next, NodeContext,
     NodeHandler, RUN_LEASE_MS, RunEvent, RunEventKind, RunJournal, RunLease, RunRecord, RunStatus,
-    SignalTarget, StepCall, StepFailure, StepLayer, StepOutcome, StudioMetadataStore, TraceQuery,
-    TraceRun, TraceSpan, TraceStore,
+    SignalTarget, StepCall, StepFailure, StepLayer, StepOutcome, StepValues, StudioMetadataStore,
+    TraceQuery, TraceRun, TraceSpan, TraceStore,
 };
 use serde_json::{Value, json};
 
@@ -861,6 +861,7 @@ pub async fn assert_trace_conformance<S: TraceStore>(store: &S) {
         .unwrap();
     store
         .save_span(&TraceSpan {
+            values: Some(Box::new(kept_values())),
             run_id: "tr_1".to_owned(),
             span: Span {
                 id: "billing/charge@1".to_owned(),
@@ -896,6 +897,7 @@ pub async fn assert_trace_conformance<S: TraceStore>(store: &S) {
     assert_eq!(spans.len(), 1);
     assert_eq!(spans[0].span.id, "billing/charge@1");
     assert_eq!(spans[0].span.path.as_deref(), Some("charge"));
+    assert_eq!(spans[0].values, Some(Box::new(kept_values())));
     assert_spans_keep_their_order_across_runs(store).await;
     assert_a_burst_of_traces_is_kept(store).await;
     assert_whole_runs_come_back_as_saved(store).await;
@@ -984,6 +986,7 @@ async fn assert_runs_and_outside_spans_are_found_by_trace<S: TraceStore>(store: 
 /// a run saved twice keeps its last save.
 async fn assert_spans_keep_their_order_across_runs<S: TraceStore>(store: &S) {
     let span = |run_id: &str, id: &str| TraceSpan {
+        values: None,
         run_id: run_id.to_owned(),
         span: Span {
             id: id.to_owned(),
@@ -1064,6 +1067,7 @@ async fn assert_whole_runs_come_back_as_saved<S: TraceStore>(store: &S) {
             parent_span_id: n.is_multiple_of(3).then(|| format!("{n:016x}")),
         };
         let span = |id: &str, at: u64| TraceSpan {
+            values: (id == "second").then(|| Box::new(kept_values())),
             run_id: run_id.clone(),
             span: Span {
                 id: id.to_owned(),
@@ -1098,6 +1102,16 @@ async fn assert_whole_runs_come_back_as_saved<S: TraceStore>(store: &S) {
     }
 }
 
+/// What `keepValues` keeps of a step, with a NUL, which a Postgres `json` value cannot hold.
+fn kept_values() -> StepValues {
+    StepValues {
+        input: Some(json!({ "cents": 990, "note": "a \"b\" \u{0}" })),
+        output: None,
+        message: Some("No stock.".to_owned()),
+        too_large: true,
+    }
+}
+
 /// More runs at once than Postgres has locks for (64 per connection, shared): all are kept, and
 /// one is found by id.
 async fn assert_a_burst_of_traces_is_kept<S: TraceStore>(store: &S) {
@@ -1128,6 +1142,7 @@ async fn assert_a_burst_of_traces_is_kept<S: TraceStore>(store: &S) {
             within: None,
         };
         let span = TraceSpan {
+            values: None,
             run_id,
             span,
             recorded_at_ms: n,

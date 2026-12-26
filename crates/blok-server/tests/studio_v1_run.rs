@@ -11,7 +11,8 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use blok_domain::{BlokError, ErrorCategory, JsonSchema, NodeContract, Workflow};
 use blok_engine::{
-    CallOptions, Engine, EngineBuilder, NodeContext, NodeHandler, RunJournal, TraceStore,
+    CallOptions, Engine, EngineBuilder, KeepValues, NodeContext, NodeHandler, RunJournal,
+    TraceStore,
 };
 use blok_server::BlokServerBuilder;
 use blok_store_memory::MemoryStore;
@@ -75,6 +76,10 @@ fn node(id: &str, effects: &[&str], notes: &Notes) -> Arc<dyn NodeHandler> {
 
 /// An app with the pure node `t/say@1`, `t/act@1` which has an effect, and these workflows.
 fn bench(workflows: &[(&str, Value)]) -> Bench {
+    bench_keeping(KeepValues::None, workflows)
+}
+
+fn bench_keeping(keep: KeepValues, workflows: &[(&str, Value)]) -> Bench {
     let store = Arc::new(MemoryStore::new());
     let notes = Notes::default();
     let parsed: Vec<(String, Workflow)> = workflows
@@ -85,6 +90,7 @@ fn bench(workflows: &[(&str, Value)]) -> Bench {
         })
         .collect();
     let mut builder = EngineBuilder::new()
+        .keep_values(keep)
         .node(node("t/say@1", &[], &notes))
         .node(node("t/act@1", &["db"], &notes))
         .journal(Arc::clone(&store) as Arc<dyn RunJournal>)
@@ -105,13 +111,15 @@ fn bench(workflows: &[(&str, Value)]) -> Bench {
 
 impl Bench {
     async fn run(&self, id: &str) -> Result<Value, BlokError> {
+        self.run_with(id, json!({ "body": {} })).await
+    }
+
+    async fn run_with(&self, id: &str, request: Value) -> Result<Value, BlokError> {
         let options = CallOptions {
             run_id: Some(id.to_owned()),
             ..CallOptions::default()
         };
-        self.engine
-            .call_with_options(ROOT, json!({ "body": {} }), options)
-            .await
+        self.engine.call_with_options(ROOT, request, options).await
     }
 
     async fn call(&self, method: &str, uri: &str, body: Value) -> (StatusCode, Value) {
@@ -422,4 +430,68 @@ async fn a_run_let_go_after_a_passing_error_is_retrying_not_failed() {
     assert!(answer["run"]["retryAtMs"].is_u64(), "{answer}");
     assert_eq!(answer["run"]["endedAtMs"], Value::Null);
     assert_eq!(states(&answer), ["a succeeded", "lost failed"]);
+}
+
+#[tokio::test]
+async fn a_kept_value_shows_what_each_step_was_given_and_never_a_secret() {
+    let sub = "workflows/inner@1";
+    let bench = bench_keeping(
+        KeepValues::All,
+        &[
+            (
+                ROOT,
+                json!([
+                    say("one", &json!("${request.body.name}")),
+                    say("quiet", &json!("${request.body.password}")),
+                    say("cookie", &json!("sid is ${request.cookies.sid}")),
+                    { "name": "in", "node": sub, "inputs": { "n": 7 } },
+                    say("end", &json!("boom")),
+                ]),
+            ),
+            (sub, json!([say("seven", &json!("${request.body.n}"))])),
+        ],
+    );
+    let request = json!({
+        "body": { "name": "ana", "password": "hunter22" }, "cookies": { "sid": "sess-1234" }
+    });
+    bench.run_with("r7", request).await.unwrap_err();
+    // The steps got the real ones.
+    assert_eq!(
+        bench.ran()[1..3],
+        [json!("hunter22"), json!("sid is sess-1234")]
+    );
+
+    let answer = bench.view("r7").await;
+    assert_eq!(answer["run"]["durable"], false);
+    let given = |path: &str| step(&answer, path)["input"].clone();
+    let value = |v: Value| json!({ "kept": true, "value": v });
+    assert_eq!(given("one"), value(json!({ "v": "ana" })));
+    assert_eq!(step(&answer, "one")["output"], value(json!({ "v": "ana" })));
+    assert_eq!(given("quiet"), value(json!({ "v": "[REDACTED]" })));
+    assert_eq!(given("cookie"), value(json!({ "v": "sid is [REDACTED]" })));
+    assert_eq!(given("in"), value(json!({ "n": 7 })));
+    assert_eq!(given("in:seven"), value(json!({ "v": 7 })));
+    assert_eq!(step(&answer, "end")["message"], "No.");
+    assert_eq!(answer["run"]["message"], "No.");
+    let body = &answer["run"]["input"]["value"]["body"];
+    assert_eq!(body, &json!({ "name": "ana", "password": "[REDACTED]" }));
+    let text = answer.to_string();
+    assert!(
+        !text.contains("hunter22") && !text.contains("sess-1234"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn failures_keeps_the_values_of_the_failed_run_alone() {
+    let steps = json!([say("one", &json!("${request.body.v}"))]);
+    let bench = bench_keeping(KeepValues::Failures, &[(ROOT, steps)]);
+    let request = |v: &str| json!({ "body": { "v": v } });
+    bench.run_with("fine", request("ok")).await.unwrap();
+    bench.run_with("bad", request("boom")).await.unwrap_err();
+    let fine = bench.view("fine").await;
+    assert_eq!(step(&fine, "one")["input"], json!({ "kept": false }));
+    let bad = bench.view("bad").await;
+    let kept = json!({ "kept": true, "value": { "v": "boom" } });
+    assert_eq!(step(&bad, "one")["input"], kept);
 }

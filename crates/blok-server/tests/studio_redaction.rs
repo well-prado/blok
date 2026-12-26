@@ -174,6 +174,7 @@ async fn every_studio_run_route_hides_the_login_secrets() {
         .node(Arc::new(Verify(verify)))
         .node(Arc::new(Finish(finish)))
         .workflow("workflows/auth/login@1", wf.clone())
+        .keep_values(blok_engine::KeepValues::All)
         .journal(Arc::clone(&store) as Arc<dyn RunJournal>)
         .trace_store(Arc::clone(&store) as Arc<dyn TraceStore>)
         .build()
