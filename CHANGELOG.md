@@ -11,6 +11,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **Files and keys of n8n's HTTP Request come over too (BLOK-495).** `blokctl import n8n` translates a file downloaded, sent as the body or in a form,
+  a key that goes in the address and Custom Auth, with `http/request@1`. A form field given twice is sent twice.
+
 ## [3.0.0-beta.42] — 2026-12-26
 
 Workflows brought from n8n, runs found by what they are about, what AI costs with a limit on it, and a Studio API that searches every node and places each problem.
