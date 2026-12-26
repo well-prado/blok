@@ -56,6 +56,7 @@ unchanged (rule 5 below).
 - [ADR 0072: What a node says](adr-0072-what-a-node-says.md)
 - [ADR 0073: The Studio API, v1](adr-0073-the-studio-api.md)
 - [ADR 0074: Connected accounts: BLOK gets and renews the token](adr-0074-connected-accounts.md)
+- [ADR 0076: An agent writes a draft, a person brings it in](adr-0076-an-agent-writes-a-draft.md)
 - [Node isolation: `uses` and shared modules](node-isolation.md)
 - [blok-tsdb: BLOK's embedded metric store (CLOUD-10)](blok-tsdb.md)
 - [Streams on the host database (CLOUD-8)](streams.md)

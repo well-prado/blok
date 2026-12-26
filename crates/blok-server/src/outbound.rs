@@ -17,6 +17,8 @@ use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 #[derive(Debug, Clone, Default)]
 pub struct OutboundGuard {
     trusted: Arc<BTreeSet<String>>,
+    /// One more it lets through, on this port only.
+    one: Option<(String, u16)>,
 }
 
 impl OutboundGuard {
@@ -33,7 +35,26 @@ impl OutboundGuard {
             .collect();
         Self {
             trusted: Arc::new(trusted),
+            one: None,
         }
+    }
+
+    /// This guard, which also lets `base_url` through on its own port: a test's fake service, and
+    /// nothing else that listens beside it.
+    #[must_use]
+    pub fn and_only(mut self, base_url: &str) -> Self {
+        self.one = reqwest::Url::parse(base_url)
+            .ok()
+            .and_then(|u| Some((normal_host(u.host_str()?), u.port_or_known_default()?)));
+        self
+    }
+
+    fn is_the_one(&self, url: &reqwest::Url) -> bool {
+        let place = url
+            .host_str()
+            .map(normal_host)
+            .zip(url.port_or_known_default());
+        place.is_some() && place == self.one
     }
 
     fn trusts(&self, host: &str) -> bool {
@@ -43,7 +64,7 @@ impl OutboundGuard {
     /// Why `url` may not be sent to, when its host is an internal IP literal nobody trusted.
     pub fn refuse_url(&self, url: &reqwest::Url) -> Option<String> {
         let host = url.host_str()?;
-        if self.trusts(host) {
+        if self.trusts(host) || self.is_the_one(url) {
             return None;
         }
         let ip: IpAddr = host.trim_matches(['[', ']']).parse().ok()?;

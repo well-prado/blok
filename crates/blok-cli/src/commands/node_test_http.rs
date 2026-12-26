@@ -53,17 +53,27 @@ pub struct FakeResponse {
 pub trait ListsAnswers: Serialize + serde::de::DeserializeOwned {
     /// Its `"http"` entries.
     fn answers(&self) -> &[FakeResponse];
+    /// Notes the base URL the service got.
+    fn served_at(&mut self, base: String);
 }
 
 impl ListsAnswers for NodeTestFile {
     fn answers(&self) -> &[FakeResponse] {
         &self.http
     }
+
+    fn served_at(&mut self, base: String) {
+        self.fake_base = Some(base);
+    }
 }
 
 impl ListsAnswers for WorkflowTestFile {
     fn answers(&self) -> &[FakeResponse] {
         &self.http
+    }
+
+    fn served_at(&mut self, base: String) {
+        self.fake_base = Some(base);
     }
 }
 
@@ -93,9 +103,10 @@ pub async fn with_fake_http<T: ListsAnswers>(file: T) -> Result<(T, Option<FakeH
         .map_err(|e| fake_error(&format!("could not read the loopback port: {e}")))?;
     let base = format!("http://{addr}");
     let raw = serde_json::to_string(&file).map_err(|e| fake_error(&e.to_string()))?;
-    let resolved: T = serde_json::from_str(&raw.replace(HTTP_PLACEHOLDER, &base))
+    let mut resolved: T = serde_json::from_str(&raw.replace(HTTP_PLACEHOLDER, &base))
         .map_err(|e| fake_error(&e.to_string()))?;
     let answers = Arc::new(resolved.answers().to_vec());
+    resolved.served_at(base);
     let app = Router::new().fallback(answer).with_state(answers);
     let task = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;

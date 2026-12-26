@@ -26,6 +26,7 @@ the others can be read in any order.
 | [Metrics, logs and alerts kept by the app](own-observability.md) | `obs add metrics\|logging\|alerting --backend blok`: no Prometheus, Loki or Alertmanager. |
 | [13 languages](languages.md) | Node handlers in Node.js, Bun, Python, Ruby, PHP, Elixir, Go, Rust, Swift, Java, Kotlin, C# and Dart. |
 | [MCP and agents](mcp.md) | The `mcp` trigger: workflows as tools for AI agents on `POST /mcp`. |
+| [Building with an AI agent](building-with-agents.md) | `blokctl mcp`: an agent without a terminal writes a workflow in a draft, tests it and fixes a failed run; you apply it. |
 | [Realtime](realtime.md) | WebSocket and SSE channels, presence, and a node that decides who may use each channel. |
 | [Routes that answer as things happen](live-routes.md) | `live` on an http trigger: a stream or a long poll that moves when a channel speaks; `realtime/publish@1`. |
 | [The Studio API](studio-api.md) | `/__blok/api/v1`: one run on its own workflow, each step with its state and output, for a screen or a script of yours. |

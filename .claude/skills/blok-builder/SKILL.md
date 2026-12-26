@@ -378,4 +378,5 @@ blokctl obs add stack --tier lite|full     # Docker Compose stack (lite: Prometh
 blokctl obs status                         # Inspect enabled modules & endpoints
 blokctl obs remove <module>                # Cleanly remove a module
 blokctl monitor --host http://127.0.0.1:3000 [--token <jwt>] [--once]
+blokctl mcp [--app <url>] [--allow-code]   # MCP server for an agent without a terminal: drafts, tests, proposes; a person runs `blokctl mcp drafts|diff|apply|discard`
 ```

@@ -11,6 +11,18 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **An agent without a terminal can build a project (BLOK-427).** `blokctl mcp` is an MCP server on stdin and stdout for Claude Desktop, an IDE
+  assistant or your own agent. It finds ready nodes, writes workflows and their tests in a draft, runs `check` and the tests, reads why a run
+  failed with a test case that repeats it, and proposes the change. Only a person brings a draft into the project (`blokctl mcp diff`, then
+  `blokctl mcp apply`), no tool shows a secret or publishes, and node code is off unless you start it with `--allow-code`. See the guide
+  [Building with an AI agent](docs/guides/building-with-agents.md) and ADR 0076.
+
+### Fixed
+
+- **`blokctl ... | head` no longer ends in a panic (BLOK-427).** A command whose reader leaves early just stops writing.
+
 ## [3.0.0-beta.41] — 2026-12-26
 
 Runs that can be stopped, run again, limited in time and answered by a person; accounts BLOK keeps signed in; and a Studio API that shows a run step by step.
