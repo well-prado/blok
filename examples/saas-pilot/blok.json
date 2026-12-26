@@ -2,7 +2,7 @@
   "$schema": "https://raw.githubusercontent.com/well-prado/blok/main/schemas/v1/blok.schema.json",
   "name": "saas-pilot",
   "version": "0.1.0",
-  "blok": "3.0.0-beta.35",
+  "blok": "3.0.0-beta.37",
   "runtimes": {
     "enabled": {
       "runtime.bun": {},
