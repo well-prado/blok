@@ -21,6 +21,7 @@ pub mod http_client;
 pub mod local_only;
 pub mod metrics;
 mod node_log;
+pub mod oauth_callback;
 pub mod operator;
 pub mod otlp;
 pub mod otlp_ingest;

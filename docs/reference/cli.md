@@ -55,6 +55,14 @@ Options every command takes:
   - [`blokctl connection remove`](#blokctl-connection-remove): Delete a stored connection
   - [`blokctl connection seal`](#blokctl-connection-seal): Seals `.blok/connections.secret.json` with a key kept out of the project (BLOK-7): `BLOK_SECRETS_KEY`, else a new key file in `~/.blok/keys/`. Later saves stay sealed
   - [`blokctl connection unseal`](#blokctl-connection-unseal): Writes `.blok/connections.secret.json` back as plain JSON and forgets nothing else
+  - [`blokctl connection connect`](#blokctl-connection-connect): Connects an account declared in blok.json `"connections"."accounts"`: opens the provider's sign-in and waits. BLOK renews its token from then on. An account of the app itself (`client_credentials`, `jwt_bearer`) is connected at once
+  - [`blokctl connection disconnect`](#blokctl-connection-disconnect): Disconnects an account: its tokens are wiped, its audit stays
+  - [`blokctl connection status`](#blokctl-connection-status): Every connection and account and its state (`ok`, `reconnect`, ...), never a value
+  - [`blokctl connection rekey`](#blokctl-connection-rekey): After a change of `BLOK_SECRETS_KEY`: seals again, under it, every connection and account sealed under a key of `BLOK_SECRETS_PREVIOUS_KEYS`
+  - [`blokctl connection rotate`](#blokctl-connection-rotate): `db` connection store (CLOUD-21): writes version n+1 of a connection `active`, sealed under `BLOK_SECRETS_KEY`; the version before stays `retiring` for `--grace`, then `retired`. Running replicas pick it up within their cache age, without a restart
+  - [`blokctl connection versions`](#blokctl-connection-versions): `db` connection store: every version of a connection, its state, and whether it is served
+  - [`blokctl connection destroy`](#blokctl-connection-destroy): `db` connection store: wipes the ciphertext of a version that is not active (the row and its audit stay)
+  - [`blokctl connection audit`](#blokctl-connection-audit): `db` connection store: the audited writes and the read log (who resolved which version, from which run and step); `--verify` checks both hash chains and fails when one is broken
 - [`blokctl test`](#blokctl-test): Run the tests each node carries beside its contract (`<name>.test.json`), in every language
 - [`blokctl prove`](#blokctl-prove): Check every proved node (contract "proof", ADR 0043): run its prover on its spec in a fresh folder, accept only theorems resting on the prover's own axioms, check its properties on the handler, and write the receipt to blok.lock
 - [`blokctl run`](#blokctl-run): Execute a node or workflow locally after verifying host runtime readiness
@@ -665,6 +673,124 @@ Writes `.blok/connections.secret.json` back as plain JSON and forgets nothing el
 ```text
 blokctl connection unseal [OPTIONS]
 ```
+
+## blokctl connection connect
+
+Connects an account declared in blok.json `"connections"."accounts"`: opens the provider's sign-in and waits. BLOK renews its token from then on. An account of the app itself (`client_credentials`, `jwt_bearer`) is connected at once
+
+```text
+blokctl connection connect [OPTIONS] <NAME>
+```
+
+| Argument | Description |
+| --- | --- |
+| `<NAME>` | The account's name, which a step's `connect` refers to. |
+| `--connector <CONNECTORS>` | A catalog connector the account is for: writes its entry in blok.json, with the scopes of the Nodes the app uses; repeat for connectors that share the account. |
+| `--client <CLIENT>` | The connection with the OAuth client's `clientId` and `clientSecret` (default `<provider>-app`); with `--connector`. |
+| `--grant <GRANT>` | With `--connector`: `authorization_code` (default), `client_credentials` or `jwt_bearer`. |
+| `--url <URL>` | The published app's address (`https://app.example.com`), when the person comes back to it instead of to this machine; with its database in `--db`. |
+| `--port <PORT>` | The port on this machine the person comes back to: `blokctl dev`'s, or free. Default: `3000`. |
+| `--from <FROM>` | The catalog to read (`--connector`): a folder or a git URL. |
+| `--db <DB>` | PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`) |
+| `--by <BY>` | Who connects it, for the audit (default `cli:$USER`) |
+| `--no-open` | Print the sign-in address without opening the browser. |
+
+## blokctl connection disconnect
+
+Disconnects an account: its tokens are wiped, its audit stays
+
+```text
+blokctl connection disconnect [OPTIONS] <NAME>
+```
+
+| Argument | Description |
+| --- | --- |
+| `<NAME>` | The account's name. |
+| `--db <DB>` | PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`) |
+| `--by <BY>` | Who disconnects it, for the audit (default `cli:$USER`) |
+
+## blokctl connection status
+
+Every connection and account and its state (`ok`, `reconnect`, ...), never a value
+
+```text
+blokctl connection status [OPTIONS]
+```
+
+| Argument | Description |
+| --- | --- |
+| `--json` | One JSON array for scripts. |
+| `--db <DB>` | PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`) |
+
+## blokctl connection rekey
+
+After a change of `BLOK_SECRETS_KEY`: seals again, under it, every connection and account sealed under a key of `BLOK_SECRETS_PREVIOUS_KEYS`
+
+```text
+blokctl connection rekey [OPTIONS]
+```
+
+| Argument | Description |
+| --- | --- |
+| `--db <DB>` | PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`) |
+| `--by <BY>` | Who does it, for the audit (default `cli:$USER`) |
+
+## blokctl connection rotate
+
+`db` connection store (CLOUD-21): writes version n+1 of a connection `active`, sealed under `BLOK_SECRETS_KEY`; the version before stays `retiring` for `--grace`, then `retired`. Running replicas pick it up within their cache age, without a restart
+
+```text
+blokctl connection rotate [OPTIONS] --from <FROM> <NAME>
+```
+
+| Argument | Description |
+| --- | --- |
+| `<NAME>` | The connection's name. |
+| `--from <FROM>` | A JSON file of its fields (`{"apiKey": ".."}`), or `-` for stdin. Required. |
+| `--grace <GRACE>` | How long the version before stays `retiring` (default 24h) |
+| `--db <DB>` | PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`) |
+| `--by <BY>` | Who rotates, for the audit (default `cli:$USER`) |
+
+## blokctl connection versions
+
+`db` connection store: every version of a connection, its state, and whether it is served
+
+```text
+blokctl connection versions [OPTIONS] <NAME>
+```
+
+| Argument | Description |
+| --- | --- |
+| `<NAME>` | The connection's name. |
+| `--db <DB>` | PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`) |
+
+## blokctl connection destroy
+
+`db` connection store: wipes the ciphertext of a version that is not active (the row and its audit stay)
+
+```text
+blokctl connection destroy [OPTIONS] --version <VERSION> <NAME>
+```
+
+| Argument | Description |
+| --- | --- |
+| `<NAME>` | The connection's name. |
+| `--db <DB>` | PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`) |
+| `--by <BY>` | Who destroys it, for the audit (default `cli:$USER`) |
+
+## blokctl connection audit
+
+`db` connection store: the audited writes and the read log (who resolved which version, from which run and step); `--verify` checks both hash chains and fails when one is broken
+
+```text
+blokctl connection audit [OPTIONS]
+```
+
+| Argument | Description |
+| --- | --- |
+| `--verify` | Check both hash chains instead of listing; fails when a row was edited or removed. |
+| `--limit <LIMIT>` | How many of the newest rows of each log to print (default 50) |
+| `--db <DB>` | PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`) |
 
 ## blokctl test
 

@@ -38,6 +38,19 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   output where it was until its app's next deploy.
 - **The edge counts what it answered for each host (CLOUD-491).** `GET /load` has `hosts` with the requests, the 5xx answers and the time taken,
   and the agent sends them to the control plane by app and minute, for its alerts. Not with `--edge caddy`.
+- **Connected accounts: BLOK gets and renews the token (BLOK-414).** `blokctl connection connect gmail --connector gmail` opens Google's sign-in,
+  and from then on a node reads `ctx.connections.gmail.accessToken` and never meets an ended one. The host does the sign-in with PKCE, keeps the
+  refresh token sealed in the project's database and renews before the end, one replica at a time. A consent somebody withdrew becomes the state
+  `reconnect` and an error no run retries. App tokens (`client_credentials`) and Google service accounts (`jwt_bearer`) need no person. Guide:
+  `docs/guides/connected-accounts.md`; ADR 0074.
+- **Connections in the app's database, with versions (BLOK-415).** blok.json `"connections": { "store": "db" }` keeps them sealed under
+  `BLOK_SECRETS_KEY`. `blokctl connection rotate <name> --from <file|->` writes a new version, and every running replica uses it from its next
+  step on, without a restart: at once on Postgres, within `cacheSeconds` on SQLite. `connection versions`, `destroy` and `audit` show who wrote each one and
+  which run used it, in logs that show an edited or a missing row. `"store": "cloud"` reads them from BLOK Cloud.
+- **`blokctl connection rekey` and a written way out of a lost key.** After changing `BLOK_SECRETS_KEY`, it seals everything again under the new
+  one. What to do when the key is lost is in `docs/architecture/connection-stores.md`.
+- **The Studio's API for connections: `/__blok/api/v1/connections`.** Names, states, versions, who used each one, connect and disconnect. No
+  answer holds a value.
 
 ### Fixed
 

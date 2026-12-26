@@ -261,7 +261,7 @@ async fn exchange_token(
 }
 
 /// Opens the approval page in the default browser; the printed URL is the fallback.
-fn open_browser(url: &str) {
+pub(crate) fn open_browser(url: &str) {
     let opener = if cfg!(target_os = "macos") {
         ("open", vec![url])
     } else if cfg!(windows) {

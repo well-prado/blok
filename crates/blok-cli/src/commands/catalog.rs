@@ -75,6 +75,18 @@ impl Catalog {
         })
     }
 
+    /// A connector's own `connector.json`.
+    pub(crate) fn connector(&self, name: &str) -> Result<Value, BlokError> {
+        let path = self.root.join(text(self.find(name)?, "path"));
+        let unreadable = |why: String| {
+            let msg = format!("{}: {why}", path.display());
+            fail("catalog_unreadable", msg, ErrorCategory::Configuration)
+        };
+        let raw = std::fs::read_to_string(path.join("connector.json"))
+            .map_err(|e| unreadable(e.to_string()))?;
+        serde_json::from_str(&raw).map_err(|e| unreadable(e.to_string()))
+    }
+
     fn find(&self, name: &str) -> Result<&Value, BlokError> {
         self.find_in(&self.connectors, "connector", name)
     }

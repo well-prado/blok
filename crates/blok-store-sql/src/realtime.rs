@@ -87,6 +87,16 @@ pub async fn wake_listen(database_url: &str) -> Result<mpsc::Receiver<String>, B
     listen_on(database_url, blok_engine::WAKE_CHANNEL).await
 }
 
+/// The channel the `db` connection store's trigger sends a connection's name on when one of its
+/// versions changes (CLOUD-21).
+pub const SECRETS_CHANNEL: &str = "blok_secrets";
+
+/// Listens on [`SECRETS_CHANNEL`]: each message is the name of a connection to read again. Same
+/// reconnecting behaviour as [`realtime_listen`].
+pub async fn secrets_listen(database_url: &str) -> Result<mpsc::Receiver<String>, BlokError> {
+    listen_on(database_url, SECRETS_CHANNEL).await
+}
+
 async fn listen_on(
     database_url: &str,
     channel: &'static str,
@@ -154,8 +164,10 @@ async fn forward(
                 Ok(fresh) => open = Some((fresh, freeze().keep_open())),
                 Err(_) => tokio::time::sleep(Duration::from_secs(1)).await,
             }
-            // Wake-ups sent while it was away are lost: one empty one wakes everything.
-            let missed = open.is_some() && channel == blok_engine::WAKE_CHANNEL;
+            // Wake-ups (or changed connections) sent while it was away are lost: one empty
+            // message wakes everything (drops every cached connection).
+            let missed = open.is_some()
+                && (channel == blok_engine::WAKE_CHANNEL || channel == SECRETS_CHANNEL);
             if missed && tx.send(String::new()).await.is_err() {
                 return;
             }

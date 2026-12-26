@@ -40,7 +40,7 @@ use crate::commands::obs::backend::{AlertLoop, AlertLoopParts, MetricStore};
 use crate::commands::obs::wire::Observability;
 use crate::commands::query_types::visit;
 use crate::commands::realtime_backplane;
-use crate::commands::workflow::{SharedWorkers, build_project_engine};
+use crate::commands::workflow::{SharedWorkers, build_project_engine, project_connections};
 use crate::commands::{migrate, retention, wake_listen};
 use crate::project::{BlokProjectConfig, cli_io, load_project_units};
 
@@ -341,6 +341,18 @@ impl ServerParts {
     }
 
     /// Stores, observability, auth, Studio and web options, the same for every generation.
+    /// Whether these parts run on the folder's own `.blok/dev.sqlite` (or in memory) outside
+    /// `serve`: only there may the folder's key file seal what the connection store keeps.
+    fn on_dev_database(&self, workers: &SharedWorkers) -> Result<bool, BlokError> {
+        if workers.mode == Some("serve") {
+            return Ok(false);
+        }
+        let Some(dsn) = &self.stores.dsn else {
+            return Ok(true);
+        };
+        Ok(*dsn == resolve_db_dsn(&self.project_dir, None)?.0)
+    }
+
     fn finish(&self, mut builder: BlokServerBuilder) -> BlokServerBuilder {
         builder = builder
             .trace_store(Arc::clone(&self.stores.trace))
@@ -600,6 +612,7 @@ pub async fn cmd_serve(
     let (parts, edge) = serve_parts(project_dir, &project, opts, stores, surface)?;
     let trace = Arc::clone(&parts.stores.trace);
     let bundle = serving_generation(&parts).await?;
+    let connections = bundle.generation.connections.clone();
     let mut app = ServeApp::from(bundle);
     let readiness = parts.obs.readiness();
     app.router = Observability::mount(app.router, readiness.clone());
@@ -608,7 +621,7 @@ pub async fn cmd_serve(
     app.router = super::frozen::mount(app.router, &parts.stores.sql, &trace, crons);
     let draining = drain_on_signal(readiness);
     let wake = spawn_wake_hints(&parts.stores.sql, opts.memory, draining)?;
-    let _listen = wake_listen::start(parts.stores.listen_dsn.as_deref(), opts.enable_workers);
+    let _listen = connection_tasks(&parts, &project, opts, connections.as_ref());
     let retention = (opts.enable_workers && !opts.memory).then(|| {
         eprintln!("blok: {}", retention::describe(retention_ages));
         parts.stores.sql.spawn_retention(retention_ages)
@@ -1566,6 +1579,27 @@ fn sqlite_creating(raw: &str) -> Result<String, BlokError> {
     Ok(format!("sqlite://{file}?{query}"))
 }
 
+/// The listeners under `serve`: `blok_wake` for the workers (CLOUD-36), and the `db` connection
+/// store's (CLOUD-21) `LISTEN blok_secrets` on Postgres plus, with `--workers`, the hourly sweep of
+/// retiring versions and of the read log.
+fn connection_tasks(
+    parts: &ServerParts,
+    project: &BlokProjectConfig,
+    opts: &ServeOptions,
+    connections: Option<&Arc<crate::connection_store::Connections>>,
+) -> (
+    Option<wake_listen::WakeListener>,
+    [Option<crate::connection_store::SecretsListener>; 2],
+) {
+    let wake = wake_listen::start(parts.stores.listen_dsn.as_deref(), opts.enable_workers);
+    let listen =
+        crate::connection_store::listen(parts.stores.listen_dsn.as_deref(), &project.connections);
+    let upkeep = connections
+        .filter(|_| opts.enable_workers && !opts.memory)
+        .and_then(|held| crate::connection_store::housekeeping(held, &project.connections));
+    (wake, [listen, upkeep])
+}
+
 /// Assembles the first server generation and starts warming its polyglot workers.
 async fn first_generation(
     parts: &ServerParts,
@@ -1606,21 +1640,28 @@ pub(crate) async fn assemble_server(
     let project = BlokProjectConfig::load(&parts.project_dir)?;
     // Avoid unbounded in-memory run/step/trace accumulation in stateless production `--memory` mode.
     let attach_stateful = !parts.surface.is_memory || parts.surface.enable_studio;
+    let sql = parts
+        .obs
+        .sql_gateway(Arc::clone(&parts.stores.sql) as Arc<dyn SqlGateway>);
+    let connections = project_connections(
+        &parts.project_dir,
+        &project,
+        parts.surface.jwt_secret.as_deref(),
+        Some(Arc::clone(&sql)),
+        parts.on_dev_database(workers)?,
+    )
+    .await?;
     let assembled = build_project_engine(
         &parts.project_dir,
         &project,
         attach_stateful.then(|| Arc::clone(&parts.stores.journal)),
         attach_stateful.then(|| Arc::clone(&parts.stores.trace)),
-        Some(
-            parts
-                .obs
-                .sql_gateway(Arc::clone(&parts.stores.sql) as Arc<dyn SqlGateway>),
-        ),
+        Some(sql),
         Some(Arc::clone(&parts.kv) as Arc<dyn blok_engine::KvStore>),
         parts.obs.span_sink.clone(),
         Some(Arc::clone(&parts.obs.logger)),
         workers,
-        parts.surface.jwt_secret.as_deref(),
+        Arc::clone(&connections.store),
         crate::commands::engine_loader::Outbound::for_server(
             parts.surface.studio_require_auth,
             std::env::var("BLOK_HTTP_ALLOW_PRIVATE").ok().as_deref(),
@@ -1649,6 +1690,7 @@ pub(crate) async fn assemble_server(
         files: assembled.workflow_files,
         reader: assembled.workflow_reader,
         settings,
+        connections: Some(connections),
     };
     serve_generation(parts, &project, generation, assembled.polyglot).await
 }
@@ -1694,6 +1736,9 @@ pub(crate) async fn serve_generation(
     .binary_probe(Arc::clone(&parts.probe));
     let secret = parts.surface.jwt_secret.clone();
     let mut builder = parts.finish(builder);
+    if let Some(connections) = &generation.connections {
+        builder = builder.connections(Arc::clone(connections) as _);
+    }
     if let Some(auth) = &parts.surface.authenticator
         && revokes_tokens(&generation.workflows)
     {

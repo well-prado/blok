@@ -295,6 +295,10 @@ pub struct BlokProjectConfig {
     /// rooms that reach every replica (BLOK-137) and who may use them (BLOK-233).
     #[serde(default, skip_serializing_if = "ProjectRealtimeConfig::is_empty")]
     pub realtime: ProjectRealtimeConfig,
+    /// `"connections": { "store": "env" | "db" | "cloud", "cacheSeconds": 60 }`: where `serve`
+    /// and `dev` read connections from (CLOUD-21, ADR 0055).
+    #[serde(default, skip_serializing_if = "ProjectConnectionsConfig::is_empty")]
+    pub connections: ProjectConnectionsConfig,
     /// Who may use a route, by name (ADR 0060); a route picks one in `auth.access`. With any rule,
     /// a route that names none does not load.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -303,6 +307,51 @@ pub struct BlokProjectConfig {
     /// written; `commands::edge::config::ProjectEdge` reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edge: Option<serde_json::Value>,
+}
+
+/// `"connections"` in blok.json: the connection store (CLOUD-21).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectConnectionsConfig {
+    /// `env` (unset): read once at boot; `db`: the app's database; `cloud`: BLOK Cloud.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store: Option<ConnectionStoreKind>,
+    /// How long a resolved connection is reused before the store is asked again (default 60).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_seconds: Option<u64>,
+    /// How many days the `db` store keeps its read log (default 90).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_log_days: Option<u64>,
+    /// Connections whose token BLOK gets and renews by OAuth, by name (BLOK-414).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub accounts: BTreeMap<String, crate::connection_store::accounts::AccountConfig>,
+}
+
+impl ProjectConnectionsConfig {
+    /// Whether anything of it is kept in the project's database.
+    pub fn uses_db(&self) -> bool {
+        self.store == Some(ConnectionStoreKind::Db) || !self.accounts.is_empty()
+    }
+
+    /// What is wrong with its accounts.
+    pub fn problems(&self) -> Vec<String> {
+        let accounts = self.accounts.iter();
+        accounts.flat_map(|(name, a)| a.problems(name)).collect()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Where connections live.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ConnectionStoreKind {
+    #[default]
+    Env,
+    Db,
+    Cloud,
 }
 
 /// One entry of `blok.json` `services`.

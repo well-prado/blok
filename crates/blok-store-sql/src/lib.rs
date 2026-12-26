@@ -53,7 +53,10 @@ pub use describe::{DescribedColumn, DescribedQueries, describe_queries, describe
 pub use external::{ExternalDatabases, close_idle_external};
 pub use kv::{KV_CACHE_ENTRIES, KV_CHANNEL, SqlKv};
 pub use objects::SqlObjects;
-pub use realtime::{REALTIME_CHANNEL, REALTIME_MAX_BYTES, realtime_listen, wake_listen};
+pub use realtime::{
+    REALTIME_CHANNEL, REALTIME_MAX_BYTES, SECRETS_CHANNEL, realtime_listen, secrets_listen,
+    wake_listen,
+};
 pub use retention::{RETENTION_BATCH, RetentionAges, RetentionReport};
 pub use scratch::ScratchDatabase;
 pub use seal::JournalSeal;
