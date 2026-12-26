@@ -17,6 +17,7 @@ macro_rules! eprintln {
 pub mod agent_docs;
 mod capabilities;
 pub mod commands;
+pub mod connection_store;
 mod contract_refs;
 mod inside;
 pub mod isolation;
@@ -1196,6 +1197,129 @@ pub enum ConnectionAction {
     Seal,
     /// Writes `.blok/connections.secret.json` back as plain JSON and forgets nothing else.
     Unseal,
+    /// Connects an account declared in blok.json `"connections"."accounts"`: opens the provider's
+    /// sign-in and waits. BLOK renews its token from then on. An account of the app itself
+    /// (`client_credentials`, `jwt_bearer`) is connected at once.
+    Connect {
+        /// The account's name, which a step's `connect` refers to.
+        name: String,
+        /// A catalog connector the account is for: writes its entry in blok.json, with the scopes
+        /// of the Nodes the app uses; repeat for connectors that share the account.
+        #[arg(long = "connector")]
+        connectors: Vec<String>,
+        /// The connection with the OAuth client's `clientId` and `clientSecret` (default
+        /// `<provider>-app`); with `--connector`.
+        #[arg(long)]
+        client: Option<String>,
+        /// With `--connector`: `authorization_code` (default), `client_credentials` or
+        /// `jwt_bearer`.
+        #[arg(long)]
+        grant: Option<String>,
+        /// The published app's address (`https://app.example.com`), when the person comes back to
+        /// it instead of to this machine; with its database in `--db`.
+        #[arg(long)]
+        url: Option<String>,
+        /// The port on this machine the person comes back to: `blokctl dev`'s, or free.
+        #[arg(long, default_value_t = 3000)]
+        port: u16,
+        /// The catalog to read (`--connector`): a folder or a git URL.
+        #[arg(long)]
+        from: Option<String>,
+        /// PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`).
+        #[arg(long)]
+        db: Option<String>,
+        /// Who connects it, for the audit (default `cli:$USER`).
+        #[arg(long)]
+        by: Option<String>,
+        /// Print the sign-in address without opening the browser.
+        #[arg(long)]
+        no_open: bool,
+    },
+    /// Disconnects an account: its tokens are wiped, its audit stays.
+    Disconnect {
+        /// The account's name.
+        name: String,
+        /// PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`).
+        #[arg(long)]
+        db: Option<String>,
+        /// Who disconnects it, for the audit (default `cli:$USER`).
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Every connection and account and its state (`ok`, `reconnect`, ...), never a value.
+    Status {
+        /// One JSON array for scripts.
+        #[arg(long)]
+        json: bool,
+        /// PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`).
+        #[arg(long)]
+        db: Option<String>,
+    },
+    /// After a change of `BLOK_SECRETS_KEY`: seals again, under it, every connection and account
+    /// sealed under a key of `BLOK_SECRETS_PREVIOUS_KEYS`.
+    Rekey {
+        /// PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`).
+        #[arg(long)]
+        db: Option<String>,
+        /// Who does it, for the audit (default `cli:$USER`).
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// `db` connection store (CLOUD-21): writes version n+1 of a connection `active`, sealed under
+    /// `BLOK_SECRETS_KEY`; the version before stays `retiring` for `--grace`, then `retired`.
+    /// Running replicas pick it up within their cache age, without a restart.
+    Rotate {
+        /// The connection's name.
+        name: String,
+        /// A JSON file of its fields (`{"apiKey": ".."}`), or `-` for stdin.
+        #[arg(long)]
+        from: String,
+        /// How long the version before stays `retiring` (default 24h).
+        #[arg(long)]
+        grace: Option<String>,
+        /// PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`).
+        #[arg(long)]
+        db: Option<String>,
+        /// Who rotates, for the audit (default `cli:$USER`).
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// `db` connection store: every version of a connection, its state, and whether it is served.
+    Versions {
+        /// The connection's name.
+        name: String,
+        /// PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`).
+        #[arg(long)]
+        db: Option<String>,
+    },
+    /// `db` connection store: wipes the ciphertext of a version that is not active (the row and its
+    /// audit stay).
+    Destroy {
+        /// The connection's name.
+        name: String,
+        /// The version to destroy (not the active one).
+        #[arg(long)]
+        version: i64,
+        /// PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`).
+        #[arg(long)]
+        db: Option<String>,
+        /// Who destroys it, for the audit (default `cli:$USER`).
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// `db` connection store: the audited writes and the read log (who resolved which version,
+    /// from which run and step); `--verify` checks both hash chains and fails when one is broken.
+    Audit {
+        /// Check both hash chains instead of listing; fails when a row was edited or removed.
+        #[arg(long)]
+        verify: bool,
+        /// How many of the newest rows of each log to print (default 50).
+        #[arg(long)]
+        limit: Option<i64>,
+        /// PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`).
+        #[arg(long)]
+        db: Option<String>,
+    },
 }
 
 /// `doctor`, or with `--reuse` or `--workflows` only that lint.
@@ -1283,7 +1407,7 @@ pub async fn execute_cli(
         Command::Add { .. } | Command::Upgrade { .. } | Command::Remove { .. } => {
             dispatch_ejectable(dir, cli.command).await
         }
-        Command::Connection { action } => dispatch_connection(dir, action),
+        Command::Connection { action } => dispatch_connection(dir, action).await,
         Command::Test { .. } | Command::Run { .. } | Command::Prove { .. } => {
             Box::pin(dispatch_run(dir, cli.command, probe)).await
         }
@@ -1956,7 +2080,8 @@ fn dispatch_runtime(
     }
 }
 
-fn dispatch_connection(dir: &Path, action: ConnectionAction) -> Result<String, BlokError> {
+async fn dispatch_connection(dir: &Path, action: ConnectionAction) -> Result<String, BlokError> {
+    use crate::connection_store::cmd;
     match action {
         ConnectionAction::Add {
             provider,
@@ -1967,5 +2092,74 @@ fn dispatch_connection(dir: &Path, action: ConnectionAction) -> Result<String, B
         ConnectionAction::Remove { name } => cmd_connection_remove(dir, &name),
         ConnectionAction::Seal => commands::workflow::cmd_connection_seal(dir),
         ConnectionAction::Unseal => commands::workflow::cmd_connection_unseal(dir),
+        ConnectionAction::Rotate {
+            name,
+            from,
+            grace,
+            db,
+            by,
+        } => {
+            cmd::cmd_rotate(
+                dir,
+                &name,
+                &from,
+                grace.as_deref(),
+                db.as_deref(),
+                by.as_deref(),
+            )
+            .await
+        }
+        ConnectionAction::Versions { name, db } => {
+            cmd::cmd_versions(dir, &name, db.as_deref()).await
+        }
+        ConnectionAction::Destroy {
+            name,
+            version,
+            db,
+            by,
+        } => cmd::cmd_destroy(dir, &name, version, db.as_deref(), by.as_deref()).await,
+        ConnectionAction::Audit { verify, limit, db } => {
+            cmd::cmd_audit(dir, verify, limit, db.as_deref()).await
+        }
+        account => dispatch_account(dir, account).await,
+    }
+}
+
+async fn dispatch_account(dir: &Path, action: ConnectionAction) -> Result<String, BlokError> {
+    use crate::connection_store::cmd_accounts as cmd;
+    match action {
+        ConnectionAction::Connect {
+            name,
+            connectors,
+            client,
+            grant,
+            url,
+            port,
+            from,
+            db,
+            by,
+            no_open,
+        } => {
+            let options = cmd::ConnectOptions {
+                connectors,
+                client,
+                grant,
+                url,
+                port,
+                catalog: from,
+                db,
+                by,
+                no_open,
+            };
+            cmd::cmd_connect(dir, &name, &options).await
+        }
+        ConnectionAction::Disconnect { name, db, by } => {
+            cmd::cmd_disconnect(dir, &name, db.as_deref(), by.as_deref()).await
+        }
+        ConnectionAction::Status { json, db } => cmd::cmd_status(dir, json, db.as_deref()).await,
+        ConnectionAction::Rekey { db, by } => {
+            cmd::cmd_rekey(dir, db.as_deref(), by.as_deref()).await
+        }
+        _ => Err(BlokError::unexpected("not an account command", "cli")),
     }
 }

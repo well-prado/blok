@@ -16,6 +16,20 @@ pub struct Migration {
     pub postgres: &'static [&'static str],
 }
 
+impl Migration {
+    /// Run after `statements` on SQLite only (its own trigger syntax).
+    pub fn sqlite(&self) -> &'static [&'static str] {
+        if self.version == SECRETS_VERSION {
+            SECRETS_SQLITE
+        } else {
+            &[]
+        }
+    }
+}
+
+/// The version of the `db` connection store's tables.
+const SECRETS_VERSION: i64 = 28;
+
 /// The control table's scope for the tables this crate owns; apps use their own name (BETA-15).
 pub const HOST_SCOPE: &str = "host";
 
@@ -319,6 +333,158 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
             )"],
         postgres: &[],
     },
+    Migration {
+        version: SECRETS_VERSION,
+        name: "secrets",
+        // CLOUD-21 (ADR 0055): the `db` connection store, its versions, read log and audit.
+        statements: SECRETS,
+        postgres: SECRETS_POSTGRES,
+    },
+    Migration {
+        version: 29,
+        name: "accounts",
+        statements: ACCOUNTS,
+        postgres: ACCOUNTS_POSTGRES,
+    },
+];
+
+/// Version 29 (BLOK-414): the accounts connected by OAuth and the sign-ins under way. `sealed`
+/// holds the tokens under `BLOK_SECRETS_KEY`; `generation` grows with each new token, and a write
+/// names the one it read. 0 in a time column means never.
+const ACCOUNTS: &[&str] = &[
+    "CREATE TABLE blok_accounts (
+        name TEXT PRIMARY KEY,
+        state TEXT NOT NULL,
+        since_ms BIGINT NOT NULL,
+        generation BIGINT NOT NULL,
+        sealed TEXT,
+        renewable BIGINT NOT NULL DEFAULT 0,
+        expires_at_ms BIGINT NOT NULL DEFAULT 0,
+        refresh_expires_at_ms BIGINT NOT NULL DEFAULT 0,
+        refreshed_at_ms BIGINT NOT NULL DEFAULT 0,
+        refused_at_ms BIGINT NOT NULL DEFAULT 0,
+        next_try_ms BIGINT NOT NULL DEFAULT 0,
+        failures BIGINT NOT NULL DEFAULT 0,
+        lease_until_ms BIGINT NOT NULL DEFAULT 0,
+        settings TEXT NOT NULL DEFAULT '',
+        scopes TEXT NOT NULL DEFAULT '',
+        account TEXT,
+        connected_by TEXT,
+        trouble TEXT
+    )",
+    "CREATE TABLE blok_account_logins (
+        state_hash TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        sealed TEXT NOT NULL,
+        created_by TEXT NOT NULL,
+        ends_at_ms BIGINT NOT NULL,
+        used_at_ms BIGINT NOT NULL DEFAULT 0,
+        outcome TEXT
+    )",
+];
+
+/// Every replica forgets an account's token the moment another one renews or disconnects it.
+const ACCOUNTS_POSTGRES: &[&str] = &[
+    "CREATE TRIGGER blok_accounts_changed AFTER UPDATE OF generation, state, refused_at_ms
+     ON blok_accounts FOR EACH ROW EXECUTE FUNCTION blok_secret_changed()",
+];
+
+/// Version 28 (CLOUD-21, ADR 0055 §2): connections kept in the app's own database, sealed under
+/// `BLOK_SECRETS_KEY`. A version is served only when it opens (its associated data names its row)
+/// and the audit holds the write that made it. `blok_secret_reads` and `blok_secret_audit` are
+/// append-only (triggers below) and hash-chained: `prev_hash` is unique, so two writers racing for
+/// the same place in the chain cannot both land. Reads leave only by retention, which first
+/// records a cut (`blok_secret_read_cuts`) the chain then starts from.
+const SECRETS: &[&str] = &[
+    "CREATE TABLE blok_secrets (
+        name TEXT PRIMARY KEY,
+        created_by TEXT NOT NULL,
+        created_at_ms BIGINT NOT NULL
+    )",
+    "CREATE TABLE blok_secret_versions (
+        name TEXT NOT NULL,
+        version BIGINT NOT NULL,
+        sealed TEXT,
+        state TEXT NOT NULL,
+        created_by TEXT NOT NULL,
+        created_at_ms BIGINT NOT NULL,
+        retire_at_ms BIGINT,
+        PRIMARY KEY (name, version)
+    )",
+    "CREATE TABLE blok_secret_reads (
+        id BIGINT PRIMARY KEY,
+        at_ms BIGINT NOT NULL,
+        name TEXT NOT NULL,
+        version BIGINT NOT NULL,
+        reader TEXT NOT NULL,
+        run_id TEXT,
+        step TEXT,
+        replica TEXT NOT NULL,
+        source TEXT NOT NULL,
+        prev_hash TEXT NOT NULL UNIQUE,
+        hash TEXT NOT NULL
+    )",
+    "CREATE INDEX blok_secret_reads_name ON blok_secret_reads (name, at_ms)",
+    "CREATE TABLE blok_secret_read_cuts (
+        upto_id BIGINT PRIMARY KEY,
+        anchor_hash TEXT NOT NULL,
+        at_ms BIGINT NOT NULL
+    )",
+    "CREATE TABLE blok_secret_audit (
+        id BIGINT PRIMARY KEY,
+        at_ms BIGINT NOT NULL,
+        action TEXT NOT NULL,
+        name TEXT NOT NULL,
+        version BIGINT NOT NULL,
+        actor TEXT NOT NULL,
+        sealed_hash TEXT,
+        prev_hash TEXT NOT NULL UNIQUE,
+        hash TEXT NOT NULL
+    )",
+    "CREATE INDEX blok_secret_audit_name ON blok_secret_audit (name, version)",
+];
+
+const SECRETS_POSTGRES: &[&str] = &[
+    "CREATE OR REPLACE FUNCTION blok_secret_append_only() RETURNS trigger LANGUAGE plpgsql AS $$
+     BEGIN
+       IF TG_OP = 'DELETE' AND TG_TABLE_NAME = 'blok_secret_reads' THEN
+         IF OLD.id <= (SELECT COALESCE(MAX(upto_id), 0) FROM blok_secret_read_cuts) THEN
+           RETURN OLD;
+         END IF;
+       END IF;
+       RAISE EXCEPTION '% is append-only', TG_TABLE_NAME;
+     END $$",
+    "CREATE TRIGGER blok_secret_reads_append_only BEFORE UPDATE OR DELETE ON blok_secret_reads
+     FOR EACH ROW EXECUTE FUNCTION blok_secret_append_only()",
+    "CREATE TRIGGER blok_secret_reads_no_truncate BEFORE TRUNCATE ON blok_secret_reads
+     FOR EACH STATEMENT EXECUTE FUNCTION blok_secret_append_only()",
+    "CREATE TRIGGER blok_secret_audit_append_only BEFORE UPDATE OR DELETE ON blok_secret_audit
+     FOR EACH ROW EXECUTE FUNCTION blok_secret_append_only()",
+    "CREATE TRIGGER blok_secret_audit_no_truncate BEFORE TRUNCATE ON blok_secret_audit
+     FOR EACH STATEMENT EXECUTE FUNCTION blok_secret_append_only()",
+    "CREATE TRIGGER blok_secret_read_cuts_append_only BEFORE UPDATE OR DELETE
+     ON blok_secret_read_cuts FOR EACH ROW EXECUTE FUNCTION blok_secret_append_only()",
+    // Every replica's cache drops a connection the moment a version of it changes.
+    "CREATE OR REPLACE FUNCTION blok_secret_changed() RETURNS trigger LANGUAGE plpgsql AS $$
+     BEGIN PERFORM pg_notify('blok_secrets', NEW.name); RETURN NULL; END $$",
+    "CREATE TRIGGER blok_secret_versions_changed AFTER INSERT OR UPDATE ON blok_secret_versions
+     FOR EACH ROW EXECUTE FUNCTION blok_secret_changed()",
+];
+
+const SECRETS_SQLITE: &[&str] = &[
+    "CREATE TRIGGER blok_secret_reads_no_update BEFORE UPDATE ON blok_secret_reads
+     BEGIN SELECT RAISE(ABORT, 'blok_secret_reads is append-only'); END",
+    "CREATE TRIGGER blok_secret_reads_no_delete BEFORE DELETE ON blok_secret_reads
+     WHEN OLD.id > (SELECT COALESCE(MAX(upto_id), 0) FROM blok_secret_read_cuts)
+     BEGIN SELECT RAISE(ABORT, 'blok_secret_reads is append-only'); END",
+    "CREATE TRIGGER blok_secret_audit_no_update BEFORE UPDATE ON blok_secret_audit
+     BEGIN SELECT RAISE(ABORT, 'blok_secret_audit is append-only'); END",
+    "CREATE TRIGGER blok_secret_audit_no_delete BEFORE DELETE ON blok_secret_audit
+     BEGIN SELECT RAISE(ABORT, 'blok_secret_audit is append-only'); END",
+    "CREATE TRIGGER blok_secret_read_cuts_no_update BEFORE UPDATE ON blok_secret_read_cuts
+     BEGIN SELECT RAISE(ABORT, 'blok_secret_read_cuts is append-only'); END",
+    "CREATE TRIGGER blok_secret_read_cuts_no_delete BEFORE DELETE ON blok_secret_read_cuts
+     BEGIN SELECT RAISE(ABORT, 'blok_secret_read_cuts is append-only'); END",
 ];
 
 /// Version 24 (BLOK-373): the Socket.IO connections of a namespace with a `disconnect` node, and

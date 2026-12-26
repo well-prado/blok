@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::context::ResolvedConnections;
 use crate::nodes::decrypt;
-use crate::ports::SecretStore;
+use crate::ports::{SecretReader, SecretStore};
 use crate::stdlib::Call;
 
 /// A step's `sealed` entry with its templates rendered: still encrypted.
@@ -43,11 +43,12 @@ pub(crate) fn render(
 
 impl SealedFields {
     /// The connection's fields, for `handle` of `node`. No error holds any of the text.
-    pub(crate) fn open(
+    pub(crate) async fn open(
         &self,
         handle: &str,
         node: &str,
         secrets: &dyn SecretStore,
+        reader: &SecretReader,
     ) -> Result<BTreeMap<String, String>, BlokError> {
         let fail = |code: &str, why: String| {
             let message = format!("Sealed connection \"{handle}\" {why}");
@@ -66,7 +67,7 @@ impl SealedFields {
             }
         };
         let name = &self.from.key;
-        let key = secrets.resolve_connection(name).ok_or_else(|| {
+        let key = secrets.resolve_for_step(name, reader).await?.ok_or_else(|| {
             let why = format!(
                 "needs the key in connection \"{name}\", which was not found. Run: blokctl connection add secret --name {name}"
             );

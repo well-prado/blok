@@ -122,6 +122,7 @@ fn manifest_checks() -> Value {
         "access": map_of(access_rule(), "Who may use a route, by name (ADR 0060): { \"project\": { \"node\": \"teams/access@1\", \"inputs\": { \"userId\": \"${auth.subject}\" } }, \"own\": { \"open\": \"Reads only the caller's own rows.\" } }. A route picks one in auth.access; with any rule here, a route that names none does not load."),
         "mcp": mcp(),
         "realtime": realtime(),
+        "connections": connections(),
         "edge": super::edge::project_edge()
     })
 }
@@ -182,6 +183,45 @@ fn access_rule() -> Value {
             "open": string("Instead of node: the reason the routes that name this rule need no check here (they read only the caller's own rows, they are public).")
         }),
         &[],
+    )
+}
+
+fn connections() -> Value {
+    closed(
+        "Where serve and dev read the app's connections (CLOUD-21, ADR 0055).",
+        json!({
+            "store": {
+                "enum": ["env", "db", "cloud"],
+                "description": "env (default): BLOK_CONNECTIONS_JSON, BLOK_CONN_* and .blok/connections.secret.json, read once at boot; db: versioned connections in the app's own database, sealed under BLOK_SECRETS_KEY, resolved per step through a cache and logged (blokctl connection rotate|versions|destroy|audit); cloud: fetched from BLOK Cloud (BLOK_CONNECTIONS_URL, BLOK_CONNECTIONS_TOKEN), the rest still from env."
+            },
+            "cacheSeconds": { "type": "integer", "minimum": 0, "description": "How long a resolved connection is reused before the store is asked again (default 60; 0 asks on every step). A rotation reaches running replicas within it." },
+            "readLogDays": { "type": "integer", "minimum": 1, "description": "How many days the db store keeps its read log (default 90)." },
+            "accounts": map_of(account(), "Connections whose access token BLOK gets and renews by OAuth 2.0 (BLOK-414), by name: a node reads them like any other. Kept sealed in the project database under BLOK_SECRETS_KEY, with any store. blokctl connection connect <name> --connector <catalog connector> writes one.")
+        }),
+        &[],
+    )
+}
+
+/// An account of `connections.accounts`.
+fn account() -> Value {
+    let texts = |about: &str| map_of(json!({ "type": "string" }), about);
+    closed(
+        "One account. Nothing here is secret: the OAuth client's id and secret are in the connection client names.",
+        json!({
+            "client": string("The connection with the OAuth client: clientId and clientSecret, or, for jwt_bearer, serviceAccount (the text of Google's JSON key file) or clientEmail and privateKey, and subject for the user it acts for."),
+            "grant": { "enum": ["authorization_code", "client_credentials", "jwt_bearer"], "description": "How the first token is obtained: authorization_code (default), a person signs in and consents; client_credentials, the app's own id and secret; jwt_bearer, a signed assertion (a Google service account)." },
+            "authorizeUrl": string("Where the person signs in, for authorization_code. {field} or {field:default} reads the client connection (https://login.microsoftonline.com/{tenant:common}/oauth2/v2.0/authorize)."),
+            "tokenUrl": string("Where tokens are asked for; takes {field} as authorizeUrl does."),
+            "scopes": { "type": "array", "items": { "type": "string" }, "description": "What the account lets the app do." },
+            "scopeSeparator": string("Between scopes: a space when unset, a comma for Slack and Shopify."),
+            "pkce": boolean("Whether the sign-in uses PKCE S256 (default true)."),
+            "clientAuth": { "enum": ["body", "basic"], "description": "Where the client's id and secret go in a token request: the form (default) or Authorization: Basic." },
+            "authorizeParams": texts("More parameters of the sign-in address, such as access_type: offline."),
+            "tokenParams": texts("More parameters of every token request, such as audience."),
+            "expiresIn": { "type": "integer", "minimum": 1, "description": "Seconds a token lasts, when the provider's answer does not say." },
+            "fields": texts("The connection's fields, each a path in the token answer (access_token, instance_url, authed_user.access_token) or, as callback.<name>, a parameter the provider sent back with the person (callback.realmId). { \"accessToken\": \"access_token\" } when unset.")
+        }),
+        &["client", "tokenUrl"],
     )
 }
 

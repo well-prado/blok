@@ -22,6 +22,23 @@ The project's manifest at its root: its name, the BLOK release it is on, its run
 | `budgets` | map of object |  | Calls all replicas together may make with a connection, by the name steps bind it with: { "asaas": { "limit": 25000, "per": "12h" } }. A call over it is not made: the step fails with the retryable rate_limited (503 over http). |
 | `budgets.<key>.limit` | integer | yes | Calls allowed per window. |
 | `budgets.<key>.per` | string | yes | The window: 1m, 12h, at most 31d. |
+| `connections` | object |  | Where serve and dev read the app's connections (CLOUD-21, ADR 0055). |
+| `connections.accounts` | map of object |  | Connections whose access token BLOK gets and renews by OAuth 2.0 (BLOK-414), by name: a node reads them like any other. Kept sealed in the project database under BLOK_SECRETS_KEY, with any store. blokctl connection connect &lt;name&gt; --connector &lt;catalog connector&gt; writes one. |
+| `connections.accounts.<key>.authorizeParams` | map of string |  | More parameters of the sign-in address, such as access_type: offline. |
+| `connections.accounts.<key>.authorizeUrl` | string |  | Where the person signs in, for authorization_code. {field} or {field:default} reads the client connection (https://login.microsoftonline.com/{tenant:common}/oauth2/v2.0/authorize). |
+| `connections.accounts.<key>.client` | string | yes | The connection with the OAuth client: clientId and clientSecret, or, for jwt_bearer, serviceAccount (the text of Google's JSON key file) or clientEmail and privateKey, and subject for the user it acts for. |
+| `connections.accounts.<key>.clientAuth` | `"body"` \| `"basic"` |  | Where the client's id and secret go in a token request: the form (default) or Authorization: Basic. |
+| `connections.accounts.<key>.expiresIn` | integer |  | Seconds a token lasts, when the provider's answer does not say. |
+| `connections.accounts.<key>.fields` | map of string |  | The connection's fields, each a path in the token answer (access_token, instance_url, authed_user.access_token) or, as callback.&lt;name&gt;, a parameter the provider sent back with the person (callback.realmId). { "accessToken": "access_token" } when unset. |
+| `connections.accounts.<key>.grant` | `"authorization_code"` \| `"client_credentials"` \| `"jwt_bearer"` |  | How the first token is obtained: authorization_code (default), a person signs in and consents; client_credentials, the app's own id and secret; jwt_bearer, a signed assertion (a Google service account). |
+| `connections.accounts.<key>.pkce` | boolean |  | Whether the sign-in uses PKCE S256 (default true). |
+| `connections.accounts.<key>.scopeSeparator` | string |  | Between scopes: a space when unset, a comma for Slack and Shopify. |
+| `connections.accounts.<key>.scopes` | array of string |  | What the account lets the app do. |
+| `connections.accounts.<key>.tokenParams` | map of string |  | More parameters of every token request, such as audience. |
+| `connections.accounts.<key>.tokenUrl` | string | yes | Where tokens are asked for; takes {field} as authorizeUrl does. |
+| `connections.cacheSeconds` | integer |  | How long a resolved connection is reused before the store is asked again (default 60; 0 asks on every step). A rotation reaches running replicas within it. |
+| `connections.readLogDays` | integer |  | How many days the db store keeps its read log (default 90). |
+| `connections.store` | `"env"` \| `"db"` \| `"cloud"` |  | env (default): BLOK_CONNECTIONS_JSON, BLOK_CONN_* and .blok/connections.secret.json, read once at boot; db: versioned connections in the app's own database, sealed under BLOK_SECRETS_KEY, resolved per step through a cache and logged (blokctl connection rotate\|versions\|destroy\|audit); cloud: fetched from BLOK Cloud (BLOK_CONNECTIONS_URL, BLOK_CONNECTIONS_TOKEN), the rest still from env. |
 | `defaults` | object |  | Project-wide defaults for every http workflow. |
 | `defaults.cors` | array of object |  | cors by route prefix; the longest prefix wins, and a route's own cors wins over it. |
 | `defaults.cors[].expose` | array of string |  | The answer's headers a page may read (x-total), or ["*"] for all; without it, only the few a browser always shows. |

@@ -199,7 +199,7 @@ pub fn hide_from_own_user() -> std::io::Result<()> {
 }
 
 /// The server's own secrets, kept out of every handler worker's environment.
-const SERVER_SECRETS: [&str; 16] = [
+const SERVER_SECRETS: [&str; 18] = [
     "BLOK_JOURNAL_KEY",
     "BLOK_JOURNAL_PREVIOUS_KEYS",
     "BLOK_SECRETS_KEY",
@@ -216,6 +216,10 @@ const SERVER_SECRETS: [&str; 16] = [
     "BLOK_WAKE_TOKEN",
     "BLOK_FREEZE_TOKEN",
     "BLOK_EDGE_ADMIN_TOKEN",
+    // The connection stores (CLOUD-21): retired root keys of the `db` store, and the token the
+    // `cloud` store fetches connections with (`BLOK_SECRETS_KEY` is above).
+    "BLOK_SECRETS_PREVIOUS_KEYS",
+    "BLOK_CONNECTIONS_TOKEN",
 ];
 
 /// What a hot reload of one language's workers did (`blokctl dev`).

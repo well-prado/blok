@@ -167,6 +167,7 @@ fn init_project(
         budgets: BTreeMap::new(),
         rate_limits: BTreeMap::new(),
         realtime: crate::project::ProjectRealtimeConfig::default(),
+        connections: crate::project::ProjectConnectionsConfig::default(),
         edge: None,
     }
     .save(project_dir)?;

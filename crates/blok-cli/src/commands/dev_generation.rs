@@ -11,6 +11,7 @@ use std::sync::Arc;
 use blok_domain::{BlokError, ErrorCategory, NodeContract, Workflow, WorkflowShape};
 use blok_engine::Engine;
 
+use crate::connection_store::Connections;
 use crate::project::WorkflowReader;
 
 /// Files whose change makes the next reload a full one, though the watcher does not report them.
@@ -27,6 +28,8 @@ pub(crate) struct Generation {
     pub files: BTreeMap<PathBuf, String>,
     pub reader: WorkflowReader,
     pub settings: Settings,
+    /// Where its steps read their connections; a reload of workflows alone keeps them.
+    pub connections: Option<Arc<Connections>>,
 }
 
 /// The contents of the [`SETTINGS`] files (`None`: missing).
@@ -159,6 +162,7 @@ mod tests {
             files: loaded.workflow_files,
             reader: loaded.workflow_reader,
             settings: Settings::read(dir),
+            connections: None,
         }
     }
 

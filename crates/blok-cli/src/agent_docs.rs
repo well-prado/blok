@@ -123,6 +123,8 @@ blokctl dev --workers      # Same, and runs queued jobs, crons and durable retri
 blokctl serve --port 8080  # Production/Serverless: JWT with exp (BLOK_JWT_SECRET or BLOK_JWT_JWKS_URL), DATABASE_URL, SIGTERM drain, /ready
 blokctl edge --config edge.json  # BLOK's edge for several apps (TLS by SNI, routes by host, :80 -> https, watched file swapped atomically, SO_REUSEPORT + SIGTERM drain); blok.json "edge": { "domains", "certs" } puts it in front of `serve` (:443/:80), Studio shows it, `check` validates it
 blokctl migrate new <name> # Write migrations/NNNN_<name>.sql; `blokctl migrate up|status` applies or lists them
+blokctl connection connect <name> --connector <connector>  # OAuth account (Gmail, Outlook, HubSpot): BLOK signs in, seals and renews the token; the node reads ctx.connections.<name>.accessToken; also `status`, `disconnect`
+blokctl connection rotate <name> --from <file|->  # blok.json "connections": { "store": "db" }: new version, no restart; also `versions`, `destroy --version n`, `audit [--verify]`
 blokctl build              # Compile polyglot workers into .blok/build/<lang>/ without serving
 blokctl cloud deploy [--database managed|neon|supabase|prisma|external]  # BLOK Cloud (after `blokctl cloud login`): `database_required` means nothing was created; show the person the choices it lists (one may cost) and deploy again with theirs
 blokctl deploy init --target keda|cloudrun|fly|aws-lambda|azure  # Multi-stage Dockerfile (workers prebuilt per language) + scale-to-zero manifests
@@ -158,6 +160,8 @@ blokctl test --db postgres://user@host/db                # Benches on Postgres (
 blokctl prove [<node>...] [--update]                    # Check a node's Lean proof (contract "proof", spec in its proofs/): no hole, no axiom of its own, properties hold; receipt in blok.lock (ADR 0043)
 blokctl new workflow <name|group/name> --method POST --path /<route> --node <domain/name@1>
 blokctl connection add <provider> --name <alias> --field key=val
+blokctl connection connect <name> --connector <connector> && blokctl connection status  # An OAuth account whose token BLOK renews: never write a refresh workflow
+blokctl connection rotate <name> --from <file|-> && blokctl connection versions|destroy <name> && blokctl connection audit [--verify]  # "connections": { "store": "db" | "cloud" }: per-step resolution, rotation without a restart, read log
 blokctl check && blokctl doctor
 blokctl upgrade --check   # A newer BLOK release, what it changes here and what to do
 blokctl doctor --reuse [--min <percent>] [--json]        # Reuse lint: custom nodes a built-in, block or catalog node already covers; --min fails below that share of ready-made steps
