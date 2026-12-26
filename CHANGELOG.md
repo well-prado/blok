@@ -16,6 +16,17 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **`blokctl cloud deploy` refuses an app on a newer BLOK than the image it would run on (BLOK-400).** Before anything is sent, it names both
   versions and says to update `blokctl`. Such an app used to build and then not start.
 
+### Added
+
+- **`blokctl upgrade --db <postgres server>` (BLOK-402).** The check at the end describes `queries/*.sql` there, as `blokctl check --db` does. At
+  the root of a project of services, `check --db` now reaches every service too.
+
+### Fixed
+
+- **`blokctl upgrade` and `blokctl check` no longer empty `.blok/queries.json` and `.blok/queries.d.ts` (BLOK-402).** On an app whose tables exist
+  only on Postgres, a check without `--db` described the few queries SQLite could run and wrote both files again with only those, and still said
+  OK. When queries already typed would be lost, the files now stay as they are and the check says so.
+
 ## [3.0.0-beta.39] — 2026-12-26
 
 A deploy from the terminal can go to a team, and `blokctl check` stops asking apps to fix our own blocks.

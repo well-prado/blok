@@ -464,3 +464,50 @@ async fn a_project_cannot_make_check_or_deploy_init_write_outside_it() {
     assert_eq!(err.code, "link_outside_project", "{err:?}");
     assert_eq!(std::fs::read_to_string(&mine).unwrap(), "mine");
 }
+
+/// BLOK-402: tables that exist only on Postgres leave a check without `--db` with the few queries
+/// SQLite can run; it keeps the types it has and says so, also at the end of `upgrade`.
+#[tokio::test]
+async fn a_check_that_cannot_describe_typed_queries_keeps_their_types() {
+    let dir = project("kept-types").await;
+    std::fs::remove_dir_all(dir.join("migrations")).ok();
+    orders_query(&dir);
+    std::fs::rename(
+        dir.join("migrations/0001_orders.sql"),
+        dir.join("migrations/0001_orders.postgres.sql"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join("queries/ops")).unwrap();
+    std::fs::write(dir.join("queries/ops/one.sql"), "SELECT 1 AS one").unwrap();
+    let row = json!({ "type": "object", "properties": {} });
+    write(
+        &dir,
+        ".blok/queries.json",
+        &json!({ "ops/one": row, "orders/get": row }),
+    );
+    std::fs::write(dir.join(".blok/queries.d.ts"), "// typed on Postgres\n").unwrap();
+    let files = || {
+        [".blok/queries.json", ".blok/queries.d.ts"]
+            .map(|rel| std::fs::read_to_string(dir.join(rel)).unwrap())
+    };
+    let before = files();
+    let upgrade = ["upgrade", "--no-self", "--skip-connectors"];
+    for args in [&["check"][..], &upgrade[..]] {
+        let out = run(&dir, args).await.unwrap();
+        assert!(out.contains("cannot describe 1 of the queries"), "{out}");
+        assert_eq!(files(), before, "{args:?}");
+    }
+
+    if let Ok(server) = std::env::var("BLOK_TEST_POSTGRES_URL") {
+        let args = [&upgrade[..], &["--db", &server][..]].concat();
+        let out = run(&dir, &args).await.unwrap();
+        assert!(!out.contains("Query types:"), "{out}");
+        assert!(files()[0].contains("\"note\""), "{}", files()[0]);
+    }
+
+    // A query the project no longer has is not a loss.
+    std::fs::remove_file(dir.join("queries/orders/get.sql")).unwrap();
+    let out = run(&dir, &["check"]).await.unwrap();
+    assert!(!out.contains("Query types:"), "{out}");
+    assert!(!files()[0].contains("orders/get"), "{}", files()[0]);
+}

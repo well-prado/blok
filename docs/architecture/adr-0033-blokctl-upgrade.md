@@ -108,3 +108,10 @@ and fails after, the upgrade exits non-zero with `upgrade_broke_check`, after wr
 the older node behind the app's back was rejected: the block's own workflows, upgraded with it,
 may need the new node, and two versions of one file would leave the block half upgraded. The
 developer maps the new errors or restores the block from git, and reports the block.
+
+## Addendum: the check keeps the query types it cannot describe (BLOK-402)
+
+The check of step 6 describes `queries/*.sql` on a scratch SQLite, where `*.postgres.sql` migrations do not run. On an app whose
+tables exist only on Postgres it wrote `.blok/queries.json` and `.blok/queries.d.ts` again with the few queries SQLite could run.
+A check without `--db` that would lose the row of a query the project still has now leaves both files as they are and says so, and
+`blokctl upgrade --db <postgres server>` describes them on Postgres, as `blokctl check --db` does.
