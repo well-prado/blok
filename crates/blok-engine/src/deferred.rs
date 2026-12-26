@@ -760,6 +760,7 @@ mod tests {
             finished: Arc::clone(&finished),
         };
         let wf = Workflow {
+            input: None,
             schema: None,
             name: "Slow".to_owned(),
             description: None,
@@ -775,6 +776,7 @@ mod tests {
                 condition: None,
                 each: None,
                 concurrency: None,
+                until: None,
                 retries: None,
                 deadline: None,
                 on_error: None,

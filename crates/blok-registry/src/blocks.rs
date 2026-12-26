@@ -19,7 +19,7 @@ use crate::block_handlers::{
 use crate::block_sql as sql;
 use crate::layer2::{BlockFile, BlockTemplate};
 
-/// Built-in modular block catalog (13 official blocks).
+/// Built-in modular block catalog (14 official blocks).
 pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
     vec![
         auth_block_template("3.5.0"),
@@ -35,6 +35,7 @@ pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
         flags_block_template("1.0.1"),
         privacy_block_template("1.1.1"),
         approvals_block_template("1.1.0"),
+        crate::block_agent::template("1.0.0"),
     ]
 }
 

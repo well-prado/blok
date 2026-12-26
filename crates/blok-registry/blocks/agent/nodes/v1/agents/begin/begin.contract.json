@@ -1,0 +1,90 @@
+{
+  "id": "agents/begin@1",
+  "description": "What the model reads in one turn: the instructions, what was said and the tools; or why it stops. Used by the workflows of @blok/agent ({{ADAPTER}} adapter).",
+  "input": {
+    "type": "object",
+    "properties": {
+      "answer": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 100
+      }
+    },
+    "required": [
+      "answer"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "stop": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "model": {
+        "type": "string"
+      },
+      "system": {
+        "type": "string"
+      },
+      "messages": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        }
+      },
+      "tools": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "description": {
+              "type": "string"
+            },
+            "inputSchema": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "name",
+            "description",
+            "inputSchema"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "maxTokens": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "stop",
+      "model",
+      "system",
+      "messages",
+      "maxTokens"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [],
+  "effects": [
+    "db.read"
+  ],
+  "uses": {
+    "modules": [
+      "agents/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "db/query@1"
+    ],
+    "why": "Gives a stopped run's open tool calls an answer, which a model refuses a conversation without."
+  }
+}

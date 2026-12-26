@@ -1,0 +1,82 @@
+{
+  "id": "agents/open@1",
+  "description": "Takes a conversation for one answer, a new one when none is named. A retried step finds the answer it opened. Used by the workflows of @blok/agent ({{ADAPTER}} adapter).",
+  "input": {
+    "type": "object",
+    "properties": {
+      "agent": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 100,
+        "description": "The agent's name: a conversation stays with one agent."
+      },
+      "conversation": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "minLength": 1,
+        "maxLength": 200,
+        "description": "The conversation to go on with; a new one when absent."
+      },
+      "owner": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 200,
+        "description": "Whose conversation it is (${auth.subject}). Nobody else can go on with it or read it."
+      }
+    },
+    "required": [
+      "agent"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "answer": {
+        "type": "string"
+      },
+      "conversation": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "answer",
+      "conversation"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "not_found",
+    "busy"
+  ],
+  "errorMeanings": {
+    "not_found": "The conversation is somebody else's, or another agent's.",
+    "busy": "The agent is still answering in the conversation."
+  },
+  "effects": [
+    "db"
+  ],
+  "uses": {
+    "modules": [
+      "agents/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "db/write@1",
+      "lock/acquire@1"
+    ],
+    "why": "Creates the conversation or takes it for one answer, and says apart a conversation that is somebody else's from one that is being answered."
+  },
+  "properties": [
+    {
+      "name": "it goes on with the conversation it was given",
+      "when": "input.conversation != null",
+      "holds": "output.conversation == input.conversation"
+    }
+  ]
+}

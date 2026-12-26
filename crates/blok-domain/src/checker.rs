@@ -397,7 +397,7 @@ fn check_in_order(
                 || referenced_units(&wf.steps)
                     .iter()
                     .any(|unit| done.get(unit).is_some_and(|shape| shape.undoes));
-            done.insert(id.clone(), shape_of(result, undoes));
+            done.insert(id.clone(), shape_of(result, undoes, wf.input.as_deref()));
         }
         remaining = waiting;
     }
@@ -469,13 +469,17 @@ fn has_undo(entries: &[Entry]) -> bool {
     })
 }
 
-fn shape_of(result: CheckResult, undoes: bool) -> WorkflowShape {
-    let body_input = result
+/// `declared`: the workflow's own `input`, which what runs it is held to.
+fn shape_of(result: CheckResult, undoes: bool, declared: Option<&JsonSchema>) -> WorkflowShape {
+    let read = result
         .request
         .properties
         .as_ref()
         .and_then(|p| p.get("body"))
+        .cloned();
+    let body_input = declared
         .cloned()
+        .or(read)
         .unwrap_or_else(|| JsonSchema::object(BTreeMap::new(), Vec::new()));
     WorkflowShape::from(ShapeParts {
         input: body_input,
@@ -1277,6 +1281,7 @@ impl<'a> WorkflowChecker<'a> {
             (None, Some(declared)) => Some(declared),
             (Some(base), Some(declared)) => Some(narrow_output(base, declared)),
         };
+        self.check_until(step, inside, output.clone(), &at);
         let result_shape = match (&step.each, output) {
             (Some(_), Some(output)) => Some(JsonSchema::array(output)),
             (Some(_), None) => Some(JsonSchema::kind("array")),
@@ -1518,6 +1523,29 @@ impl<'a> WorkflowChecker<'a> {
                 ));
             }
         }
+    }
+
+    /// A loop's `until` reads the item and, under the step's own name, what the item answered.
+    fn check_until(
+        &mut self,
+        step: &Step,
+        mut inside: Visible,
+        output: Option<JsonSchema>,
+        at: &str,
+    ) {
+        let Some(until) = &step.until else { return };
+        if step.each.is_none() {
+            self.problems.push(format!(
+                "{at}: \"until\" stops an \"each\", and the step has none."
+            ));
+        }
+        if step.concurrency.is_some_and(|at_once| at_once > 1) {
+            self.problems.push(format!(
+                "{at}: \"until\" is read after each item, so its items run one at a time: leave \"concurrency\" out."
+            ));
+        }
+        inside.insert(step.name.clone(), output);
+        self.check_if(until, &inside, &format!("{at}, until"));
     }
 
     fn resolve_each_scope(
@@ -2575,14 +2603,15 @@ fn error_shape() -> JsonSchema {
 /// The `request` fields whose schema the trigger declares (`query`, `body`): left open so
 /// `params`, `headers`, `cookies`, `ip` and undeclared parts still read as untyped.
 fn request_visible_schema(workflow: &Workflow) -> Option<JsonSchema> {
-    let trigger = workflow.trigger.as_ref()?;
-    let http = trigger.http.as_ref();
+    let trigger = workflow.trigger.as_ref();
+    let http = trigger.and_then(|t| t.http.as_ref());
     let mut props = BTreeMap::new();
     if let Some(query) = http.and_then(|h| h.query.as_ref()) {
         props.insert("query".to_owned(), query.clone());
     }
-    let of_tool = || trigger.mcp.as_ref()?.body.as_ref();
-    if let Some(body) = http.map_or_else(of_tool, |h| h.body.as_ref()) {
+    let of_tool = || trigger?.mcp.as_ref()?.body.as_ref();
+    let of_trigger = http.map_or_else(of_tool, |h| h.body.as_ref());
+    if let Some(body) = of_trigger.or(workflow.input.as_deref()) {
         props.insert("body".to_owned(), body.clone());
     }
     if http.is_some_and(|h| h.live.is_some()) {

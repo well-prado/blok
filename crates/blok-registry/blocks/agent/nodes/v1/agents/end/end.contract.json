@@ -1,0 +1,95 @@
+{
+  "id": "agents/end@1",
+  "description": "How an answer ended. With failed, it first closes the answer of a run that failed or was stopped. Used by the workflows of @blok/agent ({{ADAPTER}} adapter).",
+  "input": {
+    "type": "object",
+    "properties": {
+      "answer": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 100
+      },
+      "failed": {
+        "type": [
+          "boolean",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "answer"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "answer": {
+        "type": "string"
+      },
+      "conversation": {
+        "type": "string"
+      },
+      "outcome": {
+        "type": "string",
+        "enum": [
+          "answered",
+          "blocked",
+          "too_many_turns",
+          "budget_exceeded",
+          "failed"
+        ]
+      },
+      "text": {
+        "type": "string",
+        "description": "The answer; empty unless answered."
+      },
+      "reason": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "Why there is no answer."
+      },
+      "turns": {
+        "type": "integer"
+      },
+      "costNanos": {
+        "type": "integer",
+        "description": "What the conversation cost so far, in billionths."
+      }
+    },
+    "required": [
+      "answer",
+      "conversation",
+      "outcome",
+      "text",
+      "reason",
+      "turns",
+      "costNanos"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [],
+  "effects": [
+    "db"
+  ],
+  "uses": {
+    "modules": [
+      "agents/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "db/query@1",
+      "db/write@1"
+    ],
+    "why": "Gives the conversation back to the person when its run was stopped, and answers the same either way."
+  },
+  "properties": [
+    {
+      "name": "an answer with no text says why",
+      "holds": "output.outcome == \"answered\" || output.reason != null"
+    }
+  ]
+}

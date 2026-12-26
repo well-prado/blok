@@ -89,6 +89,7 @@ pub struct EngineBuilder {
     budgets: BTreeMap<String, ConnectionBudget>,
     /// The project's AI prices and limits (blok.json `ai`).
     ai: Arc<blok_domain::AiConfig>,
+    cards: Arc<crate::nodes::workflow_describe::Cards>,
     extra_layers: Vec<Arc<dyn StepLayer>>,
     outer_layers: Vec<Arc<dyn StepLayer>>,
     run_lease_ms: u64,
@@ -138,6 +139,7 @@ impl EngineBuilder {
             services: BTreeMap::new(),
             budgets: BTreeMap::new(),
             ai: Arc::default(),
+            cards: Arc::default(),
             extra_layers: Vec::new(),
             outer_layers: Vec::new(),
             run_lease_ms: RUN_LEASE_MS,
@@ -360,6 +362,7 @@ impl EngineBuilder {
             external_sql: self.external_sql.clone(),
             services: Arc::new(self.services.clone()),
             ai: Arc::clone(&self.ai),
+            cards: Arc::clone(&self.cards),
         };
         for node in crate::nodes::handlers(&deps) {
             let id = node.contract().id.clone();
@@ -494,6 +497,7 @@ impl EngineBuilder {
         let ai_usage = self.ai_usage();
         let layers = self.step_layers(&spans, journal.as_ref(), journal_in_tx, ai_usage.as_ref());
         let built_requests = Arc::new(std::mem::take(&mut self.built_requests));
+        self.cards.fill(&self.workflows, &shapes);
         let loaded = load_workflows(self.workflows, &built_requests, &shapes);
 
         let effects = |id: &str| does(&self.nodes, &self.native, id);
@@ -531,6 +535,7 @@ impl EngineBuilder {
             warn_unsealed: Arc::new(AtomicBool::new(self.warn_unsealed)),
             queries,
             templates,
+            cards: self.cards,
             built_requests,
             ai_usage,
         };
@@ -614,6 +619,7 @@ pub struct Engine {
     /// what [`Engine::with_workflows`] checks and seals edited workflows with.
     queries: Arc<BTreeMap<String, NamedQuery>>,
     templates: Arc<BTreeMap<String, Template>>,
+    cards: Arc<crate::nodes::workflow_describe::Cards>,
     built_requests: Arc<BTreeMap<String, blok_domain::JsonSchema>>,
     /// What AI models use here; none without a project database.
     ai_usage: Option<Arc<AiUsage>>,
@@ -746,6 +752,7 @@ impl Engine {
         }
         let headers = credential_headers(&workflows);
         let (redactor, never_store) = hiding(&self.redactor, &self.never_store, &headers);
+        self.cards.fill(&workflows, &recheck.shapes);
         let plans = self.plans_after(workflows, &recheck.rechecked, &recheck.shapes);
         let engine = Self {
             nodes: self.nodes.clone(),
@@ -777,6 +784,7 @@ impl Engine {
             warn_unsealed: Arc::clone(&self.warn_unsealed),
             queries: Arc::clone(&self.queries),
             templates: Arc::clone(&self.templates),
+            cards: Arc::clone(&self.cards),
             built_requests: Arc::clone(&self.built_requests),
             ai_usage: self.ai_usage.clone(),
         };
@@ -2739,6 +2747,11 @@ impl Engine {
         if list.is_empty() {
             return Ok(Value::Array(Vec::new()));
         }
+        if let Some(until) = &step.until {
+            return self
+                .run_step_until(wf_id, step, (list, until), scope, options, sink)
+                .await;
+        }
 
         let limit = step.concurrency.unwrap_or(1).max(1);
         let semaphore = Arc::new(Semaphore::new(limit));
@@ -2786,6 +2799,33 @@ impl Engine {
             Some(err) => Err(err),
             None => Ok(Value::Array(results)),
         }
+    }
+
+    /// A loop: one item after the other, until the condition holds after one of them. An item that
+    /// suspends the run stops here, so the next never starts before it ended.
+    async fn run_step_until(
+        &self,
+        wf_id: &str,
+        step: &Step,
+        (list, until): (Vec<Value>, &str),
+        scope: &Scope,
+        options: &CallOptions,
+        sink: &SubUndos,
+    ) -> Result<Value, BlokError> {
+        let mut results = Vec::new();
+        for (idx, item) in list.into_iter().enumerate() {
+            let mut inside = scope.child();
+            inside.set("item", item);
+            let output = self
+                .invoke_step_once(wf_id, step, Some(idx), &inside, options, sink)
+                .await?;
+            inside.set(&step.name, output.clone());
+            results.push(output);
+            if eval_condition(until, &inside, wf_id)? {
+                break;
+            }
+        }
+        Ok(Value::Array(results))
     }
 
     async fn invoke_step_once(

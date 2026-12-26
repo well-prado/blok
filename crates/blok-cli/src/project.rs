@@ -1094,7 +1094,7 @@ impl WorkflowReader {
     }
 }
 
-/// Resolves the `$ref`s in a workflow file's schemas: a route's `query` and `body`, a tool's `body` and every
+/// Resolves the `$ref`s in a workflow file's schemas: a route's `query` and `body`, a tool's `body`, its own `input` and every
 /// step's `output`.
 pub(crate) fn resolve_schema_refs(
     doc: &mut Value,
@@ -1106,6 +1106,7 @@ pub(crate) fn resolve_schema_refs(
         "/trigger/http/query",
         "/trigger/http/body",
         "/trigger/mcp/body",
+        "/input",
     ] {
         if let Some(schema) = doc.pointer_mut(part) {
             crate::contract_refs::resolve_refs(schema, path, project_dir)?;

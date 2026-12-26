@@ -81,6 +81,7 @@ fn ping_workflow() -> Workflow {
             condition: None,
             each: None,
             concurrency: None,
+            until: None,
             retries: None,
             deadline: None,
             on_error: None,

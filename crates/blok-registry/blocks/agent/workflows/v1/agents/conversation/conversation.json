@@ -1,0 +1,79 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "agents/conversation",
+  "description": "What the signed-in person and an agent said, after `?after=<seq>`. While the agent is answering and there is nothing new, the request waits for it (25 seconds at most); `waiting` lists the tools a person has not decided on.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "GET",
+      "path": "/agents/conversations/:id",
+      "auth": {
+        "mode": "required"
+      },
+      "live": {
+        "on": [
+          "agents:${request.params.id}"
+        ],
+        "as": "answer"
+      },
+      "query": {
+        "type": "object",
+        "properties": {
+          "after": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "errors": {
+        "sql_expect_failed": 404
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "found",
+      "node": "db/query@1",
+      "inputs": {
+        "query": "agents/conversation",
+        "params": {
+          "id": "${request.params.id}",
+          "owner": "${auth.subject}"
+        },
+        "expect": 1
+      }
+    },
+    {
+      "name": "said",
+      "node": "db/query@1",
+      "inputs": {
+        "query": "agents/messages",
+        "params": {
+          "id": "${request.params.id}",
+          "owner": "${auth.subject}",
+          "after": "${request.query.after}"
+        }
+      }
+    },
+    {
+      "name": "undecided",
+      "node": "db/query@1",
+      "inputs": {
+        "query": "agents/waiting",
+        "params": {
+          "id": "${request.params.id}"
+        }
+      }
+    }
+  ],
+  "result": {
+    "id": "${found.rows.0.id}",
+    "agent": "${found.rows.0.agent}",
+    "status": "${found.rows.0.status}",
+    "messages": "${said.rows}",
+    "waiting": "${undecided.rows}"
+  },
+  "response": {
+    "wait": "${said.rows.0} == null && ${found.rows.0.status} == answering"
+  }
+}

@@ -48,6 +48,7 @@ pub fn contract() -> NodeContract {
                     "output": {}
                 } },
             "errors": ["invalid_input", CODE_RUN_KEY_BUSY, CODE_CHILD_FAILED],
+            "errorInputs": { "run_key_busy": ["key"] },
             "errorMeanings": {
                 "run_key_busy": "onBusy fail: an open run holds the key.",
                 "child_failed": "The child run failed or was undone."

@@ -383,6 +383,7 @@ async fn unified_workflow_chains_native_rust_wasi_sandbox_and_grpc_with_blob_cla
 
     // 4. Compose ALL THREE runtimes in ONE workflow!
     let wf = Workflow {
+        input: None,
         schema: None,
         name: "CrossRuntimeChain".to_owned(),
         description: Some("Native Rust -> WASI 0.2 -> Remote gRPC with blob-v1".to_owned()),
@@ -402,6 +403,7 @@ async fn unified_workflow_chains_native_rust_wasi_sandbox_and_grpc_with_blob_cla
                 condition: None,
                 each: None,
                 concurrency: None,
+                until: None,
                 retries: None,
                 deadline: None,
                 on_error: None,
@@ -419,6 +421,7 @@ async fn unified_workflow_chains_native_rust_wasi_sandbox_and_grpc_with_blob_cla
                 condition: None,
                 each: None,
                 concurrency: None,
+                until: None,
                 retries: None,
                 deadline: None,
                 on_error: None,
@@ -440,6 +443,7 @@ async fn unified_workflow_chains_native_rust_wasi_sandbox_and_grpc_with_blob_cla
                 condition: None,
                 each: None,
                 concurrency: None,
+                until: None,
                 retries: None,
                 deadline: None,
                 on_error: None,
