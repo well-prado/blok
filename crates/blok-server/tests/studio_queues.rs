@@ -76,6 +76,7 @@ fn consumer() -> Workflow {
         })],
         result: None,
         response: None,
+        timeout: None,
     }
 }
 

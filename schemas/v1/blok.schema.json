@@ -67,7 +67,7 @@
     },
     "defaults": {
       "additionalProperties": false,
-      "description": "Project-wide defaults for every http workflow.",
+      "description": "Project-wide defaults for the workflows.",
       "properties": {
         "cors": {
           "description": "cors by route prefix; the longest prefix wins, and a route's own cors wins over it.",
@@ -204,6 +204,30 @@
             }
           },
           "type": "object"
+        },
+        "timeout": {
+          "anyOf": [
+            {
+              "description": "\"10m\" counts everything since the run was made, waits included; \"none\" goes without the project's default.",
+              "type": "string"
+            },
+            {
+              "additionalProperties": false,
+              "description": "The two counts, either or both.",
+              "properties": {
+                "running": {
+                  "description": "Without the time spent in wait entries or in line for the run's key (\"10m\").",
+                  "type": "string"
+                },
+                "total": {
+                  "description": "Since the run was made, waits included (\"1d\").",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            }
+          ],
+          "description": "How long a whole run of any workflow may take, unless the workflow has its own timeout (\"none\" for no limit). { \"running\": \"10m\" } leaves the waits out."
         }
       },
       "type": "object"

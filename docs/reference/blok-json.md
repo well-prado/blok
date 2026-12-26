@@ -22,7 +22,7 @@ The project's manifest at its root: its name, the BLOK release it is on, its run
 | `budgets` | map of object |  | Calls all replicas together may make with a connection, by the name steps bind it with: { "asaas": { "limit": 25000, "per": "12h" } }. A call over it is not made: the step fails with the retryable rate_limited (503 over http). |
 | `budgets.<key>.limit` | integer | yes | Calls allowed per window. |
 | `budgets.<key>.per` | string | yes | The window: 1m, 12h, at most 31d. |
-| `defaults` | object |  | Project-wide defaults for every http workflow. |
+| `defaults` | object |  | Project-wide defaults for the workflows. |
 | `defaults.cors` | array of object |  | cors by route prefix; the longest prefix wins, and a route's own cors wins over it. |
 | `defaults.cors[].expose` | array of string |  | The answer's headers a page may read (x-total), or ["*"] for all; without it, only the few a browser always shows. |
 | `defaults.cors[].headers` | array of string |  | The request headers a page may send (authorization, content-type); whatever it asks for when absent. |
@@ -42,6 +42,7 @@ The project's manifest at its root: its name, the BLOK release it is on, its run
 | `defaults.httpErrors` | map of integer |  | An error code to the http status it answers with, unless the workflow's trigger.http.errors maps it. |
 | `defaults.response` | object |  | What every http route answers with. |
 | `defaults.response.headers` | map of string |  | Header name to a ${} template. |
+| `defaults.timeout` | string or object |  | How long a whole run of any workflow may take, unless the workflow has its own timeout ("none" for no limit). { "running": "10m" } leaves the waits out. |
 | `edge` | object |  | BLOK's edge in front of this app (plan P1-7): blokctl serve listens on :443 and :80 for these domains, terminates TLS and proxies to the app's own listener on loopback; :80 redirects to https except /.well-known/acme-challenge/. Studio shows it at /__blok/api/edge. |
 | `edge.acme` | object |  | Certificates issued and renewed by an ACME CA for the hosts no file certificate covers (HTTP-01 on the http listener). |
 | `edge.acme.caRoots` | string |  | A PEM file of extra roots trusted for the CA's own HTTPS (a test CA such as Pebble). |

@@ -269,3 +269,22 @@ fn page_props() -> Value {
         &[],
     )
 }
+
+/// A run's `timeout`: one text, or the two counts.
+pub(super) fn run_timeout(description: &str) -> Value {
+    let limits = closed(
+        "The two counts, either or both.",
+        json!({
+            "total": string("Since the run was made, waits included (\"1d\")."),
+            "running": string("Without the time spent in wait entries or in line for the run's key (\"10m\").")
+        }),
+        &[],
+    );
+    json!({
+        "anyOf": [
+            string("\"10m\" counts everything since the run was made, waits included; \"none\" goes without the project's default."),
+            limits
+        ],
+        "description": description
+    })
+}

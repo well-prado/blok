@@ -633,6 +633,9 @@ pub struct Workflow {
     /// The headers and cookies an http route answers with besides its `result`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub response: Option<HttpResponse>,
+    /// How long a whole run may take; past it the run fails with `run_timeout` (BLOK-421).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<crate::run_timeout::RunTimeout>,
 }
 
 impl Workflow {

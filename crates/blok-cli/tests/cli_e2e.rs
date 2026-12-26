@@ -723,6 +723,7 @@ async fn production_s10_env_secrets_and_background_queue_workers_work_end_to_end
         })],
         result: None,
         response: None,
+        timeout: None,
     };
     let mem = Arc::new(MemoryStore::new());
     let (engine, _) = EngineBuilder::new()
@@ -766,6 +767,7 @@ async fn production_s10_env_secrets_and_background_queue_workers_work_end_to_end
         abandoned: None,
         retry_of: None,
         cancel: None,
+        waited_ms: 0,
         created_at_ms: 1,
         updated_at_ms: 1,
         lease: blok_engine::RunLease {

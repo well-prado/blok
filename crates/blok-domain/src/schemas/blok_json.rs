@@ -33,8 +33,9 @@ fn defaults() -> Value {
         "Header name to a ${} template.",
     );
     closed(
-        "Project-wide defaults for every http workflow.",
+        "Project-wide defaults for the workflows.",
         json!({
+            "timeout": super::workflow_parts::run_timeout("How long a whole run of any workflow may take, unless the workflow has its own timeout (\"none\" for no limit). { \"running\": \"10m\" } leaves the waits out."),
             "httpErrors": map_of(json!({ "type": "integer", "minimum": 100, "maximum": 599 }), "An error code to the http status it answers with, unless the workflow's trigger.http.errors maps it."),
             "response": closed("What every http route answers with.", json!({ "headers": headers }), &[]),
             "cors": { "type": "array", "items": closed("Which other sites' pages may call every route under a prefix.", cors, &["prefix", "origins"]), "description": "cors by route prefix; the longest prefix wins, and a route's own cors wins over it." },

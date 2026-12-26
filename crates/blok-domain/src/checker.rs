@@ -660,6 +660,8 @@ struct WorkflowChecker<'a> {
     mixed: BTreeSet<String>,
     /// Set while an object `result` is checked: its keys may read a skipped step.
     skip_ok: bool,
+    /// The run's `timeout`, which no step's `deadline` or wait may pass.
+    run_limits: crate::RunLimitsMs,
     /// The sign-in of the route whose body this workflow takes: it has no trigger of its own.
     given_auth: AuthMode,
     /// The route that sign-in is of.
@@ -706,6 +708,7 @@ impl<'a> WorkflowChecker<'a> {
             guards: BTreeMap::new(),
             context: Vec::new(),
             skip_ok: false,
+            run_limits: crate::RunLimitsMs::default(),
             given_auth: AuthMode::Public,
             given_by: None,
             optional: optional::Optional::default(),
@@ -729,6 +732,7 @@ impl<'a> WorkflowChecker<'a> {
             visible.insert("auth".to_owned(), Some(auth_principal_schema()));
         }
 
+        self.run_limits = self.run_limits();
         let visible = self.walk_on(&self.workflow.steps, visible, true, true, false, lookup);
 
         if let Some(result) = &self.workflow.result {
@@ -1061,6 +1065,11 @@ impl<'a> WorkflowChecker<'a> {
             spec.until.is_some(),
             spec.event.is_some(),
         ];
+        for (field, text) in [("for", &spec.duration), ("timeout", &spec.timeout)] {
+            if let Some(text) = text {
+                self.check_wait_fits(field, text);
+            }
+        }
         if kinds.iter().filter(|set| **set).count() != 1 {
             self.problems.push(
                 "\"wait\" must specify exactly one of \"for\", \"until\" or \"event\".".to_owned(),
@@ -1265,11 +1274,43 @@ impl<'a> WorkflowChecker<'a> {
     }
 
     fn check_deadline(&mut self, step: &Step, at: &str) {
-        if let Some(deadline) = &step.deadline
-            && parse_duration_ms(deadline).is_err()
-        {
+        let Some(deadline) = &step.deadline else {
+            return;
+        };
+        let Ok(due) = parse_duration_ms(deadline) else {
             self.problems.push(format!(
                 "{at}: invalid \"deadline\" duration \"{deadline}\"."
+            ));
+            return;
+        };
+        if self.run_limits.shortest().is_some_and(|most| most < due) {
+            self.problems.push(format!(
+                "{at}: its \"deadline\" ({deadline}) is longer than the workflow's \"timeout\", so it would never alert. Make the timeout longer or the deadline shorter."
+            ));
+        }
+    }
+
+    /// The workflow's `timeout`, a wrong one reported.
+    fn run_limits(&mut self) -> crate::RunLimitsMs {
+        let limits = self
+            .workflow
+            .timeout
+            .as_ref()
+            .map(crate::RunTimeout::limits);
+        limits
+            .unwrap_or(Ok(crate::RunLimitsMs::default()))
+            .unwrap_or_else(|why| {
+                self.problems.push(why);
+                crate::RunLimitsMs::default()
+            })
+    }
+
+    /// A wait as long as the whole run may take never ends well.
+    fn check_wait_fits(&mut self, field: &str, text: &str) {
+        let long = |most| parse_duration_ms(text).is_ok_and(|ms| ms >= most);
+        if self.run_limits.total.is_some_and(long) {
+            self.problems.push(format!(
+                "a \"wait\" with \"{field}\": \"{text}\" lasts as long as the workflow's \"timeout\" lets the whole run take. Make the timeout longer, or write {{ \"running\": \"..\" }} to leave the waits out of it."
             ));
         }
     }

@@ -67,6 +67,32 @@ fn problems(steps: &Value) -> Vec<String> {
     check_workflow(&wf, &lookup).problems
 }
 
+#[test]
+fn a_run_with_a_timeout_has_room_for_its_waits_and_deadlines() {
+    let found = |timeout: Value, steps: Value| {
+        let wf = json!({ "name": "limits", "timeout": timeout, "steps": steps, "result": {} });
+        check_workflow(&serde_json::from_value(wf).unwrap(), &lookup).problems
+    };
+    let wait = || json!([{ "name": "paid", "wait": { "event": "paid", "timeout": "1h" } }]);
+    let late = || json!([{ "name": "g", "node": "t/give@1", "inputs": {}, "deadline": "20m" }]);
+    assert_eq!(found(json!("2h"), wait()), Vec::<String>::new());
+    assert_eq!(
+        found(json!({ "running": "10m" }), wait()),
+        Vec::<String>::new()
+    );
+    assert_eq!(found(json!("30m"), late()), Vec::<String>::new());
+    let told = |problems: Vec<String>, says: &str| {
+        assert!(
+            problems.len() == 1 && problems[0].contains(says),
+            "{problems:?}"
+        );
+    };
+    told(found(json!("1h"), wait()), "the whole run take");
+    told(found(json!("10m"), late()), "deadline");
+    told(found(json!({ "running": "10m" }), late()), "deadline");
+    told(found(json!("soon"), json!([give()])), "invalid \"timeout\"");
+}
+
 fn give() -> Value {
     json!({ "name": "g", "node": "t/give@1", "inputs": {} })
 }

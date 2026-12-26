@@ -43,7 +43,7 @@ be found exactly, at no cost to a node's author, by walking the IR.
      part a route whose `idempotency` is `required` counts as one that moves money whatever its
      nodes' effects, and so does a number that takes null, required or not; one with a `default`
      does not (BLOK-347).
-   - **`wait-forever`**: a `wait` for an event with no `timeout`: that path may never end.
+   - **`wait-forever`**: a `wait` for an event with no `timeout`, in a workflow whose own `timeout` does not count its waits: that path may never end.
    - **`blocked-stream`** (BLOK-251): a `stream` trigger with no `maxAttempts`: a record that always
      fails holds every record after it in its partition.
    - **`unreachable`**: entries after a `fail` with no `if`.

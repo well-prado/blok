@@ -105,6 +105,7 @@ impl Engine {
             }),
             abandoned: None,
             cancel: None,
+            waited_ms: 0,
             created_at_ms: now,
             updated_at_ms: now,
             lease: if hold {

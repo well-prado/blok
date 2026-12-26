@@ -30,6 +30,7 @@ pub mod property;
 pub mod property_balance;
 pub mod property_gen;
 pub mod response;
+mod run_timeout;
 pub mod runtime;
 pub mod schema;
 pub mod schema_format;
@@ -61,8 +62,8 @@ pub use cron::{
     previous_run,
 };
 pub use error::{
-    BlokError, CODE_LEASE_LOST, CODE_RUN_CANCELLED, CODE_WORKFLOW_SUSPENDED, ErrorCategory,
-    ErrorSeverity,
+    BlokError, CODE_LEASE_LOST, CODE_RUN_CANCELLED, CODE_RUN_TIMEOUT, CODE_WORKFLOW_SUSPENDED,
+    ErrorCategory, ErrorSeverity,
 };
 pub use expr::{
     Condition, ConditionExpr, ConditionOp, ConditionRhs, Lookup, Scope, TemplatePart,
@@ -103,6 +104,7 @@ pub use property::{
 pub use property_balance::{Balance, balance};
 pub use property_gen::{Rng, generate, shrink};
 pub use response::{Cookie, HttpResponse, PageProps, SameSite};
+pub use run_timeout::{RunLimits, RunLimitsMs, RunTimeout};
 pub use runtime::{
     BinaryCheckOutcome, EnabledRuntimeConfig, HostBinaryRequirement, HostOs, InstallHints,
     ProjectReadinessReport, ProjectRuntimeConfig, RUNTIME_BUN, RUNTIME_CSHARP, RUNTIME_DART,

@@ -58,6 +58,20 @@ pub(crate) async fn cancel_run(
     Ok(reached)
 }
 
+/// Asks the unfinished runs started under a run, at any depth, to stop, and not the run (BLOK-421).
+pub(crate) async fn cancel_children(
+    store: &SqlStore,
+    run_id: &str,
+    cancel: &RunCancel,
+) -> Result<(), BlokError> {
+    let which = format!("run_id <> $7 AND {TREE}");
+    let reached = ask(&mut *store.conn().await?, &which, run_id, cancel).await?;
+    if reached.iter().any(|run| run.status == RunStatus::Unwinding) {
+        store.announce(RUNS);
+    }
+    Ok(())
+}
+
 pub(crate) async fn cancel_asked(store: &SqlStore, fence: &Fence) -> Result<bool, BlokError> {
     stopping(&mut *store.conn().await?, &fence.run_id).await
 }

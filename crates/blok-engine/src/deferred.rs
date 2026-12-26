@@ -294,6 +294,14 @@ impl RunJournal for DeferredJournal {
         self.inner.cancel_run(target, cancel, once).await
     }
 
+    async fn cancel_children(
+        &self,
+        run_id: &str,
+        cancel: &crate::ports::RunCancel,
+    ) -> Result<(), BlokError> {
+        self.inner.cancel_children(run_id, cancel).await
+    }
+
     async fn cancel_asked(&self, fence: &Fence) -> Result<bool, BlokError> {
         self.inner.cancel_asked(fence).await
     }
@@ -751,6 +759,7 @@ mod tests {
             })],
             result: None,
             response: None,
+            timeout: None,
         };
         let (engine, _) = crate::EngineBuilder::new()
             .node(Arc::new(slow))

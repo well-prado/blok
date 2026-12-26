@@ -36,6 +36,7 @@ fn queued(id: &str, key: &str) -> RunRecord {
         abandoned: None,
         retry_of: None,
         cancel: None,
+        waited_ms: 0,
     }
 }
 

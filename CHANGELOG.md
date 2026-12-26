@@ -27,6 +27,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   with an error) and `blokctl rerun <run id>` make a new run linked to the first, on the workflow of now or the original one. The answer names the
   steps that act again, and a secret the first run no longer keeps is asked for, never sent as `[REDACTED]`. See the guide
   [Running a run again](docs/guides/running-again.md). Host migration 27.
+- **A whole run can have a time limit (BLOK-421).** A workflow's `"timeout": "10m"` counts everything since the run was made, and
+  `{ "running": "10m" }` leaves its waits out. Past it the run starts no more steps, undoes the finished ones, stops the runs it started and fails with
+  `run_timeout` (504 on a route), after a crash too. blok.json `defaults.timeout` sets it for every workflow that says nothing, and `"none"` goes without.
+  See the guide [Time limits](docs/guides/time-limits.md). Host migration 31.
 - **A workflow can wait for a person (BLOK-420).** The new block `@blok/approvals` is one step, `workflows/approvals/ask@1`: it asks named people to
   approve, to write or to fill a form, by e-mail link or in the app, for as long as you say. It can remind them, and when time runs out it expires, refuses, approves
   or asks somebody else. Only the people named can answer, two clicks are one answer, and the trail exports as CSV. See the guide

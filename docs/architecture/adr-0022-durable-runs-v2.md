@@ -340,6 +340,20 @@ time ran out is written in the journal under `<wait>:timed-out` before the run g
 for that event takes it. `event` and `timeout` are templates: `@blok/approvals` waits for `approval:<id>`, so two questions in one run never take each
 other's answer. The block keeps its own row as the truth: the signal only wakes the run, and of an answer and the end of the time, the first `UPDATE` of an open row wins.
 
+*A run has a time limit (BLOK-421, 2026-12-26):* each step and each wait could have a limit, the whole run could not. `timeout` on a workflow counts from
+`created_at_ms`, so a crash, a retry or another replica never starts it again.
+
+- **Two counts.** `total` is the clock on the wall, the time in line for a key included. `running` leaves out waits and the line: the journal adds what the run spent
+  there to `waited_ms` (host migration 31) when it goes on, in the statement that claims it.
+- **Nothing is cut in half.** A step under way goes on to its end, as when a run is stopped, and the next one never starts. If the last step ends late the
+  run is complete: its work is done, and undoing it would be worse than being late.
+- **It ends like a stop, but it is a failure:** no `onError` and no `catch`, the undos run, and the runs it started are cancelled. The status is a failure's, with the
+  code `run_timeout`, since a limit that passes is something to look at.
+- **A waiting run is woken for its limit:** its wakeup is the earlier of the wait's own end and the run's.
+- **A workflow called as a step runs in its caller's time.** Its own `timeout` counts only when it is a run of its own.
+- `resume` of a run that timed out times out again, since its age is the same. `rerun` makes a new run with a new clock.
+- The conformance suite (`conformance/timeout.rs`) runs on memory, SQLite and Postgres.
+
 ## Not decided here
 
 - Whether `blok_run_events` replaces `blok_trace_spans` for Studio's timeline, or only feeds it.

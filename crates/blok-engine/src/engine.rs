@@ -2,6 +2,7 @@
 
 mod cancel;
 mod rerun;
+mod timeout;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::pin::Pin;
@@ -54,6 +55,8 @@ use crate::trace_context::{TraceContext, current_segment, in_segment, incoming_t
 use crate::tx::{COMMITTED, OneCommit, TxBlock, TxSqlLayer, TxStepLayer};
 
 pub(crate) use cancel::{first_run, stopped};
+use timeout::in_time;
+pub use timeout::{RunAge, RunEnds};
 
 /// Builder enforcing explicit dependency injection (DIP — zero singletons, zero `std::env`).
 pub struct EngineBuilder {
@@ -1099,7 +1102,13 @@ impl Engine {
             .await?;
         let fence = self.fence_of(run_id, &lease)?;
         // The lease start_run returned: its attempt counts this resume.
-        self.run_held(RunRecord { lease, ..record }, fence).await
+        let waited_ms = timeout::waited_until(&record, now);
+        let held = RunRecord {
+            waited_ms,
+            lease,
+            ..record
+        };
+        self.run_held(held, fence).await
     }
 
     /// Replays a run this engine holds, first passing the wait it was suspended at.
@@ -1148,6 +1157,7 @@ impl Engine {
         // A claimed `unwinding` run fails at its first step not done, with its first error.
         let unwinding = cancel::unwinding_error(&record);
         let answers_again = record.run_key.is_some() && !record.holds_business_key();
+        let age = Some(Box::new(RunAge::of(&record)));
         let opts = CallOptions {
             run_id: Some(record.run_id),
             auth: record.auth,
@@ -1156,6 +1166,7 @@ impl Engine {
             answers_again,
             parent_run: record.parent_run_id,
             unwinding,
+            age,
             attempt: u32::try_from(record.lease.attempt).unwrap_or(u32::MAX),
             ..CallOptions::default()
         };
@@ -1393,6 +1404,7 @@ impl Engine {
         given: &Value,
         mut options: CallOptions,
     ) -> Result<Value, BlokError> {
+        options.ends = timeout::ends(wf, &options, self.clock.now_ms());
         if self.commits_once(&options) {
             let ran = self.run_one_commit(wf, given, &mut options).await;
             if let Some(outcome) = ran {
@@ -1402,6 +1414,10 @@ impl Engine {
         let scope = self.workflow_scope(wf, given, &options)?;
         if let Some(output) = self.record_run_start(wf, given, &mut options).await? {
             return Ok(output);
+        }
+        if options.age.is_some() {
+            // The journal may know the run from before: a queue job delivered again.
+            options.ends = timeout::ends(wf, &options, self.clock.now_ms());
         }
         options.cancel_seen = Some(cancel::flag(&options));
         // Effect-free steps of this run ride its next durable write (`deferred.rs`).
@@ -1727,13 +1743,17 @@ impl Engine {
         if err.stops_run() {
             return self.still_running(options, err);
         }
+        let err = match Box::pin(self.out_of_time(options, err)).await {
+            Ok(err) => err,
+            Err(stored) => return self.still_running(options, stored),
+        };
         match self.retry_later(options, &err).await {
             Ok(false) => {}
             Ok(true) => return self.still_running(options, err),
             Err(stored) => return self.still_running(options, stored),
         }
-        if err.cancels_run()
-            && let Err(stored) = self.stop_children(options, &mut undos).await
+        if (err.cancels_run() || err.times_run_out())
+            && let Err(stored) = self.stop_children(options, &err, &mut undos).await
         {
             return self.still_running(options, stored);
         }
@@ -1810,6 +1830,7 @@ impl Engine {
         let key = detail("stepKey").and_then(|v| v.as_str().map(ToOwned::to_owned));
         let at = detail("wakeupAtMs").and_then(|v| v.as_u64());
         let (key, now) = (key.as_deref().unwrap_or_default(), self.clock.now_ms());
+        let at = timeout::wake_at(options, at);
         journal
             .schedule_wakeup(fence, key, at, now, &suspended_events(err))
             .await
@@ -1943,6 +1964,7 @@ impl Engine {
                 abandoned: None,
                 retry_of: None,
                 cancel: None,
+                waited_ms: 0,
                 created_at_ms: now,
                 updated_at_ms: now,
                 // The caller holds the run: if it dies, a worker claims the run once this expires.
@@ -1960,7 +1982,7 @@ impl Engine {
         options.attempt = u32::try_from(lease.attempt).unwrap_or(u32::MAX);
         options.answers_again |= options.run_key.is_some() && options.caller_retries.is_none();
         if let Some(fence) = options.fence.clone() {
-            self.resume_unwinding(journal, &fence, options).await?;
+            self.read_again(journal, &fence, options).await?;
         }
         self.answer_before(journal, options).await
     }
@@ -2192,22 +2214,19 @@ impl Engine {
                 let msg = "An \"event\" wait needs a durable run: a journal and a run id.";
                 return Err(BlokError::invalid_input(msg, wf_id));
             }
-            if let (Some(ms), _) = resolve_wait_target(wait, scope, wf_id, now)?
-                && ms > 0
-            {
-                tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
-            }
-            return Ok(());
+            let ms = resolve_wait_target(wait, scope, wf_id, now)?.0;
+            return self.sleep_in_run(options, ms.unwrap_or_default()).await;
         };
         let target = self
             .wait_target(wf_id, wait_key, wait, scope, fence, now)
             .await?;
         let suspend = |event| {
             // A run that only undoes never waits again: a wait not over yet is where it stops.
-            Err(match options.unwinding.as_deref() {
-                Some(error) => unwound_error(error),
-                None => suspension(&fence.run_id, wait_key, target, wf_id, event),
-            })
+            if let Some(error) = options.unwinding.as_deref() {
+                return Err(unwound_error(error));
+            }
+            in_time(options, now)?;
+            Err(suspension(&fence.run_id, wait_key, target, wf_id, event))
         };
         let over = target.is_some_and(|at| at <= now);
         let Some(event) = &wait.wait.event else {
@@ -2382,7 +2401,8 @@ impl Engine {
         options: &CallOptions,
     ) -> Result<(), BlokError> {
         let err = out_of_step_retries(step, options, err);
-        if err.stops_run() || err.cancels_run() || self.will_retry(options, &err).await? {
+        let run_ends = err.stops_run() || err.cancels_run() || err.times_run_out();
+        if run_ends || self.will_retry(options, &err).await? {
             return Err(err);
         }
         let error = error_as_scope_value(&err);
@@ -2669,16 +2689,14 @@ impl Engine {
         } else {
             parent_options.step_key_prefix.clone()
         };
-        let idempotency_key = parent_options.idempotency_key.as_ref();
-        let idempotency_key =
-            idempotency_key.map(|k| each_idx.map_or_else(|| k.clone(), |i| format!("{k}[{i}]")));
+        let of_item = |k: &String| each_idx.map_or_else(|| k.clone(), |i| format!("{k}[{i}]"));
 
         let child_opts = CallOptions {
             parent: Some(wf_id.to_owned()),
             key: Some(step_key),
             run_id: parent_options.run_id.clone(),
             step_key_prefix,
-            idempotency_key,
+            idempotency_key: parent_options.idempotency_key.as_ref().map(of_item),
             runtime_kind: parent_options.runtime_kind.clone(),
             connect: step.connect.clone(),
             sealed: crate::sealed::render(step, scope, wf_id)?,
@@ -2688,8 +2706,6 @@ impl Engine {
             caller_retries: parent_options.caller_retries,
             transaction: parent_options.transaction.clone(),
             attempt: parent_options.attempt,
-            // Each step counts its own starts, in the journal layer.
-            step_starts: 0,
             output: step.output.clone(),
             within: parent_options.within.clone(),
             sub_undos: is_subworkflow.then(|| sink.clone()),
@@ -2697,10 +2713,12 @@ impl Engine {
             now_ms: parent_options.now_ms,
             unwinding: parent_options.unwinding.clone(),
             cancel_seen: parent_options.cancel_seen.clone(),
+            ends: parent_options.ends.clone(),
             one_commit: parent_options.one_commit.clone(),
             stream: Self::step_stream(wf_id, step, scope, parent_options)?,
             ..CallOptions::default()
         };
+        self.plain_in_time(parent_options)?;
         let output = self
             .call_with_options(&step.node, payload, child_opts)
             .await?;
@@ -2764,6 +2782,7 @@ impl Engine {
             // Undo steps run for real, also when a claim resumes an unwinding.
             undo_opts.unwinding = None;
             undo_opts.cancel_seen = None;
+            undo_opts.ends = None;
             let mut ignored = Vec::new();
             let undone = self
                 .run_entries(wf_id, &record.steps, &mut inside, &mut ignored, &undo_opts)

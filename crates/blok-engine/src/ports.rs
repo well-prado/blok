@@ -204,10 +204,18 @@ pub struct RunRecord {
     /// is not `cancelled` yet is still stopping, or ended by itself first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancel: Option<RunCancel>,
+    /// How long it was suspended by its waits, or in line for its key (BLOK-421).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub waited_ms: u64,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
     #[serde(flatten)]
     pub lease: RunLease,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference
+const fn is_zero(ms: &u64) -> bool {
+    *ms == 0
 }
 
 impl RunRecord {
@@ -788,6 +796,11 @@ pub trait RunJournal: Send + Sync {
         _once: bool,
     ) -> Result<Vec<CancelledRun>, BlokError> {
         Err(target.not_cancellable())
+    }
+    /// Asks the runs a run started, at any depth, to stop as `cancel_run` does, and not the run
+    /// itself: it went past its `timeout` (BLOK-421).
+    async fn cancel_children(&self, _run_id: &str, _cancel: &RunCancel) -> Result<(), BlokError> {
+        Ok(())
     }
     /// Whether the run `fence` holds was asked to stop.
     async fn cancel_asked(&self, _fence: &Fence) -> Result<bool, BlokError> {

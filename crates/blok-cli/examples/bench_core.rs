@@ -156,6 +156,7 @@ async fn main() {
         ],
         result: None,
         response: None,
+        timeout: None,
     };
 
     let (engine, _) = EngineBuilder::new()
