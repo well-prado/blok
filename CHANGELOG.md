@@ -11,6 +11,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Changed
+
+- **`blokctl cloud deploy` refuses an app on a newer BLOK than the image it would run on (BLOK-400).** Before anything is sent, it names both
+  versions and says to update `blokctl`. Such an app used to build and then not start.
+
 ## [3.0.0-beta.39] — 2026-12-26
 
 A deploy from the terminal can go to a team, and `blokctl check` stops asking apps to fix our own blocks.
