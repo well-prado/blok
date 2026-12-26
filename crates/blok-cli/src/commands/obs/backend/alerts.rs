@@ -13,7 +13,7 @@ use blok_alerting::{
     WorkflowNotifier, load_rules, rule_errors_to_blok,
 };
 use blok_domain::{BlokError, ErrorCategory};
-use blok_engine::{ConcurrencyLeaseStore, RunJournal, RunLease, RunRecord, RunStatus};
+use blok_engine::{ConcurrencyLeaseStore, RunJournal, RunLease, RunRecord, RunStatus, rest};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
@@ -119,10 +119,18 @@ impl AlertLoop {
             return Ok(TickReport::default());
         }
         let now = u64::try_from(at_ms).unwrap_or(0);
-        let leads = self
-            .leases
-            .acquire("alerting", "evaluator", 1, &self.owner, LEASE_MS, now)
-            .await?;
+        // A process that rests is alone on its database: nobody takes the lease it lets run out.
+        let leads = rest().is_resting() && self.manager.is_some()
+            || rest()
+                .looking(self.leases.acquire(
+                    "alerting",
+                    "evaluator",
+                    1,
+                    &self.owner,
+                    LEASE_MS,
+                    now,
+                ))
+                .await?;
         if !leads {
             self.manager = None;
             return Ok(TickReport::default());

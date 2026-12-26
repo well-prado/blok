@@ -21,6 +21,7 @@ pub mod ports;
 pub mod queries;
 pub mod redact;
 mod response;
+pub mod rest;
 mod revocation;
 mod run_trace;
 pub mod runtime;
@@ -84,6 +85,7 @@ pub use redact::{
     DEFAULT_REDACT_KEYS, REDACTED, Redactor, input_lost_secrets, is_sensitive_header,
     redact_run_input,
 };
+pub use rest::{Rest, rest};
 pub use revocation::{REVOKED_CHANNEL, revoked_id_key, revoked_token_key};
 pub use runtime::{FakeBinaryProbe, HostBinaryProbe, RuntimeManager, RuntimePlugin};
 pub use telling::{LogLevel, Measure, MeasureKind, NodeLine, NodeOrigin};

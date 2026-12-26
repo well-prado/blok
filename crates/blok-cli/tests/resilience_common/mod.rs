@@ -112,6 +112,16 @@ impl Pg {
         assert!(self.pg_ctl(&["stop", "-m", mode]), "pg_ctl stop failed");
     }
 
+    /// Adds `lines` to the server's configuration and restarts it.
+    pub fn configure(&self, lines: &str) {
+        use std::io::Write as _;
+        let conf = self.dir.join("data/postgresql.conf");
+        let mut conf = std::fs::OpenOptions::new().append(true).open(conf).unwrap();
+        writeln!(conf, "{lines}").unwrap();
+        self.stop("fast");
+        self.start();
+    }
+
     pub fn log(&self) -> String {
         std::fs::read_to_string(self.dir.join("server.log")).unwrap_or_default()
     }

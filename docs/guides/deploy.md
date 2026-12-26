@@ -21,6 +21,7 @@ hosted option, takes the same app with `blokctl cloud deploy`.
 |---|---|
 | `DATABASE_URL=postgres://...` (or `--db`) | The project database. SQLite is for development: replicas cannot share it. |
 | `BLOK_DB_LISTEN_URL` | Only when `DATABASE_URL` is a pooler in transaction mode (pgbouncer, port 6543 at Supabase): the server's own address, where each replica keeps up to three `LISTEN` connections to hear the others. On Neon `serve` finds it by itself. Without it, `serve` warns at boot. |
+| `BLOK_DB_REST` | Optional: the longest an idle app leaves Postgres alone (`1h` by default, `off` for never). See [below](#a-database-that-sleeps-when-nobody-uses-it). |
 | `BLOK_JWT_SECRET` (or `BLOK_JWT_JWKS_URL`) | Verifies tokens on routes with `auth`; `serve` refuses to boot without it when a route needs it. |
 | `PORT` | The port to listen on (8080 by default). |
 | Connections | Each node's secrets (`mail`, `storage`, a PSP), as on your machine; never baked into the image. |
@@ -32,6 +33,19 @@ stops taking requests and finishes the ones in flight. Behind a load balancer (K
 Container Apps) it answers 503 at `/ready` and still takes requests for 5 s first, because the
 balancer needs some seconds to stop sending them to a replica it removes. `BLOK_STOP_DELAY_SECONDS`
 sets that time, on any platform (0: none); keep it well under the platform's grace period.
+
+## A database that sleeps when nobody uses it
+
+Neon suspends a database after five minutes without a query and bills only the time it runs. An app
+that runs as one `serve --workers` process lets it: 30 s after the last use, with nothing under way, it stops
+asking. A request, a timer or a cron wakes the database, and queued jobs run at once as always.
+
+The app looks for work at least every `BLOK_DB_REST` (1 hour). It needs that only for what something
+else wrote while the database slept, like a row from `psql` or `blokctl rerun`; set `6h` or more to pay less.
+
+These keep the database awake: more than one replica, a `serve` apart from its `--workers`, a `channel` trigger, a
+stream with a `source`, a cron every few minutes, and `observability.metrics` read by a scrape. During a rest `/ready` answers without asking
+the database. Why it works this way: [ADR 0075](../architecture/adr-0075-a-database-that-may-sleep.md).
 
 ## Example: generate every target and run the production server
 

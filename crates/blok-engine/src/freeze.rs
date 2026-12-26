@@ -163,6 +163,7 @@ impl Freeze {
             phase.frozen = false;
             phase.thaws += 1;
         });
+        crate::rest().wake();
         crate::wakeups().wake("");
     }
 
@@ -206,6 +207,11 @@ impl Freeze {
     /// Connections that stay open for good and are open now.
     pub fn open_connections(&self) -> usize {
         self.held().connections
+    }
+
+    /// Whether requests, runs or jobs are under way.
+    pub fn is_busy(&self) -> bool {
+        self.held().work > 0
     }
 
     /// Prepares a freeze when at most `own` pieces of work are under way (the caller's request);

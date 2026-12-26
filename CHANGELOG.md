@@ -11,6 +11,13 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Changed
+
+- **An idle app lets its Postgres sleep (BLOK-480).** One `serve --workers` with nothing to do stops asking the database after 30 s, so Neon suspends it
+  and stops billing. A request wakes everything at once, timers and crons stay on time, and two replicas or more keep asking as before. Work written by
+  something else while the database slept (`psql`, `blokctl rerun`) waits for the next request or at most `BLOK_DB_REST` (1 hour; `off` turns
+  the rest off). See [ADR 0075](docs/architecture/adr-0075-a-database-that-may-sleep.md).
+
 ## [3.0.0-beta.41] — 2026-12-26
 
 Runs that can be stopped, run again, limited in time and answered by a person; accounts BLOK keeps signed in; and a Studio API that shows a run step by step.

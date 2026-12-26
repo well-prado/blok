@@ -17,7 +17,7 @@ use blok_domain::{
 };
 use blok_engine::{
     Clock, ConcurrencyLeaseStore, DispatchItem, DispatchStore, Engine, HostBinaryProbe, RunJournal,
-    RuntimeManager, SqlGateway, StudioMetadataStore, TraceStore, Work, freeze,
+    RuntimeManager, SqlGateway, StudioMetadataStore, TraceStore, Work, freeze, rest,
 };
 use blok_http::{Authenticator, HttpRequest};
 use blok_server::{BlokServer, BlokServerBuilder, Readiness, RealtimeHub, ServerConfig};
@@ -621,14 +621,12 @@ pub async fn cmd_serve(
     app.router = Observability::mount(app.router, readiness.clone());
     app.alerting = parts.alerting();
     let crons = served_crons(opts, &app.loaded.borrow().workflows);
+    let _rest = rest_task(&parts, opts, &app.loaded, crons.clone()).await?;
     app.router = super::frozen::mount(app.router, &parts.stores.sql, &trace, crons);
     let draining = drain_on_signal(readiness);
     let wake = spawn_wake_hints(&parts.stores.sql, opts.memory, draining)?;
     let _listen = connection_tasks(&parts, &project, opts, connections.as_ref());
-    let retention = (opts.enable_workers && !opts.memory).then(|| {
-        eprintln!("blok: {}", retention::describe(retention_ages));
-        parts.stores.sql.spawn_retention(retention_ages)
-    });
+    let retention = retention_task(&parts, opts, retention_ages);
     if ssr.is_some() {
         super::client::wait_ssr(&project_dir.join("public")).await;
     }
@@ -645,7 +643,7 @@ pub async fn cmd_serve(
         app,
     )
     .await;
-    if let Some(Some(task)) = retention {
+    if let Some(task) = retention {
         task.abort();
     }
     finish_edge(edge, out.is_ok()).await;
@@ -660,6 +658,32 @@ pub async fn cmd_serve(
         reporter.report_idle(&store).await;
     }
     out
+}
+
+/// Deletes what the project no longer keeps, beside the workers.
+fn retention_task(
+    parts: &ServerParts,
+    opts: &ServeOptions,
+    ages: blok_store_sql::RetentionAges,
+) -> Option<tokio::task::JoinHandle<()>> {
+    if !opts.enable_workers || opts.memory {
+        return None;
+    }
+    eprintln!("blok: {}", retention::describe(ages));
+    parts.stores.sql.spawn_retention(ages)
+}
+
+/// Leaves a Postgres nobody uses alone, until work comes or falls due.
+async fn rest_task(
+    parts: &ServerParts,
+    opts: &ServeOptions,
+    loaded: &watch::Receiver<Loaded>,
+    crons: Vec<CronJob>,
+) -> Result<Option<super::db_rest::RestTask>, BlokError> {
+    let workflows = loaded.borrow().workflows.clone();
+    let listens = parts.stores.listen_dsn.is_some();
+    let sql = &parts.stores.sql;
+    super::db_rest::start(sql, listens, &workflows, opts.enable_workers, crons).await
 }
 
 /// The server parts of `serve`, and the edge in front of it when `blok.json` has `"edge"`
@@ -930,8 +954,12 @@ fn spawn_queue(
                 more = slot.fill(limit, &mut running).await;
             }
             slot.backlog.store(more, Ordering::Relaxed);
+            let polls = async {
+                tokio::time::sleep_until(next_poll).await;
+                rest().over().await;
+            };
             tokio::select! {
-                () = tokio::time::sleep_until(next_poll) => {
+                () = polls => {
                     more = true;
                     next_poll = tokio::time::Instant::now() + period;
                 },
@@ -962,7 +990,7 @@ impl QueueSlot {
     /// whether a job of its went back to the queue); whether claiming again now may find more.
     async fn fill(&self, limit: usize, running: &mut tokio::task::JoinSet<bool>) -> bool {
         let work = freeze().background().await;
-        let claim = self.worker.claim_many(limit - running.len());
+        let claim = rest().looking(self.worker.claim_many(limit - running.len()));
         let Some(claimed) = freeze().unless_lost(claim).await else {
             return true;
         };
@@ -1025,12 +1053,12 @@ fn spawn_run_claimer(
         loop {
             let free = u32::try_from(max_runs.saturating_sub(running.len())).unwrap_or(u32::MAX);
             let work = freeze().background().await;
-            let scan = claim_and_scan(&engine, free, &mut running);
+            let scan = rest().looking(claim_and_scan(&engine, free, &mut running));
             // Given up after a thaw: the next round starts on connections of its own.
             let _ = freeze().unless_lost(scan).await;
             drop(work);
             tokio::select! {
-                () = tokio::time::sleep(period) => {},
+                () = rest().pause(period) => {},
                 Some(_) = running.join_next(), if !running.is_empty() => {},
                 Ok(()) = wake.changed() => {},
                 _ = shutdown.changed() => break,
