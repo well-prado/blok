@@ -117,6 +117,7 @@ impl Known {
                 next_at_ms: None,
             },
             facts: self.facts(),
+            waited_ms: 0,
         }
     }
 

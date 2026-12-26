@@ -108,6 +108,8 @@ pub const CODE_LEASE_LOST: &str = "lease_lost";
 const RUN_NODE: &str = "engine";
 /// A run that a person or another run stopped (BLOK-416): the error its next step fails with.
 pub const CODE_RUN_CANCELLED: &str = "run_cancelled";
+/// A run past its workflow's `timeout` (BLOK-421): the error its next step fails with.
+pub const CODE_RUN_TIMEOUT: &str = "run_timeout";
 /// A request whose worker process died, hung or broke the protocol under it (ADR 0019). Retryable:
 /// a fresh worker takes the next attempt.
 pub const CODE_WORKER_LOST: &str = "worker_lost";
@@ -337,6 +339,27 @@ impl BlokError {
             ErrorCategory::Conflict,
         )
         .with_retryable(false)
+    }
+
+    /// The run went past its workflow's `timeout` (BLOK-421): it starts no more steps, undoes the
+    /// finished ones and fails. `after` names the error it would have tried again after.
+    pub fn run_timeout(run: Option<&str>, after: Option<&Self>) -> Self {
+        let run = run.map_or_else(|| "The run".to_owned(), |id| format!("Run \"{id}\""));
+        let last = after.map_or_else(String::new, |err| {
+            format!(" It had failed with \"{}\": {}", err.code, err.message)
+        });
+        Self::new(
+            CODE_RUN_TIMEOUT,
+            format!("{run} took longer than its workflow's \"timeout\".{last}"),
+            RUN_NODE,
+            ErrorCategory::Timeout,
+        )
+        .with_retryable(false)
+    }
+
+    /// Whether the run itself ran out of time, not a node or a `fail` that names its error so.
+    pub fn times_run_out(&self) -> bool {
+        self.code == CODE_RUN_TIMEOUT && self.node == RUN_NODE
     }
 
     /// Whether the run itself was stopped, not a node or a `fail` that names its error the same.

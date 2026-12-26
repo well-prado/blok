@@ -51,7 +51,15 @@ export interface Flow<Body> {
   fail(code: string): never;
 }
 export declare function workflow<Body = any>(
-  options: { id?: string; name?: string; trigger?: Trigger; tags?: Record<string, string> },
+  options: {
+    id?: string;
+    name?: string;
+    /** How long a whole run may take: "10m", or { running: "10m" } to leave its waits out. */
+    timeout?: string | { total?: string; running?: string };
+    trigger?: Trigger;
+    /** What a run is about: { order: "${request.body.order}" }. */
+    tags?: Record<string, string>;
+  },
   run: (flow: Flow<Body>) => Promise<unknown>,
 ): unknown;
 export declare const http: {

@@ -362,6 +362,13 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
         statements: ACCOUNTS,
         postgres: ACCOUNTS_POSTGRES,
     },
+    // BLOK-421: how long a run was suspended by its waits, or in line for its key.
+    Migration {
+        version: 31,
+        name: "run_waited",
+        statements: &["ALTER TABLE blok_runs ADD COLUMN waited_ms BIGINT NOT NULL DEFAULT 0"],
+        postgres: &[],
+    },
     Migration {
         version: 32,
         name: "run_search",

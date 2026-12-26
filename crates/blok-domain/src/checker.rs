@@ -660,6 +660,8 @@ struct WorkflowChecker<'a> {
     mixed: BTreeSet<String>,
     /// Set while an object `result` is checked: its keys may read a skipped step.
     skip_ok: bool,
+    /// The run's `timeout`, which no step's `deadline` or wait may pass.
+    run_limits: crate::RunLimitsMs,
     /// The sign-in of the route whose body this workflow takes: it has no trigger of its own.
     given_auth: AuthMode,
     /// The route that sign-in is of.
@@ -706,6 +708,7 @@ impl<'a> WorkflowChecker<'a> {
             guards: BTreeMap::new(),
             context: Vec::new(),
             skip_ok: false,
+            run_limits: crate::RunLimitsMs::default(),
             given_auth: AuthMode::Public,
             given_by: None,
             optional: optional::Optional::default(),
@@ -730,7 +733,8 @@ impl<'a> WorkflowChecker<'a> {
             visible.insert("auth".to_owned(), Some(auth_principal_schema()));
         }
 
-        let visible = self.walk(&self.workflow.steps, visible, true, true, false, lookup);
+        self.run_limits = self.run_limits();
+        let visible = self.walk_on(&self.workflow.steps, visible, true, true, false, lookup);
 
         if let Some(result) = &self.workflow.result {
             self.skip_ok = result.is_object();
@@ -745,6 +749,7 @@ impl<'a> WorkflowChecker<'a> {
             );
         }
         self.check_response(&visible);
+        self.context.clear();
 
         self.check_http_trigger();
         self.check_non_http_triggers();
@@ -942,7 +947,26 @@ impl<'a> WorkflowChecker<'a> {
         }
     }
 
+    /// Walks a list of its own (a branch, an `onError`, an `undo`): what its `fail` entries rule
+    /// out holds only inside it.
     fn walk<F: Fn(&str) -> Option<NodeShape>>(
+        &mut self,
+        entries: &[Entry],
+        visible: Visible,
+        certain: bool,
+        counts: bool,
+        in_tx: bool,
+        lookup: &F,
+    ) -> Visible {
+        let depth = self.context.len();
+        let end = self.walk_on(entries, visible, certain, counts, in_tx, lookup);
+        self.context.truncate(depth);
+        end
+    }
+
+    /// Walks entries the run goes on from: past a `fail` with an `if`, that `if` did not hold, so
+    /// `{ "fail": "gone", "if": "${a.b} == null" }` proves `${a.b}` is there (BLOK-466).
+    fn walk_on<F: Fn(&str) -> Option<NodeShape>>(
         &mut self,
         entries: &[Entry],
         mut visible: Visible,
@@ -976,30 +1000,9 @@ impl<'a> WorkflowChecker<'a> {
                     visible.remove("prev");
                 }
                 Entry::Transaction(tx) => {
-                    visible = self.walk(&tx.steps, visible, certain, counts, true, lookup);
+                    visible = self.walk_on(&tx.steps, visible, certain, counts, true, lookup);
                 }
-                Entry::Fail(fail) => {
-                    let at = format!("fail \"{}\"", fail.fail);
-                    if let Some(cond) = &fail.condition {
-                        self.check_if(cond, &visible, &at);
-                    }
-                    let depth = self.context.len();
-                    self.assume(fail.condition.as_deref());
-                    if let Some(msg) = &fail.message {
-                        self.check_value(
-                            &Value::String(msg.clone()),
-                            Some(&JsonSchema::kind("string")),
-                            &visible,
-                            &format!("{at}, message"),
-                            LOOSE,
-                        );
-                    }
-                    self.context.truncate(depth);
-                    if counts && !self.fails.contains_key(&fail.fail) {
-                        self.fails
-                            .insert(fail.fail.clone(), "a \"fail\" entry".to_owned());
-                    }
-                }
+                Entry::Fail(fail) => self.check_fail(fail, &visible, counts),
                 Entry::Wait(wait) => {
                     self.check_wait(wait, &visible, in_tx);
                     // A named event wait's output, `{payload, at, timedOut}`, reads as `${name.payload}`.
@@ -1013,6 +1016,30 @@ impl<'a> WorkflowChecker<'a> {
             }
         }
         visible
+    }
+
+    fn check_fail(&mut self, fail: &crate::ir::FailEntry, visible: &Visible, counts: bool) {
+        let at = format!("fail \"{}\"", fail.fail);
+        if let Some(cond) = &fail.condition {
+            self.check_if(cond, visible, &at);
+        }
+        let depth = self.context.len();
+        self.assume(fail.condition.as_deref());
+        if let Some(msg) = &fail.message {
+            self.check_value(
+                &Value::String(msg.clone()),
+                Some(&JsonSchema::kind("string")),
+                visible,
+                &format!("{at}, message"),
+                LOOSE,
+            );
+        }
+        self.context.truncate(depth);
+        self.assume_not(fail.condition.as_deref());
+        if counts && !self.fails.contains_key(&fail.fail) {
+            self.fails
+                .insert(fail.fail.clone(), "a \"fail\" entry".to_owned());
+        }
     }
 
     fn check_wait(&mut self, wait: &crate::ir::WaitEntry, visible: &Visible, in_tx: bool) {
@@ -1039,6 +1066,11 @@ impl<'a> WorkflowChecker<'a> {
             spec.until.is_some(),
             spec.event.is_some(),
         ];
+        for (field, text) in [("for", &spec.duration), ("timeout", &spec.timeout)] {
+            if let Some(text) = text {
+                self.check_wait_fits(field, text);
+            }
+        }
         if kinds.iter().filter(|set| **set).count() != 1 {
             self.problems.push(
                 "\"wait\" must specify exactly one of \"for\", \"until\" or \"event\".".to_owned(),
@@ -1117,6 +1149,12 @@ impl<'a> WorkflowChecker<'a> {
             self.context.truncate(depth);
             if let Some(parsed) = guard.and_then(|c| parse_condition(c).ok()) {
                 failed.push(ConditionExpr::Not(Box::new(parsed)));
+            }
+        }
+        // Past the block, a first branch that always stops the run was not taken.
+        for branch in branches.iter().take_while(|b| !join::goes_on(b)) {
+            if let Branch::If { condition, .. } = branch {
+                self.assume_not(Some(condition));
             }
         }
         let covered = exhaustive && ends.iter().all(|end| end.contains_key("prev"));
@@ -1237,11 +1275,43 @@ impl<'a> WorkflowChecker<'a> {
     }
 
     fn check_deadline(&mut self, step: &Step, at: &str) {
-        if let Some(deadline) = &step.deadline
-            && parse_duration_ms(deadline).is_err()
-        {
+        let Some(deadline) = &step.deadline else {
+            return;
+        };
+        let Ok(due) = parse_duration_ms(deadline) else {
             self.problems.push(format!(
                 "{at}: invalid \"deadline\" duration \"{deadline}\"."
+            ));
+            return;
+        };
+        if self.run_limits.shortest().is_some_and(|most| most < due) {
+            self.problems.push(format!(
+                "{at}: its \"deadline\" ({deadline}) is longer than the workflow's \"timeout\", so it would never alert. Make the timeout longer or the deadline shorter."
+            ));
+        }
+    }
+
+    /// The workflow's `timeout`, a wrong one reported.
+    fn run_limits(&mut self) -> crate::RunLimitsMs {
+        let limits = self
+            .workflow
+            .timeout
+            .as_ref()
+            .map(crate::RunTimeout::limits);
+        limits
+            .unwrap_or(Ok(crate::RunLimitsMs::default()))
+            .unwrap_or_else(|why| {
+                self.problems.push(why);
+                crate::RunLimitsMs::default()
+            })
+    }
+
+    /// A wait as long as the whole run may take never ends well.
+    fn check_wait_fits(&mut self, field: &str, text: &str) {
+        let long = |most| parse_duration_ms(text).is_ok_and(|ms| ms >= most);
+        if self.run_limits.total.is_some_and(long) {
+            self.problems.push(format!(
+                "a \"wait\" with \"{field}\": \"{text}\" lasts as long as the workflow's \"timeout\" lets the whole run take. Make the timeout longer, or write {{ \"running\": \"..\" }} to leave the waits out of it."
             ));
         }
     }
@@ -1324,6 +1394,13 @@ impl<'a> WorkflowChecker<'a> {
     fn assume(&mut self, condition: Option<&str>) {
         if let Some(parsed) = condition.and_then(|c| parse_condition(c).ok()) {
             self.context.push(parsed);
+        }
+    }
+
+    /// Takes `condition` as not holding, the same way.
+    fn assume_not(&mut self, condition: Option<&str>) {
+        if let Some(parsed) = condition.and_then(|c| parse_condition(c).ok()) {
+            self.context.push(ConditionExpr::Not(Box::new(parsed)));
         }
     }
 
@@ -1743,21 +1820,20 @@ impl<'a> WorkflowChecker<'a> {
     }
 
     fn shape_of(&mut self, target: &[String], visible: &Visible, at: &str) -> Option<JsonSchema> {
-        self.shape_of_in(target, visible, at, false)
+        self.shape_of_in(target, visible, at, Reading::Value)
     }
 
-    /// The type of `target` here, narrowed by what the conditions in force prove is there;
-    /// `presence` is an `==`/`!=` test, which may read a step its `if` skipped.
+    /// The type of `target` here, narrowed by what the conditions in force prove is there.
     fn shape_of_in(
         &mut self,
         target: &[String],
         visible: &Visible,
         at: &str,
-        presence: bool,
+        reading: Reading,
     ) -> Option<JsonSchema> {
         let (root, rest) = target.split_first()?;
         let shown = format!("${{{}}}", path_text(target));
-        if visible.contains_key(root) && !presence && !self.skip_ok {
+        if visible.contains_key(root) && reading != Reading::Presence && !self.skip_ok {
             self.check_ran(root, &shown, at);
         }
         let proven: Vec<Vec<String>> = self.context.iter().flat_map(proven_present).collect();
@@ -1781,7 +1857,14 @@ impl<'a> WorkflowChecker<'a> {
         let mut through_null = false;
         for (depth, field) in rest.iter().enumerate() {
             let shape = current.as_ref()?;
-            through_null |= shape.kinds().is_some_and(|kinds| kinds.contains(&"null"));
+            if shape.kinds().is_some_and(|kinds| kinds.contains(&"null")) {
+                if reading == Reading::Value && !NULL_READS_ON.contains(&root.as_str()) {
+                    self.problems
+                        .push(reads_past_null(at, &shown, field, &walked));
+                    return None;
+                }
+                through_null = true;
+            }
             if shape.single_type() == Some("array") && field.bytes().all(|b| b.is_ascii_digit()) {
                 current = shape.items.as_deref().cloned();
             } else if shape.single_type() == Some("array") {
@@ -1796,16 +1879,8 @@ impl<'a> WorkflowChecker<'a> {
                     shape.additional_properties,
                     Some(crate::schema::AdditionalProperties::Bool(false))
                 ) {
-                    let keys: Vec<&str> = props.keys().map(String::as_str).collect();
-                    let msg = if keys.is_empty() {
-                        format!("{at}: \"{walked}\" has no field \"{field}\".")
-                    } else {
-                        format!(
-                            "{at}: \"{walked}\" has no field \"{field}\". It has: {}.",
-                            keys.join(", ")
-                        )
-                    };
-                    self.problems.push(msg);
+                    self.problems
+                        .push(no_such_field(at, &walked, field, props.keys()));
                     return None;
                 } else {
                     return None;
@@ -2028,8 +2103,11 @@ impl<'a> WorkflowChecker<'a> {
 
     fn check_comparison(&mut self, text: &str, parsed: &Condition, visible: &Visible, at: &str) {
         // `==` and `!=` read a step its `if` skipped as null (BLOK-143): no need to have run.
-        let presence = matches!(parsed.op, Some(ConditionOp::Eq | ConditionOp::Ne));
-        let a_shape = self.shape_of_in(&parsed.left, visible, at, presence);
+        let reading = match parsed.op {
+            Some(ConditionOp::Eq | ConditionOp::Ne) => Reading::Presence,
+            _ => Reading::Condition,
+        };
+        let a_shape = self.shape_of_in(&parsed.left, visible, at, reading);
         let a = a_shape.as_ref().and_then(JsonSchema::single_type);
         let (Some(op), Some(rhs)) = (parsed.op, parsed.right.as_ref()) else {
             self.note_request(&parsed.left, Some(&JsonSchema::kind("boolean")), false, at);
@@ -2052,7 +2130,7 @@ impl<'a> WorkflowChecker<'a> {
                 }
                 self.note_request_shape(&parsed.left, None, false, at);
                 self.note_request_shape(path, None, false, at);
-                self.shape_of_in(path, visible, at, presence)
+                self.shape_of_in(path, visible, at, reading)
             }
             ConditionRhs::Value(val) => {
                 let lit = literal_shape(val);
@@ -2544,6 +2622,42 @@ fn auth_principal_schema() -> JsonSchema {
     );
     props.insert("claims".to_owned(), JsonSchema::kind("object"));
     JsonSchema::object(props, vec!["subject".to_owned()]).closed()
+}
+
+/// How a path is read: what null on the way to it does (BLOK-466).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    /// In a template: a field of null fails the run.
+    Value,
+    /// In a condition: a field of null reads as null.
+    Condition,
+    /// By an `==`/`!=` test, which may also read a step its `if` skipped.
+    Presence,
+}
+
+/// The roots a template reads past a null of: what a caller or an error may leave out.
+const NULL_READS_ON: [&str; 3] = ["request", "auth", "error"];
+
+fn reads_past_null(at: &str, shown: &str, field: &str, walked: &str) -> String {
+    format!(
+        "{at}: {shown} reads \"{field}\" of ${{{walked}}}, which may be null: the run would fail there. Prove it is there, with an \"if\" (${{{walked}}} != null) or a \"fail\" before it (\"if\": \"${{{walked}}} == null\")."
+    )
+}
+
+fn no_such_field<'a>(
+    at: &str,
+    walked: &str,
+    field: &str,
+    keys: impl Iterator<Item = &'a String>,
+) -> String {
+    let keys: Vec<&str> = keys.map(String::as_str).collect();
+    if keys.is_empty() {
+        return format!("{at}: \"{walked}\" has no field \"{field}\".");
+    }
+    format!(
+        "{at}: \"{walked}\" has no field \"{field}\". It has: {}.",
+        keys.join(", ")
+    )
 }
 
 fn is_numeric_kind(kind: Option<&str>) -> bool {

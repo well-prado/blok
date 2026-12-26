@@ -166,6 +166,9 @@ pub struct ProjectDefaultsConfig {
     /// Which other sites' pages may call, by route prefix (a route's own `cors` wins).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cors: Vec<blok_domain::CorsOfPrefix>,
+    /// How long a whole run of a workflow with no `timeout` of its own may take (BLOK-421).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<blok_domain::RunTimeout>,
 }
 
 impl ProjectDefaultsConfig {
@@ -174,6 +177,7 @@ impl ProjectDefaultsConfig {
             && self.response.is_empty()
             && self.error_body.is_empty()
             && self.cors.is_empty()
+            && self.timeout.is_none()
     }
 }
 
@@ -1048,6 +1052,9 @@ impl WorkflowReader {
 
     /// blok.json `defaults` (http errors, response headers) and the Inertia shared props.
     fn apply_defaults(&self, wf: &mut Workflow) {
+        if wf.timeout.is_none() {
+            wf.timeout.clone_from(&self.defaults.timeout);
+        }
         if let Some(http) = wf.trigger.as_mut().and_then(|t| t.http.as_mut()) {
             for (code, status) in &self.defaults.http_errors {
                 http.errors.entry(code.clone()).or_insert(*status);
@@ -1725,6 +1732,36 @@ mod tests {
         assert_eq!(shape.codes["not_found"].status, Some(410));
         let cors = http.cors.as_ref().unwrap();
         assert_eq!((cors.origins[0].as_str(), cors.max_age), ("*", Some(5)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_default_timeout_reaches_the_workflows_that_say_nothing() {
+        let dir = std::env::temp_dir().join(format!("blok-default-timeout-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("workflows")).unwrap();
+        let config = r#"{"name":"demo","version":"0.1.0","defaults":{"timeout":{"running":"5m"}}}"#;
+        std::fs::write(dir.join("blok.json"), config).unwrap();
+        for (name, own) in [
+            ("bare", ""),
+            ("own", r#","timeout":"1h""#),
+            ("without", r#","timeout":"none""#),
+        ] {
+            let wf = format!(r#"{{"name":"{name}","version":"1.0.0","steps":[]{own}}}"#);
+            std::fs::write(dir.join(format!("workflows/{name}.json")), wf).unwrap();
+        }
+        let loaded = load_project_units(&dir).unwrap();
+        let limits = |name: &str| {
+            let (_, wf) = loaded
+                .workflows
+                .iter()
+                .find(|(_, wf)| wf.name == name)
+                .unwrap();
+            let found = wf.timeout.as_ref().unwrap().limits().unwrap();
+            (found.total, found.running)
+        };
+        assert_eq!(limits("bare"), (None, Some(300_000)));
+        assert_eq!(limits("own"), (Some(3_600_000), None));
+        assert_eq!(limits("without"), (None, None));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

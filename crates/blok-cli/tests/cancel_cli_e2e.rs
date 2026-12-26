@@ -37,6 +37,7 @@ fn queued(id: &str, key: &str) -> RunRecord {
         retry_of: None,
         cancel: None,
         facts: blok_engine::RunFacts::default(),
+        waited_ms: 0,
     }
 }
 

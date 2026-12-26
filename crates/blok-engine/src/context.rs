@@ -198,6 +198,11 @@ pub struct CallOptions {
     /// Raised by the run's watchdog once the run was asked to stop (BLOK-416): the next step fails
     /// with `run_cancelled` before it starts. Undo steps do not carry it.
     pub cancel_seen: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// The age its journal gives a run that goes on; none, a new one.
+    pub age: Option<Box<crate::engine::RunAge>>,
+    /// Set by the engine when the workflow has a `timeout` (BLOK-421): the next step past it fails
+    /// with `run_timeout`. Undo steps do not carry it.
+    pub ends: Option<Box<crate::engine::RunEnds>>,
 }
 
 #[cfg(test)]

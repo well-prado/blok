@@ -13,6 +13,7 @@
 mod cancel;
 mod forget;
 mod search;
+mod timeout;
 
 pub use cancel::assert_runs_can_be_cancelled;
 use forget::{
@@ -21,6 +22,7 @@ use forget::{
     assert_a_resumed_run_forgets_what_came_before, assert_an_ended_run_forgets_what_it_answered,
 };
 pub use search::assert_run_search_conformance;
+pub use timeout::assert_runs_have_a_timeout;
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -85,6 +87,7 @@ pub async fn assert_run_journal_conformance<S: RunJournal>(store: &S) {
             by: Some("ops_1".to_owned()),
         }),
         cancel: None,
+        waited_ms: 0,
         created_at_ms: 1_000,
         updated_at_ms: 1_000,
         lease: RunLease {
@@ -791,6 +794,7 @@ pub async fn assert_waiting_jobs_conformance<S: DispatchStore + RunJournal>(stor
                 abandoned: None,
                 retry_of: None,
                 cancel: None,
+                waited_ms: 0,
                 created_at_ms: 1_000,
                 updated_at_ms: 1_000,
                 lease: RunLease {
@@ -1410,6 +1414,7 @@ where
         result: Some(json!({ "s1": "${s1.call}", "s2": "${s2.call}", "s3": "${s3.call}" })),
         response: None,
         tags: std::collections::BTreeMap::new(),
+        timeout: None,
     };
 
     // Process 1: runs s1, s2, then crashes on s3 -> drop Engine AND Store!
@@ -1584,6 +1589,7 @@ where
         result: Some(json!({ "before": "${before.call}", "after": "${after.call}" })),
         response: None,
         tags: std::collections::BTreeMap::new(),
+        timeout: None,
     };
 
     // Process 1: runs `before`, hits `wait: { for: "30s" }` -> suspends (202), NO undo executed!
@@ -1803,6 +1809,7 @@ where
         result: None,
         response: None,
         tags: std::collections::BTreeMap::new(),
+        timeout: None,
     };
 
     // Process 1: reserve + hold commit to journal, then workflow suspends at `wait` -> process dies
@@ -2031,6 +2038,7 @@ fn deferred_engine<S: RunJournal + 'static>(
         })),
         response: None,
         tags: std::collections::BTreeMap::new(),
+        timeout: None,
     };
     let (engine, _) = EngineBuilder::new()
         .node(Arc::new(counting(
@@ -2297,6 +2305,7 @@ where
         abandoned: None,
         retry_of: None,
         cancel: None,
+        waited_ms: 0,
         created_at_ms: 1,
         updated_at_ms: 1,
         lease: RunLease::default(),
@@ -3255,6 +3264,7 @@ where
         abandoned: None,
         retry_of: None,
         cancel: None,
+        waited_ms: 0,
         created_at_ms: 98_000,
         updated_at_ms: 98_000,
         lease: RunLease {

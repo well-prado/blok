@@ -294,6 +294,14 @@ impl RunJournal for DeferredJournal {
         self.inner.cancel_run(target, cancel, once).await
     }
 
+    async fn cancel_children(
+        &self,
+        run_id: &str,
+        cancel: &crate::ports::RunCancel,
+    ) -> Result<(), BlokError> {
+        self.inner.cancel_children(run_id, cancel).await
+    }
+
     async fn cancel_asked(&self, fence: &Fence) -> Result<bool, BlokError> {
         self.inner.cancel_asked(fence).await
     }
@@ -720,7 +728,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_run_whose_renewals_go_unanswered_stops_before_its_lease_expires() {
-        use blok_domain::{Entry, JsonSchema, NodeContract, OrderedInputs, Step, Workflow};
+        use blok_domain::{JsonSchema, NodeContract};
         let empty = || JsonSchema::object(std::collections::BTreeMap::new(), vec![]);
         let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
         // Effects make the run durable, so it holds a lease to lose.
@@ -730,33 +738,9 @@ mod tests {
             contract,
             finished: Arc::clone(&finished),
         };
-        let wf = Workflow {
-            schema: None,
-            name: "Slow".to_owned(),
-            description: None,
-            version: Some("1.0.0".to_owned()),
-            trigger: None,
-            steps: vec![Entry::Step(Step {
-                name: "slow".to_owned(),
-                node: "t/slow@1".to_owned(),
-                inputs: OrderedInputs::new(),
-                connect: std::collections::BTreeMap::new(),
-                sealed: std::collections::BTreeMap::new(),
-                stream: None,
-                condition: None,
-                each: None,
-                concurrency: None,
-                retries: None,
-                deadline: None,
-                on_error: None,
-                catch: None,
-                undo: None,
-                output: None,
-            })],
-            result: None,
-            response: None,
-            tags: std::collections::BTreeMap::new(),
-        };
+        let steps = json!([{ "name": "slow", "node": "t/slow@1" }]);
+        let wf = json!({ "name": "Slow", "version": "1.0.0", "steps": steps });
+        let wf: blok_domain::Workflow = serde_json::from_value(wf).unwrap();
         let (engine, _) = crate::EngineBuilder::new()
             .node(Arc::new(slow))
             .workflow("t/run@1", wf)

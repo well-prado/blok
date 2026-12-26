@@ -1629,7 +1629,7 @@ fn default_http_status(code: &str) -> Option<u16> {
         CODE_WORKER_LOST => Some(503),
         blok_domain::CODE_RUN_CANCELLED => Some(409),
         // A step past its contract's `timeoutMs`: the declared gateway timeout, never a bare 500.
-        CODE_TIMEOUT => Some(504),
+        CODE_TIMEOUT | blok_domain::CODE_RUN_TIMEOUT => Some(504),
         _ => None,
     }
 }

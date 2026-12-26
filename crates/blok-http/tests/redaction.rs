@@ -132,6 +132,7 @@ fn workflow(name: &str, path: &str, steps: Vec<Entry>) -> Workflow {
         result: None,
         response: None,
         tags: std::collections::BTreeMap::new(),
+        timeout: None,
     }
 }
 

@@ -11,6 +11,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Upgrade
+
+- Run `blokctl check` before you publish: a read inside a value that may be null now stops `check`, `dev` and `serve` (BLOK-466). Put
+  `{ "fail": "<code>", "if": "${step.value} == null" }` before it when the value must be there, with the code's status in the trigger's `errors`,
+  or give the step an `if` when it may be missing.
+
 ### Added
 
 - **A run can be stopped (BLOK-416).** `blokctl cancel <run id> --reason ".."`, the step `run/cancel@1` (by run id or key) and
@@ -21,6 +27,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   with an error) and `blokctl rerun <run id>` make a new run linked to the first, on the workflow of now or the original one. The answer names the
   steps that act again, and a secret the first run no longer keeps is asked for, never sent as `[REDACTED]`. See the guide
   [Running a run again](docs/guides/running-again.md). Host migration 27.
+- **A whole run can have a time limit (BLOK-421).** A workflow's `"timeout": "10m"` counts everything since the run was made, and
+  `{ "running": "10m" }` leaves its waits out. Past it the run starts no more steps, undoes the finished ones, stops the runs it started and fails with
+  `run_timeout` (504 on a route), after a crash too. blok.json `defaults.timeout` sets it for every workflow that says nothing, and `"none"` goes without.
+  See the guide [Time limits](docs/guides/time-limits.md). Host migration 31.
 - **A workflow can wait for a person (BLOK-420).** The new block `@blok/approvals` is one step, `workflows/approvals/ask@1`: it asks named people to
   approve, to write or to fill a form, by e-mail link or in the app, for as long as you say. It can remind them, and when time runs out it expires, refuses, approves
   or asks somebody else. Only the people named can answer, two clicks are one answer, and the trail exports as CSV. See the guide
@@ -63,15 +73,24 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   one. What to do when the key is lost is in `docs/architecture/connection-stores.md`.
 - **The Studio's API for connections: `/__blok/api/v1/connections`.** Names, states, versions, who used each one, connect and disconnect. No
   answer holds a value.
-
 - **A workflow test serves its own outside service (BLOK-412).** `<wf>.test.json` takes the `"http"` answers a node's test has, on a loopback port while
   the file runs, with `{{http}}` for its address. `blokctl test --faults` uses them too.
+
+### Changed
+
+- **`blokctl check` refuses a read inside a value that may be null (BLOK-466).** `${d.o.id}`, when a called workflow answers `{"o": null}` or a node's
+  contract says `o` is an object or null, passed the check and failed the run with `workflow_ref` on the day the value came null. An `if` that
+  proves the value is there makes the read fine, and so does a `fail` before it: past `{ "fail": "gone", "if": "${d.o} == null" }`, `${d.o}` is
+  there for every later entry and for the `result`.
 
 ### Fixed
 
 - **A run that waits is no failure anymore in the lists and counts (BLOK-422).** `GET /__blok/api/runs` and `/__blok/metrics` counted a run waiting for
   a person or a retry as failed. Each run now has its `status`, and `ok` is `null` while it is open. The average time leaves out what runs waited.
 - **`GET /__blok/api/runs` refuses a filter it does not know (BLOK-423)** with 400: `?statu=failed` used to answer every run.
+- **`blokctl test` runs in an app that uses `run/signal@1`, `run/start@1` or `run/cancel@1` (BLOK-465).** Every node test failed with "not a known node".
+- `blokctl add block` no longer says that a block needs `@blok/queue` when it only uses the built-in `queue/enqueue@1`.
+- **A queue job delivered again while its run was undoing no longer runs its steps again (BLOK-416).** It goes on with the undo.
 - **`blokctl add block` no longer leaves half a block in a project with access rules (BLOK-411).** A block's route that names no access rule stops
   the app from loading, and the files were already written. `add block`, `add block --with` and `add recipe` now read the routes first: they stop with
   `access_rule_needed` and write nothing, or take `--access <rule>` and name that rule on each one. `blokctl upgrade` keeps it.

@@ -30,6 +30,7 @@ fn record(run_id: &str) -> RunRecord {
         abandoned: None,
         retry_of: None,
         cancel: None,
+        waited_ms: 0,
         created_at_ms: 1,
         updated_at_ms: 1,
         lease: RunLease {

@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use blok_domain::BlokError;
 use futures::future::join_all;
 
-use super::{Engine, UndoRecord, unwound_error};
+use super::{Engine, RunAge, UndoRecord, in_time, unwound_error};
 use crate::context::CallOptions;
 use crate::deferred::DeferredJournal;
 use crate::ports::{
@@ -63,17 +63,23 @@ impl Engine {
         }
     }
 
-    /// What a stopped run does before its undos: the runs it started meanwhile stop with it, and
+    /// What a stopped run, or one out of time, does before its undos: the runs it started meanwhile stop with it, and
     /// its finished steps stay when the request said so.
     pub(super) async fn stop_children(
         &self,
         options: &CallOptions,
+        why: &BlokError,
         undos: &mut Vec<UndoRecord>,
     ) -> Result<(), BlokError> {
         let (Some(journal), Some(fence), None) = (&self.journal, &options.fence, &options.parent)
         else {
             return Ok(());
         };
+        if why.times_run_out() {
+            self.stop_started(journal, &fence.run_id).await?;
+            crate::wake::wakeups().wake_runs();
+            return Ok(());
+        }
         let run = journal.get_run(&fence.run_id).await?;
         let Some(cancel) = run.and_then(|run| run.cancel) else {
             return Ok(());
@@ -88,8 +94,9 @@ impl Engine {
     }
 
     /// A run started again (a queue job delivered again) after it was asked to stop, or while its
-    /// undos ran, only goes on undoing: a step that failed for good never runs again.
-    pub(super) async fn resume_unwinding(
+    /// undos ran, only goes on undoing: a step that failed for good never runs again. Its age is
+    /// the one it had.
+    pub(super) async fn read_again(
         &self,
         journal: &DeferredJournal,
         fence: &Fence,
@@ -97,9 +104,11 @@ impl Engine {
     ) -> Result<(), BlokError> {
         if fence.generation > 1
             && let Some(run) = journal.get_run(&fence.run_id).await?
-            && let Some(error) = unwinding_error(&run)
         {
-            options.unwinding.get_or_insert(error);
+            options.age = Some(Box::new(RunAge::of(&run)));
+            if let Some(error) = unwinding_error(&run) {
+                options.unwinding.get_or_insert(error);
+            }
         }
         Ok(())
     }
@@ -136,14 +145,15 @@ pub(super) fn unwinding_error(run: &RunRecord) -> Option<String> {
     stopping.then(|| run.error.clone().unwrap_or_default())
 }
 
-/// `run_cancelled` once the run's watchdog saw it was asked to stop.
-pub(crate) fn stopped(options: &CallOptions) -> Result<(), BlokError> {
+/// `run_cancelled` once the run's watchdog saw it was asked to stop, `run_timeout` once its time
+/// is over.
+pub(crate) fn stopped(options: &CallOptions, now: u64) -> Result<(), BlokError> {
     let seen = |flag: &Arc<AtomicBool>| flag.load(Ordering::Relaxed);
     match &options.fence {
         Some(fence) if options.cancel_seen.as_ref().is_some_and(seen) => {
             Err(BlokError::run_cancelled(&fence.run_id))
         }
-        _ => Ok(()),
+        _ => in_time(options, now),
     }
 }
 

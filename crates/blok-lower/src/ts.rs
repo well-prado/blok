@@ -170,23 +170,28 @@ fn lower_workflow(
     lower.params(&arrow.params)?;
     let (mut steps, result) = lower.stmts(&arrow.body.statements, true)?;
     let lines = lines::take(&mut steps);
-    let options = match options {
-        Some(options) => workflow_options(options)?,
-        None => Options::default(),
-    };
-    let title = options.name.unwrap_or_else(|| name.to_owned());
-    let mut ir = json!({ "name": title, "steps": steps });
-    if !options.trigger.is_empty() {
-        ir["trigger"] = Value::Object(options.trigger);
+    let Options {
+        id,
+        title,
+        timeout,
+        trigger,
+        tags,
+    } = options.map_or_else(|| Ok(Options::default()), workflow_options)?;
+    let mut ir = json!({ "name": title.unwrap_or_else(|| name.to_owned()), "steps": steps });
+    if !trigger.is_empty() {
+        ir["trigger"] = Value::Object(trigger);
     }
-    if let Some(tags) = options.tags {
+    if let Some(tags) = tags {
         ir["tags"] = tags;
+    }
+    if let Some(timeout) = timeout {
+        ir["timeout"] = timeout;
     }
     if let Some(result) = result {
         ir["result"] = result;
     }
     Ok(Workflow {
-        id: options.id,
+        id,
         fn_name: name.to_owned(),
         ir,
         nodes: Vec::new(),
@@ -203,12 +208,13 @@ fn expressions<'e, 'a>(args: &'e [Argument<'a>]) -> Lowered<Vec<&'e Expression<'
         .collect()
 }
 
-/// `{ id, name, trigger, tags }`: the workflow's id, its name, what starts it and what its runs
-/// are about.
+/// `{ id, name, timeout, trigger, tags }`: the workflow's id, its name, how long a run may take, what
+/// starts it and what its runs are about.
 #[derive(Default)]
 struct Options {
     id: Option<String>,
-    name: Option<String>,
+    title: Option<String>,
+    timeout: Option<Value>,
     trigger: Map<String, Value>,
     tags: Option<Value>,
 }
@@ -224,10 +230,21 @@ fn workflow_options(expr: &Expression<'_>) -> Lowered<Options> {
     for (key, value) in properties(object)? {
         match key.as_str() {
             "id" => options.id = Some(text(value, "the id")?),
-            "name" => options.name = Some(text(value, "the name")?),
+            "name" => options.title = Some(text(value, "the name")?),
             "trigger" => options.trigger = trigger(value)?,
+            "timeout" => {
+                options.timeout = Some(match value.get_inner_expression() {
+                    Expression::ObjectExpression(_) => plain_object(value)?,
+                    _ => json!(text(value, "the timeout")?),
+                });
+            }
             "tags" => options.tags = Some(plain_object(value)?),
-            _ => return refuse(value.span(), "a workflow takes id, name, trigger and tags"),
+            _ => {
+                return refuse(
+                    value.span(),
+                    "a workflow takes id, name, timeout, trigger and tags",
+                );
+            }
         }
     }
     Ok(options)
@@ -1282,6 +1299,26 @@ mod tests {
                 let name = name.rsplit(['/', ':']).next().unwrap_or_default();
                 assert!(code.contains(name), "{at} {first}..{last}: {code}");
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_time_a_run_may_take_lowers_alike_in_both_languages() -> Result<(), String> {
+        for (rust, ts, ir) in [
+            (r#"timeout = "10m""#, r#"timeout: "10m""#, json!("10m")),
+            (
+                r#"timeout(total = "1d", running = "10m")"#,
+                r#"timeout: { total: "1d", running: "10m" }"#,
+                json!({ "total": "1d", "running": "10m" }),
+            ),
+        ] {
+            let rust = RUST.replacen("#[workflow(", &format!("#[workflow({rust}, "), 1);
+            let ts = TS.replacen("trigger:", &format!("{ts}, trigger:"), 1);
+            let mut rust = crate::file(&rust).map_err(|e| e.to_string())?.remove(0);
+            rust.resolve(ids).map_err(|e| e.to_string())?;
+            assert_eq!(rust.ir["timeout"], ir);
+            assert_eq!(lower_ts(&ts)?, rust.ir);
         }
         Ok(())
     }

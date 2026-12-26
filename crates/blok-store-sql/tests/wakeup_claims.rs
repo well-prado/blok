@@ -42,6 +42,7 @@ async fn waiting_runs(store: &SqlStore, prefix: &str) -> Vec<String> {
             abandoned: None,
             retry_of: None,
             cancel: None,
+            waited_ms: 0,
             created_at_ms: 1_000,
             updated_at_ms: 1_000,
             lease: RunLease {

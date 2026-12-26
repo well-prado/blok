@@ -668,6 +668,7 @@ fn listed(row: &AnyRow) -> Result<RunRecord, BlokError> {
         retry_of: text("retry_of")?.map(|run_id| RetryOf { run_id, by }),
         abandoned: None,
         cancel: None,
+        waited_ms: 0,
         created_at_ms: int("created_at_ms")?.unwrap_or_default(),
         updated_at_ms: int("updated_at_ms")?.unwrap_or_default(),
         facts: RunFacts {

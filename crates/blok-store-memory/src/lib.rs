@@ -93,6 +93,13 @@ fn standing(run: &RunRecord) -> CancelledRun {
 }
 
 /// The oldest queued run of each key no open run holds becomes `running`, due now (CLOUD-33).
+/// Adds the wait a suspended run leaves now to what it waited (BLOK-421).
+fn count_wait(run: &mut RunRecord, now_ms: u64) {
+    if run.status == RunStatus::Waiting {
+        run.waited_ms += now_ms.saturating_sub(run.updated_at_ms);
+    }
+}
+
 fn promote_queued(st: &mut MemoryState, now_ms: u64) {
     let mut first: BTreeMap<String, (u64, String)> = BTreeMap::new();
     for run in st.runs.values() {
@@ -111,6 +118,7 @@ fn promote_queued(st: &mut MemoryState, now_ms: u64) {
     for (_, id) in first.into_values() {
         if let Some(run) = st.runs.get_mut(&id) {
             run.status = RunStatus::Running;
+            run.waited_ms = now_ms.saturating_sub(run.created_at_ms);
             run.lease.next_at_ms = Some(now_ms);
             run.updated_at_ms = now_ms;
         }
@@ -181,6 +189,25 @@ impl MemoryState {
                     .min_by_key(order)
             })
             .map(|run| run.run_id.clone())
+    }
+
+    /// Asks every unfinished run started under this one to stop.
+    fn cancel_started(&mut self, run_id: String, cancel: &RunCancel) -> Vec<CancelledRun> {
+        let mut reached = Vec::new();
+        let mut parents = vec![run_id];
+        while let Some(parent) = parents.pop() {
+            let children = self
+                .runs
+                .values()
+                .filter(|run| run.parent_run_id.as_ref() == Some(&parent));
+            for child in children.map(|run| run.run_id.clone()).collect::<Vec<_>>() {
+                if self.ask_cancel(&child, cancel) {
+                    reached.extend(self.runs.get(&child).map(standing));
+                }
+                parents.push(child);
+            }
+        }
+        reached
     }
 
     /// Writes the request on one unfinished run; `false` when it changes nothing.
@@ -307,6 +334,7 @@ impl RunJournal for MemoryStore {
                 lease.generation += 1;
                 lease.attempt += 1;
             }
+            count_wait(existing, record.updated_at_ms);
             existing.status = resumed(existing);
             existing.wakeup_step_key = None;
             existing.wakeup_at_ms = None;
@@ -376,20 +404,13 @@ impl RunJournal for MemoryStore {
         if !reached.iter().all(CancelledRun::stops) {
             return Ok(reached);
         }
-        let mut parents = vec![run.run_id];
-        while let Some(parent) = parents.pop() {
-            let children = st
-                .runs
-                .values()
-                .filter(|run| run.parent_run_id.as_ref() == Some(&parent));
-            for child in children.map(|run| run.run_id.clone()).collect::<Vec<_>>() {
-                if st.ask_cancel(&child, cancel) {
-                    reached.extend(st.runs.get(&child).map(standing));
-                }
-                parents.push(child);
-            }
-        }
+        reached.extend(st.cancel_started(run.run_id, cancel));
         Ok(reached)
+    }
+
+    async fn cancel_children(&self, run_id: &str, cancel: &RunCancel) -> Result<(), BlokError> {
+        self.write()?.cancel_started(run_id.to_owned(), cancel);
+        Ok(())
     }
 
     async fn cancel_asked(&self, fence: &Fence) -> Result<bool, BlokError> {
@@ -697,6 +718,7 @@ impl RunJournal for MemoryStore {
                 lease.generation += 1;
                 lease.attempt += 1;
                 lease.next_at_ms = Some(now_ms.saturating_add(run_backoff_ms(lease.attempt)));
+                count_wait(run, now_ms);
                 run.status = resumed(run);
                 run.updated_at_ms = now_ms;
                 claimed.push(run.clone());

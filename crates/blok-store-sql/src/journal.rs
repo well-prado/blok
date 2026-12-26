@@ -39,6 +39,8 @@ impl RunJournal for SqlStore {
                     ELSE 'running' END,
                 wakeup_step_key = NULL,
                 wakeup_at_ms = NULL,
+                waited_ms = blok_runs.waited_ms + CASE WHEN blok_runs.status = 'waiting'
+                    THEN EXCLUDED.updated_at_ms - blok_runs.updated_at_ms ELSE 0 END,
                 updated_at_ms = EXCLUDED.updated_at_ms,
                 owner = CASE WHEN {FREE} THEN EXCLUDED.owner ELSE blok_runs.owner END,
                 generation = CASE WHEN {FREE} THEN blok_runs.generation + 1
@@ -473,6 +475,8 @@ impl RunJournal for SqlStore {
             "UPDATE blok_runs SET
                 owner = $1, lease_until_ms = $3, generation = generation + 1,
                 attempt = attempt + 1, updated_at_ms = $2,
+                waited_ms = waited_ms + CASE WHEN status = 'waiting'
+                    THEN $2 - updated_at_ms ELSE 0 END,
                 status = CASE WHEN status = 'unwinding' OR cancel_at_ms IS NOT NULL
                     THEN 'unwinding' ELSE 'running' END,
                 next_at_ms = $2 + (CASE WHEN attempt >= 9 THEN 600000
@@ -658,6 +662,10 @@ impl RunJournal for SqlStore {
         once: bool,
     ) -> Result<Vec<CancelledRun>, BlokError> {
         crate::cancel::cancel_run(self, target, cancel, once).await
+    }
+
+    async fn cancel_children(&self, run_id: &str, cancel: &RunCancel) -> Result<(), BlokError> {
+        crate::cancel::cancel_children(self, run_id, cancel).await
     }
 
     async fn cancel_asked(&self, fence: &Fence) -> Result<bool, BlokError> {
@@ -852,7 +860,8 @@ impl SqlStore {
     /// second, which the next claim tries again.
     async fn promote_queued(&self, now_ms: u64) -> Result<(), BlokError> {
         let done = sqlx::query(
-            "UPDATE blok_runs SET status = 'running', next_at_ms = $1, updated_at_ms = $1
+            "UPDATE blok_runs SET status = 'running', next_at_ms = $1, updated_at_ms = $1,
+                waited_ms = $1 - created_at_ms
              WHERE run_id IN (
                 SELECT q.run_id FROM blok_runs q
                 WHERE q.status = 'queued'
@@ -1017,6 +1026,11 @@ fn decode_run_row(row: &AnyRow, seal: Option<&JournalSeal>) -> Result<RunRecord,
         row.try_get(col)
             .map_err(|e| map_sql_err(&format!("decode_run.{col}"), &e))
     };
+    let int = |col: &str| -> Result<Option<i64>, BlokError> {
+        row.try_get(col)
+            .map_err(|e| map_sql_err(&format!("decode_run.{col}"), &e))
+    };
+    let count = |col: &str| int(col).map(|n| from_i64(n.unwrap_or_default()));
     let status_raw: String = row
         .try_get("status")
         .map_err(|e| map_sql_err("decode_run.status", &e))?;
@@ -1037,19 +1051,14 @@ fn decode_run_row(row: &AnyRow, seal: Option<&JournalSeal>) -> Result<RunRecord,
         workflow_id: row
             .try_get("workflow_id")
             .map_err(|e| map_sql_err("decode_run.wf", &e))?,
-        plan_hash: row
-            .try_get("plan_hash")
-            .map_err(|e| map_sql_err("decode_run.plan", &e))?,
+        plan_hash: opt_text("plan_hash")?,
         status,
         input,
         auth,
         output,
         error: opt_text("error_text")?,
         wakeup_step_key: opt_text("wakeup_step_key")?,
-        wakeup_at_ms: row
-            .try_get::<Option<i64>, _>("wakeup_at_ms")
-            .map_err(|e| map_sql_err("decode_run.wake_at", &e))?
-            .map(from_i64),
+        wakeup_at_ms: int("wakeup_at_ms")?.map(from_i64),
         run_key: opt_text("run_key")?,
         parent_run_id: opt_text("parent_run_id")?,
         retry_of: match opt_text("retry_of")? {
@@ -1061,14 +1070,9 @@ fn decode_run_row(row: &AnyRow, seal: Option<&JournalSeal>) -> Result<RunRecord,
         },
         abandoned: decode_abandon(row)?,
         cancel: crate::cancel::decode(row)?,
-        created_at_ms: from_i64(
-            row.try_get("created_at_ms")
-                .map_err(|e| map_sql_err("decode_run.created", &e))?,
-        ),
-        updated_at_ms: from_i64(
-            row.try_get("updated_at_ms")
-                .map_err(|e| map_sql_err("decode_run.updated", &e))?,
-        ),
+        waited_ms: count("waited_ms")?,
+        created_at_ms: count("created_at_ms")?,
+        updated_at_ms: count("updated_at_ms")?,
         // Its tags are read by the ones that show them.
         facts: RunFacts {
             started_by: opt_text("started_by")?,
@@ -1113,7 +1117,7 @@ const RUN_COLUMNS: &str = "run_id, workflow_id, status, input_json, auth_json, o
     error_text, wakeup_step_key, wakeup_at_ms, created_at_ms, updated_at_ms, plan_hash, owner, \
     generation, attempt, lease_until_ms, next_at_ms, run_key, parent_run_id, abandon_reason, \
     abandoned_by, abandoned_at_ms, cancel_reason, cancelled_by, cancel_at_ms, cancel_undo, \
-    retry_of, retried_by, started_by, subject";
+    retry_of, retried_by, waited_ms, started_by, subject";
 
 /// How a run ended, as `complete_run` records it.
 pub(crate) struct RunEnd<'a> {
