@@ -15,6 +15,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 - A workflow with a key BLOK does not know no longer loads. Run `blokctl check` before you publish: it names each one and the key it was
   likely meant to be. Such a key never did anything, so removing it changes nothing, and correcting it turns the rule on.
+### Added
+
+- **Percentiles that count every run (BLOK-406).** The project database counts each run by how long it took, in the new table
+  `blok_run_durations` (host migration 25): a row per workflow and ten minutes, the buckets of `blok_workflow_duration_ms`, kept 8 days.
+  Above the trace budget the rows of `blok_trace_runs` are mostly slow and failed runs, so a p95 taken from them was too high.
+  The query is in the observability guide.
 
 ### Changed
 
@@ -24,6 +30,7 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   stored go on.
 - **`blokctl cloud deploy` refuses an app on a newer BLOK than the image it would run on (BLOK-400).** Before anything is sent, it names both
   versions and says to update `blokctl`. Such an app used to build and then not start.
+- **The counts of runs left out of the history reach the database 5 s after the runs (BLOK-406).** They used to wait for a later run.
 
 ## [3.0.0-beta.39] — 2026-12-26
 

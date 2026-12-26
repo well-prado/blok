@@ -35,6 +35,7 @@ mod objects;
 mod outside_spans;
 mod realtime;
 mod retention;
+mod run_counts;
 mod schema;
 mod scratch;
 mod seal;

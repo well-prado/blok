@@ -17,16 +17,10 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use blok_domain::{BlokError, CODE_WORKFLOW_SUSPENDED, Span, UnitKind};
 use blok_engine::{
-    BlockJournal, Fence, SpanSink, SqlGateway, SqlResult, SqlStatement, SqlTransaction,
+    BlockJournal, DURATION_BOUNDS_MS, Fence, SpanSink, SqlGateway, SqlResult, SqlStatement,
+    SqlTransaction, duration_bucket,
 };
 use futures::future::BoxFuture;
-
-/// Upper bounds of the duration buckets, in milliseconds: fine below 100 ms for p99 of fast
-/// steps, wide enough above for a PSP call that hangs for 30 s.
-const BUCKETS_MS: [f64; 14] = [
-    1.0, 2.5, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1_000.0, 2_500.0, 5_000.0, 10_000.0,
-    30_000.0,
-];
 
 /// Most label sets one family keeps; past it new ones are counted under `__other__`, so a step key
 /// built from data cannot grow the registry without bound.
@@ -40,18 +34,14 @@ const OTHER: &str = "__other__";
 #[derive(Debug, Default, Clone)]
 struct Histogram {
     /// Observations per bucket, not cumulative; the last slot is above every bound.
-    buckets: [u64; BUCKETS_MS.len() + 1],
+    buckets: [u64; DURATION_BOUNDS_MS.len() + 1],
     sum_ms: f64,
     count: u64,
 }
 
 impl Histogram {
     fn observe(&mut self, ms: f64) {
-        let idx = BUCKETS_MS
-            .iter()
-            .position(|bound| ms <= *bound)
-            .unwrap_or(BUCKETS_MS.len());
-        if let Some(slot) = self.buckets.get_mut(idx) {
+        if let Some(slot) = self.buckets.get_mut(duration_bucket(ms)) {
             *slot += 1;
         }
         self.sum_ms += ms;
@@ -374,7 +364,7 @@ fn write_histogram<const N: usize>(
     for (values, hist) in map {
         let labels = render_labels(svc, &zip_labels(&names, values));
         let mut cumulative = 0_u64;
-        for (bound, count) in BUCKETS_MS.iter().zip(hist.buckets) {
+        for (bound, count) in DURATION_BOUNDS_MS.iter().zip(hist.buckets) {
             cumulative += count;
             let _ = writeln!(out, "{name}_bucket{{{labels},le=\"{bound}\"}} {cumulative}");
         }
