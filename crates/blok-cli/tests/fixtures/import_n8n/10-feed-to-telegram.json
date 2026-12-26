@@ -1,0 +1,190 @@
+{
+  "id": "10feedtotelegram",
+  "name": "New posts to Telegram",
+  "nodes": [
+    {
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "feed-to-telegram",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "webhookId": "feed-to-telegram",
+      "id": "00000000-0000-4000-8000-000000000000",
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "name": "Posts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "GET",
+        "url": "http://127.0.0.1:18888/posts",
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000001",
+      "position": [
+        200,
+        0
+      ]
+    },
+    {
+      "name": "Not twice",
+      "type": "n8n-nodes-base.removeDuplicates",
+      "typeVersion": 2,
+      "parameters": {
+        "compare": "selectedFields",
+        "fieldsToCompare": "link",
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000002",
+      "position": [
+        400,
+        0
+      ]
+    },
+    {
+      "name": "Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "parameters": {
+        "chatId": "={{ $('Webhook').first().json.body.chat }}",
+        "text": "=<b>{{ $json.title }}</b>\n{{ $json.link }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "telegramcred0001",
+          "name": "News bot"
+        }
+      },
+      "id": "00000000-0000-4000-8000-000000000003",
+      "position": [
+        600,
+        0
+      ]
+    },
+    {
+      "name": "Sent",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "0",
+              "name": "message",
+              "value": "={{ $json.result.message_id }}",
+              "type": "number"
+            },
+            {
+              "id": "1",
+              "name": "post",
+              "value": "={{ $('Not twice').item.json.link }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000004",
+      "position": [
+        800,
+        0
+      ]
+    },
+    {
+      "name": "All",
+      "type": "n8n-nodes-base.aggregate",
+      "typeVersion": 1,
+      "parameters": {
+        "fieldsToAggregate": {
+          "fieldToAggregate": [
+            {
+              "fieldToAggregate": "message"
+            },
+            {
+              "fieldToAggregate": "post"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000005",
+      "position": [
+        1000,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Posts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Posts": {
+      "main": [
+        [
+          {
+            "node": "Not twice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Not twice": {
+      "main": [
+        [
+          {
+            "node": "Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Telegram": {
+      "main": [
+        [
+          {
+            "node": "Sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sent": {
+      "main": [
+        [
+          {
+            "node": "All",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": true
+}

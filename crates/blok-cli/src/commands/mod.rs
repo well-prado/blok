@@ -33,6 +33,7 @@ pub mod engine_loader;
 pub mod family;
 pub mod fault_test;
 pub(crate) mod frozen;
+pub mod import_n8n;
 pub(crate) mod junit;
 pub(crate) mod linger;
 pub(crate) mod listen_dsn;

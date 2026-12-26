@@ -1,0 +1,377 @@
+//! `blokctl import n8n` (BLOK-426): thirteen common workflows are imported into a new app, pass
+//! `blokctl check`, and then answer and call the outside services exactly as a real n8n did with
+//! the same requests (`fixtures/import_n8n/expected/answers.json`, recorded once; see the README
+//! there). Those that need Nodes of the catalog, or a package, run with `BLOK_TEST_CATALOG`.
+#![cfg(unix)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{Method, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use serde_json::{Value, json};
+
+const FAKE: &str = "http://127.0.0.1:18888";
+/// These need the catalog or a package of npm.
+const OUTSIDE: &[&str] = &[
+    "08-dates-and-texts",
+    "10-feed-to-telegram",
+    "12-triage-with-ai",
+];
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/import_n8n")
+}
+
+fn fresh_dir(label: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("blok-n8n-{label}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn blokctl(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_blokctl"))
+        .arg("--cwd")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn ok(dir: &Path, args: &[&str]) -> String {
+    let out = blokctl(dir, args);
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let wrong = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{args:?}\n{text}\n{wrong}");
+    text
+}
+
+// ------------------------------------------------------------------ the outside services
+
+type Calls = Arc<Mutex<Vec<Value>>>;
+
+/// The services the workflows call: each call is kept, and answered always the same way.
+async fn fake() -> (String, Calls) {
+    let calls = Calls::default();
+    let app = Router::new().fallback(service).with_state(calls.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    (base, calls)
+}
+
+async fn service(State(calls): State<Calls>, method: Method, uri: Uri, body: Bytes) -> Response {
+    let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+    let path = uri.path().replace("/bott0k3n/", "/bot/");
+    if path == "/v1/chat/completions" {
+        return axum::Json(model(&body)).into_response();
+    }
+    let query = uri.query().map(|q| format!("?{}", q.replace('+', "%20")));
+    let kept = json!({
+        "method": method.as_str(), "path": format!("{path}{}", query.unwrap_or_default()),
+        "body": body
+    });
+    let nth = {
+        let mut calls = calls.lock().unwrap();
+        calls.push(kept);
+        let sent = |c: &&Value| c["path"] == "/messages" || c["path"] == "/bot/sendMessage";
+        calls.iter().filter(sent).count()
+    };
+    let (status, answer) = answer(&path, uri.query().unwrap_or_default(), &body, nth);
+    (StatusCode::from_u16(status).unwrap(), axum::Json(answer)).into_response()
+}
+
+fn answer(path: &str, query: &str, body: &Value, nth: usize) -> (u16, Value) {
+    match path {
+        "/crm/leads" => (201, json!({ "id": 77, "email": body["email"] })),
+        "/tickets" => (200, json!({ "id": 5, "team": body["team"] })),
+        "/customers" => {
+            let mut ana = json!({ "id": 1, "name": "Ana" });
+            if let Some(country) = query.strip_prefix("country=") {
+                ana["country"] = json!(country);
+            }
+            let others = [(2, "Bia"), (3, "Caio"), (4, "Duda")];
+            let others = others.map(|(id, name)| json!({ "id": id, "name": name }));
+            (200, [vec![ana], others.to_vec()].concat().into())
+        }
+        "/orders" => (
+            200,
+            json!([
+                { "customerId": 1, "total": 10 }, { "customerId": 3, "total": 99.5 },
+                { "customerId": 2, "total": 40 }, { "customerId": 9, "total": 1000 }
+            ]),
+        ),
+        "/messages" => (200, json!({ "id": nth, "to": body["to"] })),
+        "/charges/good" => (200, json!({ "charge": "ch_1" })),
+        "/charges/bad" => (402, json!({ "message": "card refused" })),
+        "/reasons/404" => (404, json!({ "message": "no funds" })),
+        "/posts" => (
+            200,
+            json!([
+                { "title": "One", "link": "https://b.co/1" },
+                { "title": "Two", "link": "https://b.co/2" },
+                { "title": "One again", "link": "https://b.co/1" }
+            ]),
+        ),
+        "/bot/sendMessage" => (
+            200,
+            json!({ "ok": true, "result": {
+                "message_id": nth, "date": 1, "chat": { "id": 42 }, "text": body["text"]
+            } }),
+        ),
+        other => (404, json!({ "message": format!("unknown {other}") })),
+    }
+}
+
+/// A model that finds "nothing works" urgent.
+fn model(body: &Value) -> Value {
+    let found = if body.to_string().contains("nothing works") {
+        json!({ "urgency": "high", "summary": "All is down" })
+    } else {
+        json!({ "urgency": "low", "summary": "A thank you" })
+    };
+    json!({
+        "id": "c", "object": "chat.completion", "created": 1, "model": "gpt-4o-mini",
+        "choices": [{ "index": 0, "finish_reason": "stop",
+            "message": { "role": "assistant", "content": found.to_string() } }],
+        "usage": { "prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2 }
+    })
+}
+
+// ------------------------------------------------------------------ the app
+
+struct Dev {
+    child: Child,
+    base: String,
+    log: PathBuf,
+}
+
+impl Drop for Dev {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Dev {
+    async fn start(dir: &Path) -> Self {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|l| l.local_addr())
+            .unwrap()
+            .port();
+        let log = dir.join("dev.log");
+        let child = Command::new(env!("CARGO_BIN_EXE_blokctl"))
+            .arg("--cwd")
+            .arg(dir)
+            .args(["dev", "--port", &port.to_string()])
+            .env_remove("DATABASE_URL")
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap();
+        let base = format!("http://127.0.0.1:{port}");
+        let dev = Self { child, base, log };
+        for _ in 0..300 {
+            let ready = client().get(format!("{}/ready", dev.base)).send().await;
+            if ready.is_ok_and(|r| r.status().is_success()) {
+                return dev;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("no answer:\n{}", dev.said());
+    }
+
+    fn said(&self) -> String {
+        std::fs::read_to_string(&self.log).unwrap_or_default()
+    }
+
+    async fn post(&self, path: &str, body: &Value) -> (u16, Value) {
+        let url = format!("{}/webhook/{path}", self.base);
+        let res = client().post(url).json(body).send().await.unwrap();
+        let status = res.status().as_u16();
+        let text = res.text().await.unwrap();
+        let read = serde_json::from_str(&text);
+        (status, read.unwrap_or(Value::String(text)))
+    }
+}
+
+fn client() -> reqwest::Client {
+    reqwest::Client::builder().no_proxy().build().unwrap()
+}
+
+/// The workflows of this run, calling the fake services of this run.
+fn workflows(into: &Path, base: &str, all: bool) -> Vec<String> {
+    let mut names = Vec::new();
+    for file in std::fs::read_dir(fixtures()).unwrap().flatten() {
+        let name = file.file_name().into_string().unwrap();
+        let Some(name) = name.strip_suffix(".json") else {
+            continue;
+        };
+        if all || !OUTSIDE.contains(&name) {
+            let text = std::fs::read_to_string(file.path()).unwrap();
+            let text = text.replace(FAKE, base);
+            std::fs::write(into.join(format!("{name}.json")), text).unwrap();
+            names.push(name.to_owned());
+        }
+    }
+    names
+}
+
+fn connect(dir: &Path, provider: &str, fields: &[&str]) {
+    let mut args = vec!["connection", "add", provider, "--name", provider];
+    for field in fields {
+        args.extend(["--field", field]);
+    }
+    ok(dir, &args);
+}
+
+/// Numbers that are equal are the same, however JSON wrote them.
+fn same(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len() && a.iter().all(|(k, v)| b.get(k).is_some_and(|w| same(v, w)))
+        }
+        _ => a == b,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn common_workflows_answer_and_call_as_they_did_in_n8n() {
+    let catalog = std::env::var("BLOK_TEST_CATALOG").ok();
+    let (base, calls) = fake().await;
+    let given = fresh_dir("files");
+    let names = workflows(&given, &base, catalog.is_some());
+    assert!(names.len() >= 10, "{names:?}");
+
+    let app = fresh_dir("app");
+    ok(&app, &["init", "."]);
+    let files = given.to_str().unwrap();
+    let mut args = vec!["import", "n8n", files];
+    if let Some(from) = &catalog {
+        args.extend(["--from", from]);
+    }
+    let report = ok(&app, &args);
+    assert_eq!(
+        report.matches("100% translated").count(),
+        names.len(),
+        "{report}"
+    );
+    assert!(!report.contains("MISSING"), "{report}");
+    if catalog.is_some() {
+        let install = Command::new("bun")
+            .arg("install")
+            .current_dir(&app)
+            .output();
+        assert!(install.unwrap().status.success());
+        let telegram = format!("apiBase={base}");
+        connect(&app, "telegram", &["token=t0k3n", &telegram]);
+        let openai = format!("apiBase={base}/v1");
+        connect(&app, "openai", &["apiKey=fake", &openai]);
+    }
+    ok(&app, &["check"]);
+
+    let dev = Dev::start(&app).await;
+    let text = std::fs::read_to_string(fixtures().join("expected/answers.json")).unwrap();
+    let expected: Vec<Value> = serde_json::from_str(&text).unwrap();
+    let mut tried = 0;
+    for want in &expected {
+        let name = want["workflow"].as_str().unwrap();
+        if !names.iter().any(|n| n == name) {
+            continue;
+        }
+        calls.lock().unwrap().clear();
+        if want["status"].is_null() {
+            // It starts by the clock: run once by hand.
+            ok(
+                &app,
+                &[
+                    "run",
+                    "workflows/morning-digest/every-morning@1",
+                    "--input",
+                    "{}",
+                ],
+            );
+        } else {
+            let (status, answer) = dev.post(&name[3..], &want["body"]).await;
+            let log = dev.said();
+            assert_eq!(want["status"], status, "{name}: {answer}\n{log}");
+            assert!(
+                same(&want["answer"], &answer),
+                "{name}: {want}\nnot {answer}"
+            );
+        }
+        let made = Value::Array(calls.lock().unwrap().clone());
+        assert!(
+            same(&want["calls"], &made),
+            "{name} called {made}\nnot {}",
+            want["calls"]
+        );
+        tried += 1;
+    }
+    assert!(tried >= 13, "only {tried} requests were compared");
+}
+
+/// What has no translation stays in the app as a step that stops the run, named in the report.
+#[test]
+fn what_is_not_translated_stops_the_run_and_is_in_the_report() {
+    let given = fresh_dir("missing");
+    let node = |name: &str, kind: &str, params: Value| {
+        json!({ "id": name, "name": name, "type": kind, "typeVersion": 1, "position": [0, 0],
+            "parameters": params })
+    };
+    let export = json!({
+        "name": "Half known", "settings": {},
+        "nodes": [
+            node("Webhook", "n8n-nodes-base.webhook", json!({ "httpMethod": "POST", "path": "half" })),
+            node("Ask the oracle", "n8n-nodes-oracle.oracle", json!({ "question": "why" })),
+            node("Never used", "n8n-nodes-base.noOp", json!({}))
+        ],
+        "connections": { "Webhook": { "main": [[{ "node": "Ask the oracle", "type": "main", "index": 0 }]] } }
+    });
+    let file = given.join("half.json");
+    std::fs::write(&file, export.to_string()).unwrap();
+    let app = fresh_dir("half");
+    ok(&app, &["init", "."]);
+    // An empty folder in place of the catalog: the report says it could not be read.
+    let none = fresh_dir("no-catalog");
+    let (file, none) = (file.to_str().unwrap(), none.to_str().unwrap());
+    let args = ["import", "n8n", file, "--from", none, "--json"];
+    let report: Value = serde_json::from_str(&ok(&app, &args)).unwrap();
+    let report = &report["workflows"][0];
+    assert_eq!(report["missing"], 1, "{report}");
+    let nodes = report["nodes"].as_array().unwrap();
+    let of = |name: &str| nodes.iter().find(|n| n["name"] == name).unwrap();
+    assert_eq!(of("Ask the oracle")["status"], "missing");
+    assert_eq!(of("Never used")["status"], "not_used");
+    let page = std::fs::read_to_string(app.join("import-n8n/half-known.md")).unwrap();
+    assert!(page.contains("Ask the oracle"), "{page}");
+
+    ok(&app, &["check"]);
+    let input = r#"{"body":{}}"#;
+    let ran = blokctl(
+        &app,
+        &["run", "workflows/half-known/webhook@1", "--input", input],
+    );
+    let said = String::from_utf8_lossy(&ran.stderr).into_owned();
+    assert!(!ran.status.success(), "{said}");
+    assert!(
+        said.contains("not_translated") && said.contains("Ask the oracle"),
+        "{said}"
+    );
+
+    // A second import of the same workflow keeps what a person changed, unless told to replace it.
+    let again = blokctl(&app, &["import", "n8n", file, "--from", none]);
+    assert!(!again.status.success());
+    ok(&app, &["import", "n8n", file, "--from", none, "--force"]);
+}

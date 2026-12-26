@@ -4,6 +4,8 @@
 mod lines;
 mod lower;
 #[cfg(feature = "ts")]
+pub mod script;
+#[cfg(feature = "ts")]
 mod ts;
 
 use proc_macro2::TokenStream;

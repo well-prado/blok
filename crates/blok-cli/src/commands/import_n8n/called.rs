@@ -1,0 +1,126 @@
+//! Execute Workflow: a workflow that calls another one of the same import.
+use std::collections::BTreeMap;
+
+use serde_json::Value;
+
+use super::export::{Node, Workflow};
+use super::js::{Js, key, literal, wrap};
+use super::made::{Arg, Call, Code, Made};
+use super::service::{given, results, service};
+
+/// Where the workflows of this import that another can call are, by n8n's id and by their name.
+#[derive(Debug, Default)]
+pub(super) struct Index(BTreeMap<String, String>);
+
+impl Index {
+    pub(super) fn of(all: &[Workflow]) -> Self {
+        let mut index = BTreeMap::new();
+        for wf in all {
+            let called = |n: &&Node| n.kind == "executeWorkflowTrigger" && !n.disabled;
+            if let Some(start) = wf.nodes.iter().find(called) {
+                let id = format!("workflows/{}/{}@1", wf.slug, start.slug);
+                index.insert(wf.name.clone(), id.clone());
+                index.insert(wf.id.clone(), id);
+            }
+        }
+        index.remove("");
+        Self(index)
+    }
+}
+
+pub(super) fn translate(wf: &Workflow, node: &Node, index: &Index) -> Result<Made, String> {
+    let picked = node.param("workflowId");
+    let id = picked
+        .as_str()
+        .or_else(|| picked["value"].as_str())
+        .unwrap_or("");
+    let name = picked["cachedResultName"].as_str().unwrap_or(id);
+    // n8n shows "Folder / Name" there.
+    let own = id.contains("$workflow.id");
+    let last = name.rsplit(" / ").next().unwrap_or(name);
+    let found = [if own { &wf.name } else { id }, name, last]
+        .into_iter()
+        .find_map(|k| index.0.get(k));
+    let Some(target) = found else {
+        if id.is_empty() {
+            return Err("it does not say which workflow it calls".to_owned());
+        }
+        return Err(format!(
+            "it calls the workflow \"{name}\": give that file to the same import"
+        ));
+    };
+    let mut js = Js::default();
+    let mut review = Vec::new();
+    let values = node.param("workflowInputs.value").as_object();
+    let waits = node.param("options.waitForSubWorkflow") != &Value::Bool(false);
+    // A run of its own: when nobody waits for it, and for a workflow that calls itself.
+    let apart = !waits || own;
+    let own: Vec<String> = values
+        .into_iter()
+        .flatten()
+        .filter(|(_, v)| !v.is_null())
+        .map(|(name, value)| format!("{}: {}", key(name), js.value(value)))
+        .collect();
+    let item = if own.is_empty() {
+        js.scope.insert("$json".to_owned());
+        "$json".to_owned()
+    } else {
+        wrap("{ ", &own, " }")
+    };
+    js.scope.insert("$binary".to_owned());
+    let mut call = format!("{{ items: [{{ json: {item}, binary: $binary }}] }}");
+    let mut fields = vec!["items".to_owned()];
+    if apart {
+        call = format!(
+            "{{ workflow: {}, input: {call}, wait: {waits} }}",
+            literal(target)
+        );
+        fields = ["workflow", "input", "wait"].map(str::to_owned).to_vec();
+        let caller = if waits {
+            ", and a route that waits for it answers 202 with the run's id"
+        } else {
+            ""
+        };
+        review.push(format!(
+            "it starts a run of its own, which `blokctl serve --workers` takes{caller}"
+        ));
+    }
+    let together = node.word("mode") != "each";
+    let mut prepare = Code::new("prepare", vec![Arg::Scoped(given(&call, None))], js);
+    let mut after = Js::default();
+    after.helpers.insert("called".to_owned());
+    let mut after = results(
+        match (apart, waits) {
+            (false, _) => "called(out)",
+            (true, true) => "called(out.output)",
+            // The items that were sent go on.
+            (true, false) => "called({ items: [input.sent.input.items] })",
+        }
+        .to_owned(),
+        after,
+    );
+    if together {
+        prepare.option("together", "true");
+        after.option("together", "true");
+    }
+    let made = service(
+        prepare,
+        Call {
+            node: if apart {
+                "run/start@1".to_owned()
+            } else {
+                target.clone()
+            },
+            fields,
+            connect: Vec::new(),
+            retries: node.retries,
+            catches: false,
+        },
+        after,
+    );
+    Ok(Made {
+        became: target.clone(),
+        review,
+        ..made
+    })
+}

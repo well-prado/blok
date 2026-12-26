@@ -19,6 +19,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **Workflows come over from n8n (BLOK-426).** `blokctl import n8n <file or folder>` turns the file n8n downloads into BLOK workflows: triggers, IF,
+  Switch, Merge, loops, waits, expressions, code, HTTP calls and the services that have a connector. A step with no translation stays in place, stops
+  the run with `not_translated` and is in the report, with the connections to create. Of the nodes in 1,062 public templates, 76% are translated.
+  Thirteen common workflows give the same answers and make the same calls as in n8n. See the guide
+  [Bringing workflows from n8n](docs/guides/import-n8n.md).
 - **A run can be stopped (BLOK-416).** `blokctl cancel <run id> --reason ".."`, the step `run/cancel@1` (by run id or key) and
   `POST /__blok/api/runs/:id/cancel` stop a run and the runs it started, on whichever replica they are. The next step never starts, the finished ones are
   undone (unless `undo` is false), and the run ends in the new status `cancelled`, with who asked and why, counted apart from failures.
