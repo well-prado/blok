@@ -26,6 +26,7 @@ the others can be read in any order.
 | [Metrics, logs and alerts kept by the app](own-observability.md) | `obs add metrics\|logging\|alerting --backend blok`: no Prometheus, Loki or Alertmanager. |
 | [13 languages](languages.md) | Node handlers in Node.js, Bun, Python, Ruby, PHP, Elixir, Go, Rust, Swift, Java, Kotlin, C# and Dart. |
 | [MCP and agents](mcp.md) | The `mcp` trigger: workflows as tools for AI agents on `POST /mcp`. |
+| [Building with an AI agent](building-with-agents.md) | `blokctl mcp`: an agent without a terminal writes a workflow in a draft, tests it and fixes a failed run; you apply it. |
 | [Realtime](realtime.md) | WebSocket and SSE channels, presence, and a node that decides who may use each channel. |
 | [Routes that answer as things happen](live-routes.md) | `live` on an http trigger: a stream or a long poll that moves when a channel speaks; `realtime/publish@1`. |
 | [The Studio API](studio-api.md) | `/__blok/api/v1`: one run on its own workflow, each step with its state and output, for a screen or a script of yours. |
@@ -39,6 +40,7 @@ the others can be read in any order.
 | [Running a run again](running-again.md) | `rerun`: the same input on the fixed workflow, one run or all that failed with an error. |
 | [Finding a run](finding-runs.md) | `"tags"` on a workflow, and runs found by order, state, time or person; compare, export, delete. |
 | [Socket.IO clients](socketio.md) | `realtime.socketio`: a node lets a Socket.IO client in, others answer its events, channels reach it as events. |
+| [Forms](forms.md) | `form` on an http trigger: a page made from the `body` schema, without JavaScript, with the errors beside their fields and a captcha. |
 | [Long and binary bodies](streaming.md) | `lines` on an http trigger: an NDJSON body of any length, taken while it arrives; `${request.rawBase64}`. |
 | [Requests that talk both ways](two-way-requests.md) | `frames` on an http trigger: a client that keeps its request open and waits for the answer to each message. |
 | [Connected accounts](connected-accounts.md) | Gmail, Outlook, HubSpot and others by OAuth: sign in once, BLOK renews the token. |

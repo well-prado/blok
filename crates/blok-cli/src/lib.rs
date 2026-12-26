@@ -24,6 +24,7 @@ pub mod isolation;
 mod isolation_imports;
 mod journal_key;
 mod json_lines;
+mod mcp;
 mod node_types;
 pub mod project;
 mod schema_notes;
@@ -505,6 +506,21 @@ pub enum Command {
         /// Print a single snapshot and exit (useful in scripts/CI).
         #[arg(long)]
         once: bool,
+    },
+    /// Let an AI agent build this project without a terminal: an MCP server on stdin and stdout that
+    /// finds ready nodes, writes workflows in a draft, checks and tests them and reads failed runs.
+    /// A person brings a draft into the project with `blokctl mcp apply`.
+    Mcp {
+        #[command(subcommand)]
+        action: Option<McpAction>,
+        /// The app whose runs the agent may read: a `blokctl dev` or a published app, whose token
+        /// (scope `blok:studio`) goes in `BLOK_STUDIO_TOKEN`.
+        #[arg(long, default_value = "http://127.0.0.1:3000")]
+        app: String,
+        /// Also let the agent write the code of nodes, which its tests then run on this machine
+        /// with your rights.
+        #[arg(long)]
+        allow_code: bool,
     },
     /// Write the generated reference of the BLOK repository: `schemas/v1/*.schema.json` and
     /// `docs/reference/*.md` (this command reference from the CLI itself, one page per schema).
@@ -1476,6 +1492,8 @@ pub async fn execute_cli(
         Command::Check { .. }
         | Command::Openapi { .. }
         | Command::Reference { .. }
+        | Command::Mcp { .. }
+        | Command::Edge { .. }
         | Command::Monitor { .. } => dispatch_tools(dir, cli.command).await,
         Command::Install { .. } | Command::Publish { .. } => {
             dispatch_registry(dir, cli.command).await
@@ -1495,9 +1513,6 @@ pub async fn execute_cli(
         Command::Dev { .. } | Command::Serve { .. } => {
             // Boxed: the largest future of all, which every other command would carry on its stack.
             Box::pin(dispatch_server(dir, cli.command, probe)).await
-        }
-        Command::Edge { config, check } => {
-            commands::edge::cmd_edge(&commands::edge::config_path(dir, &config), check).await
         }
         Command::Migrate { .. }
         | Command::Db { .. }
@@ -1545,6 +1560,27 @@ fn dispatch_import(dir: &Path, source: &ImportSource) -> Result<String, BlokErro
     commands::import_n8n::cmd_import_n8n(dir, &ask)
 }
 
+/// `blokctl mcp ...`: what a person does with the drafts an agent made.
+#[derive(Debug, Subcommand)]
+pub enum McpAction {
+    /// List the drafts and which ones wait for you.
+    Drafts,
+    /// Show what a draft changes in the project.
+    Diff { draft: String },
+    /// Bring a proposed draft into the project, all of it or nothing, and delete the draft.
+    Apply {
+        draft: String,
+        /// Also when the agent did not propose it, or changed it since: its checks may not pass.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Delete a draft.
+    Discard { draft: String },
+    /// Answer one request, read from stdin, on a workflow of a draft (used by the server itself).
+    #[command(hide = true)]
+    Answer,
+}
+
 /// The commands that read the project (or a server) and write a report.
 async fn dispatch_tools(dir: &Path, command: Command) -> Result<String, BlokError> {
     match command {
@@ -1570,6 +1606,14 @@ async fn dispatch_tools(dir: &Path, command: Command) -> Result<String, BlokErro
             commands::check::cmd_check_json(dir, db.as_deref()).await
         }
         Command::Check { db, .. } => commands::workflow::cmd_check_with(dir, db.as_deref()).await,
+        Command::Edge { config, check } => {
+            commands::edge::cmd_edge(&commands::edge::config_path(dir, &config), check).await
+        }
+        Command::Mcp {
+            action,
+            app,
+            allow_code,
+        } => Box::pin(mcp::execute(dir, action, &app, allow_code)).await,
         _ => cmd_check(dir).await,
     }
 }

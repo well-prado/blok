@@ -58,7 +58,10 @@ async fn run() -> ExitCode {
     let probe = SystemBinaryProbe::new();
     match execute_cli(cli, &cwd, &probe).await {
         Ok(output) => {
-            print!("{output}");
+            // `print!` panics when the reader has what it wanted and left, as `| head` does.
+            let mut stdout = std::io::stdout().lock();
+            let _ = std::io::Write::write_all(&mut stdout, output.as_bytes());
+            let _ = std::io::Write::flush(&mut stdout);
             ExitCode::SUCCESS
         }
         Err(err) => {

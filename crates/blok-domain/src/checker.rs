@@ -621,7 +621,7 @@ fn check_duplicate_triggers(workflows: &[(String, Workflow)], problems: &mut Vec
             continue;
         };
         if let Some(http) = &trigger.http {
-            for (method, path) in http.routes() {
+            for (method, path) in http.routes().chain(http.form_pages()) {
                 let normalized = path_shape(path);
                 let method = method.as_str();
                 claim(
@@ -2316,6 +2316,7 @@ impl<'a> WorkflowChecker<'a> {
             Some(name @ "path") => (name, "the path the request asked for as text"),
             Some(name @ "rawQuery") => (name, "the query string as it was written"),
             Some(name @ "rawBody") => (name, "the exact bytes of the body as text"),
+            Some(name @ "captcha") => (name, "what the form's captcha answered"),
             Some(name @ "rawBase64") => (name, "the exact bytes of the body in base64"),
             _ => return,
         };
@@ -2581,6 +2582,10 @@ impl<'a> WorkflowChecker<'a> {
         self.bad_trigger(
             "trigger.http.stream",
             crate::http_stream::problems(self.workflow, http),
+        );
+        self.bad_trigger(
+            "trigger.http.form",
+            crate::http_form::problems(self.workflow, http),
         );
         if let Some(shape) = &http.error_body {
             self.bad_trigger("trigger.http.errorBody", shape.problems());

@@ -21,6 +21,7 @@ pub mod cloud_hosts;
 pub mod cloud_manage;
 pub mod cloud_pack;
 pub mod cloud_verify;
+pub(crate) mod contained;
 pub mod db;
 pub(crate) mod db_rest;
 pub mod deploy;

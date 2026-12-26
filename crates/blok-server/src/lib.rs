@@ -43,7 +43,7 @@ pub use metrics::{
     CompositeSpanSink, MeteredSqlGateway, PrometheusMetricsRegistry, metrics_router,
 };
 pub use otlp::OtlpTraceStore;
-pub use outbound::OutboundGuard;
+pub use outbound::{OutboundGuard, is_internal as is_internal_address};
 pub use realtime::{
     ChannelRules, ChannelSummary, PresenceGuard, PresenceMember, RealtimeBackplane, RealtimeEvent,
     RealtimeHub, RealtimeRouterConfig, SocketIoConfig, SocketNamespace, realtime_router,

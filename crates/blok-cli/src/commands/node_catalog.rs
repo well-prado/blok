@@ -111,6 +111,12 @@ impl Offer<'_> {
     }
 }
 
+/// The whole contract of the catalog's node `id`, as published.
+pub(crate) fn published_contract(catalog: &Catalog, id: &str) -> Option<Value> {
+    let found = offers(catalog).into_iter().find(|offer| offer.id == id)?;
+    Some(json!({ "from": found.source(), "contract": found.contract }))
+}
+
 /// Every node in the catalog: the published ones, then each connector's.
 pub(crate) fn offers(catalog: &Catalog) -> Vec<Offer<'_>> {
     let mut all: Vec<Offer<'_>> = catalog

@@ -17,6 +17,7 @@ pub mod family;
 mod guard;
 pub mod http_cors;
 pub mod http_error_body;
+pub mod http_form;
 mod http_frames;
 pub mod http_guard;
 mod http_lines;
@@ -83,6 +84,7 @@ pub use http_cors::{CorsOfPrefix, HttpCors, cors_for};
 pub use http_error_body::{
     ErrorBody, ErrorBodyOfPrefix, ErrorCause, ErrorFacts, RenderedError, error_body_for,
 };
+pub use http_form::{FormLook, HttpForm};
 pub use http_frames::{FramePrefix, HttpFrames};
 pub use http_guard::{
     ConnectionBudget, HttpIdempotency, HttpRateLimit, IDEMPOTENCY_TTL_MS, RateLimitBy,

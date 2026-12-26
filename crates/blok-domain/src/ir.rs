@@ -218,6 +218,9 @@ pub struct HttpTrigger {
     /// Which other sites' pages may call the route from the browser (ADR 0065).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cors: Option<crate::http_cors::HttpCors>,
+    /// Serves a page on GET that asks for the `body` (ADR 0080).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub form: Option<Box<crate::http_form::HttpForm>>,
     /// Whether limits of blok.json `rateLimits` count every route of the trigger: set as the
     /// project loads, never written in a workflow.
     #[serde(skip)]
@@ -232,6 +235,14 @@ impl HttpTrigger {
             (alias.method.unwrap_or(self.method), path)
         });
         std::iter::once((self.method, self.path.as_str())).chain(aliases)
+    }
+
+    /// The paths where `form` serves its page: each route's own, on GET.
+    pub fn form_pages(&self) -> impl Iterator<Item = (HttpMethod, &str)> {
+        let has = self.form.is_some();
+        self.routes()
+            .filter(move |_| has)
+            .map(|(_, path)| (HttpMethod::Get, path))
     }
 }
 

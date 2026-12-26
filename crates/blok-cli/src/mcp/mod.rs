@@ -1,0 +1,138 @@
+//! `blokctl mcp` (BLOK-427): an MCP server that lets an agent with no terminal build a BLOK
+//! project. It works in drafts, copies of the project with no secret in them, and no tool brings a
+//! draft into the project, publishes it or reads a connection: a person does, with `mcp apply`.
+//!
+//! `server.rs` speaks the protocol, `tools.rs` runs the tools (described in `tools.json`),
+//! `draft.rs` and `policy.rs` hold what may be written, `child.rs` runs `blokctl` in a draft with
+//! none of this process's environment, `answer.rs` is the request a tool sends to a workflow and
+//! `runs.rs` reads the runs of an app.
+
+use std::fmt::Write as _;
+use std::path::Path;
+
+use blok_domain::BlokError;
+
+use crate::McpAction;
+
+mod answer;
+mod child;
+mod diff;
+mod draft;
+mod guide;
+mod policy;
+mod runs;
+mod server;
+mod tools;
+
+use draft::{Draft, digest, refused};
+
+/// What a tool answers, or the error an agent reads.
+type Answer = Result<String, BlokError>;
+
+pub(crate) async fn execute(
+    project: &Path,
+    action: Option<McpAction>,
+    app: &str,
+    allow_code: bool,
+) -> Answer {
+    match action {
+        None => {
+            let tools = tools::Tools::new(project, app, allow_code)?;
+            server::serve(tools).await?;
+            Ok(String::new())
+        }
+        Some(McpAction::Drafts) => drafts(project),
+        Some(McpAction::Diff { draft }) => diff(&Draft::open(project, &draft)?),
+        Some(McpAction::Apply { draft, force }) => apply(&Draft::open(project, &draft)?, force),
+        Some(McpAction::Discard { draft }) => {
+            Draft::open(project, &draft)?.discard()?;
+            Ok(format!("Deleted the draft {draft}.\n"))
+        }
+        Some(McpAction::Answer) => answer::from_stdin(project).await,
+    }
+}
+
+fn drafts(project: &Path) -> Answer {
+    let names = draft::list(project)?;
+    if names.is_empty() {
+        return Ok("No draft. An agent makes one through `blokctl mcp`.\n".to_owned());
+    }
+    let mut out = String::new();
+    for name in names {
+        let draft = Draft::open(project, &name)?;
+        let changes = draft.changes()?;
+        let state = match draft.card()?.proposed {
+            Some(p) if p.digest == digest(&changes) => {
+                format!("waits for you: {}", shown(&p.title))
+            }
+            Some(_) => "changed since it was proposed".to_owned(),
+            None => "being written".to_owned(),
+        };
+        let _ = writeln!(out, "{name}  {} file(s)  {state}", changes.len());
+    }
+    out.push_str(
+        "See one with `blokctl mcp diff <draft>`, bring it in with `blokctl mcp apply <draft>`.\n",
+    );
+    Ok(out)
+}
+
+fn diff(draft: &Draft) -> Answer {
+    let mut out = String::new();
+    if let Some(p) = draft.card()?.proposed {
+        let _ = writeln!(out, "{}\n\n{}\n", shown(&p.title), shown(&p.description));
+        for note in &p.notes {
+            let _ = writeln!(out, "Note: {}", shown(note));
+        }
+    }
+    out.push_str(&shown(&draft.review()?));
+    Ok(out)
+}
+
+/// An agent's text on a person's terminal: with no control character, which could hide a line of
+/// the change it shows.
+fn shown(text: &str) -> String {
+    let hides = |c: char| {
+        (c.is_control() && c != '\n' && c != '\t')
+            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+    };
+    text.chars()
+        .fold(String::with_capacity(text.len()), |mut out, c| {
+            if hides(c) {
+                let _ = write!(out, "\\u{{{:x}}}", u32::from(c));
+            } else {
+                out.push(c);
+            }
+            out
+        })
+}
+
+fn apply(draft: &Draft, force: bool) -> Answer {
+    let proposed = draft.card()?.proposed;
+    let as_proposed =
+        proposed.is_some_and(|p| draft.changes().is_ok_and(|c| digest(&c) == p.digest));
+    if !as_proposed && !force {
+        return Err(refused(
+            "draft_not_proposed",
+            format!(
+                "The agent did not propose the draft {} as it is now, so its check and tests may not pass.",
+                draft.name
+            ),
+        )
+        .with_remediation("ask the agent to propose it, or add --force"));
+    }
+    let changes = draft.apply()?;
+    let mut out = String::new();
+    for change in &changes {
+        let _ = writeln!(out, "  {} {}", change.what(), change.path);
+    }
+    draft.discard()?;
+    let _ = writeln!(
+        out,
+        "Applied {} file(s) to the project. Nothing is published: run `blokctl check` and `blokctl test`, then commit.",
+        changes.len()
+    );
+    if changes.iter().any(|c| c.path == "package.json") {
+        out.push_str("package.json changed: run `bun install`.\n");
+    }
+    Ok(out)
+}

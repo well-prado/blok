@@ -52,6 +52,16 @@ Workflows brought from n8n, runs found by what they are about, what AI costs wit
   metrics `ai_tokens`, `ai_cost` and `ai_limit_used`, and the node `ai/cost@1`. See the guide [What AI costs](docs/guides/ai-costs.md). Host migration 33.
 - **An approval is answered from a chat (BLOK-420).** `@blok/approvals` 1.1.0 has `workflows/approvals/press@1`, which a connector's route calls when somebody
   presses a button. Slack, Telegram and WhatsApp come with the catalog recipes `approvals-slack`, `approvals-telegram` and `approvals-whatsapp`.
+- **An agent without a terminal can build a project (BLOK-427).** `blokctl mcp` is an MCP server on stdin and stdout for Claude Desktop, an IDE
+  assistant or your own agent. It finds ready nodes, writes workflows and their tests in a draft, runs `check` and the tests, reads why a run
+  failed with a test case that repeats it, and proposes the change. Only a person brings a draft into the project (`blokctl mcp diff`, then
+  `blokctl mcp apply`), no tool shows a secret or publishes, and node code is off unless you start it with `--allow-code`. See the guide
+  [Building with an AI agent](docs/guides/building-with-agents.md) and ADR 0076.
+- **A route serves its own form (BLOK-428).** `"form": { "title": "Talk to us" }` beside a trigger's `body` schema gives the path a page on `GET` that asks
+  for that body: texts, numbers, dates, choices and files. It works without JavaScript, on a phone and with a screen reader, in English or
+  Portuguese, with your color and logo. Errors come back beside their fields; the route's `auth`, `rateLimit` and `maxBodyBytes` hold; a form sent
+  twice counts once; programs that post JSON see no difference. The new node `captcha/verify@1` checks a Turnstile or hCaptcha answer. See the guide
+  [Forms](docs/guides/forms.md) and ADR 0080.
 
 ### Fixed
 
@@ -65,6 +75,7 @@ Workflows brought from n8n, runs found by what they are about, what AI costs wit
 - **A terminal deploy lists a connection by the name the app gives it (CLOUD-539).** `blokctl cloud deploy` told the panel the node's own name for a
   connection. It now tells the names in each step's `"connect"` (also on `http/request@1` and the `crypto/*` nodes, in `auth.verify`, a stream's
   source, a room's guard and a `sealed` key). A node no workflow uses asks for nothing.
+- **`blokctl ... | head` no longer ends in a panic (BLOK-427).** A command whose reader leaves early just stops writing.
 
 ### Changed
 
