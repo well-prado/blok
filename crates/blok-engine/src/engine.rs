@@ -504,10 +504,7 @@ impl EngineBuilder {
         let plans = seal_plans(&loaded, &effects);
         let engine = Engine {
             nodes: self.nodes,
-            contracts: contracts
-                .into_iter()
-                .map(|(id, contract)| (id, Arc::new(contract)))
-                .collect(),
+            contracts: shared(contracts),
             native: self.native,
             plans,
             stored_plans: std::sync::Mutex::default(),
@@ -560,6 +557,13 @@ const STOP_FOLLOWS: std::time::Duration = std::time::Duration::from_millis(500);
 fn credential_headers(workflows: &[(String, Workflow)]) -> BTreeSet<String> {
     let headers = workflows.iter().flat_map(|(_, wf)| wf.credential_headers());
     headers.cloned().collect()
+}
+
+fn shared(contracts: BTreeMap<String, NodeContract>) -> BTreeMap<String, Arc<NodeContract>> {
+    let shared = contracts
+        .into_iter()
+        .map(|(id, contract)| (id, Arc::new(contract)));
+    shared.collect()
 }
 
 /// What observers never see and what no run stores, with `headers` in both.

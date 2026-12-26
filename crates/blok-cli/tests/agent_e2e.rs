@@ -63,6 +63,16 @@ fn refund() -> Value {
         "result": { "refunded": "${request.body.cents}" } })
 }
 
+/// Another agent, as a tool of the first.
+fn helper() -> Value {
+    json!({ "name": "helper", "version": "1.0.0", "description": "Knows the catalog.",
+        "input": { "type": "object", "required": ["question"], "additionalProperties": false,
+            "properties": { "question": { "type": "string" } } },
+        "steps": [{ "name": "reply", "node": "workflows/agents/answer@1", "inputs": {
+            "agent": "helper", "text": "${request.body.question}", "model": "small", "instructions": "Look it up." } }],
+        "result": { "answer": "${reply.text}" } })
+}
+
 fn ask() -> Value {
     json!({ "name": "ask", "version": "1.0.0", "description": "A customer writes to the agent.",
         "trigger": { "http": { "method": "POST", "path": "/ask", "auth": { "mode": "required" },
@@ -74,7 +84,7 @@ fn ask() -> Value {
         "steps": [{ "name": "reply", "node": "workflows/agents/answer@1", "inputs": {
             "agent": "support", "owner": "${auth.subject}", "text": "${request.body.text}",
             "conversation": "${request.body.conversation}", "model": "small", "instructions": "Be kind.",
-            "tools": [{ "workflow": "workflows/slow@1" },
+            "tools": [{ "workflow": "workflows/slow@1" }, { "workflow": "workflows/helper@1" },
                 { "workflow": "workflows/refund@1", "use": "ask", "with": { "customer": "${auth.subject}" } }],
             "approval": { "approvers": [{ "id": "ana", "email": "ana@example.com" }], "expiresIn": "1h" },
             "guards": { "output": "${request.body.outputGuards}", "tool": "${request.body.toolGuards}" },
@@ -143,6 +153,10 @@ impl App {
                 "SELECT what FROM marks ORDER BY what".into(),
             ),
             ("workflows/v1/slow/slow.json".into(), slow().to_string()),
+            (
+                "workflows/v1/helper/helper.json".into(),
+                helper().to_string(),
+            ),
             ("workflows/v1/guard/guard.json".into(), guard().to_string()),
             (
                 "workflows/v1/refund/refund.json".into(),
@@ -396,6 +410,12 @@ async fn the_limits_and_the_guards_stop_it_and_say_why() {
     assert_eq!(ended["outcome"], "answered", "{ended}");
     assert!(ended.to_string().contains("No secrets."), "{ended}");
     assert!(app.marked().await.is_empty());
+    // An agent asks another one.
+    let text = r#"call:helper {"question":"say:size 42"} then see"#;
+    app.say(json!({ "conversation": "two", "text": text }))
+        .await;
+    let ended = app.ended("two").await;
+    assert!(ended.to_string().contains("size 42"), "{ended}");
     // Somebody else's conversation is not there.
     let url = app.url("/agents/conversations/tool");
     let other = app.http.get(url).bearer_auth("dev:eve");

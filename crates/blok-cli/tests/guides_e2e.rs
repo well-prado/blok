@@ -56,6 +56,7 @@ const GUIDES: &[&str] = &[
     "time-limits",
     "running-again",
     "approvals",
+    "agents",
     "studio-dashboards",
 ];
 
@@ -357,6 +358,7 @@ guide_tests! {
     guide_time_limits => "time-limits",
     guide_running_again => "running-again",
     guide_approvals => "approvals",
+    guide_agents => "agents",
     guide_studio_dashboards => "studio-dashboards",
 }
 
