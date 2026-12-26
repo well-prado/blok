@@ -54,6 +54,14 @@ fn is_outside(effect: &str) -> bool {
             .is_none_or(|(_, kind)| kind != "read")
 }
 
+/// What a step does that a rollback of the database cannot take back, by the effects its node
+/// declares; nothing for a `GET` or `HEAD` of `http/request@1`.
+#[must_use]
+pub fn outside_effects(step: &Step, contract: &NodeContract) -> Vec<String> {
+    let effects = contract.effects.iter().filter(|e| is_outside(e));
+    effects.filter(|_| !reads_only(step)).cloned().collect()
+}
+
 /// The built-in HTTP node: a `GET` or `HEAD` it sends changes nothing.
 const HTTP_NODE: &str = "http/request@1";
 /// Effects that move money.
@@ -603,7 +611,8 @@ impl Walker<'_, '_> {
 }
 
 /// An `http/request@1` step whose `method` is a literal `GET` or `HEAD` (or unset: `GET`).
-fn reads_only(step: &Step) -> bool {
+#[must_use]
+pub fn reads_only(step: &Step) -> bool {
     step.node == HTTP_NODE
         && step
             .inputs

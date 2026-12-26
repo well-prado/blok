@@ -12,6 +12,7 @@ use blok_domain::error::CODE_WORKFLOW_SUSPENDED;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::engine::Given;
 use crate::redact::{REDACTED, Redactor, blank_headers, redact_run_input};
 
 /// Largest value kept, and the most one execution of a run keeps, in bytes of text.
@@ -58,6 +59,9 @@ pub struct StepValues {
     /// A value was over the limit, and so is not here.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub too_large: bool,
+    /// Its node was not called: a try took the output from elsewhere (BLOK-444).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub given: Option<Given>,
 }
 
 /// How an engine keeps values.

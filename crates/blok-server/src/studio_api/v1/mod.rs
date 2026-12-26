@@ -16,6 +16,7 @@ mod runs;
 mod schedules;
 mod steps;
 pub mod streams;
+mod tries;
 
 use axum::extract::State;
 use axum::routing::{get, post};
@@ -46,6 +47,7 @@ pub fn router() -> Router<StudioState> {
         .route("/__blok/api/v1/nodes", get(nodes::list))
         .route("/__blok/api/v1/nodes/*id", get(nodes::get_node))
         .route("/__blok/api/v1/check", post(check::draft))
+        .route("/__blok/api/v1/try", post(tries::try_out))
         .route("/__blok/api/v1/live", get(live::follow))
         .route("/__blok/api/v1/map", get(graph::map))
         .route("/__blok/api/v1/ai/usage", get(ai::usage))
@@ -63,6 +65,7 @@ async fn about(State(state): State<StudioState>) -> Json<Value> {
             "operate": state.journal.is_some(),
             "seeValues": true,
             "edit": state.files.is_some(),
+            "try": state.files.is_some() && state.trace_store.is_some(),
         },
         "keeps": {
             "history": state.trace_store.is_some(),

@@ -245,6 +245,43 @@ Only `blokctl dev` writes, and only for who has its key: each start makes a new 
 - **A delete is refused with `in_use`** while others call it, unless you send `"force": true`. The files go to `.blok/studio/trash/`.
 - Only JSON workflows are written. Check a draft with `POST /check` before you save it: `dev` keeps the last app that loaded.
 
+## Trying a workflow out
+
+`POST /try` runs a workflow while somebody still writes it, under `blokctl dev`, with the key of [writing a workflow](#writing-a-workflow). The
+file stays as it is and the app keeps running its own version. The nodes, connections and database are the real ones of that `dev`.
+
+```json
+{ "file": "workflows/v1/shop/order/order.json", "text": "{ .. }", "request": { "body": { "who": "ana" } }, "until": "charge" }
+```
+
+| Field | What it does |
+| --- | --- |
+| `request` | The request written out: `{ body, query, params, headers }`. |
+| `case` | Or the name of a case in the workflow's `<name>.test.json`. Only its request is used, not its connections, setup or expectations. |
+| `run` | Or the id of a run, for its request. With none of the three: the run of `from`, else the last real run. |
+| `auth` | Who calls: `{ "subject", "roles"?, "tenantId"?, "scopes"? }`. Needed when the route needs a sign-in and the request does not say who. |
+| `until` | Stop once this step ended. When its `if` or its branch leaves it out, the try stops there too. |
+| `from` | `{ "run", "step" }`: start at a step, with what that run returned before it. No earlier step is called again. |
+| `pins` | `{ "<path>": <output> }`: outputs that stand for steps. For an event wait, the payload of its signal. |
+| `confirm` | The steps that may act outside the app. |
+
+Steps go by their `path`, as in a run. The answer is that of `GET /runs/<id>`, on the draft (`workflowFrom: "draft"`), with:
+
+- `run.try: true`, and `run.status: "stopped"` when it did not go to the end. `stopped` is `{ "at", "why" }`: `until`, `event` (a wait for an event
+  that has no pin), `secret` (the step reads a secret the real run no longer has: write the request or pin the step) or `effect`.
+- `given` on a step whose node was not called: `pinned`, `earlier` or, on a wait for a time, `skipped`. A try never waits.
+
+**It asks before it acts outside.** When a step on the way sends an e-mail, charges a card, calls a service with anything but `GET`, writes another
+database, or queues work, nothing runs and the answer is 409 `needs_confirmation` with `effects: [{ step, node, effects }]`, undos and `onError`
+included. Ask again with those steps in `confirm`, or pin what they return. The project's own database is written without asking: it is the one of `dev`.
+
+A try is no run of the app: it is not durable nor retried, no metric counts it, no alert hears of it, and `GET /__blok/api/runs` marks it. If it fails,
+its own steps are undone as in a run, never those of `from`. If it stops, nothing is undone, except inside a `transaction` block, whose writes are
+taken back. Closing the request ends it.
+
+Other refusals: `draft_has_problems` (with `problems`, as `POST /check` gives them), `no_request` (it never ran), `needs_auth`, `invalid_request`,
+`unknown_step`, `case_not_found`, `run_not_found`, and `output_not_kept`, with the `steps` whose output that run does not have: pin them, or start earlier.
+
 ## Queues, streams and schedules
 
 | Route | What it answers |

@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
 
 use crate::commands::migrate::checksum;
+use crate::commands::workflow_test::{read_workflow_test, workflow_test_path};
 use crate::project::{cli_io, is_workflow_test_file};
 
 const NODE: &str = "studio.files";
@@ -273,6 +274,23 @@ impl ProjectFiles for Files {
         }
         self.forget_draft(file)?;
         self.show(file)
+    }
+
+    fn case(&self, file: &str, name: &str) -> Result<Value, BlokError> {
+        if !in_workflows(file) {
+            return Err(invalid(format!(
+                "\"{file}\" is not a file in the workflows/ folder."
+            )));
+        }
+        let none = || {
+            let why = format!("{file} has no test case \"{name}\".");
+            refuse("case_not_found", ErrorCategory::NotFound, why)
+        };
+        let path = workflow_test_path(&self.root.join(file)).filter(|path| path.is_file());
+        let tests = read_workflow_test(&path.ok_or_else(none)?)?;
+        let case = tests.cases.into_iter().find(|case| case.name == name);
+        serde_json::to_value(case.ok_or_else(none)?.request)
+            .map_err(|e| BlokError::unexpected(e.to_string(), "studio.files"))
     }
 
     fn drafts(&self) -> Result<Vec<Value>, BlokError> {

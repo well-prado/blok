@@ -14,8 +14,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use blok_domain::{BlokError, CODE_RUN_CANCELLED, CODE_WORKFLOW_SUSPENDED, UnitKind};
 use blok_engine::{
-    DeletedRuns, ExternalSpan, PathStep, RunPage, RunRow, RunSearch, RunState, TraceQuery,
-    TraceRun, TraceSpan, TraceStore,
+    DeletedRuns, ExternalSpan, PathStep, RunPage, RunRow, RunSearch, RunState,
+    TraceQuery, TraceRun, TraceSpan, TraceStore, is_try,
 };
 
 use crate::telemetry::incoming_trace;
@@ -199,7 +199,8 @@ impl OtlpTraceStore {
 impl OtlpTraceStore {
     /// The run's own span stands for its top-level workflow span.
     fn enqueue_span(&self, span: &TraceSpan) {
-        if span.span.kind != UnitKind::Workflow || span.span.parent.is_some() {
+        let own = span.span.kind == UnitKind::Workflow && span.span.parent.is_none();
+        if !own && !is_try(&span.run_id) {
             self.enqueue(Item::Span(span.clone()));
         }
     }
@@ -208,7 +209,9 @@ impl OtlpTraceStore {
 #[async_trait]
 impl TraceStore for OtlpTraceStore {
     async fn save_run(&self, run: &TraceRun) -> Result<(), BlokError> {
-        self.enqueue(Item::Run(run.clone(), incoming_trace()));
+        if !is_try(&run.run_id) {
+            self.enqueue(Item::Run(run.clone(), incoming_trace()));
+        }
         self.inner.save_run(run).await
     }
 

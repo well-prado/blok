@@ -132,6 +132,7 @@ pub use sealed::Sealed;
 pub use shape::{ConnectionShape, FieldShape, NodeTypes, ObjectShape, Shape};
 pub use verify::{
     Finding, RULE_BLOCKED_STREAM, RULE_KEPT_WRITES, RULE_MONEY_GUARD, RULE_NO_UNDO,
-    RULE_UNREACHABLE, RULE_WAIT_FOREVER, verify_workflow, verify_workflows,
+    RULE_UNREACHABLE, RULE_WAIT_FOREVER, outside_effects, reads_only, verify_workflow,
+    verify_workflows,
 };
 pub use workflow_keys::{UnknownKey, unknown_keys};

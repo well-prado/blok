@@ -47,20 +47,25 @@ pub(super) async fn draft(
 }
 
 fn check(state: &StudioState, ask: &Ask) -> Value {
-    let nodes = state.contracts.iter().map(|contract| contract.id.clone());
-    let loaded = state.workflows.iter().map(|(id, _)| id.clone());
-    let known: Vec<String> = nodes.chain(loaded).collect();
+    let known = known(state);
     let read = state
         .shelf
         .as_ref()
         .map(|shelf| shelf.draft(&ask.file, &ask.text, &known));
     let (id, problems) = match read {
-        Some(Ok(draft)) => (Some(draft.id.clone()), of_draft(state, draft)),
+        Some(Ok(draft)) => (Some(draft.id.clone()), of_draft(state, &draft)),
         Some(Err(err)) => (None, vec![unreadable(&ask.file, &err)]),
         None => (None, Vec::new()),
     };
     let ok = problems.iter().all(|p| !p.is_error());
     json!({ "ok": ok, "workflow": id, "problems": problems })
+}
+
+/// The ids a draft may name.
+pub(super) fn known(state: &StudioState) -> Vec<String> {
+    let nodes = state.contracts.iter().map(|contract| contract.id.clone());
+    let loaded = state.workflows.iter().map(|(id, _)| id.clone());
+    nodes.chain(loaded).collect()
 }
 
 fn unreadable(file: &str, err: &BlokError) -> Problem {
@@ -73,8 +78,16 @@ fn unreadable(file: &str, err: &BlokError) -> Problem {
     problem
 }
 
-/// The problems of the draft, and those it makes in the workflows that call it.
-fn of_draft(state: &StudioState, draft: Draft) -> Vec<Problem> {
+/// The app's workflows with a draft among them.
+pub(super) struct Edited {
+    pub workflows: Vec<(String, Workflow)>,
+    /// The ids the draft adds, changes or takes away.
+    pub changed: BTreeSet<String>,
+    /// Another file has the draft's id.
+    taken: bool,
+}
+
+pub(super) fn edited(state: &StudioState, draft: &Draft) -> Edited {
     // The id is made from the file and the version: an edit of the version leaves the old one.
     let was = state.workflow_sources.iter();
     let was = was
@@ -88,9 +101,24 @@ fn of_draft(state: &StudioState, draft: Draft) -> Vec<Problem> {
     let id = draft.id.clone();
     changed.insert(id.clone());
     match slot {
-        Some(slot) => workflows[slot] = (id.clone(), draft.workflow),
-        None => workflows.push((id.clone(), draft.workflow)),
+        Some(slot) => workflows[slot] = (id, draft.workflow.clone()),
+        None => workflows.push((id, draft.workflow.clone())),
     }
+    Edited {
+        workflows,
+        changed,
+        taken,
+    }
+}
+
+/// The problems of the draft, and those it makes in the workflows that call it.
+pub(super) fn of_draft(state: &StudioState, draft: &Draft) -> Vec<Problem> {
+    let Edited {
+        workflows,
+        changed,
+        taken,
+    } = edited(state, draft);
+    let id = draft.id.clone();
     let mut problems = Vec::new();
     if taken {
         let line = format!("{id}: another workflow file is {id} too. Change the file's name.");

@@ -138,3 +138,17 @@ together has to know the engine's step keys, and shows a waiting run as a failed
 - **Moving a group asks for what retrying a dead letter asks for**: the `blok:studio` token under `serve`.
 - **A schedule is late when the database says so.** The mark each cron leaves (`blok.cron`) is behind its last time for over a minute. The server does
   not guess from its own flags, since the workers may be another process.
+
+## Addendum: trying a workflow out (BLOK-444)
+
+- **A try is a run the engine marks, not a bench.** It runs in the app of `blokctl dev`, on an engine with the draft in it (`Engine::with_workflows`), so
+  what a person sees is what the app would do. A bench with fake connections is what the workflow's tests are for.
+- **Its mark is its id** (`try_..`), so the history needs no new column and every reader can tell. It has no row in the journal: nothing resumes it after
+  a crash, retries it, or tells an alert. Metrics, durations and the OpenTelemetry export leave it out.
+- **The yes is by step, not a flag.** The engine walks the workflow before it starts and lists the steps that could act outside, on the way to `until`.
+  A yes to a list cannot cover a step added after it. The same rule stands before each call, so a step the walk did not foresee stops the try instead.
+- **Starting at a step gives, it does not skip.** The steps before it are laid on the draft in its own order and take what the run returned; an `if` before
+  the step is read again. A step that ran and whose output is gone (too large, not kept, failed) refuses the try: calling it again is what nobody asked for.
+- **A secret stops it late.** The history hides secrets, so a request or an output taken from it may hold `[REDACTED]`. Only a step that would be given one
+  stops, since most of a workflow never reads them.
+- **It does not go through the route.** The body and query schemas and the sign-in are checked, not the rate limit, the signature or `auth.verify`.

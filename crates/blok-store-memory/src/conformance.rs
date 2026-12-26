@@ -1134,6 +1134,7 @@ fn kept_values() -> StepValues {
         output: None,
         message: Some("No stock.".to_owned()),
         too_large: true,
+        given: None,
     }
 }
 

@@ -4,13 +4,14 @@ mod cancel;
 mod failures;
 mod rerun;
 mod timeout;
+mod trial;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use blok_domain::error::RETRY_AFTER_MS;
+use blok_domain::error::{CODE_TRY_STOPPED, RETRY_AFTER_MS};
 use blok_domain::{
     BlokError, Branch, CODE_LEASE_LOST, CODE_RUN_CANCELLED, CODE_WORKFLOW_SUSPENDED,
     ConnectionBudget, Entry, ErrorCategory, Finding, Lookup, NodeContract, NodeShape, OnTimeout,
@@ -64,6 +65,10 @@ use crate::tx::{COMMITTED, OneCommit, TxBlock, TxSqlLayer, TxStepLayer};
 pub(crate) use cancel::{first_run, stopped};
 use timeout::in_time;
 pub use timeout::{RunAge, RunEnds};
+pub use trial::{
+    CODE_NEEDS_CONFIRMATION, CODE_UNKNOWN_STEP, Given, Outside, Stop, StopWhy, Trial, Tried,
+    TryAsk, is_try,
+};
 
 /// Builder enforcing explicit dependency injection (DIP — zero singletons, zero `std::env`).
 pub struct EngineBuilder {
@@ -888,13 +893,7 @@ impl Engine {
             ..CallOptions::default()
         };
         let scope = self.workflow_scope(wf, request, &options)?;
-        let mut input = Map::new();
-        for (key, value) in step.inputs.iter() {
-            if let Lookup::Present(value) = render_json(value, &scope, id)? {
-                input.insert(key.clone(), value);
-            }
-        }
-        let mut input = Value::Object(input);
+        let mut input = render_inputs(step, &scope, id)?;
         if self.is_workflow(&step.node, &options) {
             input = called_request(input, &scope);
             options.parent = Some(id.to_owned());
@@ -972,13 +971,21 @@ impl Engine {
         let seg = TraceContext::for_segment(incoming, &run_id, started_at_ms);
         let (outcome, spans) = Box::pin(in_segment(
             seg,
-            collect_spans(&self.keeping, self.dispatch(id, input, options)),
+            collect_spans(
+                &self.keeping,
+                options.trial.is_some(),
+                self.dispatch(id, input, options),
+            ),
         ))
         .await;
         let run = TraceRun {
             run_id,
             workflow_id: id.to_owned(),
-            ok: outcome.is_ok(),
+            // A try that got where it was asked to stop did not fail.
+            ok: match &outcome {
+                Ok(_) => true,
+                Err(err) => err.code == CODE_TRY_STOPPED,
+            },
             error_code: outcome.as_ref().err().map(|e| e.code.clone()),
             duration_ms: start.elapsed().as_secs_f64() * 1000.0,
             started_at_ms,
@@ -999,6 +1006,11 @@ impl Engine {
         options: CallOptions,
     ) -> Result<Value, BlokError> {
         if let Some(handler) = self.nodes.get(id) {
+            // What a node measures in a try is no measure of the app.
+            let metrics: Arc<dyn SpanSink> = match options.trial {
+                Some(_) => Arc::new(NoopSpanSink),
+                None => Arc::clone(&self.spans),
+            };
             let req = StepCall {
                 handler: Arc::clone(handler),
                 contract: self
@@ -1008,7 +1020,7 @@ impl Engine {
                 input,
                 options,
                 log: Arc::clone(&self.log),
-                metrics: Arc::clone(&self.spans),
+                metrics,
                 connections: BTreeMap::new(),
                 sql: None,
                 kv: None,
@@ -1590,6 +1602,7 @@ impl Engine {
     /// caller or resumed is journaled as ever.
     fn commits_once(&self, options: &CallOptions) -> bool {
         options.caller_waits
+            && options.trial.is_none()
             && options.parent.is_none()
             && options.fence.is_none()
             && options.run_key.is_none()
@@ -2122,7 +2135,8 @@ impl Engine {
         options: &mut CallOptions,
     ) -> Result<Option<Value>, BlokError> {
         // A child step runs under its parent's fence; a claimed or resumed run holds one already.
-        if options.parent.is_some() || options.fence.is_some() {
+        // A try is no run of the app: nothing resumes it, and it holds nothing.
+        if options.parent.is_some() || options.fence.is_some() || options.trial.is_some() {
             return Ok(None);
         }
         let (Some(journal), Some(run_id)) = (&self.journal, &options.run_id) else {
@@ -2399,12 +2413,17 @@ impl Engine {
                     }
                     Entry::Wait(wait) => {
                         let wait_key = wait_key(options, wait, idx);
-                        self.run_wait(wf_id, &wait_key, wait, scope, options)
-                            .await?;
+                        if !self.wait_given(wf_id, &wait_key, wait, scope, options)? {
+                            self.run_wait(wf_id, &wait_key, wait, scope, options)
+                                .await?;
+                        }
                     }
                     Entry::Step(step) => {
                         self.run_step(wf_id, step, scope, undos, options).await?;
                     }
+                }
+                if let Some(trial) = &options.trial {
+                    trial.after(&trial::entry_key(entry, idx, options))?;
                 }
             }
             Ok(())
@@ -2708,6 +2727,9 @@ impl Engine {
             skip_step(step, scope);
             return Ok(());
         }
+        if self.take_given(wf_id, step, scope, options) {
+            return Ok(());
+        }
         self.known_step(wf_id, step, options)?;
         if let Some(catch) = &step.catch
             && let Some(error) = self.caught_before(step, options).await?
@@ -2752,11 +2774,8 @@ impl Engine {
                 }
             }
         }
-        scope.set(&step.name, output);
-        if let Some(catch) = &step.catch {
-            scope.skip(&catch.name);
-        }
-        if let Some(undo_steps) = &step.undo {
+        set_output(step, scope, output);
+        if let Some(undo_steps) = trial::to_undo(step, options) {
             undos.push(UndoRecord {
                 step_name: step.name.clone(),
                 steps: undo_steps.clone(),
@@ -2879,13 +2898,7 @@ impl Engine {
         parent_options: &CallOptions,
         sink: &SubUndos,
     ) -> Result<Value, BlokError> {
-        let mut rendered_map = Map::new();
-        for (key, val) in step.inputs.iter() {
-            if let Lookup::Present(v) = render_json(val, scope, wf_id)? {
-                rendered_map.insert(key.clone(), v);
-            }
-        }
-        let rendered = Value::Object(rendered_map);
+        let rendered = render_inputs(step, scope, wf_id)?;
 
         let is_subworkflow = self.is_workflow(&step.node, parent_options);
         let payload = if is_subworkflow {
@@ -2898,11 +2911,13 @@ impl Engine {
             Some(i) => format!("{}[{i}]", step.name),
             None => step.name.clone(),
         };
+        let path = undo_key(parent_options, &step_key);
+        let at = (step_key.as_str(), path.as_str());
+        if let Some(output) = self.instead(wf_id, step, at, &payload, parent_options)? {
+            return Ok(output);
+        }
         let step_key_prefix = if is_subworkflow {
-            Some(match &parent_options.step_key_prefix {
-                Some(p) => format!("{p}:{step_key}"),
-                None => step_key.clone(),
-            })
+            Some(path)
         } else {
             parent_options.step_key_prefix.clone()
         };
@@ -2933,6 +2948,8 @@ impl Engine {
             failed_step: parent_options.failed_step.clone(),
             ends: parent_options.ends.clone(),
             one_commit: parent_options.one_commit.clone(),
+            as_step: parent_options.trial.is_some(),
+            trial: parent_options.trial.clone(),
             stream: Self::step_stream(wf_id, step, scope, parent_options)?,
             ..CallOptions::default()
         };
@@ -3236,6 +3253,9 @@ fn reported(kept: Option<BlokError>, next: BlokError) -> BlokError {
     let Some(kept) = kept else {
         return next;
     };
+    if kept.code == CODE_TRY_STOPPED {
+        return next;
+    }
     let suspended = |err: &BlokError| err.code == CODE_WORKFLOW_SUSPENDED;
     match (suspended(&kept), suspended(&next)) {
         (true, false) => next,
@@ -3312,6 +3332,25 @@ fn undo_key(options: &CallOptions, step_name: &str) -> String {
     match &options.step_key_prefix {
         Some(prefix) => format!("{prefix}:{step_name}"),
         None => step_name.to_owned(),
+    }
+}
+
+/// A step's inputs with its templates filled in, less those that read nothing.
+fn render_inputs(step: &Step, scope: &Scope, wf_id: &str) -> Result<Value, BlokError> {
+    let mut rendered = Map::new();
+    for (key, value) in step.inputs.iter() {
+        if let Lookup::Present(value) = render_json(value, scope, wf_id)? {
+            rendered.insert(key.clone(), value);
+        }
+    }
+    Ok(Value::Object(rendered))
+}
+
+/// A step that succeeded: its output is there, and no error of its `catch`.
+fn set_output(step: &Step, scope: &mut Scope, output: Value) {
+    scope.set(&step.name, output);
+    if let Some(catch) = &step.catch {
+        scope.skip(&catch.name);
     }
 }
 

@@ -30,9 +30,15 @@ pub fn router() -> Router<StudioState> {
         .route("/__blok/api/v1/layout/*file", get(layout).put(set_layout))
 }
 
-type Reply = Result<Json<Value>, Refused>;
+pub(super) type Reply = Result<Json<Value>, Refused>;
 
-struct Refused(BlokError);
+pub(super) struct Refused(pub(super) BlokError);
+
+impl From<BlokError> for Refused {
+    fn from(err: BlokError) -> Self {
+        Self(err)
+    }
+}
 
 impl IntoResponse for Refused {
     fn into_response(self) -> Response {
@@ -62,7 +68,7 @@ fn wrong_key() -> BlokError {
     BlokError::new("wrong_key", why, "studio.files", ErrorCategory::Permission)
 }
 
-fn files(state: &StudioState) -> Result<Arc<dyn ProjectFiles>, Refused> {
+pub(super) fn files(state: &StudioState) -> Result<Arc<dyn ProjectFiles>, Refused> {
     state.files.clone().ok_or_else(|| {
         let why = "This app runs what was deployed. Edit the workflow where the project is, with blokctl dev, and send it here through Git.";
         let category = ErrorCategory::Configuration;
@@ -87,17 +93,23 @@ async fn with_files(
 /// The same for what writes, once the key is the right one.
 async fn write(
     state: &StudioState,
-    headers: &axum::http::HeaderMap,
+    headers: &Headers,
     work: impl FnOnce(&dyn ProjectFiles) -> Result<Value, BlokError> + Send + 'static,
 ) -> Reply {
-    let key = headers.get(KEY_HEADER).and_then(|key| key.to_str().ok());
-    if !files(state)?.allows(key.unwrap_or_default()) {
-        return Err(Refused(wrong_key()));
-    }
+    may_act(state, headers)?;
     with_files(state, work).await
 }
 
-type Headers = axum::http::HeaderMap;
+/// Refuses who does not have the key of this `blokctl dev`.
+pub(super) fn may_act(state: &StudioState, headers: &Headers) -> Result<(), Refused> {
+    let key = headers.get(KEY_HEADER).and_then(|key| key.to_str().ok());
+    if files(state)?.allows(key.unwrap_or_default()) {
+        return Ok(());
+    }
+    Err(Refused(wrong_key()))
+}
+
+pub(super) type Headers = axum::http::HeaderMap;
 
 async fn open(State(state): State<StudioState>, Path(file): Path<String>) -> Reply {
     with_files(&state, move |files| files.open(&file)).await

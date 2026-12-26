@@ -110,7 +110,7 @@ impl Engine {
         let (Some(journal), None) = (&self.journal, &options.parent) else {
             return;
         };
-        if unfinished || self.answered(workflow, options, err) {
+        if unfinished || options.trial.is_some() || self.answered(workflow, options, err) {
             return;
         }
         let now = self.clock.now_ms();
