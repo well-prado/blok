@@ -24,6 +24,7 @@ mod dispatch;
 mod dispatch_ranked;
 mod dispatch_waiting;
 mod external;
+mod failures;
 mod forget;
 mod gateway;
 mod idempotency;

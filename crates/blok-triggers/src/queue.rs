@@ -308,7 +308,11 @@ impl QueueWorker {
             NextAttempt::Run => None,
             NextAttempt::Unwind => Some(never_ended().to_string()),
             NextAttempt::GiveUp => {
-                let error = never_ended();
+                let (error, run_id) = (never_ended(), format!("job:{}", item.id));
+                let engine = &self.engine;
+                engine
+                    .note_stuck(&run_id, &self.workflow_id, &error, item.attempts)
+                    .await;
                 return self.settle(item, Err(error)).await;
             }
         };

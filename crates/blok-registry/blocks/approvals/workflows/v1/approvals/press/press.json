@@ -1,0 +1,99 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "approvals/press",
+  "description": "Takes a button pressed on Slack, Telegram or WhatsApp ({{ADAPTER}}), wakes the run that waits, and answers { text, settled }: what to write in place of the buttons, and whether the question is over. Called by a webhook's workflow once it checked the service's signature, with { id, via, address, decision }: address is who pressed, as the service says it.",
+  "version": "1.0.0",
+  "steps": [
+    {
+      "name": "decided",
+      "node": "approvals/decide@1",
+      "inputs": {
+        "id": "${request.body.id}",
+        "via": "${request.body.via}",
+        "address": "${request.body.address}",
+        "decision": "${request.body.decision}"
+      },
+      "catch": {
+        "as": "refused",
+        "codes": [
+          "invalid_input",
+          "invalid_link",
+          "not_approver",
+          "already_answered",
+          "approval_closed"
+        ]
+      }
+    },
+    {
+      "name": "woken",
+      "node": "run/signal@1",
+      "if": "${refused} == null",
+      "inputs": {
+        "run": "${decided.run}",
+        "name": "${decided.event}",
+        "payload": {
+          "outcome": "${decided.outcome}"
+        }
+      }
+    },
+    {
+      "conditions": [
+        {
+          "if": "${refused} != null && ${refused.code} == 'not_approver'",
+          "steps": [
+            {
+              "name": "said",
+              "node": "data/map@1",
+              "inputs": {
+                "text": "${refused.message}",
+                "settled": false
+              }
+            }
+          ]
+        },
+        {
+          "if": "${refused} != null",
+          "steps": [
+            {
+              "name": "said",
+              "node": "data/map@1",
+              "inputs": {
+                "text": "${refused.message}",
+                "settled": true
+              }
+            }
+          ]
+        },
+        {
+          "if": "${refused} == null && ${decided.outcome} == 'approved'",
+          "steps": [
+            {
+              "name": "said",
+              "node": "data/map@1",
+              "inputs": {
+                "text": "Approved by ${decided.by.name}.",
+                "settled": true
+              }
+            }
+          ]
+        },
+        {
+          "else": [
+            {
+              "name": "said",
+              "node": "data/map@1",
+              "inputs": {
+                "text": "Refused.",
+                "settled": true
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "result": {
+    "text": "${said.text}",
+    "settled": "${said.settled}"
+  }
+}

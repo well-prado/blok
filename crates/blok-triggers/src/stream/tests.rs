@@ -94,7 +94,13 @@ impl Setup {
                 "inputs": { "offset": "${request.params.offset}", "n": "${request.body.n}" } }]
         }))
         .unwrap();
+        let hears = serde_json::from_value(json!({
+            "name": "alerts", "trigger": { "runs": {} }, "result": {},
+            "steps": [{ "name": "tell", "node": "t/count@1", "inputs": { "offset": 99 } }]
+        }))
+        .unwrap();
         let (engine, _) = EngineBuilder::new()
+            .workflow("workflows/alerts@1", hears)
             .node(Arc::clone(&self.node) as Arc<dyn NodeHandler>)
             .workflow("workflows/consume@1", workflow)
             .clock(Arc::clone(&self.clock) as Arc<dyn Clock>)
@@ -199,6 +205,39 @@ async fn a_failing_record_holds_the_partition_until_it_succeeds() {
         list(s.store.as_ref()).await.unwrap()[0].groups[0].attempts,
         0
     );
+}
+
+/// BLOK-418: without `maxAttempts` the record is tried without end, so the workflows that hear of
+/// failures are told once, at its fifth try; with it, when it goes to the dead stream.
+#[tokio::test]
+async fn a_record_that_holds_the_others_is_told_once() {
+    for (max, told_at, kind) in [(None, 5, "stuck"), (Some(3), 3, "failed")] {
+        let s = Setup::new().await;
+        let mut w = s.worker("w1", None);
+        w.trigger.max_attempts = max;
+        w.start().await.unwrap();
+        s.append(0).await;
+        *s.node.fail_at.lock().unwrap() = Some(0);
+        *s.node.retryable.lock().unwrap() = true;
+        let mut told = Vec::new();
+        for attempt in 1..=8 {
+            let _ = w.poll(0).await.unwrap();
+            s.clock.advance_ms(600_000);
+            if w.engine.tell_failures(10).await.unwrap() > 0 {
+                told.push(attempt);
+            }
+        }
+        assert_eq!(told, [told_at], "{kind}");
+        let store: &dyn RunJournal = s.store.as_ref();
+        let runs = store
+            .claim_runs("w", u64::MAX / 4, 1_000, 10)
+            .await
+            .unwrap();
+        let alert = runs
+            .iter()
+            .find(|run| run.workflow_id == "workflows/alerts@1");
+        assert_eq!(alert.unwrap().input["body"]["kind"], kind);
+    }
 }
 
 /// BLOK-251: with `maxAttempts` a record that always fails does not hold the ones after it.

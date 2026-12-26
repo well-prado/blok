@@ -1016,6 +1016,7 @@ fn approvals_block_template(version: &str) -> BlockTemplate {
         "workflows/v1/approvals/history/history.json",
         "workflows/v1/approvals/page/page.json",
         "workflows/v1/approvals/pending/pending.json",
+        "workflows/v1/approvals/press/press.json",
     ];
     block(
         "@blok/approvals",

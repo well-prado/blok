@@ -46,8 +46,8 @@ pub mod wake;
 
 pub use context::{CallOptions, NodeContext, ResolvedConnections};
 pub use engine::{
-    CODE_INPUT_NOT_KEPT, Engine, EngineBuilder, MAX_WORKFLOW_DEPTH, Rerun, RerunAsk, RerunPlan,
-    SubUndos,
+    CODE_INPUT_NOT_KEPT, Engine, EngineBuilder, FAILURE_GAP_MS, FailedStep, MAX_WORKFLOW_DEPTH,
+    Rerun, RerunAsk, RerunPlan, SubUndos,
 };
 pub use freeze::{BEAT_EVERY, Freeze, Phase, Work, freeze};
 pub use kept_values::{KeepValues, StepValues};
@@ -68,15 +68,16 @@ pub use ports::{
     CODE_RUN_NOT_FOUND, CODE_RUN_RETRYING, CODE_SQL_BUSY, CODE_SQL_CONSTRAINT_FAILED,
     CODE_SQL_EXPECT_FAILED, CODE_SQL_INVALID_VALUE, CODE_WAIT_TIMEOUT, CODE_WRITE_OUTCOME_UNKNOWN,
     CancelledRun, Clock, ConcurrencyLeaseStore, DURATION_BOUNDS_MS, DeadLetter, DeadReason,
-    DispatchItem, DispatchStatus, DispatchStore, ExternalSpan, ExternalSql, Fence, FixedClock,
-    HttpCall, HttpClient, HttpFault, HttpReply, IdempotencyStore, Logger, MemorySecretStore,
-    MetadataRecord, NextAttempt, NodeHandler, NoopLogger, NoopSpanSink, OverdueDeadline,
-    QueueStats, RUN_LEASE_MS, RUN_MAX_ATTEMPTS, RetryOf, RunAbandon, RunCancel, RunEvent,
-    RunEventKind, RunJournal, RunLease, RunRecord, RunStatus, RunValues, SecretReader, SecretStore,
-    Signal, SignalTarget, SpanSink, SqlExpect, SqlGateway, SqlResult, SqlStatement, SqlTransaction,
-    StudioMetadataStore, SystemClock, TraceQuery, TraceRun, TraceSpan, TraceStore, UndoEntry,
-    connection_key, duration_bucket, jitter_permille, lost_answer, next_attempt, outcome_unknown,
-    run_backoff_base_ms, run_backoff_ms, run_error, run_key_busy, run_never_ended,
+    DispatchItem, DispatchStatus, DispatchStore, ExternalSpan, ExternalSql, FailureEnd, Fence,
+    FixedClock, HttpCall, HttpClient, HttpFault, HttpReply, IdempotencyStore, Logger,
+    MemorySecretStore, MetadataRecord, NextAttempt, NodeHandler, NoopLogger, NoopSpanSink,
+    NotedFailure, OverdueDeadline, QueueStats, RUN_LEASE_MS, RUN_MAX_ATTEMPTS, RetryOf, RunAbandon,
+    RunCancel, RunEvent, RunEventKind, RunFailure, RunJournal, RunLease, RunRecord, RunStatus,
+    RunValues, SecretReader, SecretStore, Signal, SignalTarget, SpanSink, SqlExpect, SqlGateway,
+    SqlResult, SqlStatement, SqlTransaction, StudioMetadataStore, SystemClock, TraceQuery,
+    TraceRun, TraceSpan, TraceStore, UndoEntry, connection_key, duration_bucket, jitter_permille,
+    lost_answer, next_attempt, outcome_unknown, run_backoff_base_ms, run_backoff_ms, run_error,
+    run_key_busy, run_never_ended,
 };
 pub use redact::{
     DEFAULT_REDACT_KEYS, REDACTED, Redactor, input_lost_secrets, is_sensitive_header,
