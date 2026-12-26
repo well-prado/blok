@@ -25,8 +25,14 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **The edge counts what it answered for each host (CLOUD-491).** `GET /load` has `hosts` with the requests, the 5xx answers and the time taken,
   and the agent sends them to the control plane by app and minute, for its alerts. Not with `--edge caddy`.
 
+- **A workflow test serves its own outside service (BLOK-412).** `<wf>.test.json` takes the `"http"` answers a node's test has, on a loopback port while
+  the file runs, with `{{http}}` for its address. `blokctl test --faults` uses them too.
+
 ### Fixed
 
+- **`blokctl add block` no longer leaves half a block in a project with access rules (BLOK-411).** A block's route that names no access rule stops
+  the app from loading, and the files were already written. `add block`, `add block --with` and `add recipe` now read the routes first: they stop with
+  `access_rule_needed` and write nothing, or take `--access <rule>` and name that rule on each one. `blokctl upgrade` keeps it.
 - **Two `transaction` blocks side by side in a `parallel` both commit (BLOK-461).** They shared one mark in the journal, so the run never finished:
   `run_retrying` again and again on Postgres, an error on SQLite. Two `conditions` side by side with unnamed waits shared a wait the
   same way. Runs that are open during the upgrade keep the keys they already wrote.

@@ -58,6 +58,7 @@ pub mod reference_schema;
 pub(crate) mod release_notes;
 pub(crate) mod retention;
 pub mod reuse;
+pub(crate) mod route_access;
 pub mod runtime;
 pub mod runtime_profile;
 pub mod scaffold;

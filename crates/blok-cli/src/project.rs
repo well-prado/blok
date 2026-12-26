@@ -600,7 +600,7 @@ pub fn load_project_units(project_dir: &Path) -> Result<LoadedProject, BlokError
 
 /// blok.json's access rules, read on their own: a config that lacks something else still loads its
 /// workflows (with no defaults), and must not lose its rules without a word. None without a file.
-fn read_access_rules(
+pub(crate) fn read_access_rules(
     project_dir: &Path,
 ) -> Result<BTreeMap<String, blok_domain::AccessRule>, BlokError> {
     #[derive(Deserialize)]
