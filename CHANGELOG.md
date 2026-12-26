@@ -11,6 +11,14 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`blokctl check` no longer warns about the errors of our own blocks (BLOK-398).** An app with `@blok/mail` 1.5.0 (`maybe_sent`), `@blok/auth`
+  with `oidc` or `@blok/audit` with `ship` got `Standard:` warnings on codes it cannot rename, and failed under `"standard": "strict"`. The
+  codes a block's node was released with are accepted; one the app adds to it is still checked.
+- **`maybe_sent` is a common error code (BLOK-398, ADR 0045):** sent, but nobody can confirm it. `check` warns when a node lists it in
+  `"retryable"`, since a retry could send twice.
+
 ## [3.0.0-beta.38] — 2026-12-26
 
 A mail and a handler say why they failed, an app that watches its own alerts loses no requests, and a queue costs Postgres far less.

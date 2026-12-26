@@ -35,11 +35,13 @@ named the vendor in every step: changing providers meant editing workflows.
    | `rate_limited` | **yes** | 429 |
    | `upstream_unavailable` | **yes** | 5xx, refused connection, DNS: nothing was done |
    | `timeout` | only with an idempotency key | no answer in time: the effect may have happened |
+   | `maybe_sent` | **never** | it went out and nobody can confirm it: the effect may have happened (BLOK-398) |
    | `invalid_signature` | no | a webhook's signature does not match |
 
    A prefixed code that only renames a common one (`*_unreachable`, `*_rate_limited`,
    `*_timeout`, …) is flagged, and `rate_limited` / `upstream_unavailable` must be in
-   `"retryable"`. A node without connections keeps its business codes as they are.
+   `"retryable"`, where `maybe_sent` must never be. A node without connections keeps its business codes as they are,
+   and so does a node of an official block for the codes it was released with (ADR 0044).
    `blokctl check` reports these as warnings (`Standard:`); blok.json `"standard": "strict"` makes
    them errors and `"off"` silences them, as `isolation` and `verify` do.
 

@@ -203,3 +203,48 @@ async fn a_provider_declares_common_errors_and_retries_outages() {
     let ok = run(&dir, &["check"]).await.unwrap();
     assert!(!ok.contains("Standard:"), "{ok}");
 }
+
+/// BLOK-398: the codes our own blocks were released with ask nothing of the app, not even under
+/// `"standard": "strict"`; one the app adds to a block's node still does.
+#[tokio::test]
+async fn an_official_block_brings_no_standard_warning() {
+    let dir = project("blocks").await;
+    for block in [
+        &[
+            "add",
+            "block",
+            "@blok/auth",
+            "--db",
+            "sql",
+            "--with",
+            "oidc",
+        ][..],
+        &[
+            "add",
+            "block",
+            "@blok/audit",
+            "--db",
+            "sql",
+            "--with",
+            "ship",
+        ][..],
+        &["add", "block", "@blok/mail", "--db", "smtp"][..],
+    ] {
+        run(&dir, block).await.unwrap();
+    }
+    let providers = json!({ "email/send@1": "smtp/send-email@1" });
+    set_blok_json(&dir, "providers", providers);
+    set_blok_json(&dir, "standard", json!("strict"));
+    run(&dir, &["check"]).await.unwrap();
+
+    let file = dir.join("nodes/v2/mail/send/send.contract.json");
+    let mut contract: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    contract["errors"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("bounced"));
+    std::fs::write(&file, contract.to_string()).unwrap();
+    let err = run(&dir, &["check"]).await.unwrap_err().message;
+    assert!(err.contains("\"bounced\" is neither"), "{err}");
+}

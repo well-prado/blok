@@ -9,10 +9,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use blok_registry::{block_features, builtin_block_catalog, with_features};
+use blok_registry::{block_features, builtin_block_catalog, released_block_errors, with_features};
 use serde_json::Value;
-
-const RELEASED: &str = include_str!("../blocks/released-errors.json");
 
 /// Every node contract every adapter of every block ejects, with all its features on.
 fn contract_errors() -> BTreeMap<String, BTreeSet<String>> {
@@ -43,7 +41,8 @@ fn contract_errors() -> BTreeMap<String, BTreeSet<String>> {
 
 #[test]
 fn no_block_node_gains_an_error_under_its_id() {
-    let released: BTreeMap<String, BTreeSet<String>> = serde_json::from_str(RELEASED).unwrap();
+    let released = released_block_errors();
+    assert!(!released.is_empty());
     let mut problems = Vec::new();
     for (id, errors) in contract_errors() {
         let Some(known) = released.get(&id) else {
