@@ -65,6 +65,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   one. What to do when the key is lost is in `docs/architecture/connection-stores.md`.
 - **The Studio's API for connections: `/__blok/api/v1/connections`.** Names, states, versions, who used each one, connect and disconnect. No
   answer holds a value.
+- **What AI costs, and a limit on it (BLOK-424, ADR 0076).** BLOK adds up the tokens of every call to a model by run, workflow, model and day, with
+  their cost at the prices of blok.json `"ai"`. A monthly limit stops the next call, on every replica, with `budget_exceeded`. `GET /__blok/api/v1/ai/usage`,
+  metrics `ai_tokens`, `ai_cost` and `ai_limit_used`, and the node `ai/cost@1`. See the guide [What AI costs](docs/guides/ai-costs.md). Host migration 33.
 - **A workflow can start when any run fails (BLOK-418, ADR 0075).** `"trigger": { "runs": { "workflows": ["billing/*"] } }` hears of runs that failed
   for good, got stuck or missed a deadline, whatever started them, with the step, the error and how many like it. A crash loses none, a
   burst becomes one message a minute, and an alert that fails starts no other. See the guide [When a run fails](docs/guides/failed-runs.md). Host migration 30.

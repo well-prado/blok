@@ -3,6 +3,7 @@
 //! Depends ONLY on `blok-domain`. Defines segregated ISP port traits and a composable
 //! `StepLayer` middleware pipeline (OCP) with zero transport or storage coupling.
 
+mod ai_usage;
 pub mod budget;
 pub mod context;
 mod deferred;
@@ -44,6 +45,7 @@ pub mod trace_context;
 mod tx;
 pub mod wake;
 
+pub use ai_usage::{AiDay, AiLimitState, AiSpent, AiUsage};
 pub use context::{CallOptions, NodeContext, ResolvedConnections};
 pub use engine::{
     CODE_INPUT_NOT_KEPT, Engine, EngineBuilder, FAILURE_GAP_MS, FailedStep, MAX_WORKFLOW_DEPTH,

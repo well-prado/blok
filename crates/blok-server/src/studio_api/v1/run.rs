@@ -20,6 +20,8 @@ type Answer = (StatusCode, Json<Value>);
 pub(super) async fn get_run(State(state): State<StudioState>, Path(id): Path<String>) -> Answer {
     match read(&state, &id).await {
         Ok(Some(mut answer)) => {
+            // A run answers without it when its usage cannot be read.
+            answer["ai"] = super::ai::of_run(&state, &id).await.unwrap_or_default();
             state.engine.redactor().redact(&mut answer);
             (StatusCode::OK, Json(answer))
         }

@@ -1,6 +1,5 @@
 //! `blokctl init`, `runtime list|add|remove`, and `doctor` commands (modular pluggable runtimes!).
 
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Component, Path};
 
@@ -14,8 +13,7 @@ use blok_registry::verify_lockfile_integrity;
 use crate::agent_docs::write_project_agent_docs;
 use crate::commands::scaffold_templates::{greet_starter, greet_starters};
 use crate::project::{
-    BlokProjectConfig, ProjectDefaultsConfig, ProjectObservabilityConfig, cli_io,
-    load_project_units, write_dynamic_workflow_schema,
+    BlokProjectConfig, cli_io, load_project_units, write_dynamic_workflow_schema,
 };
 
 const STARTER_CONTRACT: &str = r#"{
@@ -149,26 +147,7 @@ fn init_project(
         version: "0.1.0".to_owned(),
         blok: Some(env!("CARGO_PKG_VERSION").to_owned()),
         runtimes: rt_cfg.clone(),
-        observability: ProjectObservabilityConfig::default(),
-        defaults: ProjectDefaultsConfig::default(),
-        inertia: crate::project::ProjectInertiaConfig::default(),
-        env: Vec::new(),
-        retention: None,
-        redact: Vec::new(),
-        never_store: Vec::new(),
-        isolation: None,
-        verify: None,
-        access: BTreeMap::default(),
-        verify_allow: BTreeMap::new(),
-        providers: BTreeMap::new(),
-        mcp: blok_domain::McpServerConfig::default(),
-        standard: None,
-        services: BTreeMap::new(),
-        budgets: BTreeMap::new(),
-        rate_limits: BTreeMap::new(),
-        realtime: crate::project::ProjectRealtimeConfig::default(),
-        connections: crate::project::ProjectConnectionsConfig::default(),
-        edge: None,
+        ..BlokProjectConfig::default()
     }
     .save(project_dir)?;
     write_starter_files(project_dir, starter, &mut warnings)?;

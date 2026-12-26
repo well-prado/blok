@@ -30,6 +30,8 @@ pub(crate) struct SystemDeps {
     /// Base URL of each other service of the project by `request::service_key`, for
     /// `http/request@1` steps that name a `service`.
     pub(crate) services: Arc<BTreeMap<String, String>>,
+    /// The project's AI prices, for `ai/cost@1`.
+    pub(crate) ai: Arc<blok_domain::AiConfig>,
 }
 
 /// Every problem in the project's `queries/` and `templates/` (by name) or in a step that names

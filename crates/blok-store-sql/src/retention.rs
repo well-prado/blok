@@ -12,7 +12,8 @@
 //! - idempotency rows past their expiry, and the expired rows of the concurrency nodes' tables
 //!   (`blok_locks`, `blok_limits`, `blok_once`, `blok_counters`), counted with them;
 //! - counts of runs by duration (`blok_run_durations`) and failures told to the workflows that hear
-//!   of them (`blok_run_failures`) after 8 days.
+//!   of them (`blok_run_failures`) after 8 days;
+//! - what AI models used, by run after 32 days and by day after 400.
 //!
 //! A run is finished only in a status of [`FINISHED`]; any other status, including one added
 //! later, is kept.
@@ -121,6 +122,13 @@ const EXPIRED_KEYS: &[&str] = &[
     "DELETE FROM blok_run_durations WHERE (window_start_ms, workflow_id) IN (
         SELECT window_start_ms, workflow_id FROM blok_run_durations
         WHERE window_start_ms <= CAST($1 AS BIGINT) - 691200000 LIMIT $2)",
+    // What a run used on AI models: 32 days. By day: 400, so a year compares with the last one.
+    "DELETE FROM blok_ai_run_usage WHERE (run_id, model) IN (
+        SELECT run_id, model FROM blok_ai_run_usage
+        WHERE at_ms <= CAST($1 AS BIGINT) - 2764800000 LIMIT $2)",
+    "DELETE FROM blok_ai_usage WHERE (day_ms, workflow_id, node, model, connection) IN (
+        SELECT day_ms, workflow_id, node, model, connection FROM blok_ai_usage
+        WHERE day_ms <= CAST($1 AS BIGINT) - 34560000000 LIMIT $2)",
 ];
 
 /// Rows of each kind one batch deletes, each kind in its own short transaction.
@@ -535,6 +543,8 @@ mod tests {
             (EXPIRED_KEYS[3], "blok_counters_expiry"),
             (EXPIRED_KEYS[4], "blok_run_failures_at"),
             (EXPIRED_KEYS[5], "sqlite_autoindex_blok_run_durations_1"),
+            (EXPIRED_KEYS[6], "blok_ai_run_usage_at"),
+            (EXPIRED_KEYS[7], "sqlite_autoindex_blok_ai_usage_1"),
         ] {
             let text = text.replace("$1", "5").replace("$2", "500");
             let plan: Vec<String> = sql(&store, &format!("EXPLAIN QUERY PLAN {text}"))

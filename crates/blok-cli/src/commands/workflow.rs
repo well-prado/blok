@@ -85,7 +85,7 @@ pub async fn cmd_check_with(project_dir: &Path, db: Option<&str>) -> Result<Stri
     ))
 }
 
-/// What is wrong with blok.json `observability.metrics`, `budgets`, `rateLimits`, `mcp` and `realtime`.
+/// What is wrong with blok.json `observability.metrics`, `budgets`, `ai`, `rateLimits`, `mcp` and `realtime`.
 fn config_problems(project_dir: &Path, loaded: &crate::project::LoadedProject) -> Vec<String> {
     let Ok(project) = BlokProjectConfig::load(project_dir) else {
         return Vec::new();
@@ -96,6 +96,7 @@ fn config_problems(project_dir: &Path, loaded: &crate::project::LoadedProject) -
     );
     let budgets = blok_engine::budget::check_budgets(&project.budgets, &loaded.workflows);
     found.extend(budgets);
+    found.extend(project.ai.problems());
     found.extend(blok_domain::limit_problems(&project.rate_limits));
     let contracts = with_system_contracts(&loaded.contracts);
     found.extend(channel_rule_problems(

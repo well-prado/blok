@@ -343,6 +343,7 @@ guide_tests! {
     guide_studio_api => "studio-api",
     guide_channel_triggers => "channel-triggers",
     guide_failed_runs => "failed-runs",
+    guide_ai_costs => "ai-costs",
     guide_request_limits => "request-limits",
     guide_mcp => "mcp",
     guide_modular_projects => "modular-projects",

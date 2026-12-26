@@ -101,7 +101,7 @@ impl RunsTrigger {
 }
 
 /// `name` is written as people say it (`billing/charge`) or as an id (`workflows/billing/charge@1`).
-fn fits(name: &str, id: &str) -> bool {
+pub(crate) fn fits(name: &str, id: &str) -> bool {
     let name = name.strip_prefix("workflows/").unwrap_or(name);
     let id = id.strip_prefix("workflows/").unwrap_or(id);
     let path = id.rsplit_once('@').map_or(id, |(path, _)| path);
