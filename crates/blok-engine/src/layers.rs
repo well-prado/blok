@@ -19,6 +19,7 @@ use crate::ports::{
     Clock, Fence, IdempotencyStore, Logger, NodeHandler, RUN_LEASE_MS, RunEvent, RunEventKind,
     RunJournal, SecretStore, SpanSink, SqlGateway, SqlResult, SqlStatement, SystemClock,
 };
+use crate::run_trace::{keep_ended, keep_input};
 
 /// Request envelope passing through the `StepLayer` pipeline.
 pub struct StepCall {
@@ -185,6 +186,7 @@ impl StepLayer for SpanLayer {
             None => key.clone(),
         });
         let within = req.options.within.clone();
+        let kept = keep_input(&req.input);
         let start = Instant::now();
 
         let result = next.run(req).await;
@@ -215,6 +217,8 @@ impl StepLayer for SpanLayer {
                 within,
             }),
         }
+        let ended = result.as_ref();
+        keep_ended(kept, ended.map(|o| &o.output).map_err(|f| &f.error));
         result
     }
 }

@@ -10,6 +10,7 @@ pub mod engine;
 pub mod fair_queue;
 mod forget;
 pub mod freeze;
+mod kept_values;
 pub mod kv;
 pub mod layers;
 pub mod nodes;
@@ -46,6 +47,7 @@ pub mod wake;
 pub use context::{CallOptions, NodeContext, ResolvedConnections};
 pub use engine::{Engine, EngineBuilder, MAX_WORKFLOW_DEPTH, SubUndos};
 pub use freeze::{BEAT_EVERY, Freeze, Phase, Work, freeze};
+pub use kept_values::{KeepValues, StepValues};
 pub use kv::{
     CODE_KV_INVALID, CODE_KV_NOT_A_NUMBER, CODE_KV_UNAVAILABLE, KV_EFFECT, KV_MAX_KEY_BYTES,
     KV_MAX_PUBLISH_BYTES, KV_MAX_VALUE_BYTES, KvCapabilityLayer, KvDeliver, KvOp, KvStore,

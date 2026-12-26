@@ -13,6 +13,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **The Studio API, v1 (BLOK-431, BLOK-434, ADR 0073).** `GET /__blok/api/v1/runs/:id` answers a run on the workflow it executed: every step in
+  order with its state (`succeeded`, `failed`, `running`, `waiting`, `interrupted`, `not_run`), times, tries, error, undo and output, or that no
+  output was kept. `GET /__blok/api/v1` says the version, what a caller may do and what the app keeps. The guide is `docs/guides/studio-api.md`.
+- **`observability.keepValues` (BLOK-434): each step's input, output and error text, for Studio.** `all` (`blokctl dev`), `failures` or `none`
+  (`serve`, unless you say otherwise); `BLOK_KEEP_VALUES` wins. They live as long as the run's trace. Secrets are hidden before they are written, by key
+  and by value, so a session cookie a step takes as `who` is hidden too, and `BLOK_JOURNAL_KEY` seals them.
 - **A BLOK Cloud host keeps its apps' log lines for 7 days (CLOUD-491).** `blokctl agent run` stores what each instance writes on the host, with
   up to a tenth of its disk and never over 10 GB, so a line is found after a deploy, a restart or a sleep. An instance that runs already keeps its
   output where it was until its app's next deploy.
@@ -25,6 +31,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   load balancer goes on sending it requests for some seconds. In Kubernetes and Azure Container Apps the port now stays open for 5 s more,
   with `/ready` at 503 and no new job, cron or run taken; then it closes and the requests in flight end as before. `BLOK_STOP_DELAY_SECONDS`
   sets another time (0: none), also on other platforms. Ctrl-C, or a second signal, does not wait.
+- **Two `transaction` blocks side by side in a `parallel` both commit (BLOK-461).** They shared one mark in the journal, so the run never finished:
+  `run_retrying` again and again on Postgres, an error on SQLite. Two `conditions` side by side with unnamed waits shared a wait the
+  same way. Runs that are open during the upgrade keep the keys they already wrote.
+- **`/__blok/health` says the BLOK version that runs**, not `3.0.0` (BLOK-433).
 
 ## [3.0.0-beta.40] — 2026-12-26
 

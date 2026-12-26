@@ -105,6 +105,7 @@ The project's manifest at its root: its name, the BLOK release it is on, its run
 | `observability.alerts.ignoreCodes` | array of string |  | Error codes that are answers of the business (card_declined), left out of the error rate. |
 | `observability.alerts.severity` | map of string |  | Another severity for a rule, by its name (BlokStepRetries). |
 | `observability.dashboardsBackend` | `"grafana"` \| `"blok"` |  | Where the dashboards module writes the BLOK overview: grafana (observability/grafana/, the default) or blok (dashboards/blok-overview.json, drawn by Studio). |
+| `observability.keepValues` | `"all"` \| `"failures"` \| `"none"` |  | Which runs keep the input, output and error text of each step for Studio, as long as their trace: all (what blokctl dev does when absent), failures (the executions that failed) or none (what serve does when absent). Secrets are hidden first, by key and by value, and a value over 64 KiB is left out. BLOK_KEEP_VALUES wins. |
 | `observability.loggingBackend` | `"stderr"` \| `"blok"` |  | Where the logging module's lines go: stderr (the default) or blok (also kept and indexed in .blok/observability/logs, searched in Studio). |
 | `observability.metrics` | array of object |  | The app's own gauges on GET /metrics (with the metrics module), read at each scrape. |
 | `observability.metrics[].help` | string |  | What the metric counts. |
