@@ -17,6 +17,57 @@ defmodule Blok do
   def sql(ctx, query, params \\ []), do: ctx["sql"].(query, params)
 end
 
+defmodule Blok.Log do
+  @moduledoc """
+  `Blok.Log.info(ctx, "charged", %{cents: 990})`: one line of the log, with the run, the step and
+  the trace filled by the host (ADR 0072).
+  """
+  def debug(ctx, message, fields \\ %{}), do: say(ctx, "debug", message, fields)
+  def info(ctx, message, fields \\ %{}), do: say(ctx, "info", message, fields)
+  def warn(ctx, message, fields \\ %{}), do: say(ctx, "warn", message, fields)
+  def error(ctx, message, fields \\ %{}), do: say(ctx, "error", message, fields)
+
+  defp say(ctx, level, message, fields) do
+    text = if is_binary(message), do: message, else: inspect(message)
+    tell(ctx, %{"call" => "log", "level" => level, "message" => text, "fields" => fields_of(fields)})
+  end
+
+  @doc false
+  def tell(ctx, line) do
+    case ctx["tell"] do
+      tell when is_function(tell, 1) -> tell.(line)
+      _ -> :ok
+    end
+  end
+
+  @doc false
+  def fields_of(fields) do
+    fields |> Map.new() |> JSON.encode!() |> JSON.decode!()
+  rescue
+    _ -> %{"fields" => inspect(fields)}
+  end
+end
+
+defmodule Blok.Metrics do
+  @moduledoc """
+  `Blok.Metrics.count(ctx, "orders_paid", 1, %{plan: "pro"})`: the app's own metrics, summed on the
+  host (ADR 0072). A time is in milliseconds.
+  """
+  def count(ctx, name, value \\ 1, labels \\ %{}), do: give(ctx, "count", name, value, labels)
+  def gauge(ctx, name, value, labels \\ %{}), do: give(ctx, "gauge", name, value, labels)
+  def time(ctx, name, value, labels \\ %{}), do: give(ctx, "time", name, value, labels)
+
+  defp give(ctx, kind, name, value, labels) do
+    Blok.Log.tell(ctx, %{
+      "call" => "metric",
+      "kind" => kind,
+      "name" => to_string(name),
+      "value" => if(is_number(value), do: value),
+      "labels" => Blok.Log.fields_of(labels)
+    })
+  end
+end
+
 # Hex packages (ADR 0042): `dir` is .blok/build/elixir, holding deps.json ({"name": "requirement"})
 # and mix.lock. Packages install into dir/mix and Hex into dir/archives, so the build and the image
 # carry them and a worker loads them offline. Every mode builds the same deps list, so Mix.install
@@ -133,7 +184,11 @@ defmodule Blok.Worker do
   end
 
   defp handle(id, mod, req) do
-    ctx = Map.put(req["ctx"] || %{}, "sql", fn query, params -> sql(id, query, params) end)
+    ctx =
+      (req["ctx"] || %{})
+      |> Map.put("sql", fn query, params -> sql(id, query, params) end)
+      |> Map.put("tell", fn line -> tell(id, line) end)
+
     out = mod.execute(req["input"] || %{}, ctx)
     %{"ok" => true, "output" => if(is_nil(out), do: %{}, else: out)}
   rescue
@@ -141,6 +196,15 @@ defmodule Blok.Worker do
   catch
     kind, reason ->
       %{"ok" => false, "code" => "node_runtime_error", "message" => Exception.format_banner(kind, reason)}
+  end
+
+  # What a handler says never fails it: a line JSON cannot hold is left out.
+  defp tell(id, line) do
+    line = if is_nil(id), do: line, else: Map.put(line, "id", id)
+    IO.binwrite(:persistent_term.get(:blok_proto), [<<30>>, JSON.encode!(line), "\n"])
+    :ok
+  rescue
+    _ -> :ok
   end
 
   defp failure(e) do

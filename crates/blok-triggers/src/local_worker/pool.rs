@@ -16,10 +16,12 @@ use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::{Notify, mpsc};
 
 use super::WorkerLaunch;
+use super::output::forward_user_output;
 use super::protocol::{
     CallReply, MAX_LINE_BYTES, Oversized, Read, Takes, WorkerCtx, WorkerRequest, WorkerResponse,
     answer_call, encode_line, outcome, parse_frame, ping_request, probe, read_frame,
 };
+use super::telling::{Teller, is_telling, tell_late};
 
 const MAX_POOL_SIZE: usize = 64;
 /// Requests a concurrent worker takes at once.
@@ -74,6 +76,13 @@ impl Unanswered {
     }
 }
 
+/// A request the worker runs: who waits for its frames, and where what it says goes.
+struct Routed {
+    to: Route,
+    /// None for a ping.
+    teller: Option<Arc<Teller>>,
+}
+
 /// Frames for one request; `None` once the request was cancelled and its answer is unwanted.
 type Route = Option<mpsc::UnboundedSender<Result<WorkerResponse, Unanswered>>>;
 
@@ -85,7 +94,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// stdout and hands each frame to the request it belongs to.
 struct Worker {
     lines: mpsc::UnboundedSender<Vec<u8>>,
-    routes: Mutex<HashMap<u64, Route>>,
+    routes: Mutex<HashMap<u64, Routed>>,
     in_flight: AtomicUsize,
     /// Requests the worker is running, that is not waiting on the host's answer to a call.
     running: AtomicUsize,
@@ -100,6 +109,7 @@ struct Worker {
     /// The host killed it: a request it ran was abandoned and never answered.
     stuck: AtomicBool,
     next_id: AtomicU64,
+    runtime_id: String,
     pid: Option<u32>,
     child: Mutex<Child>,
 }
@@ -225,13 +235,25 @@ impl Worker {
         } else {
             None
         };
-        let Some(id) = frame.id.or(only) else {
+        let id = frame.id.or(only);
+        if frame.call.as_deref().is_some_and(is_telling) {
+            let teller = id
+                .and_then(|id| routes.get(&id))
+                .and_then(|request| request.teller.clone());
+            drop(routes);
+            match teller {
+                Some(teller) => teller.tell(frame),
+                None => tell_late(frame, &self.runtime_id),
+            }
+            return;
+        }
+        let Some(id) = id else {
             return;
         };
         if frame.call.is_some() {
             self.called(freed);
             let refused = match routes.get(&id) {
-                Some(Some(tx)) => tx.send(Ok(frame)).is_err(),
+                Some(Routed { to: Some(tx), .. }) => tx.send(Ok(frame)).is_err(),
                 _ => true,
             };
             drop(routes);
@@ -250,8 +272,8 @@ impl Worker {
     /// Request `id` got its last frame: its capacity is free. Returns where its answer goes.
     fn finish(&self, id: u64, freed: &Notify) -> Route {
         let mut routes = lock(&self.routes);
-        let route = routes.remove(&id)?;
-        let idle = routes.values().all(Option::is_none);
+        let route = routes.remove(&id)?.to;
+        let idle = routes.values().all(|routed| routed.to.is_none());
         drop(routes);
         self.running.fetch_sub(1, Ordering::AcqRel);
         self.in_flight.fetch_sub(1, Ordering::AcqRel);
@@ -273,7 +295,11 @@ impl Worker {
     fn ping(&self) -> Option<mpsc::UnboundedReceiver<Result<WorkerResponse, Unanswered>>> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::unbounded_channel();
-        lock(&self.routes).insert(id, Some(tx));
+        let routed = Routed {
+            to: Some(tx),
+            teller: None,
+        };
+        lock(&self.routes).insert(id, routed);
         self.in_flight.fetch_add(1, Ordering::AcqRel);
         self.running.fetch_add(1, Ordering::AcqRel);
         let ping = ping_request(id);
@@ -287,7 +313,10 @@ impl Worker {
     fn overdue(&self, pinged: Option<bool>) {
         if pinged == Some(true) {
             self.retiring.store(true, Ordering::Release);
-            if !lock(&self.routes).values().all(Option::is_none) {
+            if lock(&self.routes)
+                .values()
+                .any(|routed| routed.to.is_some())
+            {
                 return;
             }
         }
@@ -299,6 +328,11 @@ impl Worker {
     /// and the worker keeps serving. A call is refused with that code, so its handler ends. False
     /// when the frame names no request and more than one is in flight: the worker is retired.
     fn oversized(&self, big: &Oversized, freed: &Notify) -> bool {
+        if big.telling {
+            let note = format!("a log line of {} bytes was not kept", big.bytes);
+            forward_user_output(note.as_bytes(), &self.runtime_id);
+            return true;
+        }
         let mut routes = lock(&self.routes);
         let only = if routes.len() == 1 {
             routes.keys().next().copied()
@@ -310,7 +344,7 @@ impl Worker {
         };
         let route = if big.call {
             self.called(freed);
-            let route = routes.get_mut(&id).and_then(Option::take);
+            let route = routes.get_mut(&id).and_then(|routed| routed.to.take());
             drop(routes);
             if route.is_some() {
                 // Its handler still runs until it sees the refusal: nobody waits for it now.
@@ -340,8 +374,8 @@ impl Worker {
         self.kill();
         let mut routes = lock(&self.routes);
         let lost = routes.len();
-        for (_, route) in routes.drain() {
-            if let Some(tx) = route {
+        for (_, routed) in routes.drain() {
+            if let Some(tx) = routed.to {
                 let _ = tx.send(Err(Unanswered::Lost(why.to_owned())));
             }
         }
@@ -395,6 +429,7 @@ async fn boot(shared: &Arc<Shared>) -> Result<Arc<Worker>, BlokError> {
         alive: AtomicBool::new(true),
         stuck: AtomicBool::new(false),
         next_id: AtomicU64::new(1),
+        runtime_id: node_id.to_owned(),
         pid: child.id(),
         child: Mutex::new(child),
     });
@@ -481,8 +516,8 @@ struct InFlight {
 impl Drop for InFlight {
     fn drop(&mut self) {
         let abandoned = match lock(&self.worker.routes).get_mut(&self.id) {
-            Some(route) => {
-                let abandoned = route.take().is_some();
+            Some(routed) => {
+                let abandoned = routed.to.take().is_some();
                 if abandoned {
                     self.worker.abandoned.fetch_add(1, Ordering::AcqRel);
                 }
@@ -628,7 +663,11 @@ impl PersistentLocalWorker {
             }
         };
         let (tx, frames) = mpsc::unbounded_channel();
-        lock(&worker.routes).insert(id, Some(tx));
+        let routed = Routed {
+            to: Some(tx),
+            teller: Some(Arc::new(Teller::of(ctx, &worker.runtime_id))),
+        };
+        lock(&worker.routes).insert(id, routed);
         let in_flight = InFlight {
             worker,
             id,

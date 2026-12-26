@@ -56,6 +56,42 @@ public struct Ctx {
     }
 }
 
+private func tell(_ ctx: [String: Any], _ line: [String: Any]) {
+    (ctx["tell"] as? ([String: Any]) -> Void)?(line)
+}
+
+/// The log of a request, with the run, the step and the trace filled by the host (ADR 0072):
+/// `Log(ctx).info("charged", ["cents": 990])`.
+public struct Log {
+    private let ctx: [String: Any]
+    public init(_ ctx: [String: Any]) { self.ctx = ctx }
+
+    public func debug(_ message: String, _ fields: [String: Any] = [:]) { say("debug", message, fields) }
+    public func info(_ message: String, _ fields: [String: Any] = [:]) { say("info", message, fields) }
+    public func warn(_ message: String, _ fields: [String: Any] = [:]) { say("warn", message, fields) }
+    public func error(_ message: String, _ fields: [String: Any] = [:]) { say("error", message, fields) }
+
+    private func say(_ level: String, _ message: String, _ fields: [String: Any]) {
+        tell(ctx, ["call": "log", "level": level, "message": message, "fields": fields])
+    }
+}
+
+/// The app's own metrics, summed on the host (ADR 0072):
+/// `Metrics(ctx).count("orders_paid", 1, ["plan": "pro"])`. A time is in milliseconds.
+public struct Metrics {
+    private let ctx: [String: Any]
+    public init(_ ctx: [String: Any]) { self.ctx = ctx }
+
+    public func count(_ name: String, _ value: Double = 1, _ labels: [String: Any] = [:]) { give("count", name, value, labels) }
+    public func gauge(_ name: String, _ value: Double, _ labels: [String: Any] = [:]) { give("gauge", name, value, labels) }
+    public func time(_ name: String, _ value: Double, _ labels: [String: Any] = [:]) { give("time", name, value, labels) }
+
+    private func give(_ kind: String, _ name: String, _ value: Double, _ labels: [String: Any]) {
+        let number: Any = value.isFinite ? value : NSNull()
+        tell(ctx, ["call": "metric", "kind": kind, "name": name, "value": number, "labels": labels])
+    }
+}
+
 /// One statement's answer.
 public struct SqlResult {
     public let rows: [[String: Any]]

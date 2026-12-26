@@ -125,6 +125,8 @@ where
         let owned = NodeContext {
             contract: ctx.contract.clone(),
             log: Arc::clone(&ctx.log),
+            metrics: Arc::clone(&ctx.metrics),
+            workflow_id: ctx.workflow_id.clone(),
             connections: ctx.connections.clone(),
             run_id: ctx.run_id.clone(),
             step_key: ctx.step_key.clone(),

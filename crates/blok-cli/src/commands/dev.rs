@@ -285,7 +285,7 @@ impl ServerParts {
         stores: ServerStores,
         surface: Surface,
     ) -> Result<Self, BlokError> {
-        let obs = Observability::from_project(project, project_dir);
+        let obs = Observability::from_project(project, project_dir, !surface.studio_require_auth);
         obs.start_stores();
         // `--memory` keeps runs in memory: the SQLite beside them holds no journal to watch.
         if !surface.is_memory {

@@ -19,6 +19,7 @@ pub mod around;
 pub mod health;
 pub mod http_client;
 pub mod metrics;
+mod node_log;
 pub mod operator;
 pub mod otlp;
 pub mod otlp_ingest;

@@ -91,6 +91,59 @@ blokctl monitor --host http://127.0.0.1:3000 --once | grep 'Prometheus /metrics:
 kill %1
 ```
 
+## Log and measure from a node
+
+`ctx.log` writes one line of the log and `ctx.metrics` feeds a metric of your own. The host adds the run, the step, the workflow, the
+attempt and the trace to every line, so a node only says what it knows:
+
+```js file=nodes/v1/greet/greet.mjs
+export default async function execute(input, ctx) {
+  const started = performance.now();
+  ctx.log.info("greeting", { customer: input.name, token: "never shown" });
+  ctx.metrics.count("greetings", 1, { language: "en" });
+  ctx.metrics.time("greeting_ms", performance.now() - started);
+  console.log("a print is a line too");
+  return { greeting: `Hello, ${input.name}!` };
+}
+```
+
+```bash guide-test
+BLOK_METRICS_TOKEN=scrape-secret blokctl serve --port 3000 > serve.log 2>&1 &
+curl -s --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:3000/health
+curl -s -X POST http://127.0.0.1:3000/hello -H 'content-type: application/json' -d '{"name": "Ana"}'
+grep '"msg":"greeting"' serve.log | grep '"customer":"Ana"' | grep '"run_id":"' | grep '"token":"\[REDACTED\]"'
+grep '"msg":"a print is a line too"' serve.log | grep '"workflow":"workflows/hello@1"'
+curl -s http://127.0.0.1:3000/metrics -H 'authorization: Bearer scrape-secret' | grep 'greetings{service="shop",language="en"} 1'
+kill %1
+wait %1 || true
+```
+
+| Language | Log | Metric |
+|---|---|---|
+| Node.js, Bun | `ctx.log.info("paid", { cents: 990 })` | `ctx.metrics.count("orders_paid", 1, { plan: "pro" })` |
+| Python | `ctx["log"].info("paid", cents=990)` | `ctx["metrics"].count("orders_paid", 1, {"plan": "pro"})` |
+| Ruby | `ctx["log"].info("paid", cents: 990)` | `ctx["metrics"].count("orders_paid", 1, plan: "pro")` |
+| PHP | `$ctx['log']->info('paid', ['cents' => 990])` | `$ctx['metrics']->count('orders_paid', 1, ['plan' => 'pro'])` |
+| Elixir | `Blok.Log.info(ctx, "paid", %{cents: 990})` | `Blok.Metrics.count(ctx, "orders_paid", 1, %{plan: "pro"})` |
+| Go | `blok.Log(ctx).Info("paid", blok.Fields{"cents": 990})` | `blok.Metrics(ctx).Count("orders_paid", 1, blok.Fields{"plan": "pro"})` |
+| Rust | `log().info("paid", json!({ "cents": 990 }))` | `metrics().count("orders_paid", 1, json!({ "plan": "pro" }))` |
+| Java, Kotlin | `Blok.log(ctx).info("paid", Map.of("cents", 990))` | `Blok.metrics(ctx).count("orders_paid", 1, Map.of("plan", "pro"))` |
+| C# | `Blok.Log.Info("paid", new { cents = 990 })` | `Blok.Metrics.Count("orders_paid", 1, new { plan = "pro" })` |
+| Swift | `Log(ctx).info("paid", ["cents": 990])` | `Metrics(ctx).count("orders_paid", 1, ["plan": "pro"])` |
+| Dart | `Log(ctx).info('paid', {'cents': 990})` | `Metrics(ctx).count('orders_paid', 1, {'plan': 'pro'})` |
+
+- **Levels** are `debug`, `info`, `warn` and `error`. Names in `redact` hide their field here too. A field named like one of the host's
+  (`run_id`, `level`, `time`, ...) is written as `field.run_id`.
+- **What you print** in JavaScript, Python, Ruby, PHP and Dart while a request runs is a line with its run as well (`"source": "handler"`). In the
+  other languages, and in a child process, a print stays plain text: use the log. Under `blokctl dev` prints stay as you wrote them.
+- **Metrics**: `count` adds, `gauge` sets the value of now, `time` puts milliseconds in a histogram. They need the `metrics` module, and each
+  replica counts its own from zero, as Prometheus expects (`sum(rate(orders_paid[5m]))`).
+- **A name** has lowercase letters, digits and `_`, and one kind. A wrong name or label is left out, with one warning in the log.
+- **Labels are for few values** (a plan, a country, an error code). Past 2,000 label sets the new ones are summed under `__other__`; never use a user or an
+  order id: put it in the log.
+- **A retry counts again**: a metric says how often the handler did something. A step that finished is not run again when its run resumes, so
+  it does not count twice. Count business facts, such as orders paid, with a query in `observability.metrics`.
+
 ## What each signal tells you
 
 - **Metrics** (`/metrics`): runs by workflow and outcome
@@ -157,8 +210,8 @@ docker compose -f observability/docker-compose.yml up -d   # Grafana on :3001, P
   them; then its input, output and steps lose them. Set `BLOK_JOURNAL_KEY`
   (`openssl rand -base64 32`) to seal them meanwhile. Name a request header no run may store, such as a card typed on your
   page, in `"neverStore": ["x-card-secret"]`; a retry then reads `"[REDACTED]"`.
-- **Do not log from handlers with `console.log` for data you need later.** Return
-  it, or let the run's trace hold it; stdout of a worker is not your log stream.
+- **Do not log data you need later.** Return it or store it: a log may be sampled,
+  cut (64 KiB a message) or deleted.
 - **`stack` is for local use.** In production, point Prometheus and your OTLP
   collector at the app instead of running the compose file next to it.
 

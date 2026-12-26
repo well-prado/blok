@@ -65,6 +65,21 @@ func writeFrame(_ payload: [String: Any]) {
     proto.write(frame)
 }
 
+/// What `Log(ctx)` and `Metrics(ctx)` write for request `id` (ADR 0072): a frame no reply answers.
+func tellFor(_ id: Any?) -> ([String: Any]) -> Void {
+    return { line in
+        var said = line
+        if let id = id { said["id"] = id }
+        if !JSONSerialization.isValidJSONObject(said) {
+            for part in ["fields", "labels"] {
+                guard let fields = said[part] as? [String: Any] else { continue }
+                said[part] = fields.mapValues { JSONSerialization.isValidJSONObject([$0]) ? $0 : String(describing: $0) }
+            }
+        }
+        if JSONSerialization.isValidJSONObject(said) { writeFrame(said) }
+    }
+}
+
 /// ctx["sql"] (ADR 0020): a call frame out, one reply line in, while this request holds the worker.
 /// `try sql("SELECT ... $1", [v])` returns ["rows", "rowsAffected"]; an array of
 /// ["sql": ..., "params": [...]] (second argument ignored) runs in one transaction, one result each.
@@ -100,6 +115,7 @@ func handle(_ line: String, _ handlers: [String: BlokHandler]) -> [String: Any] 
     do {
         var ctx = req["ctx"] as? [String: Any] ?? [:]
         ctx["sql"] = sqlCall
+        ctx["tell"] = tellFor(req["id"])
         let out = try handler(req["input"] as? [String: Any] ?? [:], ctx)
         if out is NSNull { return ["ok": true, "output": [String: Any]()] }
         return ["ok": true, "output": out]

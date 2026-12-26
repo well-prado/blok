@@ -73,8 +73,15 @@ impl std::fmt::Debug for Observability {
 }
 
 impl Observability {
-    pub fn from_project(project: &BlokProjectConfig, project_dir: &Path) -> Self {
-        Self::from_env(project, project_dir, |name| std::env::var(name).ok())
+    /// With `prints_plain` (`blokctl dev`) what a handler prints reaches stderr as it is.
+    pub fn from_project(
+        project: &BlokProjectConfig,
+        project_dir: &Path,
+        prints_plain: bool,
+    ) -> Self {
+        Self::from_env(project, project_dir, prints_plain, |name| {
+            std::env::var(name).ok()
+        })
     }
 
     /// `from_project` with the process environment given: `BLOK_OBSERVABILITY` (`metrics,tracing`)
@@ -83,6 +90,7 @@ impl Observability {
     pub(crate) fn from_env(
         project: &BlokProjectConfig,
         project_dir: &Path,
+        prints_plain: bool,
         env: impl Fn(&str) -> Option<String>,
     ) -> Self {
         let set = |name: &str| env(name).filter(|v| !v.trim().is_empty());
@@ -107,7 +115,7 @@ impl Observability {
         let log_store = config
             .keeps_logs()
             .then(|| Arc::new(LogBackend::new(data, &service)));
-        let mut logger = JsonLogger::new(&service);
+        let mut logger = JsonLogger::new(&service).prints_plain(prints_plain);
         if let Some(store) = log_store.clone() {
             logger = logger.tee(Arc::new(move |line| store.push(line, None)));
         }
@@ -218,14 +226,15 @@ impl Observability {
         db: &Arc<SqlStore>,
     ) -> Result<(), BlokError> {
         let metrics = &project.observability.metrics;
-        if metrics.is_empty() || self.metrics.is_none() {
+        let Some(registry) = self.metrics.as_ref().filter(|_| !metrics.is_empty()) else {
             return Ok(());
-        }
+        };
         let queries = crate::project::load_queries(project_dir)?;
         let problems = app_metrics::problems(metrics, &queries);
         if !problems.is_empty() {
             return Err(BlokError::invalid_input(problems.join("\n"), "cli.obs"));
         }
+        registry.reserve(metrics.iter().map(|metric| metric.name.as_str()));
         self.collect(app_metrics::collector(
             metrics,
             &queries,
@@ -560,18 +569,18 @@ mod tests {
             "OTEL_SERVICE_NAME" => Some("shop-payments".to_owned()),
             _ => None,
         };
-        let obs = Observability::from_env(&project(&[]), Path::new("."), env);
+        let obs = Observability::from_env(&project(&[]), Path::new("."), false, env);
         assert!(obs.metrics.is_some());
         assert_eq!(obs.otlp_endpoint.as_deref(), Some("http://otel"));
         assert_eq!(obs.service, "shop-payments");
-        let off = Observability::from_env(&project(&[]), Path::new("."), |_| None);
+        let off = Observability::from_env(&project(&[]), Path::new("."), false, |_| None);
         assert!(off.metrics.is_none() && off.otlp_endpoint.is_none());
         assert_eq!(off.service, "gw");
     }
 
     #[tokio::test]
     async fn metrics_read_the_database_at_scrape_and_ready_pings_it() {
-        let obs = Observability::from_project(&project(&["metrics"]), Path::new("."));
+        let obs = Observability::from_project(&project(&["metrics"]), Path::new("."), false);
         let db = Arc::new(SqlStore::in_memory_sqlite().await.unwrap());
         let run: blok_engine::RunRecord = serde_json::from_value(serde_json::json!({
             "runId": "r1", "workflowId": "pay", "status": "waiting", "input": {},
@@ -674,7 +683,7 @@ mod tests {
     /// every module on: the journal is the store, the database is `obs.sql_gateway` over it.
     async fn metered_engine(workflow: Value) -> (Observability, Arc<SqlStore>, Engine) {
         let all = ["metrics", "logging", "tracing", "alerting", "dashboards"];
-        let obs = Observability::from_project(&project(&all), Path::new("."));
+        let obs = Observability::from_project(&project(&all), Path::new("."), false);
         let store = Arc::new(SqlStore::in_memory_sqlite().await.unwrap());
         let setup = [
             statement("CREATE TABLE acct (id TEXT PRIMARY KEY, balance BIGINT NOT NULL)"),
@@ -757,7 +766,7 @@ mod tests {
     /// CORE-12: a runtime whose worker cannot start answers no request, so the app is not ready.
     #[tokio::test]
     async fn ready_fails_while_an_interpreter_the_app_uses_is_dead() {
-        let obs = Observability::from_project(&project(&["metrics"]), Path::new("."));
+        let obs = Observability::from_project(&project(&["metrics"]), Path::new("."), false);
         let pool = Arc::new(LocalWorkerPool::new());
         let gone = WorkerLaunch::new("runtime.bun", "/nonexistent/bun", Vec::<String>::new());
         obs.watch_interpreters(&pool, vec![Arc::new(gone)]);
@@ -768,7 +777,7 @@ mod tests {
 
     #[test]
     fn declared_errors_reach_metrics_at_zero() {
-        let obs = Observability::from_project(&project(&["metrics"]), Path::new("."));
+        let obs = Observability::from_project(&project(&["metrics"]), Path::new("."), false);
         let any = || JsonSchema::object(BTreeMap::new(), vec![]);
         let mut contract = NodeContract::new("psp/charge@1", any(), any());
         contract.errors = vec!["card_declined".to_owned()];
@@ -781,7 +790,7 @@ mod tests {
 
     #[test]
     fn no_module_no_metrics_and_untouched_decorators() {
-        let obs = Observability::from_project(&project(&[]), Path::new("."));
+        let obs = Observability::from_project(&project(&[]), Path::new("."), false);
         assert!(obs.metrics.is_none() && obs.span_sink.is_none());
         assert!(obs.otlp_endpoint.is_none());
     }

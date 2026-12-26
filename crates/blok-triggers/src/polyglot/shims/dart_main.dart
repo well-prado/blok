@@ -65,6 +65,18 @@ void _frame(Map<String, Object?> payload) {
   stdout.write('\x1e$encoded\n');
 }
 
+/// What `Log(ctx)`, `Metrics(ctx)` and `print` write for request `id` (ADR 0072): a frame no reply answers.
+void _tell(Object? id, Map<String, Object?> line) {
+  final said = {'id': id, ...line};
+  String encoded;
+  try {
+    encoded = jsonEncode(said, toEncodable: (value) => value.toString());
+  } catch (error) {
+    encoded = jsonEncode({...said, 'labels': null, 'fields': {'fields': 'not JSON-encodable: $error'}});
+  }
+  stdout.write('\x1e$encoded\n');
+}
+
 /// ctx['sql'] (ADR 0020): a call frame out, one reply line in, while this request holds the worker.
 /// `await sql('SELECT ... \$1', [v])` returns {rows, rowsAffected}; a list of {'sql': ..., 'params': [...]}
 /// runs in one transaction and returns one result each. Calls run one at a time, in call order.
@@ -100,10 +112,14 @@ Future<Map<String, Object?>> _handle(String line) async {
     if (handler == null) {
       return {'ok': false, 'code': 'invalid_handler', 'message': 'No Dart handler for ${req['module']}'};
     }
-    final ctx = _asMap(req['ctx'])..['sql'] = _sql;
+    final id = req['id'];
+    final ctx = _asMap(req['ctx'])
+      ..['sql'] = _sql
+      ..['tell'] = (Map<String, Object?> line) => _tell(id, line);
     final out = await runZoned(
       () async => await handler(_asMap(req['input']), ctx),
-      zoneSpecification: ZoneSpecification(print: (self, parent, zone, text) => stderr.writeln(text)),
+      zoneSpecification: ZoneSpecification(print: (self, parent, zone, text) =>
+          _tell(id, {'call': 'log', 'level': 'info', 'message': text, 'printed': true})),
     );
     await _pending;
     return {'ok': true, 'output': out ?? <String, Object?>{}};

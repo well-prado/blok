@@ -1,6 +1,7 @@
 //! What one workflow step costs by where its node runs: in the engine's process (`#[node]`), or in
 //! a persistent worker (Rust, Node.js, Bun, Python 3); and what writing each step to the run
-//! journal adds. The same node everywhere: `{n}` in, `{n + 1}` out.
+//! journal adds. The same node everywhere: `{n}` in, `{n + 1}` out. The last ones also say one
+//! `ctx.log` line or one `ctx.metrics` value a step (ADR 0072).
 //!
 //! `BLOK_BENCH=1 CARGO_NET_OFFLINE=true cargo test --release -p blok-triggers --test step_cost -- --nocapture`
 #![allow(
@@ -16,7 +17,7 @@ use std::time::Instant;
 
 use blok::prelude::*;
 use blok_domain::{JsonSchema, NodeContract, Workflow};
-use blok_engine::{CallOptions, Engine, EngineBuilder, NodeHandler, RunJournal};
+use blok_engine::{CallOptions, Engine, EngineBuilder, Logger, NodeHandler, NodeLine, RunJournal};
 use blok_store_sql::SqlStore;
 use blok_triggers::{
     LocalScriptNodeHandler, LocalWorkerKind, LocalWorkerPool, PolyHandler, PolyLang,
@@ -29,6 +30,17 @@ const STEPS: usize = 10;
 const CALLS: usize = 2_000;
 const IN_FLIGHT: usize = 32;
 const NODE: &str = "bench/inc@1";
+
+/// Takes each line and keeps none: what is measured is how a line gets to the host.
+struct Quiet;
+
+impl Logger for Quiet {
+    fn info(&self, _message: &str) {}
+    fn error(&self, _message: &str) {}
+    fn line(&self, _line: NodeLine) -> Option<NodeLine> {
+        None
+    }
+}
 
 #[derive(Serialize, Deserialize, Shape)]
 struct Count {
@@ -65,7 +77,9 @@ fn workflow() -> Workflow {
 }
 
 async fn engine(node: Option<Arc<dyn NodeHandler>>, durable: bool) -> Arc<Engine> {
-    let mut builder = EngineBuilder::new().workflow("workflows/bench@1", workflow());
+    let mut builder = EngineBuilder::new()
+        .logger(Arc::new(Quiet))
+        .workflow("workflows/bench@1", workflow());
     builder = match node {
         Some(handler) => builder.node(handler),
         None => builder.add_node(inc),
@@ -147,6 +161,18 @@ fn sources(dir: &Path) -> Vec<(&'static str, &'static str, PathBuf, &'static str
             "python3",
             dir.join("python/inc.py"),
             "def execute(input, ctx):\n    return {\"n\": input[\"n\"] + 1}\n",
+        ),
+        (
+            "Node.js worker, one log line",
+            "node",
+            dir.join("node/log.mjs"),
+            "export default function execute({ n }, ctx) { ctx.log.info(\"step\", { n }); return { n: n + 1 }; }\n",
+        ),
+        (
+            "Node.js worker, one metric",
+            "node",
+            dir.join("node/metric.mjs"),
+            "export default function execute({ n }, ctx) { ctx.metrics.count(\"steps\", 1, { plan: \"pro\" }); return { n: n + 1 }; }\n",
         ),
     ]
 }
