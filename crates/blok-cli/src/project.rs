@@ -7,6 +7,8 @@ use blok_domain::{
     BlokError, ConnectionBudget, ErrorCategory, NodeContract, ProjectRuntimeConfig, Workflow,
     workflow_id,
 };
+use blok_engine::KeepValues;
+use blok_server::studio_api::{WorkflowSource, WorkflowSources};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -37,6 +39,10 @@ pub struct ProjectObservabilityConfig {
     /// The app's own gauges, each a query of `queries/` read when `/metrics` is scraped.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub metrics: Vec<AppMetric>,
+    /// Which runs keep their steps' inputs and outputs for Studio (BLOK-434): every one in
+    /// `dev` and none under `serve` when absent; `BLOK_KEEP_VALUES` wins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_values: Option<KeepValues>,
 }
 
 /// `{ "name": "payments_unknown", "query": "ops/unknown-payments", "help"?: ".." }`: the query's
@@ -125,6 +131,7 @@ impl ProjectObservabilityConfig {
             && self.logging_backend.is_none()
             && self.alerts.is_empty()
             && self.metrics.is_empty()
+            && self.keep_values.is_none()
     }
 
     pub fn has(&self, module_id: &str) -> bool {
@@ -293,6 +300,10 @@ pub struct BlokProjectConfig {
     /// rooms that reach every replica (BLOK-137) and who may use them (BLOK-233).
     #[serde(default, skip_serializing_if = "ProjectRealtimeConfig::is_empty")]
     pub realtime: ProjectRealtimeConfig,
+    /// `"connections": { "store": "env" | "db" | "cloud", "cacheSeconds": 60 }`: where `serve`
+    /// and `dev` read connections from (CLOUD-21, ADR 0055).
+    #[serde(default, skip_serializing_if = "ProjectConnectionsConfig::is_empty")]
+    pub connections: ProjectConnectionsConfig,
     /// Who may use a route, by name (ADR 0060); a route picks one in `auth.access`. With any rule,
     /// a route that names none does not load.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -301,6 +312,51 @@ pub struct BlokProjectConfig {
     /// written; `commands::edge::config::ProjectEdge` reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edge: Option<serde_json::Value>,
+}
+
+/// `"connections"` in blok.json: the connection store (CLOUD-21).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectConnectionsConfig {
+    /// `env` (unset): read once at boot; `db`: the app's database; `cloud`: BLOK Cloud.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store: Option<ConnectionStoreKind>,
+    /// How long a resolved connection is reused before the store is asked again (default 60).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_seconds: Option<u64>,
+    /// How many days the `db` store keeps its read log (default 90).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_log_days: Option<u64>,
+    /// Connections whose token BLOK gets and renews by OAuth, by name (BLOK-414).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub accounts: BTreeMap<String, crate::connection_store::accounts::AccountConfig>,
+}
+
+impl ProjectConnectionsConfig {
+    /// Whether anything of it is kept in the project's database.
+    pub fn uses_db(&self) -> bool {
+        self.store == Some(ConnectionStoreKind::Db) || !self.accounts.is_empty()
+    }
+
+    /// What is wrong with its accounts.
+    pub fn problems(&self) -> Vec<String> {
+        let accounts = self.accounts.iter();
+        accounts.flat_map(|(name, a)| a.problems(name)).collect()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Where connections live.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ConnectionStoreKind {
+    #[default]
+    Env,
+    Db,
+    Cloud,
 }
 
 /// One entry of `blok.json` `services`.
@@ -868,6 +924,8 @@ pub struct WorkflowReader {
     /// Why blok.json's access rules do not read, when they are there and do not: no workflow loads
     /// without knowing them.
     unread_access: Option<BlokError>,
+    /// The file of each workflow it read, by workflow id.
+    sources: WorkflowSources,
 }
 
 impl WorkflowReader {
@@ -909,6 +967,7 @@ impl WorkflowReader {
             mcp,
             access,
             unread_access,
+            sources: WorkflowSources::new(),
         }
     }
 
@@ -923,9 +982,9 @@ impl WorkflowReader {
     }
 
     /// The workflow in `path` and its id; `None` for a `.ts` or `.rs` file that holds none.
-    pub fn read(&self, path: &Path) -> Result<Option<(String, Workflow)>, BlokError> {
+    pub fn read(&mut self, path: &Path) -> Result<Option<(String, Workflow)>, BlokError> {
         let raw = std::fs::read_to_string(path).map_err(|e| cli_io("read workflow", &e))?;
-        let Some((given_id, mut wf)) =
+        let Some((given_id, mut wf, lines)) =
             read_workflow(path, &raw, &self.node_paths, &self.project_dir)?
         else {
             return Ok(None);
@@ -944,6 +1003,7 @@ impl WorkflowReader {
                 )
             })?;
         }
+        let own = wf.steps.len();
         blok_domain::apply_access(&mut wf, &self.access).map_err(|why| {
             let message = format!("{}: {why}", path.display());
             BlokError::new(
@@ -957,7 +1017,37 @@ impl WorkflowReader {
         let wf_root = self.project_dir.join("workflows");
         let id =
             given_id.unwrap_or_else(|| workflow_id(&workflow_key_from_path(&wf_root, path), &wf));
+        let added = wf.steps.len() - own;
+        let source = self.source(path, &raw, lines, added);
+        self.sources.insert(id.clone(), source);
         Ok(Some((id, wf)))
+    }
+
+    /// The file of each workflow read so far, by workflow id: one removed since may still be here.
+    pub const fn sources(&self) -> &WorkflowSources {
+        &self.sources
+    }
+
+    fn source(
+        &self,
+        path: &Path,
+        raw: &str,
+        lines: blok_lower::Lines,
+        added: usize,
+    ) -> WorkflowSource {
+        let file = path.strip_prefix(&self.project_dir).unwrap_or(path);
+        let parts: Vec<_> = file.iter().map(std::ffi::OsStr::to_string_lossy).collect();
+        WorkflowSource {
+            file: parts.join("/"),
+            language: match path.extension().and_then(|e| e.to_str()) {
+                Some("rs") => "rust",
+                Some("ts") => "typescript",
+                _ => "json",
+            },
+            hash: crate::commands::migrate::checksum(raw),
+            lines,
+            added,
+        }
     }
 
     /// blok.json `defaults` (http errors, response headers) and the Inertia shared props.
@@ -1050,7 +1140,7 @@ fn read_workflow(
     raw: &str,
     node_paths: &BTreeMap<String, String>,
     project_dir: &Path,
-) -> Result<Option<(Option<String>, Workflow)>, BlokError> {
+) -> Result<Option<(Option<String>, Workflow, blok_lower::Lines)>, BlokError> {
     let invalid =
         |at: String| BlokError::invalid_input(format!("{}:{at}", path.display()), "cli.project");
     let lowered = match path.extension().and_then(|e| e.to_str()) {
@@ -1072,7 +1162,8 @@ fn read_workflow(
             let mut doc: Value = serde_json::from_str(raw).map_err(bad)?;
             known_keys(&doc, path)?;
             resolve_schema_refs(&mut doc, path, project_dir)?;
-            return Ok(Some((None, serde_json::from_value(doc).map_err(bad)?)));
+            let wf = serde_json::from_value(doc).map_err(bad)?;
+            return Ok(Some((None, wf, crate::json_lines::of(raw))));
         }
     };
     let Some(lowered) = lowered else {
@@ -1080,7 +1171,7 @@ fn read_workflow(
     };
     known_keys(&lowered.ir, path)?;
     let wf = serde_json::from_value(lowered.ir).map_err(|e| invalid(format!(" {e}")))?;
-    Ok(Some((lowered.id, wf)))
+    Ok(Some((lowered.id, wf, lowered.lines)))
 }
 
 /// Refuses a workflow with keys BLOK does not read: one misspelled (`ratelimit`) would otherwise

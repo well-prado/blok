@@ -19,6 +19,7 @@ use crate::ports::{
     Clock, Fence, IdempotencyStore, Logger, NodeHandler, RUN_LEASE_MS, RunEvent, RunEventKind,
     RunJournal, SecretStore, SpanSink, SqlGateway, SqlResult, SqlStatement, SystemClock,
 };
+use crate::run_trace::{keep_ended, keep_input};
 
 /// Request envelope passing through the `StepLayer` pipeline.
 pub struct StepCall {
@@ -185,6 +186,7 @@ impl StepLayer for SpanLayer {
             None => key.clone(),
         });
         let within = req.options.within.clone();
+        let kept = keep_input(&req.input);
         let start = Instant::now();
 
         let result = next.run(req).await;
@@ -215,6 +217,8 @@ impl StepLayer for SpanLayer {
                 within,
             }),
         }
+        let ended = result.as_ref();
+        keep_ended(kept, ended.map(|o| &o.output).map_err(|f| &f.error));
         result
     }
 }
@@ -260,6 +264,21 @@ impl StepLayer for ValidationLayer {
     }
 }
 
+/// The step a connection is resolved for: its run and `ctx.stepKey`, for the read log.
+fn secret_reader(options: &CallOptions, node: &str) -> crate::ports::SecretReader {
+    crate::ports::SecretReader {
+        run_id: options.run_id.clone(),
+        step: options
+            .key
+            .as_ref()
+            .map(|key| match &options.step_key_prefix {
+                Some(prefix) => format!("{prefix}:{key}"),
+                None => key.clone(),
+            }),
+        node: node.to_owned(),
+    }
+}
+
 /// Layer 3: injects managed connection credentials (`S10`) strictly for this call.
 pub struct ConnectionInjectionLayer {
     secrets: Arc<dyn SecretStore>,
@@ -286,6 +305,8 @@ impl StepLayer for ConnectionInjectionLayer {
 
     async fn call(&self, mut req: StepCall, next: Next<'_>) -> Result<StepOutcome, StepFailure> {
         let contract = req.handler.contract();
+        let reader = secret_reader(&req.options, &contract.id);
+        let mut given = Vec::new();
         for (handle, requirement) in &contract.connections {
             let Some(binding_name) = req.options.connect.get(handle) else {
                 if requirement.optional || req.options.sealed.contains_key(handle) {
@@ -304,7 +325,13 @@ impl StepLayer for ConnectionInjectionLayer {
                     attempts: 0,
                 });
             };
-            let Some(fields) = self.secrets.resolve_connection(binding_name) else {
+            // Resolved once, when the step starts: its retries keep the value it started with.
+            let resolved = self
+                .secrets
+                .resolve_for_step(binding_name, &reader)
+                .await
+                .map_err(|error| StepFailure { error, attempts: 0 })?;
+            let Some(fields) = resolved else {
                 // A bound `sql` connection must exist, or a db/query@1 meant for another
                 // database would quietly run on the project's (ADR 0032).
                 if requirement.optional && requirement.provider != "sql" {
@@ -323,16 +350,24 @@ impl StepLayer for ConnectionInjectionLayer {
                     attempts: 0,
                 });
             };
+            given.push(binding_name.clone());
             req.connections.insert(handle.clone(), fields);
         }
         for (handle, sealed) in &req.options.sealed {
             let fields = sealed
-                .open(handle, &contract.id, self.secrets.as_ref())
+                .open(handle, &contract.id, self.secrets.as_ref(), &reader)
+                .await
                 .map_err(|error| StepFailure { error, attempts: 0 })?;
             let bound = req.connections.entry(handle.clone()).or_default();
             bound.extend(fields);
         }
-        next.run(req).await
+        let outcome = next.run(req).await;
+        if matches!(&outcome, Err(failure) if failure.error.code == "unauthorized") {
+            for name in &given {
+                self.secrets.refused(name, &reader).await;
+            }
+        }
+        outcome
     }
 }
 

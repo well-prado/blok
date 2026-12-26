@@ -749,7 +749,7 @@ impl TestBench {
             site.dir,
             site.project,
             builder,
-            test_secrets(file),
+            Arc::new(test_secrets(file)),
             site.workers,
             crate::commands::engine_loader::Outbound::Open,
         )

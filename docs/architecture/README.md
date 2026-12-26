@@ -53,10 +53,14 @@ unchanged (rule 5 below).
 - [ADR 0069: A workflow that starts when a channel speaks](adr-0069-a-workflow-that-starts-when-a-channel-speaks.md)
 - [ADR 0070: One limit for many routes](adr-0070-one-limit-for-many-routes.md)
 - [ADR 0071: Answers in pieces](adr-0071-streamed-answers.md)
+- [ADR 0072: What a node says](adr-0072-what-a-node-says.md)
+- [ADR 0073: The Studio API, v1](adr-0073-the-studio-api.md)
+- [ADR 0074: Connected accounts: BLOK gets and renews the token](adr-0074-connected-accounts.md)
 - [Node isolation: `uses` and shared modules](node-isolation.md)
 - [blok-tsdb: BLOK's embedded metric store (CLOUD-10)](blok-tsdb.md)
 - [Streams on the host database (CLOUD-8)](streams.md)
 - [`blokctl dev` on a big project (BLOK-39)](dev-hot-reload-at-scale.md)
+- [Connection stores: versions, rotation without a restart, read log](connection-stores.md)
 
 ## Decision governance
 

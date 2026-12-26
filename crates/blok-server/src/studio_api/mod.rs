@@ -10,6 +10,7 @@ pub mod runs;
 pub mod runtimes;
 pub mod static_ui;
 pub mod trace_view;
+pub mod v1;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -32,6 +33,23 @@ use serde_json::{Value, json};
 /// resumes them, so an app's own roles (a merchant's `admin`) never reach it.
 pub const STUDIO_SCOPE: &str = "blok:studio";
 
+/// The file a workflow was read from, as it was when it loaded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowSource {
+    /// From the project's folder, with `/`: `workflows/v1/orders/create/create.json`.
+    pub file: String,
+    /// `json`, `rust` or `typescript`.
+    pub language: &'static str,
+    /// SHA-256 of the file.
+    pub hash: String,
+    /// The first and last line of each entry, by its JSON pointer in the file's workflow.
+    pub lines: BTreeMap<String, (u32, u32)>,
+    /// Entries BLOK put before the file's own, for its access rule.
+    pub added: usize,
+}
+
+pub type WorkflowSources = BTreeMap<String, WorkflowSource>;
+
 /// Dependencies injected into the modular Studio API router (all segregated ISP ports are optional).
 #[derive(Clone)]
 pub struct StudioState {
@@ -41,6 +59,8 @@ pub struct StudioState {
     pub studio_dist_dir: Option<PathBuf>,
     /// The app's `dashboards/` folder, served read-only at `/__blok/api/dashboards`.
     pub dashboards_dir: Option<PathBuf>,
+    /// The file each workflow was read from, by workflow id.
+    pub workflow_sources: Arc<WorkflowSources>,
     pub clock: Arc<dyn Clock>,
     pub trace_store: Option<Arc<dyn TraceStore>>,
     pub metadata_store: Option<Arc<dyn StudioMetadataStore>>,
@@ -57,6 +77,8 @@ pub struct StudioState {
     pub edge: Option<Arc<dyn edge::EdgeStatus>>,
     /// BLOK's own metrics, logs and alerts (`blokctl obs add .. --backend blok`).
     pub observability: observability::Backends,
+    /// The app's connections, for the Connections screen; none answers 409.
+    pub connections: Option<Arc<dyn v1::connections::ConnectionsPanel>>,
 }
 
 impl std::fmt::Debug for StudioState {
@@ -68,6 +90,7 @@ impl std::fmt::Debug for StudioState {
             .field("has_metadata_store", &self.metadata_store.is_some())
             .field("has_journal", &self.journal.is_some())
             .field("has_edge", &self.edge.is_some())
+            .field("has_connections", &self.connections.is_some())
             .field("has_dispatch_store", &self.dispatch_store.is_some())
             .finish_non_exhaustive()
     }
@@ -86,6 +109,7 @@ pub fn studio_router(state: StudioState) -> Router {
         .merge(runtimes::router())
         .merge(edge::router())
         .merge(observability::router())
+        .merge(v1::router())
         .merge(static_ui::router())
         .with_state(state);
     if require_auth {

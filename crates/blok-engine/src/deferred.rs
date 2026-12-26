@@ -479,6 +479,10 @@ impl RunJournal for DeferredJournal {
         self.inner.redact_finished_input(run_id, input).await
     }
 
+    async fn taken_signals(&self, run_id: &str) -> Result<Vec<(String, Signal)>, BlokError> {
+        self.inner.taken_signals(run_id).await
+    }
+
     async fn stored_values(&self, run_id: &str) -> Result<RunValues, BlokError> {
         self.inner.stored_values(run_id).await
     }

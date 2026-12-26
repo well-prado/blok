@@ -347,6 +347,7 @@ where
     F: Fn() -> Fut,
     Fut: Future<Output = Arc<SqlStore>>,
 {
+    blocks_side_by_side_both_commit(&open, &format!("{tag}_side")).await;
     a_failing_third_step_undoes_the_first_two(&open, &format!("{tag}_fail")).await;
     a_crash_after_a_step_wrote_never_writes_twice(&open, &format!("{tag}_lone")).await;
     a_crash_mid_block_replays_it_whole(&open, &format!("{tag}_crash")).await;
@@ -1030,6 +1031,36 @@ where
     let err = engine.call_with_options("workflows/pay@1", json!({}), run_opts(&run));
     assert_eq!(err.await.unwrap_err().code, "transaction_effect");
     assert_eq!(balances(&store, table).await, (100, 0));
+}
+
+/// Two blocks in the branches of one `parallel` are two transactions: each writes and leaves its
+/// own mark in the journal (BLOK-461).
+async fn blocks_side_by_side_both_commit<F, Fut>(open: &F, table: &str)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Arc<SqlStore>>,
+{
+    let store = open().await;
+    accounts(&store, table).await;
+    let credit = step(
+        "credit",
+        "t/credit@1",
+        vec![st(
+            &format!("UPDATE {table} SET balance = balance + 10 WHERE id = 'b'"),
+            Some(1),
+        )],
+    );
+    let blocks = json!({ "parallel": [tx(vec![debit(table)]), tx(vec![credit])] });
+    let nodes = Nodes::new();
+    let engine = nodes.engine(
+        &store,
+        &workflow(vec![blocks, step("end", "t/touch@1", vec![])]),
+        30_000,
+    );
+    let run = format!("{table}_run");
+    let ran = engine.call_with_options("workflows/pay@1", json!({}), run_opts(&run));
+    ran.await.unwrap();
+    assert_eq!(balances(&store, table).await, (90, 10));
 }
 
 /// A tag no earlier test run used: run ids and tables stay apart across runs on one database.

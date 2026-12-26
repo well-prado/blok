@@ -65,6 +65,114 @@
       "description": "Calls all replicas together may make with a connection, by the name steps bind it with: { \"asaas\": { \"limit\": 25000, \"per\": \"12h\" } }. A call over it is not made: the step fails with the retryable rate_limited (503 over http).",
       "type": "object"
     },
+    "connections": {
+      "additionalProperties": false,
+      "description": "Where serve and dev read the app's connections (CLOUD-21, ADR 0055).",
+      "properties": {
+        "accounts": {
+          "additionalProperties": {
+            "additionalProperties": false,
+            "description": "One account. Nothing here is secret: the OAuth client's id and secret are in the connection client names.",
+            "properties": {
+              "authorizeParams": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "More parameters of the sign-in address, such as access_type: offline.",
+                "type": "object"
+              },
+              "authorizeUrl": {
+                "description": "Where the person signs in, for authorization_code. {field} or {field:default} reads the client connection (https://login.microsoftonline.com/{tenant:common}/oauth2/v2.0/authorize).",
+                "type": "string"
+              },
+              "client": {
+                "description": "The connection with the OAuth client: clientId and clientSecret, or, for jwt_bearer, serviceAccount (the text of Google's JSON key file) or clientEmail and privateKey, and subject for the user it acts for.",
+                "type": "string"
+              },
+              "clientAuth": {
+                "description": "Where the client's id and secret go in a token request: the form (default) or Authorization: Basic.",
+                "enum": [
+                  "body",
+                  "basic"
+                ]
+              },
+              "expiresIn": {
+                "description": "Seconds a token lasts, when the provider's answer does not say.",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "fields": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "The connection's fields, each a path in the token answer (access_token, instance_url, authed_user.access_token) or, as callback.<name>, a parameter the provider sent back with the person (callback.realmId). { \"accessToken\": \"access_token\" } when unset.",
+                "type": "object"
+              },
+              "grant": {
+                "description": "How the first token is obtained: authorization_code (default), a person signs in and consents; client_credentials, the app's own id and secret; jwt_bearer, a signed assertion (a Google service account).",
+                "enum": [
+                  "authorization_code",
+                  "client_credentials",
+                  "jwt_bearer"
+                ]
+              },
+              "pkce": {
+                "description": "Whether the sign-in uses PKCE S256 (default true).",
+                "type": "boolean"
+              },
+              "scopeSeparator": {
+                "description": "Between scopes: a space when unset, a comma for Slack and Shopify.",
+                "type": "string"
+              },
+              "scopes": {
+                "description": "What the account lets the app do.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "tokenParams": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "More parameters of every token request, such as audience.",
+                "type": "object"
+              },
+              "tokenUrl": {
+                "description": "Where tokens are asked for; takes {field} as authorizeUrl does.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "client",
+              "tokenUrl"
+            ],
+            "type": "object"
+          },
+          "description": "Connections whose access token BLOK gets and renews by OAuth 2.0 (BLOK-414), by name: a node reads them like any other. Kept sealed in the project database under BLOK_SECRETS_KEY, with any store. blokctl connection connect <name> --connector <catalog connector> writes one.",
+          "type": "object"
+        },
+        "cacheSeconds": {
+          "description": "How long a resolved connection is reused before the store is asked again (default 60; 0 asks on every step). A rotation reaches running replicas within it.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "readLogDays": {
+          "description": "How many days the db store keeps its read log (default 90).",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "store": {
+          "description": "env (default): BLOK_CONNECTIONS_JSON, BLOK_CONN_* and .blok/connections.secret.json, read once at boot; db: versioned connections in the app's own database, sealed under BLOK_SECRETS_KEY, resolved per step through a cache and logged (blokctl connection rotate|versions|destroy|audit); cloud: fetched from BLOK Cloud (BLOK_CONNECTIONS_URL, BLOK_CONNECTIONS_TOKEN), the rest still from env.",
+          "enum": [
+            "env",
+            "db",
+            "cloud"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "defaults": {
       "additionalProperties": false,
       "description": "Project-wide defaults for the workflows.",
@@ -677,6 +785,14 @@
           "enum": [
             "grafana",
             "blok"
+          ]
+        },
+        "keepValues": {
+          "description": "Which runs keep the input, output and error text of each step for Studio, as long as their trace: all (what blokctl dev does when absent), failures (the executions that failed) or none (what serve does when absent). Secrets are hidden first, by key and by value, and a value over 64 KiB is left out. BLOK_KEEP_VALUES wins.",
+          "enum": [
+            "all",
+            "failures",
+            "none"
           ]
         },
         "loggingBackend": {

@@ -28,7 +28,10 @@ hosted option, takes the same app with `blokctl cloud deploy`.
 
 `serve` applies pending migrations at boot (under a lock, so replicas take turns),
 answers `/health` (alive) and `/ready` (ready for traffic), and on `SIGTERM`
-stops taking requests and finishes the ones in flight.
+stops taking requests and finishes the ones in flight. Behind a load balancer (Kubernetes, Azure
+Container Apps) it answers 503 at `/ready` and still takes requests for 5 s first, because the
+balancer needs some seconds to stop sending them to a replica it removes. `BLOK_STOP_DELAY_SECONDS`
+sets that time, on any platform (0: none); keep it well under the platform's grace period.
 
 ## Example: generate every target and run the production server
 

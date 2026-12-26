@@ -37,11 +37,33 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   [Asking a person](docs/guides/approvals.md).
 - **A `wait` can go on when its time runs out (BLOK-420).** `"onTimeout": "continue"` gives `${<wait>.timedOut}` instead of failing the run with
   `wait_timeout` (JSON and TypeScript workflows), and a wait's `event` and `timeout` can be templates.
+- **The Studio API, v1 (BLOK-431, BLOK-434, ADR 0073).** `GET /__blok/api/v1/runs/:id` answers a run on the workflow it executed: every step in
+  order with its state (`succeeded`, `failed`, `running`, `waiting`, `interrupted`, `not_run`), times, tries, error, undo and output, or that no
+  output was kept. `GET /__blok/api/v1` says the version, what a caller may do and what the app keeps. The guide is `docs/guides/studio-api.md`.
+- **`observability.keepValues` (BLOK-434): each step's input, output and error text, for Studio.** `all` (`blokctl dev`), `failures` or `none`
+  (`serve`, unless you say otherwise); `BLOK_KEEP_VALUES` wins. They live as long as the run's trace. Secrets are hidden before they are written, by key
+  and by value, so a session cookie a step takes as `who` is hidden too, and `BLOK_JOURNAL_KEY` seals them.
+- **Each workflow as a drawing, for Studio (BLOK-437).** `GET /__blok/api/v1/workflows/<id>` answers its blocks with the lines that write them, in JSON,
+  Rust and TypeScript, under the same paths its runs have. `GET /__blok/api/v1/map` says which workflow hands work to which: calls, `run/start@1`,
+  queues, streams and channels, and the ones nobody takes.
 - **A BLOK Cloud host keeps its apps' log lines for 7 days (CLOUD-491).** `blokctl agent run` stores what each instance writes on the host, with
   up to a tenth of its disk and never over 10 GB, so a line is found after a deploy, a restart or a sleep. An instance that runs already keeps its
   output where it was until its app's next deploy.
 - **The edge counts what it answered for each host (CLOUD-491).** `GET /load` has `hosts` with the requests, the 5xx answers and the time taken,
   and the agent sends them to the control plane by app and minute, for its alerts. Not with `--edge caddy`.
+- **Connected accounts: BLOK gets and renews the token (BLOK-414).** `blokctl connection connect gmail --connector gmail` opens Google's sign-in,
+  and from then on a node reads `ctx.connections.gmail.accessToken` and never meets an ended one. The host does the sign-in with PKCE, keeps the
+  refresh token sealed in the project's database and renews before the end, one replica at a time. A consent somebody withdrew becomes the state
+  `reconnect` and an error no run retries. App tokens (`client_credentials`) and Google service accounts (`jwt_bearer`) need no person. Guide:
+  `docs/guides/connected-accounts.md`; ADR 0074.
+- **Connections in the app's database, with versions (BLOK-415).** blok.json `"connections": { "store": "db" }` keeps them sealed under
+  `BLOK_SECRETS_KEY`. `blokctl connection rotate <name> --from <file|->` writes a new version, and every running replica uses it from its next
+  step on, without a restart: at once on Postgres, within `cacheSeconds` on SQLite. `connection versions`, `destroy` and `audit` show who wrote each one and
+  which run used it, in logs that show an edited or a missing row. `"store": "cloud"` reads them from BLOK Cloud.
+- **`blokctl connection rekey` and a written way out of a lost key.** After changing `BLOK_SECRETS_KEY`, it seals everything again under the new
+  one. What to do when the key is lost is in `docs/architecture/connection-stores.md`.
+- **The Studio's API for connections: `/__blok/api/v1/connections`.** Names, states, versions, who used each one, connect and disconnect. No
+  answer holds a value.
 
 ### Changed
 
@@ -55,6 +77,14 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **`blokctl test` runs in an app that uses `run/signal@1`, `run/start@1` or `run/cancel@1` (BLOK-465).** Every node test failed with "not a known node".
 - `blokctl add block` no longer says that a block needs `@blok/queue` when it only uses the built-in `queue/enqueue@1`.
 - **A queue job delivered again while its run was undoing no longer runs its steps again (BLOK-416).** It goes on with the undo.
+- **A replica that is being removed no longer loses requests (BLOK-464).** `serve` closed its port at the instant of `SIGTERM`, while the
+  load balancer goes on sending it requests for some seconds. In Kubernetes and Azure Container Apps the port now stays open for 5 s more,
+  with `/ready` at 503 and no new job, cron or run taken; then it closes and the requests in flight end as before. `BLOK_STOP_DELAY_SECONDS`
+  sets another time (0: none), also on other platforms. Ctrl-C, or a second signal, does not wait.
+- **Two `transaction` blocks side by side in a `parallel` both commit (BLOK-461).** They shared one mark in the journal, so the run never finished:
+  `run_retrying` again and again on Postgres, an error on SQLite. Two `conditions` side by side with unnamed waits shared a wait the
+  same way. Runs that are open during the upgrade keep the keys they already wrote.
+- **`/__blok/health` says the BLOK version that runs**, not `3.0.0` (BLOK-433).
 
 ## [3.0.0-beta.40] — 2026-12-26
 
@@ -92,6 +122,9 @@ Every handler language writes logs and metrics that carry their run, a misspelle
 
 - **`console.log` of an object prints the object.** A JavaScript handler's `console.log({ a: 1 })` used to write `[object Object]`. Under `serve` a
   line printed during a request is now JSON on stderr, with its text in `msg`; a log filter on the bare text must look there.
+- **A JSON object a handler prints is read by the host (BLOK-407).** The host writes where the line comes from, so a printed `runId`, `workflow`,
+  `step`, `env` or `host` comes out as `field.runId`, `field.workflow` and so on: look for the run in `run_id`. A value under a key that ends in
+  a name of `redact` is hidden there too (`"redact": ["sealed"]` hides `ledger_unsealed`): put such a name in a value instead.
 - **A misspelled key in a workflow is refused (BLOK-413).** `ratelimit` for `rateLimit`, `retires` or `onErorr` used to load as if they were
   not there, so a route went out with no limit and `blokctl check` said nothing. Now `check`, `dev` and `serve` stop with
   `unknown_workflow_key`, where the key is and the name it was likely meant to have. JSON, TypeScript and Rust workflows alike; runs already

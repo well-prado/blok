@@ -10,6 +10,7 @@ pub mod engine;
 pub mod fair_queue;
 mod forget;
 pub mod freeze;
+mod kept_values;
 pub mod kv;
 pub mod layers;
 pub mod nodes;
@@ -49,6 +50,7 @@ pub use engine::{
     SubUndos,
 };
 pub use freeze::{BEAT_EVERY, Freeze, Phase, Work, freeze};
+pub use kept_values::{KeepValues, StepValues};
 pub use kv::{
     CODE_KV_INVALID, CODE_KV_NOT_A_NUMBER, CODE_KV_UNAVAILABLE, KV_EFFECT, KV_MAX_KEY_BYTES,
     KV_MAX_PUBLISH_BYTES, KV_MAX_VALUE_BYTES, KvCapabilityLayer, KvDeliver, KvOp, KvStore,
@@ -70,8 +72,8 @@ pub use ports::{
     HttpCall, HttpClient, HttpFault, HttpReply, IdempotencyStore, Logger, MemorySecretStore,
     MetadataRecord, NextAttempt, NodeHandler, NoopLogger, NoopSpanSink, OverdueDeadline,
     QueueStats, RUN_LEASE_MS, RUN_MAX_ATTEMPTS, RetryOf, RunAbandon, RunCancel, RunEvent,
-    RunEventKind, RunJournal, RunLease, RunRecord, RunStatus, RunValues, SecretStore, Signal,
-    SignalTarget, SpanSink, SqlExpect, SqlGateway, SqlResult, SqlStatement, SqlTransaction,
+    RunEventKind, RunJournal, RunLease, RunRecord, RunStatus, RunValues, SecretReader, SecretStore,
+    Signal, SignalTarget, SpanSink, SqlExpect, SqlGateway, SqlResult, SqlStatement, SqlTransaction,
     StudioMetadataStore, SystemClock, TraceQuery, TraceRun, TraceSpan, TraceStore, UndoEntry,
     connection_key, duration_bucket, jitter_permille, lost_answer, next_attempt, outcome_unknown,
     run_backoff_base_ms, run_backoff_ms, run_error, run_key_busy, run_never_ended,

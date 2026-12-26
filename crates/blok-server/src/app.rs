@@ -37,6 +37,7 @@ use crate::realtime::{
     realtime_router, socketio_router,
 };
 use crate::studio_api::static_ui::{page_errors, serve_public_spa};
+use crate::studio_api::v1::connections::ConnectionsPanel;
 use crate::studio_api::{StudioState, studio_router};
 
 /// High-level metadata for a `BlokServer` instance.
@@ -177,6 +178,7 @@ pub struct BlokServerBuilder {
     shapes: Arc<BTreeMap<String, WorkflowShape>>,
     studio_dist_dir: Option<PathBuf>,
     dashboards_dir: Option<PathBuf>,
+    workflow_sources: Arc<crate::studio_api::WorkflowSources>,
     public_dir: Option<PathBuf>,
     cors_origins: Vec<String>,
     env: BTreeMap<String, String>,
@@ -198,6 +200,7 @@ pub struct BlokServerBuilder {
     binary_probe: Arc<dyn HostBinaryProbe>,
     edge: Option<Arc<dyn crate::studio_api::edge::EdgeStatus>>,
     observability: crate::studio_api::observability::Backends,
+    connections: Option<Arc<dyn ConnectionsPanel>>,
 }
 
 impl std::fmt::Debug for BlokServerBuilder {
@@ -225,6 +228,7 @@ impl BlokServerBuilder {
             shapes: shapes.into(),
             studio_dist_dir: None,
             dashboards_dir: None,
+            workflow_sources: Arc::default(),
             public_dir: None,
             cors_origins: Vec::new(),
             env: BTreeMap::new(),
@@ -246,6 +250,7 @@ impl BlokServerBuilder {
             binary_probe: Arc::new(SystemBinaryProbe::new()),
             edge: None,
             observability: crate::studio_api::observability::Backends::default(),
+            connections: None,
         }
     }
 
@@ -265,6 +270,13 @@ impl BlokServerBuilder {
         self
     }
 
+    /// The app's connections: Studio's Connections screen, and, when blok.json declares accounts,
+    /// the address a provider sends a person back to.
+    pub fn connections(mut self, panel: Arc<dyn ConnectionsPanel>) -> Self {
+        self.connections = Some(panel);
+        self
+    }
+
     /// The stores behind Studio's metrics, logs and alerts API (`blokctl obs add ..
     /// --backend blok`); a missing one answers 404.
     pub fn observability(mut self, backends: crate::studio_api::observability::Backends) -> Self {
@@ -280,6 +292,13 @@ impl BlokServerBuilder {
     /// The app's `dashboards/` folder, which Studio reads at `/__blok/api/dashboards` (CLOUD-12).
     pub fn dashboards_dir(mut self, dir: PathBuf) -> Self {
         self.dashboards_dir = Some(dir);
+        self
+    }
+
+    /// The file each workflow was read from, by workflow id, for Studio's map.
+    #[must_use]
+    pub fn workflow_sources(mut self, sources: crate::studio_api::WorkflowSources) -> Self {
+        self.workflow_sources = Arc::new(sources);
         self
     }
 
@@ -441,6 +460,10 @@ impl BlokServerBuilder {
                 &self.http_config(),
             ))
             .merge(self.guarded(self.openapi_router(), !self.config.public_openapi, false));
+
+        if let Some(panel) = self.connections.clone().filter(|panel| panel.can_connect()) {
+            router = router.merge(crate::oauth_callback::router(panel));
+        }
 
         let (mcp, mcp_paths, mcp_tools_count) = self.mcp_router()?;
         router = router.merge(mcp);
@@ -783,6 +806,7 @@ impl BlokServerBuilder {
             contracts: self.contracts,
             studio_dist_dir: self.studio_dist_dir,
             dashboards_dir: self.dashboards_dir,
+            workflow_sources: self.workflow_sources,
             clock: self.clock,
             trace_store: self.trace_store,
             metadata_store: self.metadata_store,
@@ -796,6 +820,7 @@ impl BlokServerBuilder {
             require_auth: self.config.studio_require_auth,
             edge: self.edge,
             observability: self.observability,
+            connections: self.connections,
         }
     }
 }
@@ -818,6 +843,7 @@ fn takes(route: &str, path: &str) -> bool {
 
 fn is_reserved_path(path: &str) -> bool {
     matches!(path, "/health" | "/openapi.json" | "/mcp" | "/metrics")
+        || path == crate::oauth_callback::CALLBACK_PATH
         || path == "/__blok"
         || path.starts_with("/__blok/")
 }
