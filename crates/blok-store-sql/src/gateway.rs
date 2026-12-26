@@ -5,8 +5,7 @@
 
 use std::borrow::Cow;
 use std::ops::{Deref, DerefMut};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, PoisonError};
 
 use async_trait::async_trait;
 use blok_domain::{BlokError, ErrorCategory};
@@ -33,7 +32,7 @@ use crate::kv::{EVERYONE, KV_CHANNEL, publish_note};
 use crate::seal::JournalSeal;
 use crate::shape::{Shapes, Wrapped};
 use crate::store::{Channels, Db, SCHEMA_LOCK, SqlStore, map_sql_err};
-use crate::wake_send::queued_by;
+use crate::wake_send::{Queued, queued_by};
 
 pub(crate) type Manager = <Any as Database>::TransactionManager;
 
@@ -48,7 +47,7 @@ impl SqlGateway for SqlStore {
             self.shapes.as_deref(),
         )
         .await?;
-        self.announce(queued_by(statements));
+        self.announce_all(queued_by(statements));
         Ok(results)
     }
 
@@ -93,7 +92,7 @@ impl SqlGateway for SqlStore {
         Ok(Arc::new(StoreTx {
             db: self.app_db().clone(),
             store: self.clone(),
-            queued: AtomicU8::new(0),
+            queued: std::sync::Mutex::default(),
             conn: Arc::new(Mutex::new(Slot::Idle)),
             is_postgres: self.is_postgres,
             shapes: self.shapes.clone(),
@@ -190,7 +189,7 @@ struct StoreTx {
     db: Db,
     store: SqlStore,
     /// The work its lists queued, announced once it is committed.
-    queued: AtomicU8,
+    queued: std::sync::Mutex<Queued>,
     conn: Arc<Mutex<Slot>>,
     is_postgres: bool,
     shapes: Option<Arc<Shapes>>,
@@ -312,8 +311,8 @@ impl SqlTransaction for StoreTx {
             let conn = open(&self.db, &mut slot).await?;
             let results =
                 run_all(conn, statements, self.is_postgres, self.shapes.as_deref()).await?;
-            self.queued
-                .fetch_or(queued_by(statements), Ordering::Relaxed);
+            let mut queued = self.queued.lock().unwrap_or_else(PoisonError::into_inner);
+            queued.add(queued_by(statements));
             return Ok(results);
         }
         if self.is_postgres {
@@ -349,7 +348,11 @@ impl SqlTransaction for StoreTx {
         Manager::commit(&mut conn)
             .await
             .map_err(|e| answered(&e, map_sql_err("transaction.commit", &e)))?;
-        self.store.announce(self.queued.load(Ordering::Relaxed));
+        let queued = {
+            let mut queued = self.queued.lock().unwrap_or_else(PoisonError::into_inner);
+            std::mem::take(&mut *queued)
+        };
+        self.store.announce_all(queued);
         self.send_unsent();
         Ok(())
     }

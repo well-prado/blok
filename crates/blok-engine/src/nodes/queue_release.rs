@@ -80,6 +80,7 @@ async fn release(input: &Value, ctx: &NodeContext, now: i64) -> Result<Value, Bl
         .run(&[statement(RELEASE, params)])
         .await?;
     let released = done.first().is_some_and(|r| r.rows_affected > 0);
+    // The job's id does not say its queue.
     if released && due.is_none() {
         crate::wake::wakeups().wake_queues();
     }
