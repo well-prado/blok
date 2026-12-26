@@ -158,25 +158,40 @@ async fn seed(store: &SqlStore) {
     idem(store, "forever", None).await;
 }
 
-async fn seed_jobs_and_leases(store: &SqlStore) {
+async fn seed_jobs_leases_and_counts(store: &SqlStore) {
     job(store, "ran-old", "completed", OLD).await;
     job(store, "ran-new", "completed", RECENT).await;
     job(store, "pending-old", "pending", OLD).await;
     // Two owners of one key: only the dead one's row goes.
     lease(store, "dead", NOW - 1).await;
     lease(store, "live", NOW + 1).await;
+    durations(store, "gone@1", NOW - 8 * DAY).await;
+    durations(store, "kept@1", NOW - 8 * DAY + 600_000).await;
 }
 
-async fn keeps_live_jobs_and_leases(store: &SqlStore) {
+async fn keeps_live_jobs_leases_and_counts(store: &SqlStore) {
     let jobs = "SELECT id FROM blok_dispatch ORDER BY id";
     assert_eq!(ids(store, jobs).await, ["pending-old", "ran-new"]);
     let leases = "SELECT owner_id AS id FROM blok_leases";
     assert_eq!(ids(store, leases).await, ["live"]);
+    let counted = "SELECT workflow_id AS id FROM blok_run_durations";
+    assert_eq!(ids(store, counted).await, ["kept@1"]);
+}
+
+/// BLOK-406: the counts of runs by duration stay 8 days, whatever the age of the traces.
+async fn durations(store: &SqlStore, workflow: &str, at: u64) {
+    exec(
+        store,
+        "INSERT INTO blok_run_durations VALUES
+            ($1, $2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)",
+        &[json!(at), json!(workflow)],
+    )
+    .await;
 }
 
 async fn deletes_only_what_it_should(store: &SqlStore) {
     seed(store).await;
-    seed_jobs_and_leases(store).await;
+    seed_jobs_leases_and_counts(store).await;
     let report = store.retention_pass(CUTOFF, NOW).await.unwrap();
     assert_eq!(
         report,
@@ -184,7 +199,7 @@ async fn deletes_only_what_it_should(store: &SqlStore) {
             runs: 4,
             traces: 1,
             plans: 1,
-            idempotency: 1,
+            idempotency: 2,
             jobs: 2,
         }
     );
@@ -198,7 +213,7 @@ async fn deletes_only_what_it_should(store: &SqlStore) {
     ] {
         assert_eq!(ids(store, &kept(table)).await, KEPT_RUNS, "{table}");
     }
-    keeps_live_jobs_and_leases(store).await;
+    keeps_live_jobs_leases_and_counts(store).await;
     let mut traced: Vec<&str> = KEPT_RUNS.to_vec();
     traced.push("trace-new");
     traced.sort_unstable();
