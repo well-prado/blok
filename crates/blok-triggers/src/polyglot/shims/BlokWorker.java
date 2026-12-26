@@ -211,6 +211,8 @@ public final class BlokWorker {
             Map<String, Object> frame = failure(codeOf(cause), String.valueOf(cause.getMessage()));
             long wait = retryAfterOf(cause);
             if (wait > 0) frame.put("retryAfterMs", wait);
+            Map<?, ?> details = detailsOf(cause);
+            if (details != null) frame.put("details", details);
             return frame;
         } catch (ReflectiveOperationException | RuntimeException e) {
             return failure("node_runtime_error", String.valueOf(e.getMessage()));
@@ -255,6 +257,21 @@ public final class BlokWorker {
             // no wait
         }
         return 0;
+    }
+
+    /** What `getDetails()` says (Kotlin `val details` included), when it is a map JSON can hold; null without it. */
+    private static Map<?, ?> detailsOf(Throwable error) {
+        try {
+            Method getter = error.getClass().getMethod("getDetails");
+            getter.setAccessible(true);
+            if (getter.invoke(error) instanceof Map<?, ?> details) {
+                Json.write(details);
+                return details;
+            }
+        } catch (ReflectiveOperationException | RuntimeException | StackOverflowError ignored) {
+            // no details
+        }
+        return null;
     }
 
     private static Map<String, Object> failure(String code, String message) {

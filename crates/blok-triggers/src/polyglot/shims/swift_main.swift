@@ -33,6 +33,16 @@ func retryAfterOf(_ error: Error) -> Int? {
     return nil
 }
 
+/// What a thrown error's `details: [String: Any]?` says, when JSON can hold it.
+func detailsOf(_ error: Error) -> [String: Any]? {
+    for child in Mirror(reflecting: error).children where child.label == "details" {
+        if let details = child.value as? [String: Any], JSONSerialization.isValidJSONObject(details) {
+            return details
+        }
+    }
+    return nil
+}
+
 func messageOf(_ error: Error) -> String {
     for child in Mirror(reflecting: error).children where child.label == "message" {
         if let message = child.value as? String { return message }
@@ -96,6 +106,7 @@ func handle(_ line: String, _ handlers: [String: BlokHandler]) -> [String: Any] 
     } catch {
         var frame = failure(codeOf(error), messageOf(error))
         if let wait = retryAfterOf(error) { frame["retryAfterMs"] = wait }
+        if let details = detailsOf(error) { frame["details"] = details }
         return frame
     }
 }

@@ -18,6 +18,8 @@ use super::output::forward_user_output;
 /// The longest line either side writes: a request over it is refused with `input_too_large`, a
 /// frame over it is skipped and fails its request with `output_too_large` (ADR 0019).
 pub(super) const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
+/// The largest `err.details` a run keeps; over it the error stands without them (BLOK-394).
+const MAX_DETAILS_BYTES: usize = 64 * 1024;
 /// ASCII record separator that opens every protocol frame on a worker's stdout.
 const FRAME_MARKER: u8 = 0x1e;
 /// A request for no module, with id 0: every bootstrap answers it with an `invalid_handler` frame,
@@ -394,7 +396,10 @@ pub(super) fn outcome(frame: WorkerResponse, ctx: &NodeContext) -> Result<Value,
     if let Some(Value::Object(mut details)) = frame.details {
         // The wait has a field of its own, checked below.
         details.remove(RETRY_AFTER_MS);
-        error = error.with_details(Value::Object(details));
+        let details = Value::Object(details);
+        if serde_json::to_string(&details).is_ok_and(|text| text.len() <= MAX_DETAILS_BYTES) {
+            error = error.with_details(details);
+        }
     }
     // Only with a retryable error: a wait says nothing about an error that is not tried again.
     let wait = frame.retry_after_ms.as_ref().and_then(Value::as_f64);

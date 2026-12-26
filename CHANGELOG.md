@@ -39,7 +39,7 @@ A mail and a handler say why they failed, an app that watches its own alerts los
 
 ### Fixed
 
-- **`${error.details}` holds what a handler put in `err.details` (BLOK-394).** In JavaScript and Python. It was lost on the way from the
+- **`${error.details}` holds what a handler put in `err.details` (BLOK-394, BLOK-395).** In every handler language. It was lost on the way from the
   worker, so `onError`, `catch` and `errorBody` read null from every node but `http/request@1`. A route's default answer does not show it.
 - **A handler's worker is no longer killed with requests in flight in an app that evaluates its own alerts (BLOK-391).** Since
   `blokctl obs add alerting --backend blok`, a request now and then failed with `worker_lost` (503) on Linux: a worker died with the

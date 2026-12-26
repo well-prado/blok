@@ -29,6 +29,15 @@ num? _retryAfterOf(Object error) {
   return null;
 }
 
+/// What an error's `details` says, when it is a map JSON can hold.
+Object? _detailsOf(Object error) {
+  try {
+    final details = (error as dynamic).details;
+    if (details is Map) return jsonDecode(jsonEncode(details));
+  } catch (_) {}
+  return null;
+}
+
 /// The exception's own `message` field when it has one; `toString()` would print
 /// "Instance of 'NodeError'" for a class that does not override it.
 String _messageOf(Object error) {
@@ -101,7 +110,14 @@ Future<Map<String, Object?>> _handle(String line) async {
   } catch (error) {
     await _pending;
     final wait = _retryAfterOf(error);
-    return {'ok': false, 'code': _codeOf(error), 'message': _messageOf(error), if (wait != null) 'retryAfterMs': wait};
+    final details = _detailsOf(error);
+    return {
+      'ok': false,
+      'code': _codeOf(error),
+      'message': _messageOf(error),
+      if (wait != null) 'retryAfterMs': wait,
+      if (details != null) 'details': details,
+    };
   }
 }
 
