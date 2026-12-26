@@ -57,7 +57,7 @@ unchanged (rule 5 below).
 - [ADR 0073: The Studio API, v1](adr-0073-the-studio-api.md)
 - [ADR 0074: Connected accounts: BLOK gets and renews the token](adr-0074-connected-accounts.md)
 - [ADR 0075: A workflow that hears of failed runs](adr-0075-a-workflow-that-hears-of-failed-runs.md)
-- [ADR 0076: AI usage is counted by the host](adr-0076-ai-usage-is-counted-by-the-host.md)
+- [ADR 0077: AI usage is counted by the host](adr-0077-ai-usage-is-counted-by-the-host.md)
 - [Node isolation: `uses` and shared modules](node-isolation.md)
 - [blok-tsdb: BLOK's embedded metric store (CLOUD-10)](blok-tsdb.md)
 - [Streams on the host database (CLOUD-8)](streams.md)

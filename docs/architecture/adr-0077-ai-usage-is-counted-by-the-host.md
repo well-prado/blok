@@ -1,4 +1,4 @@
-# ADR 0076: AI usage is counted by the host
+# ADR 0077: AI usage is counted by the host
 
 - **Status:** Accepted
 - **Date:** 2026-12-26

@@ -1,5 +1,5 @@
 //! `ai/cost@1`: what a model's answer cost, at the prices of blok.json `ai.prices`. BLOK already
-//! adds up what each run uses (ADR 0076); this is for an app that keeps a sum of its own, such as
+//! adds up what each run uses (ADR 0077); this is for an app that keeps a sum of its own, such as
 //! the cost of one conversation.
 
 use std::sync::Arc;

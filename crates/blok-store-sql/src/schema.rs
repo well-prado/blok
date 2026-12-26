@@ -400,7 +400,7 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
     Migration {
         version: 33,
         name: "ai_usage",
-        // BLOK-424 (ADR 0076): tokens and cost of the calls to AI models, by day and by run.
+        // BLOK-424 (ADR 0077): tokens and cost of the calls to AI models, by day and by run.
         statements: &[
             "CREATE TABLE IF NOT EXISTS blok_ai_usage (
                 day_ms BIGINT NOT NULL,
