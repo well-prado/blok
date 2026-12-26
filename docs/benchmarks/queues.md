@@ -119,6 +119,18 @@ What changed (CLOUD-5):
   until autovacuum reached the table, and at about 2,000 per second from the `ANALYZE` on. This applies to
   queues with `deadLetter`.
 
+## A job wakes its own queue (BLOK-392), 2026-12-26
+
+A wake-up named no queue, so each job made every queue's loop on every replica try a claim, and the replica that queued it tried
+twice: once as it queued the job, once more as it heard its own `NOTIFY`. The announcement now names the queue and who sent it. Two
+`serve --workers` replicas with 6 dead-letter queues (`concurrency: 8`), 300 jobs sent to one of them by an http route, claims
+counted by `pg_stat_statements`, two runs each:
+
+| | Claims | Postgres time in them |
+|---|---|---|
+| 3.0.0-beta.37 | 4,648 and 4,514 (15 per job) | 244 and 242 ms |
+| Now | 498 and 512 (1.7 per job) | 74 and 65 ms |
+
 ## Claiming side by side (CLOUD-221), 2026-12-21
 
 `serve --workers` had one loop per queue that claimed one message at a time, and claimed again after

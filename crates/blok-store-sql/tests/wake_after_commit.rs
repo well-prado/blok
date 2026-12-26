@@ -48,6 +48,26 @@ async fn work_is_announced_once_committed_whoever_queues_it() {
     tx.commit(None).await.unwrap();
     assert_eq!(heard(&mut inbox).await.as_deref(), Some("queue"));
 
+    // A job whose queue is known is announced for that queue alone (BLOK-392).
+    let mut named = insert("named");
+    named.sql = named.sql.replace("'named', 'mail'", "$1, $2");
+    named.params = vec![serde_json::json!("named"), serde_json::json!("post")];
+    let tx = store.begin().await.unwrap();
+    let mut here = blok_engine::wakeups().queue("post");
+    let other = blok_engine::wakeups().queue("mail");
+    tx.run(&[named], false).await.unwrap();
+    assert!(!here.has_changed().unwrap(), "woken before its commit");
+    tx.commit(None).await.unwrap();
+    assert!(here.has_changed().unwrap() && !other.has_changed().unwrap());
+    let topic = blok_engine::wakeups().queue_topic("post");
+    assert_eq!(heard(&mut inbox).await, Some(topic.clone()));
+    here.mark_unchanged();
+    blok_engine::wakeups().wake(&topic);
+    assert!(
+        !here.has_changed().unwrap(),
+        "its own announcement wakes nobody twice"
+    );
+
     let tx = store.begin().await.unwrap();
     tx.run(&[insert("undone")], false).await.unwrap();
     tx.rollback().await.unwrap();

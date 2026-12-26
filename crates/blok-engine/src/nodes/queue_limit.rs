@@ -137,6 +137,6 @@ async fn set(input: &Value, ctx: &NodeContext, now: i64) -> Result<Value, BlokEr
     let row = first_row(&done, 0);
     let now_is = |column: &str| row.and_then(|row| cell(row, column));
     // A waiting worker may find something to take now.
-    crate::wake::wakeups().wake_queues();
+    crate::wake::wakeups().wake_queue(queue);
     Ok(json!({ "total": now_is("total"), "each": now_is("each") }))
 }

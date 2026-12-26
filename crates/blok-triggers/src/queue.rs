@@ -103,6 +103,11 @@ impl std::fmt::Debug for QueueWorker {
 }
 
 impl QueueWorker {
+    /// The queue it takes jobs from.
+    pub fn queue(&self) -> &str {
+        &self.queue
+    }
+
     pub fn new(
         engine: Arc<Engine>,
         dispatch: Arc<dyn DispatchStore>,

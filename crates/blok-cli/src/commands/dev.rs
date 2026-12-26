@@ -893,13 +893,13 @@ fn spawn_queue(
     period: Duration,
     mut shutdown: watch::Receiver<bool>,
 ) -> tokio::task::JoinHandle<()> {
+    // Subscribed before the first claim, so a job queued from then on is never slept through.
+    let mut wake = blok_engine::wakeups().queue(worker.queue());
     let slot = QueueSlot {
         worker: Arc::new(worker),
         backlog: Arc::new(AtomicBool::new(true)),
         shutdown: shutdown.clone(),
     };
-    // Subscribed before the first claim, so a job queued from then on is never slept through.
-    let mut wake = blok_engine::wakeups().queues();
     tokio::spawn(async move {
         let mut running = tokio::task::JoinSet::new();
         let mut more = true;
