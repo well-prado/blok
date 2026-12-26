@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use crate::context::{CallOptions, NodeContext, ResolvedConnections};
 use crate::deferred::DeferredJournal;
+use crate::live::{LiveState, Subject, live};
 use crate::pieces::{PieceWriter, StreamOut};
 use crate::ports::{
     Clock, Fence, IdempotencyStore, Logger, NodeHandler, RUN_LEASE_MS, RunEvent, RunEventKind,
@@ -128,6 +129,15 @@ impl<'a> Next<'a> {
         if let Some(called) = &call.options.handler_called {
             called.store(true, std::sync::atomic::Ordering::SeqCst);
         }
+        if live().on() {
+            let workflow = ctx.workflow_id.clone().unwrap_or_default();
+            let subject = Subject::new(ctx.run_id.clone(), workflow);
+            subject.tell(
+                ctx.step_key.as_deref(),
+                Some(&ctx.contract.id),
+                LiveState::Running,
+            );
+        }
         let ran = call.handler.run(call.input, &ctx);
         let ended = match &ctx.write {
             Some(writer) => writer.watch(ran).await,
@@ -187,10 +197,17 @@ impl StepLayer for SpanLayer {
         });
         let within = req.options.within.clone();
         let kept = keep_input(&req.input);
+        let root = req.options.plan.as_ref().map(|plan| plan.root().to_owned());
+        let subject = Subject::new(req.options.run_id.clone(), root.unwrap_or_default());
         let start = Instant::now();
 
         let result = next.run(req).await;
         let ms = start.elapsed().as_secs_f64() * 1000.0;
+        // A step read back from the journal was told when it ran.
+        if live().on() && !result.as_ref().is_ok_and(|o| o.attempts == 0) {
+            let error = result.as_ref().err().map(|failure| &failure.error);
+            subject.ended(path.as_deref(), Some(&id), ms, error);
+        }
         match &result {
             Ok(outcome) => self.sink.record(Span {
                 id,

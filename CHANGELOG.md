@@ -36,6 +36,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **Each workflow as a drawing, for Studio (BLOK-437).** `GET /__blok/api/v1/workflows/<id>` answers its blocks with the lines that write them, in JSON,
   Rust and TypeScript, under the same paths its runs have. `GET /__blok/api/v1/map` says which workflow hands work to which: calls, `run/start@1`,
   queues, streams and channels, and the ones nobody takes.
+- **A run followed step by step, for Studio (BLOK-436).** `GET /__blok/api/v1/live?run=<id>` or `?workflow=<id>` sends each step as it starts and ends
+  (server-sent events), from any replica that shares the Postgres, and goes on where it was after a dropped connection. A run nobody follows pays
+  nothing you can measure.
 - **A BLOK Cloud host keeps its apps' log lines for 7 days (CLOUD-491).** `blokctl agent run` stores what each instance writes on the host, with
   up to a tenth of its disk and never over 10 GB, so a line is found after a deploy, a restart or a sleep. An instance that runs already keeps its
   output where it was until its app's next deploy.

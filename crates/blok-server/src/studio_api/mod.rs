@@ -59,6 +59,8 @@ pub struct StudioState {
     pub studio_dist_dir: Option<PathBuf>,
     /// The app's `dashboards/` folder, served read-only at `/__blok/api/dashboards`.
     pub dashboards_dir: Option<PathBuf>,
+    /// Says when the process is closing, so a live view ends instead of holding it open.
+    pub realtime_hub: Arc<crate::realtime::RealtimeHub>,
     /// The file each workflow was read from, by workflow id.
     pub workflow_sources: Arc<WorkflowSources>,
     pub clock: Arc<dyn Clock>,

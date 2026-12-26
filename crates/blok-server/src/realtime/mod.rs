@@ -12,7 +12,7 @@
 //! `presence.*` events reach everyone (BLOK-137).
 
 mod access;
-mod live;
+pub(crate) mod live;
 mod routes;
 mod socketio;
 
@@ -386,6 +386,11 @@ impl RealtimeHub {
 
 impl blok_engine::KvDeliver for RealtimeHub {
     fn deliver(&self, channel: &str, payload: Value) -> usize {
+        // The runs' live news travel the same road, for the Studio and no room of the app.
+        if channel == blok_engine::LIVE_CHANNEL {
+            blok_engine::live().receive(&payload);
+            return 0;
+        }
         self.deliver_local(channel, payload)
     }
 }

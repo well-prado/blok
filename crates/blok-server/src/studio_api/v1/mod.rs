@@ -4,6 +4,7 @@
 
 mod graph;
 mod links;
+mod live;
 mod run;
 mod steps;
 
@@ -20,6 +21,7 @@ pub fn router() -> Router<StudioState> {
         .route("/__blok/api/v1/runs/:id", get(run::get_run))
         .route("/__blok/api/v1/workflows", get(graph::list))
         .route("/__blok/api/v1/workflows/*id", get(graph::get_workflow))
+        .route("/__blok/api/v1/live", get(live::follow))
         .route("/__blok/api/v1/map", get(graph::map))
 }
 

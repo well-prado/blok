@@ -13,6 +13,7 @@ pub mod freeze;
 mod kept_values;
 pub mod kv;
 pub mod layers;
+pub mod live;
 pub mod nodes;
 pub mod pieces;
 mod plan;
@@ -59,6 +60,7 @@ pub use layers::{
     ConnectionInjectionLayer, IdempotencyLayer, JournalLayer, Next, RetryTimeoutLayer, SpanLayer,
     SqlCapabilityLayer, StepCall, StepFailure, StepLayer, StepOutcome, ValidationLayer,
 };
+pub use live::{LIVE_CHANNEL, LIVE_WATCH, Live, LiveCursor, LiveNews, LiveState, Numbered, live};
 pub use nodes::contracts as system_contracts;
 pub use nodes::system_node_tests;
 pub use pieces::{CODE_CLIENT_CLOSED, PieceWriter, Pieces, StreamOut};
