@@ -1,5 +1,6 @@
 //! The lines the host writes to a worker and the frames it reads back (ADR 0019, ADR 0025).
 
+use blok_domain::error::RETRY_AFTER_MS;
 use blok_domain::{BlokError, ErrorCategory, KV_READ};
 use blok_engine::streams_source::{CODE_SOURCE_LOST, SourceMessage};
 use blok_engine::{
@@ -144,6 +145,9 @@ pub(super) struct WorkerResponse {
     /// JSON, so a handler's odd value never breaks the frame; only a positive number counts.
     #[serde(default, rename = "retryAfterMs")]
     pub retry_after_ms: Option<Value>,
+    /// With an error: what the handler said about it (`err.details`), read as `${error.details}`
+    /// (BLOK-394). Only an object counts.
+    pub details: Option<Value>,
     pub call: Option<String>,
     #[serde(default)]
     pub statements: Vec<SqlStatement>,
@@ -386,7 +390,12 @@ pub(super) fn outcome(frame: WorkerResponse, ctx: &NodeContext) -> Result<Value,
         let id = &ctx.contract.id;
         return Err(BlokError::new(code, message, id, ErrorCategory::Dependency));
     }
-    let error = ctx.fail(&code, message);
+    let mut error = ctx.fail(&code, message);
+    if let Some(Value::Object(mut details)) = frame.details {
+        // The wait has a field of its own, checked below.
+        details.remove(RETRY_AFTER_MS);
+        error = error.with_details(Value::Object(details));
+    }
     // Only with a retryable error: a wait says nothing about an error that is not tried again.
     let wait = frame.retry_after_ms.as_ref().and_then(Value::as_f64);
     match wait {

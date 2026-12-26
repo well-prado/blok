@@ -39,7 +39,9 @@ separately deployed services.
   `blok.NewRetryError(code, msg, 7000)` (or an error with `RetryAfterMs() int64`), Rust
   `BlokError::new(code, msg).retry_after_ms(7000)`, Java, Kotlin and C# `BlokError(code, msg, 7000)`
   (or an exception with `getRetryAfterMs()`, `val retryAfterMs`, a `RetryAfterMs` property), Dart
-  and Swift `BlokError(code, msg, retryAfterMs: 7000)` (or an error with that field). A handler passes `stepKey` to an outside service as the idempotency
+  and Swift `BlokError(code, msg, retryAfterMs: 7000)` (or an error with that field). A JavaScript or Python
+  handler may also say what it knows of the error in `err.details` (`"details"` in the frame), an object
+  of up to 64 KiB that `onError`, `catch` and `errorBody` read; any other value is left out (BLOK-394). A handler passes `stepKey` to an outside service as the idempotency
   key of an effect, and sends an effect whose receiver takes no such key only when `stepStarts` is
   1. The engine reads the count from the run's `started` events only once the run is past its
   first generation, so a first run pays no read for it. `now` is the time in unix ms: the instant a

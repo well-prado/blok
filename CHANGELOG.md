@@ -32,6 +32,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **`${error.details}` holds what a handler put in `err.details` (BLOK-394).** In JavaScript and Python. It was lost on the way from the
+  worker, so `onError`, `catch` and `errorBody` read null from every node but `http/request@1`. A route's default answer does not show it.
 - **A handler's worker is no longer killed with requests in flight in an app that evaluates its own alerts (BLOK-391).** Since
   `blokctl obs add alerting --backend blok`, a request now and then failed with `worker_lost` (503) on Linux: a worker died with the
   runtime thread it was started on. Workers now start on a thread that lives as long as the process.
