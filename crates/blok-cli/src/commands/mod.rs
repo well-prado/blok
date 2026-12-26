@@ -13,6 +13,7 @@ pub mod cloud;
 pub mod cloud_api;
 pub mod cloud_bootstrap;
 pub mod cloud_database;
+mod cloud_declared;
 pub mod cloud_domains;
 pub mod cloud_hosts;
 pub mod cloud_manage;

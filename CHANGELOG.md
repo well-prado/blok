@@ -33,6 +33,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **`blokctl cloud deploy` tells the panel which connections and accounts the app declares (BLOK-471).** The panel listed them only for an app it
+  builds from GitHub, so a folder deployed from the terminal showed nothing to fill in. A database a step names with `"connect": { "db": ".." }` and
+  nobody filled in now gets the app's managed database there too.
 - **`blokctl add block` no longer leaves half a block in a project with access rules (BLOK-411).** A block's route that names no access rule stops
   the app from loading, and the files were already written. `add block`, `add block --with` and `add recipe` now read the routes first: they stop with
   `access_rule_needed` and write nothing, or take `--access <rule>` and name that rule on each one. `blokctl upgrade` keeps it.

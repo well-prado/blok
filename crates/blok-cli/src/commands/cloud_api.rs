@@ -1140,12 +1140,25 @@ pub fn detection(dir: &Path, base_image: &str) -> Value {
             .filter(|e| e.path().extension().is_some_and(|x| x == "sql"))
             .count()
     });
-    let (crons, stream_sources) = triggers(dir);
+    let project = match crate::project::load_project_units(dir) {
+        Ok(project) => project,
+        Err(err) => {
+            eprintln!(
+                "blok cloud: the panel will not know this app's crons, brokers and connections: {}",
+                err.message
+            );
+            crate::project::LoadedProject::default()
+        }
+    };
+    let (crons, stream_sources) = triggers(&project);
+    let (connections, accounts) = super::cloud_declared::declared(dir, &project);
     json!({
         "extensions": extensions,
         "migrations": migrations,
         "crons": crons,
         "stream_sources": stream_sources,
+        "connections": connections,
+        "accounts": accounts,
         "base_image": base_image,
         "source": "cli",
     })
@@ -1154,17 +1167,7 @@ pub fn detection(dir: &Path, base_image: &str) -> Value {
 /// What the panel must know of the app's triggers, as its own detection lists them: each cron
 /// workflow (`{ id, schedule, timezone }`), and the streams a broker feeds (CLOUD-299), which need a process
 /// that is always up: the panel refuses Hibernate for them.
-fn triggers(dir: &Path) -> (Vec<Value>, Vec<String>) {
-    let project = match crate::project::load_project_units(dir) {
-        Ok(project) => project,
-        Err(err) => {
-            eprintln!(
-                "blok cloud: the panel will not know this app's crons and brokers: {}",
-                err.message
-            );
-            return (Vec::new(), Vec::new());
-        }
-    };
+fn triggers(project: &crate::project::LoadedProject) -> (Vec<Value>, Vec<String>) {
     let mut crons: Vec<(String, Value)> = Vec::new();
     let mut sources: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for (id, wf) in &project.workflows {
