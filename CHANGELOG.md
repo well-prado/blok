@@ -11,6 +11,13 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Replicas hear each other on Neon (BLOK-409).** Through a pooler in transaction mode, `LISTEN` answers without an error and hears nothing: with
+  two replicas, a realtime event stayed on the one that sent it, `ctx.kv` read values up to 5 s old and queued jobs waited for the next poll.
+  `serve` now opens its `LISTEN` connections (up to three a replica) at Neon's direct address, the same name without `-pooler`, and
+  everything else keeps the pooler. For another pooler set `BLOK_DB_LISTEN_URL`; `serve` checks at boot, and warns when nothing is heard.
+
 ### Changed
 
 - **`blokctl cloud deploy` refuses an app on a newer BLOK than the image it would run on (BLOK-400).** Before anything is sent, it names both

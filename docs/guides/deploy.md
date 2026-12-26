@@ -20,6 +20,7 @@ hosted option, takes the same app with `blokctl cloud deploy`.
 | Setting | Why |
 |---|---|
 | `DATABASE_URL=postgres://...` (or `--db`) | The project database. SQLite is for development: replicas cannot share it. |
+| `BLOK_DB_LISTEN_URL` | Only when `DATABASE_URL` is a pooler in transaction mode (pgbouncer, port 6543 at Supabase): the server's own address, where each replica keeps up to three `LISTEN` connections to hear the others. On Neon `serve` finds it by itself. Without it, `serve` warns at boot. |
 | `BLOK_JWT_SECRET` (or `BLOK_JWT_JWKS_URL`) | Verifies tokens on routes with `auth`; `serve` refuses to boot without it when a route needs it. |
 | `PORT` | The port to listen on (8080 by default). |
 | Connections | Each node's secrets (`mail`, `storage`, a PSP), as on your machine; never baked into the image. |
