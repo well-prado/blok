@@ -227,7 +227,7 @@ node client.mjs https://127.0.0.1:18453 200 chat.pem | grep '200 messages confir
 - **`prefix.skip`** is for a length that comes after other bytes of the message. gRPC and Connect have 1 byte of flags and then 4 of
   length: `{ "skip": 1, "bytes": 4 }`. The flags are the first byte of `${request.body.frame}` and of your answer's `frame`.
 - **Bytes that are not text** (protobuf) go to a node that decodes the base64.
-- `auth`, `rateLimit` and `query` are checked before the first message. When the caller's token expires, the connection is cut at the next one.
+- `auth`, `rateLimit` and `query` are checked before the first message. When the caller's token expires or is revoked, the connection is cut at the next one.
 - `signature`, `idempotency`, `lines` and `live` do not go with `frames`, and `blokctl check` says so. A `body` schema is for the
   ordinary requests of the route.
 - **Something in between that speaks HTTP/1.1 may break it.** Many proxies hold a request back until its body ended. `blokctl serve`, `dev`
