@@ -70,7 +70,7 @@ impl Listener for Ear {
 }
 
 /// Ends once the server is stopping.
-pub(super) async fn closed(closing: &mut watch::Receiver<bool>) {
+pub(crate) async fn closed(closing: &mut watch::Receiver<bool>) {
     let _ = closing.wait_for(|closing| *closing).await;
 }
 
@@ -107,7 +107,7 @@ impl RealtimeHub {
     }
 
     /// Turns true once the server is stopping.
-    pub(super) fn closing(&self) -> watch::Receiver<bool> {
+    pub(crate) fn closing(&self) -> watch::Receiver<bool> {
         self.closing.subscribe()
     }
 }
