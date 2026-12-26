@@ -19,6 +19,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **`observability.keepValues` (BLOK-434): each step's input, output and error text, for Studio.** `all` (`blokctl dev`), `failures` or `none`
   (`serve`, unless you say otherwise); `BLOK_KEEP_VALUES` wins. They live as long as the run's trace. Secrets are hidden before they are written, by key
   and by value, so a session cookie a step takes as `who` is hidden too, and `BLOK_JOURNAL_KEY` seals them.
+- **A BLOK Cloud host keeps its apps' log lines for 7 days (CLOUD-491).** `blokctl agent run` stores what each instance writes on the host, with
+  up to a tenth of its disk and never over 10 GB, so a line is found after a deploy, a restart or a sleep. An instance that runs already keeps its
+  output where it was until its app's next deploy.
+- **The edge counts what it answered for each host (CLOUD-491).** `GET /load` has `hosts` with the requests, the 5xx answers and the time taken,
+  and the agent sends them to the control plane by app and minute, for its alerts. Not with `--edge caddy`.
 
 ### Fixed
 
