@@ -421,6 +421,21 @@ async fn the_limits_and_the_guards_stop_it_and_say_why() {
         .await;
     let ended = app.ended("two").await;
     assert!(ended.to_string().contains("size 42"), "{ended}");
+    // A person stops it while Ana decides: the conversation is free, and nothing ran.
+    let text = r#"call:refund {"cents":900} then say:never"#;
+    let (_, waits) = app
+        .say(json!({ "conversation": "stop", "text": text }))
+        .await;
+    app.until("ana is asked", async || app.mail().is_some())
+        .await;
+    let run = waits["runId"].as_str().unwrap();
+    let cancel = app.url(&format!("/__blok/api/runs/{run}/cancel"));
+    let cancel = app.http.post(cancel).bearer_auth("dev:root:admin");
+    let stopped = cancel.json(&json!({ "reason": "enough" })).send().await;
+    assert!(stopped.unwrap().status().is_success());
+    let ended = app.ended("stop").await;
+    assert_eq!(ended["outcome"], "failed", "{ended}");
+    assert_eq!(app.marked().await, [""; 0]);
     // Somebody else's conversation is not there.
     let url = app.url("/agents/conversations/tool");
     let other = app.http.get(url).bearer_auth("dev:eve");

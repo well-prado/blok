@@ -324,8 +324,30 @@ A caller that sends its own `conversation` id knows where to look. An answer wit
 - Each call is a run of its own, so Studio shows it and `blok_agent_calls` keeps what it was given, who allowed it and how it ended.
 - A tool that fails tells the model why, and the model goes on. So write `message` for it to read.
 - **Another agent** is a tool like any other: a workflow whose step is `workflows/agents/answer@1`.
-- **A list of tools from elsewhere**, such as an MCP server: `{ "from": "workflows/crm/tools@1", "call": "workflows/crm/call@1", "only": ["search"] }`. The first
-  answers `{ "tools": [{ "name", "description", "inputSchema" }] }`, the second gets `{ "name", "arguments" }`. Set `"use": "ask"` for a server you do not control.
+
+### The tools of an MCP server
+
+`blokctl add connector mcp`, connect it, and write two workflows, one that lists and one that runs:
+
+```json
+{ "name": "crm/tools", "version": "1.0.0", "description": "The tools of the CRM's MCP server.",
+  "steps": [{ "name": "listed", "node": "mcp/list-tools@1", "connect": { "mcp": "mcp" } }],
+  "result": { "tools": "${listed.tools}" } }
+```
+
+```json
+{ "name": "crm/call", "version": "1.0.0", "description": "Runs one tool of the CRM's MCP server.",
+  "steps": [
+    { "name": "called", "node": "mcp/call-tool@1", "connect": { "mcp": "mcp" },
+      "inputs": { "name": "${request.body.name}", "arguments": "${request.body.arguments}" } },
+    { "fail": "tool_failed", "message": "${called.text}", "if": "${called.isError} == true" }
+  ],
+  "result": { "status": "${called.status}", "text": "${called.text}" } }
+```
+
+The agent then takes `{ "from": "workflows/crm/tools@1", "call": "workflows/crm/call@1", "use": "ask", "only": ["find_contact"] }`. `only` keeps the tools you want; without it, a
+tool the server adds tomorrow is offered too. Leave `"use": "ask"` for a server you do not control. Any other list works the same way: the first workflow answers
+`{ "tools": [{ "name", "description", "inputSchema" }] }`, the second gets `{ "name", "arguments" }`.
 
 ## Guards
 

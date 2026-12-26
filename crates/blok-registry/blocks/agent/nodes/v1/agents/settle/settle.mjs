@@ -14,6 +14,10 @@ export default async function execute(input, ctx) {
   }
   const said = judged(answer.setup.guards.output, input.judged, input.text);
   const text = said.allowed ? said.text : "";
+  if (said.allowed && text.trim() === "") {
+    await ctx.sql(ending(ctx, answer, "failed", { reason: "The model answered with no text. A larger maxTokens may help." }));
+    return { done: true };
+  }
   const statements = said.allowed ? ending(ctx, answer, "answered", { text }) : ending(ctx, answer, "blocked", { reason: said.reason });
   const seq = seqOf(answer.number, input.turn);
   statements.push({ sql: "UPDATE blok_agent_messages SET text = $1 WHERE conversation_id = $2 AND seq = $3", params: [text, answer.conversation_id, seq] });

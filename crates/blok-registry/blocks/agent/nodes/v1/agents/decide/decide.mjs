@@ -4,6 +4,14 @@
 import { answerOf, iso, judged, message, toolMessage } from "../lib/lib.mjs";
 
 const NOTHING = { questions: [], runs: [] };
+/** What a person can be shown. More than this is refused: nobody allows what they did not see. */
+const MAX_SHOWN = 8000;
+
+/** One line per field: a text with line breaks is quoted, so it cannot pass for another field. */
+function lines(given) {
+  const line = (value) => (typeof value === "string" && !/[\p{Cc}\u2028\u2029]/u.test(value) ? value : JSON.stringify(value));
+  return Object.entries(given).map(([name, value]) => `${line(name)}: ${line(value)}`).join("\n");
+}
 
 async function refuse(ctx, answer, input, why, by = null) {
   await ctx.sql([
@@ -18,10 +26,9 @@ async function refuse(ctx, answer, input, why, by = null) {
 
 function question(answer, tool, given) {
   const { approval, agent } = answer.setup;
-  const lines = Object.entries(given).map(([name, value]) => `${name}: ${typeof value === "string" ? value : JSON.stringify(value)}`);
   return {
     title: `${agent}: ${tool.name}`.slice(0, 300),
-    details: [tool.description, "", ...lines].join("\n").slice(0, 10_000),
+    details: `${lines(given)}\n\n${tool.description.slice(0, 1000)}`,
     kind: "decision", form: null, requestedBy: answer.owner,
     approvers: approval.approvers, channels: approval.channels ?? null, expiresIn: approval.expiresIn ?? "1d",
     remindAfter: approval.remindAfter ?? null, onExpire: approval.onExpire ?? "refuse", escalateTo: approval.escalateTo ?? null,
@@ -49,6 +56,9 @@ export default async function execute(input, ctx) {
     }
     const said = judged(guards.tool, input.judged ?? [], call.input_json);
     if (!said.allowed || said.text !== call.input_json) return refuse(ctx, answer, input, said.reason ?? "A guard stopped this.");
+    if (tool.use === "ask" && lines(given).length > MAX_SHOWN) {
+      return refuse(ctx, answer, input, "The input is too long to show to the person who decides. Make it shorter.");
+    }
     return { questions: tool.use === "ask" ? [{ workflow: "workflows/approvals/ask@1", input: question(answer, tool, given) }] : [], runs: [] };
   }
   const said = input.people[0]?.output ?? null;

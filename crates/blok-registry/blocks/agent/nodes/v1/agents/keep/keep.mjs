@@ -5,8 +5,8 @@ import { answerOf, ending, message, seqOf } from "../lib/lib.mjs";
 
 const MAX_CALLS = 100;
 
-const spoken = (reply, calls) => reply.message ?? {
-  role: "assistant", content: reply.text, ...(calls.length > 0 ? { toolCalls: calls } : {}),
+const spoken = (reply) => reply.message ?? {
+  role: "assistant", content: reply.text, ...(reply.toolCalls?.length > 0 ? { toolCalls: reply.toolCalls } : {}),
 };
 
 export default async function execute(input, ctx) {
@@ -19,9 +19,11 @@ export default async function execute(input, ctx) {
   const unpriced = answer.setup.maxCostNanos !== null && input.priced !== true;
   if (unpriced) await ctx.sql(ending(ctx, answer, "failed", { reason: `maxCost needs the price of ${answer.setup.model} in blok.json ai.prices.` }));
   const calls = reply.stopReason === "tool_use" && !unpriced ? (reply.toolCalls ?? []).slice(0, MAX_CALLS) : [];
+  // Every call it wrote down needs an answer later, the ones that will not run too.
+  const asked = (reply.toolCalls ?? []).map((call) => call.id);
   const seq = seqOf(answer.number, input.turn);
   const [first] = await ctx.sql([
-    message(ctx, answer, seq, calls.length > 0 ? reply.text : "", spoken(reply, calls), calls.map((call) => call.id)),
+    message(ctx, answer, seq, calls.length > 0 ? reply.text : "", spoken(reply), asked),
     { sql: "UPDATE blok_agent_answers SET turns = $1 WHERE id = $2 AND turns < $1", params: [input.turn, answer.id] },
   ]);
   if (first.rowsAffected === 1) {
