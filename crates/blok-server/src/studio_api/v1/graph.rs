@@ -5,6 +5,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use blok_domain::{Branch, Entry, Step, Workflow, pointer_in_file};
+use blok_engine::Pause;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
@@ -12,10 +13,11 @@ use super::links;
 use crate::studio_api::{StudioState, WorkflowSource};
 
 pub(super) async fn list(State(state): State<StudioState>) -> Json<Value> {
+    let paused = paused(&state).await;
     let workflows: Vec<Value> = state
         .workflows
         .iter()
-        .map(|(id, workflow)| Value::Object(about(&state, id, workflow)))
+        .map(|(id, workflow)| Value::Object(about(&state, &paused, id, workflow)))
         .collect();
     Json(json!({ "workflows": workflows }))
 }
@@ -33,8 +35,9 @@ pub(super) async fn get_workflow(
         .into_iter()
         .filter(|link| link.touches(id))
         .collect::<Vec<_>>();
+    let paused = paused(&state).await;
     let body = json!({
-        "workflow": about(&state, id, workflow),
+        "workflow": about(&state, &paused, id, workflow),
         "definition": workflow,
         "entries": entries(&state, id, workflow),
         "links": ours,
@@ -44,17 +47,28 @@ pub(super) async fn get_workflow(
 
 /// Every workflow and what ties it to the others.
 pub(super) async fn map(State(state): State<StudioState>) -> Json<Value> {
+    let paused = paused(&state).await;
     let workflows: Vec<Value> = state
         .workflows
         .iter()
-        .map(|(id, workflow)| Value::Object(about(&state, id, workflow)))
+        .map(|(id, workflow)| Value::Object(about(&state, &paused, id, workflow)))
         .collect();
     Json(json!({ "workflows": workflows, "links": links::of(&state.workflows) }))
 }
 
+/// The paused workflows. A database that does not answer must not hide the workflows themselves.
+async fn paused(state: &StudioState) -> Vec<Pause> {
+    state.engine.paused().await.unwrap_or_default()
+}
+
 /// What a list shows of a workflow. `file` and what comes of it are missing when no file is known,
 /// as for a workflow compiled into a Rust program.
-fn about(state: &StudioState, id: &str, workflow: &Workflow) -> Map<String, Value> {
+fn about(
+    state: &StudioState,
+    paused: &[Pause],
+    id: &str,
+    workflow: &Workflow,
+) -> Map<String, Value> {
     let mut out = Map::new();
     out.insert("id".into(), json!(id));
     out.insert("name".into(), json!(workflow.name));
@@ -69,6 +83,10 @@ fn about(state: &StudioState, id: &str, workflow: &Workflow) -> Map<String, Valu
         .map(|(kind, trigger)| json!({ "kind": kind, "of": starts(kind, trigger) }))
         .collect();
     out.insert("triggers".into(), json!(kinds));
+    if let Some(pause) = paused.iter().find(|pause| pause.workflow == id) {
+        let why = json!({ "by": pause.by, "reason": pause.reason, "sinceMs": pause.since_ms });
+        out.insert("paused".into(), why);
+    }
     if let Some(source) = state.workflow_sources.get(id) {
         out.insert("file".into(), json!(source.file));
         out.insert("language".into(), json!(source.language));
@@ -109,6 +127,9 @@ struct Block {
     /// The workflow the step calls.
     #[serde(skip_serializing_if = "Option::is_none")]
     calls: Option<String>,
+    /// Turned off: no run enters it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    off: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     lines: Option<LineSpan>,
     /// BLOK put it there for the trigger's access rule; it is not in the file.
@@ -201,6 +222,7 @@ impl Walk<'_> {
     fn step(&self, step: &Step, at: &str, prefix: &str, block: &mut Block) {
         block.path = Some(join(prefix, &step.name));
         block.node = Some(step.node.clone());
+        block.off = step.off;
         let called = self.state.workflows.iter().any(|(id, _)| *id == step.node);
         block.calls = called.then(|| step.node.clone());
         if let Some(on_error) = &step.on_error {
@@ -240,6 +262,7 @@ impl Walk<'_> {
             path: None,
             node: None,
             calls: None,
+            off: false,
             lines: lines.map(|(first, last)| LineSpan {
                 first: *first,
                 last: *last,

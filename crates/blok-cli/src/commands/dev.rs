@@ -1728,6 +1728,7 @@ pub(crate) async fn assemble_server(
         attach_stateful.then(|| Arc::clone(&parts.stores.trace)),
         Some(sql),
         Some(Arc::clone(&parts.kv) as Arc<dyn blok_engine::KvStore>),
+        Some(Arc::clone(&parts.stores.metadata)),
         parts.obs.span_sink.clone(),
         Some(Arc::clone(&parts.obs.logger)),
         workers,

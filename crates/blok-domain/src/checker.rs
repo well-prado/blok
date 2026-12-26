@@ -740,6 +740,8 @@ struct WorkflowChecker<'a> {
     context: Vec<ConditionExpr>,
     /// Steps every branch of a `conditions` block makes, with outputs that have nothing in common.
     mixed: BTreeSet<String>,
+    /// Steps that are turned off, whose output nothing may read.
+    off: BTreeSet<String>,
     /// Set while an object `result` is checked: its keys may read a skipped step.
     skip_ok: bool,
     /// The run's `timeout`, which no step's `deadline` or wait may pass.
@@ -786,6 +788,7 @@ impl<'a> WorkflowChecker<'a> {
             route_params,
             names: BTreeSet::new(),
             mixed: BTreeSet::new(),
+            off: BTreeSet::new(),
             fails: BTreeMap::new(),
             streams: false,
             returns: None,
@@ -1391,6 +1394,11 @@ impl<'a> WorkflowChecker<'a> {
         lookup: &F,
     ) {
         let at = At::new(format!("step \"{}\"", step.name), "");
+        if step.off {
+            // What is in it is checked once it is on again.
+            self.turned_off(step);
+            return;
+        }
         if let Some(cond) = &step.condition {
             self.check_if(cond, visible, &at.on("if"));
         }
@@ -1445,6 +1453,13 @@ impl<'a> WorkflowChecker<'a> {
         }
         self.context.truncate(depth);
         self.remember_step(step, visible, result_shape);
+    }
+
+    fn turned_off(&mut self, step: &Step) {
+        self.off.insert(step.name.clone());
+        if let Some(catch) = &step.catch {
+            self.off.insert(catch.name.clone());
+        }
     }
 
     /// A node that listens to a broker never ends, so it is no step.
@@ -2173,6 +2188,11 @@ impl<'a> WorkflowChecker<'a> {
             let line =
                 format!("{at}: {shown} has no single previous step here. Use the step's name.");
             self.tell(Code::UnknownReference, at, line);
+        } else if self.off.contains(root) {
+            let line = format!(
+                "{at}: {shown} reads step \"{root}\", which is turned off (\"off\": true) and returns nothing. Turn it on, or turn this off too."
+            );
+            self.tell(Code::StepOff, at, line);
         } else if self.mixed.contains(root) {
             let line = format!(
                 "{at}: {shown} reads step \"{root}\", whose outputs have different kinds (a list in one branch, an object in another). Give them one kind to read it after the block."

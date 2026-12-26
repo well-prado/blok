@@ -159,7 +159,7 @@ impl App {
         }
         let kept = std::fs::read_to_string(app.root.join(".blok/studio.secret.json")).unwrap();
         let kept: Value = serde_json::from_str(&kept).unwrap();
-        app.key = kept["key"].as_str().unwrap().to_owned();
+        kept["key"].as_str().unwrap().clone_into(&mut app.key);
         app
     }
 

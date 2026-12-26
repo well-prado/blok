@@ -12,6 +12,7 @@ mod graph;
 mod links;
 mod live;
 mod nodes;
+mod pauses;
 mod queues;
 mod run;
 mod runs;
@@ -43,6 +44,7 @@ pub fn router() -> Router<StudioState> {
         .route("/__blok/api/v1/runs/:id", get(run::get_run))
         .merge(connections::router())
         .merge(files::router())
+        .merge(pauses::router())
         .merge(queues::router())
         .merge(streams::router())
         .merge(tests::router())

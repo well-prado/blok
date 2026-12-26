@@ -24,6 +24,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   same on every replica (host migration 35). `POST .../<name>/test` proves a key with the read its connector declares, `PUT` also writes the project's
   file under `blokctl dev`, where the next step uses it with no restart, and `DELETE` names who uses a connection before taking it away. No answer
   holds a value.
+- **A workflow can be paused (BLOK-448).** `PUT /__blok/api/v1/pauses/<workflow>` and its trigger starts nothing, on every replica and after a
+  restart, until `DELETE` resumes it: a route answers 503 `workflow_paused`, a cron does not fire, a queue and a stream keep what comes, and open
+  runs end. Each pause says who made it, when and why. See [Pausing a workflow](docs/guides/pausing.md).
+- **A step can be turned off (BLOK-448).** `"off": true` makes every run go past it. `blokctl check` refuses whatever still reads its output, and the
+  run shows it as not run.
 - **`POST /__blok/api/v1/check` warns of a tag no run will keep**, as `blokctl check` does.
 - **A workflow runs while it is still written: `POST /__blok/api/v1/try` (BLOK-444).** It takes a written request, a test case or a real run's; stops at a
   step; takes a step's output from a person; and starts at a step with what an earlier run returned before it, calling none of those again. Before

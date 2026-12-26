@@ -14,7 +14,8 @@ use blok_domain::{
 use blok_engine::{
     CallOptions, Clock, Engine, EngineBuilder, HostBinaryProbe, KeepValues, Logger,
     MemorySecretStore, NodeContext, NodeHandler, RUN_LEASE_MS, RunJournal, RuntimeManager,
-    RuntimePlugin, SecretStore, SpanSink, SqlGateway, SystemClock, TraceStore, connection_key,
+    RuntimePlugin, SecretStore, SpanSink, SqlGateway, StudioMetadataStore, SystemClock, TraceStore,
+    connection_key,
 };
 use blok_registry::{BlokLockfile, PackageKind, safe_rel_path, verify_sri};
 use blok_runtime_grpc::GrpcSidecarPlugin;
@@ -110,6 +111,7 @@ pub(crate) async fn build_project_engine(
     trace_store: Option<Arc<dyn TraceStore>>,
     sql: Option<Arc<dyn SqlGateway>>,
     kv: Option<Arc<dyn blok_engine::KvStore>>,
+    pauses: Option<Arc<dyn StudioMetadataStore>>,
     span_sink: Option<Arc<dyn SpanSink>>,
     logger: Option<Arc<dyn Logger>>,
     workers: &SharedWorkers,
@@ -136,6 +138,9 @@ pub(crate) async fn build_project_engine(
     }
     if let Some(store) = kv {
         builder = builder.kv(store);
+    }
+    if let Some(store) = pauses {
+        builder = builder.pauses(store);
     }
     if let Some(sink) = span_sink {
         builder = builder.span_sink(sink);
@@ -623,6 +628,7 @@ pub(crate) async fn engine_on(
         journaled.then(|| Arc::clone(&database) as Arc<dyn TraceStore>),
         Some(database as Arc<dyn SqlGateway>),
         Some(kv as Arc<dyn blok_engine::KvStore>),
+        None,
         None,
         None,
         &SharedWorkers::default(),
@@ -1155,6 +1161,7 @@ mod tests {
         let assembled = build_project_engine(
             &dir,
             &project,
+            None,
             None,
             None,
             None,

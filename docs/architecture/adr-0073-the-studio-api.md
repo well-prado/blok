@@ -175,3 +175,14 @@ together has to know the engine's step keys, and shows a waiting run as a failed
   own node; one that may change something runs only when the connector says why that call is harmless.
 - **A message of a service may quote the key.** The test's answer has every value of the connection replaced, and a refusal keeps only its code.
 - **Removing is refused first.** The names of who uses a connection are the answer, and `force` is the yes.
+
+## Addendum: pausing (BLOK-448)
+
+- **A pause is a row in the host's metadata store**, not a field of the workflow: it is about the app now, is made in production by whoever is on
+  call, and must not wait for a deploy. Turning a step off changes what the workflow does, so that is a field, `"off"`, and goes through Git.
+- **Each process remembers the pauses for 2 seconds.** A request reads the database at most once in that time, and none while the database rests
+  (ADR 0078). If it does not answer, the last pauses read hold: an unreachable database neither pauses nor resumes anything.
+- **The trigger asks, not the engine's call.** Runs that are open, child runs and workflows called as steps must go on, and a queue must leave a job
+  unclaimed instead of failing it.
+- **A resumed cron starts from now.** Its mark moves before the pause ends, so no replica finds an old tick to make up for.
+- **Nothing may read a step that is off, not even with `!= null`.** A run would go on with a null nobody meant.

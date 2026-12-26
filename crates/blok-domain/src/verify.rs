@@ -248,6 +248,7 @@ impl<'a> Units<'a> {
     fn collect(&self, entries: &[Entry], into: &mut UnitInfo) {
         for entry in entries {
             match entry {
+                Entry::Step(step) if step.off => {}
                 Entry::Step(step) => {
                     let inner = self.info(&step.node);
                     into.moves_money |= inner.moves_money;
@@ -447,6 +448,9 @@ impl Walker<'_, '_> {
     }
 
     fn step(&mut self, step: &Step, trail: &Trail, pending: Vec<Pending>) -> Vec<Pending> {
+        if step.off {
+            return pending;
+        }
         let mut info = self.units.info(&step.node);
         if reads_only(step) {
             info.outside.clear();
@@ -558,7 +562,7 @@ impl Walker<'_, '_> {
     fn kept_writes(&mut self, entries: &[Entry], trail: &Trail) {
         for entry in entries {
             match entry {
-                Entry::Step(step) => {
+                Entry::Step(step) if !step.off => {
                     let contract = (self.units.contract)(&step.node);
                     if let Some(code) = contract.and_then(|c| c.keeps_writes.first()) {
                         self.push(

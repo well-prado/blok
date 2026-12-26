@@ -2,6 +2,7 @@
 
 mod cancel;
 mod failures;
+mod pause;
 mod rerun;
 mod timeout;
 mod trial;
@@ -25,6 +26,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::Semaphore;
 
 pub use failures::{FAILURE_GAP_MS, FailedStep};
+pub use pause::{CODE_WORKFLOW_PAUSED, CRON_MARKS, PAUSED_QUEUES, Pause};
 pub use rerun::{CODE_INPUT_NOT_KEPT, Rerun, RerunAsk, RerunPlan, placeholders};
 
 use crate::ai_usage::{AiUsage, AiUsageLayer};
@@ -45,6 +47,7 @@ use crate::nodes::parse_named_files;
 use crate::nodes::signal::fresh_dedupe_key;
 use crate::pieces::StreamOut;
 use crate::plan::{Does, LoadedWorkflow, RunPlan, reached, seal_plans};
+use crate::ports::StudioMetadataStore;
 use crate::ports::{
     BlockJournal, CODE_RUN_NOT_FOUND, CODE_RUN_RETRYING, CODE_WAIT_TIMEOUT, Clock, Fence,
     HttpClient, IdempotencyStore, Logger, MemorySecretStore, NextAttempt, NodeHandler, NoopLogger,
@@ -89,6 +92,7 @@ pub struct EngineBuilder {
     trace_store: Option<Arc<dyn TraceStore>>,
     sql: Option<Arc<dyn SqlGateway>>,
     kv: Option<Arc<dyn crate::kv::KvStore>>,
+    pauses: Option<Arc<dyn StudioMetadataStore>>,
     queries: BTreeMap<String, String>,
     templates: BTreeMap<String, String>,
     http: Option<Arc<dyn HttpClient>>,
@@ -139,6 +143,7 @@ impl EngineBuilder {
             trace_store: None,
             sql: None,
             kv: None,
+            pauses: None,
             queries: BTreeMap::new(),
             templates: BTreeMap::new(),
             http: None,
@@ -276,6 +281,12 @@ impl EngineBuilder {
     /// `["kv.read"]` for `get` only; ADR 0050).
     pub fn kv(mut self, store: Arc<dyn crate::kv::KvStore>) -> Self {
         self.kv = Some(store);
+        self
+    }
+
+    /// Where the workflows people paused are kept (BLOK-448); without it none can be.
+    pub fn pauses(mut self, store: Arc<dyn StudioMetadataStore>) -> Self {
+        self.pauses = Some(store);
         self
     }
 
@@ -491,6 +502,13 @@ impl EngineBuilder {
         Some(Arc::new(DeferredJournal::new(journal, patience, redactor)))
     }
 
+    /// Every problem found, with those of the configuration, or none.
+    fn no_problems(&self, found: &[Problem]) -> Result<(), Vec<String>> {
+        let mut problems = said(found);
+        problems.extend(self.config_problems());
+        problems.is_empty().then_some(()).ok_or(problems)
+    }
+
     pub fn build(mut self) -> Result<(Engine, BTreeMap<String, WorkflowShape>), Vec<String>> {
         let headers = credential_headers(&self.workflows);
         (self.redactor, self.never_store) = hiding(&self.redactor, &self.never_store, &headers);
@@ -505,11 +523,7 @@ impl EngineBuilder {
             .collect();
         let (checked, shapes) = find_problems(&self.workflows, &contracts);
         problems.extend(checked);
-        let mut problems = said(&problems);
-        problems.extend(self.config_problems());
-        if !problems.is_empty() {
-            return Err(problems);
-        }
+        self.no_problems(&problems)?;
         let spans = self.spans_per_run();
         let journal_in_tx = self.journal_in_tx();
         let journal = self.deferred_journal();
@@ -556,6 +570,7 @@ impl EngineBuilder {
             built_requests,
             ai_usage: kept.0,
             health: kept.1,
+            pauses: self.pauses.map(|store| Arc::new(pause::Pauses::new(store))),
         };
         Ok((engine, shapes))
     }
@@ -641,6 +656,8 @@ pub struct Engine {
     /// What AI models use here; none without a project database.
     ai_usage: Option<Arc<AiUsage>>,
     health: Option<Arc<ConnectionHealth>>,
+    /// The workflows whose triggers start nothing for now.
+    pauses: Option<Arc<pause::Pauses>>,
 }
 
 /// The fences of the runs an engine runs now, and the thaw their leases were last renewed after.
@@ -833,6 +850,7 @@ impl Engine {
             templates: Arc::clone(&self.templates),
             built_requests: Arc::clone(&self.built_requests),
             ai_usage: self.ai_usage.clone(),
+            pauses: self.pauses.clone(),
             health: self.health.clone(),
         };
         Ok((engine, recheck.shapes))
@@ -2745,9 +2763,7 @@ impl Engine {
         undos: &mut Vec<UndoRecord>,
         options: &CallOptions,
     ) -> Result<(), BlokError> {
-        if let Some(cond) = &step.condition
-            && !eval_condition(cond, scope, wf_id)?
-        {
+        if !step_runs(step, scope, wf_id)? {
             skip_step(step, scope);
             return Ok(());
         }
@@ -3376,6 +3392,15 @@ fn set_output(step: &Step, scope: &mut Scope, output: Value) {
     if let Some(catch) = &step.catch {
         scope.skip(&catch.name);
     }
+}
+
+/// Whether a step runs: it is not turned off, and its `if` holds.
+fn step_runs(step: &Step, scope: &Scope, wf_id: &str) -> Result<bool, BlokError> {
+    if step.off {
+        return Ok(false);
+    }
+    let condition = step.condition.as_ref();
+    condition.map_or(Ok(true), |cond| eval_condition(cond, scope, wf_id))
 }
 
 /// A step its `if` left out: neither its output nor the error of its `catch` is there.

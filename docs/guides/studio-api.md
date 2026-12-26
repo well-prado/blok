@@ -351,6 +351,12 @@ A connection says:
   `.blok/connections.secret.json`, and the next step uses it with no restart. What the environment sets (`BLOK_CONN_*`) is changed there (`conflict`).
 - Under `dev`, what changes something needs the key of [writing a workflow](#writing-a-workflow).
 
+## Pausing a workflow
+
+`GET /__blok/api/v1/pauses`, and `PUT` and `DELETE` of `/pauses/<workflow>`: see [Pausing a workflow](pausing.md). A paused one says so in
+`/workflows`, `/workflows/<id>` and `/map`: `"paused": { "by", "reason", "sinceMs" }`. A block that is turned off has `"off": true`, and so does its
+step in a run.
+
 ## Queues, streams and schedules
 
 | Route | What it answers |

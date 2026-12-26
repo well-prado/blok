@@ -716,6 +716,7 @@ async fn production_s10_env_secrets_and_background_queue_workers_work_end_to_end
             concurrency: None,
             retries: None,
             deadline: None,
+            off: false,
             on_error: None,
             catch: None,
             undo: None,

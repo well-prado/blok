@@ -280,6 +280,9 @@ impl Engine {
         }
         let mut started = 0;
         for id in self.hearing(first.kind, &first.workflow_id) {
+            if self.is_paused(id).await {
+                continue;
+            }
             let run = telling(id, first, ready.len(), now);
             started += usize::from(journal.start_child(&run).await?);
         }

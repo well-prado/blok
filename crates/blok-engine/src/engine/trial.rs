@@ -455,7 +455,7 @@ impl<'a> Way<'a> {
         let prefix = at.step_key_prefix.as_deref().unwrap_or_default();
         let was = self.over;
         // What is given calls nothing, nor what it would call.
-        self.over |= self.trial.gave(path);
+        self.over |= step.off || self.trial.gave(path);
         if let Some(node) = self.engine.nodes.get(&step.node) {
             let effects = acts_outside(step, node.contract());
             if !effects.is_empty() && !self.over {

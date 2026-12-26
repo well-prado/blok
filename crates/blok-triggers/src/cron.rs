@@ -116,8 +116,7 @@ pub struct CronScheduler {
     thaws: AtomicU64,
 }
 
-/// Where each job's last handled tick is kept.
-pub const CRON_MARKS: &str = "blok.cron";
+pub use blok_engine::CRON_MARKS;
 /// Downtime longer than this catches up from this far back.
 const CATCH_UP_MS: u64 = 366 * 24 * 3_600_000;
 
@@ -172,6 +171,14 @@ impl CronScheduler {
         }
         let mut outcomes = Vec::new();
         for job in &self.jobs {
+            if self.engine.is_paused(&job.workflow_id).await {
+                // Read again after the pause, which leaves it at its end.
+                self.seen
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&job.workflow_id);
+                continue;
+            }
             let since = self.mark(job, now_ms).await?;
             if let Some(fire_ms) = latest_fire(job, since, now_ms) {
                 outcomes.push(self.fire(job, fire_ms, now_ms).await?);
