@@ -44,7 +44,10 @@ mod tx;
 pub mod wake;
 
 pub use context::{CallOptions, NodeContext, ResolvedConnections};
-pub use engine::{Engine, EngineBuilder, MAX_WORKFLOW_DEPTH, SubUndos};
+pub use engine::{
+    CODE_INPUT_NOT_KEPT, Engine, EngineBuilder, MAX_WORKFLOW_DEPTH, Rerun, RerunAsk, RerunPlan,
+    SubUndos,
+};
 pub use freeze::{BEAT_EVERY, Freeze, Phase, Work, freeze};
 pub use kv::{
     CODE_KV_INVALID, CODE_KV_NOT_A_NUMBER, CODE_KV_UNAVAILABLE, KV_EFFECT, KV_MAX_KEY_BYTES,
@@ -66,11 +69,11 @@ pub use ports::{
     DispatchItem, DispatchStatus, DispatchStore, ExternalSpan, ExternalSql, Fence, FixedClock,
     HttpCall, HttpClient, HttpFault, HttpReply, IdempotencyStore, Logger, MemorySecretStore,
     MetadataRecord, NextAttempt, NodeHandler, NoopLogger, NoopSpanSink, OverdueDeadline,
-    QueueStats, RUN_LEASE_MS, RUN_MAX_ATTEMPTS, RunAbandon, RunCancel, RunEvent, RunEventKind,
-    RunJournal, RunLease, RunRecord, RunStatus, RunValues, SecretStore, Signal, SignalTarget,
-    SpanSink, SqlExpect, SqlGateway, SqlResult, SqlStatement, SqlTransaction, StudioMetadataStore,
-    SystemClock, TraceQuery, TraceRun, TraceSpan, TraceStore, UndoEntry, connection_key,
-    duration_bucket, jitter_permille, lost_answer, next_attempt, outcome_unknown,
+    QueueStats, RUN_LEASE_MS, RUN_MAX_ATTEMPTS, RetryOf, RunAbandon, RunCancel, RunEvent,
+    RunEventKind, RunJournal, RunLease, RunRecord, RunStatus, RunValues, SecretStore, Signal,
+    SignalTarget, SpanSink, SqlExpect, SqlGateway, SqlResult, SqlStatement, SqlTransaction,
+    StudioMetadataStore, SystemClock, TraceQuery, TraceRun, TraceSpan, TraceStore, UndoEntry,
+    connection_key, duration_bucket, jitter_permille, lost_answer, next_attempt, outcome_unknown,
     run_backoff_base_ms, run_backoff_ms, run_error, run_key_busy, run_never_ended,
 };
 pub use redact::{

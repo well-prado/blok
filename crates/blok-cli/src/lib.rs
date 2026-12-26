@@ -408,6 +408,28 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Run a run that ended again, with the input it had, as a new run a worker takes.
+    Rerun {
+        /// The run's id.
+        run: String,
+        /// On the workflow version it ran, instead of the one in this folder.
+        #[arg(long)]
+        original: bool,
+        /// A value the ended run no longer keeps, by its place: `/body/password=...` (repeatable).
+        #[arg(long, value_name = "PLACE=VALUE")]
+        fill: Vec<String>,
+        /// The same key makes one new run, however often the command runs.
+        #[arg(long)]
+        key: Option<String>,
+        /// Only say which steps would act again and which values are missing.
+        #[arg(long)]
+        dry_run: bool,
+        /// PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`).
+        #[arg(long)]
+        db: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// The app's streams (CLOUD-8): `ls` (each consumer group's offset and lag), `tail <stream>`,
     /// `reset <stream> <group> --earliest | --latest | --to-offset N | --to-time T` (replay or skip).
     Stream {
@@ -1304,9 +1326,10 @@ pub async fn execute_cli(
             dispatch_ejectable(dir, cli.command).await
         }
         Command::Connection { action } => dispatch_connection(dir, action),
-        Command::Test { .. } | Command::Run { .. } | Command::Prove { .. } => {
-            Box::pin(dispatch_run(dir, cli.command, probe)).await
-        }
+        Command::Test { .. }
+        | Command::Run { .. }
+        | Command::Rerun { .. }
+        | Command::Prove { .. } => Box::pin(dispatch_run(dir, cli.command, probe)).await,
         Command::Dev { .. } | Command::Serve { .. } => {
             // Boxed: the largest future of all, which every other command would carry on its stack.
             Box::pin(dispatch_server(dir, cli.command, probe)).await
@@ -1836,12 +1859,36 @@ fn test_database(flag: Option<String>) -> Option<String> {
 }
 
 /// `blokctl test` and `blokctl run`: call the project's nodes and workflows locally.
+async fn dispatch_rerun(dir: &Path, command: Command) -> Result<String, BlokError> {
+    let Command::Rerun {
+        run,
+        original,
+        fill,
+        key,
+        dry_run,
+        db,
+        json,
+    } = command
+    else {
+        return Err(BlokError::unexpected("not the rerun command", "cli"));
+    };
+    let again = commands::rerun::Again {
+        run: &run,
+        original,
+        fill: &fill,
+        key,
+        dry_run,
+    };
+    commands::rerun::cmd_rerun(dir, again, db.as_deref(), json).await
+}
+
 async fn dispatch_run(
     dir: &Path,
     command: Command,
     probe: &dyn HostBinaryProbe,
 ) -> Result<String, BlokError> {
     match command {
+        command @ Command::Rerun { .. } => dispatch_rerun(dir, command).await,
         Command::Test {
             filters,
             json,

@@ -325,6 +325,16 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
         statements: RUN_CANCEL,
         postgres: &[],
     },
+    // BLOK-417: the run a run runs again, and who asked.
+    Migration {
+        version: 27,
+        name: "run_retry_of",
+        statements: &[
+            "ALTER TABLE blok_runs ADD COLUMN retry_of TEXT",
+            "ALTER TABLE blok_runs ADD COLUMN retried_by TEXT",
+        ],
+        postgres: &[],
+    },
 ];
 
 /// Version 26 (BLOK-416): who asked to stop a run, why, when and whether it undoes its steps; the

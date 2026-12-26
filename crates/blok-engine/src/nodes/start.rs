@@ -148,6 +148,7 @@ impl StartNode {
             run_key: ask.key.clone(),
             parent_run_id: Some(parent.to_owned()),
             abandoned: None,
+            retry_of: None,
             cancel: None,
             created_at_ms: now,
             updated_at_ms: now,

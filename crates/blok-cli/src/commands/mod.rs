@@ -57,6 +57,7 @@ pub(crate) mod realtime_backplane;
 pub mod reference;
 pub mod reference_schema;
 pub(crate) mod release_notes;
+pub mod rerun;
 pub(crate) mod retention;
 pub mod reuse;
 pub mod runtime;

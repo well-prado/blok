@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use async_trait::async_trait;
 use blok_domain::BlokError;
 use blok_engine::{
-    CancelledRun, Fence, OverdueDeadline, RunAbandon, RunCancel, RunEvent, RunEventKind,
+    CancelledRun, Fence, OverdueDeadline, RetryOf, RunAbandon, RunCancel, RunEvent, RunEventKind,
     RunJournal, RunLease, RunRecord, RunStatus, RunValues, Signal, SignalTarget, UndoEntry,
     jitter_permille, run_key_busy,
 };
@@ -792,9 +792,10 @@ impl SqlStore {
             "INSERT INTO blok_runs
                 (run_id, workflow_id, status, input_json, auth_json, output_json, error_text,
                  wakeup_step_key, wakeup_at_ms, created_at_ms, updated_at_ms, plan_hash,
-                 owner, generation, attempt, lease_until_ms, next_at_ms, run_key, parent_run_id)
+                 owner, generation, attempt, lease_until_ms, next_at_ms, run_key, parent_run_id,
+                 retry_of, retried_by)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
-                 $18, $19)
+                 $18, $19, $20, $21)
              {suffix}"
         );
         let lease = &record.lease;
@@ -818,6 +819,8 @@ impl SqlStore {
             .bind(lease.next_at_ms.map(to_i64))
             .bind(record.run_key.as_deref())
             .bind(record.parent_run_id.as_deref())
+            .bind(record.retry_of.as_ref().map(|of| of.run_id.as_str()))
+            .bind(record.retry_of.as_ref().and_then(|of| of.by.as_deref()))
             .fetch_optional(&mut *self.conn().await?)
             .await
             .map_err(|e| start_run_error(record, &e))
@@ -1026,6 +1029,13 @@ fn decode_run_row(row: &AnyRow, seal: Option<&JournalSeal>) -> Result<RunRecord,
             .map(from_i64),
         run_key: opt_text("run_key")?,
         parent_run_id: opt_text("parent_run_id")?,
+        retry_of: match opt_text("retry_of")? {
+            Some(run_id) => Some(RetryOf {
+                run_id,
+                by: opt_text("retried_by")?,
+            }),
+            None => None,
+        },
         abandoned: decode_abandon(row)?,
         cancel: crate::cancel::decode(row)?,
         created_at_ms: from_i64(
@@ -1073,7 +1083,8 @@ fn decode_lease(row: &AnyRow) -> Result<RunLease, BlokError> {
 const RUN_COLUMNS: &str = "run_id, workflow_id, status, input_json, auth_json, output_json, \
     error_text, wakeup_step_key, wakeup_at_ms, created_at_ms, updated_at_ms, plan_hash, owner, \
     generation, attempt, lease_until_ms, next_at_ms, run_key, parent_run_id, abandon_reason, \
-    abandoned_by, abandoned_at_ms, cancel_reason, cancelled_by, cancel_at_ms, cancel_undo";
+    abandoned_by, abandoned_at_ms, cancel_reason, cancelled_by, cancel_at_ms, cancel_undo, \
+    retry_of, retried_by";
 
 /// How a run ended, as `complete_run` records it.
 pub(crate) struct RunEnd<'a> {

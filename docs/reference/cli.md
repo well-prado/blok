@@ -73,6 +73,7 @@ Options every command takes:
   - [`blokctl queue dead`](#blokctl-queue-dead): The newest dead letters, of one queue or of all, with why each died
   - [`blokctl queue retry`](#blokctl-queue-retry): Put dead letters back on their queue as new jobs (attempts 0, due now)
 - [`blokctl cancel`](#blokctl-cancel): Stop a run and the runs it started: it starts no more steps, undoes the finished ones and ends `cancelled`, on whichever process holds it
+- [`blokctl rerun`](#blokctl-rerun): Run a run that ended again, with the input it had, as a new run a worker takes
 - [`blokctl stream`](#blokctl-stream): The app's streams (CLOUD-8): `ls` (each consumer group's offset and lag), `tail <stream>`, `reset <stream> <group> --earliest | --latest | --to-offset N | --to-time T` (replay or skip)
   - [`blokctl stream ls`](#blokctl-stream-ls): Each stream's partitions, records and bytes, and each consumer group's offset, lag, holder and failing record per partition
   - [`blokctl stream tail`](#blokctl-stream-tail): The newest records of a stream, oldest first
@@ -905,6 +906,24 @@ blokctl cancel [OPTIONS] --reason <REASON> [RUN]
 | `--key <KEY>` | The unfinished run that holds this key, instead of an id. |
 | `--reason <REASON>` | Why; kept on the run. Required. |
 | `--no-undo` | Leave what its finished steps did, instead of running their `undo`. |
+| `--db <DB>` | PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`) |
+| `--json` |  |
+
+## blokctl rerun
+
+Run a run that ended again, with the input it had, as a new run a worker takes
+
+```text
+blokctl rerun [OPTIONS] <RUN>
+```
+
+| Argument | Description |
+| --- | --- |
+| `<RUN>` | The run's id. |
+| `--original` | On the workflow version it ran, instead of the one in this folder. |
+| `--fill <PLACE=VALUE>` | A value the ended run no longer keeps, by its place: `/body/password=...` (repeatable) |
+| `--key <KEY>` | The same key makes one new run, however often the command runs. |
+| `--dry-run` | Only say which steps would act again and which values are missing. |
 | `--db <DB>` | PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`) |
 | `--json` |  |
 

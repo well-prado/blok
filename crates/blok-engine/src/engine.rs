@@ -1,6 +1,7 @@
 //! Workflow execution engine composing `NodeHandler`s, `Workflow` IR, and `StepLayer` middleware.
 
 mod cancel;
+mod rerun;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::pin::Pin;
@@ -19,6 +20,8 @@ use blok_domain::{
 use futures::future::join_all;
 use serde_json::{Map, Value, json};
 use tokio::sync::Semaphore;
+
+pub use rerun::{CODE_INPUT_NOT_KEPT, Rerun, RerunAsk, RerunPlan};
 
 use crate::budget::BudgetLayer;
 use crate::context::CallOptions;
@@ -1144,12 +1147,13 @@ impl Engine {
         };
         // A claimed `unwinding` run fails at its first step not done, with its first error.
         let unwinding = cancel::unwinding_error(&record);
+        let answers_again = record.run_key.is_some() && !record.holds_business_key();
         let opts = CallOptions {
             run_id: Some(record.run_id),
             auth: record.auth,
             plan,
             fence: Some(fence),
-            answers_again: record.run_key.is_some() && record.parent_run_id.is_none(),
+            answers_again,
             parent_run: record.parent_run_id,
             unwinding,
             attempt: u32::try_from(record.lease.attempt).unwrap_or(u32::MAX),
@@ -1937,6 +1941,7 @@ impl Engine {
                 run_key: options.run_key.clone(),
                 parent_run_id: None,
                 abandoned: None,
+                retry_of: None,
                 cancel: None,
                 created_at_ms: now,
                 updated_at_ms: now,

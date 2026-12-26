@@ -550,6 +550,50 @@ fn run_connections(
     Ok(connect)
 }
 
+/// The database a command works on when it is the served one: `--db`, else `DATABASE_URL`.
+pub(crate) fn served_database(db: Option<&str>) -> Option<String> {
+    match db {
+        Some(given) => Some(given.to_owned()),
+        None => std::env::var("DATABASE_URL")
+            .ok()
+            .filter(|url| !url.trim().is_empty()),
+    }
+}
+
+/// The project's engine on `db` (`.blok/dev.sqlite` without one), migrated; `journaled` keeps its
+/// runs there, as `serve` does.
+pub(crate) async fn engine_on(
+    project_dir: &Path,
+    project: &BlokProjectConfig,
+    db: Option<&str>,
+    journaled: bool,
+) -> Result<AssembledProjectEngine, BlokError> {
+    let (dsn, _) = crate::commands::dev::resolve_db_dsn(project_dir, db)?;
+    let store = blok_store_sql::SqlStore::connect(&dsn).await?;
+    let database = Arc::new(crate::journal_key::sealed(store).await?);
+    // Like `dev`/`serve`: the app's tables, and the ones its blocks eject, exist before a step runs.
+    crate::commands::migrate::apply_at_boot(&database, project_dir).await?;
+    let kv = Arc::new(blok_store_sql::SqlKv::new(
+        Arc::clone(&database),
+        None,
+        blok_store_sql::KV_CACHE_ENTRIES,
+    ));
+    build_project_engine(
+        project_dir,
+        project,
+        journaled.then(|| Arc::clone(&database) as Arc<dyn RunJournal>),
+        journaled.then(|| Arc::clone(&database) as Arc<dyn TraceStore>),
+        Some(database as Arc<dyn SqlGateway>),
+        Some(kv as Arc<dyn blok_engine::KvStore>),
+        None,
+        None,
+        &SharedWorkers::default(),
+        None,
+        Outbound::Open,
+    )
+    .await
+}
+
 /// `blokctl run <workflow-id> --input '{}'` — verifies host runtimes first, loads WASI + gRPC + local nodes, and runs.
 pub async fn cmd_run(
     project_dir: &Path,
@@ -563,37 +607,8 @@ pub async fn cmd_run(
     let project = BlokProjectConfig::load(project_dir)?;
     RuntimeManager::with_builtin_catalog().assert_project_ready(&project.runtimes, probe)?;
 
-    let served = match db {
-        Some(given) => Some(given.to_owned()),
-        None => std::env::var("DATABASE_URL")
-            .ok()
-            .filter(|url| !url.trim().is_empty()),
-    };
-    let (dsn, _) = crate::commands::dev::resolve_db_dsn(project_dir, served.as_deref())?;
-    let store = blok_store_sql::SqlStore::connect(&dsn).await?;
-    let database = Arc::new(crate::journal_key::sealed(store).await?);
-    // Like `dev`/`serve`: the app's tables, and the ones its blocks eject, exist before a step runs.
-    crate::commands::migrate::apply_at_boot(&database, project_dir).await?;
-    let kv = Arc::new(blok_store_sql::SqlKv::new(
-        Arc::clone(&database),
-        None,
-        blok_store_sql::KV_CACHE_ENTRIES,
-    ));
-    let journaled = served.is_some();
-    let assembled = build_project_engine(
-        project_dir,
-        &project,
-        journaled.then(|| Arc::clone(&database) as Arc<dyn RunJournal>),
-        journaled.then(|| Arc::clone(&database) as Arc<dyn TraceStore>),
-        Some(database as Arc<dyn SqlGateway>),
-        Some(kv as Arc<dyn blok_engine::KvStore>),
-        None,
-        None,
-        &SharedWorkers::default(),
-        None,
-        Outbound::Open,
-    )
-    .await?;
+    let served = served_database(db);
+    let assembled = engine_on(project_dir, &project, served.as_deref(), served.is_some()).await?;
     let input: Value = serde_json::from_str(input_json)
         .map_err(|e| BlokError::invalid_input(format!("Invalid --input JSON: {e}"), "cli.run"))?;
     let workflow = assembled.workflows.iter().find(|(id, _)| id == target_id);

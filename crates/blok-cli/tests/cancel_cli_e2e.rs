@@ -34,6 +34,7 @@ fn queued(id: &str, key: &str) -> RunRecord {
         run_key: Some(key.to_owned()),
         parent_run_id: None,
         abandoned: None,
+        retry_of: None,
         cancel: None,
     }
 }

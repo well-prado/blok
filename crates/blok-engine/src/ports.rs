@@ -194,6 +194,9 @@ pub struct RunRecord {
     /// The run whose `run/start@1` step started this one (CLOUD-33): its end signals that run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_run_id: Option<String>,
+    /// The run this one runs again, with its input (BLOK-417).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_of: Option<RetryOf>,
     /// Who gave the run up and why, once it is `abandoned` (CLOUD-35).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub abandoned: Option<RunAbandon>,
@@ -205,6 +208,23 @@ pub struct RunRecord {
     pub updated_at_ms: u64,
     #[serde(flatten)]
     pub lease: RunLease,
+}
+
+impl RunRecord {
+    /// Whether its key is the app's own (`run/start@1`), and not a request's `Idempotency-Key`.
+    #[must_use]
+    pub const fn holds_business_key(&self) -> bool {
+        self.run_key.is_some() && (self.parent_run_id.is_some() || self.retry_of.is_some())
+    }
+}
+
+/// The run another one runs again, and who asked (BLOK-417).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetryOf {
+    pub run_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
 }
 
 /// A person's giving up on a run (CLOUD-35).

@@ -1,14 +1,18 @@
 //! Studio Runs, Metrics & Durable Replay API (`/__blok/runs*`, `/__blok/metrics`, `/__blok/api/runs*`).
 
+use std::sync::Arc;
+
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
-use blok_domain::{CODE_RUN_CANCELLED, Principal};
-use blok_engine::{CODE_RUN_NOT_FOUND, RunStatus, SignalTarget, TraceQuery, TraceRun};
+use blok_domain::{BlokError, CODE_RUN_CANCELLED, Principal};
+use blok_engine::{
+    CODE_RUN_NOT_FOUND, Rerun, RerunAsk, RunStatus, SignalTarget, TraceQuery, TraceRun,
+};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::studio_api::StudioState;
 use crate::studio_api::trace_view::trace_view;
@@ -34,6 +38,8 @@ pub fn router() -> Router<StudioState> {
         .route("/__blok/api/runs/:id/signals/:name", post(signal_run))
         .route("/__blok/api/runs/:id/abandon", post(abandon_run))
         .route("/__blok/api/runs/:id/cancel", post(cancel_run))
+        .route("/__blok/api/runs/:id/rerun", post(rerun))
+        .route("/__blok/api/runs/rerun", post(rerun_failed))
         .route("/__blok/api/keys/:key/signals/:name", post(signal_key))
         .route("/__blok/api/keys/:key/cancel", post(cancel_key))
 }
@@ -134,16 +140,197 @@ async fn cancel(
     }
 }
 
+/// `version`: the workflow loaded now, or the one the first run had. `fill` gives the values an
+/// ended run no longer keeps, by JSON pointer. Unknown fields are refused.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+struct RerunBody {
+    version: Version,
+    fill: Map<String, Value>,
+    dry_run: bool,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Version {
+    #[default]
+    Current,
+    Original,
+}
+
+/// Which failed runs run again: those of a workflow, of an error, or both.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct RerunFailedBody {
+    workflow: Option<String>,
+    code: Option<String>,
+    since_ms: Option<u64>,
+    #[serde(default = "a_few")]
+    limit: usize,
+}
+
+const fn a_few() -> usize {
+    20
+}
+
+/// How many runs one request may start, and how many failed ones it looks at to find them.
+const RERUN_MAX: usize = 100;
+const RERUN_LOOKS_AT: u32 = 500;
+
+fn idempotency_key(headers: &HeaderMap) -> Option<String> {
+    let key = headers.get("idempotency-key")?.to_str().ok()?;
+    Some(key.to_owned())
+}
+
+/// Runs a run again with its input (BLOK-417), as a new run this process starts at once: 201, or
+/// 200 when the same `Idempotency-Key` already made it. `dryRun` only says what it would repeat.
+async fn rerun(
+    State(state): State<StudioState>,
+    Path(run_id): Path<String>,
+    principal: Option<Extension<Principal>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> (StatusCode, Json<Value>) {
+    let text: &[u8] = if body.is_empty() { b"{}" } else { &body };
+    let asked = match serde_json::from_slice::<RerunBody>(text) {
+        Ok(asked) => asked,
+        Err(err) => return invalid(&err.to_string()),
+    };
+    let ask = RerunAsk {
+        key: idempotency_key(&headers),
+        by: principal.map(|Extension(p)| p.subject),
+        original_version: asked.version == Version::Original,
+        fill: asked.fill,
+    };
+    if asked.dry_run {
+        return match state.engine.plan_rerun(&run_id, &ask).await {
+            Ok(plan) => (
+                StatusCode::OK,
+                Json(
+                    json!({ "retryOf": run_id, "missing": plan.missing, "repeats": plan.repeats }),
+                ),
+            ),
+            Err(err) => refused(&err),
+        };
+    }
+    match start_again(&state, &run_id, &ask).await {
+        Ok(new) => {
+            let status = if new.created {
+                StatusCode::CREATED
+            } else {
+                StatusCode::OK
+            };
+            let answer = json!({ "runId": new.record.run_id, "retryOf": run_id,
+                "repeats": new.repeats });
+            (status, Json(answer))
+        }
+        Err(err) => refused(&err),
+    }
+}
+
+/// Creates the new run held by this process and runs it in the background; if the process dies, a
+/// worker takes it once its lease runs out.
+async fn start_again(
+    state: &StudioState,
+    run_id: &str,
+    ask: &RerunAsk,
+) -> Result<Rerun, BlokError> {
+    let new = state.engine.rerun(run_id, ask, true).await?;
+    if new.created {
+        let (engine, run) = (Arc::clone(&state.engine), new.record.clone());
+        tokio::spawn(async move {
+            // How it ends is on the run.
+            let _ = engine.run_claimed(run).await;
+        });
+    }
+    Ok(new)
+}
+
+/// Runs the failed runs of a workflow or an error again, each once: asking twice, or again later,
+/// starts none a second time unless another `Idempotency-Key` says so. The ones that cannot run
+/// again are listed with why.
+async fn rerun_failed(
+    State(state): State<StudioState>,
+    principal: Option<Extension<Principal>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> (StatusCode, Json<Value>) {
+    let asked = match serde_json::from_slice::<RerunFailedBody>(&body) {
+        Ok(asked) if asked.workflow.is_some() || asked.code.is_some() => asked,
+        Ok(_) => return invalid("Name the \"workflow\", the error \"code\", or both."),
+        Err(err) => return invalid(&err.to_string()),
+    };
+    let Some(store) = &state.trace_store else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({ "error": "trace_store_not_configured" })),
+        );
+    };
+    let query = TraceQuery {
+        workflow_id: asked.workflow.clone(),
+        ok: Some(false),
+        limit: RERUN_LOOKS_AT,
+        ..TraceQuery::default()
+    };
+    let failed = match store.query_runs(&query).await {
+        Ok(failed) => failed,
+        Err(err) => return server_error(&err),
+    };
+    let ask = RerunAsk {
+        key: idempotency_key(&headers).or_else(|| Some("all failed".to_owned())),
+        by: principal.map(|Extension(p)| p.subject),
+        ..RerunAsk::default()
+    };
+    let (mut reruns, mut skipped) = (Vec::new(), Vec::new());
+    for run in failed.iter().filter(|run| asked.wants(run)) {
+        if reruns.len() >= asked.limit.clamp(1, RERUN_MAX) {
+            break;
+        }
+        match start_again(&state, &run.run_id, &ask).await {
+            // One an earlier request already ran again.
+            Ok(new) if !new.created => {}
+            Ok(new) => {
+                reruns.push(json!({ "runId": new.record.run_id, "retryOf": run.run_id }));
+            }
+            Err(err) => skipped.push(json!({ "runId": run.run_id, "error": err.code,
+                "message": err.message })),
+        }
+    }
+    (
+        StatusCode::OK,
+        Json(json!({ "reruns": reruns, "skipped": skipped })),
+    )
+}
+
+impl RerunFailedBody {
+    fn wants(&self, run: &TraceRun) -> bool {
+        let code = run.error_code.as_deref();
+        code != Some(CODE_RUN_CANCELLED)
+            && self
+                .code
+                .as_deref()
+                .is_none_or(|wanted| code == Some(wanted))
+            && self.since_ms.is_none_or(|since| run.started_at_ms >= since)
+    }
+}
+
+fn invalid(message: &str) -> (StatusCode, Json<Value>) {
+    let reply = json!({ "error": "invalid_request", "message": message });
+    (StatusCode::BAD_REQUEST, Json(reply))
+}
+
 /// The answer to a request the run's state does not allow.
 fn refused(err: &blok_domain::BlokError) -> (StatusCode, Json<Value>) {
     let status = err
         .http_status
         .and_then(|s| StatusCode::from_u16(s).ok())
         .unwrap_or(StatusCode::CONFLICT);
-    (
-        status,
-        Json(json!({ "error": err.code, "message": err.message })),
-    )
+    let mut answer = json!({ "error": err.code, "message": err.message });
+    let details = err.extra.as_ref().and_then(|extra| extra.details.as_ref());
+    if let Some(missing) = details.and_then(|details| details.get("missing")) {
+        answer["missing"] = missing.clone();
+    }
+    (status, Json(answer))
 }
 
 /// Signals a run by id; the body is the payload, `Idempotency-Key` its dedupe key (ADR 0022).

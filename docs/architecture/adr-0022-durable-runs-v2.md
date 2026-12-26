@@ -322,6 +322,19 @@ reach the process that holds the run.
 - **The caller's own retry** (a queue job, a stream record) of a run that is unwinding now only goes on undoing. Before, a redelivery could start its steps again.
 - The conformance suite (`conformance/cancel.rs`) runs on memory, SQLite and Postgres; the fault kit stops the saga before each step.
 
+*A run runs again with its input (BLOK-417, 2026-12-26):* `resume` goes on with a failed run on its own plan, so it cannot take a fix, and a
+completed run could not run again at all. A rerun is a new run with the first one's input and caller, linked by `retry_of` and `retried_by`
+(host migration 27). It never touches the first one.
+
+- **Only ended runs.** An open run would act twice at once: `run_not_finished`.
+- **The workflow of now** unless `original` is asked for, which takes the plan the first run kept.
+- **Secrets.** An ended run no longer has them, and `[REDACTED]` would reach a provider as if it were a value. The places the workflow reads are
+  refused with `input_not_kept` and can be given in `fill`; headers and cookies it does not read are dropped. `neverStore` headers cannot be given, since the new run is stored.
+- **Once per key.** The id of the new run is a hash of the first run and the `Idempotency-Key`, so two replicas asked at once make one. In a batch the key is
+  the first run itself.
+- **The HTTP idempotency key is not copied:** its answer stays the first run's. A business `key` is, so the new run queues behind whoever holds it.
+- The process that is asked holds the lease and runs it; `blokctl rerun` leaves it for a worker.
+
 ## Not decided here
 
 - Whether `blok_run_events` replaces `blok_trace_spans` for Studio's timeline, or only feeds it.

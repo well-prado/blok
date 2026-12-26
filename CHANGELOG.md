@@ -17,6 +17,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `POST /__blok/api/runs/:id/cancel` stop a run and the runs it started, on whichever replica they are. The next step never starts, the finished ones are
   undone (unless `undo` is false), and the run ends in the new status `cancelled`, with who asked and why, counted apart from failures.
   See the guide [Stopping a run](docs/guides/stopping-runs.md). Host migration 26.
+- **A run can run again with the same input (BLOK-417).** `POST /__blok/api/runs/:id/rerun`, `POST /__blok/api/runs/rerun` (every run that failed
+  with an error) and `blokctl rerun <run id>` make a new run linked to the first, on the workflow of now or the original one. The answer names the
+  steps that act again, and a secret the first run no longer keeps is asked for, never sent as `[REDACTED]`. See the guide
+  [Running a run again](docs/guides/running-again.md). Host migration 27.
 
 ### Fixed
 

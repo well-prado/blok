@@ -28,6 +28,7 @@ fn record(run_id: &str) -> RunRecord {
         run_key: None,
         parent_run_id: None,
         abandoned: None,
+        retry_of: None,
         cancel: None,
         created_at_ms: 1,
         updated_at_ms: 1,

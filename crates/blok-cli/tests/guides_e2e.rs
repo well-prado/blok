@@ -50,6 +50,7 @@ const GUIDES: &[&str] = &[
     "realtime",
     "socketio",
     "stopping-runs",
+    "running-again",
     "studio-dashboards",
 ];
 
@@ -344,6 +345,7 @@ guide_tests! {
     guide_realtime => "realtime",
     guide_socketio => "socketio",
     guide_stopping_runs => "stopping-runs",
+    guide_running_again => "running-again",
     guide_studio_dashboards => "studio-dashboards",
 }
 
