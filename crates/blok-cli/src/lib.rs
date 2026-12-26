@@ -25,6 +25,7 @@ mod isolation_imports;
 mod journal_key;
 mod json_lines;
 mod mcp;
+mod json_merge;
 mod node_types;
 pub mod project;
 mod schema_notes;
