@@ -23,7 +23,7 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **What AI costs, and a limit on it (BLOK-424, ADR 0077).** BLOK adds up the tokens of every call to a model by run, workflow, model and day, with
   their cost at the prices of blok.json `"ai"`. A monthly limit stops the next call, on every replica, with `budget_exceeded`. `GET /__blok/api/v1/ai/usage`,
   metrics `ai_tokens`, `ai_cost` and `ai_limit_used`, and the node `ai/cost@1`. See the guide [What AI costs](docs/guides/ai-costs.md). Host migration 33.
-- **An AI agent as a step of a workflow (BLOK-419, ADR 0078).** `blokctl add block @blok/agent --db openai` (or one of eleven other providers). Its step
+- **An AI agent as a step of a workflow (BLOK-419, ADR 0079).** `blokctl add block @blok/agent --db openai` (or one of eleven other providers). Its step
   `workflows/agents/answer@1` remembers the conversation and uses your workflows as tools, each `free`, `ask` (a person decides first, through `@blok/approvals`) or
   `never`. Guards, a number of turns and a cost stop it, and it says why. A crash repeats no tool that ended. See the guide [An AI agent](docs/guides/agents.md).
 - **An `each` that stops (BLOK-419).** `"until": "${look.done} == true"` runs the items one at a time, and none after the one for which it holds.
