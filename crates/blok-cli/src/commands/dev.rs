@@ -1157,6 +1157,7 @@ async fn run_http_server(
             ErrorCategory::Configuration,
         )
     })?;
+    let linger = super::linger::from_env()?;
     let loaded = app.loaded.clone();
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let first = loaded.borrow().clone();
@@ -1193,9 +1194,13 @@ async fn run_http_server(
             .into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
     .with_graceful_shutdown(async move {
-        shutdown_signal().await;
+        let signal = shutdown_signal().await;
         loaded.borrow().engine.stopping();
         let _ = shutdown_tx.send(true);
+        // The edge in front is the one the network reaches, and it has closed its port already.
+        if app.front_drained.is_none() {
+            super::linger::hold(signal, linger).await;
+        }
         app.realtime.close();
         wait_drained(app.front_drained).await;
     })
@@ -1330,7 +1335,14 @@ async fn wait_drained(front: Option<watch::Receiver<bool>>) {
     }
 }
 
-pub(crate) async fn shutdown_signal() {
+/// What asked the process to stop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StopSignal {
+    Interrupt,
+    Terminate,
+}
+
+pub(crate) async fn shutdown_signal() -> StopSignal {
     let ctrl_c = async {
         let _ = tokio::signal::ctrl_c().await;
     };
@@ -1345,8 +1357,8 @@ pub(crate) async fn shutdown_signal() {
     #[cfg(not(unix))]
     let terminate = std::future::pending::<()>();
     tokio::select! {
-        () = ctrl_c => {},
-        () = terminate => {},
+        () = ctrl_c => StopSignal::Interrupt,
+        () = terminate => StopSignal::Terminate,
     }
 }
 
