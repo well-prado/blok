@@ -70,6 +70,10 @@ Workflows brought from n8n, runs found by what they are about, what AI costs wit
 - **A workflow runs while it is still written: `POST /__blok/api/v1/try` (BLOK-444).** It takes a written request, a test case or a real run's; stops at a
   step; takes a step's output from a person; and starts at a step with what an earlier run returned before it, calling none of those again. Before
   a step that acts outside the app it says which and waits for a yes. Tries are marked and no metric counts them.
+- **Studio runs the project's tests (BLOK-445).** `POST /__blok/api/v1/tests` runs the cases, the properties, the faults of a workflow or the proofs, with the
+  terminal's own results as they come, and stops them when asked. `POST /tests/cases` writes the last request of a route as a case of its test, with
+  no secret in the file. In the terminal, `blokctl test --live` and `blokctl prove --live` print each result as a line of JSON, `blokctl prove` has
+  `--json`, and `--faults` reads its `--input` from stdin with `-`.
 - **Studio's API writes workflows under `blokctl dev` (BLOK-442).** A changed field changes only that field in the file; drafts wait beside it; two
   windows never undo each other; a moved workflow takes its test, its drawing and its callers along. Writing needs the key each start of `dev`
   makes, and a server writes nothing.

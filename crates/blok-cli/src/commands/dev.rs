@@ -260,6 +260,8 @@ pub(crate) struct ServerParts {
     shelf: Arc<super::studio_shelf::ProjectShelf>,
     /// The workflow files Studio may edit (BLOK-442): under `dev` only.
     files: Option<Arc<super::studio_files::Files>>,
+    /// The tests Studio runs, where it may edit.
+    tests: Option<Arc<super::studio_tests::Tests>>,
     /// The edge `serve` runs in front of the app (`blok.json` `"edge"`), for Studio's panel.
     edge: Option<Arc<super::edge::Edge>>,
     /// BLOK evaluates `alerts/rules.json` over the metrics the app keeps (CLOUD-16).
@@ -327,9 +329,11 @@ impl ServerParts {
         let edits = surface.enable_studio && !surface.studio_require_auth;
         let files = edits.then(|| super::studio_files::Files::start(project_dir));
         let files = files.transpose()?.map(Arc::new);
+        let tests = edits.then(|| Arc::new(super::studio_tests::Tests::new(project_dir)));
         Ok(Self {
             shelf: Arc::new(shelf),
             files,
+            tests,
             project_dir: project_dir.to_path_buf(),
             studio_dir: studio_dir.map(Path::to_path_buf),
             probe,
@@ -410,6 +414,9 @@ impl ServerParts {
         }
         if let Some(files) = &self.files {
             builder = builder.files(Arc::clone(files) as _);
+        }
+        if let Some(tests) = &self.tests {
+            builder = builder.tests(Arc::clone(tests) as _);
         }
         configure_web_options(builder, &self.project_dir)
     }

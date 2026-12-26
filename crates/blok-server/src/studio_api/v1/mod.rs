@@ -16,6 +16,8 @@ mod runs;
 mod schedules;
 mod steps;
 pub mod streams;
+mod test_case;
+mod tests;
 mod tries;
 
 use axum::extract::State;
@@ -41,6 +43,7 @@ pub fn router() -> Router<StudioState> {
         .merge(files::router())
         .merge(queues::router())
         .merge(streams::router())
+        .merge(tests::router())
         .route("/__blok/api/v1/schedules", get(schedules::list))
         .route("/__blok/api/v1/workflows", get(graph::list))
         .route("/__blok/api/v1/workflows/*id", get(graph::get_workflow))
@@ -65,6 +68,7 @@ async fn about(State(state): State<StudioState>) -> Json<Value> {
             "operate": state.journal.is_some(),
             "seeValues": true,
             "edit": state.files.is_some(),
+            "test": state.tests.is_some(),
             "try": state.files.is_some() && state.trace_store.is_some(),
         },
         "keeps": {

@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
 
 use crate::commands::migrate::checksum;
-use crate::commands::workflow_test::{read_workflow_test, workflow_test_path};
+use crate::commands::workflow_test::{WorkflowTestCase, read_workflow_test, workflow_test_path};
 use crate::project::{cli_io, is_workflow_test_file};
 
 const NODE: &str = "studio.files";
@@ -291,6 +291,48 @@ impl ProjectFiles for Files {
         let case = tests.cases.into_iter().find(|case| case.name == name);
         serde_json::to_value(case.ok_or_else(none)?.request)
             .map_err(|e| BlokError::unexpected(e.to_string(), "studio.files"))
+    }
+
+    fn add_case(&self, file: &str, case: &Value) -> Result<Value, BlokError> {
+        if !in_workflows(file) {
+            return Err(invalid(format!(
+                "\"{file}\" is not a file in the workflows/ folder."
+            )));
+        }
+        let at = workflow_test_path(Path::new(file)).and_then(|at| at.to_str().map(str::to_owned));
+        let at = at.ok_or_else(|| invalid(format!("{file} has no name for a test file.")))?;
+        // Read as the tests read it, so what they would refuse is never written.
+        let new: WorkflowTestCase = serde_json::from_value(case.clone())
+            .map_err(|e| invalid(format!("The case is not one of a test file: {e}")))?;
+        let _turn = self.turn();
+        let now = self.text(&at)?;
+        let mut tests = match &now {
+            Some(text) => serde_json::from_str::<Value>(text)
+                .ok()
+                .filter(|_| read_workflow_test(&self.root.join(&at)).is_ok())
+                .ok_or_else(|| {
+                    let why = format!("{at} is broken. Fix it in your editor first.");
+                    conflict("test_file_broken", why)
+                })?,
+            None => json!({ "cases": [] }),
+        };
+        let cases = tests
+            .as_object_mut()
+            .map(|tests| tests.entry("cases").or_insert_with(|| json!([])));
+        let Some(Value::Array(cases)) = cases else {
+            return Err(conflict("test_file_broken", format!("{at} is broken.")));
+        };
+        if cases.iter().any(|known| known["name"] == new.name.as_str()) {
+            let why = format!("{at} already has a case \"{}\".", new.name);
+            return Err(conflict("case_exists", why));
+        }
+        cases.push(case.clone());
+        let made = now.is_none();
+        let now = now.unwrap_or_else(|| "{\n  \"cases\": []\n}\n".to_owned());
+        let text = crate::json_merge::merge(&now, &tests.to_string())
+            .map_err(|e| BlokError::unexpected(e.to_string(), NODE))?;
+        self.put(&at, &text)?;
+        Ok(json!({ "file": at, "made": made, "hash": checksum(&text) }))
     }
 
     fn drafts(&self) -> Result<Vec<Value>, BlokError> {

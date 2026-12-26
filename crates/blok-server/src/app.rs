@@ -181,6 +181,7 @@ pub struct BlokServerBuilder {
     workflow_sources: Arc<crate::studio_api::WorkflowSources>,
     shelf: Option<Arc<dyn crate::studio_api::shelf::Shelf>>,
     files: Option<Arc<dyn crate::studio_api::files::ProjectFiles>>,
+    tests: Option<Arc<dyn crate::studio_api::tests::ProjectTests>>,
     public_dir: Option<PathBuf>,
     cors_origins: Vec<String>,
     env: BTreeMap<String, String>,
@@ -234,6 +235,7 @@ impl BlokServerBuilder {
             workflow_sources: Arc::default(),
             shelf: None,
             files: None,
+            tests: None,
             public_dir: None,
             cors_origins: Vec::new(),
             env: BTreeMap::new(),
@@ -319,6 +321,13 @@ impl BlokServerBuilder {
     #[must_use]
     pub fn files(mut self, files: Arc<dyn crate::studio_api::files::ProjectFiles>) -> Self {
         self.files = Some(files);
+        self
+    }
+
+    /// The project's tests, for Studio to run.
+    #[must_use]
+    pub fn tests(mut self, tests: Arc<dyn crate::studio_api::tests::ProjectTests>) -> Self {
+        self.tests = Some(tests);
         self
     }
 
@@ -838,6 +847,7 @@ impl BlokServerBuilder {
             workflow_sources: self.workflow_sources,
             shelf: self.shelf,
             files: self.files,
+            tests: self.tests,
             clock: self.clock,
             trace_store: self.trace_store,
             metadata_store: self.metadata_store,

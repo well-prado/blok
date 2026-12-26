@@ -282,6 +282,40 @@ taken back. Closing the request ends it.
 Other refusals: `draft_has_problems` (with `problems`, as `POST /check` gives them), `no_request` (it never ran), `needs_auth`, `invalid_request`,
 `unknown_step`, `case_not_found`, `run_not_found`, and `output_not_kept`, with the `steps` whose output that run does not have: pin them, or start earlier.
 
+## Running the tests
+
+Studio runs the project's tests as the terminal does: `blokctl dev` starts `blokctl test` or `blokctl prove` again in the project's folder, so the
+results are the same, and a test that hangs takes nothing of the app with it. Starting, stopping and writing a case need the key of
+[writing a workflow](#writing-a-workflow). One run at a time: another answers 409 `tests_running` with its `run`.
+
+| Route | What it does |
+| --- | --- |
+| `GET /tests` | `files`: each node and route with its `cases`, `properties`, `proof`, and `last` (`ok`, `failed`, and `stale` when it changed since). `untested`: the nodes with no test. `runs`: the last 20 of this `dev`. |
+| `POST /tests` | Starts a run and answers 202 with its `id`. |
+| `GET /tests/runs/<id>` | Its `state` (`running`, `passed`, `failed`, `error` when it could not run, `cancelled`), how many `passed` and `failed` of the `total`, and its `events`; `?after=12` leaves out the first 12. |
+| `GET /tests/runs/<id>/live` | The same events as server-sent events, as they happen. A client that comes back goes on from its `Last-Event-ID`. |
+| `DELETE /tests/runs/<id>` | Stops it. Its last event is then `end` with the code `cancelled`. |
+| `POST /tests/cases` | Writes a request the app had as a case of the workflow's test. |
+
+`POST /tests` takes a `kind`:
+
+| `kind` | In the terminal | Also takes |
+| --- | --- | --- |
+| `cases` | `blokctl test` | `only`: words of ids or files |
+| `properties` | `blokctl test --properties` | `only`, `seed`, `cases` |
+| `faults` | `blokctl test --faults` | `workflow`, and its request: `request`, `case` or `run`, as `POST /try` takes them (without one, the last real run's, else an empty one); `auth`, a subject |
+| `proofs` | `blokctl prove` | `only` |
+
+The events are the lines `--live` prints in the terminal: `start` (with the `total`), `file`, then one `case`, `fault` or `proof` for each result, and
+`end`, with `ok` and the `report` that `--json` prints, or the `code` and `message` of what kept the tests from running.
+
+**A case from a request.** `{ "workflow": "workflows/shop/order@1", "name": "a vip orders" }` takes the last real run, or the one in `run`, and adds the
+case to `<name>.test.json`, which it makes when there is none. It expects the status that run answered, when the run says it; send `expect`, as a test
+file writes it, to hold it to more. The file goes to Git, so it gets no secret: what the project hides reads `[REDACTED]`, and only the headers and
+cookies the workflow reads by name are written. The answer lists the hidden places in `hidden`; give made-up values in
+`"fill": { "/body/password": "made up" }` when the route needs one. What is not a secret by its name is written as it was sent, names and e-mails
+included. Refusals: `case_exists`, `no_request`, `needs_auth` (say who in `auth`), `case_not_supported`, `no_route`, `test_file_broken`.
+
 ## Queues, streams and schedules
 
 | Route | What it answers |

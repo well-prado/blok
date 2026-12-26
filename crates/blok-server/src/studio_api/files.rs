@@ -57,6 +57,8 @@ pub trait ProjectFiles: Send + Sync {
     fn save(&self, file: &str, written: &Written) -> Result<Value, BlokError>;
     /// The request of the case `name` in the test file beside the workflow `file`, as written.
     fn case(&self, file: &str, name: &str) -> Result<Value, BlokError>;
+    /// Adds a case to that test file, which it makes when there is none.
+    fn add_case(&self, file: &str, case: &Value) -> Result<Value, BlokError>;
     fn drafts(&self) -> Result<Vec<Value>, BlokError>;
     fn keep_draft(&self, file: &str, written: &Written) -> Result<Value, BlokError>;
     /// Drops the draft whose hash is `draft`.

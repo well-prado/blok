@@ -152,3 +152,12 @@ together has to know the engine's step keys, and shows a waiting run as a failed
 - **A secret stops it late.** The history hides secrets, so a request or an output taken from it may hold `[REDACTED]`. Only a step that would be given one
   stops, since most of a workflow never reads them.
 - **It does not go through the route.** The body and query schemas and the sign-in are checked, not the rate limit, the signature or `auth.verify`.
+
+## Addendum: running the tests (BLOK-445)
+
+- **Studio starts `blokctl` itself.** `test --live` and `prove --live` print each result as a line of JSON and the report last; the API passes those
+  lines on. A second runner inside the server would drift from the terminal's, and a node that hangs or eats the memory would take the app along.
+- **One run at a time**, in a process group of its own, so stopping it stops the workers and compilers it started. Its scratch folder goes with it.
+- **The request of `faults` goes through stdin**, never the command line, which other users of the machine can read.
+- **A case made from a request has nothing the project hides.** The test file goes to Git. Hidden values read `[REDACTED]` and the answer names them;
+  headers and cookies enter only when the workflow reads them by name.

@@ -56,7 +56,7 @@ pub use context::{CallOptions, NodeContext, ResolvedConnections};
 pub use engine::{
     CODE_INPUT_NOT_KEPT, CODE_NEEDS_CONFIRMATION, CODE_UNKNOWN_STEP, Engine, EngineBuilder,
     FAILURE_GAP_MS, FailedStep, Given, MAX_WORKFLOW_DEPTH, Outside, Rerun, RerunAsk, RerunPlan,
-    Stop, StopWhy, SubUndos, Trial, Tried, TryAsk, is_try,
+    Stop, StopWhy, SubUndos, Trial, Tried, TryAsk, is_try, placeholders,
 };
 pub use freeze::{BEAT_EVERY, Freeze, Phase, Work, freeze};
 pub use kept_values::{KeepValues, StepValues};

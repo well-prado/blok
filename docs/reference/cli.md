@@ -814,6 +814,7 @@ blokctl test [OPTIONS] [FILTERS]...
 | --- | --- |
 | `[FILTERS]` | Only nodes whose id or test file path contains one of these (all when none) |
 | `--json` | Print the report as JSON (`passed`, `failed`, `untested`, `files`) |
+| `--live` | Print each result as a line of JSON as it comes, and the report in the last one (`{"event": "end"}`): what Studio follows. |
 | `--builtin` | Run the cases the built-in standard library nodes carry (`crypto/hash@1`, ...) instead of the project's; needs no project. |
 | `--properties` | Also check every contract `properties` entry against inputs generated from its input schema, shrinking a breaking input to the smallest one (ADR 0040) |
 | `--seed <SEED>` | The seed generated inputs come from (`--properties`); the same seed gives the same inputs. Default: `1`. |
@@ -821,7 +822,7 @@ blokctl test [OPTIONS] [FILTERS]...
 | `--db <DB>` | A Postgres server (`postgres://user@host/db`) to run the benches on: each test file and property check gets a fresh database there, migrated, and dropped afterwards (the login needs CREATEDB). Defaults to `BLOK_TEST_DATABASE_URL`, else a fresh SQLite file each. |
 | `--junit <JUNIT>` | Also write the report as `JUnit` XML to this file (CI), passed or failed. |
 | `--faults <WORKFLOW_ID>` | Run this workflow under every fault of the fault kit instead (CLOUD-37): a crash before and after each step with effects, a step or an undo delivered twice, a lost lease, the run stopped, a step failing for good; fails when a run did not end once or ran a step twice. |
-| `--input <INPUT>` | The workflow's input for `--faults` (JSON, its `request`: `{"body": {..}}`) |
+| `--input <INPUT>` | The workflow's input for `--faults` (JSON, its `request`: `{"body": {..}}`; `-` reads it from stdin) |
 | `--auth <SUBJECT>` | Run `--faults` as this signed-in subject (`${auth.subject}`), as `dev:<subject>` would. |
 
 ## blokctl prove
@@ -836,6 +837,8 @@ blokctl prove [OPTIONS] [FILTERS]...
 | --- | --- |
 | `[FILTERS]` | Only nodes whose id contains one of these (all proved nodes when none) |
 | `--update` | Accept a spec or a theorem list that changed since the receipt (review the change first: a weaker claim proves less) |
+| `--json` | Print the report as JSON (`passed`, `failed`, `proofs`) |
+| `--live` | Print each result as a line of JSON as it comes, and the report in the last one (`{"event": "end"}`): what Studio follows. |
 | `--db <DB>` | A Postgres server (`postgres://user@host/db`) to run the benches on: each test file and property check gets a fresh database there, migrated, and dropped afterwards (the login needs CREATEDB). Defaults to `BLOK_TEST_DATABASE_URL`, else a fresh SQLite file each. |
 
 ## blokctl run

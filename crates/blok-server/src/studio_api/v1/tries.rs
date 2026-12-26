@@ -67,9 +67,9 @@ struct Start {
 }
 
 /// What a try starts with.
-struct Call {
-    request: Value,
-    auth: Option<Principal>,
+pub(super) struct Call {
+    pub(super) request: Value,
+    pub(super) auth: Option<Principal>,
 }
 
 pub(super) async fn try_out(
@@ -173,14 +173,14 @@ async fn call(
             of_case(&read?, workflow)?
         }
         (None, None, Some(run)) => of_run(state, run).await?,
-        (None, None, None) => match &ask.from {
-            Some(start) => of_run(state, &start.run).await?,
-            None => of_run(state, &last_run(state, id).await?).await?,
-        },
-        _ => {
-            let why = "Give one of \"request\", \"case\" and \"run\".";
-            return Err(refuse("invalid_request", ErrorCategory::Validation, why).into());
+        (None, None, None) => {
+            let run = match &ask.from {
+                Some(start) => start.run.clone(),
+                None => last_run(state, id).await?.ok_or_else(no_request)?,
+            };
+            of_run(state, &run).await?
         }
+        _ => return Err(one_of_three().into()),
     };
     if let Some(auth) = &ask.auth {
         call.auth = Some(auth.clone());
@@ -188,7 +188,18 @@ async fn call(
     Ok(call)
 }
 
-async fn last_run(state: &StudioState, id: &str) -> Result<String, BlokError> {
+pub(super) fn one_of_three() -> BlokError {
+    let why = "Give one of \"request\", \"case\" and \"run\".";
+    refuse("invalid_request", ErrorCategory::Validation, why)
+}
+
+pub(super) fn no_request() -> BlokError {
+    let why = "This workflow has not run yet, so there is no request to use. Write one, or name a case of its tests.";
+    refuse("no_request", ErrorCategory::NotFound, why)
+}
+
+/// The last run of a workflow that was no try.
+pub(super) async fn last_run(state: &StudioState, id: &str) -> Result<Option<String>, BlokError> {
     let query = TraceQuery {
         workflow_id: Some(id.to_owned()),
         limit: LOOK_BACK,
@@ -200,14 +211,11 @@ async fn last_run(state: &StudioState, id: &str) -> Result<String, BlokError> {
     };
     let real = runs.into_iter().filter(|run| !is_try(&run.run_id));
     let last = real.max_by_key(|run| run.started_at_ms);
-    last.map(|run| run.run_id).ok_or_else(|| {
-        let why = "This workflow has not run yet, so there is no request to use. Write one, or name a case of its tests.";
-        refuse("no_request", ErrorCategory::NotFound, why)
-    })
+    Ok(last.map(|run| run.run_id))
 }
 
 /// The request of a run, as far as it was kept.
-async fn of_run(state: &StudioState, id: &str) -> Result<Call, BlokError> {
+pub(super) async fn of_run(state: &StudioState, id: &str) -> Result<Call, BlokError> {
     if let Some(journal) = &state.journal
         && let Some(run) = journal.get_run(id).await?
     {
@@ -234,7 +242,7 @@ async fn of_run(state: &StudioState, id: &str) -> Result<Call, BlokError> {
 }
 
 /// The request a test case sends, as the app's router would hand it to the workflow.
-fn of_case(case: &Value, workflow: Option<&Workflow>) -> Result<Call, BlokError> {
+pub(super) fn of_case(case: &Value, workflow: Option<&Workflow>) -> Result<Call, BlokError> {
     let http = workflow.and_then(|w| w.trigger.as_ref()?.http.as_ref());
     if case.get("body").is_none()
         && ["lines", "frames", "rawBase64"]

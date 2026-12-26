@@ -25,7 +25,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::Semaphore;
 
 pub use failures::{FAILURE_GAP_MS, FailedStep};
-pub use rerun::{CODE_INPUT_NOT_KEPT, Rerun, RerunAsk, RerunPlan};
+pub use rerun::{CODE_INPUT_NOT_KEPT, Rerun, RerunAsk, RerunPlan, placeholders};
 
 use crate::ai_usage::{AiUsage, AiUsageLayer};
 use crate::budget::BudgetLayer;

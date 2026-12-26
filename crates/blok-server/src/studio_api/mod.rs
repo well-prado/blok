@@ -12,6 +12,7 @@ pub mod runs;
 pub mod runtimes;
 pub mod shelf;
 pub mod static_ui;
+pub mod tests;
 pub mod trace_view;
 pub mod v1;
 
@@ -85,6 +86,8 @@ pub struct StudioState {
     pub shelf: Option<Arc<dyn shelf::Shelf>>,
     /// The project's workflow files, where they may be edited (`blokctl dev`).
     pub files: Option<Arc<dyn files::ProjectFiles>>,
+    /// The project's tests, under `blokctl dev` only (BLOK-445).
+    pub tests: Option<Arc<dyn tests::ProjectTests>>,
     pub clock: Arc<dyn Clock>,
     pub trace_store: Option<Arc<dyn TraceStore>>,
     pub metadata_store: Option<Arc<dyn StudioMetadataStore>>,
