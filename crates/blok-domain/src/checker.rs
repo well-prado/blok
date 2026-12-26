@@ -532,6 +532,17 @@ fn wildcard_clashes(workflows: &[(String, Workflow)], problems: &mut Vec<String>
     }
 }
 
+/// What is wrong with the parts of an http trigger that have rules of their own.
+fn part_problems(workflow: &Workflow, http: &HttpTrigger) -> Vec<String> {
+    let mut out = crate::http_lines::problems(http);
+    out.extend(crate::http_frames::problems(http));
+    out.extend(crate::http_live::problems(workflow, http));
+    out.extend(crate::http_stream::problems(workflow, http));
+    out.extend(crate::http_form::problems(workflow, http));
+    out.extend(http.error_body.iter().flat_map(crate::ErrorBody::problems));
+    out
+}
+
 fn check_duplicate_triggers(workflows: &[(String, Workflow)], problems: &mut Vec<String>) {
     let mut taken: BTreeMap<String, String> = BTreeMap::new();
     let mut claim = |key: String, id: &str, msg: String| {
@@ -546,7 +557,7 @@ fn check_duplicate_triggers(workflows: &[(String, Workflow)], problems: &mut Vec
             continue;
         };
         if let Some(http) = &trigger.http {
-            for (method, path) in http.routes() {
+            for (method, path) in http.routes().chain(http.form_pages()) {
                 let normalized = path_shape(path);
                 let method = method.as_str();
                 claim(
@@ -2053,6 +2064,7 @@ impl<'a> WorkflowChecker<'a> {
             Some(name @ "path") => (name, "the path the request asked for as text"),
             Some(name @ "rawQuery") => (name, "the query string as it was written"),
             Some(name @ "rawBody") => (name, "the exact bytes of the body as text"),
+            Some(name @ "captcha") => (name, "what the form's captcha answered"),
             Some(name @ "rawBase64") => (name, "the exact bytes of the body in base64"),
             _ => return,
         };
@@ -2277,15 +2289,7 @@ impl<'a> WorkflowChecker<'a> {
         self.problems.extend(alias_problems(http));
         self.problems
             .extend(http.routes().filter_map(|(_, path)| wildcard_problem(path)));
-        self.problems.extend(crate::http_lines::problems(http));
-        self.problems.extend(crate::http_frames::problems(http));
-        self.problems
-            .extend(crate::http_live::problems(self.workflow, http));
-        self.problems
-            .extend(crate::http_stream::problems(self.workflow, http));
-        if let Some(shape) = &http.error_body {
-            self.problems.extend(shape.problems());
-        }
+        self.problems.extend(part_problems(self.workflow, http));
         if let Some(cors) = &http.cors {
             self.problems.extend(cors.problems());
         }

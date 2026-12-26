@@ -1,0 +1,33 @@
+:root{color-scheme:light dark;--accent:#1f2a37;--ink:#fff;--page:#f6f6f4;--card:#fff;--text:#1a1a18;--soft:#5c5c57;--line:#8a8a83;--bad:#b3261e}
+@media (prefers-color-scheme:dark){:root{--accent:#e8e8e3;--ink:#000;--page:#141413;--card:#1e1e1c;--text:#f0f0eb;--soft:#b3b3ab;--line:#85857d;--bad:#ffb4ab}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--text);font:1rem/1.5 system-ui,sans-serif;overflow-wrap:anywhere}
+main{max-width:36rem;margin:0 auto;padding:1.5rem 1.25rem 3rem;background:var(--card);min-height:100vh}
+@media (min-width:40rem){main{margin:3rem auto;padding:2.5rem;min-height:0;border-radius:.75rem}}
+.logo{display:block;max-height:3rem;max-width:100%;margin-bottom:1.5rem}
+h1{font-size:1.625rem;line-height:1.25;margin:0 0 .5rem;text-wrap:balance}
+.intro{margin:0 0 1.5rem;color:var(--soft);white-space:pre-line}
+.field{margin:0 0 1.5rem}
+.bad{padding-left:1rem;border-left:4px solid var(--bad)}
+label,legend{display:block;font-weight:600;padding:0}
+.optional{font-weight:400;color:var(--soft)}
+fieldset{border:0;margin:0;padding:0;min-width:0}
+.help,.error{margin:.125rem 0 0}
+.help{color:var(--soft)}
+.error{color:var(--bad);font-weight:600}
+input,textarea,select{font:inherit;color:inherit}
+input:not([type=checkbox],[type=radio],[type=file]),textarea,select{display:block;width:100%;min-height:2.75rem;margin-top:.375rem;padding:.5rem .75rem;background:var(--card);border:1px solid var(--line);border-radius:.375rem}
+textarea{resize:vertical}
+input[type=file]{display:block;max-width:100%;min-height:2.75rem;margin-top:.375rem;padding:.5rem 0}
+[aria-invalid=true]{border-color:var(--bad)!important}
+.tick{display:flex;gap:.75rem;align-items:flex-start;padding:.5rem 0}
+.tick label{font-weight:400;flex:1}
+.tick input{width:1.5rem;height:1.5rem;margin:0;flex:none;accent-color:var(--accent)}
+.wrong{margin:0 0 1.5rem;padding:1rem 1.25rem;border:2px solid var(--bad);border-radius:.5rem}
+.wrong h2{font-size:1.125rem;margin:0}
+.wrong p{margin:.25rem 0 0}
+.wrong ul{margin:.5rem 0 0;padding-left:1.25rem}
+.wrong a{color:var(--bad)}
+button{font:inherit;font-weight:600;min-height:3rem;padding:.625rem 1.5rem;border:1px solid var(--line);border-radius:.375rem;background:var(--accent);color:var(--ink);cursor:pointer}
+@media (max-width:30rem){button{width:100%}}
+:focus-visible{outline:3px solid var(--text);outline-offset:2px}

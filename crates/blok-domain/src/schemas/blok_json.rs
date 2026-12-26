@@ -39,6 +39,7 @@ fn defaults() -> Value {
             "httpErrors": map_of(json!({ "type": "integer", "minimum": 100, "maximum": 599 }), "An error code to the http status it answers with, unless the workflow's trigger.http.errors maps it."),
             "response": closed("What every http route answers with.", json!({ "headers": headers }), &[]),
             "cors": { "type": "array", "items": closed("Which other sites' pages may call every route under a prefix.", cors, &["prefix", "origins"]), "description": "cors by route prefix; the longest prefix wins, and a route's own cors wins over it." },
+            "form": closed("The look of every page an http trigger's form serves; the form's own wins.", super::workflow_parts::form_look_props(), &[]),
             "errorBody": { "type": "array", "items": closed("The shape of the errors of every route under a prefix.", error_body, &["prefix", "body"]), "description": "The shape of errors on the wire by route prefix; the longest prefix wins, and a route's own errorBody wins over it. A path under the prefix that no route has answers its 404 (not_found) in that shape too." }
         }),
         &[],

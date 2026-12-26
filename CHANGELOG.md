@@ -18,6 +18,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   failed with a test case that repeats it, and proposes the change. Only a person brings a draft into the project (`blokctl mcp diff`, then
   `blokctl mcp apply`), no tool shows a secret or publishes, and node code is off unless you start it with `--allow-code`. See the guide
   [Building with an AI agent](docs/guides/building-with-agents.md) and ADR 0076.
+- **A route serves its own form (BLOK-428).** `"form": { "title": "Talk to us" }` beside a trigger's `body` schema gives the path a page on `GET` that asks
+  for that body: texts, numbers, dates, choices and files. It works without JavaScript, on a phone and with a screen reader, in English or
+  Portuguese, with your color and logo. Errors come back beside their fields; the route's `auth`, `rateLimit` and `maxBodyBytes` hold; a form sent
+  twice counts once; programs that post JSON see no difference. The new node `captcha/verify@1` checks a Turnstile or hCaptcha answer. See the guide
+  [Forms](docs/guides/forms.md) and ADR 0077.
 
 ### Fixed
 

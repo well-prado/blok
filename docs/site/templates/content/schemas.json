@@ -499,6 +499,29 @@
               },
               "type": "array"
             },
+            "form": {
+              "additionalProperties": false,
+              "description": "The look of every page an http trigger's form serves; the form's own wins.",
+              "properties": {
+                "color": {
+                  "description": "The app's color (#0a7d4f), for the button and the focus ring.",
+                  "pattern": "^#[0-9A-Fa-f]{6}$",
+                  "type": "string"
+                },
+                "lang": {
+                  "description": "The language of the page's own texts (en when absent).",
+                  "enum": [
+                    "en",
+                    "pt-BR"
+                  ]
+                },
+                "logo": {
+                  "description": "A picture above the title: a path of the app (/logo.svg) or an https:// address.",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
             "httpErrors": {
               "additionalProperties": {
                 "maximum": 599,
@@ -3239,6 +3262,135 @@
                     "type": "integer"
                   },
                   "description": "An error code (a node's declared error or a fail entry's) to the http status it answers with, over blok.json defaults.httpErrors.",
+                  "type": "object"
+                },
+                "form": {
+                  "additionalProperties": false,
+                  "description": "Serves a page on GET at this route's path that asks for the body, made from its schema, and answers the browser that sends it with a page too (ADR 0077). It works without JavaScript. A form sent twice counts once. The JSON clients of the route stay as they are.",
+                  "properties": {
+                    "captcha": {
+                      "additionalProperties": false,
+                      "description": "Shows a captcha, which needs JavaScript. The workflow's first step checks it: captcha/verify@1 with \"token\": \"${request.captcha}\".",
+                      "properties": {
+                        "provider": {
+                          "description": "Whose widget.",
+                          "enum": [
+                            "turnstile",
+                            "hcaptcha"
+                          ]
+                        },
+                        "siteKey": {
+                          "description": "The widget's public key.",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "provider",
+                        "siteKey"
+                      ],
+                      "type": "object"
+                    },
+                    "color": {
+                      "description": "The app's color (#0a7d4f), for the button and the focus ring.",
+                      "pattern": "^#[0-9A-Fa-f]{6}$",
+                      "type": "string"
+                    },
+                    "done": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "description": "The page after the form.",
+                          "properties": {
+                            "goTo": {
+                              "description": "Goes to this path of the app instead, such as the next step's form (/apply/{{lb}}runId}}/documents).",
+                              "pattern": "^/",
+                              "type": "string"
+                            },
+                            "text": {
+                              "description": "Its text.",
+                              "type": "string"
+                            },
+                            "title": {
+                              "description": "Its title.",
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ],
+                      "description": "What the person sees once the workflow answered: a text, or { title, text, goTo }. {{lb}}name}} reads the answer's field (the run's runId when the workflow waits)."
+                    },
+                    "fields": {
+                      "description": "The fields to ask for, in order. Every property of the body when absent: the required ones as \"required\" lists them, then the others by name.",
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "description": "A field with its words.",
+                            "properties": {
+                              "help": {
+                                "description": "A line under it (the property's description when absent).",
+                                "type": "string"
+                              },
+                              "label": {
+                                "description": "The question (the name in words when absent).",
+                                "type": "string"
+                              },
+                              "name": {
+                                "description": "The body's property.",
+                                "type": "string"
+                              },
+                              "options": {
+                                "additionalProperties": {
+                                  "type": "string"
+                                },
+                                "description": "What a person reads for each value of an enum.",
+                                "type": "object"
+                              }
+                            },
+                            "required": [
+                              "name"
+                            ],
+                            "type": "object"
+                          }
+                        ]
+                      },
+                      "minItems": 1,
+                      "type": "array"
+                    },
+                    "intro": {
+                      "description": "A paragraph under the title.",
+                      "type": "string"
+                    },
+                    "lang": {
+                      "description": "The language of the page's own texts (en when absent).",
+                      "enum": [
+                        "en",
+                        "pt-BR"
+                      ]
+                    },
+                    "logo": {
+                      "description": "A picture above the title: a path of the app (/logo.svg) or an https:// address.",
+                      "type": "string"
+                    },
+                    "submit": {
+                      "description": "The button's text (\"Send\" when absent, in the page's language).",
+                      "type": "string"
+                    },
+                    "title": {
+                      "description": "The page's title.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "title"
+                  ],
                   "type": "object"
                 },
                 "frames": {

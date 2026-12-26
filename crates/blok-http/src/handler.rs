@@ -21,6 +21,7 @@ use serde_json::{Map, Value, json};
 
 use crate::cors;
 use crate::credential::{CredentialError, credential_of, header_credential, verify_payer};
+use crate::form::{self, FormBinding};
 use crate::frames::{FrameSlot, answer_frames, framed};
 use crate::idempotency::{IdempotencyKeys, IdempotencyPolicy, answer_once};
 use crate::inertia::{self, Inertia};
@@ -153,6 +154,8 @@ pub struct HttpBinding {
     pub refused: Option<HttpRefused>,
     /// Which other sites' pages may call (`"cors"` on the trigger, ADR 0065).
     pub cors: Option<HttpCors>,
+    /// The page that asks for the body, served on GET (`"form"`, ADR 0077).
+    pub form: Option<Box<FormBinding>>,
 }
 
 /// Host-provided authentication port (JWT, session cookie, `BetterAuth`, Clerk, etc.).
@@ -319,7 +322,8 @@ pub fn http_binding(
             })
         })
         .transpose()
-        .map_err(|why| format!("{workflow_id}: {why}"))?;
+        .map_err(|why| format!("{workflow_id}: {why}"))?
+        .or_else(|| http.form.as_ref().map(|_| form::remembered()));
     let rate_limit = http
         .rate_limit
         .as_ref()
@@ -365,10 +369,28 @@ pub fn http_binding(
         stream: http.stream.clone(),
         refused: http.refused.clone(),
         cors: http.cors.clone(),
+        form: FormBinding::of(http)
+            .map_err(|why| format!("{workflow_id}: {why}"))?
+            .map(Box::new),
     }))
 }
 
 impl HttpBinding {
+    /// Every route this binding answers: the trigger's own, its aliases, and its form's pages.
+    pub fn routes(&self) -> impl Iterator<Item = (HttpMethod, &str)> {
+        let aliases = self.aliases.iter().map(|(m, path)| (*m, path.as_str()));
+        let own = std::iter::once((self.method, self.path.as_str())).chain(aliases);
+        let pages = own.clone().filter(|_| self.form.is_some());
+        own.chain(pages.map(|(_, path)| (HttpMethod::Get, path)))
+    }
+
+    /// Whether a browser shows the answer to `request` as a page of its own.
+    fn shows_page(&self, request: &HttpRequest) -> bool {
+        let form = self.form.is_some();
+        self.page.is_some()
+            || (form && (form::asks_page(request) || form::by_browser(&request.headers)))
+    }
+
     /// This binding, which hands the caller's address to its run when a workflow it calls reads
     /// it, however deep, and not only its own steps (BLOK-278).
     #[must_use]
@@ -470,11 +492,36 @@ pub async fn answer(
     request: &HttpRequest,
     options: &AnswerOptions,
 ) -> HttpAnswer {
+    match &binding.form {
+        // Boxed: a plain request does not carry the room of what it does not use.
+        Some(form) if form::asks_page(request) => {
+            Box::pin(form_to_fill(binding, form, engine, request, options)).await
+        }
+        Some(form) if form::by_browser(&request.headers) => {
+            let request = form::as_request(form, request);
+            Box::pin(answer_shown(binding, engine, &request, options, Some(form))).await
+        }
+        _ => answer_shown(binding, engine, request, options, None).await,
+    }
+}
+
+/// [`answer`], as the page a browser that filled `form` shows.
+async fn answer_shown(
+    binding: &HttpBinding,
+    engine: &Engine,
+    request: &HttpRequest,
+    options: &AnswerOptions,
+    form: Option<&FormBinding>,
+) -> HttpAnswer {
     let seen = Seen::default();
     let ans = answer_checked(binding, engine, request, options, &seen).await;
     if options.log_refusals && ans.status >= 400 {
         log_refusal(binding, &ans, seen.caller.get(), options.log.as_ref());
     }
+    let ans = match form {
+        Some(form) => form::shown(form, request, ans),
+        None => ans,
+    };
     let asked = Asked::of(options, seen.counted.get());
     let ans = finish_counted(binding, &request.headers, ans, asked);
     if let (Some(hook), Some(code)) = (&binding.refused, seen.refused.get())
@@ -489,6 +536,41 @@ pub async fn answer(
         .await;
     }
     ans
+}
+
+/// The page of a route's form, for a caller its `auth` lets in. Opening it spends the limit of its
+/// path in blok.json `rateLimits`, and none of the route's own, which counts what is sent.
+async fn form_to_fill(
+    binding: &HttpBinding,
+    form: &FormBinding,
+    engine: &Engine,
+    request: &HttpRequest,
+    options: &AnswerOptions,
+) -> HttpAnswer {
+    let payer = OnceLock::new();
+    let signed_in = check_auth(binding, engine, request, options, &payer).await;
+    let payer = payer.into_inner().or_else(|| {
+        let anonymous = signed_in.is_ok();
+        anonymous.then(|| Payer::address(options.client_ip.as_deref()))
+    });
+    let counted = count_named(binding, engine, options, payer).await;
+    let ans = match (counted.as_ref().and_then(Counted::refusal), signed_in) {
+        (Some(limited), _) => {
+            crate::guard_metrics::count(binding, "rate_limited");
+            form::no_form(form, limited)
+        }
+        (None, Ok(_)) => form::blank(form),
+        (None, Err(why)) => {
+            let ans = refused(why, binding, request, options).await;
+            if ans.raw_body.is_some() || (300..400).contains(&ans.status) {
+                ans
+            } else {
+                form::no_form(form, ans)
+            }
+        }
+    };
+    let asked = Asked::of(options, counted.as_ref());
+    finish_counted(binding, &request.headers, ans, asked)
 }
 
 /// Runs the workflow that hears of a refused request. Whatever becomes of it, the caller's answer
@@ -580,6 +662,10 @@ pub fn finish(
         url,
         now_ms,
         counted: None,
+    };
+    let ans = match &binding.form {
+        Some(form) if form::by_browser(headers) => form::shown(form, &HttpRequest::default(), ans),
+        _ => ans,
     };
     finish_counted(binding, headers, ans, asked)
 }
@@ -797,7 +883,7 @@ async fn run_route(
         .await;
     }
     if let Some(policy) = &binding.idempotency
-        && let Some(ans) = Box::pin(answer_once(
+        && let Some(ans) = Box::pin(answer_waited(
             binding,
             policy,
             engine,
@@ -832,6 +918,32 @@ async fn run_route(
         Some(setup) => inertia::server_render(ans, setup, options.log.as_ref()).await,
         None => ans,
     }
+}
+
+/// [`answer_once`]; a browser whose form was sent twice waits a while for the first one's answer,
+/// since what it shows is the answer to the second.
+async fn answer_waited(
+    binding: &HttpBinding,
+    policy: &IdempotencyPolicy,
+    engine: &Engine,
+    request: &HttpRequest,
+    options: &AnswerOptions,
+    principal: Option<&Principal>,
+) -> Option<HttpAnswer> {
+    let once = || answer_once(binding, policy, engine, request, options, principal);
+    let mut ans = once().await;
+    if binding.form.is_none() || !form::by_browser(&request.headers) {
+        return ans;
+    }
+    for _ in 0..form::LOOKS {
+        let working = |ans: &HttpAnswer| ans.body["error"] == "idempotency_key_in_use";
+        if !ans.as_ref().is_some_and(working) {
+            break;
+        }
+        tokio::time::sleep(form::LOOK_EVERY).await;
+        ans = once().await;
+    }
+    ans
 }
 
 /// Runs the lines of the body of a route with `lines`; the request its own workflow then gets.
@@ -908,7 +1020,7 @@ async fn refused(
         options.url.as_deref().unwrap_or("/"),
         refusal,
     );
-    let ans = inertia::refused(ans, binding.page.is_some(), request, at, log);
+    let ans = inertia::refused(ans, binding.shows_page(request), request, at, log);
     inertia::server_render(ans, setup, log).await
 }
 
@@ -924,6 +1036,13 @@ pub(crate) fn payload(
     let Value::Object(map) = &mut payload else {
         return payload;
     };
+    if binding.form.as_ref().is_some_and(|form| form.captcha()) {
+        let answer = map["headers"]
+            .as_object_mut()
+            .and_then(|h| h.remove(form::CAPTCHA_SLOT));
+        // Empty where none came, which no provider takes.
+        map.insert("captcha".to_owned(), answer.unwrap_or_else(|| json!("")));
+    }
     if let (Some(ip), true) = (&options.remote_ip, binding.reads_ip) {
         map.insert("ip".to_owned(), Value::String(ip.clone()));
     }
@@ -1688,6 +1807,7 @@ mod tests {
             cors: None,
             live: None,
             stream: None,
+            form: None,
         }
     }
 

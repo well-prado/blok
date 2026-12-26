@@ -198,6 +198,18 @@ What starts the workflow. A workflow without one runs only as a step of another 
 | `http.errorBody.contentType` | string |  | The error's content type instead of application/json (application/problem+json). |
 | `http.errorBody.headers` | map of string |  | Header name to a template as body has ({ "x-should-retry": "false" }); one that renders to nothing sends no header. They go on every error. |
 | `http.errors` | map of integer |  | An error code (a node's declared error or a fail entry's) to the http status it answers with, over blok.json defaults.httpErrors. |
+| `http.form` | object |  | Serves a page on GET at this route's path that asks for the body, made from its schema, and answers the browser that sends it with a page too (ADR 0077). It works without JavaScript. A form sent twice counts once. The JSON clients of the route stay as they are. |
+| `http.form.captcha` | object |  | Shows a captcha, which needs JavaScript. The workflow's first step checks it: captcha/verify@1 with "token": "${request.captcha}". |
+| `http.form.captcha.provider` | `"turnstile"` \| `"hcaptcha"` | yes | Whose widget. |
+| `http.form.captcha.siteKey` | string | yes | The widget's public key. |
+| `http.form.color` | string |  | The app's color (#0a7d4f), for the button and the focus ring. Pattern: `^#[0-9A-Fa-f]{6}$`. |
+| `http.form.done` | string or object |  | What the person sees once the workflow answered: a text, or { title, text, goTo }. {{name}} reads the answer's field (the run's runId when the workflow waits). |
+| `http.form.fields` | array of string or object |  | The fields to ask for, in order. Every property of the body when absent: the required ones as "required" lists them, then the others by name. |
+| `http.form.intro` | string |  | A paragraph under the title. |
+| `http.form.lang` | `"en"` \| `"pt-BR"` |  | The language of the page's own texts (en when absent). |
+| `http.form.logo` | string |  | A picture above the title: a path of the app (/logo.svg) or an https:// address. |
+| `http.form.submit` | string |  | The button's text ("Send" when absent, in the page's language). |
+| `http.form.title` | string | yes | The page's title. |
 | `http.frames` | object |  | Talks both ways inside one request (ADR 0067): the client sends messages with their length in front (s2s, gRPC and Connect framing), and each one is answered while the body is still open. Each message is one run of the workflow in run, in order. A request of another content type is an ordinary run of this workflow. Needs HTTP/2 from most clients (blokctl serve and dev take h2c, blokctl edge h2). A client that loses an answer sends the message again: run must take it twice without harm. |
 | `http.frames.contentType` | string |  | The content type of the answer (the request's own when absent). |
 | `http.frames.contentTypes` | array of string | yes | The content types of a request made of messages (["s2s/proto"]). |
