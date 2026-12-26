@@ -1104,6 +1104,10 @@ pub enum BlockAddTarget {
         /// Optional parts of the block, e.g. `--with code,magic-link,api-keys,totp,oidc,passkeys,provider` for @blok/auth (`tenants`, not with `provider`: users of its own for each shop or reseller).
         #[arg(long = "with", value_delimiter = ',')]
         with: Vec<String>,
+        /// The access rule of blok.json for the block's routes that name none, in a project that
+        /// has access rules.
+        #[arg(long)]
+        access: Option<String>,
         /// Overwrite files that already exist.
         #[arg(long)]
         force: bool,
@@ -1125,6 +1129,10 @@ pub enum BlockAddTarget {
         spec: String,
         #[arg(long)]
         from: Option<String>,
+        /// The access rule of blok.json for its routes that name none, in a project that has
+        /// access rules.
+        #[arg(long)]
+        access: Option<String>,
         #[arg(long)]
         force: bool,
     },
@@ -1773,15 +1781,22 @@ fn dispatch_block_cmd(dir: &Path, command: Command) -> Result<String, BlokError>
                     name,
                     adapter,
                     with,
+                    access,
                     force,
                 },
-        } => cmd_add_block_with(dir, &name, &adapter, &with, force),
+        } => cmd_add_block_with(dir, &name, &adapter, &with, access.as_deref(), force),
         Command::Add {
             target: BlockAddTarget::Connector { spec, from, force },
         } => cmd_add_connector(dir, &spec, from.as_deref(), force),
         Command::Add {
-            target: BlockAddTarget::Recipe { spec, from, force },
-        } => cmd_add_recipe(dir, &spec, from.as_deref(), force),
+            target:
+                BlockAddTarget::Recipe {
+                    spec,
+                    from,
+                    access,
+                    force,
+                },
+        } => cmd_add_recipe(dir, &spec, from.as_deref(), access.as_deref(), force),
         Command::Add {
             target: BlockAddTarget::Spa { force },
         } => cmd_add_spa(dir, force),

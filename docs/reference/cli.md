@@ -494,6 +494,7 @@ blokctl add block [OPTIONS] <NAME>
 | `<NAME>` | The block's name (`@blok/auth`) |
 | `--db <ADAPTER>` | The storage adapter its nodes use: `memory`, `sql` (the project database) or, where the block has it, `drizzle`. Default: `memory`. |
 | `--with <WITH>` | Optional parts of the block, e.g. `--with code,magic-link,api-keys,totp,oidc,passkeys,provider` for @blok/auth (`tenants`, not with `provider`: users of its own for each shop or reseller) |
+| `--access <ACCESS>` | The access rule of blok.json for the block's routes that name none, in a project that has access rules. |
 | `--force` | Overwrite files that already exist. |
 
 ## blokctl add connector
@@ -522,6 +523,7 @@ blokctl add recipe [OPTIONS] <SPEC>
 | --- | --- |
 | `<SPEC>` |  |
 | `--from <FROM>` |  |
+| `--access <ACCESS>` | The access rule of blok.json for its routes that name none, in a project that has access rules. |
 | `--force` |  |
 
 ## blokctl add spa

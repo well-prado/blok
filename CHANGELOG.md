@@ -41,8 +41,14 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **The Studio's API for connections: `/__blok/api/v1/connections`.** Names, states, versions, who used each one, connect and disconnect. No
   answer holds a value.
 
+- **A workflow test serves its own outside service (BLOK-412).** `<wf>.test.json` takes the `"http"` answers a node's test has, on a loopback port while
+  the file runs, with `{{http}}` for its address. `blokctl test --faults` uses them too.
+
 ### Fixed
 
+- **`blokctl add block` no longer leaves half a block in a project with access rules (BLOK-411).** A block's route that names no access rule stops
+  the app from loading, and the files were already written. `add block`, `add block --with` and `add recipe` now read the routes first: they stop with
+  `access_rule_needed` and write nothing, or take `--access <rule>` and name that rule on each one. `blokctl upgrade` keeps it.
 - **A replica that is being removed no longer loses requests (BLOK-464).** `serve` closed its port at the instant of `SIGTERM`, while the
   load balancer goes on sending it requests for some seconds. In Kubernetes and Azure Container Apps the port now stays open for 5 s more,
   with `/ready` at 503 and no new job, cron or run taken; then it closes and the requests in flight end as before. `BLOK_STOP_DELAY_SECONDS`

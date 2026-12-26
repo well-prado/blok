@@ -128,6 +128,21 @@ pub(crate) fn duration(description: &str) -> Value {
 mod tests {
     use super::*;
 
+    /// BLOK-429: a reader compares BLOK with others by this table.
+    #[test]
+    fn the_concepts_page_names_every_trigger() {
+        let page = include_str!("../../../../docs/concepts.md");
+        let table = page.split("## Trigger").nth(1).unwrap();
+        let table = table.split("\n## ").next().unwrap();
+        let named: std::collections::BTreeSet<&str> = table
+            .lines()
+            .filter_map(|line| line.strip_prefix("| `")?.split('`').next())
+            .collect();
+        let schema = super::workflow::workflow_v1();
+        let known = schema["$defs"]["trigger"]["properties"].as_object();
+        assert_eq!(named, known.unwrap().keys().map(String::as_str).collect());
+    }
+
     #[test]
     fn every_schema_names_its_version_and_dialect() {
         for (name, schema) in all_v1() {
