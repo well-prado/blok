@@ -1,0 +1,12 @@
+{
+  "node": "mail/send-template@2",
+  "cases": [
+    { "name": "without a filled mail connection under blokctl test nothing is written to the project", "input": { "to": "ana@example.com", "template": "welcome", "subject": "Oi" },
+      "expect": { "output": {} } },
+    { "name": "a recipient that is not an address is refused", "input": { "to": "ana", "template": "welcome", "subject": "Oi" },
+      "expect": { "error": "invalid_input" } },
+    { "name": "a provider that is down is tried again later", "input": { "to": "ana@example.com", "template": "welcome", "subject": "Oi" },
+      "connections": { "mail": { "host": "127.0.0.1", "port": "1", "apiKey": "fake", "baseUrl": "http://127.0.0.1:1", "from": "loja@example.com" } },
+      "expect": { "error": "upstream_unavailable" } }
+  ]
+}

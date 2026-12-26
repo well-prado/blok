@@ -11,10 +11,18 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Upgrade
+
+- An app with `@blok/mail` gets `mail/send-template@2` beside `@1`, and the block's own `mail/send` workflow moves to it. A workflow of
+  yours that calls `@1` keeps working; move it to `@2`, and give the new errors a status in its trigger's `errors`, for the retries.
+
 ### Added
 
 - **`blokctl cloud hosts add --no-ssh` (CLOUD-438).** It sends no SSH key and prints one command to paste on the machine, whose SSH then need not
   be open to the control plane.
+- **`mail/send-template@2` says why a mail failed and is tried again when that is safe (BLOK-388).** `@blok/mail` 1.5.0. A server that is down or
+  says "not now" fails with the retryable `upstream_unavailable` (over SMTP too, while the body has not gone out), a refused login with
+  `unauthorized`, a refused mail with `provider_rejected`, and a connection lost after the body with `maybe_sent`, never tried again.
 
 ## [3.0.0-beta.37] — 2026-12-25
 
