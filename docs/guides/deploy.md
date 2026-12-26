@@ -108,6 +108,9 @@ BLOK_CLOUD_DATABASE_URL=postgres://... blokctl cloud deploy --database external 
 `--database-account <id>` picks among several accounts of one kind. Later deploys need no flag. The CLI never
 chooses for you, because a database may cost money.
 
+A new project goes to your personal team. `--team <name or id>` puts it in another team you can deploy to, and leaves
+a project of the same name in any other team alone.
+
 ## Pitfalls
 
 - **Scale to zero stops your workers too.** While no replica runs, no queue job

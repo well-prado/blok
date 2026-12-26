@@ -15,6 +15,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 - **`blokctl cloud hosts add --no-ssh` (CLOUD-438).** It sends no SSH key and prints one command to paste on the machine, whose SSH then need not
   be open to the control plane.
+- **`blokctl cloud deploy --team <name or id>` (CLOUD-459).** A new project goes to that team instead of your personal one, and a project of the
+  same name in another team is left alone. A panel that does not know the option yet stops the deploy before anything is uploaded.
 
 ### Fixed
 

@@ -574,6 +574,8 @@ pub struct ApiDeploy<'a> {
     /// Where a new project goes; `None` leaves it to the panel, and to the project's own region
     /// once it exists.
     pub region: Option<&'a str>,
+    /// The team the project is in, by name or id; `None` finds it in any, and makes a new one in the personal team.
+    pub team: Option<&'a str>,
     pub base_image: &'a str,
     /// The connections file, sealed field by field before it leaves.
     pub connections: Option<Redacted>,
@@ -640,6 +642,7 @@ async fn link_project(
         }
         linked => linked?,
     };
+    team_was_read(&link, opts)?;
     if let Some(git) = link["git"].as_str().filter(|g| !g.is_empty()) {
         eprintln!(
             "blok cloud: linked to {git}: every push to it deploys (turn it off in the panel's Settings)"
@@ -659,6 +662,18 @@ async fn link_project(
         cloud_database::connect(api, &link, database).await?;
     }
     Ok(link)
+}
+
+/// A panel from before `--team` ignores it and answers no `team_id`: stop before anything is uploaded.
+fn team_was_read(link: &Value, opts: &ApiDeploy<'_>) -> Result<(), BlokError> {
+    if opts.team.is_none() || link["team_id"].is_string() {
+        return Ok(());
+    }
+    Err(cloud_error(format!(
+        "this panel does not know --team yet: the project {} may be in another team, and nothing was deployed",
+        link["slug"].as_str().unwrap_or(opts.app)
+    ))
+    .with_remediation("move the project to the team in the panel (Settings, General), then deploy without --team"))
 }
 
 /// Why a deploy did not go live, in the panel's own words: the step it stopped at and that
@@ -685,6 +700,9 @@ fn link_body(project_dir: &Path, opts: &ApiDeploy<'_>) -> Value {
     }
     if let Some(region) = opts.region {
         body["region"] = json!(region);
+    }
+    if let Some(team) = opts.team {
+        body["team"] = json!(team);
     }
     if let Some(service) = &opts.service {
         body["service"] = service.clone();
@@ -1257,6 +1275,7 @@ mod tests {
             app: "shop",
             plan: "hibernate",
             region: None,
+            team: None,
             base_image: "blokctl",
             connections: None,
             env: &[],
@@ -1270,6 +1289,30 @@ mod tests {
     }
 
     #[test]
+    fn a_team_is_sent_when_asked_for_and_a_panel_that_ignores_it_stops_the_deploy() {
+        let dir = std::env::temp_dir();
+        let mut opts = ApiDeploy {
+            app: "shop",
+            plan: "hibernate",
+            region: None,
+            team: None,
+            base_image: "blokctl",
+            connections: None,
+            env: &[],
+            service: None,
+            database: None,
+        };
+        let old_panel = json!({ "project_id": "prj_1", "slug": "shop" });
+        assert_eq!(link_body(&dir, &opts).get("team"), None);
+        assert!(team_was_read(&old_panel, &opts).is_ok());
+        opts.team = Some("Acme");
+        assert_eq!(link_body(&dir, &opts)["team"], "Acme");
+        assert!(team_was_read(&old_panel, &opts).is_err());
+        let panel = json!({ "project_id": "prj_1", "slug": "shop", "team_id": "team_acme" });
+        assert!(team_was_read(&panel, &opts).is_ok());
+    }
+
+    #[test]
     fn a_missing_database_is_asked_about_unless_one_was_chosen() {
         let dir = std::env::temp_dir();
         let neon = DatabaseChoice::from_flags(Some(cloud_database::DatabaseKind::Neon), None);
@@ -1278,6 +1321,7 @@ mod tests {
             app: "shop",
             plan: "hibernate",
             region: None,
+            team: None,
             base_image: "blokctl",
             connections: None,
             env: &[],

@@ -1284,6 +1284,7 @@ blokctl cloud deploy [OPTIONS]
 | --- | --- |
 | `--tier <TIER>` | `hibernate`: scales to zero and wakes on a request in about 3 s. `always-on`: one replica stays up. One of: `hibernate`, `always-on`. Default: `hibernate`. |
 | `--region <REGION>` | Where a new project runs, one of the panel's regions (default: the panel's own). A project that exists stays in its region. |
+| `--team <TEAM>` | The team a new project goes to, by name or id (default: your personal one). With it, a project of this name in another team is left alone. |
 | `--name <NAME>` | Container app name (defaults to the slug of `blok.json` `name`) |
 | `--base-image <BASE_IMAGE>` | Base `blokctl` image, passed to the Dockerfile as `BLOKCTL_IMAGE`. |
 | `--local-docker` | Build with the local Docker and push, instead of ACR Tasks. |
