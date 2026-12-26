@@ -103,7 +103,7 @@
       ]
     },
     {
-      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, whatsapp, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
       "params": [
         "next",
         1,
@@ -111,17 +111,19 @@
         null,
         "ana@example.com",
         null,
+        null,
         "676b8bb84ce7267dd520deca4811c8f10a53e636352f06987f42fe425acedd80"
       ]
     },
     {
-      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+      "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, email, slack, whatsapp, token_hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
       "params": [
         "next",
         2,
         "zoe",
         null,
         "zoe@example.com",
+        null,
         null,
         "0480a93d2e9b094b89e08e01976089ac18193af802c66b631cc8d2dc1bae8c88"
       ]

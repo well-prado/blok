@@ -12,6 +12,7 @@ use blok_registry::{
     load_publishable_dir, remove_block, upgrade_block, with_features,
 };
 
+use crate::commands::blueprint::block_adapter;
 use crate::commands::route_access::{name_rule, routes_to_name};
 use crate::commands::scaffold::enable_runtime;
 use crate::project::{BlokProjectConfig, load_project_units, write_dynamic_workflow_schema};
@@ -338,6 +339,7 @@ fn needed_blocks_note(
         }
     }
     needed.iter().fold(String::new(), |mut out, name| {
+        let (name, adapter) = block_adapter(name);
         let _ = writeln!(
             out,
             "Needs {name}: its workflows call it. Run `blokctl add block {name} --db {adapter}`."
