@@ -15,12 +15,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use blok_domain::{BlokError, CODE_LEASE_LOST};
+use blok_domain::{BlokError, CODE_LEASE_LOST, FailureKind};
 use serde_json::Value;
 
 use crate::ports::{
-    BlockJournal, Fence, RunEvent, RunJournal, RunLease, RunRecord, RunStatus, RunValues, Signal,
-    SignalTarget, UndoEntry, jitter_permille,
+    BlockJournal, FailureEnd, Fence, NotedFailure, RunEvent, RunFailure, RunJournal, RunLease,
+    RunRecord, RunStatus, RunValues, Signal, SignalTarget, UndoEntry, jitter_permille,
 };
 use crate::redact::Redactor;
 
@@ -325,6 +325,27 @@ impl RunJournal for DeferredJournal {
         limit: u32,
     ) -> Result<Vec<crate::ports::OverdueDeadline>, BlokError> {
         self.inner.take_overdue_deadlines(now_ms, limit).await
+    }
+
+    async fn note_failure(&self, failure: &RunFailure) -> Result<(), BlokError> {
+        self.inner.note_failure(failure).await
+    }
+
+    async fn take_failures(
+        &self,
+        now_ms: u64,
+        until_ms: u64,
+        limit: u32,
+    ) -> Result<Vec<NotedFailure>, BlokError> {
+        self.inner.take_failures(now_ms, until_ms, limit).await
+    }
+
+    async fn settle_failures(
+        &self,
+        failures: &[(String, FailureKind)],
+        end: FailureEnd,
+    ) -> Result<(), BlokError> {
+        self.inner.settle_failures(failures, end).await
     }
 
     async fn complete_run(

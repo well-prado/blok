@@ -26,7 +26,7 @@ pub const PATH_MAX: usize = 40;
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RunFacts {
-    /// `http`, `cron`, `queue`, `stream`, `channel`, `mcp`, `run` (another run started it),
+    /// `http`, `cron`, `queue`, `stream`, `channel`, `mcp`, `run`, `runs` (another run started it),
     /// `rerun` or `cli`; none for a call of the engine itself.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub started_by: Option<String>,

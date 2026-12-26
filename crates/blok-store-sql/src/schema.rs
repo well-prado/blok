@@ -362,6 +362,34 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
         statements: ACCOUNTS,
         postgres: ACCOUNTS_POSTGRES,
     },
+    Migration {
+        version: 30,
+        name: "run_failures",
+        // BLOK-418 (ADR 0075): failures the workflows with a `runs` trigger hear about.
+        statements: &[
+            "CREATE TABLE IF NOT EXISTS blok_run_failures (
+                run_id TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                workflow_id TEXT NOT NULL,
+                step TEXT NOT NULL,
+                node TEXT NOT NULL,
+                code TEXT NOT NULL,
+                message TEXT NOT NULL,
+                attempt BIGINT NOT NULL,
+                started_at_ms BIGINT NOT NULL,
+                at_ms BIGINT NOT NULL,
+                due_at_ms BIGINT NOT NULL,
+                told_at_ms BIGINT,
+                PRIMARY KEY (run_id, kind)
+            )",
+            "CREATE INDEX IF NOT EXISTS blok_run_failures_due ON blok_run_failures (due_at_ms)
+                WHERE told_at_ms IS NULL",
+            "CREATE INDEX IF NOT EXISTS blok_run_failures_told
+                ON blok_run_failures (workflow_id, kind, code, told_at_ms)",
+            "CREATE INDEX IF NOT EXISTS blok_run_failures_at ON blok_run_failures (at_ms)",
+        ],
+        postgres: &[],
+    },
     // BLOK-421: how long a run was suspended by its waits, or in line for its key.
     Migration {
         version: 31,

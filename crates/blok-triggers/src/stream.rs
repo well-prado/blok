@@ -25,8 +25,8 @@ use blok_engine::streams::{
 };
 use blok_engine::streams_tier::{SegmentTier, fetch_spanning};
 use blok_engine::{
-    CODE_RUN_RETRYING, CallOptions, Clock, Engine, NextAttempt, SqlGateway, jitter_permille,
-    next_attempt, run_never_ended,
+    CODE_RUN_RETRYING, CallOptions, Clock, Engine, NextAttempt, RUN_MAX_ATTEMPTS, SqlGateway,
+    jitter_permille, next_attempt, run_never_ended,
 };
 use serde_json::{Value, json};
 
@@ -269,18 +269,7 @@ impl StreamWorker {
         record: &StreamRecord,
         attempts: u32,
     ) -> Result<Delivery, BlokError> {
-        let payload = json!({
-            "body": record.value,
-            "params": {
-                "stream": record.stream,
-                "group": h.group,
-                "partition": record.partition,
-                "offset": record.offset,
-                "key": record.key,
-                "recordId": record.id,
-                "appendedAt": record.appended_at_ms,
-            }
-        });
+        let payload = request_of(h, record);
         let run_id = run_id(h, record.offset);
         let never_ended = || run_never_ended(&run_id, attempts.into(), None);
         // A step's own `retries` may allow the run more (BLOK-377).
@@ -289,7 +278,11 @@ impl StreamWorker {
         let unwinding = match self.trigger.max_attempts.map_or(NextAttempt::Run, next) {
             NextAttempt::Run => None,
             NextAttempt::Unwind => Some(never_ended().to_string()),
-            NextAttempt::GiveUp => return self.give_up(h, record, attempts, never_ended()).await,
+            NextAttempt::GiveUp => {
+                let error = never_ended();
+                self.note_stuck(h, record, attempts, &error).await;
+                return self.give_up(h, record, attempts, error).await;
+            }
         };
         // One run per record: a retry replays it, so the steps it finished do not run again. The
         // worker retries it itself, so the engine never hands it to the run claimer.
@@ -329,6 +322,10 @@ impl StreamWorker {
         let given_up = |max: u32| !error.retryable || (ended && attempts >= max);
         if self.trigger.max_attempts.is_some_and(given_up) {
             return self.give_up(h, record, attempts, error).await;
+        }
+        // Without `maxAttempts` it is tried without end, so nobody would ever hear.
+        if self.trigger.max_attempts.is_none() && u64::from(attempts) == RUN_MAX_ATTEMPTS {
+            self.note_stuck(h, record, attempts, &error).await;
         }
         let detail =
             json!({ "code": error.code, "message": error.message, "offset": record.offset });
@@ -376,6 +373,20 @@ impl StreamWorker {
         })
     }
 
+    /// A workflow that hears of failures starts (ADR 0075).
+    async fn note_stuck(
+        &self,
+        h: &Holder<'_>,
+        record: &StreamRecord,
+        attempts: u32,
+        error: &BlokError,
+    ) {
+        let run_id = run_id(h, record.offset);
+        self.engine
+            .note_stuck(&run_id, &self.workflow_id, error, attempts)
+            .await;
+    }
+
     /// Renews the partition every third of its lease while a record runs; returns when the
     /// partition is lost, which stops the record's run.
     async fn keep_partition(&self, h: &Holder<'_>) {
@@ -407,6 +418,22 @@ pub fn retry_after_ms(attempts: u32) -> u64 {
         .saturating_mul(1_u64 << attempts.saturating_sub(1).min(20))
         .min(BACKOFF_CAP_MS);
     base.saturating_mul(jitter_permille()) / 1_000
+}
+
+/// The request a record's run reads.
+fn request_of(h: &Holder<'_>, record: &StreamRecord) -> Value {
+    json!({
+        "body": record.value,
+        "params": {
+            "stream": record.stream,
+            "group": h.group,
+            "partition": record.partition,
+            "offset": record.offset,
+            "key": record.key,
+            "recordId": record.id,
+            "appendedAt": record.appended_at_ms,
+        }
+    })
 }
 
 /// The record's run is held by another execution (a worker that stopped, until its lease runs

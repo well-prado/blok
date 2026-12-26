@@ -320,6 +320,7 @@ impl McpServer {
             // The run's stored output answers the same call again.
             run_key: run_id.clone(),
             started_by: Some("mcp"),
+            hears_error: true,
             ..CallOptions::default()
         };
         let outcome = self

@@ -77,7 +77,7 @@ kill %1
 | `status` | In one of these states, with commas: `status=failed,stuck`. They are the ones of [a run](studio-api.md#what-a-run-answers). |
 | `sinceMs`, `untilMs` | That started at or after, and before, a time in ms since 1970. |
 | `minMs` | That took at least this long, waits included. |
-| `startedBy` | Started by `http`, `cron`, `queue`, `stream`, `channel`, `mcp`, `run` (another run), `rerun` or `cli`. |
+| `startedBy` | Started by `http`, `cron`, `queue`, `stream`, `channel`, `mcp`, `run` (another run), `runs` (a workflow that hears of failed runs), `rerun` or `cli`. |
 | `subject` | Started by this person: the caller's `${auth.subject}`, or who asked to run it again. |
 | `parentRunId`, `retryOf` | That a run started, and that run it again. |
 | `errorCode` | That ended with this error code. |

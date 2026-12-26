@@ -11,11 +11,13 @@
 )]
 
 mod cancel;
+mod failures;
 mod forget;
 mod search;
 mod timeout;
 
 pub use cancel::assert_runs_can_be_cancelled;
+pub use failures::assert_failed_runs_start_the_workflows_that_hear;
 use forget::{
     assert_a_child_keeps_its_output_for_its_parent,
     assert_a_failed_run_forgets_unless_it_is_started_again, assert_a_keyed_run_keeps_its_answer,

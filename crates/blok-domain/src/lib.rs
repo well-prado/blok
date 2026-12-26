@@ -32,6 +32,7 @@ pub mod property_gen;
 pub mod response;
 pub mod run_tags;
 mod run_timeout;
+mod runs_trigger;
 pub mod runtime;
 pub mod schema;
 pub mod schema_format;
@@ -106,6 +107,7 @@ pub use property_balance::{Balance, balance};
 pub use property_gen::{Rng, generate, shrink};
 pub use response::{Cookie, HttpResponse, PageProps, SameSite};
 pub use run_timeout::{RunLimits, RunLimitsMs, RunTimeout};
+pub use runs_trigger::{FailureKind, RunsTrigger};
 pub use runtime::{
     BinaryCheckOutcome, EnabledRuntimeConfig, HostBinaryRequirement, HostOs, InstallHints,
     ProjectReadinessReport, ProjectRuntimeConfig, RUNTIME_BUN, RUNTIME_CSHARP, RUNTIME_DART,

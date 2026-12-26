@@ -38,6 +38,15 @@ export async function approval(ctx, id) {
   return rows[0] ?? null;
 }
 
+/**
+ * An address the way it is compared. WhatsApp calls people by digits alone, and still knows many Brazilian
+ * mobiles without the 9 they gained later: both forms are one person.
+ */
+export function known(channel, address) {
+  if (address == null || channel !== "whatsapp") return address ?? null;
+  return address.replace(/\D/g, "").replace(/^(55\d{2})9(\d{8})$/, "$1$2");
+}
+
 /** Gives each approver of a round a new link and answers whom to tell, and where. */
 export function links(approvalId, round, approvers, channels) {
   const statements = [];
