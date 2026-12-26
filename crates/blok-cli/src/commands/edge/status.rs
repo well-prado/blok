@@ -68,8 +68,8 @@ impl Edge {
 }
 
 impl Edge {
-    /// What each upstream got: requests since the edge started and in flight now. Unlike
-    /// [`Self::status`] it opens no connection, so it can be asked often.
+    /// What each upstream got (requests since the edge started and in flight now) and what each host
+    /// was answered. Unlike [`Self::status`] it opens no connection, so it can be asked often.
     pub fn load(&self) -> Value {
         let upstreams: Vec<Value> = self
             .proxy
@@ -79,7 +79,15 @@ impl Edge {
                 |u| json!({ "address": u.address, "requests": u.requests, "inflight": u.inflight }),
             )
             .collect();
-        json!({ "upstreams": upstreams })
+        let hosts: Vec<Value> = self
+            .proxy
+            .host_traffic()
+            .into_iter()
+            .map(|h| {
+                json!({ "host": h.host, "requests": h.requests, "errors": h.errors, "timeMs": h.time_ms })
+            })
+            .collect();
+        json!({ "upstreams": upstreams, "hosts": hosts })
     }
 
     /// Reads the file again now, for a writer that must know whether it is served

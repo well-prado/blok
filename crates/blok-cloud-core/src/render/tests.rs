@@ -108,6 +108,7 @@ fn quadlet_golden() -> Result<(), RenderError> {
             &instance(),
             "10.90.0.1",
             "/run/blok-agent/env/ins_9f2.env",
+            "/var/lib/blok-agent/logs/live/app_shop/ins_9f2.log",
             None
         )?,
         "# Written by blokctl agent from the control plane's HostConfig. Do not edit.\n\
@@ -117,6 +118,7 @@ fn quadlet_golden() -> Result<(), RenderError> {
          UserNS=auto:size=65536\nEnvironment=PORT=20001\nEnvironmentFile=/run/blok-agent/env/ins_9f2.env\n\
          Label=blok.instance=ins_9f2\nLabel=blok.app=app_shop\nLabel=blok.release=rel_12\n\
          PodmanArgs=--cpus=0.5 --memory=512m --image-volume=tmpfs\n\
+         PodmanArgs=--log-driver=k8s-file --log-opt=max-size=20mb --log-opt=path=/var/lib/blok-agent/logs/live/app_shop/ins_9f2.log\n\
          ReadOnly=true\nTmpfs=/tmp\nDropCapability=ALL\nNoNewPrivileges=true\n\n\
          [Service]\nRestart=always\nRestartSec=2\nTimeoutStopSec=40\n\n\
          [Install]\nWantedBy=multi-user.target\n"
@@ -128,18 +130,19 @@ fn quadlet_golden() -> Result<(), RenderError> {
 fn quadlet_refuses_bad_values() {
     let mut bad = instance();
     bad.image = "x\nExec=reboot".into();
-    assert!(quadlet(&bad, "10.90.0.1", "/e", None).is_err());
+    assert!(quadlet(&bad, "10.90.0.1", "/e", "/l/a.log", None).is_err());
     let mut bad = instance();
     bad.cpu = f64::NAN;
-    assert!(quadlet(&bad, "10.90.0.1", "/e", None).is_err());
+    assert!(quadlet(&bad, "10.90.0.1", "/e", "/l/a.log", None).is_err());
     let mut bad = instance();
     bad.mem_mb = 0;
-    assert!(quadlet(&bad, "10.90.0.1", "/e", None).is_err());
+    assert!(quadlet(&bad, "10.90.0.1", "/e", "/l/a.log", None).is_err());
     let mut bad = instance();
     bad.id = "../x".into();
-    assert!(quadlet(&bad, "10.90.0.1", "/e", None).is_err());
-    assert!(quadlet(&instance(), "10.90.0.1", "/e/%h", None).is_err());
-    assert!(quadlet(&instance(), "0.0.0.0:80\nExec=x", "/e", None).is_err());
+    assert!(quadlet(&bad, "10.90.0.1", "/e", "/l/a.log", None).is_err());
+    assert!(quadlet(&instance(), "10.90.0.1", "/e/%h", "/l/a.log", None).is_err());
+    assert!(quadlet(&instance(), "10.90.0.1", "/e", "/l/a.log --x", None).is_err());
+    assert!(quadlet(&instance(), "0.0.0.0:80\nExec=x", "/e", "/l/a.log", None).is_err());
 }
 
 #[test]
@@ -340,17 +343,14 @@ fn job_subnets_are_apart_from_the_instances() {
 fn a_sleeper_has_its_own_runtime_and_no_port() -> Result<(), RenderError> {
     let sleeper = Sleeper {
         runtime: "/var/lib/blok-agent/frozen/ins_9f2/runsc",
-        log: "/var/lib/blok-agent/frozen/ins_9f2/app.log",
     };
-    let unit = quadlet(&instance(), "10.90.0.1", "/e", Some(&sleeper))?;
+    let unit = quadlet(&instance(), "10.90.0.1", "/e", "/l/a.log", Some(&sleeper))?;
     assert!(!unit.contains("PublishPort"), "{unit}");
     assert!(
         unit.contains("PodmanArgs=--runtime=/var/lib/blok-agent/frozen/ins_9f2/runsc --mac-address=02:62:6c:6b:4e:21\n"),
         "{unit}"
     );
-    assert!(
-        unit.contains("--log-opt=path=/var/lib/blok-agent/frozen/ins_9f2/app.log\nReadOnly=true\n")
-    );
+    assert!(unit.contains("--log-opt=path=/l/a.log\nReadOnly=true\n"));
     assert!(unit.contains("Restart=on-failure\n"));
     assert_eq!(app_address(20001), "10.91.56.134");
     assert_eq!(app_subnet(20001), "10.91.56.132/30");

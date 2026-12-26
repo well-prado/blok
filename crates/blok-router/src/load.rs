@@ -1,12 +1,15 @@
 //! The load on each upstream: requests sent to it since the proxy started and those in flight now.
-//! `blokctl edge` reports it (`GET /load`), and a host's agent turns the totals into a rate.
+//! And each host's answers: how many, how many were 5xx and how long they took. `blokctl edge` reports
+//! both (`GET /load`), and a host's agent turns the totals into rates and windows.
 
 use std::collections::{HashMap, HashSet};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::task::{Context, Poll};
+use std::time::Duration;
 
+use http::StatusCode;
 use http::uri::Authority;
 use hyper::body::{Body, Frame, SizeHint};
 
@@ -24,6 +27,36 @@ pub struct UpstreamLoad {
     pub inflight: u64,
 }
 
+/// What the proxy answered for one host of the table, its own refusals (no instance runs, none took
+/// the connection) included. The totals start at 0 with the proxy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostTraffic {
+    pub host: String,
+    pub requests: u64,
+    /// Those answered 5xx.
+    pub errors: u64,
+    /// Milliseconds from each request to the head of its answer, added up.
+    pub time_ms: u64,
+}
+
+#[derive(Debug, Default)]
+struct Answers {
+    requests: AtomicU64,
+    errors: AtomicU64,
+    time_ms: AtomicU64,
+}
+
+impl Answers {
+    fn add(&self, status: StatusCode, took: Duration) {
+        let ms = u64::try_from(took.as_millis()).unwrap_or(u64::MAX);
+        self.requests.fetch_add(1, Ordering::Relaxed);
+        self.time_ms.fetch_add(ms, Ordering::Relaxed);
+        if status.is_server_error() {
+            self.errors.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct Counters {
     requests: AtomicU64,
@@ -34,6 +67,8 @@ struct Counters {
 #[derive(Debug, Default)]
 pub(crate) struct Load {
     upstreams: RwLock<HashMap<Authority, Arc<Counters>>>,
+    /// By normalized hostname; only those the table routes.
+    hosts: RwLock<HashMap<String, Answers>>,
 }
 
 impl Load {
@@ -54,7 +89,20 @@ impl Load {
         })
     }
 
-    /// Forgets the upstreams no route of `table` names, once nothing is in flight on them.
+    /// Counts one answer of `host`, a name of the table.
+    pub(crate) fn answered(&self, host: &str, status: StatusCode, took: Duration) {
+        if let Some(known) = self
+            .hosts
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(host)
+        {
+            known.add(status, took);
+        }
+    }
+
+    /// Forgets the upstreams no route of `table` names, once nothing is in flight on them, and the
+    /// hosts it does not list.
     pub(crate) fn keep_routed(&self, table: &RouteTable) {
         let routed: HashSet<&Authority> = table
             .routes()
@@ -65,6 +113,14 @@ impl Load {
             .write()
             .unwrap_or_else(PoisonError::into_inner)
             .retain(|addr, c| routed.contains(addr) || c.inflight.load(Ordering::Relaxed) > 0);
+        let listed: HashSet<&str> = table.hosts().collect();
+        let mut hosts = self.hosts.write().unwrap_or_else(PoisonError::into_inner);
+        hosts.retain(|host, _| listed.contains(host.as_str()));
+        for host in listed {
+            if !hosts.contains_key(host) {
+                hosts.insert(host.to_owned(), Answers::default());
+            }
+        }
     }
 
     /// Every upstream that got a request, by address.
@@ -82,6 +138,23 @@ impl Load {
             })
             .collect();
         all.sort_by(|a, b| a.address.cmp(&b.address));
+        all
+    }
+
+    /// Every host that was asked for, by name.
+    pub(crate) fn traffic(&self) -> Vec<HostTraffic> {
+        let hosts = self.hosts.read().unwrap_or_else(PoisonError::into_inner);
+        let mut all: Vec<HostTraffic> = hosts
+            .iter()
+            .map(|(host, a)| HostTraffic {
+                host: host.clone(),
+                requests: a.requests.load(Ordering::Relaxed),
+                errors: a.errors.load(Ordering::Relaxed),
+                time_ms: a.time_ms.load(Ordering::Relaxed),
+            })
+            .filter(|t| t.requests > 0)
+            .collect();
+        all.sort_by(|a, b| a.host.cmp(&b.host));
         all
     }
 }

@@ -199,15 +199,20 @@ stream until it ends, a WebSocket until it closes). An upstream is listed after 
 Two readings give the requests per second:
 
 ```json
-{ "upstreams": [{ "address": "127.0.0.1:8081", "requests": 41230, "inflight": 3 }] }
+{ "upstreams": [{ "address": "127.0.0.1:8081", "requests": 41230, "inflight": 3 }],
+  "hosts": [{ "host": "shop.example.com", "requests": 41230, "errors": 12, "timeMs": 1855350 }] }
 ```
+
+`hosts` counts what each host was answered: `errors` are the 5xx answers, those of the edge itself included
+(no instance runs, or none took the connection), and `timeMs` adds up the time until each answer began.
 
 On a BLOK Cloud host, `blokctl agent run --edge file` writes this edge's `edge.json`, waits until the
 edge serves it (`POST /reload`) before it stops an old instance, and sends each instance's `rps` and
-`inflight` from `/load` to the control plane. `--edge-user blok-edge` gives the file and the
+`inflight` from `/load` to the control plane, with each app's requests, errors and time per minute, which its
+alerts read. `--edge-user blok-edge` gives the file and the
 certificates to the user the edge runs as, `--edge-file` and `--edge-socket` say where they are; the
 bootstrap of a host sets all of them. With `--edge caddy`, the default for a host installed before,
-`rps` is 0: Caddy keeps no count of requests per upstream.
+`rps` is 0 and there are no counts per minute: Caddy keeps neither.
 
 ### Gates: holding requests for an app that sleeps
 

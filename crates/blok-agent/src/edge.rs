@@ -26,6 +26,16 @@ pub struct UpstreamLoad {
     pub rps: f64,
 }
 
+/// What the edge answered for one host since it started.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostTraffic {
+    pub host: String,
+    pub requests: u64,
+    pub errors: u64,
+    pub time_ms: u64,
+}
+
 /// An address of the edge's own in front of an instance that may sleep: requests for `listen` go to
 /// `instance` while the gate is open and wait at it while it is shut.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -69,6 +79,10 @@ pub trait Edge: Send + Sync {
     }
     /// Requests in flight (and per second, when the edge counts them) per upstream.
     async fn upstream_load(&self) -> HashMap<String, UpstreamLoad>;
+    /// What each host was answered since the edge started; `None` when it does not say.
+    async fn host_traffic(&self) -> Option<Vec<HostTraffic>> {
+        None
+    }
     /// Whether the edge still serves what [`Self::apply`] gave it. `false` (it restarted and came
     /// back empty) makes the reconciler apply it again.
     async fn holds_config(&self) -> bool {
@@ -233,6 +247,13 @@ pub struct FileEdge {
 const EDGE_START: Duration = Duration::from_secs(3);
 
 impl FileEdge {
+    /// What its admin socket counts; `None` while it does not answer.
+    async fn load(&self) -> Option<EdgeLoad> {
+        let asked = self.http.get("http://localhost/load").send().await;
+        let resp = asked.and_then(reqwest::Response::error_for_status).ok()?;
+        resp.json().await.ok()
+    }
+
     /// An edge that reads `path`, with its admin socket beside it (`edge.json` → `edge.sock`).
     pub fn new(path: impl Into<PathBuf>) -> Result<Self> {
         let path = path.into();
@@ -474,6 +495,8 @@ impl Gates for SocketGates {
 #[derive(Debug, Deserialize)]
 struct EdgeLoad {
     upstreams: Vec<EdgeUpstream>,
+    /// Absent from an edge that is not restarted since an older `blokctl`.
+    hosts: Option<Vec<HostTraffic>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -576,13 +599,13 @@ impl Edge for FileEdge {
             .clone()
     }
 
+    async fn host_traffic(&self) -> Option<Vec<HostTraffic>> {
+        self.load().await?.hosts
+    }
+
     /// Empty while the edge does not answer; the next reading then covers the whole gap.
     async fn upstream_load(&self) -> HashMap<String, UpstreamLoad> {
-        let asked = self.http.get("http://localhost/load").send().await;
-        let Ok(resp) = asked.and_then(reqwest::Response::error_for_status) else {
-            return HashMap::new();
-        };
-        let Ok(load) = resp.json::<EdgeLoad>().await else {
+        let Some(load) = self.load().await else {
             return HashMap::new();
         };
         self.rate

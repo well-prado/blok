@@ -482,6 +482,10 @@ async fn check_rps(
     let rps = load[&one.to_string()].rps;
     assert!((rps / expected - 1.0).abs() < 0.1, "{rps}, not {expected}");
     assert!(load[&two.to_string()].rps < 0.001, "none since then");
+    let traffic = agent.host_traffic().await.ok_or("no traffic")?;
+    let plain = traffic.iter().find(|t| t.host == "plain.test");
+    let plain = plain.ok_or("no plain.test")?;
+    assert!(plain.requests >= 60 && plain.errors == 0, "{plain:?}");
     Ok(())
 }
 

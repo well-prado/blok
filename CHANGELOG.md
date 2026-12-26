@@ -11,6 +11,14 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **A BLOK Cloud host keeps its apps' log lines for 7 days (CLOUD-491).** `blokctl agent run` stores what each instance writes on the host, with
+  up to a tenth of its disk and never over 10 GB, so a line is found after a deploy, a restart or a sleep. An instance that runs already keeps its
+  output where it was until its app's next deploy.
+- **The edge counts what it answered for each host (CLOUD-491).** `GET /load` has `hosts` with the requests, the 5xx answers and the time taken,
+  and the agent sends them to the control plane by app and minute, for its alerts. Not with `--edge caddy`.
+
 ## [3.0.0-beta.40] — 2026-12-26
 
 Every handler language writes logs and metrics that carry their run, a misspelled key in a workflow is refused, and replicas on Neon hear each other.

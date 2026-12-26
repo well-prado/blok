@@ -16,10 +16,11 @@ use super::gvisor::{Home, RUNSC};
 use super::{Frozen, ImageStream, JobRun, Runtime, Stats};
 use crate::control::LogLine;
 use blok_cloud_core::render::{
-    JOB_DISK_BYTES, JOB_SLOTS, Sleeper, app_address, app_network, app_subnet, job_args, job_subnet,
-    quadlet,
+    JOB_DISK_BYTES, JOB_SLOTS, LOG_ARGS, Sleeper, app_address, app_network, app_subnet, job_args,
+    job_subnet, quadlet,
 };
 
+use crate::history::{live_dir, live_file, live_files};
 use crate::peer::PeerImages;
 use crate::render::{render_err, shell_line, unit_name};
 use crate::{AgentError, Result, check_id, note};
@@ -31,6 +32,8 @@ pub struct PodmanRuntime {
     peers: Option<PeerImages>,
     /// Where the images of sleeping instances go.
     frozen: PathBuf,
+    /// Where the instances' output goes, a folder per app.
+    live: PathBuf,
 }
 
 impl Default for PodmanRuntime {
@@ -45,6 +48,7 @@ impl PodmanRuntime {
             unit_dir: unit_dir.into(),
             peers: None,
             frozen: PathBuf::from("/var/lib/blok-agent/frozen"),
+            live: live_dir(Path::new("/var/lib/blok-agent/logs")),
         }
     }
 
@@ -55,19 +59,32 @@ impl PodmanRuntime {
         self
     }
 
+    /// Has the instances write their output under `live` ([`crate::history`]).
+    #[must_use]
+    pub fn with_live(mut self, live: PathBuf) -> Self {
+        self.live = live;
+        self
+    }
+
+    /// The instance's live file, if it has one: an app's folder holds it.
+    fn live_of(&self, instance: &str) -> Option<PathBuf> {
+        let mut files = live_files(&self.live).ok()?.into_iter();
+        files.find_map(|(_, id, path)| (id == instance).then_some(path))
+    }
+
     fn home(&self, instance: &str) -> Home {
         Home::new(&self.frozen, instance)
     }
 
     /// The unit of `spec`, whose image Podman has.
     fn unit(&self, spec: &InstanceSpec, bind: &str, env: &str) -> Result<String> {
-        let home = self.home(&spec.id);
-        let (runtime, log) = (home.runtime(), home.log());
+        let runtime = self.home(&spec.id).runtime();
         let sleeper = Sleeper {
             runtime: &runtime.to_string_lossy(),
-            log: &log.to_string_lossy(),
         };
-        quadlet(spec, bind, env, spec.sleep.map(|_| &sleeper)).map_err(render_err)
+        let log = live_file(&self.live, &spec.app, &spec.id);
+        let sleeper = spec.sleep.map(|_| &sleeper);
+        quadlet(spec, bind, env, &log.to_string_lossy(), sleeper).map_err(render_err)
     }
 
     /// Asks the mesh's other hosts for an image this one lacks, before a registry.
@@ -392,6 +409,17 @@ fn parse_stats_line(line: &str) -> Option<(String, Stats)> {
     ))
 }
 
+/// Whether two units run the same container, wherever its output goes.
+fn same_run(a: &str, b: &str) -> bool {
+    let run = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter(|l| !l.starts_with(LOG_ARGS))
+            .map(str::to_owned)
+            .collect()
+    };
+    run(a) == run(b)
+}
+
 /// A `podman logs --timestamps` line → (at, text).
 fn split_timestamp(line: &str) -> (String, String) {
     match line.split_once(' ') {
@@ -404,6 +432,7 @@ fn split_timestamp(line: &str) -> (String, String) {
 impl Runtime for PodmanRuntime {
     async fn start(&self, spec: &InstanceSpec, bind: &str, env_file: Option<&Path>) -> Result<()> {
         check_id("instance", &spec.id)?;
+        check_id("app", &spec.app)?;
         let env = env_file
             .map(|p| p.to_string_lossy().into_owned())
             .ok_or_else(|| AgentError::Invalid("a Podman instance needs its env file".into()))?;
@@ -413,14 +442,16 @@ impl Runtime for PodmanRuntime {
         };
         let unit = self.unit(spec, bind, &env)?;
         let path = self.unit_file(&spec.id);
-        // The same unit, active: nothing to do (an agent restart must not restart instances).
-        if std::fs::read_to_string(&path).is_ok_and(|old| old == unit)
+        // The same unit, active: nothing to do (an agent restart must not restart instances). One that an
+        // older agent started keeps its output where it was until its app's next deploy.
+        if std::fs::read_to_string(&path).is_ok_and(|old| same_run(&old, &unit))
             && self.is_running(&spec.id).await?
         {
             return Ok(());
         }
         ensure_id_ranges()?;
         create_network(spec.port).await?;
+        crate::fsutil::private_dir(&self.live.join(&spec.app))?;
         if spec.sleep.is_some() {
             self.home(&spec.id).prepare()?;
         }
@@ -520,7 +551,7 @@ impl Runtime for PodmanRuntime {
     async fn logs(&self, instance: &str, tail: u32) -> Result<Vec<LogLine>> {
         check_id("instance", instance)?;
         if self.may_sleep(instance).await {
-            return self.home(instance).logs(tail);
+            return self.home(instance).logs(self.live_of(instance), tail);
         }
         let name = format!("blok-{instance}");
         let tail = tail.to_string();
@@ -823,6 +854,14 @@ mod tests {
         assert_eq!(parse_job_state("exited|0|0001-01-01"), Some(JobRun::Lost));
         assert_eq!(parse_job_state("created|0|0001-01-01"), Some(JobRun::Lost));
         assert_eq!(parse_job_state(""), None);
+    }
+
+    #[test]
+    fn a_unit_that_only_logs_elsewhere_is_not_restarted() {
+        let unit = |log: &str, cpu: &str| format!("[Container]\n{log}PodmanArgs=--cpus={cpu}\n");
+        let new = unit(&format!("{LOG_ARGS} --log-opt=path=/l/a.log\n"), "1");
+        assert!(same_run(&unit("", "1"), &new));
+        assert!(!same_run(&unit("", "2"), &new));
     }
 
     #[test]

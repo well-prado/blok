@@ -42,8 +42,8 @@ impl Home {
         self.dir.join("runsc")
     }
 
-    /// The instance's output, kept across its containers.
-    pub fn log(&self) -> PathBuf {
+    /// Where an agent before 3.0.0-beta.40 had the instance's output go.
+    fn old_log(&self) -> PathBuf {
         self.dir.join("app.log")
     }
 
@@ -121,9 +121,10 @@ impl Home {
         Ok(())
     }
 
-    /// The last `tail` lines of the instance's output (`k8s-file`: `<time> <stream> <F|P> <text>`).
-    pub fn logs(&self, tail: u32) -> Result<Vec<LogLine>> {
-        let text = std::fs::read(self.log())?;
+    /// The last `tail` lines of the instance's output, kept across its containers in `file`
+    /// (`k8s-file`: `<time> <stream> <F|P> <text>`).
+    pub fn logs(&self, file: Option<PathBuf>, tail: u32) -> Result<Vec<LogLine>> {
+        let text = std::fs::read(file.unwrap_or_else(|| self.old_log()))?;
         let text = String::from_utf8_lossy(&text);
         let lines: Vec<&str> = text.lines().collect();
         let skip = lines
@@ -165,8 +166,11 @@ mod tests {
         assert!(home.frozen().is_none());
         home.prepare()?;
         assert!(!home.image().exists(), "a cold start leaves no image");
-        std::fs::write(home.log(), "2026-12-23T02:00:00Z stdout F hello world\n")?;
-        assert_eq!(home.logs(5)?[0].text, "hello world");
+        std::fs::write(
+            home.old_log(),
+            "2026-12-23T02:00:00Z stdout F hello world\n",
+        )?;
+        assert_eq!(home.logs(None, 5)?[0].text, "hello world");
         home.remove()?;
         std::fs::remove_dir_all(&root)?;
         Ok(())

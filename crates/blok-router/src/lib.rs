@@ -74,7 +74,7 @@ mod tls;
 pub use error::{CertError, RouterError};
 pub use gate::{Gate, GateStatus, HOLD_FOR, serve_gate};
 pub use listener::bind_reuseport;
-pub use load::UpstreamLoad;
+pub use load::{HostTraffic, UpstreamLoad};
 pub use proxy::{BoxError, Proxy, ProxyBody, ProxyConfig};
 pub use server::{
     IDLE_GRACE, serve, serve_draining, serve_redirect, serve_redirect_draining, serve_tls,

@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 blok-cloud-core.workspace = true
+blok-logs.workspace = true
 async-trait.workspace = true
 axum.workspace = true
 base64.workspace = true
