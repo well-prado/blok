@@ -30,6 +30,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **A revoked token closes the connections it holds open (BLOK-470).** After `jwt/revoke@1` (a sign-out, a new password) an open page went on
+  receiving its channels. Its WebSocket now closes with code 1008 `session_revoked` and its SSE stream ends, on every replica; a `live` route
+  sends nothing more, and a request with `frames` is cut at its next message.
 - **A replica that is being removed no longer loses requests (BLOK-464).** `serve` closed its port at the instant of `SIGTERM`, while the
   load balancer goes on sending it requests for some seconds. In Kubernetes and Azure Container Apps the port now stays open for 5 s more,
   with `/ready` at 503 and no new job, cron or run taken; then it closes and the requests in flight end as before. `BLOK_STOP_DELAY_SECONDS`

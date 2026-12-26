@@ -142,7 +142,8 @@ Socket.IO connects to an [endpoint of its own](socketio.md).
 ## Pitfalls
 
 - **The rule runs when a caller joins, not on every event.** Someone who loses access keeps the
-  connection they have open until it closes, so do not send through the channel what they must stop
+  connection they have open until it closes, unless their token is
+  [revoked](auth.md#revoke-a-token-before-it-expires), which closes it. So do not send through the channel what they must stop
   seeing at once: send "something changed" and let the page read it through a route that checks.
 - **A rule that fails lets nobody in.** A database that does not answer gives 503
   `authorization_unavailable`; a refusal gives 403 `forbidden_channel`. On an open WebSocket, publishing

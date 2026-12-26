@@ -268,7 +268,10 @@ session), run `jwt/revoke@1` in the workflow that deletes it:
 
 `jwtId` is the `jwtId` you gave `jwt/sign@1`. For a token issued without one, pass the token itself as
 `token`. From then on every route with `auth` answers it with 401, on every replica, as do MCP tools,
-Studio and new realtime connections; one already open stays open. The server looks tokens up only
+Studio and new realtime connections. What the token already holds open ends too: a WebSocket closes with code 1008 and
+the reason `session_revoked` and an SSE stream ends, at once on every replica (within a minute if a replica misses the
+notice); a [live route](live-routes.md) sends nothing more, and a [two-way request](two-way-requests.md) is cut at its
+next message. A [Socket.IO](socketio.md) session is the app's own: it ends at the `expiresAt` its `connect` node gave. The server looks tokens up only
 while a workflow of the app uses `jwt/revoke@1`: removing the last one makes revoked tokens work
 again until they expire. When the database cannot be read, a signed-in request gets 503
 `auth_unavailable`. Pass only an id or token your app stored or verified, since the node does not
