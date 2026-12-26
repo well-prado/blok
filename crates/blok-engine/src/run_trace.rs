@@ -12,6 +12,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use blok_domain::{BlokError, Span};
 
 use crate::ports::{Clock, Logger, SpanSink, TraceRun, TraceSpan, TraceStore};
+use crate::telling::Measure;
 
 type Collector = Arc<Mutex<Vec<(Span, u64)>>>;
 
@@ -47,6 +48,10 @@ impl SpanSink for RunTraceSink {
             }
         });
         self.inner.record(span);
+    }
+
+    fn measure(&self, measure: Measure) -> Option<String> {
+        self.inner.measure(measure)
     }
 }
 

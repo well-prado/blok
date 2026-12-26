@@ -57,6 +57,9 @@ echo "==> [6/8] Building and running persistent polyglot workers (Ruby, PHP, Eli
 CARGO_NET_OFFLINE="$([[ -n "$OFFLINE_FLAG" ]] && echo true || echo false)" \
 BLOK_POLYGLOT_E2E=1 cargo test $OFFLINE_FLAG -p blok-triggers --test polyglot_e2e -- --nocapture --test-threads=2 2>&1 \
   | { grep -E "^(test |skip |test result|thread .* panicked)" || true; }
+# ctx.log and ctx.metrics in each language (ADR 0072).
+BLOK_POLYGLOT_E2E=1 cargo test $OFFLINE_FLAG -p blok-triggers --test polyglot_says -- --nocapture --test-threads=2 2>&1 \
+  | { grep -E "^(test |skip |test result|thread .* panicked)" || true; }
 # Types from the contract (BLOK-91): typed handlers build and run, a wrong field fails the build.
 BLOK_POLYGLOT_E2E=1 cargo test $OFFLINE_FLAG -p blok-triggers --test polyglot_types -- --nocapture --test-threads=2 2>&1 \
   | { grep -E "^(test |skip |test result|thread .* panicked)" || true; }

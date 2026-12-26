@@ -28,6 +28,8 @@ pub struct StepCall {
     pub input: Value,
     pub options: CallOptions,
     pub log: Arc<dyn Logger>,
+    /// Where the metrics the node measures itself go.
+    pub metrics: Arc<dyn SpanSink>,
     pub connections: ResolvedConnections,
     /// Set by `SqlCapabilityLayer` for nodes that declare `effects: ["db"]`.
     pub sql: Option<Arc<dyn SqlGateway>>,
@@ -44,6 +46,7 @@ impl StepCall {
             input: self.input.clone(),
             options: self.options.clone(),
             log: Arc::clone(&self.log),
+            metrics: Arc::clone(&self.metrics),
             connections: self.connections.clone(),
             sql: self.sql.clone(),
             kv: self.kv.clone(),
@@ -110,6 +113,8 @@ impl<'a> Next<'a> {
                 Some(prefix) => format!("{prefix}:{key}"),
                 None => key,
             });
+        ctx.metrics = call.metrics;
+        ctx.workflow_id = call.options.plan.as_ref().map(|p| p.root().to_owned());
         ctx.run_id = call.options.run_id;
         ctx.attempt = call.options.attempt.max(1);
         ctx.step_starts = call.options.step_starts.max(1);

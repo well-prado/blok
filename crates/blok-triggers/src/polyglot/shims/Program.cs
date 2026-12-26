@@ -132,6 +132,14 @@ internal static class BlokWorker
         }
     }
 
+    /// What `Blok.Log` and `Blok.Metrics` write (ADR 0072): a frame no reply answers, with the id of
+    /// this thread's request.
+    internal static void Tell(JsonObject line)
+    {
+        if (Request.Value?.Id is { } id) line["id"] = id;
+        WriteLine(line.ToJsonString());
+    }
+
     private static Dictionary<string, MethodInfo> Load()
     {
         var handlers = new Dictionary<string, MethodInfo>();
@@ -279,6 +287,54 @@ public static class Blok
     /// `Blok.Sql("SELECT ... $1", v)` returns `{"rows", "rowsAffected"}`.
     public static JsonNode Sql(string sql, params object?[] args) =>
         Call(new JsonArray(new JsonObject { ["sql"] = sql, ["params"] = JsonSerializer.SerializeToNode(args ?? Array.Empty<object?>()) }))[0]!;
+
+    /// `Blok.Log.Info("charged", new { cents = 990 })`: a line of the log, with the run, the step and the
+    /// trace filled by the host (ADR 0072).
+    public static class Log
+    {
+        public static void Debug(string message, object? fields = null) => Say("debug", message, fields);
+        public static void Info(string message, object? fields = null) => Say("info", message, fields);
+        public static void Warn(string message, object? fields = null) => Say("warn", message, fields);
+        public static void Error(string message, object? fields = null) => Say("error", message, fields);
+
+        private static void Say(string level, string message, object? fields) => BlokWorker.Tell(new JsonObject
+        {
+            ["call"] = "log",
+            ["level"] = level,
+            ["message"] = message,
+            ["fields"] = FieldsOf(fields),
+        });
+    }
+
+    /// `Blok.Metrics.Count("orders_paid", 1, new { plan = "pro" })`: the app's own metrics, summed on the
+    /// host (ADR 0072). A time is in milliseconds.
+    public static class Metrics
+    {
+        public static void Count(string name, double value = 1, object? labels = null) => Give("count", name, value, labels);
+        public static void Gauge(string name, double value, object? labels = null) => Give("gauge", name, value, labels);
+        public static void Time(string name, double value, object? labels = null) => Give("time", name, value, labels);
+
+        private static void Give(string kind, string name, double value, object? labels) => BlokWorker.Tell(new JsonObject
+        {
+            ["call"] = "metric",
+            ["kind"] = kind,
+            ["name"] = name,
+            ["value"] = double.IsFinite(value) ? value : null,
+            ["labels"] = FieldsOf(labels),
+        });
+    }
+
+    private static JsonNode? FieldsOf(object? fields)
+    {
+        try
+        {
+            return fields == null ? null : JsonSerializer.SerializeToNode(fields);
+        }
+        catch (Exception e)
+        {
+            return new JsonObject { ["fields"] = "not JSON-encodable: " + e.Message };
+        }
+    }
 
     /// Runs `[{"sql": ..., "params": [...]}, ...]` in one transaction and returns one result each.
     public static JsonArray Sql(JsonArray statements) => Call(statements);

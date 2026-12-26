@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::context::NodeContext;
+use crate::telling::{Measure, NodeLine};
 
 /// Core execution port implemented by every leaf node (Native Rust, N-API JS, `PyO3` Python, WASI, or gRPC).
 #[async_trait]
@@ -1351,6 +1352,12 @@ pub trait HttpClient: Send + Sync {
 /// Segregated Port: telemetry span collector.
 pub trait SpanSink: Send + Sync {
     fn record(&self, span: Span);
+
+    /// Takes a value a node measured itself (`ctx.metrics`). `Some`: why it was left out, the
+    /// first time that happens to its name. A sink that keeps no metrics takes it in silence.
+    fn measure(&self, _measure: Measure) -> Option<String> {
+        None
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -1364,6 +1371,12 @@ impl SpanSink for NoopSpanSink {
 pub trait Logger: Send + Sync {
     fn info(&self, message: &str);
     fn error(&self, message: &str);
+
+    /// Writes a node's line with the run it comes from, or gives it back when this logger has no
+    /// place for one.
+    fn line(&self, line: NodeLine) -> Option<NodeLine> {
+        Some(line)
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy)]

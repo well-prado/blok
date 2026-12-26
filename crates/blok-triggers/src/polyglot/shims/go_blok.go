@@ -114,6 +114,62 @@ func number(v any) int {
 	return 0
 }
 
+// Fields are the fields of a log line, or the labels of a metric.
+type Fields = map[string]any
+
+func tell(ctx map[string]any, line map[string]any) {
+	if say, ok := ctx["tell"].(func(map[string]any)); ok {
+		say(line)
+	}
+}
+
+func fieldsOf(fields []Fields) Fields {
+	all := Fields{}
+	for _, some := range fields {
+		for name, value := range some {
+			if err, ok := value.(error); ok {
+				value = err.Error()
+			}
+			all[name] = value
+		}
+	}
+	return all
+}
+
+// Logger writes lines of the log, with the run, the step and the trace filled by the host (ADR 0072).
+type Logger struct{ ctx map[string]any }
+
+// Log is the log of this request: blok.Log(ctx).Info("charged", blok.Fields{"cents": 990}).
+func Log(ctx map[string]any) Logger { return Logger{ctx} }
+
+func (l Logger) say(level, message string, fields []Fields) {
+	tell(l.ctx, map[string]any{"call": "log", "level": level, "message": message, "fields": fieldsOf(fields)})
+}
+
+func (l Logger) Debug(message string, fields ...Fields) { l.say("debug", message, fields) }
+func (l Logger) Info(message string, fields ...Fields)  { l.say("info", message, fields) }
+func (l Logger) Warn(message string, fields ...Fields)  { l.say("warn", message, fields) }
+func (l Logger) Error(message string, fields ...Fields) { l.say("error", message, fields) }
+
+// Meter gives the app's own metrics, summed on the host (ADR 0072).
+type Meter struct{ ctx map[string]any }
+
+// Metrics is the metrics of this request: blok.Metrics(ctx).Count("orders_paid", 1, blok.Fields{"plan": "pro"}).
+func Metrics(ctx map[string]any) Meter { return Meter{ctx} }
+
+func (m Meter) give(kind, name string, value float64, labels []Fields) {
+	tell(m.ctx, map[string]any{"call": "metric", "kind": kind, "name": name, "value": value, "labels": fieldsOf(labels)})
+}
+
+// Count adds value to a counter.
+func (m Meter) Count(name string, value float64, labels ...Fields) { m.give("count", name, value, labels) }
+
+// Gauge sets the value a gauge has now.
+func (m Meter) Gauge(name string, value float64, labels ...Fields) { m.give("gauge", name, value, labels) }
+
+// Time puts a time, in milliseconds, in a histogram.
+func (m Meter) Time(name string, value float64, labels ...Fields) { m.give("time", name, value, labels) }
+
 // Result is one statement's answer.
 type Result struct {
 	Rows         []map[string]any

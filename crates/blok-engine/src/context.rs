@@ -7,7 +7,7 @@ use blok_domain::{BlokError, JsonSchema, NodeContract, Principal};
 
 use crate::kv::KvStore;
 use crate::plan::RunPlan;
-use crate::ports::{Fence, Logger, SqlGateway};
+use crate::ports::{Fence, Logger, NoopSpanSink, SpanSink, SqlGateway};
 use crate::streams_source::SourceFeed;
 use crate::tx::{OneCommit, TxBlock};
 
@@ -20,6 +20,8 @@ pub struct NodeContext {
     pub log: Arc<dyn Logger>,
     pub connections: ResolvedConnections,
     pub run_id: Option<String>,
+    /// The workflow of the run (not of a sub-workflow the step is in). None outside a run.
+    pub workflow_id: Option<String>,
     /// The calling step's key in the run's journal: the same on every replay of that step.
     pub step_key: Option<String>,
     /// The attempt running this step, from 1: it grows on each in-process retry (`retries`) and
@@ -49,6 +51,8 @@ pub struct NodeContext {
     /// The instant the handler takes as now (unix ms), when a test bench fixes the clock
     /// (`"now"` in a `<name>.test.json`); None reads the host clock. Handlers see it as `ctx.now`.
     pub now_ms: Option<u64>,
+    /// Takes the metrics the node measures itself (`ctx.metrics`, ADR 0072).
+    pub metrics: Arc<dyn SpanSink>,
 }
 
 impl std::fmt::Debug for NodeContext {
@@ -72,6 +76,7 @@ impl NodeContext {
             log,
             connections: BTreeMap::new(),
             run_id: None,
+            workflow_id: None,
             step_key: None,
             attempt: 1,
             step_starts: 1,
@@ -81,6 +86,7 @@ impl NodeContext {
             write: None,
             traceparent: None,
             now_ms: None,
+            metrics: Arc::new(NoopSpanSink),
         }
     }
 

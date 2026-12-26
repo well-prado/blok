@@ -55,6 +55,40 @@ class Ctx {
         now = (ctx['now'] as num?)?.toInt() ?? 0;
 }
 
+void _tell(Map<String, dynamic> ctx, Map<String, Object?> line) {
+  final tell = ctx['tell'];
+  if (tell is Function) tell(line);
+}
+
+/// The log of a request, with the run, the step and the trace filled by the host (ADR 0072):
+/// `Log(ctx).info('charged', {'cents': 990})`.
+class Log {
+  final Map<String, dynamic> _ctx;
+  Log(this._ctx);
+
+  void debug(String message, [Map<String, Object?>? fields]) => _say('debug', message, fields);
+  void info(String message, [Map<String, Object?>? fields]) => _say('info', message, fields);
+  void warn(String message, [Map<String, Object?>? fields]) => _say('warn', message, fields);
+  void error(String message, [Map<String, Object?>? fields]) => _say('error', message, fields);
+
+  void _say(String level, String message, Map<String, Object?>? fields) =>
+      _tell(_ctx, {'call': 'log', 'level': level, 'message': message, 'fields': fields});
+}
+
+/// The app's own metrics, summed on the host (ADR 0072):
+/// `Metrics(ctx).count('orders_paid', 1, {'plan': 'pro'})`. A time is in milliseconds.
+class Metrics {
+  final Map<String, dynamic> _ctx;
+  Metrics(this._ctx);
+
+  void count(String name, [num value = 1, Map<String, Object?>? labels]) => _give('count', name, value, labels);
+  void gauge(String name, num value, [Map<String, Object?>? labels]) => _give('gauge', name, value, labels);
+  void time(String name, num value, [Map<String, Object?>? labels]) => _give('time', name, value, labels);
+
+  void _give(String kind, String name, num value, Map<String, Object?>? labels) => _tell(_ctx,
+      {'call': 'metric', 'kind': kind, 'name': name, 'value': value.isFinite ? value : null, 'labels': labels});
+}
+
 /// One statement's answer.
 class SqlResult {
   final List<Map<String, dynamic>> rows;

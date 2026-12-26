@@ -14,6 +14,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, ChildStdout};
 
 use super::output::forward_user_output;
+use super::telling::is_telling;
 
 /// The longest line either side writes: a request over it is refused with `input_too_large`, a
 /// frame over it is skipped and fails its request with `output_too_large` (ADR 0019).
@@ -172,6 +173,16 @@ pub(super) struct WorkerResponse {
     /// A `write` call's piece of the answer (ADR 0071).
     #[serde(default)]
     pub chunk: Value,
+    /// A `log` call's line (ADR 0072), its text in `message`. Any JSON where a handler chooses the
+    /// value, so an odd one never breaks the frame.
+    pub level: Option<Value>,
+    pub fields: Option<Value>,
+    #[serde(default)]
+    pub printed: bool,
+    /// A `metric` call's (ADR 0072), its number in `value`.
+    pub kind: Option<Value>,
+    pub name: Option<Value>,
+    pub labels: Option<Value>,
     /// In the probe's answer: `"calls"` when the worker takes more requests only at their calls.
     pub yields: Option<String>,
 }
@@ -278,6 +289,8 @@ pub(super) struct Oversized {
     pub id: Option<u64>,
     /// A call (`"call": ..`) rather than a response.
     pub call: bool,
+    /// That call is a log line or a metric, which gets no reply.
+    pub telling: bool,
     pub bytes: u64,
 }
 
@@ -359,13 +372,23 @@ pub(super) fn frame_head(frame: &[u8]) -> Oversized {
             b'}' | b']' => depth -= 1,
             b':' if depth == 1 => match &frame[key.clone()] {
                 b"id" => head.id = leading_u64(&frame[at + 1..]),
-                b"call" => head.call = true,
+                b"call" => {
+                    head.call = true;
+                    head.telling = leading_name(&frame[at + 1..]).is_some_and(is_telling);
+                }
                 _ => {}
             },
             _ => {}
         }
     }
     head
+}
+
+/// The short string a value opens with.
+fn leading_name(bytes: &[u8]) -> Option<&str> {
+    let text = bytes.trim_ascii_start().strip_prefix(b"\"")?;
+    let end = text.iter().take(16).position(|b| *b == b'"')?;
+    std::str::from_utf8(&text[..end]).ok()
 }
 
 fn leading_u64(bytes: &[u8]) -> Option<u64> {
