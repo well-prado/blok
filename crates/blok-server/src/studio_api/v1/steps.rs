@@ -1,0 +1,533 @@
+//! The steps of one run, in the order its workflow has them: what the journal, the events and the
+//! spans say about each, and the ones that never ran.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound::{Included, Unbounded};
+
+use blok_domain::error::CODE_WORKFLOW_SUSPENDED;
+use blok_domain::{Branch, Entry, Step, Workflow};
+use blok_engine::{
+    CODE_WAIT_TIMEOUT, MAX_WORKFLOW_DEPTH, RunEvent, RunEventKind, RunPlan, Signal, StepValues,
+    TraceSpan,
+};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use super::run::kept;
+
+/// Steps answered of one run; an `each` over a long list may have more.
+const MAX_STEPS: usize = 2_000;
+/// What the journal adds to a step's key for the error its `catch` took.
+const CAUGHT: &str = "~caught";
+/// And to a wait's key when its time ran out and the run went on.
+const TIMED_OUT: &str = ":timed-out";
+/// The journal's mark of a committed `transaction` block; no step.
+const COMMITTED: &str = "__committed";
+
+/// All that is known about a run's steps.
+pub(super) struct Facts<'a> {
+    pub run_id: &'a str,
+    pub root: &'a str,
+    /// What the run executed; `None` when neither its plan nor its workflow is there any more.
+    pub plan: Option<&'a RunPlan>,
+    /// The journal's step outputs, by step path; `None` for a run without a journal.
+    pub outputs: Option<&'a [(String, Value)]>,
+    pub events: &'a [RunEvent],
+    pub spans: &'a [TraceSpan],
+    /// The wait the run is suspended at.
+    pub waiting_at: Option<&'a str>,
+    pub open: bool,
+    /// The run's own error code.
+    pub error: Option<&'a str>,
+    /// The signals its waits took, by wait path.
+    pub signals: &'a [(String, Signal)],
+    pub now_ms: u64,
+}
+
+/// What a step path is, by its workflow.
+#[derive(Clone, Copy)]
+enum What<'a> {
+    Step {
+        node: Option<&'a str>,
+    },
+    Wait {
+        event: Option<&'a str>,
+    },
+    /// A step of another step's `undo`.
+    Undo,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum StepState {
+    Succeeded,
+    Failed,
+    Running,
+    Waiting,
+    /// It started and the run ended with no word of how it finished.
+    Interrupted,
+    /// Its `if` left it out, a branch not taken, or the run stopped before it.
+    NotRun,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct StepView {
+    /// Its place in the run, the same on every replay: `charge`, `pay:charge`, `fan[1]`.
+    path: String,
+    /// `step`, `wait` or, inside another step's undo, `undo`.
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    node: Option<String>,
+    state: StepState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    started_at_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    duration_ms: Option<f64>,
+    attempts: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+    /// The text of its error.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
+    /// Its `catch` took the error and the run went on.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    caught: bool,
+    /// `{ kept, value?, why? }`: what it was given.
+    input: Value,
+    /// The same, of what it returned; of an event wait, `{ payload, at }` of its signal.
+    output: Value,
+    /// When a wait is due; without it, it waits for its event alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    until_ms: Option<u64>,
+    /// The event it waits for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    event: Option<String>,
+    /// `running`, `done` or `failed`, once its undo started.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    undo: Option<&'static str>,
+    /// The run its `run/start@1` started.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    child_run_id: Option<String>,
+}
+
+/// What was recorded under one step path.
+#[derive(Default)]
+struct Record<'a> {
+    output: Option<&'a Value>,
+    /// When the journal took its output.
+    finished_at_ms: Option<u64>,
+    caught: bool,
+    /// A wait's row for the end of its time, when the run went on after it.
+    timed_out: Option<&'a Value>,
+    events: Vec<&'a RunEvent>,
+    spans: Vec<&'a TraceSpan>,
+}
+
+/// The run's steps, at most [`MAX_STEPS`], and whether there are more.
+pub(super) fn view(facts: &Facts<'_>) -> (Vec<StepView>, bool) {
+    let mut walk = Walk {
+        facts,
+        records: records(facts),
+        seen: BTreeSet::new(),
+        steps: Vec::new(),
+    };
+    if let Some(root) = facts.workflow(facts.root) {
+        walk.entries(&root.steps, "", 0);
+    }
+    walk.others();
+    let more = walk.steps.len() > MAX_STEPS;
+    walk.steps.truncate(MAX_STEPS);
+    (walk.steps, more)
+}
+
+fn records<'a>(facts: &Facts<'a>) -> BTreeMap<&'a str, Record<'a>> {
+    let mut found: BTreeMap<&str, Record<'_>> = BTreeMap::new();
+    for (key, output) in facts.outputs.unwrap_or_default() {
+        if let Some(wait) = key.strip_suffix(TIMED_OUT) {
+            found.entry(wait).or_default().timed_out = Some(output);
+            continue;
+        }
+        match key.strip_suffix(CAUGHT) {
+            Some(step) => found.entry(step).or_default().caught = true,
+            None if key.ends_with(COMMITTED) => {}
+            None => found.entry(key).or_default().output = Some(output),
+        }
+    }
+    // A step's success is its output's row, which the journal also lists as an event.
+    for event in facts.events {
+        let key = event.step_key.as_str();
+        if event.kind == RunEventKind::Succeeded {
+            if let Some(step) = found.get_mut(key) {
+                step.finished_at_ms = Some(event.at_ms);
+            }
+        } else {
+            found.entry(key).or_default().events.push(event);
+        }
+    }
+    for span in facts.spans {
+        if let Some(path) = &span.span.path {
+            found.entry(path).or_default().spans.push(span);
+        }
+    }
+    found
+}
+
+struct Walk<'a, 'f> {
+    facts: &'f Facts<'a>,
+    records: BTreeMap<&'a str, Record<'a>>,
+    seen: BTreeSet<&'a str>,
+    steps: Vec<StepView>,
+}
+
+impl<'a> Walk<'a, '_> {
+    fn entries(&mut self, entries: &'a [Entry], prefix: &str, depth: u32) {
+        for (idx, entry) in entries.iter().enumerate() {
+            self.entry(entry, idx, prefix, depth);
+        }
+    }
+
+    /// The engine's own step keys: a block adds its kind and position to the ones inside it
+    /// (`c3:yes`), and a branch of a `parallel` takes its position, except a block's in a plan
+    /// without `branch_keys`.
+    fn entry(&mut self, entry: &'a Entry, idx: usize, prefix: &str, depth: u32) {
+        match entry {
+            Entry::Conditions { conditions } => {
+                let inside = join(prefix, &format!("c{idx}"));
+                for branch in conditions {
+                    let (Branch::If { steps, .. } | Branch::Else { steps }) = branch;
+                    self.entries(steps, &inside, depth);
+                }
+            }
+            Entry::Parallel { parallel } => {
+                let inside = join(prefix, &format!("p{idx}"));
+                let own = self.facts.plan.is_some_and(RunPlan::branch_keys);
+                for (branch, one) in parallel.iter().enumerate() {
+                    let positioned = own || matches!(one, Entry::Wait(_));
+                    let idx = if positioned { branch } else { 0 };
+                    self.entry(one, idx, &inside, depth);
+                }
+            }
+            Entry::Transaction(block) => {
+                self.entries(&block.steps, &join(prefix, &format!("t{idx}")), depth);
+            }
+            Entry::Wait(wait) => {
+                let name = wait.name.clone().unwrap_or_else(|| format!("__wait:{idx}"));
+                let event = wait.wait.event.as_deref();
+                self.push(&join(prefix, &name), What::Wait { event });
+            }
+            Entry::Step(step) => self.step(step, prefix, depth),
+            Entry::Fail(_) => {}
+        }
+    }
+
+    /// A step, each item of its `each`, the steps of the workflow it calls, and its `onError`.
+    fn step(&mut self, step: &'a Step, prefix: &str, depth: u32) {
+        let own = join(prefix, &step.name);
+        let mut paths = vec![own.clone()];
+        if step.each.is_some() {
+            let items = self.items(&own);
+            if !items.is_empty() {
+                paths = items;
+            }
+        }
+        for path in paths {
+            if self.steps.len() > MAX_STEPS {
+                return;
+            }
+            let ran = self.push(
+                &path,
+                What::Step {
+                    node: Some(&step.node),
+                },
+            );
+            let called = self.facts.workflow(&step.node);
+            if let Some(called) = called.filter(|_| ran && depth < MAX_WORKFLOW_DEPTH) {
+                self.entries(&called.steps, &path, depth + 1);
+            }
+        }
+        if let Some(on_error) = &step.on_error {
+            self.entries(on_error, prefix, depth);
+        }
+    }
+
+    /// The recorded items of the `each` step `path` (`path[0]`, `path[1]`, ...), in number order.
+    fn items(&self, path: &str) -> Vec<String> {
+        let open = format!("{path}[");
+        let number = |key: &str| key.strip_prefix(&open)?.split_once(']')?.0.parse().ok();
+        let from = self
+            .records
+            .range::<str, _>((Included(open.as_str()), Unbounded));
+        let ours = from.take_while(|(key, _)| key.starts_with(&open));
+        let numbers: BTreeSet<usize> = ours.filter_map(|(key, _)| number(key)).collect();
+        numbers.iter().map(|i| format!("{path}[{i}]")).collect()
+    }
+
+    /// Adds the step at `path`; whether anything was recorded of it or of a step inside it.
+    fn push(&mut self, path: &str, what: What<'_>) -> bool {
+        let record = self.records.get_key_value(path);
+        if let Some((key, _)) = record {
+            self.seen.insert(key);
+        }
+        let inside = format!("{path}:");
+        let mut after = self
+            .records
+            .range::<str, _>((Included(inside.as_str()), Unbounded));
+        let within = after
+            .next()
+            .is_some_and(|(key, _)| key.starts_with(&inside));
+        let empty = Record::default();
+        let found = record.map_or(&empty, |(_, record)| record);
+        let step = self.facts.step(path, what, found, within);
+        let ran = step.state != StepState::NotRun;
+        self.steps.push(step);
+        ran
+    }
+
+    /// What ran without being in the workflow's own order: the steps of undos.
+    fn others(&mut self) {
+        for (path, record) in &self.records {
+            if !self.seen.contains(path) && self.steps.len() <= MAX_STEPS {
+                let in_undo = path.split(':').any(|segment| segment == "undo");
+                let what = if in_undo {
+                    What::Undo
+                } else {
+                    What::Step { node: None }
+                };
+                let step = self.facts.step(path, what, record, false);
+                self.steps.push(step);
+            }
+        }
+    }
+}
+
+impl<'a> Facts<'a> {
+    fn workflow(&self, id: &str) -> Option<&'a Workflow> {
+        self.plan.and_then(|plan| plan.definition(id))
+    }
+
+    fn step(&self, path: &str, what: What<'_>, record: &Record<'_>, within: bool) -> StepView {
+        let span = telling(&record.spans);
+        let values = values_of(&record.spans, span);
+        let (kind, node) = match what {
+            What::Step { node } => ("step", node),
+            What::Wait { .. } => ("wait", None),
+            What::Undo => ("undo", None),
+        };
+        let node = node.or_else(|| span.map(|s| s.span.id.as_str()));
+        let mut view = StepView {
+            path: path.to_owned(),
+            kind,
+            node: node.map(str::to_owned),
+            state: self.state(path, record, span, within),
+            started_at_ms: started(record),
+            duration_ms: duration(record, span),
+            attempts: attempts(record, span),
+            error: None,
+            caught: record.caught,
+            input: of_values(values, |v| v.input.as_ref()),
+            output: match record.output {
+                Some(output) => kept(Some(output.clone())),
+                None => of_values(values, |v| v.output.as_ref()),
+            },
+            message: None,
+            until_ms: None,
+            event: None,
+            undo: record.events.iter().rev().find_map(|e| undo(e.kind)),
+            child_run_id: None,
+        };
+        if let What::Wait { event } = what {
+            self.wait(event, record, &mut view);
+        }
+        if view.state == StepState::NotRun {
+            view.attempts = 0;
+        } else if node == Some("run/start@1") {
+            view.child_run_id = Some(format!("{}:{path}", self.run_id));
+        }
+        if view.state == StepState::Failed && view.kind != "wait" {
+            view.error = error(record, span);
+            view.message = values.and_then(|v| v.message.clone());
+        }
+        view
+    }
+
+    fn state(
+        &self,
+        path: &str,
+        record: &Record<'_>,
+        span: Option<&TraceSpan>,
+        within: bool,
+    ) -> StepState {
+        if self.waits_in(path) {
+            return StepState::Waiting;
+        }
+        if record.caught {
+            return StepState::Failed;
+        }
+        if record.output.is_some() || span.is_some_and(|s| s.span.ok) {
+            return StepState::Succeeded;
+        }
+        let failed_span = span.is_some_and(|s| !suspended(s));
+        let last = record.events.iter().rev().find(|e| {
+            use RunEventKind::{Failed, NotRun, Started};
+            matches!(e.kind, Started | Failed | NotRun)
+        });
+        match last.map(|e| e.kind) {
+            Some(RunEventKind::Failed | RunEventKind::NotRun) => StepState::Failed,
+            None if failed_span => StepState::Failed,
+            None if span.is_none() && !within => StepState::NotRun,
+            _ if self.open => StepState::Running,
+            _ if failed_span => StepState::Failed,
+            _ => StepState::Interrupted,
+        }
+    }
+
+    /// Whether the run is suspended at `path` or inside it.
+    fn waits_in(&self, path: &str) -> bool {
+        self.waiting_at.is_some_and(|at| {
+            let rest = at.strip_prefix(path);
+            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
+        })
+    }
+
+    /// A wait's row holds when it is due, written once it is reached; an event wait passed when a
+    /// signal was taken in its name, and its output is that signal.
+    fn wait(&self, event: Option<&str>, record: &Record<'_>, view: &mut StepView) {
+        view.attempts = 1;
+        view.output = kept(None);
+        view.event = event.map(str::to_owned);
+        let Some(row) = record.output else {
+            return;
+        };
+        view.until_ms = row.get("until").and_then(Value::as_u64);
+        if let Some((_, signal)) = self.signals.iter().find(|(key, _)| *key == view.path) {
+            view.state = StepState::Succeeded;
+            view.output = kept(Some(
+                json!({ "payload": signal.payload, "at": signal.at_ms, "timedOut": false }),
+            ));
+            return;
+        }
+        if let Some(late) = record.timed_out {
+            view.state = StepState::Succeeded;
+            view.output = kept(Some(
+                json!({ "payload": null, "at": late["at"], "timedOut": true }),
+            ));
+            return;
+        }
+        let due = view.until_ms.is_some_and(|at| at <= self.now_ms);
+        view.state = match () {
+            () if self.waits_in(&view.path) => StepState::Waiting,
+            () if event.is_none() && (due || view.until_ms.is_none()) => StepState::Succeeded,
+            () if self.open => StepState::Waiting,
+            () if due && self.error.is_some_and(|e| e.starts_with(CODE_WAIT_TIMEOUT)) => {
+                StepState::Failed
+            }
+            () => StepState::Interrupted,
+        };
+        if view.state == StepState::Failed {
+            view.error = Some(CODE_WAIT_TIMEOUT.to_owned());
+        }
+    }
+}
+
+/// The span that tells the step's own work: its first success, for a replay reads a finished step
+/// back from the journal and records a span of no time; without one, its last failure, and last
+/// one that only suspended.
+fn telling<'a>(spans: &[&'a TraceSpan]) -> Option<&'a TraceSpan> {
+    let first_ok = spans.iter().find(|s| s.span.ok);
+    let failed = || spans.iter().rev().find(|s| !suspended(s));
+    first_ok.or_else(failed).or_else(|| spans.last()).copied()
+}
+
+/// The values kept of a step: those of the span that tells its work, else the last there are (a
+/// replay's, which are the same).
+fn values_of<'a>(spans: &[&'a TraceSpan], span: Option<&'a TraceSpan>) -> Option<&'a StepValues> {
+    let of = |span: &'a TraceSpan| span.values.as_deref();
+    span.and_then(of)
+        .or_else(|| spans.iter().rev().find_map(|span| of(span)))
+}
+
+/// One of the values kept of a call, or that it was too large to keep.
+pub(super) fn of_values(
+    values: Option<&StepValues>,
+    pick: impl Fn(&StepValues) -> Option<&Value>,
+) -> Value {
+    match values {
+        Some(values) => match pick(values) {
+            None if values.too_large => json!({ "kept": false, "why": "too_large" }),
+            value => kept(value.cloned()),
+        },
+        None => kept(None),
+    }
+}
+
+/// A step that called a workflow which waits ends each time the run suspends, without failing.
+fn suspended(span: &TraceSpan) -> bool {
+    span.span.error.as_deref() == Some(CODE_WORKFLOW_SUSPENDED)
+}
+
+#[allow(clippy::cast_precision_loss)]
+const fn ms(at: u64) -> f64 {
+    at as f64
+}
+
+/// A span is recorded as its work ends.
+fn span_start(span: &TraceSpan) -> f64 {
+    ms(span.recorded_at_ms) - span.span.ms
+}
+
+/// When the step first started: its first `started` event, else its first span.
+fn started(record: &Record<'_>) -> Option<f64> {
+    let event = record
+        .events
+        .iter()
+        .find(|e| e.kind == RunEventKind::Started);
+    event
+        .map(|e| ms(e.at_ms))
+        .or_else(|| record.spans.first().map(|s| span_start(s)))
+}
+
+/// How long the step took: its span; over suspensions, from its first start to its end; and by
+/// the journal when the span that did the work was lost with its process and a replay's is left.
+fn duration(record: &Record<'_>, span: Option<&TraceSpan>) -> Option<f64> {
+    let since_start = |end: f64| started(record).map(|at| (end - at).max(0.0));
+    let span = span.filter(|s| !suspended(s))?;
+    match record.finished_at_ms {
+        Some(at) if span_start(span) > ms(at) => since_start(ms(at)),
+        _ if record.spans.iter().any(|s| suspended(s)) => since_start(ms(span.recorded_at_ms)),
+        _ => Some(span.span.ms),
+    }
+}
+
+/// Starts the journal saw, without the ones whose handler was never called, or the tries inside
+/// one start (a node marked idempotent), whichever is more.
+fn attempts(record: &Record<'_>, span: Option<&TraceSpan>) -> usize {
+    let count = |kind| record.events.iter().filter(|e| e.kind == kind).count();
+    let starts = count(RunEventKind::Started).saturating_sub(count(RunEventKind::NotRun));
+    let tries = span.map_or(0, |s| s.span.attempts as usize);
+    starts.max(tries).max(1)
+}
+
+fn error(record: &Record<'_>, span: Option<&TraceSpan>) -> Option<String> {
+    let ended = |e: &&&RunEvent| matches!(e.kind, RunEventKind::Failed | RunEventKind::NotRun);
+    let event = record.events.iter().rev().find(ended);
+    let code = event.and_then(|e| e.detail.clone());
+    code.or_else(|| span.and_then(|s| s.span.error.clone()))
+}
+
+const fn undo(kind: RunEventKind) -> Option<&'static str> {
+    match kind {
+        RunEventKind::UndoStarted => Some("running"),
+        RunEventKind::UndoFinished => Some("done"),
+        RunEventKind::UndoFailed => Some("failed"),
+        _ => None,
+    }
+}
+
+fn join(prefix: &str, name: &str) -> String {
+    if prefix.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{prefix}:{name}")
+    }
+}

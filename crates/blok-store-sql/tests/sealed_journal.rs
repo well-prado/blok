@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use async_trait::async_trait;
 use blok_domain::{BlokError, NodeContract, Workflow};
 use blok_engine::{
-    CallOptions, Engine, EngineBuilder, NodeContext, NodeHandler, RunJournal, RunStatus,
-    SignalTarget, SqlGateway, SqlStatement,
+    CallOptions, Engine, EngineBuilder, KeepValues, NodeContext, NodeHandler, RunJournal,
+    RunStatus, SignalTarget, SqlGateway, SqlStatement, TraceSpan, TraceStore,
 };
 use blok_store_memory::conformance::{
     assert_all_store_traits_conformance, assert_durable_crash_replay_wait_and_undo,
@@ -86,6 +86,8 @@ fn engine(store: &SqlStore, down: &Arc<AtomicBool>) -> Engine {
     let store = Arc::new(store.clone());
     EngineBuilder::new()
         .journal(Arc::clone(&store) as Arc<dyn RunJournal>)
+        .trace_store(Arc::clone(&store) as Arc<dyn TraceStore>)
+        .keep_values(KeepValues::All)
         .sql(store as Arc<dyn SqlGateway>)
         .node(Arc::new(Echo { contract, down }))
         .workflow("workflows/pay@1", wf)
@@ -123,6 +125,23 @@ async fn at_rest(store: &SqlStore, run_id: &str) -> Vec<String> {
     all
 }
 
+async fn kept_values_are_sealed(store: &SqlStore, run_id: &str) {
+    // What `keepValues` keeps is sealed too, and read under the key it was written with.
+    let spans = store.get_spans(run_id).await.unwrap();
+    let given = |span: &TraceSpan| span.values.as_ref().and_then(|v| v.input.clone());
+    let first = spans
+        .iter()
+        .find(|s| s.span.path.as_deref() == Some("first"));
+    assert_eq!(first.and_then(given), Some(json!({ "cpf": CPF })));
+    let sql = format!("SELECT span_json FROM blok_trace_spans WHERE run_id = '{run_id}'");
+    let at_rest = text_of(store, &sql).await;
+    assert!(at_rest.iter().any(|text| text.contains("sealed:v1:")));
+    assert!(
+        !at_rest.iter().any(|text| text.contains(CPF)),
+        "{at_rest:?}"
+    );
+}
+
 async fn a_run_survives_a_rotation(url: &str, run_id: &str) {
     let down = Arc::new(AtomicBool::new(true));
     let old = open(url, &[ONE]).await.unwrap();
@@ -158,6 +177,7 @@ async fn a_run_survives_a_rotation(url: &str, run_id: &str) {
     for value in &kept {
         assert!(value.starts_with("sealed:v1:"), "in clear: {value}");
     }
+    kept_values_are_sealed(&new, run_id).await;
     new.close().await;
 }
 
