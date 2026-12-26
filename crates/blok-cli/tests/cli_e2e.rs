@@ -690,6 +690,7 @@ async fn production_s10_env_secrets_and_background_queue_workers_work_end_to_end
         JsonSchema::object(out, vec!["done".to_owned()]).closed(),
     );
     let wf = Workflow {
+        input: None,
         schema: None,
         name: "CountJob".to_owned(),
         description: None,

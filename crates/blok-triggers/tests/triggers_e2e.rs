@@ -155,6 +155,7 @@ fn modular_runtimes_fail_closed_with_os_install_instructions_when_missing_or_out
 async fn axum_http_and_mcp_routers_serve_workflows_and_enforce_auth() {
     let calls = Arc::new(AtomicU32::new(0));
     let wf = Workflow {
+        input: None,
         schema: None,
         name: "Greet".to_owned(),
         description: Some("Greets a caller".to_owned()),

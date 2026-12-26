@@ -147,6 +147,7 @@ fn stripe_contract() -> NodeContract {
 #[tokio::test]
 async fn declarative_auth_enforces_401_403_200_fail_closed_and_openapi() {
     let wf = Workflow {
+        input: None,
         schema: None,
         name: "WhoAmI".to_owned(),
         description: Some("Returns authenticated user".to_owned()),
@@ -276,6 +277,7 @@ async fn declarative_auth_enforces_401_403_200_fail_closed_and_openapi() {
 #[test]
 fn static_checker_rejects_auth_placeholder_on_public_route() {
     let wf = Workflow {
+        input: None,
         schema: None,
         name: "PublicLeak".to_owned(),
         description: None,
@@ -566,6 +568,7 @@ async fn each_loop_with_durable_journal_executes_every_item_distinctly() {
         version: Some("1.0.0".to_owned()),
         trigger: None,
         steps: vec![Entry::Step(Step {
+            until: None,
             name: "charge_each".to_owned(),
             node: "stripe/charge@1".to_owned(),
             inputs: OrderedInputs::from([("amount".to_owned(), json!("${item}"))]),
@@ -618,6 +621,7 @@ async fn each_loop_with_durable_journal_executes_every_item_distinctly() {
 async fn durable_wait_and_resume_preserves_authenticated_principal() {
     let journal = Arc::new(MemoryStore::new());
     let wf = Workflow {
+        input: None,
         schema: None,
         name: "AuthWait".to_owned(),
         description: None,
@@ -735,6 +739,7 @@ async fn durable_run_header_never_persists_credential_headers_or_cookies() {
 
     let store = Arc::new(MemoryStore::new());
     let wf = Workflow {
+        input: None,
         schema: None,
         name: "Echo".to_owned(),
         description: None,

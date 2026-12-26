@@ -99,6 +99,53 @@ fn marks() -> Value {
         "result": "${rows.rows}" })
 }
 
+/// The model, the tools and the route, by path.
+fn sources() -> Vec<(String, String)> {
+    let model = "nodes/v1/openai/chat/chat";
+    vec![
+        (
+            format!("{model}.mjs"),
+            include_str!("agent_model/chat.mjs").to_owned(),
+        ),
+        (
+            format!("{model}.contract.json"),
+            include_str!("agent_model/chat.contract.json").to_owned(),
+        ),
+        (
+            "nodes/v1/work/work.mjs".into(),
+            "export default () => new Promise((done) => setTimeout(done, 2000, {}));".into(),
+        ),
+        (
+            "nodes/v1/work/work.contract.json".into(),
+            work().to_string(),
+        ),
+        (
+            "migrations/0090_marks.sql".into(),
+            "CREATE TABLE marks (what TEXT);".into(),
+        ),
+        (
+            "queries/mark.sql".into(),
+            "INSERT INTO marks VALUES (:what)".into(),
+        ),
+        (
+            "queries/marks.sql".into(),
+            "SELECT what FROM marks ORDER BY what".into(),
+        ),
+        ("workflows/v1/slow/slow.json".into(), slow().to_string()),
+        (
+            "workflows/v1/helper/helper.json".into(),
+            helper().to_string(),
+        ),
+        ("workflows/v1/guard/guard.json".into(), guard().to_string()),
+        (
+            "workflows/v1/refund/refund.json".into(),
+            refund().to_string(),
+        ),
+        ("workflows/v1/marks/marks.json".into(), marks().to_string()),
+        ("workflows/v1/ask/ask.json".into(), ask().to_string()),
+    ]
+}
+
 impl App {
     fn cli(dir: &Path, args: &[&str]) {
         let out = Command::new(BLOKCTL).current_dir(dir).args(args).output();
@@ -122,49 +169,7 @@ impl App {
                 &["add", "block", &format!("@blok/{block}"), "--db", adapter],
             );
         }
-        let model = "nodes/v1/openai/chat/chat";
-        for (path, text) in [
-            (
-                format!("{model}.mjs"),
-                include_str!("agent_model/chat.mjs").to_owned(),
-            ),
-            (
-                format!("{model}.contract.json"),
-                include_str!("agent_model/chat.contract.json").to_owned(),
-            ),
-            (
-                "nodes/v1/work/work.mjs".into(),
-                "export default () => new Promise((done) => setTimeout(done, 2000, {}));".into(),
-            ),
-            (
-                "nodes/v1/work/work.contract.json".into(),
-                work().to_string(),
-            ),
-            (
-                "migrations/0090_marks.sql".into(),
-                "CREATE TABLE marks (what TEXT);".into(),
-            ),
-            (
-                "queries/mark.sql".into(),
-                "INSERT INTO marks VALUES (:what)".into(),
-            ),
-            (
-                "queries/marks.sql".into(),
-                "SELECT what FROM marks ORDER BY what".into(),
-            ),
-            ("workflows/v1/slow/slow.json".into(), slow().to_string()),
-            (
-                "workflows/v1/helper/helper.json".into(),
-                helper().to_string(),
-            ),
-            ("workflows/v1/guard/guard.json".into(), guard().to_string()),
-            (
-                "workflows/v1/refund/refund.json".into(),
-                refund().to_string(),
-            ),
-            ("workflows/v1/marks/marks.json".into(), marks().to_string()),
-            ("workflows/v1/ask/ask.json".into(), ask().to_string()),
-        ] {
+        for (path, text) in sources() {
             let path = dir.join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
@@ -353,7 +358,7 @@ async fn a_tool_that_needs_a_person_never_runs_without_one() {
         assert_eq!(status, 202);
         app.until("ana is asked", async || app.mail().is_some())
             .await;
-        assert!(app.marked().await.is_empty());
+        assert_eq!(app.marked().await, [""; 0]);
         let waiting = app.conversation(&id).await;
         assert_eq!(waiting["status"], "answering", "{waiting}");
         let (busy, _) = app
@@ -374,7 +379,7 @@ async fn the_limits_and_the_guards_stop_it_and_say_why() {
     }
     let mut app = App::new("limits");
     app.start().await;
-    let again = r#"call:nope {} then call:nope {} then call:nope {} then say:never"#;
+    let again = "call:nope {} then call:nope {} then call:nope {} then say:never";
     let turns = "The agent asked for tools 3 times and had not answered yet.";
     // 100 tokens in and 10 out cost 0.00012 a turn.
     let cost = "This conversation reached its limit of cost.";
@@ -409,7 +414,7 @@ async fn the_limits_and_the_guards_stop_it_and_say_why() {
     let ended = app.ended("tool").await;
     assert_eq!(ended["outcome"], "answered", "{ended}");
     assert!(ended.to_string().contains("No secrets."), "{ended}");
-    assert!(app.marked().await.is_empty());
+    assert_eq!(app.marked().await, [""; 0]);
     // An agent asks another one.
     let text = r#"call:helper {"question":"say:size 42"} then see"#;
     app.say(json!({ "conversation": "two", "text": text }))

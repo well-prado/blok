@@ -40,6 +40,7 @@ impl NodeHandler for PingNode {
 
 fn ping_workflow() -> Workflow {
     Workflow {
+        input: None,
         schema: None,
         name: "Ping".to_owned(),
         description: None,

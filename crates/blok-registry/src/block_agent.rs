@@ -30,59 +30,61 @@ macro_rules! agent_files {
     };
 }
 
+/// The block's files, with `{{ADAPTER}}` and `{{MODEL}}` still in them.
+const FILES: [(&str, &str); 45] = agent_files![
+    "migrations/blok_agent.sql",
+    "nodes/v1/agents/allow/allow.contract.json",
+    "nodes/v1/agents/allow/allow.mjs",
+    "nodes/v1/agents/allow/allow.test.json",
+    "nodes/v1/agents/begin/begin.contract.json",
+    "nodes/v1/agents/begin/begin.mjs",
+    "nodes/v1/agents/begin/begin.test.json",
+    "nodes/v1/agents/decide/decide.contract.json",
+    "nodes/v1/agents/decide/decide.mjs",
+    "nodes/v1/agents/decide/decide.test.json",
+    "nodes/v1/agents/end/end.contract.json",
+    "nodes/v1/agents/end/end.mjs",
+    "nodes/v1/agents/end/end.test.json",
+    "nodes/v1/agents/heard/heard.contract.json",
+    "nodes/v1/agents/heard/heard.mjs",
+    "nodes/v1/agents/heard/heard.test.json",
+    "nodes/v1/agents/keep/keep.contract.json",
+    "nodes/v1/agents/keep/keep.mjs",
+    "nodes/v1/agents/keep/keep.test.json",
+    "nodes/v1/agents/lib/lib.mjs",
+    "nodes/v1/agents/lib/module.json",
+    "nodes/v1/agents/open/open.contract.json",
+    "nodes/v1/agents/open/open.mjs",
+    "nodes/v1/agents/open/open.test.json",
+    "nodes/v1/agents/settle/settle.contract.json",
+    "nodes/v1/agents/settle/settle.mjs",
+    "nodes/v1/agents/settle/settle.test.json",
+    "nodes/v1/agents/setup/setup.contract.json",
+    "nodes/v1/agents/setup/setup.mjs",
+    "nodes/v1/agents/setup/setup.test.json",
+    "nodes/v1/agents/start/start.contract.json",
+    "nodes/v1/agents/start/start.mjs",
+    "nodes/v1/agents/start/start.test.json",
+    "queries/agents/conversation.sql",
+    "queries/agents/forget-answers.sql",
+    "queries/agents/forget-calls.sql",
+    "queries/agents/forget-messages.sql",
+    "queries/agents/forget.sql",
+    "queries/agents/messages.sql",
+    "queries/agents/waiting.sql",
+    "workflows/v1/agents/answer/answer.json",
+    "workflows/v1/agents/call/call.json",
+    "workflows/v1/agents/conversation/conversation.json",
+    "workflows/v1/agents/forget/forget.json",
+    "workflows/v1/agents/turn/turn.json",
+];
+
 pub(crate) fn template(version: &str) -> BlockTemplate {
-    let files = agent_files![
-        "migrations/blok_agent.sql",
-        "nodes/v1/agents/allow/allow.contract.json",
-        "nodes/v1/agents/allow/allow.mjs",
-        "nodes/v1/agents/allow/allow.test.json",
-        "nodes/v1/agents/begin/begin.contract.json",
-        "nodes/v1/agents/begin/begin.mjs",
-        "nodes/v1/agents/begin/begin.test.json",
-        "nodes/v1/agents/decide/decide.contract.json",
-        "nodes/v1/agents/decide/decide.mjs",
-        "nodes/v1/agents/decide/decide.test.json",
-        "nodes/v1/agents/end/end.contract.json",
-        "nodes/v1/agents/end/end.mjs",
-        "nodes/v1/agents/end/end.test.json",
-        "nodes/v1/agents/heard/heard.contract.json",
-        "nodes/v1/agents/heard/heard.mjs",
-        "nodes/v1/agents/heard/heard.test.json",
-        "nodes/v1/agents/keep/keep.contract.json",
-        "nodes/v1/agents/keep/keep.mjs",
-        "nodes/v1/agents/keep/keep.test.json",
-        "nodes/v1/agents/lib/lib.mjs",
-        "nodes/v1/agents/lib/module.json",
-        "nodes/v1/agents/open/open.contract.json",
-        "nodes/v1/agents/open/open.mjs",
-        "nodes/v1/agents/open/open.test.json",
-        "nodes/v1/agents/settle/settle.contract.json",
-        "nodes/v1/agents/settle/settle.mjs",
-        "nodes/v1/agents/settle/settle.test.json",
-        "nodes/v1/agents/setup/setup.contract.json",
-        "nodes/v1/agents/setup/setup.mjs",
-        "nodes/v1/agents/setup/setup.test.json",
-        "nodes/v1/agents/start/start.contract.json",
-        "nodes/v1/agents/start/start.mjs",
-        "nodes/v1/agents/start/start.test.json",
-        "queries/agents/conversation.sql",
-        "queries/agents/forget-answers.sql",
-        "queries/agents/forget-calls.sql",
-        "queries/agents/forget-messages.sql",
-        "queries/agents/forget.sql",
-        "queries/agents/messages.sql",
-        "queries/agents/waiting.sql",
-        "workflows/v1/agents/answer/answer.json",
-        "workflows/v1/agents/call/call.json",
-        "workflows/v1/agents/conversation/conversation.json",
-        "workflows/v1/agents/forget/forget.json",
-        "workflows/v1/agents/turn/turn.json",
-    ];
     let file = |path: &str, content: String| BlockFile {
         relative_path: path.to_owned(),
         content,
     };
-    let turns = files.iter().find(|(path, _)| *path == TURN);
+    let turns = FILES.iter().find(|(path, _)| *path == TURN);
     let turn = turns.map_or("", |(_, text)| text);
     let adapter_files: BTreeMap<String, Vec<BlockFile>> = MODELS
         .iter()
@@ -98,7 +100,7 @@ pub(crate) fn template(version: &str) -> BlockTemplate {
         description: "An AI agent as a workflow step: its tools are a list of the project's workflows, each one free or waiting for a person's approval (@blok/approvals), with a limit of turns and of cost, guards on what goes in and out, memory in the project database and a trail of every tool. The model is a catalog connector: blokctl add connector <adapter>.".to_owned(),
         supported_adapters: MODELS.iter().map(|(name, _)| (*name).to_owned()).collect(),
         required_runtimes: vec!["runtime.nodejs".to_owned(), "runtime.bun".to_owned()],
-        files: files
+        files: FILES
             .iter()
             .map(|(path, content)| file(path, (*content).to_owned()))
             .collect(),
