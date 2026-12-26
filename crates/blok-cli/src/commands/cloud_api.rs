@@ -39,6 +39,8 @@ const REFRESH_MARGIN_SECS: u64 = 60;
 const DEPLOY_TIMEOUT: Duration = Duration::from_mins(25);
 /// Path segments never uploaded: VCS data, dependencies and build output.
 const SKIP_DIRS: &[&str] = &[".git", "node_modules", "target"];
+/// The longest Dockerfile the panel reads; a longer one is uploaded as it is.
+const MAX_DOCKERFILE: usize = 65_536;
 
 /// `~/.blokcloud/auth.json`: who the CLI is signed in as, and where.
 #[derive(Clone, Serialize, Deserialize)]
@@ -718,6 +720,23 @@ async fn client_file(
     super::client_env::vite_file(&vars)
 }
 
+/// Asks where to upload to, and sends the Dockerfile's text along: the answer has a `dockerfile` when
+/// the panel's registry holds copies of its Docker Hub images, to upload in its place (BLOK-390).
+async fn upload_slot(
+    project_dir: &Path,
+    api: &mut Api,
+    project_id: &str,
+) -> Result<Value, BlokError> {
+    let own = std::fs::read_to_string(project_dir.join("Dockerfile")).unwrap_or_default();
+    let body = if own.is_empty() || own.len() > MAX_DOCKERFILE {
+        json!({})
+    } else {
+        json!({ "dockerfile": own })
+    };
+    let path = format!("/v1/projects/{project_id}/uploads");
+    api.post(&path, &body, "get an upload URL").await
+}
+
 /// Packs and uploads the folder; the deploy request with its sealed connections.
 async fn deploy_body(
     project_dir: &Path,
@@ -726,18 +745,22 @@ async fn deploy_body(
     opts: &ApiDeploy<'_>,
 ) -> Result<Value, BlokError> {
     let client = client_file(project_dir, api, project_id, opts.env).await?;
-    let (bytes, count) = pack_context(project_dir, client.as_deref())?;
+    let files = upload_files(project_dir)?;
+    let slot = upload_slot(project_dir, api, project_id).await?;
+    let mut texts: Vec<(&str, &str)> = Vec::new();
+    if let Some(text) = &client {
+        texts.push((super::client_env::FILE, text));
+    }
+    if let Some(text) = slot["dockerfile"].as_str() {
+        eprintln!("blok cloud: base images come from the panel's copies, not from Docker Hub");
+        texts.push(("Dockerfile", text));
+    }
+    let bytes = super::cloud_pack::tar_gz(project_dir, &files, &texts)?;
     eprintln!(
-        "blok cloud: uploading {count} files ({} KiB)",
+        "blok cloud: uploading {} files ({} KiB)",
+        files.len(),
         bytes.len() / 1024
     );
-    let slot = api
-        .post(
-            &format!("/v1/projects/{project_id}/uploads"),
-            &json!({}),
-            "get an upload URL",
-        )
-        .await?;
     let upload_url = slot["upload_url"].as_str().unwrap_or_default();
     api.upload(upload_url, bytes).await?;
     let (sha, subject) = git_head(project_dir);
@@ -1052,19 +1075,13 @@ fn walk(root: &Path, dir: &Path) -> Result<Vec<String>, BlokError> {
     Ok(out)
 }
 
-/// The project folder as a `.tar.gz` (written in Rust: no `AppleDouble` files, no xattrs), and
-/// how many files it holds; `client` is the text of the client's own variables, if it has some.
-pub fn pack_context(dir: &Path, client: Option<&str>) -> Result<(Vec<u8>, usize), BlokError> {
+/// The files a deploy uploads; refused without a Dockerfile among them.
+fn upload_files(dir: &Path) -> Result<Vec<String>, BlokError> {
     let files = context_files(dir)?;
     if !files.iter().any(|f| f == "Dockerfile") {
         return Err(cloud_error("the project has no Dockerfile to build"));
     }
-    let bytes = crate::commands::cloud_pack::tar_gz(
-        dir,
-        &files,
-        client.map(|text| (super::client_env::FILE, text)),
-    )?;
-    Ok((bytes, files.len()))
+    Ok(files)
 }
 
 /// What the panel would detect in a repository, from the folder: the Postgres extensions the
@@ -1207,6 +1224,10 @@ pub fn git_head(dir: &Path) -> (Option<String>, Option<String>) {
         run(&["log", "-1", "--format=%s"]),
     )
 }
+
+#[cfg(test)]
+#[path = "cloud_upload_tests.rs"]
+mod upload_tests;
 
 #[cfg(test)]
 mod tests {

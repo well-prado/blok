@@ -108,6 +108,9 @@ BLOK_CLOUD_DATABASE_URL=postgres://... blokctl cloud deploy --database external 
 `--database-account <id>` picks among several accounts of one kind. Later deploys need no flag. The CLI never
 chooses for you, because a database may cost money.
 
+BLOK Cloud keeps copies of the Docker Hub images that `deploy init` starts a Dockerfile from. The Dockerfile that
+goes up names those copies, so a deploy does not wait on Docker Hub; the one in your folder stays as it is.
+
 ## Pitfalls
 
 - **Scale to zero stops your workers too.** While no replica runs, no queue job

@@ -27,6 +27,9 @@ A mail and a handler say why they failed, an app that watches its own alerts los
 - **`mail/send-template@2` says why a mail failed and is tried again when that is safe (BLOK-388).** `@blok/mail` 1.5.0. A server that is down or
   says "not now" fails with the retryable `upstream_unavailable` (over SMTP too, while the body has not gone out), a refused login with
   `unauthorized`, a refused mail with `provider_rejected`, and a connection lost after the body with `maybe_sent`, never tried again.
+- **`blokctl cloud deploy` takes the base images from the panel's copies (BLOK-390).** The Dockerfile it uploads names the copies that BLOK
+  Cloud's registry holds of `debian:trixie-slim`, `oven/bun:1` and the language images, so a deploy no longer depends on Docker Hub being up.
+  The Dockerfile in your folder stays as it is, and a panel without copies builds as before.
 
 ### Changed
 
