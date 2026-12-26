@@ -12,6 +12,7 @@ use blok_registry::{
     load_publishable_dir, remove_block, upgrade_block, with_features,
 };
 
+use crate::commands::route_access::{name_rule, routes_to_name};
 use crate::commands::scaffold::enable_runtime;
 use crate::project::{BlokProjectConfig, load_project_units, write_dynamic_workflow_schema};
 
@@ -102,16 +103,18 @@ pub fn cmd_add_block(
     adapter: &str,
     force: bool,
 ) -> Result<String, BlokError> {
-    cmd_add_block_with(project_dir, block_name, adapter, &[], force)
+    cmd_add_block_with(project_dir, block_name, adapter, &[], None, force)
 }
 
 /// `blokctl add block <@blok/name> [--db ..] [--with code,totp] [--force]`: the block with the
-/// optional features named in `with` (ADR 0044).
+/// optional features named in `with` (ADR 0044). In a project with access rules (ADR 0060) its
+/// routes that name none take `access`; without it nothing is written.
 pub fn cmd_add_block_with(
     project_dir: &Path,
     block_name: &str,
     adapter: &str,
     with: &[String],
+    access: Option<&str>,
     force: bool,
 ) -> Result<String, BlokError> {
     let template = find_builtin_block(block_name).ok_or_else(|| {
@@ -132,10 +135,14 @@ pub fn cmd_add_block_with(
     let all = template.clone();
     let manifest = project_dir.join(format!("blocks/{}.block.json", all.slug));
     if !force && !with.is_empty() && manifest.is_file() {
-        return add_features(project_dir, &all, adapter, with, &manifest);
+        return add_features(project_dir, &all, adapter, (with, access), &manifest);
     }
     let template = with_features(&all, adapter, with)?;
+    let command = format!("blokctl add block {} --db {adapter}", all.name);
+    let files = template.files_for(adapter);
+    let routes = routes_to_name(project_dir, &files, access, &command)?;
     let report = add_block(project_dir, &template, adapter, force)?;
+    let named = name_rule(project_dir, &routes, access)?;
     let mut access_note = add_feature_access(project_dir, &all.slug, with)?;
     let loaded = load_after_rules(project_dir, &mut access_note)?;
     let _ = write_dynamic_workflow_schema(project_dir, &loaded.contracts);
@@ -146,6 +153,7 @@ pub fn cmd_add_block_with(
         report.written_files.len(),
         report.manifest_path.display()
     );
+    out.push_str(&named);
     out.push_str(&migrations_note(&report.written_files));
     out.push_str(&access_note);
     out.push_str(&needed_blocks_note(&template, adapter, &loaded.contracts));
@@ -177,7 +185,7 @@ fn add_features(
     project_dir: &Path,
     all: &blok_registry::BlockTemplate,
     adapter: &str,
-    with: &[String],
+    (with, access): (&[String], Option<&str>),
     manifest: &Path,
 ) -> Result<String, BlokError> {
     let installed = BlockInstallManifest::load(manifest)?;
@@ -206,7 +214,12 @@ fn add_features(
     }
     features.extend(new.iter().cloned());
     let template = with_features(all, &installed.adapter, &features)?;
+    let command = format!("blokctl add block {} --with {}", all.name, new.join(","));
+    let mut files = template.files_for(&installed.adapter);
+    files.retain(|file| !installed.files.contains_key(&file.relative_path));
+    let routes = routes_to_name(project_dir, &files, access, &command)?;
     let report = upgrade_block(project_dir, &all.slug, &template)?;
+    let named = name_rule(project_dir, &routes, access)?;
     let mut access_note = add_feature_access(project_dir, &all.slug, &new)?;
     let loaded = load_after_rules(project_dir, &mut access_note)?;
     let _ = write_dynamic_workflow_schema(project_dir, &loaded.contracts);
@@ -227,6 +240,7 @@ fn add_features(
             report.conflicts.len()
         );
     }
+    out.push_str(&named);
     out.push_str(&migrations_note(&report.added));
     out.push_str(&access_note);
     out.push_str(&needed_blocks_note(

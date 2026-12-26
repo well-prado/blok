@@ -299,7 +299,7 @@ fn add_parts(dir: &Path, bp: &Blueprint, from: Option<&str>) -> Result<String, B
         out.push_str(&cmd_add_connector(dir, connector, from, false)?);
     }
     for recipe in &bp.recipes {
-        out.push_str(&cmd_add_recipe(dir, recipe, from, false)?);
+        out.push_str(&cmd_add_recipe(dir, recipe, from, None, false)?);
     }
     for node in &bp.nodes {
         let _ = writeln!(

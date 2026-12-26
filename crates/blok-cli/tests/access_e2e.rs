@@ -194,3 +194,74 @@ async fn a_rule_that_could_not_decide_is_refused() {
     assert!(err.message.contains("no \":store\""), "{}", err.message);
     let _ = std::fs::remove_dir_all(app);
 }
+
+/// Everything in the app, by path.
+fn tree(app: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = std::collections::BTreeMap::new();
+    let mut dirs = vec![app.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                found.insert(path.clone(), std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    found
+}
+
+#[tokio::test]
+async fn a_block_whose_routes_need_a_rule_writes_nothing_until_it_is_named() {
+    let app = shop("block").await;
+    let before = tree(&app);
+    let add = ["add", "block", "@blok/mail", "--db", "resend"];
+    let refused = cli(&app, &add).await.unwrap_err();
+    assert_eq!(refused.code, "access_rule_needed");
+    assert!(
+        refused.message.contains("workflows/v1/mail/send/send.json"),
+        "{refused:?}"
+    );
+    let unknown = cli(&app, &[&add[..], &["--access", "nobody"]].concat()).await;
+    assert_eq!(unknown.unwrap_err().code, "invalid_input");
+    assert!(tree(&app) == before, "a refused add left files behind");
+
+    let out = cli(&app, &[&add[..], &["--access", "own"]].concat())
+        .await
+        .unwrap();
+    assert!(out.contains("Access rule \"own\" on 1 route(s)"), "{out}");
+    cli(&app, &["check"]).await.unwrap();
+    // The rule is the app's own edit: an upgrade of the block keeps it.
+    cli(&app, &["upgrade", "block", "@blok/mail"])
+        .await
+        .unwrap();
+    let send = std::fs::read_to_string(app.join("workflows/v1/mail/send/send.json")).unwrap();
+    assert!(send.contains("\"access\": \"own\""), "{send}");
+    std::fs::remove_dir_all(app).unwrap();
+}
+
+#[tokio::test]
+async fn a_feature_added_later_needs_the_rule_too() {
+    let app = shop("feature").await;
+    let add = [
+        "add",
+        "block",
+        "@blok/auth",
+        "--db",
+        "sql",
+        "--access",
+        "own",
+    ];
+    cli(&app, &add).await.unwrap();
+    let before = tree(&app);
+    let feature = ["add", "block", "@blok/auth", "--with", "code"];
+    let refused = cli(&app, &feature).await.unwrap_err();
+    assert_eq!(refused.code, "access_rule_needed");
+    assert!(tree(&app) == before, "a refused feature left files behind");
+    cli(&app, &[&feature[..], &["--access", "own"]].concat())
+        .await
+        .unwrap();
+    cli(&app, &["check"]).await.unwrap();
+    std::fs::remove_dir_all(app).unwrap();
+}

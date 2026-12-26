@@ -211,6 +211,74 @@ async fn faults_use_the_connections_and_setup_of_the_workflow_test() {
     assert!(with.contains("0 broken"), "{with}");
 }
 
+/// BLOK-412: the `"http"` answers of a workflow's test file reach the nodes of its route, under
+/// `blokctl test` and under `--faults`.
+#[tokio::test]
+async fn a_workflow_test_serves_its_own_outside_service() {
+    let root = fresh_dir("fake-http");
+    cli(&root, &["init", "app"]).await.unwrap();
+    let app = root.join("app");
+    let write = |path: &str, text: &str| {
+        let file = app.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    };
+    write(
+        "nodes/v1/charge/charge.contract.json",
+        r#"{
+  "id": "psp/charge@1",
+  "description": "Charges at the outside service.",
+  "input": { "type": "object", "properties": { "cents": { "type": "integer" } }, "required": ["cents"], "additionalProperties": false },
+  "output": { "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"], "additionalProperties": false },
+  "errors": ["psp_refused"],
+  "effects": ["http.write"],
+  "connections": { "psp": { "provider": "psp" } }
+}"#,
+    );
+    write(
+        "nodes/v1/charge/charge.mjs",
+        r#"export default async function execute({ cents }, ctx) {
+  const answer = await fetch(`${ctx.connections.psp.baseUrl}/charges`, { method: "POST", body: JSON.stringify({ cents }) });
+  if (!answer.ok) throw Object.assign(new Error("refused"), { code: "psp_refused" });
+  return { id: (await answer.json()).id };
+}
+"#,
+    );
+    write(
+        "workflows/v1/pay/pay.json",
+        r#"{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "pay",
+  "description": "Charges one order.",
+  "version": "1.0.0",
+  "trigger": { "http": { "method": "POST", "path": "/pay", "errors": { "psp_refused": 402 } } },
+  "steps": [{ "name": "charge", "node": "psp/charge@1", "connect": { "psp": "psp" }, "inputs": { "cents": 990 } }],
+  "result": "${charge}"
+}"#,
+    );
+    let test = |status: u16| {
+        format!(
+            r#"{{
+  "connections": {{ "psp": {{ "baseUrl": "{{{{http}}}}" }} }},
+  "http": [{{ "method": "POST", "path": "/charges", "status": {status}, "body": {{ "id": "ch_1" }} }}],
+  "cases": [{{ "name": "charges", "expect": {{ "status": 200, "body": {{ "id": "ch_1" }} }} }}]
+}}"#
+        )
+    };
+    write("workflows/v1/pay/pay.test.json", &test(201));
+    let out = cli(&app, &["test", "workflows/pay"]).await.unwrap();
+    assert!(out.contains("1 passed, 0 failed"), "{out}");
+    let faults = cli(&app, &["test", "--faults", "workflows/pay@1"])
+        .await
+        .unwrap();
+    assert!(faults.contains("clean run completed, 1 steps"), "{faults}");
+
+    // The service's answer is what decides: refused, the route fails.
+    write("workflows/v1/pay/pay.test.json", &test(402));
+    let refused = cli(&app, &["test", "workflows/pay"]).await.unwrap_err();
+    assert_eq!(refused.code, "node_tests_failed", "{refused}");
+}
+
 /// BLOK-236: through the route, a wrong sign-in code spends a try, so the right one is refused
 /// after the last, and a spent refresh token that comes back ends its session.
 #[tokio::test]
