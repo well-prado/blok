@@ -70,5 +70,6 @@ A project with no rules loads as before.
   request, so this measures repetition in the source, not work done.
 - **A blokctl older than this release ignores `auth.access`**, as it does any field it does not know. Move the image that
   serves the app to this release before the workflows drop their steps.
-- An ejected block's routes name no rule. Adding one to a project with rules fails the next check until someone picks.
+- An ejected block's routes name no rule, so `blokctl add block` and `add recipe` in a project with rules write nothing until
+  `--access <rule>` says which one those routes take (BLOK-411). It is an edit of the app's, so an upgrade keeps it.
 - A TypeScript or Rust workflow can name a rule, but cannot read `${access.*}`: nothing in its source declares it.
