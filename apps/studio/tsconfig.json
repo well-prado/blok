@@ -1,14 +1,13 @@
 {
 	"compilerOptions": {
-		"target": "ES2020",
-		"useDefineForClassFields": true,
-		"lib": ["ES2020", "DOM", "DOM.Iterable"],
+		"target": "ES2024",
+		"lib": ["ES2024", "DOM", "DOM.Iterable"],
 		"module": "ESNext",
-		"skipLibCheck": true,
 		"moduleResolution": "bundler",
+		"types": ["vite/client", "node"],
+		"skipLibCheck": true,
 		"allowImportingTsExtensions": true,
 		"isolatedModules": true,
-		"moduleDetection": "force",
 		"noEmit": true,
 		"jsx": "react-jsx",
 		"strict": true,
@@ -16,10 +15,7 @@
 		"noUnusedParameters": true,
 		"noFallthroughCasesInSwitch": true,
 		"noUncheckedIndexedAccess": true,
-		"paths": {
-			"@/*": ["./src/*"],
-			"@blok/validate-refs": ["./src/lib/validate-refs/validateRefs.ts"]
-		}
+		"paths": { "@/*": ["./src/*"] }
 	},
-	"include": ["src"]
+	"include": ["src", "vite.config.ts"]
 }

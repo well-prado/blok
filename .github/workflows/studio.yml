@@ -1,0 +1,30 @@
+name: Studio
+
+# The screens in apps/studio: types, tests and the build blokctl serves.
+on:
+  pull_request:
+    paths: ["apps/studio/**", "crates/blok-cli/tests/fixtures/grafana-import/**", ".github/workflows/studio.yml"]
+  push:
+    branches: [main]
+    paths: ["apps/studio/**", "crates/blok-cli/tests/fixtures/grafana-import/**", ".github/workflows/studio.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: studio-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  studio:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/studio
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run test
+      - run: bun run build

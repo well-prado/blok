@@ -1,61 +1,41 @@
-# Blok Studio
+# BLOK Studio
 
-React 19 SPA for real-time workflow trace visualization. Built with Vite.
-
-## Tech Stack
-
-- React 19, TanStack Router, TanStack Query, TanStack Table
-- @xyflow/react — workflow graph visualization
-- Zustand — state management
-- Tailwind CSS 4 — styling
-- Recharts — metrics charts
-- Lucide React — icons
-- dagre — graph layout
-
-## Commands
+The screens of BLOK 3: React 19, TanStack Router and Query, Vite. The approved design is 116 screens and a Design System
+(Plane BLOK-403, 404); each issue BLOK-506 to 518 is one area of them.
 
 ```bash
-pnpm dev          # Vite dev server
-pnpm build        # TypeScript check + Vite production build
-pnpm test         # Vitest (Testing Library + jsdom)
-pnpm test:dev     # Watch mode
+bun install
+(cd sample && blokctl dev --port 3000 --workers) &   # an app to look at; sh sample/traffic.sh gives it runs
+bun run dev      # http://localhost:5555/__blok/studio/  (BLOK_URL for another app)
+bun run check    # types
+bun run test     # logic: canvas, film of a run, filters, map
+bun run build    # dist/, which blokctl serves under /__blok/studio/
 ```
 
-## Data Flow
+To act (stop, run again), open `/__blok/studio/#key=<key>` with the key of `sample/.blok/studio.secret.json`.
 
-Studio connects to `/__blok/*` endpoints served natively by the Rust `blok-server`
-(`blokctl dev --studio-dir apps/studio/dist`) or the legacy TypeScript runner:
+## Where things are
 
-```
-blok-server (Rust Axum) → /__blok/health          → Studio health & engine metadata
-                        → /__blok/workflows       → Workflow catalog + /__blok/workflows/:name
-                        → /__blok/nodes           → Loaded NodeContract catalog
-                        → /__blok/runs            → useRuns() hook (persisted via TraceStore / SQLite / Postgres)
-                        → /__blok/runs/:id        → useRunDetail(id) + /__blok/runs/:id/spans + /replay
-                                                    (/spans also returns `trace`: the run's whole W3C trace,
-                                                     other BLOK runs and outside OTLP spans; lib/spanTree buildTraceTree)
-                        → /__blok/metrics         → Aggregated run metrics
-                        → /__blok/runtimes        → Pluggable host runtime readiness
-                        → /__blok/api/edge        → Edge panel: routes, upstream health, certificates (blok.json "edge")
-                        → /__blok/api/queues      → Queues page: depth, in flight, rate (traces), dead letters + retry (DispatchStore)
-                        → /__blok/{saved-filters,webhooks,dashboards} → StudioMetadataStore CRUD
-                        → /__blok/api/dashboards[/:name] → the app's dashboards/*.json (routes/dashboards_.$name.tsx, docs/guides/studio-dashboards.md)
-                        → /__blok/api/metrics/query[_range], /__blok/api/logs/{search,count} → dashboard panels (lib/dashboard/api.ts)
-```
-                 → /__blok/runs/:id/stream → useGlobalStream() (SSE)
-                 → /__blok/workflows    → useWorkflows() hook
-                 → /__blok/metrics      → useMetrics() hook
-```
+| Folder | What |
+|---|---|
+| `src/ds` | The Design System: tokens, classes, components. Every screen uses these; a new look goes here first. |
+| `src/api` | The client of `/__blok/api/v1` (docs/guides/studio-api.md), its types, the queries, and live news over SSE. |
+| `src/canvas` | A workflow drawn: `graph` (definition to blocks), `layout` (places and wires), `play` (a run as a film), `preview` (a value as a drawing), `silhouette` (a workflow in one line), `Canvas` and `BlockView`. |
+| `src/shell` | Sidebar, page header, errors, sign-in, toasts, "the app stopped". |
+| `src/workflow`, `src/runs`, `src/map` | One folder for each area. `src/routes.tsx` lists the addresses. |
+| `src/lib` | Words for times, names and triggers. `dashboard/` and `grafanaImport.ts` wait for the dashboard screens (BLOK-515); the chart helpers of the old Studio are in this folder's Git history. |
 
-## Key Types
+A new area: its folder, its routes in `src/routes.tsx`, and its line in `src/shell/areas.ts`. It is in the sidebar only when it works.
 
-```typescript
-RunTrace { id, workflowName, status, startTime, endTime, nodes: NodeTrace[] }
-NodeTrace { id, nodeName, nodeType, runtimeKind, status, inputs, outputs, error, depth, stepIndex }
-```
+## Rules
 
-`depth: 0` = top-level step, `depth: 1+` = nested inside flow node (if-else, loop)
-
-## Testing
-
-Uses `@testing-library/react` with jsdom. Test files alongside source as `*.test.ts` or `*.test.tsx`.
+- **Shape says what a block is, colour says what happened.** Green ran, amber was undone, red failed, blue is where data came from.
+- **Few words.** Portuguese, short, no sentence under a title, no word the drawing already says. Code, comments and names are in English.
+- **Nothing from outside.** No font, script or image from another address, and no inline script: the page runs under
+  `script-src 'self'; connect-src 'self'; font-src 'self'; img-src 'self' data:`.
+- **What a run holds is somebody's data.** It is drawn as text, never as HTML or a link; an image only from a `data:` address.
+- **The API leads.** A field that is not there yet is optional in `types.ts` and the screen does without it. Ask for a missing
+  route instead of working around it.
+- **Every screen has its states**: reading (a skeleton, not a spinner), empty, nothing found, refused, broken with one way on.
+- Buttons that act show only when `useCan()` says so. An action that cannot be taken back asks for a reason.
+- Motion respects `prefers-reduced-motion`, and everything a mouse does a keyboard does too.
