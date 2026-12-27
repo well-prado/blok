@@ -570,12 +570,12 @@ async fn a_form_is_a_page_and_a_question_waits_for_its_answer() {
 }
 
 /// A new app with the assistant imported, its tools beside it.
-fn assistant_app(base: &str, from: &str) -> PathBuf {
-    let given = fresh_dir("files-shop");
+fn assistant_app(label: &str, base: &str, from: &str) -> PathBuf {
+    let given = fresh_dir(&format!("files-{label}"));
     let export = std::fs::read_to_string(fixtures().join("18-shop-assistant.json")).unwrap();
     let file = given.join("shop.json");
     std::fs::write(&file, export.replace(FAKE, base)).unwrap();
-    let app = fresh_dir("shop");
+    let app = fresh_dir(label);
     ok(&app, &["init", "."]);
     let args = ["import", "n8n", file.to_str().unwrap(), "--from", from];
     let report = ok(&app, &args);
@@ -587,7 +587,7 @@ fn assistant_app(base: &str, from: &str) -> PathBuf {
 #[test]
 fn an_agent_s_tools_are_workflows_with_an_input() {
     let bare = fresh_dir("shop-no-catalog");
-    let app = assistant_app(FAKE, bare.to_str().unwrap());
+    let app = assistant_app("shop-tools", FAKE, bare.to_str().unwrap());
     assert!(app.join("blocks/agent.block.json").exists());
     let of = |tool: &str| -> Value {
         let path = format!("workflows/v1/shop-assistant/{tool}/{tool}.json");
@@ -610,7 +610,7 @@ async fn an_agent_uses_its_tools_and_remembers() {
         return;
     };
     let (base, calls) = fake().await;
-    let app = assistant_app(&base, &catalog);
+    let app = assistant_app("shop-asked", &base, &catalog);
     let openai = format!("apiBase={base}/v1");
     connect(&app, "openai", &["apiKey=fake", &openai]);
     ok(&app, &["check"]);
