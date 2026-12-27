@@ -104,10 +104,12 @@ pub(super) async fn rows(
 
 /// `provider` and `asks`: the fields its nodes read, and whether each is there. Without a word of
 /// the catalog, the fields it holds are all there is to say.
+/// `given` is null for every field of a connection whose fields nobody here can name.
 fn asked(row: &mut Value, used: &Use, panel: &dyn ConnectionsPanel) {
     let provider = used.providers.first().cloned();
     let provider = provider.or_else(|| row["provider"].as_str().map(str::to_owned));
     let known = provider.as_deref().and_then(|p| panel.known(p));
+    let unknown = row["fields"].is_null();
     let holds: BTreeSet<&str> = row["fields"]
         .as_array()
         .into_iter()
@@ -120,9 +122,10 @@ fn asked(row: &mut Value, used: &Use, panel: &dyn ConnectionsPanel) {
         .flatten()
         .map(|(name, about)| {
             let about = about.as_str().unwrap_or_default();
+            let given = (!unknown).then(|| holds.contains(name.as_str()));
             json!({
                 "name": name, "about": about, "optional": about.starts_with("Optional"),
-                "secret": about.contains("(secret)"), "given": holds.contains(name.as_str()),
+                "secret": about.contains("(secret)"), "given": given,
             })
         })
         .collect();

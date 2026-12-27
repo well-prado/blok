@@ -96,6 +96,10 @@ impl Engine {
         t_ms: i64,
     ) -> Result<QueryResult, Error> {
         let ev = Evaluator::load(source, expr, t_ms, t_ms, self.lookback_ms)?;
+        Self::instant_of(&ev, expr, t_ms)
+    }
+
+    pub(crate) fn instant_of(ev: &Evaluator, expr: &Expr, t_ms: i64) -> Result<QueryResult, Error> {
         Ok(match ev.eval(expr, t_ms)? {
             Value::Scalar(value) => QueryResult::Scalar { t_ms, value },
             Value::Vector(v) => {
@@ -137,27 +141,18 @@ impl Engine {
         end_ms: i64,
         step_ms: i64,
     ) -> Result<QueryResult, Error> {
-        if step_ms <= 0 {
-            return Err(Error::BadRequest(
-                "zero or negative query resolution step widths are not accepted. Try a positive integer".into(),
-            ));
-        }
-        if end_ms < start_ms {
-            return Err(Error::BadRequest(
-                "end timestamp must not be before start time".into(),
-            ));
-        }
-        if (end_ms - start_ms) / step_ms + 1 > MAX_POINTS_PER_SERIES {
-            return Err(Error::BadRequest(
-                "exceeded maximum resolution of 11,000 points per timeseries. Try decreasing the query resolution (?step=XX)".into(),
-            ));
-        }
-        if expr.value_type() == ValueType::Matrix {
-            return Err(Error::BadRequest(
-                "invalid expression type \"range vector\" for range query, must be Scalar or instant Vector".into(),
-            ));
-        }
+        check_range(expr, start_ms, end_ms, step_ms)?;
         let ev = Evaluator::load(source, expr, start_ms, end_ms, self.lookback_ms)?;
+        Self::range_of(&ev, expr, start_ms, end_ms, step_ms)
+    }
+
+    pub(crate) fn range_of(
+        ev: &Evaluator,
+        expr: &Expr,
+        start_ms: i64,
+        end_ms: i64,
+        step_ms: i64,
+    ) -> Result<QueryResult, Error> {
         let mut series: BTreeMap<Labels, Vec<(i64, f64)>> = BTreeMap::new();
         let mut t = start_ms;
         while t <= end_ms {
@@ -181,4 +176,34 @@ impl Engine {
                 .collect(),
         ))
     }
+}
+
+/// Refuses a range no answer can be given for.
+pub(crate) fn check_range(
+    expr: &Expr,
+    start_ms: i64,
+    end_ms: i64,
+    step_ms: i64,
+) -> Result<(), Error> {
+    if step_ms <= 0 {
+        return Err(Error::BadRequest(
+            "zero or negative query resolution step widths are not accepted. Try a positive integer".into(),
+        ));
+    }
+    if end_ms < start_ms {
+        return Err(Error::BadRequest(
+            "end timestamp must not be before start time".into(),
+        ));
+    }
+    if (end_ms - start_ms) / step_ms + 1 > MAX_POINTS_PER_SERIES {
+        return Err(Error::BadRequest(
+            "exceeded maximum resolution of 11,000 points per timeseries. Try decreasing the query resolution (?step=XX)".into(),
+        ));
+    }
+    if expr.value_type() == ValueType::Matrix {
+        return Err(Error::BadRequest(
+            "invalid expression type \"range vector\" for range query, must be Scalar or instant Vector".into(),
+        ));
+    }
+    Ok(())
 }

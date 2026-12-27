@@ -329,6 +329,52 @@ A tag could read only the start of a run, but the id people search by is often m
 - **Live views read the database every second** and end with the session. A listener for each open project would keep a connection on each.
 - **Only Postgres**, unless the panel is on this machine: otherwise the address of a file would open a file of the service.
 
+## Addendum: the app's tables (BLOK-452)
+
+- **To look, never to write.** A change by hand skips the workflow that keeps the rest right, its undo and its record. What must be changed is a
+  workflow or a migration, which are reviewed.
+- **Rows are a permission of their own.** `seeValues` is about runs, and who follows runs need not read every customer. A key made before this, a key
+  made without naming it and a `blok:studio` token do not have it. A key gives only what it has, so it cannot be had by making another.
+- **Reading is recorded like an action**, before it is done, since here looking is what can do harm. The record has the columns of a filter and not
+  their values, or it would be a copy of the data with less protection.
+- **Secrets are hidden by the server, for everybody.** By the names BLOK already redacts, the project's `redact`, and words that columns use for them
+  (`hash`, `salt`, `secret`). A foreign key to a hidden column is hidden too. A hidden column takes no filter or order, and a JSON column takes no
+  filter by its content: with either, a value could be found letter by letter.
+- **The database is asked through a port of its own** (`TableLook`, in `blok-engine`), on a read-only connection, with the time limit in the database
+  itself. On SQLite the limit is a progress handler. The names of tables and columns come from the database's catalog and never from the request.
+- **A count is not worth a scan.** Past 10,000 rows the answer is PostgreSQL's estimate, or "at least".
+- **Who writes and reads a table is found in the SQL** of queries and handlers. A name that a handler puts together as it runs is not seen.
+
+## Addendum: numbers and lines of several processes (BLOK-456)
+
+- **Each process is asked, and nothing is kept in one place.** Copying every series and line into the app's database would make the smallest app pay
+  for a store it already has on disk. A question is a row of `blok_studio_asks` for one process (`for_app`), as an action is a row for any, so there is
+  no address to find, no port to open and no key between processes. A row is sealed as the journal is, and goes away once it is read.
+- **A query is split where series stop depending on each other.** Each process works out the selectors and the functions of one series (`rate`,
+  `increase`) on the steps of the query and sends points; the sums, the averages, the operators between vectors and `histogram_quantile` are done over
+  all of them together. Adding up the answers of each would be right for a sum and wrong for the rest. `blok-promql` checks both ways give the same text.
+- **An answer that lacks a process says which.** One that did not take the question in 4 seconds is named and left alone for 20, so a page
+  with many panels does not wait for it in each.
+- **`instance` is the machine and the port**, as in Prometheus: two processes of one machine would otherwise be one series.
+- A process with no workers listens for questions too when it keeps something. The alert rules still see one process.
+
+## Addendum: the app's connections, panels and lines inside a panel (BLOK-558)
+
+The Studio of BLOK-547 opens a project by its database alone, so three screens were missing. Each now comes from who already has the answer:
+
+- **Panels from the runs.** The database has every run of the last days, with its duration, state and steps. `RunNumbers` answers the queries on
+  `blok_workflow_*` and `blok_step_*` from there and leaves any other to the app's replicas. The app stays asleep, and a project that keeps no
+  metrics has its panels. A step's numbers come from the traces that were kept (a sample, weighted), a run's from all of them. An answer that
+  would begin before the oldest kept run carries `sinceMs`.
+- **What the project says of itself, from its release.** A release now keeps the text of `blok.json`, `blok.lock` and `dashboards/*.json`, not only
+  their hashes. Nothing in them is a secret. A release of an older BLOK opens without them, and so does one with something this BLOK does not read.
+  The names in `redact` are hidden from this Studio too, which before only knew BLOK's own.
+- **Connections from two sides.** The panel names what it gives the app, the database says the rest in clear: versions, reads, the state of an
+  account. With one side alone, connections that are there would look missing, so both are needed or the screen stays hidden. Nothing is opened:
+  this Studio never gets `BLOK_SECRETS_KEY`.
+- **Lines through the panel, by person.** The panel's store has the lines of many projects, so Studio does not get a key to it. Each ticket brings
+  a pass for that person and project, which stays in their session and never in what is shared by everybody who has the project open.
+
 ## Addendum: editing a published app through Git (BLOK-458, CLOUD-513)
 
 - **The repository is the truth, and Studio is one more person who commits to it.** A published app is an image: a file changed in it would be lost at
@@ -344,3 +390,6 @@ A tag could read only the start of a run, but the id people search by is often m
 - **Nothing runs there.** Trying a workflow and running its tests need the project's code and connections; the repository's own checks do that.
 - **Many projects: the panel gives the repository with the ticket, and a short token of that repository alone.** Without it `edit` is not given. The
   service holds the token in memory, and each new ticket replaces it for everybody who has the project open.
+- **The copy of the repository stays on disk, and memory has only its names and hashes.** Counting its texts against the memory would close the
+  projects of others for what one owner wrote (BLOK-612). What is read of it is measured before it is parsed, and code is never parsed there: a
+  parser that recurses ends the process of everybody (BLOK-621).

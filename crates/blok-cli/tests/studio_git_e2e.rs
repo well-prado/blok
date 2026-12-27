@@ -574,3 +574,56 @@ async fn without_a_repository_or_its_token_nothing_is_edited_and_it_says_why() {
         "{said}"
     );
 }
+
+/// BLOK-612: a file Studio does not read is not lost by who does not know of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_is_too_large_is_left_as_it_is() {
+    let shop = Shop::new(json!({})).await;
+    let dense = format!("{{\"steps\":[{}{{}}]}}", "{\"a\":0},".repeat(170_000));
+    let large = "workflows/v1/large/large.json";
+    let at = in_repository(large);
+    shop.github.edit("main", &[(&at, &dense)]);
+    let studio = shop.studio("Ana").await;
+    let refused = |(status, said): (u16, Value)| {
+        assert_eq!(
+            (status, &said["error"]),
+            (422, &json!("file_too_large")),
+            "{said}"
+        );
+    };
+
+    refused(
+        studio
+            .ask(Method::GET, &format!("/files/{large}"), Value::Null)
+            .await,
+    );
+    // A new file there would erase it, and a folder that goes would leave it behind.
+    refused(
+        studio
+            .put(large, &workflow("large", "hi"), &Value::Null)
+            .await,
+    );
+    let away = json!({ "action": "delete", "file": "workflows/v1/large", "force": true });
+    refused(studio.ask(Method::POST, "/changes", away).await);
+    // The rest of the project is edited as ever, and the commit leaves that one alone.
+    let (status, said) = studio.save(PAY, &workflow("pay", "thanks")).await;
+    assert_eq!(status, 200, "{said}");
+    assert_eq!(shop.github.text(BRANCH, &at).unwrap().trim_end(), dense);
+    assert_eq!(names(&studio.get("/publish").await), [PAY]);
+
+    // Four that fit, each alone: together they are not checked, and nobody joins them unseen.
+    let some = format!("{{\"steps\":[{}{{}}]}}", "{\"a\":0},".repeat(22_000));
+    let many: Vec<String> = (0..4)
+        .map(|n| in_repository(&format!("workflows/v1/m{n}/m{n}.json")))
+        .collect();
+    let many: Vec<(&str, &str)> = many.iter().map(|at| (at.as_str(), &*some)).collect();
+    shop.github.edit(BRANCH, &many);
+    tokio::time::sleep(Duration::from_secs(16)).await;
+    let waiting = studio.get("/publish").await;
+    assert_eq!(
+        waiting["problems"][0]["code"], "too-many-changes",
+        "{waiting}"
+    );
+    let (status, why) = studio.publish(json!({ "how": "merge" })).await;
+    assert_eq!((status, &why["error"]), (409, &json!("not_ready")), "{why}");
+}

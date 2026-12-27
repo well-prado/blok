@@ -1,4 +1,5 @@
 import { v1 } from "@/api/client";
+import type { About } from "@/api/types";
 
 /** What the page and the panel around it say to each other (docs/guides/studio.md). */
 const TICKET = "blok-studio:ticket";
@@ -32,6 +33,18 @@ export function askTicket(panel: string, here: Window = window): Promise<string>
 	});
 }
 
+let came = false;
+
+/**
+ * Whether this page itself was let in by the panel. The browser may still have the session of who
+ * used it before, and the panel alone knows who is there now.
+ */
+export const hasEntered = () => came;
+
+/** The page is in a panel, and has yet to be let in by it. */
+export const needsTicket = (about: Pick<About, "ticketsFrom" | "signedIn"> | undefined) => !!about?.ticketsFrom && !(about.signedIn && came);
+
 export async function enter(panel: string): Promise<void> {
 	await v1("/session", { method: "POST", body: { ticket: await askTicket(panel) } });
+	came = true;
 }

@@ -265,7 +265,10 @@ pub fn normalize_runtime_id(raw: &str) -> (String, Option<String>) {
 
 /// Extracts the first `major.minor[.patch]` semantic version triple from arbitrary CLI version output.
 pub fn extract_semver_triple(raw: &str) -> Option<(u64, u64, u64)> {
-    for token in raw.split(|c: char| !c.is_ascii_alphanumeric() && c != '.') {
+    // Java first says which `JAVA_TOOL_OPTIONS` it took, and a proxy's address there is no version.
+    let said = raw.lines().filter(|line| !line.starts_with("Picked up "));
+    let tokens = said.flat_map(|l| l.split(|c: char| !c.is_ascii_alphanumeric() && c != '.'));
+    for token in tokens {
         let cleaned = token
             .trim_start_matches(|c: char| c.is_ascii_alphabetic())
             .trim_matches('.');
@@ -548,5 +551,18 @@ fn row_to_spec(row: &SidecarCatalogRow) -> RuntimePluginSpec {
         }],
         aliases: row.aliases.iter().map(|s| (*s).to_owned()).collect(),
         default_enabled: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extract_semver_triple;
+
+    #[test]
+    fn javas_note_on_its_options_is_not_its_version() {
+        let said = "Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=8080\n\
+                    openjdk version \"21.0.13\" 2026-10-20\n";
+        assert_eq!(extract_semver_triple(said), Some((21, 0, 13)));
+        assert_eq!(extract_semver_triple("Python 3.12.4"), Some((3, 12, 4)));
     }
 }

@@ -13,7 +13,8 @@ export interface Asked {
 	about: string | null;
 	optional: boolean;
 	secret: boolean;
-	given: boolean;
+	/** Null when this Studio cannot know. */
+	given: boolean | null;
 }
 
 export interface Connection {
@@ -62,7 +63,8 @@ const connections = () => queryOptions({ queryKey: ["connections"], queryFn: () 
 export const useConnections = () => useQuery(connections());
 /** The connections that keep a workflow from running, for the sidebar. */
 export const useBroken = () => {
-	const enabled = hasPlace(useAbout().data, "/connections");
+	const about = useAbout().data;
+	const enabled = !!about && hasPlace(about, "/connections");
 	const all = useQuery({ ...connections(), refetchInterval: 30_000, enabled }).data?.connections ?? [];
 	return all.filter((one) => one.usedBy.length > 0 && !["ok", "failing", "expiring"].includes(one.state)).length;
 };

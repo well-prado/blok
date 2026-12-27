@@ -10,7 +10,7 @@ import { pathsIn, shapeOf } from "./values";
 const HIDDEN = new Set(["cookies", "headers", "method"]);
 
 /** The data a block may read: what the request brought, and what the blocks before it returned. */
-export function useData(definition: Definition | null, at: string | null, run: RunDetail | null): DataGroup[] {
+export function useData(definition: Definition | null, at: string | null, run: RunDetail | null, typed: { body: unknown } | null = null): DataGroup[] {
 	const earlier = useMemo(() => {
 		if (!definition || !at) return [];
 		return at.startsWith("start:") ? before(definition, "/nowhere") : before(definition, at);
@@ -35,10 +35,10 @@ export function useData(definition: Definition | null, at: string | null, run: R
 		}
 		const input = run?.run.input.kept ? (run.run.input.value as Written | null) : null;
 		const http = (definition.trigger?.http ?? {}) as Written;
-		const request = input ? Object.fromEntries(Object.entries(input).filter(([key, value]) => !HIDDEN.has(key) && !(typeof value === "object" && value && !Object.keys(value).length))) : { body: shapeOf(http.body) };
+		const request = typed ? typed : input ? Object.fromEntries(Object.entries(input).filter(([key, value]) => !HIDDEN.has(key) && !(typeof value === "object" && value && !Object.keys(value).length))) : { body: shapeOf(http.body) };
 		const data = pathsIn(request, "request").filter((one) => one.path !== "request");
 		groups.push({ name: "pedido", data: data.length ? data : [{ path: "request.body", sample: undefined }] });
 		if (((http.auth ?? {}) as Written).mode && ((http.auth ?? {}) as Written).mode !== "public") groups.push({ name: "quem chamou", data: [{ path: "auth.subject", sample: run?.run.subject ?? undefined }] });
 		return groups;
-	}, [definition, at, earlier, run, ready]);
+	}, [definition, at, earlier, run, typed, ready]);
 }

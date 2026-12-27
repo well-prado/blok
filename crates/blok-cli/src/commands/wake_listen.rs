@@ -13,9 +13,9 @@ impl Drop for WakeListener {
     }
 }
 
-/// Listens when the workers run on Postgres (`dsn`) and wake-ups are on (`BLOK_PUSH_WAKE`).
-pub(crate) fn start(dsn: Option<&str>, workers: bool) -> Option<WakeListener> {
-    let dsn = dsn.filter(|_| workers && blok_engine::wakeups().enabled())?;
+/// Listens when something here waits for it (`wanted`) on Postgres (`dsn`) and wake-ups are on (`BLOK_PUSH_WAKE`).
+pub(crate) fn start(dsn: Option<&str>, wanted: bool) -> Option<WakeListener> {
+    let dsn = dsn.filter(|_| wanted && blok_engine::wakeups().enabled())?;
     Some(WakeListener(spawn(dsn.to_owned())))
 }
 

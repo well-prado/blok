@@ -1,21 +1,26 @@
 //! The panel that knows who may see what (BLOK-547): it trades a ticket, server to server, for what
 //! opens one project.
 
+use std::collections::BTreeMap;
 use std::sync::{PoisonError, RwLock};
 use std::time::Duration;
 
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode, header};
 use blok_domain::{BlokError, ErrorCategory, parse_rfc3339_ms};
 use blok_engine::studio_access::Permission;
 use reqwest::Url;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use super::sessions::hash_of;
 use crate::with_extra_roots;
 
 const PATIENCE: Duration = Duration::from_secs(10);
 /// A trade is a few names and keys; more is not the panel.
-const ANSWER_MAX: usize = 64 * 1024;
+const ANSWER_MAX: usize = 256 * 1024;
+/// A page of log lines.
+const LINES_MAX: usize = 16 * 1024 * 1024;
 /// Shorter, and somebody could guess it.
 const SECRET_MIN: usize = 32;
 
@@ -43,10 +48,17 @@ pub struct Grant {
     /// The app's own address: what somebody does here is done there.
     pub url: Option<String>,
     pub who: String,
+    /// One person whatever they are called.
+    pub person: String,
     pub can: Vec<Permission>,
     pub database_url: String,
     /// The app's journal key, then the ones that only open older runs.
     pub journal_keys: Vec<String>,
+    /// The connections the panel gives the app, each with the names of its fields and no value;
+    /// `None` when the panel does not say.
+    pub connections: Option<BTreeMap<String, Vec<String>>>,
+    /// What this person reads the app's log lines by, where the panel keeps them.
+    pub logs: Option<String>,
     /// The project's repository, where the panel has one linked: what is edited here goes there.
     pub git: Option<GrantedGit>,
     pub ends_at_ms: u64,
@@ -125,6 +137,16 @@ impl std::fmt::Debug for Grant {
     }
 }
 
+/// Why the panel gave no log lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NoLines {
+    /// The pass ended, or the person may no longer see the project.
+    Pass,
+    /// What keeps the lines did not answer the panel.
+    Store,
+    Panel,
+}
+
 /// Why a ticket opened nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum NoGrant {
@@ -147,8 +169,23 @@ struct Traded {
     #[serde(default)]
     journal_keys: Vec<String>,
     #[serde(default)]
+    connections: Option<Vec<TradedConnection>>,
+    #[serde(default)]
+    logs: Option<TradedLogs>,
     git: Option<GrantedGit>,
     ends_at: String,
+}
+
+#[derive(Deserialize)]
+struct TradedConnection {
+    name: String,
+    #[serde(default)]
+    fields: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct TradedLogs {
+    pass: String,
 }
 
 #[derive(Deserialize)]
@@ -161,6 +198,8 @@ struct TradedProject {
 
 #[derive(Deserialize)]
 struct TradedWho {
+    #[serde(default)]
+    id: Option<String>,
     name: String,
 }
 
@@ -204,13 +243,21 @@ impl Panel {
         is_this_machine(&self.redeem)
     }
 
+    /// Whether `headers` are of the panel, which says so with the secret both know. Compared by hash:
+    /// how long it takes tells nothing of the secret.
+    pub(super) fn sent(&self, headers: &HeaderMap) -> bool {
+        let sent = headers.get(header::AUTHORIZATION);
+        let sent = sent.and_then(|value| value.to_str().ok()?.strip_prefix("Bearer "));
+        sent.is_some_and(|sent| hash_of([sent]) == hash_of([self.secret.as_str()]))
+    }
+
     pub(super) async fn redeem(&self, ticket: &str, project: &str) -> Result<Grant, NoGrant> {
         let ask = json!({ "ticket": ticket, "project_id": project });
         let ask = self.http.post(self.redeem.clone()).json(&ask);
         let answer = ask.bearer_auth(&self.secret).send().await;
         let answer = answer.map_err(|_| NoGrant::Panel)?;
         let status = answer.status();
-        let body = read(answer).await.ok_or(NoGrant::Panel)?;
+        let body = read(answer, ANSWER_MAX).await.ok_or(NoGrant::Panel)?;
         match status {
             StatusCode::OK => granted(&body, project).ok_or(NoGrant::Panel),
             StatusCode::UNAUTHORIZED => Err(NoGrant::Service),
@@ -223,12 +270,31 @@ impl Panel {
             _ => Err(NoGrant::Panel),
         }
     }
+
+    /// What the panel answers about an app's log lines at `/v1/studio/<path>`.
+    pub(super) async fn logs<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        ask: &Value,
+    ) -> Result<T, NoLines> {
+        let url = self.redeem.join(path).map_err(|_| NoLines::Panel)?;
+        let ask = self.http.post(url).json(ask).bearer_auth(&self.secret);
+        let answer = ask.send().await.map_err(|_| NoLines::Panel)?;
+        let status = answer.status();
+        let body = read(answer, LINES_MAX).await.ok_or(NoLines::Panel)?;
+        match status {
+            StatusCode::OK => serde_json::from_slice(&body).map_err(|_| NoLines::Panel),
+            StatusCode::FORBIDDEN => Err(NoLines::Pass),
+            StatusCode::CONFLICT => Err(NoLines::Store),
+            _ => Err(NoLines::Panel),
+        }
+    }
 }
 
-async fn read(mut answer: reqwest::Response) -> Option<Vec<u8>> {
+async fn read(mut answer: reqwest::Response, most: usize) -> Option<Vec<u8>> {
     let mut body = Vec::new();
     while let Some(chunk) = answer.chunk().await.ok()? {
-        if body.len() + chunk.len() > ANSWER_MAX {
+        if body.len() + chunk.len() > most {
             return None;
         }
         body.extend_from_slice(&chunk);
@@ -262,7 +328,11 @@ fn granted(body: &[u8], project: &str) -> Option<Grant> {
     can.sort_unstable();
     can.dedup();
     can.contains(&Permission::See).then_some(())?;
+    // Without an id, a name is one person's in one project alone.
+    let named = || format!("{project} {}", traded.who.name);
+    let person = traded.who.id.clone().unwrap_or_else(named);
     Some(Grant {
+        person,
         project: traded.project.id,
         name: traded.project.name,
         url: traded.project.url.filter(|url| !url.is_empty()),
@@ -270,6 +340,11 @@ fn granted(body: &[u8], project: &str) -> Option<Grant> {
         can,
         database_url: traded.database_url,
         journal_keys: traded.journal_keys,
+        connections: traded.connections.map(|all| {
+            let named = all.into_iter().map(|one| (one.name, one.fields));
+            named.collect()
+        }),
+        logs: traded.logs.map(|logs| logs.pass),
         git: traded.git,
         ends_at_ms: parse_rfc3339_ms(&traded.ends_at).ok()?,
     })
@@ -323,6 +398,8 @@ mod tests {
             "can": ["operate", "see", "edit", "fly"],
             "database_url": "postgres://the-address",
             "journal_keys": ["a-key"],
+            "connections": [{ "name": "stripe", "fields": ["apiKey"] }],
+            "logs": { "pass": "a-pass" },
             "ends_at": "2026-12-27T12:10:00.000Z",
         });
         change(&mut body);
@@ -333,11 +410,27 @@ mod tests {
     fn a_trade_is_of_this_project_and_gives_editing_only_with_a_repository() {
         let grant = trade(|_| {}).unwrap();
         assert_eq!(grant.can, [Permission::See, Permission::Operate]);
+        assert_eq!(grant.person, "usr_1");
+        let unnamed = trade(|body| body["who"] = json!({ "name": "Ana" })).unwrap();
+        assert_eq!(unnamed.person, "p_1 Ana");
         assert_eq!(grant.url, None);
         assert_eq!(grant.ends_at_ms, 1_798_373_400_000);
         assert!(trade(|body| body["project"]["id"] = json!("p_2")).is_none());
         assert!(trade(|body| body["can"] = json!(["operate"])).is_none());
         assert!(trade(|body| body["ends_at"] = json!("soon")).is_none());
+        assert_eq!(grant.connections.as_ref().unwrap()["stripe"], ["apiKey"]);
+        assert_eq!(grant.logs.as_deref(), Some("a-pass"));
+        let shown = format!("{grant:?}");
+        for secret in ["the-address", "a-key", "a-pass"] {
+            assert!(!shown.contains(secret), "{shown}");
+        }
+        // A panel from before it said these.
+        let older = trade(|body| {
+            let body = body.as_object_mut().unwrap();
+            body.retain(|key, _| key != "connections" && key != "logs");
+        });
+        let older = older.unwrap();
+        assert!(older.connections.is_none() && older.logs.is_none());
         let git = json!({ "repository": "ana/shop", "branch": "main", "token": "a-token" });
         let with = trade(|body| body["git"] = git.clone()).unwrap();
         assert!(with.can.contains(&Permission::Edit));
