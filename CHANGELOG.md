@@ -16,6 +16,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - A Studio key without `seeValues` now gets 403 from `GET /__blok/api/logs/count` for `q`, `sum` or a `by` other than `level`, `app`, `replica`,
   `source` and `environment` (BLOK-567).
 - The label `instance` of the app's own series is now `host:port`: change a panel or an alert that names one (BLOK-456).
+- `blokctl serve` now sends `Strict-Transport-Security: max-age=31536000`, without `includeSubDomains`. An app that wants every subdomain on https
+  too says so in blok.json: `"defaults": { "response": { "headers": { "Strict-Transport-Security": "max-age=31536000; includeSubDomains" } } }` (BLOK-645).
 
 ### Added
 
@@ -65,6 +67,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **An app on a root domain no longer shuts the plain http of its neighbours (BLOK-645).** `blokctl serve` sent `includeSubDomains` by default: one visit
+  to an app on `example.com` made that browser refuse http on every other site of the domain for a year. The next visit clears it.
+- **A request held for a sleeping app survives a restart of the host's edge (BLOK-623).** The edge that stops no longer hears the agent, so a request it
+  still held was cut when the drain ended. It now wakes the app through the edge that took over, and passes the request on.
 - In Studio, choosing from a list inside the filters of the runs no longer closes the filters.
 - **A first walk through the Studio with two real apps.** Building: blocks are found by their name in Portuguese, the most used come first, and
   "e-mail" finds "email"; the start of a route asks for the app's access rule, without which it could not be saved; the body typed in "Rodar com"

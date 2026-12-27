@@ -5,22 +5,27 @@
 //! A gate starts shut, since a new edge cannot know which instances sleep. The agent opens those
 //! that are up; when nobody says anything for [`UNTOLD`], one whose instance answers
 //! opens by itself, so an edge that restarts while the agent is down keeps serving.
+//!
+//! An edge that stops no longer hears the agent: the next one took the admin socket. A request it
+//! still holds is passed on when the next edge's gate on the same address lets one through.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use blok_router::{Gate, GateStatus, Upstream};
+use blok_router::{Gate, GateStatus, HOLD_FOR, Upstream};
 use serde::Serialize;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 use tokio::sync::{Notify, watch};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 
 /// How long a new gate waits for the agent before it looks at its instance.
 const UNTOLD: Duration = Duration::from_secs(3);
 const ANSWER_WITHIN: Duration = Duration::from_secs(1);
+/// How often a stopping edge looks at a gate that may hold a request.
+const LOOK_EVERY: Duration = Duration::from_millis(100);
 
 /// One gate of the file, checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,10 +194,14 @@ impl Gates {
         }
     }
 
-    /// Stops accepting and waits for the requests in flight, up to each gate's drain.
+    /// Stops accepting and waits for the requests in flight, up to each gate's drain. Those still
+    /// held wake their instance through the edge that took over (see [`follow_next`]).
     pub async fn stop(&self) {
         let running = std::mem::take(&mut *self.running());
-        for gate in running.into_values() {
+        // Dropped with this call, once every gate has drained.
+        let mut following = JoinSet::new();
+        for (listen, gate) in running {
+            following.spawn(follow_next(gate.gate.clone(), listen));
             self.leave(gate);
         }
         let leaving =
@@ -213,17 +222,132 @@ async fn open_untold(gate: Gate, told: Arc<std::sync::atomic::AtomicBool>) {
     }
 }
 
+/// Opens a stopping edge's `gate` once the next edge's gate on the same address, `listen`, passed a
+/// request: the agent sees that request wait there and wakes the instance. The instance answering
+/// by itself is not enough, since it still does while the agent is freezing it.
+async fn follow_next(gate: Gate, listen: SocketAddr) {
+    loop {
+        tokio::time::sleep(LOOK_EVERY).await;
+        if gate.held() && healthy(&listen.to_string(), HOLD_FOR).await && answers(&gate).await {
+            gate.open();
+            return;
+        }
+    }
+}
+
 /// Whether the instance answers a request. A connection alone says little: the kernel takes one for
 /// a process that is stopped.
 async fn answers(gate: &Gate) -> bool {
-    let address = gate.instance().authority().to_string();
+    let answer = first_bytes(gate.instance().authority().as_str(), ANSWER_WITHIN).await;
+    answer.is_some()
+}
+
+/// Whether `GET /health` on `address` answers 200 `within` that time.
+async fn healthy(address: &str, within: Duration) -> bool {
+    let answer = first_bytes(address, within).await;
+    answer.is_some_and(|line| line.starts_with(b"HTTP/1.1 200"))
+}
+
+/// The start of what `GET /health` on `address` answers.
+async fn first_bytes(address: &str, within: Duration) -> Option<Vec<u8>> {
     let ask = async {
-        let mut conn = TcpStream::connect(&address).await?;
+        let mut conn = TcpStream::connect(address).await?;
         let request =
             format!("GET /health HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n");
         conn.write_all(request.as_bytes()).await?;
-        conn.read(&mut [0; 16]).await
+        let mut start = Vec::new();
+        conn.take(16).read_to_end(&mut start).await?;
+        std::io::Result::Ok(start)
     };
-    let answer = tokio::time::timeout(ANSWER_WITHIN, ask).await;
-    matches!(answer, Ok(Ok(read)) if read > 0)
+    let answer = tokio::time::timeout(within, ask).await.ok()?.ok()?;
+    (!answer.is_empty()).then_some(answer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type Failure = Box<dyn std::error::Error + Send + Sync>;
+    const DRAIN: Duration = Duration::from_secs(5);
+
+    fn free() -> std::io::Result<SocketAddr> {
+        std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()
+    }
+
+    fn plan(instance: SocketAddr) -> Result<GatePlan, Failure> {
+        Ok(GatePlan {
+            listen: free()?,
+            instance: Upstream::parse(&instance.to_string())?,
+        })
+    }
+
+    /// An instance that answers every request with 200.
+    async fn instance_up(at: SocketAddr) -> Result<JoinHandle<()>, Failure> {
+        let listener = tokio::net::TcpListener::bind(at).await?;
+        Ok(tokio::spawn(async move {
+            while let Ok((mut conn, _)) = listener.accept().await {
+                let _ = conn.read(&mut [0; 1024]).await;
+                let answer = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nup";
+                let _ = conn.write_all(answer).await;
+            }
+        }))
+    }
+
+    /// An edge on `plan` with one request waiting at its shut gate.
+    async fn holding(plan: &GatePlan) -> Result<(Gates, JoinHandle<bool>), Failure> {
+        let gates = Gates::default();
+        assert!(gates.apply(std::slice::from_ref(plan), DRAIN).is_empty());
+        let listen = plan.listen.to_string();
+        let asked = tokio::spawn(async move { healthy(&listen, DRAIN * 2).await });
+        assert_eq!(gates.held(DRAIN).await, [plan.listen.to_string()]);
+        Ok((gates, asked))
+    }
+
+    #[tokio::test]
+    async fn a_request_held_by_a_stopping_edge_passes_when_the_next_one_wakes_the_app()
+    -> Result<(), Failure> {
+        let instance = free()?;
+        let plan = plan(instance)?;
+        let (old, asked) = holding(&plan).await?;
+        let next = Gates::default();
+        assert!(next.apply(std::slice::from_ref(&plan), DRAIN).is_empty());
+        let agent = async {
+            let held = next.held(DRAIN).await;
+            assert_eq!(held, [plan.listen.to_string()], "the agent is told");
+            let up = instance_up(instance).await?;
+            assert!(next.open(plan.listen));
+            Ok::<_, Failure>(up)
+        };
+        let ((), up) = tokio::join!(old.stop(), agent);
+        assert!(asked.await?, "the held request was answered");
+        up?.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_instance_that_answers_while_its_gate_is_shut_gets_nothing() -> Result<(), Failure> {
+        let instance = free()?;
+        let plan = plan(instance)?;
+        let up = instance_up(instance).await?;
+        let gates = Gates::default();
+        assert!(gates.apply(std::slice::from_ref(&plan), DRAIN).is_empty());
+        let gate = gates.told(plan.listen).ok_or("no gate")?;
+        let asked = tokio::spawn({
+            let gate = gate.clone();
+            let nobody = free()?;
+            async move { follow_next(gate, nobody).await }
+        });
+        let listen = plan.listen.to_string();
+        let held = tokio::spawn(async move { healthy(&listen, DRAIN).await });
+        gates.held(DRAIN).await;
+        tokio::time::sleep(LOOK_EVERY * 5).await;
+        assert!(
+            !gate.status().open,
+            "no edge took over: the gate stays shut"
+        );
+        asked.abort();
+        held.abort();
+        up.abort();
+        Ok(())
+    }
 }
