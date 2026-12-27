@@ -595,10 +595,11 @@ fn drawings(copy: &Copy) -> Result<BTreeMap<String, String>, BlokError> {
 /// address, since others may read the repository. Who is only an address is what is before its `@`.
 fn plain_name(who: &str) -> String {
     let named = who.split_whitespace().filter(|word| !word.contains('@'));
-    let mut name = named.collect::<Vec<_>>().join(" ");
-    if name.is_empty() {
-        name = who.split('@').next().unwrap_or_default().to_owned();
-    }
+    let named = named.collect::<Vec<_>>().join(" ");
+    let name = match named.as_str() {
+        "" => who.split('@').next().unwrap_or_default(),
+        named => named,
+    };
     let fine = |c: &char| !c.is_control() && !matches!(c, '<' | '>');
     let name: String = name.chars().filter(fine).take(80).collect();
     match name.trim() {
