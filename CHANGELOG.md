@@ -15,6 +15,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 - **Files and keys of n8n's HTTP Request come over too (BLOK-495).** `blokctl import n8n` translates a file downloaded, sent as the body or in a form,
   a key that goes in the address and Custom Auth, with `http/request@1`. A form field given twice is sent twice.
+- **More of n8n comes over (BLOK-485).** `blokctl import n8n` now translates loops drawn with arrows, data tables (as tables of the project, with
+  their migrations), Postgres and MySQL steps (values written into the SQL become parameters), forms (the page, its questions, files and last page)
+  and "send and wait for a response", which becomes `workflows/approvals/ask@1` with the block and the channel's recipe added to the app.
+- **One failed item does not stop the others (BLOK-486).** `"catch": { "as": "refused", "items": true }` on a step with `each` tries every item: null in
+  place of the output of one that failed, and `${refused}` is the list of errors, each with its `index`. `until` may read the output of the item
+  before.
 - **An AI agent as a step of a workflow (BLOK-419, ADR 0079).** `blokctl add block @blok/agent --db openai` (or one of eleven other providers). Its step
   `workflows/agents/answer@1` remembers the conversation and uses your workflows as tools, each `free`, `ask` (a person decides first, through `@blok/approvals`) or
   `never`. Guards, a number of turns and a cost stop it, and it says why. A crash repeats no tool that ended. See the guide [An AI agent](docs/guides/agents.md).
@@ -23,6 +29,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **A form's `done` that reads a field the answer does not have keeps the page's own words (BLOK-485),** instead of an empty title. A run that waits
+  answers before it has the field.
+- **`blokctl run` works in an app with `@blok/approvals` (BLOK-537).** With no `--db` it refused the whole app, because `run/signal@1`, `run/start@1` and
+  `run/cancel@1` act on runs kept in a database. The app loads now, and only a step that reaches one of them fails, saying what to do.
 - **A route whose account nobody connected says so (BLOK-499).** It answered 500 "The server could not complete the request.", like a defect of the
   app. `account_not_connected`, `account_needs_reconnect`, `account_refused` and `account_unavailable` now answer 503 with a sentence for the
   caller, or the status the trigger's `errors` gives them. The account's name and the command that connects it stay in the log. A step's

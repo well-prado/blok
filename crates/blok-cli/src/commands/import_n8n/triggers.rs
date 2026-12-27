@@ -43,7 +43,7 @@ pub(super) struct Start {
     pub review: Vec<String>,
 }
 
-fn start(trigger: Option<Value>, body: &str, inputs: Value) -> Start {
+pub(super) fn start(trigger: Option<Value>, body: &str, inputs: Value) -> Start {
     let mut js = Js::default();
     js.ours(body, super::made::ITEMS);
     let mut code = Code::new("start", vec![Arg::Plain(format!("(input) => {body}"))], js);
@@ -106,7 +106,7 @@ pub(super) fn translate(wf: &Workflow, at: usize, reads_headers: bool) -> Start 
                 json!({ "items": "${request.body.items}" }),
             )
         },
-        "formTrigger" => form(wf, node),
+        "formTrigger" => super::forms::trigger(wf, node),
         "chatTrigger" | "manualChatTrigger" => chat(wf),
         "telegramTrigger" => telegram(wf, node),
         "errorTrigger" => failed(wf),
@@ -131,7 +131,7 @@ fn other(node: &Node, why: Option<String>) -> Start {
 
 // ------------------------------------------------------------------ routes
 
-fn route(method: &str, path: &str) -> Value {
+pub(super) fn route(method: &str, path: &str) -> Value {
     json!({ "http": { "method": method, "path": path, "body": {} } })
 }
 
@@ -304,41 +304,6 @@ fn webhook_auth(node: &Node, made: &mut Start) {
         "custom"
     };
     made.connections.push((kind.to_owned(), connection));
-}
-
-fn form(wf: &Workflow, node: &Node) -> Start {
-    let named = [node.word("path"), node.word("options.path")];
-    let path = named
-        .into_iter()
-        .find(|p| !p.is_empty() && !p.starts_with('='));
-    let own = format!("{}/{}", wf.slug, node.slug);
-    let path = format!("/form/{}", path.unwrap_or(&own).trim_matches('/'));
-    let body =
-        "({ ...input.body, submittedAt: new Date().toISOString(), formMode: \"production\" })";
-    let mut made = start(
-        Some(route("POST", &path)),
-        body,
-        json!({ "body": "${request.body}" }),
-    );
-    let labels: Vec<&str> = node
-        .param("formFields.values")
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|f| f["fieldLabel"].as_str())
-        .collect();
-    made.review.push(format!(
-        "n8n draws the form's page; here the route takes what a page of yours sends, with the fields {}",
-        if labels.is_empty() { "the steps read".to_owned() } else { labels.join(", ") }
-    ));
-    made.answer = Answer::Http(if node.word("responseMode") == "responseNode" {
-        "{ mode: \"node\" }".to_owned()
-    } else if node.word("responseMode") == "lastNode" {
-        "{ mode: \"last\" }".to_owned()
-    } else {
-        "{}".to_owned()
-    });
-    made
 }
 
 fn chat(wf: &Workflow) -> Start {

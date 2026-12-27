@@ -9,13 +9,6 @@ use super::export::{Link, Workflow};
 use super::made::{Arg, Call, Code, Made, Shape};
 use super::triggers::{Answer, Start};
 
-/// A line the original draws back to an earlier node, outside Loop Over Items.
-#[derive(Debug, Clone)]
-pub(super) struct Back {
-    pub from: String,
-    pub to: String,
-}
-
 /// Everything the importer writes for one exported workflow.
 #[derive(Default)]
 pub(super) struct Output {
@@ -23,7 +16,8 @@ pub(super) struct Output {
     pub workflows: BTreeMap<String, Value>,
     /// `nodes/v1/<group>/<name>/`, by name.
     pub nodes: BTreeMap<String, Code>,
-    pub backs: Vec<Back>,
+    /// What the report says of the loops drawn with arrows.
+    pub notes: Vec<String>,
     /// The nodes that found a place in a workflow.
     pub placed: BTreeSet<usize>,
 }
@@ -33,29 +27,35 @@ pub(super) struct Flow<'a> {
     pub made: &'a mut [Made],
     pub out: Output,
     /// What the files of this trigger's loops start with.
-    prefix: String,
+    pub(super) prefix: String,
+    /// The lines back to the start of a loop drawn with arrows, which its turns stand for.
+    pub(super) cut: Vec<Link>,
 }
 
 /// One workflow file being written.
 #[derive(Default)]
-struct Space {
+pub(super) struct Space {
     /// The templates of a node's items, by output.
-    sources: HashMap<usize, Vec<Vec<String>>>,
+    pub sources: HashMap<usize, Vec<Vec<String>>>,
     /// The same, for a step that reads them by the node's name.
-    named: HashMap<usize, Value>,
-    in_loop: bool,
+    pub named: HashMap<usize, Value>,
+    /// What gets to an input of a node from outside the file.
+    pub given: HashMap<(usize, usize), String>,
+    pub in_loop: bool,
+    /// Whether the file is a turn of a loop drawn with arrows: one starts when the last ended.
+    pub in_turn: bool,
     /// The nodes of the file around it whose items it reads.
-    needs: BTreeSet<usize>,
-    entries: Vec<Value>,
+    pub needs: BTreeSet<usize>,
+    pub entries: Vec<Value>,
     /// The steps that answer the webhook.
-    answers: Vec<String>,
+    pub answers: Vec<String>,
 }
 
-struct Loop {
-    node: usize,
-    body: BTreeSet<usize>,
+pub(super) struct Loop {
+    pub node: usize,
+    pub body: BTreeSet<usize>,
     /// Whether the body comes back for the next batch.
-    closed: bool,
+    pub closed: bool,
 }
 
 impl<'a> Flow<'a> {
@@ -65,10 +65,17 @@ impl<'a> Flow<'a> {
             made,
             out: Output::default(),
             prefix: String::new(),
+            cut: Vec::new(),
         }
     }
 
-    fn slug(&self, node: usize) -> &str {
+    /// The lines between nodes, without the ones that a loop's turns stand for.
+    pub(super) fn links(&self) -> impl Iterator<Item = &Link> {
+        let gone = |l: &&Link| !self.cut.contains(l);
+        self.wf.links.iter().filter(gone)
+    }
+
+    pub(super) fn slug(&self, node: usize) -> &str {
         &self.wf.nodes[node].slug
     }
 
@@ -114,11 +121,11 @@ impl<'a> Flow<'a> {
         }
     }
 
-    fn workflow_id(&self, name: &str) -> String {
+    pub(super) fn workflow_id(&self, name: &str) -> String {
         format!("workflows/{}/{name}@1", self.wf.slug)
     }
 
-    fn write(
+    pub(super) fn write(
         &mut self,
         name: &str,
         about: &str,
@@ -185,7 +192,7 @@ impl<'a> Flow<'a> {
         all.filter(|s| seen.insert(s.clone())).collect()
     }
 
-    fn step(&self, name: &str, node: &str, inputs: &Value) -> Value {
+    pub(super) fn step(&self, name: &str, node: &str, inputs: &Value) -> Value {
         json!({ "name": name, "node": self.id(node), "inputs": inputs })
     }
 
@@ -201,27 +208,31 @@ impl<'a> Flow<'a> {
     // -------------------------------------------------------------- order
 
     /// Writes the steps of a set of nodes.
-    fn fill(&mut self, scope: &BTreeSet<usize>, space: &mut Space) {
+    pub(super) fn fill(&mut self, scope: &BTreeSet<usize>, space: &mut Space) {
         let loops = self.loops(scope);
         let mut inside: HashMap<usize, usize> = HashMap::new();
         for one in &loops {
             inside.extend(one.body.iter().map(|n| (*n, one.node)));
         }
-        let outer: BTreeSet<usize> = scope
-            .iter()
-            .copied()
-            .filter(|n| !inside.contains_key(n))
-            .collect();
-        let backs = self.backs(&outer);
-        for at in self.order(&outer, &inside, &backs) {
+        let outside = |inside: &HashMap<usize, usize>| -> BTreeSet<usize> {
+            let free = scope.iter().filter(|n| !inside.contains_key(n));
+            free.copied().collect()
+        };
+        let rounds = self.rounds(&outside(&inside), &inside);
+        for one in &rounds {
+            let body = one.body.iter().filter(|n| **n != one.node);
+            inside.extend(body.map(|n| (*n, one.node)));
+        }
+        for at in self.order(&outside(&inside), &inside) {
+            if let Some(one) = rounds.iter().find(|l| l.node == at) {
+                self.place_round(one, scope, space, &inside);
+                continue;
+            }
             self.out.placed.insert(at);
             match loops.iter().find(|l| l.node == at) {
-                Some(one) => self.place_loop(one, scope, space, &inside, &backs),
-                None => self.place(at, space, &inside, &backs),
+                Some(one) => self.place_loop(one, scope, space, &inside),
+                None => self.place(at, space, &inside),
             }
-        }
-        for link in backs {
-            self.back(link, space);
         }
     }
 
@@ -262,54 +273,12 @@ impl<'a> Flow<'a> {
         }
     }
 
-    /// The links that go back to a node before them.
-    fn backs(&self, scope: &BTreeSet<usize>) -> Vec<Link> {
-        let (mut open, mut done) = (BTreeSet::new(), BTreeSet::new());
-        let mut backs = Vec::new();
-        for root in scope {
-            self.visit(*root, scope, &mut open, &mut done, &mut backs);
-        }
-        backs
-    }
-
-    fn visit(
-        &self,
-        at: usize,
-        scope: &BTreeSet<usize>,
-        open: &mut BTreeSet<usize>,
-        done: &mut BTreeSet<usize>,
-        backs: &mut Vec<Link>,
-    ) {
-        if done.contains(&at) || !open.insert(at) {
-            return;
-        }
-        for link in self
-            .wf
-            .links
-            .iter()
-            .filter(|l| l.from == at && scope.contains(&l.to))
-        {
-            if open.contains(&link.to) {
-                backs.push(*link);
-            } else {
-                self.visit(link.to, scope, open, done, backs);
-            }
-        }
-        open.remove(&at);
-        done.insert(at);
-    }
-
     /// Each node after the ones it gets items from and, when it can be, the ones it reads by name.
     /// Of two that are ready, the one of the branch being written comes first, the higher first.
-    fn order(
-        &self,
-        scope: &BTreeSet<usize>,
-        inside: &HashMap<usize, usize>,
-        backs: &[Link],
-    ) -> Vec<usize> {
+    fn order(&self, scope: &BTreeSet<usize>, inside: &HashMap<usize, usize>) -> Vec<usize> {
         let place = |n: usize| *inside.get(&n).unwrap_or(&n);
         let mut before: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
-        for link in self.wf.links.iter().filter(|l| !backs.contains(l)) {
+        for link in self.links() {
             let (from, to) = (place(link.from), place(link.to));
             if from != to && scope.contains(&from) && scope.contains(&to) {
                 before.entry(to).or_default().insert(from);
@@ -370,12 +339,11 @@ impl<'a> Flow<'a> {
     // -------------------------------------------------------------- steps
 
     /// What arrives at a node, a list of sources for each input.
-    fn arrives(
+    pub(super) fn arrives(
         &mut self,
         at: usize,
         space: &Space,
         inside: &HashMap<usize, usize>,
-        backs: &[Link],
     ) -> Vec<Vec<String>> {
         let mut inputs: Vec<Vec<String>> = vec![Vec::new()];
         let links: Vec<Link> = self
@@ -385,9 +353,20 @@ impl<'a> Flow<'a> {
             .filter(|l| l.to == at)
             .copied()
             .collect();
-        for link in links.into_iter().filter(|l| !backs.contains(l)) {
+        for link in links {
             if inputs.len() <= link.input {
                 inputs.resize(link.input + 1, Vec::new());
+            }
+            // The first of the lines from outside brings what all of them do.
+            let from_outside = !space.sources.contains_key(&link.from) || self.cut.contains(&link);
+            if from_outside && let Some(given) = space.given.get(&(at, link.input)) {
+                if !inputs[link.input].contains(given) {
+                    inputs[link.input].push(given.clone());
+                }
+                continue;
+            }
+            if self.cut.contains(&link) {
+                continue;
             }
             match space.sources.get(&link.from) {
                 Some(outputs) => {
@@ -416,14 +395,8 @@ impl<'a> Flow<'a> {
         }
     }
 
-    fn place(
-        &mut self,
-        at: usize,
-        space: &mut Space,
-        inside: &HashMap<usize, usize>,
-        backs: &[Link],
-    ) {
-        let mut inputs = self.arrives(at, space, inside, backs);
+    fn place(&mut self, at: usize, space: &mut Space, inside: &HashMap<usize, usize>) {
+        let mut inputs = self.arrives(at, space, inside);
         let slug = self.slug(at).to_owned();
         let shape = self.made[at].shape.clone();
         let outputs = self.made[at].outputs.clone();
@@ -451,7 +424,7 @@ impl<'a> Flow<'a> {
                     "if": format!("${{{slug}.items.0}} != null"),
                     "steps": [{ "wait": { "until": format!("${{{slug}.until}}") } }]
                 }] }));
-                if space.in_loop {
+                if space.in_loop && !space.in_turn {
                     let note =
                         "inside a loop, a long wait lets the next batch start before it ends";
                     self.made[at].review.push(note.to_owned());
@@ -461,7 +434,8 @@ impl<'a> Flow<'a> {
                 let given = self.inputs(&prepare, &inputs, space);
                 let name = format!("{slug}-in");
                 space.entries.push(self.step(&name, &name, &given));
-                self.call(&slug, &call, space);
+                let query = self.made[at].query.is_some();
+                self.call(&slug, &call, query, space);
             }
         }
         let of = |name: &String| vec![format!("${{{slug}.{name}}}")];
@@ -471,12 +445,23 @@ impl<'a> Flow<'a> {
     }
 
     /// The step that calls the service, and the one that reads what it gave.
-    fn call(&self, slug: &str, call: &Call, space: &mut Space) {
-        let fields: serde_json::Map<String, Value> = call
-            .fields
-            .iter()
-            .map(|f| (f.clone(), json!(format!("${{item.{f}}}"))))
-            .collect();
+    fn call(&self, slug: &str, call: &Call, query: bool, space: &mut Space) {
+        let mut fields = serde_json::Map::new();
+        if query {
+            fields.insert(
+                "query".to_owned(),
+                json!(format!("{}/{slug}", self.wf.slug)),
+            );
+        }
+        for field in &call.fields {
+            // The parameters of a query go together: `params.id` is `params: { id }`.
+            if let Some(name) = field.strip_prefix("params.") {
+                let params = fields.entry("params").or_insert_with(|| json!({}));
+                params[name] = json!(format!("${{item.{name}}}"));
+            } else {
+                fields.insert(field.clone(), json!(format!("${{item.{field}}}")));
+            }
+        }
         let mut step = json!({
             "name": format!("{slug}-call"), "node": call.node,
             "each": format!("${{{slug}-in.items}}"), "inputs": fields
@@ -493,24 +478,20 @@ impl<'a> Flow<'a> {
         if let Some(retries) = call.retries.or(call.catches.then_some(0)) {
             step["retries"] = json!(retries);
         }
-        let sent = json!(format!("${{{slug}-in}}"));
-        let given = json!({ "results": format!("${{{slug}-call}}"), "sent": sent });
-        if !call.catches {
-            space.entries.push(step);
-            space.entries.push(self.step(slug, slug, &given));
-            return;
+        let mut given = json!({
+            "results": format!("${{{slug}-call}}"), "sent": format!("${{{slug}-in}}")
+        });
+        // The items after one that failed are tried too.
+        if call.catches {
+            let errors = format!("{}_errors", slug.replace('-', "_"));
+            step["catch"] = json!({ "as": errors, "items": true });
+            given["errors"] = json!(format!("${{{errors}}}"));
         }
-        let error = format!("{}_error", slug.replace('-', "_"));
-        step["catch"] = json!({ "as": error });
         space.entries.push(step);
-        let failed = json!({ "error": format!("${{{error}}}"), "sent": sent });
-        space.entries.push(json!({ "conditions": [
-            { "if": format!("${{{error}}} == null"), "steps": [self.step(slug, slug, &given)] },
-            { "else": [self.step(slug, slug, &failed)] }
-        ] }));
+        space.entries.push(self.step(slug, slug, &given));
     }
 
-    fn inputs(&self, code: &Code, inputs: &[Vec<String>], space: &mut Space) -> Value {
+    pub(super) fn inputs(&self, code: &Code, inputs: &[Vec<String>], space: &mut Space) -> Value {
         let mut given = if code.many_inputs {
             let wide = json!(inputs);
             json!({ "inputs": wide })
@@ -539,7 +520,7 @@ impl<'a> Flow<'a> {
     }
 
     /// How a step of this file reads another by its name; none when it did not run before it.
-    fn named(&self, node: usize, space: &mut Space) -> Option<Value> {
+    pub(super) fn named(&self, node: usize, space: &mut Space) -> Option<Value> {
         if let Some(value) = space.named.get(&node) {
             return Some(value.clone());
         }
@@ -561,10 +542,9 @@ impl<'a> Flow<'a> {
         scope: &BTreeSet<usize>,
         space: &mut Space,
         inside: &HashMap<usize, usize>,
-        backs: &[Link],
     ) {
         let slug = self.slug(one.node).to_owned();
-        let mut inputs = self.arrives(one.node, space, inside, backs);
+        let mut inputs = self.arrives(one.node, space, inside);
         // What comes back from the body is not an input here: the batches do that.
         let arrived = inputs.swap_remove(0);
         let file = format!("{}{slug}", self.prefix);
@@ -612,7 +592,7 @@ impl<'a> Flow<'a> {
     }
 
     /// The nodes of the body somebody outside it reads by name.
-    fn read_outside(&self, one: &Loop, scope: &BTreeSet<usize>) -> BTreeSet<usize> {
+    pub(super) fn read_outside(&self, one: &Loop, scope: &BTreeSet<usize>) -> BTreeSet<usize> {
         let outside = scope
             .iter()
             .filter(|n| !one.body.contains(n) && **n != one.node);
@@ -704,34 +684,5 @@ impl<'a> Flow<'a> {
         }
         self.write(file, &about, None, space.entries, Some(result));
         space.needs
-    }
-
-    /// A line drawn back: what would go through it stops the run, by name.
-    fn back(&mut self, link: Link, space: &mut Space) {
-        let (from, to) = (&self.wf.nodes[link.from], &self.wf.nodes[link.to]);
-        let name = format!("{}-again", from.slug);
-        let mut code = Code::new("pass", Vec::new(), super::js::Js::default());
-        code.about = format!("The line from \"{}\" back to \"{}\".", from.name, to.name);
-        let label = format!("{} back to {}", from.name, to.name);
-        code.option("name", super::js::literal(&label));
-        code.option(
-            "pending",
-            super::js::literal("the original goes back to an earlier step here"),
-        );
-        code.outputs = vec!["items".to_owned()];
-        let outputs = space.sources.get(&link.from).cloned().unwrap_or_default();
-        let items = outputs.get(link.output).cloned().unwrap_or_default();
-        self.out.backs.push(Back {
-            from: from.name.clone(),
-            to: to.name.clone(),
-        });
-        let taken = self.out.nodes.contains_key(&name)
-            && space.entries.iter().any(|e| e["name"] == json!(name));
-        if !taken {
-            space
-                .entries
-                .push(self.step(&name, &name, &json!({ "items": items })));
-            self.out.nodes.insert(name, code);
-        }
     }
 }

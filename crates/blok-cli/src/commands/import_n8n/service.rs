@@ -45,12 +45,6 @@ const PICKERS: &[&str] = &["resource", "operation", "authentication"];
 pub(super) fn translate(node: &Node) -> Option<Result<Made, String>> {
     let mut of_kind = entries().iter().filter(|e| e.kind == node.kind).peekable();
     of_kind.peek()?;
-    if node.word("operation") == "sendAndWait" {
-        return Some(Err(
-            "it asks a person and waits for the answer: the block @blok/approvals does that (workflows/approvals/ask@1)"
-                .to_owned(),
-        ));
-    }
     let found = of_kind.find(|e| fits(e, node));
     Some(found.map(|e| made(e, node)).ok_or_else(|| {
         let of = [node.word("resource"), node.word("operation")];
@@ -124,7 +118,10 @@ pub(super) fn results(items: String, js: Js) -> Code {
     } else {
         items
     };
-    let names = if body.contains("input.") || body.contains("input,") {
+    let names = if ["input.", "input,", "input)"]
+        .iter()
+        .any(|i| body.contains(i))
+    {
         "(out, input)"
     } else {
         "(out)"
@@ -144,7 +141,7 @@ pub(super) fn service(mut prepare: Code, call: Call, mut results: Code) -> Made 
     results.input = Some(vec![
         ("results", "array"),
         ("sent", "object"),
-        ("error", "any"),
+        ("errors", "array"),
     ]);
     results.outputs = vec!["items".to_owned()];
     Made {
