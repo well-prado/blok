@@ -46,6 +46,9 @@ pub struct RuntimeProfile {
     /// The streams whose records a node brings from a broker (ADR 0061): the app must be running
     /// to hear one, so a platform must not let it sleep.
     pub stream_sources: Vec<String>,
+    /// The streams whose source only asks its service every so often (BLOK-472): the app may sleep
+    /// in between, and says in its wake hint when the next look is.
+    pub polled_sources: Vec<String>,
     /// Some workflow waits for a signal or a timer (durable `wait`).
     pub waits: bool,
     /// The app publishes or subscribes to realtime channels (`/__blok/realtime`).
@@ -90,6 +93,7 @@ pub fn profile(project_dir: &Path, loaded: &LoadedProject) -> RuntimeProfile {
     let mut queues = BTreeSet::new();
     let mut streams = BTreeSet::new();
     let mut sources = BTreeSet::new();
+    let mut polled = BTreeSet::new();
     for (id, wf) in &loaded.workflows {
         let mut nodes = BTreeSet::new();
         let waits = walk(&wf.steps, &mut nodes);
@@ -113,8 +117,11 @@ pub fn profile(project_dir: &Path, loaded: &LoadedProject) -> RuntimeProfile {
         if let Some(stream) = &trigger.stream {
             out.triggers.stream += 1;
             streams.insert(stream.name.clone());
-            if stream.source.is_some() {
-                sources.insert(stream.name.clone());
+            if let Some(source) = &stream.source {
+                let contract = loaded.contracts.get(&source.node);
+                let polls = contract.is_some_and(blok_domain::NodeContract::is_polled_source);
+                let of = if polls { &mut polled } else { &mut sources };
+                of.insert(stream.name.clone());
             }
         }
         out.triggers.channel += usize::from(trigger.channel.is_some());
@@ -137,6 +144,7 @@ pub fn profile(project_dir: &Path, loaded: &LoadedProject) -> RuntimeProfile {
     out.queues = queues.into_iter().collect();
     out.streams = streams.into_iter().collect();
     out.stream_sources = sources.into_iter().collect();
+    out.polled_sources = polled.into_iter().collect();
     let project = BlokProjectConfig::load(project_dir).ok();
     let has_channel_rules = project
         .as_ref()
@@ -344,6 +352,34 @@ mod tests {
         assert_eq!(
             p.long_sync_routes[0].calls,
             ["http/request@1", "openai/chat@1"]
+        );
+    }
+
+    #[test]
+    fn an_app_may_sleep_between_the_looks_of_a_source_that_polls() {
+        let mut loaded = LoadedProject::default();
+        for (name, output) in [
+            (
+                "feed",
+                json!({ "properties": { "nextAt": { "type": "integer" } } }),
+            ),
+            ("broker", json!({ "properties": {} })),
+        ] {
+            let contract = json!({ "id": format!("t/{name}@1"), "runtime": "runtime.nodejs",
+                "input": {}, "output": output, "effects": ["stream.source"] });
+            let contract: blok_domain::NodeContract = serde_json::from_value(contract).unwrap();
+            loaded.contracts.insert(contract.id.clone(), contract);
+            let trigger = json!({ "stream": { "name": name, "group": "g",
+                "source": { "node": format!("t/{name}@1") } } });
+            let workflow = wf(&json!({ "name": name, "trigger": trigger, "steps": [] }));
+            loaded
+                .workflows
+                .push((format!("workflows/{name}@1"), workflow));
+        }
+        let p = profile(&std::env::temp_dir().join("blok-profile-none"), &loaded);
+        assert_eq!(
+            (p.stream_sources, p.polled_sources),
+            (vec!["broker".to_owned()], vec!["feed".to_owned()])
         );
     }
 

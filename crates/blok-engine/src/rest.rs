@@ -15,7 +15,7 @@ use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 
 tokio::task_local! {
     static LOOKING: ();
@@ -29,6 +29,8 @@ pub struct Rest {
     since: Instant,
     /// Milliseconds after `since`.
     last_use: AtomicU64,
+    /// Holds a permit from the first use nobody waited for.
+    heard: Notify,
 }
 
 impl Default for Rest {
@@ -38,6 +40,7 @@ impl Default for Rest {
             uses: AtomicU64::new(0),
             since: Instant::now(),
             last_use: AtomicU64::new(0),
+            heard: Notify::new(),
         }
     }
 }
@@ -66,6 +69,13 @@ impl Rest {
         if *self.resting.borrow() {
             self.resting.send_replace(false);
         }
+        self.heard.notify_one();
+    }
+
+    /// Returns at the next use, or at once when there was one since it last returned. For one
+    /// waiter: a server that tells the workers elsewhere that the database is in use.
+    pub async fn next_use(&self) {
+        self.heard.notified().await;
     }
 
     /// How many uses there have been, for [`Self::begin`].
@@ -142,6 +152,18 @@ mod tests {
         assert!(r.begin(r.uses()));
         r.used();
         assert!(!r.is_resting(), "a use ends it");
+    }
+
+    #[tokio::test]
+    async fn uses_nobody_waited_for_are_heard_once() {
+        let r = Rest::default();
+        r.used();
+        r.used();
+        let wait = |r| tokio::time::timeout(Duration::from_millis(20), Rest::next_use(r));
+        assert!(wait(&r).await.is_ok());
+        assert!(wait(&r).await.is_err(), "heard twice");
+        r.looking(async { r.used() }).await;
+        assert!(wait(&r).await.is_err(), "a look is no use");
     }
 
     #[tokio::test]

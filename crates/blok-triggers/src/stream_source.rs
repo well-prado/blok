@@ -8,16 +8,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use blok_domain::{BlokError, StreamSource};
+use blok_domain::{BlokError, NEXT_AT, NodeContract, StreamSource};
 use blok_engine::streams::register;
 use blok_engine::streams_source::{
-    CODE_SOURCE_LOST, MessageSink, SourceFeed, SourceMessage, behind_by, claim_source,
+    CODE_SOURCE_LOST, MessageSink, NextCall, SourceFeed, SourceMessage, behind_by, claim_source,
     declare_source, deliver, release_source, settle_source,
 };
 use blok_engine::{Clock, Engine, SqlGateway};
-use serde_json::Value;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
-use crate::stream::STREAM_LEASE_MS;
+use crate::stream::{STREAM_LEASE_MS, retry_after_ms};
 
 /// Records a group may have to run before the source waits.
 pub const MAX_UNREAD: u64 = 10_000;
@@ -25,16 +26,28 @@ pub const MAX_UNREAD: u64 = 10_000;
 const CHECK_EVERY: u64 = 1_000;
 /// How long a source waits before it looks again.
 const FULL_WAIT: Duration = Duration::from_millis(500);
+/// The longest wait before a source whose broker does not answer listens again.
+const BACKOFF_CAP_MS: u64 = 60_000;
+/// The same for one that polls: each try of an app that sleeps wakes it.
+const POLL_BACKOFF_CAP_MS: u64 = 15 * 60_000;
 
 /// What one call of a source did.
 #[derive(Debug)]
 pub enum SourcePoll {
     /// Another replica listens.
     NotHeld,
-    /// The node returned, having delivered this many messages.
-    Ended { delivered: u64 },
+    /// The node returned, having delivered this many messages, and one that polls said when to call
+    /// it again. Also a call before that time, which the node never saw.
+    Ended {
+        delivered: u64,
+        next_at_ms: Option<u64>,
+    },
     /// The node failed, for the `attempts`th time with nothing delivered in between.
-    Failed { attempts: u32, error: BlokError },
+    Failed {
+        attempts: u32,
+        error: BlokError,
+        retry_ms: u64,
+    },
     /// Another replica took the source.
     Lost,
 }
@@ -47,6 +60,8 @@ pub struct SourceWorker {
     stream: String,
     partitions: u32,
     source: StreamSource,
+    /// Names the node, its inputs and its connections.
+    inputs: String,
     groups: Vec<String>,
     worker_id: String,
     lease_ms: u64,
@@ -77,6 +92,7 @@ impl SourceWorker {
             db,
             stream,
             partitions,
+            inputs: hash_of(&source),
             source,
             groups,
             worker_id: worker_id.into(),
@@ -123,6 +139,13 @@ impl SourceWorker {
         let Some(held) = claim_source(db, self.holder(), self.lease_ms, now).await? else {
             return Ok(SourcePoll::NotHeld);
         };
+        let next = held.next.filter(|next| next.inputs == self.inputs);
+        if let Some(next) = next.filter(|next| next.at_ms > now) {
+            return Ok(SourcePoll::Ended {
+                delivered: 0,
+                next_at_ms: Some(next.at_ms),
+            });
+        }
         let inbox = Arc::new(Inbox {
             db: Arc::clone(&self.db),
             clock: Arc::clone(&self.clock),
@@ -143,17 +166,58 @@ impl SourceWorker {
         };
         let delivered = inbox.delivered.load(Ordering::Relaxed);
         let now = self.clock.now_ms();
-        let Err(error) = outcome else {
-            settle_source(db, self.holder(), 0, None, now).await?;
-            return Ok(SourcePoll::Ended { delivered });
+        let error = match outcome {
+            Ok(output) => {
+                let next_at_ms = output.get(NEXT_AT).and_then(Value::as_u64);
+                let next = next_at_ms.map(|at_ms| self.next_call(at_ms));
+                settle_source(db, self.holder(), 0, None, next.as_ref(), now).await?;
+                return Ok(SourcePoll::Ended {
+                    delivered,
+                    next_at_ms,
+                });
+            }
+            Err(error) => error,
         };
         if error.code == CODE_SOURCE_LOST || error.message.contains(CODE_SOURCE_LOST) {
             return Ok(SourcePoll::Lost);
         }
         let before = if delivered > 0 { 0 } else { held.attempts };
         let attempts = before.saturating_add(1);
-        settle_source(db, self.holder(), attempts, Some(&error), now).await?;
-        Ok(SourcePoll::Failed { attempts, error })
+        let retry_ms = self.retry_ms(attempts, &error);
+        let next = self
+            .polls()
+            .then(|| self.next_call(now.saturating_add(retry_ms)));
+        let holder = self.holder();
+        settle_source(db, holder, attempts, Some(&error), next.as_ref(), now).await?;
+        Ok(SourcePoll::Failed {
+            attempts,
+            error,
+            retry_ms,
+        })
+    }
+
+    /// Whether its node says when to call it again.
+    fn polls(&self) -> bool {
+        let contract = self.engine.contract(&self.source.node);
+        contract.is_some_and(NodeContract::is_polled_source)
+    }
+
+    fn next_call(&self, at_ms: u64) -> NextCall {
+        NextCall {
+            at_ms,
+            inputs: self.inputs.clone(),
+        }
+    }
+
+    /// How long to wait after the `attempts`th failure in a row; at least what the service asked,
+    /// up to a day.
+    fn retry_ms(&self, attempts: u32, error: &BlokError) -> u64 {
+        if !self.polls() {
+            return retry_after_ms(attempts).min(BACKOFF_CAP_MS);
+        }
+        let asked = error.retry_after_ms().unwrap_or(0).min(86_400_000);
+        let doubled = 500_u64.saturating_mul(1 << attempts.saturating_sub(1).min(20));
+        doubled.min(POLL_BACKOFF_CAP_MS).max(asked)
     }
 
     /// Renews the lease every third of it while the node listens; returns when it is lost.
@@ -173,6 +237,12 @@ impl SourceWorker {
     pub async fn release(&self) -> Result<(), BlokError> {
         release_source(self.db.as_ref(), self.holder()).await
     }
+}
+
+fn hash_of(source: &StreamSource) -> String {
+    let text = json!([source.node, source.inputs, source.connect]).to_string();
+    let digest = Sha256::digest(text.as_bytes());
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// Where a listening node's messages go: the stream, once there is room.

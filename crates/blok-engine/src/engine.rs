@@ -1053,6 +1053,11 @@ impl Engine {
         ))
     }
 
+    /// The contract of the node `id`.
+    pub fn contract(&self, id: &str) -> Option<&NodeContract> {
+        self.contracts.get(id).map(Arc::as_ref)
+    }
+
     pub fn workflow(&self, id: &str) -> Option<&Workflow> {
         self.plans
             .get(id)

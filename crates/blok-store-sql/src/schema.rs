@@ -440,6 +440,16 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
         ],
         postgres: &[],
     },
+    Migration {
+        version: 35,
+        name: "source_next_call",
+        // BLOK-472 (ADR 0061): when a source that polls is called again, and the inputs that is for.
+        statements: &[
+            "ALTER TABLE blok_stream_sources ADD COLUMN next_at_ms BIGINT",
+            "ALTER TABLE blok_stream_sources ADD COLUMN next_for TEXT",
+        ],
+        postgres: &[],
+    },
 ];
 
 /// Version 32 (BLOK-423, BLOK-435): who started a run, what it is about and its number among the

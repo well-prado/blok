@@ -1,5 +1,6 @@
 //! The soonest moment the app has work that needs it awake (BLOK-136 wake hints): a durable
-//! run's next attempt, resume or `wait` timeout, a queued job falling due, or a failure to tell.
+//! run's next attempt, resume or `wait` timeout, a queued job falling due, a failure to tell, or the
+//! next call of a stream source that polls.
 
 use blok_domain::BlokError;
 use sqlx::Row;
@@ -16,6 +17,8 @@ const NEXT_WAKE_SQL: &str = "SELECT MIN(t) AS next_at FROM (
          WHERE status IN ('running', 'waiting', 'unwinding') AND next_at_ms IS NOT NULL
         UNION ALL
         SELECT MIN(due_at_ms) AS t FROM blok_run_failures WHERE told_at_ms IS NULL
+        UNION ALL
+        SELECT MIN(next_at_ms) AS t FROM blok_stream_sources
         UNION ALL
         SELECT MIN(CASE WHEN status = 'pending' THEN COALESCE(run_after_ms, created_at_ms)
                         ELSE lease_until_ms END) AS t

@@ -81,6 +81,7 @@ pub(crate) mod test_record;
 pub mod upgrade;
 pub mod wake;
 pub(crate) mod wake_listen;
+mod workers_notice;
 pub mod workflow;
 pub mod workflow_lint;
 pub mod workflow_test;

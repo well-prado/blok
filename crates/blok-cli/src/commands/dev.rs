@@ -632,6 +632,7 @@ pub async fn cmd_serve(
     app.alerting = parts.alerting();
     let crons = served_crons(opts, &app.loaded.borrow().workflows);
     let _rest = rest_task(&parts, opts, &app.loaded, crons.clone()).await?;
+    app.router = super::workers_notice::mount(app.router, opts.enable_workers);
     app.router = super::frozen::mount(app.router, &parts.stores.sql, &trace, crons);
     let draining = drain_on_signal(readiness);
     let wake = spawn_wake_hints(&parts.stores.sql, opts.memory, draining)?;
@@ -689,7 +690,7 @@ async fn rest_task(
     opts: &ServeOptions,
     loaded: &watch::Receiver<Loaded>,
     crons: Vec<CronJob>,
-) -> Result<Option<super::db_rest::RestTask>, BlokError> {
+) -> Result<super::db_rest::RestTasks, BlokError> {
     let workflows = loaded.borrow().workflows.clone();
     let listens = parts.stores.listen_dsn.is_some();
     let sql = &parts.stores.sql;

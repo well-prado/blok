@@ -81,12 +81,23 @@ pub struct HeldSource {
     pub cursor: Value,
     /// Failed calls since the last one that delivered or ended well.
     pub attempts: u32,
+    /// When a source that polls asked to be called again.
+    pub next: Option<NextCall>,
+}
+
+/// When to call a source that polls again (BLOK-472), for the inputs it was called with: with
+/// other inputs it is called at once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NextCall {
+    pub at_ms: u64,
+    /// Names the node, its inputs and its connections.
+    pub inputs: String,
 }
 
 const CLAIM: &str = "UPDATE blok_stream_sources SET owner = $2, lease_until_ms = $3
     WHERE stream = $1
       AND (owner IS NULL OR owner = $2 OR lease_until_ms IS NULL OR lease_until_ms <= $4)
-    RETURNING cursor_json, attempts";
+    RETURNING cursor_json, attempts, next_at_ms, next_for";
 
 /// Takes (or renews) the source for `lease_ms`, unless another listener's lease is still on.
 pub async fn claim_source(
@@ -110,6 +121,12 @@ pub async fn claim_source(
     Ok(Some(HeldSource {
         cursor: cursor.unwrap_or(Value::Null),
         attempts: u32_cell(row, "attempts"),
+        next: cell(row, "next_at_ms")
+            .and_then(|at| u64::try_from(at).ok())
+            .map(|at_ms| NextCall {
+                at_ms,
+                inputs: text(row, "next_for").unwrap_or_default(),
+            }),
     }))
 }
 
@@ -191,16 +208,17 @@ pub fn source_lost(stream: &str) -> BlokError {
 }
 
 const SETTLE: &str = "UPDATE blok_stream_sources
-    SET attempts = $3, last_error_json = $4, updated_at_ms = $5
+    SET attempts = $3, last_error_json = $4, updated_at_ms = $5, next_at_ms = $6, next_for = $7
     WHERE stream = $1 AND owner = $2";
 
 /// Records how a call of the source ended: its `attempts`th failure in a row and the error, or 0
-/// and none.
+/// and none. `next` is when it is called again, for one that polls: the app may sleep until then.
 pub async fn settle_source(
     db: &dyn SqlGateway,
     (stream, owner): (&str, &str),
     attempts: u32,
     error: Option<&BlokError>,
+    next: Option<&NextCall>,
     now_ms: u64,
 ) -> Result<(), BlokError> {
     let error = error.map(|e| json!({ "code": e.code, "message": e.message }).to_string());
@@ -210,8 +228,31 @@ pub async fn settle_source(
         json!(attempts),
         json!(error),
         json!(int(now_ms)),
+        json!(next.map(|next| int(next.at_ms))),
+        json!(next.map(|next| &next.inputs)),
     ];
     db.run(&[statement(SETTLE, params)]).await?;
+    Ok(())
+}
+
+/// Forgets when to call the sources of streams outside `streams`, which nothing here calls any
+/// more: an app would wake for them for ever.
+pub async fn forget_other_calls(db: &dyn SqlGateway, streams: &[&str]) -> Result<(), BlokError> {
+    let planned = "SELECT stream FROM blok_stream_sources WHERE next_at_ms IS NOT NULL";
+    let done = db.run(&[statement(planned, Vec::new())]).await?;
+    let rows = done.first().map(|r| r.rows.as_slice()).unwrap_or_default();
+    let forget: Vec<SqlStatement> = rows
+        .iter()
+        .filter_map(|row| text(row, "stream"))
+        .filter(|stream| !streams.contains(&stream.as_str()))
+        .map(|stream| {
+            let sql = "UPDATE blok_stream_sources SET next_at_ms = NULL WHERE stream = $1";
+            statement(sql, vec![json!(stream)])
+        })
+        .collect();
+    if !forget.is_empty() {
+        db.run(&forget).await?;
+    }
     Ok(())
 }
 
@@ -306,6 +347,8 @@ pub struct SourceState {
     pub lease_until_ms: Option<u64>,
     pub attempts: u32,
     pub last_error: Option<Value>,
+    /// When a source that polls is called again.
+    pub next_at_ms: Option<u64>,
 }
 
 /// Every declared source, by stream.
@@ -327,6 +370,7 @@ pub async fn list_sources(
                 lease_until_ms: cell(row, "lease_until_ms").and_then(|n| u64::try_from(n).ok()),
                 attempts: u32_cell(row, "attempts"),
                 last_error: parsed(text(row, "last_error_json")),
+                next_at_ms: cell(row, "next_at_ms").and_then(|n| u64::try_from(n).ok()),
             };
             (text(row, "stream").unwrap_or_default(), state)
         })
