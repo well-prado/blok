@@ -1,9 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
-import { queries } from "@/api/hooks";
+import { queries, useAbout } from "@/api/hooks";
 import { LOOK, WORD, shapeOf } from "@/canvas/silhouette";
 import { Divider, Icon, Keys, Mono, Silhouette, Status, cx } from "@/ds";
+import { hasPlace } from "@/shell/areas";
 import { useActions, useFound } from "./api";
 import { type FoundRow, rowsOf } from "./rows";
 import "./find.css";
@@ -19,7 +20,8 @@ export function Finder({ onClose }: { onClose: () => void }) {
 	const found = useFound(asked);
 	const actions = useActions().data ?? [];
 	const workflows = useQuery(queries.workflows()).data ?? [];
-	const rows = rowsOf(typed, asked ? found.data : undefined, workflows, actions);
+	const about = useAbout().data;
+	const rows = rowsOf(typed, asked ? found.data : undefined, workflows, actions, (to) => hasPlace(about, to));
 	const chosen = Math.min(at, rows.length - 1);
 	const reading = typed.trim() !== asked || found.isFetching;
 

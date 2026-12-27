@@ -90,6 +90,7 @@ pub(crate) mod studio_serve;
 pub(crate) mod studio_settings;
 pub(crate) mod studio_shelf;
 pub(crate) mod studio_tests;
+mod studio_tickets;
 pub(crate) mod test_record;
 pub mod upgrade;
 pub mod wake;

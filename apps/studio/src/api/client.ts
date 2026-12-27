@@ -1,7 +1,9 @@
+import { HERE } from "@/lib/here";
+
 /** The Studio API of the app this page came from (docs/guides/studio-api.md). */
-const V1 = "/__blok/api/v1";
+const V1 = `${HERE}/__blok/api/v1`;
 /** The older routes: what acts on one run, dashboards, metrics and logs. */
-const APP = "/__blok/api";
+const APP = `${HERE}/__blok/api`;
 
 const KEY = "blok-studio-key";
 

@@ -110,6 +110,7 @@ pub struct EngineBuilder {
     never_store: Arc<[String]>,
     keep_values: KeepValues,
     warn_unsealed: bool,
+    only_shown: bool,
 }
 
 impl std::fmt::Debug for EngineBuilder {
@@ -160,12 +161,25 @@ impl EngineBuilder {
             never_store: Arc::default(),
             keep_values: KeepValues::None,
             warn_unsealed: false,
+            only_shown: false,
         }
     }
 
     pub fn node(mut self, handler: Arc<dyn NodeHandler>) -> Self {
         let id = handler.contract().id.clone();
         self.nodes.insert(id, handler);
+        self
+    }
+
+    /// For a process that shows a project and never runs it (`blokctl studio serve --tickets`): it
+    /// has the project's contracts and neither its handlers nor its queries and templates. The app
+    /// checked its workflows when it published them, so what is missing here is no problem.
+    #[must_use]
+    pub fn only_to_show(mut self, contracts: Vec<NodeContract>) -> Self {
+        self.only_shown = true;
+        for contract in contracts {
+            self = self.node(Arc::new(Elsewhere(contract)));
+        }
         self
     }
 
@@ -526,7 +540,9 @@ impl EngineBuilder {
             .collect();
         let (checked, shapes) = find_problems(&self.workflows, &contracts);
         problems.extend(checked);
-        self.no_problems(&problems)?;
+        if !self.only_shown {
+            self.no_problems(&problems)?;
+        }
         let spans = self.spans_per_run();
         let journal_in_tx = self.journal_in_tx();
         let journal = self.deferred_journal();
@@ -575,6 +591,21 @@ impl EngineBuilder {
             pauses: self.pauses.map(|store| Arc::new(pause::Pauses::new(store))),
         };
         Ok((engine, shapes))
+    }
+}
+
+/// A node whose handler is in another process.
+struct Elsewhere(NodeContract);
+
+#[async_trait::async_trait]
+impl NodeHandler for Elsewhere {
+    fn contract(&self) -> &NodeContract {
+        &self.0
+    }
+
+    async fn run(&self, _: Value, _: &crate::context::NodeContext) -> Result<Value, BlokError> {
+        let message = format!("\"{}\" runs only in the app.", self.0.id);
+        Err(BlokError::unexpected(message, "engine"))
     }
 }
 

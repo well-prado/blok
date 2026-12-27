@@ -49,7 +49,7 @@ const DOINGS: Doing[] = [
 export const plain = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 
 /** What the box offers for the words typed: what the app found, then where to go and what to do. */
-export function rowsOf(typed: string, found: Found | undefined, workflows: WorkflowInfo[], actions: string[]): FoundRow[] {
+export function rowsOf(typed: string, found: Found | undefined, workflows: WorkflowInfo[], actions: string[], has: (to: string) => boolean = () => true): FoundRow[] {
 	const words = plain(typed).split(/\s+/).filter(Boolean);
 	const known = new Map(workflows.map((one) => [one.id, one]));
 	const rows: FoundRow[] = [];
@@ -72,7 +72,7 @@ export function rowsOf(typed: string, found: Found | undefined, workflows: Workf
 		}
 	}
 	for (const { id, text, words: also, icon, link } of DOINGS) {
-		if (id && !actions.includes(id)) continue;
+		if ((id && !actions.includes(id)) || !has(String(link.to))) continue;
 		const all = plain(`${text} ${also}`);
 		if (words.every((word) => all.includes(word))) rows.push({ key: `go ${text}`, group: "go", icon, text, link });
 	}

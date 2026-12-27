@@ -36,8 +36,10 @@ pub(crate) const SESSION_COOKIE: &str = "blok_studio_session";
 pub(crate) struct Caller {
     pub who: String,
     pub can: Vec<Permission>,
-    /// `None`: a token with the scope `blok:studio`.
+    /// `None`: a token with the scope `blok:studio`, or a session of a panel's ticket.
     pub key: Option<StudioKey>,
+    /// Until when, for a session of a panel's ticket.
+    pub until_ms: Option<u64>,
 }
 
 impl Caller {
@@ -45,6 +47,7 @@ impl Caller {
         Self {
             who: key.name.clone(),
             can: key.can.clone(),
+            until_ms: key.expires_at_ms,
             key: Some(key),
         }
     }
@@ -55,6 +58,7 @@ impl Caller {
             who: principal.subject.clone(),
             can: Permission::ALL.to_vec(),
             key: None,
+            until_ms: None,
         }
     }
 
@@ -107,7 +111,14 @@ pub(crate) async fn guard(
         let message = "No permission opens this route.";
         return refuse(StatusCode::FORBIDDEN, "forbidden", message);
     };
-    let caller = match caller(&state, &came_from(&req), &http).await {
+    let caller = if state.tickets_from.is_some() {
+        // The app's keys and tokens are of the app's own Studio; here only the gate lets in.
+        let given = req.extensions().get::<Caller>().cloned();
+        given.ok_or(Unknown::Stranger)
+    } else {
+        caller(&state, &came_from(&req), &http).await
+    };
+    let caller = match caller {
         Ok(caller) => Some(caller),
         Err(_) if rule.need == Need::Anyone => None,
         Err(why) => return unknown(&why),

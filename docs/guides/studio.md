@@ -126,3 +126,29 @@ kill %1 %2
 - Give it the app's `BLOK_JOURNAL_KEY`, when the app has one: without it Studio cannot read the runs nor hand over an action.
 - It shows no log lines or panels of an app that keeps its own (`obs add --backend blok`): those are on the app's disk.
 - While it is open, a Postgres that sleeps when nobody uses it (Neon) stays awake.
+
+## One Studio for many projects
+
+`blokctl studio serve --tickets <panel>` is the Studio of every project of a panel that already signs people in, such as BLOK Cloud. It has no
+project folder and no database of its own. Each project is at `/<project id>/`, inside a frame of the panel, and nobody types a key.
+
+```bash
+export BLOK_STUDIO_TICKETS_SECRET=...   # 32 characters or more, the same in the panel
+blokctl studio serve --tickets https://cloud.example.com --host 0.0.0.0 --port 4000
+```
+
+1. The page asks the window around it, and only if its origin is the panel's, with `postMessage({ type: "blok-studio:ticket" })`. The panel
+   answers `{ type: "blok-studio:ticket", ticket }`. A ticket is never in an address.
+2. The service trades it, server to server: `POST <panel>/v1/studio/redeem` with `Authorization: Bearer <the secret>` and
+   `{ "ticket", "project_id" }`. The panel answers `{ project: { id, name, url }, who: { name }, can, database_url, journal_keys, ends_at }`, or
+   403 for a ticket that was used, expired or is of another project, and 409 `no_database` or `own_database`.
+3. The browser gets a cookie of that project alone, until `ends_at`. The page brings another ticket a minute before.
+
+- **What a person may do is what the panel says**, among `see`, `seeValues` and `operate`. Editing is never given: a workflow changes through Git.
+- **Workflows and nodes come from the project's last release**, which `serve` keeps in the database, so they are what runs and not what a folder has.
+- **It changes nothing of a project's tables.** An app on a BLOK older than this feature is told to publish again.
+- Database addresses, keys and sessions stay in memory and out of the log. When the service restarts, the page asks for another ticket.
+  Run one instance: a session is known only to the one that made it.
+- Put it on the panel's own site (`studio.example.com` beside `cloud.example.com`): the cookie is `SameSite=Strict`, and a frame of another site would not send it.
+- A run sealed under a journal key the panel does not have shows without its values.
+- Connections, panels, log lines and settings are not here: they are in the app or in the panel.

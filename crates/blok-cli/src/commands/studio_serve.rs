@@ -29,6 +29,7 @@ pub struct StudioServe {
     pub port: Option<u16>,
     pub db: Option<String>,
     pub app: Option<String>,
+    pub tickets: Option<String>,
     pub studio_dir: Option<PathBuf>,
 }
 
@@ -44,11 +45,15 @@ pub async fn cmd_studio_serve(dir: &Path, opts: StudioServe) -> Result<String, B
     if let Err(e) = blok_triggers::hide_from_own_user() {
         eprintln!("blok: handlers may read this process's environment: {e}");
     }
+    let port = opts.port.or_else(|| env("PORT")?.parse().ok());
+    let address = format!("{}:{}", opts.host, port.unwrap_or(4000));
+    if let Some(panel) = &opts.tickets {
+        let studio_dir = opts.studio_dir.as_deref();
+        return super::studio_tickets::serve(&address, panel, studio_dir).await;
+    }
     let project = BlokProjectConfig::load(dir)?;
     let app = opts.app.or_else(|| env("BLOK_APP_URL"));
     let app = app.map(|url| app_address(&url)).transpose()?;
-    let port = opts.port.or_else(|| env("PORT")?.parse().ok());
-    let address = format!("{}:{}", opts.host, port.unwrap_or(4000));
     let db = opts.db.or_else(|| env("DATABASE_URL"));
     let stores = connect_stores(dir, db.as_deref(), false).await?;
     needs_a_key(&stores.sql, &opts.host).await?;

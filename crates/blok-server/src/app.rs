@@ -221,6 +221,7 @@ pub struct BlokServerBuilder {
     access: Option<Arc<dyn StudioAccess>>,
     asks: Option<(Arc<dyn StudioAsks>, Arc<dyn StudioAccess>)>,
     apart: Option<Arc<Apart>>,
+    tickets_from: Option<Arc<str>>,
     observability: crate::studio_api::observability::Backends,
     connections: Option<Arc<dyn ConnectionsPanel>>,
 }
@@ -283,6 +284,7 @@ impl BlokServerBuilder {
             access: None,
             asks: None,
             apart: None,
+            tickets_from: None,
             observability: crate::studio_api::observability::Backends::default(),
             connections: None,
         }
@@ -666,6 +668,17 @@ impl BlokServerBuilder {
         })
     }
 
+    /// Studio of one project behind a [`Gate`](crate::studio_api::gate::Gate), which alone says who
+    /// calls: a key or a token of the app opens nothing in it.
+    pub fn build_studio_behind(
+        mut self,
+        panel: &str,
+        apart: Apart,
+    ) -> Result<BlokServer, BlokError> {
+        self.tickets_from = Some(panel.into());
+        self.build_studio(apart)
+    }
+
     /// The MCP servers that answer (blok.json `mcp`), where, and how many tools the app has.
     fn mcp_router(&self) -> Result<(Router, Vec<String>, usize), BlokError> {
         let (mut router, mut paths, mut count) = (Router::new(), Vec::new(), 0);
@@ -990,6 +1003,7 @@ impl BlokServerBuilder {
             edge: self.edge,
             access: self.access,
             apart: self.apart,
+            tickets_from: self.tickets_from,
             observability: self.observability,
             connections: self.connections,
         }

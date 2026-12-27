@@ -96,7 +96,7 @@ pub use ports::{
     run_key_busy, run_never_ended,
 };
 pub use redact::{
-    DEFAULT_REDACT_KEYS, REDACTED, Redactor, input_lost_secrets, is_sensitive_header,
+    DEFAULT_REDACT_KEYS, REDACTED, Redactor, SEALED_VALUE, input_lost_secrets, is_sensitive_header,
     redact_run_input,
 };
 pub use rest::{Rest, rest};

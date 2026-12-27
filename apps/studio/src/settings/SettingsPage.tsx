@@ -1,6 +1,6 @@
 import { useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useState } from "react";
-import { useCan } from "@/api/hooks";
+import { useAbout, useCan } from "@/api/hooks";
 import type { Applied } from "@/api/plans";
 import { Button, Dialog, Input, KeyValue, Mono, Panel, Select, Skeleton, Status, Switch, Tabs } from "@/ds";
 import { useDoor } from "@/find/Doors";
@@ -33,6 +33,8 @@ const BASE = { sqlite: "SQLite", postgres: "Postgres", memory: "Só na memória"
 export function SettingsPage({ search }: { search: SettingsSearch }) {
 	const told = useSettings();
 	const can = useCan();
+	/** The project's own settings are in the panel around. */
+	const inPanel = !!useAbout().data?.ticketsFrom;
 	const go = useNavigate();
 	const [changing, setChanging] = useState<{ setting: Setting; text: string } | null>(null);
 	const [deleting, setDeleting] = useState(false);
@@ -78,7 +80,7 @@ export function SettingsPage({ search }: { search: SettingsSearch }) {
 	const upgrade = (open: boolean) => go({ to: "/settings", search: open ? { upgrade: true } : {}, replace: !open });
 	return (
 		<Places at="/settings">
-			{told.isError && !all ? (
+			{inPanel ? null : told.isError && !all ? (
 				<Trouble error={told.error} retry={told.refetch} />
 			) : !all ? (
 				[220, 180, 180].map((height, index) => <Skeleton key={`${height} ${index}`} width="100%" height={height} radius={20} />)
