@@ -122,6 +122,11 @@ async fn about(State(state): State<StudioState>, caller: Option<Extension<Caller
         "signedIn": true,
         // Where the page gets another ticket before this session ends.
         "ticketsFrom": state.tickets_from.as_deref(),
+        // What such a Studio has of the app besides its database.
+        "shows": state.tickets_from.is_some().then(|| json!({
+            "connections": state.connections.is_some(),
+            "panels": state.observability.runs.is_some(),
+        })),
         "who": caller.as_ref().map(|c| json!({
             "name": c.who,
             "keyId": key.map(|key| &key.id),

@@ -30,13 +30,15 @@ pub(crate) fn router() -> Router<StudioState> {
 pub(super) async fn key_of(
     access: &dyn StudioAccess,
     secret: &str,
-    from: &str,
+    from: &[(String, u32)],
     now_ms: u64,
 ) -> Result<StudioKey, Unknown> {
     let window = now_ms - now_ms % WINDOW_MS;
-    let failures = access.failures(from, window).await;
-    if failures.map_err(Unknown::Failed)? >= TRIES {
-        return Err(Unknown::TooMany(window + WINDOW_MS - now_ms));
+    for (from, share) in from {
+        let failures = access.failures(from, window).await;
+        if failures.map_err(Unknown::Failed)? >= TRIES * share {
+            return Err(Unknown::TooMany(window + WINDOW_MS - now_ms));
+        }
     }
     let key = access.key_of(&secret_hash(secret)).await;
     if let Some(key) = key
@@ -46,8 +48,10 @@ pub(super) async fn key_of(
         used(access, &key, now_ms).await;
         return Ok(key);
     }
-    let counted = access.add_failure(from, window).await;
-    counted.map_err(Unknown::Failed)?;
+    for (from, _) in from {
+        let counted = access.add_failure(from, window).await;
+        counted.map_err(Unknown::Failed)?;
+    }
     Err(Unknown::Stranger)
 }
 

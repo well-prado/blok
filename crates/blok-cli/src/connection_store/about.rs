@@ -9,10 +9,13 @@ use serde_json::{Value, json};
 /// By provider: `{ connector, fields: { <name>: <about> }, test }`. A connector says more than one
 /// of its nodes added alone, so it wins.
 pub(super) fn known(project_dir: &Path) -> BTreeMap<String, Value> {
+    let lock = BlokLockfile::load_or_default(&project_dir.join("blok.lock"));
+    lock.map_or_else(|_| BTreeMap::new(), |lock| known_by(&lock))
+}
+
+/// What `lock` says.
+pub(super) fn known_by(lock: &BlokLockfile) -> BTreeMap<String, Value> {
     let mut known = BTreeMap::new();
-    let Ok(lock) = BlokLockfile::load_or_default(&project_dir.join("blok.lock")) else {
-        return known;
-    };
     for (name, locked) in lock.nodes.iter().chain(&lock.connectors) {
         let Some(about) = &locked.about else { continue };
         let handles = about.get("connections").and_then(Value::as_object);
