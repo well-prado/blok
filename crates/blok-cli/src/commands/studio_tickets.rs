@@ -27,7 +27,7 @@ use super::obs::backend::line_row;
 use super::studio_published::Published;
 use crate::connection_store::looked::LookedAt;
 use crate::project::ConnectionStoreKind;
-use crate::studio_git::{Git, GitFiles, GitShelf};
+use crate::studio_git::{self, Git, GitFiles, GitShelf};
 
 /// What this service and the panel both know.
 const SECRET: &str = "BLOK_STUDIO_TICKETS_SECRET";
@@ -66,14 +66,15 @@ struct Projects {
 }
 
 impl Projects {
-    /// About what the project of `releases` takes while it is open.
-    async fn weight(&self, releases: &Releases) -> Result<u64, BlokError> {
+    /// About what the project of `grant` takes while it is open.
+    async fn weight(&self, releases: &Releases, grant: &Grant) -> Result<u64, BlokError> {
         let text = match releases.newest().await? {
             Some(number) => releases.size(number).await?,
             None => None,
         };
         let text = text.and_then(|text| u64::try_from(text).ok());
-        let weight = EMPTY + text.unwrap_or_default().saturating_mul(EACH_BYTE);
+        let repository = grant.git.as_ref().map_or(0, |_| studio_git::TAKES);
+        let weight = EMPTY + repository + text.unwrap_or_default().saturating_mul(EACH_BYTE);
         if self.room.projects().is_some_and(|all| weight > all) {
             let message = "The last release is more than this Studio has memory for.".to_owned();
             return Err(refused(TOO_LARGE, message));
@@ -206,7 +207,7 @@ impl OpensProjects for Projects {
         let store = Arc::new(store.with_seal_to_look(seal_of(&grant.journal_keys)));
         let sql = Arc::clone(&store) as Arc<dyn SqlGateway>;
         let releases = Arc::new(Releases::new(Arc::clone(&sql)));
-        let weight = self.weight(&releases).await?;
+        let weight = self.weight(&releases, grant).await?;
         let _work = self.room.work(weight).await;
         let published = Published::read(&releases).await?;
         let mut engine = EngineBuilder::new()
