@@ -168,8 +168,14 @@ jobs:
         env:
           BLOK_PROVE_REQUIRE: "1"
         run: |
-          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
-            | sh -s -- -y --default-toolchain leanprover/lean4:v4.37.1
+          # GitHub answers some of these with 503: ask again, and stop here when it goes on.
+          curl -sSfL --retry 8 --retry-all-errors -o elan-init.sh \
+            https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh
+          for try in 1 2 3 4 5; do
+            if sh elan-init.sh -y --default-toolchain leanprover/lean4:v4.37.1; then break; fi
+            [ "$try" -lt 5 ] && sleep $((try * 5))
+          done
+          rm elan-init.sh
           export PATH="$HOME/.elan/bin:$PATH"
           lean --version
           cargo test -p blok-cli --test node_prove_e2e -- --nocapture

@@ -11,6 +11,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- A Python node past its `timeoutMs` no longer crashes a process that ends while it still works. With the Python package on 3.11 and 3.12 the
+  process died with an abort (code 134) or a segmentation fault; it now waits up to 10 s for that node, then ends as it should (BLOK-617).
+
 ## [3.0.0-beta.43] — 2026-12-27
 
 The new Studio, which opens with one command and writes, tries and tests workflows, AI agents as a step, `blokctl eval` for AI answers, and more of n8n brought over.

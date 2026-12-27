@@ -7,6 +7,7 @@ import asyncio
 import base64
 import json
 import pathlib
+import subprocess
 import sys
 import time
 from datetime import datetime, timezone
@@ -279,6 +280,28 @@ def test_python_snake_case_and_adapter() -> None:
     assert ans == {"status": 201, "body": {"totalCents": 7700}}
 
 
+def test_python_ends_while_a_callback_that_timed_out_goes_on() -> None:
+    """Its thread asked for the GIL of an interpreter that was ending, and the process aborted."""
+    code = """
+import blok_pyo3, json, time
+b = blok_pyo3.BlokKernelBuilder()
+shape = {"type": "object", "properties": {}, "additionalProperties": False}
+contract = {"id": "py/slow@1", "input": shape, "output": shape, "idempotent": True, "retries": 0, "timeoutMs": 40}
+def slow(_input, _ctx):
+    end = time.monotonic() + 0.4
+    while time.monotonic() < end:
+        time.sleep(0.0002)
+    return "{}"
+b.register_python_node(json.dumps(contract), slow)
+try:
+    b.build().call("py/slow@1", "{}")
+except RuntimeError as error:
+    print(json.loads(str(error))["code"])
+"""
+    run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30)
+    assert (run.returncode, run.stdout.strip()) == (0, "timeout"), run
+
+
 def main() -> None:
     total = 0
     for fname in ["call.json", "workflow.json", "request.json", "http.json"]:
@@ -286,6 +309,7 @@ def main() -> None:
     sched_cases, sched_runs = run_schedule_file()
     total += sched_cases
     test_python_snake_case_and_adapter()
+    test_python_ends_while_a_callback_that_timed_out_goes_on()
     print(f"CONFORMANCE_PASS [Python {sys.version.split()[0]}]: {total} cases (+{sched_runs} schedule ticks + snake_case/FastAPI adapter) PASSED 100%!")
 
 
