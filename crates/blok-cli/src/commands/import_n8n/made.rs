@@ -188,6 +188,8 @@ pub(super) struct Code {
     pub database: Option<&'static str>,
     /// Its options as a whole, in place of `options`.
     pub whole_options: Option<String>,
+    /// The person's Python it runs, in a Python handler.
+    pub python: Option<super::python::Python>,
 }
 
 /// A step that calls a ready Node, or another workflow, once for each item.
@@ -396,6 +398,9 @@ impl Code {
 
     /// The handler's file, for a step in `nodes/v1/<workflow>/<step>/`.
     pub(super) fn handler(&self) -> String {
+        if let Some(python) = &self.python {
+            return python.handler(&self.about, &self.options);
+        }
         let mut out = String::new();
         for line in self.about.lines() {
             let _ = writeln!(out, "// {line}");
@@ -515,6 +520,14 @@ impl Code {
         if self.js.calls_out {
             effects.push("network");
         }
+        let mut uses = json!({ "modules": modules });
+        if let Some(python) = &self.python {
+            uses = json!({ "modules": ["n8n/python@1"] });
+            let packages = python.contract_packages();
+            if !packages.is_empty() {
+                uses["packages"] = packages.into();
+            }
+        }
         let contract = json!({
             "id": id,
             "description": self.about.lines().next().unwrap_or("A step brought from n8n."),
@@ -522,7 +535,7 @@ impl Code {
             "output": self.output_schema(),
             "errors": self.errors(),
             "effects": effects,
-            "uses": { "modules": modules },
+            "uses": uses,
             "reuse": {
                 "checked": self.checked(),
                 "why": self.why()

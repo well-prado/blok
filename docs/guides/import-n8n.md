@@ -112,6 +112,7 @@ The first line says how much was translated: `92% translated: 23 of 25 nodes, 4 
 | Wait for a call or for a form | The run sleeps until somebody calls the address the workflow gave out (`$execution.resumeUrl`, `/webhook-waiting/<page>`) or answers the form at `$execution.resumeFormUrl`. The first one counts; after the time limit the run goes on with the items it had. |
 | Markdown, XML, HTML, dates and spreadsheets | A handler for the texts and dates; `xlsx/read@1`, `xlsx/write@1` and `csv/parse@1` for the files. |
 | Code | A handler with the same JavaScript, marked for review. Of `this.helpers`, it has the files and `httpRequest`. |
+| Code in Python | A Python handler with the same code. It reads items by the names of both of n8n's Pythons: `_items` and `_item`, or `_input`, `_json` and `_("Step")`. The packages it imports go to `requirements.txt`, for you to pin and install. |
 | HTTP Request | [`http/request@1`](outside-services.md), with the files it downloads or sends. One signed in by OAuth takes a [connected account](connected-accounts.md). A key in the address goes in the connection, as `queryAuth`. |
 | An Agent with tools or a memory | A step that calls `workflows/agents/answer@1` of [`@blok/agent`](agents.md), with the block added to the app. Each tool is a workflow of its own, whose `input` says what the model fills (`$fromAI`): any service above, HTTP Request, a workflow, code, the calculator, Think, Wikipedia, another agent, or the tools of an MCP server. The conversation is kept in the project's database. |
 | Vector stores: Supabase, Qdrant, Pinecone, Postgres (pgvector) and Simple Vector Store | Steps that cut the texts, make their vectors (OpenAI, Gemini, Mistral, Azure OpenAI or Ollama) and write or search the store. A store given to an agent, Answer questions with a vector store, and the Question and Answer Chain become the same steps, with the model's answer at the end. The Simple Vector Store, which n8n kept in its memory, is the table `n8n_vectors` of the project's database. |
@@ -124,7 +125,7 @@ The first line says how much was translated: `92% translated: 23 of 25 nodes, 4 
 | OpenAI's images and sound: generate or analyze an image, transcribe, make speech | The catalog's Node, with the file on the item. |
 | Basic LLM Chain, Information Extractor, a plain Agent, OpenAI, Gemini, Anthropic, Ollama | The connector's chat Node, with a JSON schema when the answer has a shape, and the photos the question is about. An answer read as a list becomes an item for each line. |
 
-These are always in **Missing**: Python code, SQL put together while the workflow runs, other vector stores (MongoDB Atlas, Weaviate, Milvus) and
+These are always in **Missing**: the code of an agent's tool in Python, SQL put together while the workflow runs, other vector stores (MongoDB Atlas, Weaviate, Milvus) and
 files on disk read by a pattern.
 
 ## Before you publish

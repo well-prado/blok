@@ -25,7 +25,7 @@ pub(super) fn translate(node: &Node) -> Option<Translated> {
             "concatenateItems" => list(node, "aggregate"),
             other => list(node, other),
         },
-        "code" | "function" | "functionItem" => code(node),
+        "code" | "function" | "functionItem" => Ok(code(node)),
         "wait" => wait(node),
         "stopAndError" => Ok(stop(node)),
         "respondToWebhook" => respond(node),
@@ -649,13 +649,10 @@ fn aggregate(node: &Node, js: &mut Js) -> String {
 
 // ------------------------------------------------------------------ Code, Wait, Stop
 
-fn code(node: &Node) -> Translated {
+fn code(node: &Node) -> Made {
     let python = node.word("language").starts_with("python");
     if python {
-        return Err(
-            "its code is Python: write it in a handler with `blokctl new node .. --runtime python3`"
-                .to_owned(),
-        );
+        return super::python::translate(node);
     }
     let mut js = Js::default();
     let old = node.kind != "code";
@@ -677,7 +674,7 @@ fn code(node: &Node) -> Translated {
     let mut made = step(code, &["items"]);
     made.review
         .push("a person's own code: read it once".to_owned());
-    Ok(made)
+    made
 }
 
 const SHORT_WAIT_MS: f64 = 65_000.0;

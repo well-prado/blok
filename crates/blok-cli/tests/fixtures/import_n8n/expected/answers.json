@@ -909,5 +909,29 @@
   "status": 201,
   "answer": "Paid: 12.50\nThank you, São Paulo!",
   "calls": []
+ },
+ {
+  "workflow": "31-count-words",
+  "body": {
+   "lines": [
+    "Two words",
+    "",
+    "And three more"
+   ]
+  },
+  "status": 200,
+  "answer": [
+   {
+    "total": 5,
+    "average": 2.5
+   },
+   {
+    "longest": [
+     "words",
+     "three"
+    ]
+   }
+  ],
+  "calls": []
  }
 ]

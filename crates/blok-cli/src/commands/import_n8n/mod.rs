@@ -29,6 +29,7 @@ mod made;
 mod messages;
 mod own;
 mod pages;
+mod python;
 mod report;
 mod rounds;
 mod service;
@@ -52,6 +53,7 @@ const TEXTS_FILE: &str = include_str!("files/texts.mjs");
 const VECTORS_FILE: &str = include_str!("files/vectors.mjs");
 const PAGES_FILE: &str = include_str!("files/pages.mjs");
 const LISTS_FILE: &str = include_str!("files/lists.mjs");
+const PYTHON_FILE: &str = include_str!("files/python.py");
 const DATES_FILE: &str = include_str!("files/dates.mjs");
 
 fn fail(code: &str, message: String) -> BlokError {
@@ -988,7 +990,8 @@ impl<'a> Files<'a> {
             let folder = format!("nodes/v1/{group}/{name}/{name}");
             let contract = code.contract(&format!("{group}/{name}@1"));
             self.json(&format!("{folder}.contract.json"), &contract)?;
-            self.write(&format!("{folder}.mjs"), &code.handler())?;
+            let ending = if code.python.is_some() { "py" } else { "mjs" };
+            self.write(&format!("{folder}.{ending}"), &code.handler())?;
         }
         for at in &one.out.placed {
             if let Some(query) = &one.made[*at].query {
@@ -1030,6 +1033,9 @@ impl<'a> Files<'a> {
             }
             self.module(one.name, &format!("{}.mjs", one.name), one.body, &about)?;
         }
+        if uses(|code| code.python.is_some()) {
+            self.python(done)?;
+        }
         if uses(|code| code.js.uses_dates) {
             self.module(
                 "dates",
@@ -1044,6 +1050,46 @@ impl<'a> Files<'a> {
             add_packages(self.dir, &json!({ "dependencies": { "luxon": "^3.7.2" } }))?;
         }
         Ok(())
+    }
+
+    /// The file the steps in Python share, and the packages their code imports.
+    fn python(&self, done: &[Translated]) -> Result<(), BlokError> {
+        self.module(
+            "python",
+            "python.py",
+            PYTHON_FILE,
+            &json!({
+                "id": "n8n/python@1",
+                "description": "Lists of items, for the steps brought from n8n whose code is Python."
+            }),
+        )?;
+        let before = std::fs::read_to_string(self.dir.join("requirements.txt")).unwrap_or_default();
+        let mut all = before.clone();
+        for code in done.iter().flat_map(|one| one.handlers().into_values()) {
+            for package in code
+                .python
+                .iter()
+                .flat_map(|own| own.packages().into_values())
+            {
+                let is_it = |line: &str| {
+                    let rest = line.trim().strip_prefix(package);
+                    rest.is_some_and(|rest| {
+                        !rest.starts_with(|c: char| c.is_alphanumeric() || c == '-')
+                    })
+                };
+                if !all.lines().any(is_it) {
+                    if !all.is_empty() && !all.ends_with('\n') {
+                        all.push('\n');
+                    }
+                    all.push_str(package);
+                    all.push('\n');
+                }
+            }
+        }
+        if all == before {
+            return Ok(());
+        }
+        self.write("requirements.txt", &all)
     }
 
     fn module(&self, name: &str, file: &str, body: &str, about: &Value) -> Result<(), BlokError> {
@@ -1142,6 +1188,10 @@ fn configure(
         .enabled
         .entry("runtime.nodejs".to_owned())
         .or_default();
+    if dir.join("nodes/v1/n8n/python").exists() {
+        let runtimes = &mut config.runtimes.enabled;
+        runtimes.entry("runtime.python3".to_owned()).or_default();
+    }
     for name in reports.iter().flat_map(|r| &r.env) {
         if !config.env.contains(name) && !name.starts_with("BLOK_PUBLIC_") {
             config.env.push(name.clone());

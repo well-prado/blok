@@ -244,7 +244,7 @@ for await (const line of rl) {
 "#;
 
 pub(super) const PYTHON_WORKER_SCRIPT: &str = r#"
-import contextvars, importlib.util, json, sys, threading
+import contextvars, importlib.util, json, os, sys, threading, types
 
 proto_out = sys.stdout
 cache = {}
@@ -357,10 +357,28 @@ def details_of(exc):
     except Exception:
         return None
 
+# The package a handler's folder is, so that "from .rates import RATE" finds a file beside it and
+# "from ..lib import money" one of a shared module: the folder "nodes" above it is the top one.
+def package_of(path):
+    folder, inside = os.path.dirname(os.path.abspath(path)), []
+    top = folder
+    while os.path.basename(top) != "nodes" and os.path.dirname(top) != top:
+        inside.insert(0, os.path.basename(top))
+        top = os.path.dirname(top)
+    if os.path.basename(top) != "nodes":
+        top, inside = folder, []
+    name = "_blok_nodes_" + top.encode("utf-8").hex()
+    if name not in sys.modules:
+        root = types.ModuleType(name)
+        root.__path__ = [top]
+        sys.modules[name] = root
+    return ".".join([name, *inside])
+
 def load_mod(path):
     mod = cache.get(path)
     if mod is None:
-        spec = importlib.util.spec_from_file_location(f"_blok_node_{len(cache)}", path)
+        name = f"{package_of(path)}._blok_node_{len(cache)}"
+        spec = importlib.util.spec_from_file_location(name, path)
         if spec is None or spec.loader is None:
             raise RuntimeError(f"Cannot load Python module at {path}")
         mod = importlib.util.module_from_spec(spec)

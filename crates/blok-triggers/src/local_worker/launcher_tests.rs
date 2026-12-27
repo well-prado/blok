@@ -52,3 +52,28 @@ fn a_worker_outlives_the_runtime_thread_that_asked_for_it() {
     });
     assert_eq!(before, after, "the worker was killed and replaced");
 }
+
+const TAX: &str = "from .rates import RATE\nfrom ..my_lib.money import cents\n\ndef execute(inp, ctx):\n    return {\"tax\": cents(RATE)}\n";
+
+/// A Python handler reads a file beside it and one of a shared module (BLOK-676).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_python_handler_imports_beside_it_and_from_a_module() {
+    let dir = std::env::temp_dir().join(format!("blok-python-imports-{}", std::process::id()));
+    let shop = dir.join("nodes/v1/my-shop");
+    std::fs::create_dir_all(shop.join("add-tax")).unwrap();
+    std::fs::create_dir_all(shop.join("my_lib")).unwrap();
+    let path = shop.join("add-tax/add-tax.py");
+    std::fs::write(&path, TAX).unwrap();
+    std::fs::write(shop.join("add-tax/rates.py"), "RATE = 7\n").unwrap();
+    let money = "def cents(n):\n    return n * 100\n";
+    std::fs::write(shop.join("my_lib/money.py"), money).unwrap();
+    let launch = Arc::new(LocalWorkerKind::Python3.launch());
+    let pool = PersistentLocalWorker::with_pool_size(launch, 1);
+    let any = || JsonSchema::object(BTreeMap::new(), vec![]);
+    let contract = NodeContract::new("my-shop/add-tax@1", any(), any());
+    let ctx = NodeContext::new(contract, Arc::new(NoopLogger));
+    let input = json!({});
+    let done = pool.execute("my-shop/add-tax@1", &path, &input, &ctx);
+    assert_eq!(done.await.unwrap(), json!({ "tax": 700 }));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
