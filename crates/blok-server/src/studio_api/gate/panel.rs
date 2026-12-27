@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode, header};
 use blok_domain::{BlokError, ErrorCategory, parse_rfc3339_ms};
 use blok_engine::studio_access::Permission;
 use reqwest::Url;
@@ -12,6 +12,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use super::sessions::hash_of;
 use crate::with_extra_roots;
 
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -172,6 +173,14 @@ impl Panel {
     #[must_use]
     pub fn is_here(&self) -> bool {
         is_this_machine(&self.redeem)
+    }
+
+    /// Whether `headers` are of the panel, which says so with the secret both know. Compared by hash:
+    /// how long it takes tells nothing of the secret.
+    pub(super) fn sent(&self, headers: &HeaderMap) -> bool {
+        let sent = headers.get(header::AUTHORIZATION);
+        let sent = sent.and_then(|value| value.to_str().ok()?.strip_prefix("Bearer "));
+        sent.is_some_and(|sent| hash_of([sent]) == hash_of([self.secret.as_str()]))
     }
 
     pub(super) async fn redeem(&self, ticket: &str, project: &str) -> Result<Grant, NoGrant> {

@@ -29,8 +29,8 @@ pub use self::lines::PanelLine;
 pub(crate) use self::lines::PanelLines;
 use self::panel::NoGrant;
 pub use self::panel::{Grant, Panel};
+use self::sessions::{NotOpened, Revoked, Session, Sessions, hash_of};
 pub use self::sessions::{OpensProjects, ProjectStudio};
-use self::sessions::{Session, Sessions, hash_of};
 use super::access::sign_in::is_this_machine;
 use super::access::{Caller, as_http_request, came_from, refuse};
 use super::screens::{HOME, Screens, framed_by};
@@ -38,6 +38,8 @@ use super::screens::{HOME, Screens, framed_by};
 const API: &str = "/__blok/api/v1";
 const SESSION: &str = "/__blok/api/v1/session";
 const TICKET_BODY_MAX: usize = 4096;
+const REVOKE: &str = "/revoke";
+const REVOKE_BODY_MAX: usize = 1024 * 1024;
 const ERROR_MAX: usize = 64 * 1024;
 /// What an answer of the API may do when a browser is made to show it as a page: nothing. Values of
 /// a run are somebody's, and every project here has the same origin.
@@ -109,6 +111,9 @@ async fn route(gate: &Arc<Gate>, req: Request) -> Response {
     let path = req.uri().path().to_owned();
     if matches!(path.as_str(), "/health" | "/ready") {
         return Json(json!({ "status": "ok" })).into_response();
+    }
+    if path == REVOKE && req.method() == Method::POST {
+        return gate.revoke(req).await;
     }
     // The files of the page hold nothing of a project, and are the same for all.
     if path.starts_with(&format!("{HOME}/assets/")) {
@@ -199,6 +204,22 @@ impl Gate {
         })
     }
 
+    /// The panel took somebody out of a project, or gave them another role.
+    async fn revoke(&self, req: Request) -> Response {
+        if !self.panel.sent(req.headers()) {
+            let message = "Only the panel ends the sessions of somebody else.";
+            return refuse(StatusCode::UNAUTHORIZED, "unauthenticated", message);
+        }
+        let body = axum::body::to_bytes(req.into_body(), REVOKE_BODY_MAX).await;
+        let who: Option<Revoked> = body.ok().and_then(|b| serde_json::from_slice(&b).ok());
+        let Some(who) = who.filter(|who| !who.person.is_empty()) else {
+            let message = "Send {\"user_id\": \"..\", \"project_ids\": [\"..\"]}.";
+            return refuse(StatusCode::BAD_REQUEST, "invalid_request", message);
+        };
+        let ended = self.sessions.revoke(who, self.clock.now_ms());
+        Json(json!({ "ended": ended })).into_response()
+    }
+
     async fn sign_in(&self, project: &str, req: Request) -> Response {
         let (from, now) = (came_from(&req), self.clock.now_ms());
         if let Some(wait_ms) = self.sessions.waits(&from, now) {
@@ -229,14 +250,14 @@ impl Gate {
                 return no_grant(why, project);
             }
         };
-        self.enter(grant, was, plain).await
+        self.enter(grant, was, (now, plain)).await
     }
 
     async fn enter(
         &self,
         grant: Grant,
         was: Option<(String, Arc<Session>)>,
-        plain: bool,
+        (asked_ms, plain): (u64, bool),
     ) -> Response {
         let project = match self.sessions.project(&grant).await {
             Ok(project) => project,
@@ -278,9 +299,8 @@ impl Gate {
             ends_at_ms: grant.ends_at_ms,
         };
         let kept = hash_of([grant.project.as_str(), &id]);
-        if !self.sessions.add(kept, session, now) {
-            let message = "Too many people have the Studio open. Try again in a few minutes.";
-            return refuse(StatusCode::SERVICE_UNAVAILABLE, "studio_full", message);
+        if let Err(why) = self.sessions.add(kept, session, (asked_ms, now)) {
+            return not_opened(why, &grant.project);
         }
         if let Some((was, _)) = was {
             self.sessions.replaced(was, stays);
@@ -421,6 +441,16 @@ fn with_cookie(project: &str, id: &str, seconds: u64, plain: bool) -> Response {
     let cookie =
         format!("{name}={id}; Path=/; Max-Age={seconds}; HttpOnly; SameSite=Strict{secure}");
     (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response()
+}
+
+fn not_opened(why: NotOpened, project: &str) -> Response {
+    match why {
+        NotOpened::Revoked => no_grant(NoGrant::Ticket, project),
+        NotOpened::Full => {
+            let message = "Too many people have the Studio open. Try again in a few minutes.";
+            refuse(StatusCode::SERVICE_UNAVAILABLE, "studio_full", message)
+        }
+    }
 }
 
 fn no_grant(why: NoGrant, project: &str) -> Response {

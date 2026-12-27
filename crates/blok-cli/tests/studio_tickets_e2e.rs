@@ -225,16 +225,25 @@ async fn redeem(
     if headers["authorization"] != format!("Bearer {SECRET}") {
         return no(StatusCode::UNAUTHORIZED, "unauthorized");
     }
-    let mut kept = tickets.0.lock().unwrap();
-    let ticket = ask["ticket"].as_str().unwrap_or_default();
-    let found = kept.get(ticket).cloned();
-    match found.filter(|found| found["project"]["id"] == ask["project_id"]) {
-        Some(found) if found.get("error").is_some() => no(
+    let found = {
+        let mut kept = tickets.0.lock().unwrap();
+        let ticket = ask["ticket"].as_str().unwrap_or_default();
+        let found = kept.get(ticket).cloned();
+        let found = found.filter(|found| found["project"]["id"] == ask["project_id"]);
+        if found.as_ref().is_some_and(|found| found["error"].is_null()) {
+            kept.remove(ticket);
+        }
+        found
+    };
+    match found {
+        Some(found) if !found["error"].is_null() => no(
             StatusCode::CONFLICT,
             found["error"].as_str().unwrap_or_default(),
         ),
         Some(found) => {
-            kept.remove(ticket);
+            if found["slow"] == true {
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+            }
             (StatusCode::OK, Json(found))
         }
         None => no(StatusCode::FORBIDDEN, "invalid_ticket"),
@@ -917,6 +926,86 @@ async fn whoever_is_out_sees_nothing_more() {
         ends(live, "the sign-out").await;
         cloud.done().await;
     }
+}
+
+/// Asks the Studio, as whoever knows `secret`, to end sessions.
+async fn revoke(cloud: &Cloud, secret: &str, who: &Value) -> (u16, Value) {
+    let ask = Client::new().post(format!("{}/revoke", cloud.studio.base));
+    let answer = ask.bearer_auth(secret).json(who).send().await.unwrap();
+    let status = answer.status().as_u16();
+    (status, answer.json().await.unwrap_or_default())
+}
+
+/// BLOK-596: the panel took somebody out, and it counts at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_panel_ends_what_somebody_has_open() {
+    let cloud = Cloud::on(None).await;
+    let [shop, bank] = &cloud.apps;
+    let (in_shop, in_bank) = ("/p_shop/__blok/api/v1/runs", "/p_bank/__blok/api/v1/runs");
+    let run = shop.run("slow").await;
+    let ana = cloud.somebody(shop, EVERYTHING).await;
+    let phone = cloud.somebody(shop, &["see"]).await;
+    let bank_of_ana = cloud.somebody(bank, EVERYTHING).await;
+    let ticket = cloud.ticket(shop, EVERYTHING, |gives| {
+        gives["who"] = json!({ "id": "usr_2", "name": "Ana" });
+    });
+    let (_, _, bia) = cloud.enter("p_shop", &ticket).await;
+    let live = watches(&cloud, &run, &ana).await;
+
+    let out = json!({ "user_id": "usr_1", "project_ids": ["p_shop"] });
+    let wrong = "another-secret-of-the-same-size-0123";
+    assert_eq!(revoke(&cloud, wrong, &out).await.0, 401);
+    for bad in [
+        json!({}),
+        json!({ "user_id": "" }),
+        json!({ "user_id": "a", "all": 1 }),
+    ] {
+        assert_eq!(revoke(&cloud, SECRET, &bad).await.0, 400, "{bad}");
+    }
+    let nothing = json!({ "user_id": "usr_1", "project_ids": [] });
+    let none = (200, json!({ "ended": 0 }));
+    assert_eq!(revoke(&cloud, SECRET, &nothing).await, none);
+    assert_eq!(cloud.get(in_shop, &ana).await.0, 200);
+
+    let two = (200, json!({ "ended": 2 }));
+    assert_eq!(revoke(&cloud, SECRET, &out).await, two);
+    ends(live, "the person's place in the team").await;
+    for gone in [&ana, &phone] {
+        assert_eq!(cloud.get(in_shop, gone).await.0, 401);
+    }
+    assert_eq!(cloud.get(in_shop, &bia).await.0, 200);
+    assert_eq!(cloud.get(in_bank, &bank_of_ana).await.0, 200);
+    assert_eq!(revoke(&cloud, SECRET, &out).await, none);
+
+    // With another role, the panel gives another ticket, and it opens.
+    let again = cloud.somebody(shop, &["see"]).await;
+    let two = revoke(&cloud, SECRET, &json!({ "user_id": "usr_1" })).await;
+    assert_eq!(two.1["ended"], 2);
+    for (path, gone) in [(in_shop, &again), (in_bank, &bank_of_ana)] {
+        assert_eq!(cloud.get(path, gone).await.0, 401);
+    }
+    cloud.done().await;
+}
+
+/// The panel takes somebody out while the ticket it traded opens the project.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ticket_on_its_way_opens_nothing_for_who_is_out() {
+    let cloud = Cloud::on(None).await;
+    let [shop, _] = &cloud.apps;
+    let ticket = cloud.ticket(shop, EVERYTHING, |gives| gives["slow"] = json!(true));
+    let enter = cloud.enter("p_shop", &ticket);
+    let out = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        revoke(&cloud, SECRET, &json!({ "user_id": "usr_1" })).await
+    };
+    let ((status, said, _), out) = tokio::join!(enter, out);
+    assert_eq!(out, (200, json!({ "ended": 0 })));
+    assert_eq!(
+        (status, &said["error"]),
+        (StatusCode::UNAUTHORIZED, &json!("invalid_ticket"))
+    );
+    cloud.somebody(shop, EVERYTHING).await;
+    cloud.done().await;
 }
 
 /// BLOK-569: one person opens many, and only their own oldest ends.

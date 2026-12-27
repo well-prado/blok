@@ -154,7 +154,9 @@ blokctl studio serve --tickets https://cloud.example.com --host 0.0.0.0 --port 4
   Run one instance: a session is known only to the one that made it.
 - Put it on the panel's own site (`studio.example.com` beside `cloud.example.com`): the cookie is `SameSite=Strict`, and a frame of another site would not send it.
 - **A new ticket ends the session before it** when it is of somebody else or gives other permissions, and signing out ends the live views too.
-  Whoever leaves the team keeps what is open until `ends_at` at the latest, so keep it short (BLOK Cloud: 10 minutes).
+- **The panel takes somebody out at once** with `POST /revoke` on this service, `Authorization: Bearer <the secret>` and
+  `{ "user_id", "project_ids"? }` (`who.id`; every project without the list). It ends their sessions and live views and answers `{ "ended": 2 }`.
+  Call it after the change is saved: a ticket being traded meanwhile opens nothing. Without the call, what is open lasts until `ends_at`.
 - **One project does not take the service from the others**: a person has 20 sessions at once (`who.id` says who), a project 200, and one more
   ends the oldest; a statement on a project's database stops after 15 seconds; a release over 16 MB is not shown (`release_too_large`). What
   the owner of a project writes in its tables by hand is not all bounded: give the service memory of its own and let it restart.

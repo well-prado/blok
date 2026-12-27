@@ -9,6 +9,7 @@ use axum::Router;
 use blok_domain::BlokError;
 use blok_engine::releases::Releases;
 use blok_engine::studio_access::StudioAccess;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
@@ -32,6 +33,9 @@ const LONGEST_MS: u64 = 60 * 60_000;
 const TRIES: u32 = 30;
 const WINDOW_MS: u64 = 5 * 60_000;
 const ADDRESSES_MAX: usize = 10_000;
+/// A trade takes ten seconds at most and opening its project twenty: one that began before the panel
+/// took somebody out is over by then.
+const REMEMBERED_MS: u64 = 60_000;
 const OPENS_WITHIN: Duration = Duration::from_secs(20);
 
 /// The Studio of one project, opened from its database.
@@ -80,6 +84,32 @@ pub(super) struct Session {
     pub ends_at_ms: u64,
 }
 
+/// Whom the panel took out, and of which projects.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Revoked {
+    #[serde(rename = "user_id")]
+    pub person: String,
+    /// `None`: of every one.
+    #[serde(default)]
+    pub project_ids: Option<Vec<String>>,
+}
+
+impl Revoked {
+    fn takes(&self, session: &Session) -> bool {
+        let of = |ids: &Vec<String>| ids.contains(&session.project_id);
+        self.person == session.person && self.project_ids.as_ref().is_none_or(of)
+    }
+}
+
+/// Why no session was opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NotOpened {
+    Full,
+    /// The panel took the person out while their ticket was being traded.
+    Revoked,
+}
+
 type Shared<T> = Mutex<BTreeMap<String, T>>;
 /// One at a time: ten people who open a project together open it once.
 type Seat = Arc<tokio::sync::Mutex<Weak<Project>>>;
@@ -89,6 +119,8 @@ pub(super) struct Sessions {
     /// By the hash of the session's id with its project's.
     open: Shared<Arc<Session>>,
     projects: Shared<Seat>,
+    /// The last ones, with when.
+    revoked: Mutex<Vec<(u64, Revoked)>>,
     failures: Mutex<(u64, BTreeMap<String, u32>)>,
 }
 
@@ -117,6 +149,7 @@ impl Sessions {
             opener,
             open: Shared::default(),
             projects: Shared::default(),
+            revoked: Mutex::default(),
             failures: Mutex::default(),
         }
     }
@@ -178,14 +211,24 @@ impl Sessions {
         Ok(project)
     }
 
-    /// Opens a session kept as `kept`; `false` when there is no room.
-    pub(super) fn add(self: &Arc<Self>, kept: String, mut session: Session, now_ms: u64) -> bool {
+    /// Opens a session kept as `kept`, of a ticket whose trade began at `asked_ms`.
+    pub(super) fn add(
+        self: &Arc<Self>,
+        kept: String,
+        mut session: Session,
+        (asked_ms, now_ms): (u64, u64),
+    ) -> Result<(), NotOpened> {
         session.ends_at_ms = session.ends_at_ms.min(now_ms + LONGEST_MS);
         let lasts = Duration::from_millis(session.ends_at_ms.saturating_sub(now_ms));
         // Dropped after the lock, as in `end`.
         let mut crowded = Vec::new();
         {
             let mut open = hold(&self.open);
+            // Read under the lock `revoke` takes the open ones with, so a session is seen by one of them.
+            let mut revoked = hold(&self.revoked).clone().into_iter();
+            if revoked.any(|(at, one)| at >= asked_ms && one.takes(&session)) {
+                return Err(NotOpened::Revoked);
+            }
             crowded.extend(oldest_over(&mut open, OF_A_PERSON, |one| {
                 one.person == session.person
             }));
@@ -193,12 +236,28 @@ impl Sessions {
                 one.project_id == session.project_id
             }));
             if open.len() >= SESSIONS_MAX {
-                return false;
+                return Err(NotOpened::Full);
             }
             open.insert(kept.clone(), Arc::new(session));
         }
         self.end_in(lasts, kept);
-        true
+        Ok(())
+    }
+
+    /// Ends the sessions `who` takes, with their live views, and those about to open; how many.
+    pub(super) fn revoke(&self, who: Revoked, now_ms: u64) -> usize {
+        // Dropped after the lock, as in `end`.
+        let mut ended = Vec::new();
+        {
+            let mut open = hold(&self.open);
+            let theirs = open.iter().filter(|(_, one)| who.takes(one));
+            let theirs: Vec<String> = theirs.map(|(kept, _)| kept.clone()).collect();
+            ended.extend(theirs.iter().filter_map(|kept| open.remove(kept)));
+            let mut revoked = hold(&self.revoked);
+            revoked.retain(|(at, _)| now_ms.saturating_sub(*at) < REMEMBERED_MS);
+            revoked.push((now_ms, who));
+        }
+        ended.len()
     }
 
     fn end_in(self: &Arc<Self>, lasts: Duration, kept: String) {

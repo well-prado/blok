@@ -40,6 +40,7 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   into another, and six smaller holes, all closed: a new ticket ends the browser's session of somebody else or of an older role, and signing out
   ends the live views (BLOK-568); one person has at most 20 sessions and a project 200 (BLOK-569); a release over 16 MB is refused and a statement
   stops after 15 s (BLOK-570); waking an app follows no redirect (BLOK-571); a database error no longer repeats the driver's words (BLOK-572).
+  The panel ends what somebody has open the moment they leave a team, with `POST /revoke` (BLOK-596).
 - **Studio, any server: `GET /__blok/api/logs/count` no longer tells what log lines say to a key without `seeValues` (BLOK-567).** `by=email`
   answered the e-mails. Without that permission it counts by `level`, `app`, `replica`, `source` and `environment` alone, and refuses `q` and `sum`.
 - **The Studio inside a panel also shows the app's connections, panels and log lines (BLOK-558).** Panels are counted from the runs in the
