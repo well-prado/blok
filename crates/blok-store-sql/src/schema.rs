@@ -466,6 +466,52 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
             )"],
         postgres: &[],
     },
+    // 36 and 37 are BLOK-449's and BLOK-440's.
+    Migration {
+        version: 38,
+        name: "studio_access",
+        statements: STUDIO_ACCESS,
+        postgres: &[],
+    },
+];
+
+/// Version 38 (BLOK-454): Studio's keys and sessions, by the hash of each secret, and who did what.
+const STUDIO_ACCESS: &[&str] = &[
+    "CREATE TABLE blok_studio_keys (
+        id TEXT PRIMARY KEY,
+        secret_hash TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        can TEXT NOT NULL,
+        created_at_ms BIGINT NOT NULL,
+        created_by TEXT,
+        expires_at_ms BIGINT,
+        cancelled_at_ms BIGINT,
+        cancelled_by TEXT,
+        last_used_at_ms BIGINT
+    )",
+    "CREATE TABLE blok_studio_sessions (
+        session_hash TEXT PRIMARY KEY,
+        key_id TEXT NOT NULL,
+        created_at_ms BIGINT NOT NULL,
+        expires_at_ms BIGINT NOT NULL
+    )",
+    "CREATE INDEX blok_studio_sessions_expiry ON blok_studio_sessions (expires_at_ms)",
+    "CREATE TABLE blok_studio_failures (
+        caller TEXT NOT NULL,
+        window_ms BIGINT NOT NULL,
+        tries BIGINT NOT NULL,
+        PRIMARY KEY (caller, window_ms)
+    )",
+    "CREATE TABLE blok_studio_acts (
+        id TEXT PRIMARY KEY,
+        at_ms BIGINT NOT NULL,
+        who TEXT NOT NULL,
+        key_id TEXT,
+        action TEXT NOT NULL,
+        target TEXT NOT NULL,
+        status BIGINT
+    )",
+    "CREATE INDEX blok_studio_acts_at ON blok_studio_acts (at_ms, id)",
 ];
 
 /// Version 32 (BLOK-423, BLOK-435): who started a run, what it is about and its number among the

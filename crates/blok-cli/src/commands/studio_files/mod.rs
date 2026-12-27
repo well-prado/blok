@@ -6,6 +6,7 @@ mod moving;
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use blok_domain::{BlokError, ErrorCategory};
 use blok_server::studio_api::files::{Action, Change, ProjectFiles, Written};
@@ -23,6 +24,8 @@ const DRAFTS: &str = ".blok/studio/drafts";
 const LAYOUT: &str = "studio/layout";
 /// Where `blokctl` and the person's own tools read the key of the running `dev`.
 const KEY_FILE: &str = ".blok/studio.secret.json";
+/// A browser that was just opened asks for the page at once.
+const TICKET_LASTS: Duration = Duration::from_mins(1);
 /// A drawing larger than this is not one.
 const LAYOUT_MOST: usize = 1024 * 1024;
 
@@ -31,6 +34,40 @@ pub(crate) struct Files {
     key: String,
     /// One change at a time: each compares the file with what the person saw, then writes.
     one: Mutex<()>,
+    /// Tickets to open Studio with, until when each is good.
+    tickets: Mutex<Vec<(String, Instant)>>,
+}
+
+/// What a running `dev` left for `blokctl` and the person's own tools.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Kept {
+    pub key: String,
+    /// Where it answers, once it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+/// The key of the last `dev` that ran in `dir`, which may have ended.
+pub(crate) fn kept_key(dir: &Path) -> Option<Kept> {
+    let raw = std::fs::read_to_string(dir.join(KEY_FILE)).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+/// Names a `dev` by its key without giving it away.
+pub(crate) fn instance_of(key: &str) -> String {
+    let mut digest = checksum(&format!("blok-studio:{key}"));
+    digest.truncate(16);
+    digest
+}
+
+fn random_word() -> Result<String, BlokError> {
+    let mut random = [0_u8; 32];
+    let filled = SystemRandom::new().fill(&mut random);
+    filled.map_err(|_| BlokError::unexpected("No randomness for a key.", NODE))?;
+    Ok(random.iter().fold(String::new(), |mut hex, byte| {
+        let _ = std::fmt::Write::write_fmt(&mut hex, format_args!("{byte:02x}"));
+        hex
+    }))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -94,23 +131,26 @@ fn editable(file: &str) -> Result<&str, BlokError> {
 impl Files {
     /// With a new key, left where only this user reads it.
     pub(crate) fn start(project_dir: &Path) -> Result<Self, BlokError> {
-        let mut random = [0_u8; 32];
-        let filled = SystemRandom::new().fill(&mut random);
-        filled.map_err(|_| BlokError::unexpected("No randomness for a key.", NODE))?;
-        let key = random.iter().fold(String::new(), |mut hex, byte| {
-            let _ = std::fmt::Write::write_fmt(&mut hex, format_args!("{byte:02x}"));
-            hex
-        });
         let files = Self {
             root: project_dir.to_path_buf(),
-            key,
+            key: random_word()?,
             one: Mutex::new(()),
+            tickets: Mutex::default(),
         };
-        files.write_key()?;
+        files.write_key(None)?;
         Ok(files)
     }
 
-    fn write_key(&self) -> Result<(), BlokError> {
+    pub(crate) fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// Says where this `dev` answers, for the next `blokctl studio` in the folder.
+    pub(crate) fn listens_at(&self, base: &str) -> Result<(), BlokError> {
+        self.write_key(Some(base.to_owned()))
+    }
+
+    fn write_key(&self, url: Option<String>) -> Result<(), BlokError> {
         let path = crate::inside::guard(&self.root, KEY_FILE)?;
         std::fs::create_dir_all(self.root.join(".blok")).map_err(|e| cli_io("mkdir .blok", &e))?;
         // Made anew, so an older file's permissions do not stay.
@@ -121,7 +161,11 @@ impl Files {
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         let io = |e: std::io::Error| cli_io(&format!("write {KEY_FILE}"), &e);
         let mut file = options.open(&path).map_err(io)?;
-        let text = format!("{}\n", json!({ "key": self.key }));
+        let kept = Kept {
+            key: self.key.clone(),
+            url,
+        };
+        let text = format!("{}\n", json!(kept));
         std::io::Write::write_all(&mut file, text.as_bytes()).map_err(io)
     }
 
@@ -241,6 +285,26 @@ fn schema_for(file: &str) -> String {
 impl ProjectFiles for Files {
     fn allows(&self, key: &str) -> bool {
         key.as_bytes().ct_eq(self.key.as_bytes()).into()
+    }
+
+    fn instance(&self) -> String {
+        instance_of(&self.key)
+    }
+
+    fn ticket(&self) -> Result<String, BlokError> {
+        let ticket = random_word()?;
+        let mut tickets = self.tickets.lock().unwrap_or_else(PoisonError::into_inner);
+        tickets.retain(|(_, until)| *until > Instant::now());
+        tickets.push((ticket.clone(), Instant::now() + TICKET_LASTS));
+        Ok(ticket)
+    }
+
+    fn redeem(&self, ticket: &str) -> Option<String> {
+        let mut tickets = self.tickets.lock().unwrap_or_else(PoisonError::into_inner);
+        let same =
+            |(known, _): &(String, Instant)| known.as_bytes().ct_eq(ticket.as_bytes()).into();
+        let (_, until) = tickets.iter().position(same).map(|at| tickets.remove(at))?;
+        (until > Instant::now()).then(|| self.key.clone())
     }
 
     fn open(&self, file: &str) -> Result<Value, BlokError> {

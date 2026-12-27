@@ -84,7 +84,7 @@ curl -X POST http://127.0.0.1:3000/hello -H 'content-type: application/json' -d 
 # {"greeting":"Hello, world!"}
 ```
 
-Open Studio at http://127.0.0.1:3000/__blok to see that run, step by step. Leave the server running: it reloads on its own when you change `nodes/` or `workflows/`.
+Open the Studio link it prints to see that run, step by step (`blokctl studio` starts the app and opens it for you). Leave the server running: it reloads on its own when you change `nodes/` or `workflows/`.
 
 ## First run after clone
 
