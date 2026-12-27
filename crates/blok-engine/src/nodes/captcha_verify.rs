@@ -211,7 +211,11 @@ mod tests {
         assert_eq!(said, r#"{"hostname":"shop.test"}"#);
         let body = String::from_utf8_lossy(sent[0].body.as_deref().unwrap_or_default());
         assert_eq!(body, "secret=s%261&response=t%3D1&remoteip=203.0.113.9");
-        assert!(sent[0].url.starts_with("https://challenges.cloudflare.com/"));
+        assert!(
+            sent[0]
+                .url
+                .starts_with("https://challenges.cloudflare.com/")
+        );
 
         let (said, sent) = verify(" ", yes).await;
         assert_eq!((said.as_str(), sent.len()), (CODE_REFUSED, 0));

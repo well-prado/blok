@@ -557,7 +557,9 @@ fn needed(one: &Translated, catalog: Option<&Catalog>) -> Vec<Connection> {
             let node = &one.wf.nodes[*at];
             let owner = one.wf.model_of(node).unwrap_or(node);
             let was = owner.credentials.first().map(|(_, name)| name.as_str());
+            let in_address = call.fields.iter().any(|f| f == "queryAuth");
             for (handle, name) in &call.connect {
+                let handle = if in_address { "queryAuth" } else { handle };
                 need(handle, name, was);
             }
         }
@@ -589,6 +591,7 @@ fn connection(name: &str, provider: &str, fields: Vec<String>) -> Connection {
 fn about_connection(handle: &str, catalog: Option<&Catalog>) -> (String, Vec<String>) {
     match handle {
         "auth" => return ("http".to_owned(), vec!["Authorization".to_owned()]),
+        "queryAuth" => return ("http".to_owned(), vec!["key".to_owned()]),
         "basic" => {
             return (
                 "custom".to_owned(),
