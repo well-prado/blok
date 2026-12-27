@@ -1582,7 +1582,10 @@ mod tests {
         store.save_span(&span("run_0", "a")).await.unwrap();
         store.save_run(&plain("run_0", 5_000)).await.unwrap();
         assert!(store.flush().await.is_err());
+        // The background task may be at its own try, with the rows in its hands meanwhile.
+        let its_try = store.traces.writer.lock().await;
         assert_eq!(store.trace_writer_stats().queued, 2);
+        drop(its_try);
         held.rollback().await.unwrap();
         let mut waited = 0;
         while store.trace_writer_stats().queued > 0 && waited < 100 {
