@@ -15,7 +15,7 @@ use super::{Where, refuse};
 const NODE: &str = "studio/git@1";
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// A project's repository larger than this, zipped, is not read.
-const ZIP_MOST: u64 = 256 * 1024 * 1024;
+pub(super) const ZIP_MOST: u64 = 256 * 1024 * 1024;
 /// Nothing asked of GitHub but that is so large, unless somebody made it so.
 const ANSWER_MOST: usize = 16 * 1024 * 1024;
 

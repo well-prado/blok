@@ -28,6 +28,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **An HTTP Request of n8n with pages lost all but the first one (BLOK-683)**, and the report did not say so: import again a workflow that has one.
 - **A Python handler may import a file beside it and a shared module (BLOK-676)**: `from .rates import RATE`, `from ..lib import money`. `blokctl check` took
   them, but the run failed with "attempted relative import with no known parent package".
+- The copies of the repositories in a Studio of many projects (`studio serve --tickets`) no longer fill the disk: the one used longest ago goes,
+  and comes back when somebody works in its project. `BLOK_STUDIO_DISK_MB` says how much disk there is, 2048 when unset (BLOK-640).
+- A Studio that was killed no longer leaves its copies of repositories behind: the next one to start removes them (BLOK-640).
 
 ## [3.0.0-beta.44] — 2026-12-27
 

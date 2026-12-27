@@ -5,6 +5,7 @@
 //! erases what another saved. Drafts and drawings wait in the app's database.
 
 mod copy;
+mod disk;
 mod files;
 mod github;
 mod publish;
@@ -18,13 +19,15 @@ use blok_engine::{MetadataRecord, SecretStore, StudioMetadataStore};
 use blok_server::studio_api::gate::{GitToken, GrantedGit};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OwnedSemaphorePermit};
 
 use self::copy::Copy;
+use self::disk::Blocks;
 use self::github::{GitHub, NewCommit, Tip};
 use crate::commands::studio_files::{DRAFTS, Files, LAYOUT};
 use crate::project::{StudioGit, StudioPublish};
 
+pub(crate) use self::disk::Disk;
 pub(crate) use self::files::{GitFiles, GitShelf};
 
 const NODE: &str = "studio.git";
@@ -42,9 +45,22 @@ const TRIES: usize = 4;
 pub(crate) const TAKES: u64 = 8 * 1024 * 1024;
 /// The text of the drafts of a project, or of its drawings, that wait in the database.
 const KEPT_MOST: usize = 16 * 1024 * 1024;
+/// The same on disk, where a short one takes a block and its folders one each.
+const KEPT_ON_DISK: u64 = 32 * 1024 * 1024;
+/// What a copy may grow on disk before it is made again.
+const GROWS: u64 = 16 * 1024 * 1024;
+/// What it takes to open a project: the archive, the copy, and what waits in the database.
+const OPENING: u64 = github::ZIP_MOST + copy::DISK_MOST + 2 * KEPT_ON_DISK + GROWS;
 
 fn refuse(code: &str, category: ErrorCategory, why: String) -> BlokError {
     BlokError::new(code, why, NODE, category)
+}
+
+fn drafts_too_large(most: &str) -> BlokError {
+    let why = format!(
+        "The drafts of this project are over {most}. Drop some of them from the app's database."
+    );
+    refuse("drafts_too_large", ErrorCategory::Validation, why)
 }
 
 /// Where the project is.
@@ -187,9 +203,24 @@ impl Stand {
 struct State {
     stand: Option<(Instant, Stand)>,
     /// The project as a commit has it.
-    copy: Option<(String, Copy)>,
+    copy: Option<Held>,
     /// What `GET /publish` said last: a screen that is open asks often.
     waiting: Option<(Instant, Value)>,
+}
+
+struct Held {
+    commit: String,
+    copy: Copy,
+    used: Instant,
+    room: OwnedSemaphorePermit,
+}
+
+impl Held {
+    /// Whether the copy and what waits still fit in the room they have on disk.
+    fn fits(&self, kept: &Kept) -> bool {
+        let room = self.room.num_permits() as u64 * 1024 * 1024;
+        self.copy.takes + kept.on_disk() <= room
+    }
 }
 
 impl State {
@@ -203,13 +234,20 @@ pub(crate) struct Git {
     github: GitHub,
     at: Arc<Where>,
     kept: Arc<dyn StudioMetadataStore>,
-    state: Mutex<State>,
+    state: Arc<Mutex<State>>,
+    disk: Arc<Disk>,
 }
 
 /// What waited in the database when a change began.
 struct Kept {
     drafts: BTreeMap<String, String>,
     drawings: BTreeMap<String, String>,
+}
+
+impl Kept {
+    fn on_disk(&self) -> u64 {
+        Blocks::of(&self.drafts) + Blocks::of(&self.drawings)
+    }
 }
 
 /// A change somebody makes.
@@ -227,7 +265,7 @@ impl Git {
         secrets: Arc<dyn SecretStore>,
         kept: Arc<dyn StudioMetadataStore>,
     ) -> Result<Self, BlokError> {
-        Self::at(Where::read(git)?, secrets, kept)
+        Self::at(Where::read(git)?, secrets, kept, Arc::new(Disk::new(None)))
     }
 
     /// The repository a panel gave with a ticket, and its newest token (CLOUD-513).
@@ -235,6 +273,7 @@ impl Git {
         git: &GrantedGit,
         token: Arc<GitToken>,
         kept: Arc<dyn StudioMetadataStore>,
+        disk: Arc<Disk>,
     ) -> Result<Self, BlokError> {
         let publish = git.publish.as_deref().map(|how| match how {
             "merge" => StudioPublish::Merge,
@@ -249,20 +288,24 @@ impl Git {
             api: git.api.clone(),
         })?;
         "the panel".clone_into(&mut at.kept_in);
-        Self::at(at, Arc::new(FromPanel(token)), kept)
+        Self::at(at, Arc::new(FromPanel(token)), kept, disk)
     }
 
     fn at(
         at: Where,
         secrets: Arc<dyn SecretStore>,
         kept: Arc<dyn StudioMetadataStore>,
+        disk: Arc<Disk>,
     ) -> Result<Self, BlokError> {
         let at = Arc::new(at);
+        let state = Arc::default();
+        disk.knows(&state);
         Ok(Self {
             github: GitHub::new(Arc::clone(&at), secrets)?,
             at,
             kept,
-            state: Mutex::default(),
+            state,
+            disk,
         })
     }
 
@@ -347,18 +390,30 @@ impl Git {
         stand: &Stand,
     ) -> Result<(&'a mut Copy, Kept), BlokError> {
         let head = &stand.head().commit;
-        let known = state.copy.take().filter(|(commit, _)| commit == head);
-        let copy = match known {
-            Some((_, copy)) => copy,
-            None => Copy::unpack(self.github.zip(head).await?, &self.at.folder)?,
-        };
+        let known = state.copy.take().filter(|one| &one.commit == head);
         let kept = Kept {
             drafts: self.kept(DRAFTS_KEPT).await?,
             drawings: self.kept(DRAWINGS_KEPT).await?,
         };
-        lay(&copy, &kept)?;
-        let (_, copy) = state.copy.insert((head.clone(), copy));
-        Ok((copy, kept))
+        let mut ready = match known.filter(|one| one.fits(&kept)) {
+            Some(one) => one,
+            None => self.fetch(head, &kept).await?,
+        };
+        lay(&ready.copy, &kept)?;
+        ready.used = Instant::now();
+        Ok((&mut state.copy.insert(ready).copy, kept))
+    }
+
+    async fn fetch(&self, head: &str, kept: &Kept) -> Result<Held, BlokError> {
+        let mut room = self.disk.take(OPENING).await?;
+        let copy = Copy::unpack(self.github.zip(head).await?, &self.at.folder)?;
+        disk::keep_only(&mut room, copy.takes + kept.on_disk() + GROWS);
+        Ok(Held {
+            commit: head.to_owned(),
+            copy,
+            used: Instant::now(),
+            room,
+        })
     }
 
     async fn kept(&self, namespace: &str) -> Result<BTreeMap<String, String>, BlokError> {
@@ -371,12 +426,13 @@ impl Git {
         let mut kept = BTreeMap::new();
         for (file, text) in all.filter_map(text) {
             let Some(rest) = left.checked_sub(text.len()) else {
-                let why = "The drafts of this project are over 16 MB. Drop some of them from the app's database.";
-                let category = ErrorCategory::Validation;
-                return Err(refuse("drafts_too_large", category, why.to_owned()));
+                return Err(drafts_too_large("16 MB"));
             };
             left = rest;
             kept.insert(file, text);
+        }
+        if Blocks::of(&kept) > KEPT_ON_DISK {
+            return Err(drafts_too_large("32 MB on disk"));
         }
         Ok(kept)
     }
@@ -462,12 +518,12 @@ impl Git {
             };
             answer["commit"] = json!(commit);
             state.forget();
-            if let Some((at, copy)) = &mut state.copy {
-                *at = commit;
-                copy.is_committed(changed)?;
+            if let Some(held) = &mut state.copy {
+                held.commit = commit;
+                held.copy.is_committed(changed)?;
             }
         }
-        if let Some((_, copy)) = &state.copy {
+        if let Some(Held { copy, .. }) = &state.copy {
             self.keep(DRAFTS_KEPT, &kept.drafts, &copy.drafts()?)
                 .await?;
             let drawings = drawings(copy)?;

@@ -227,6 +227,10 @@ blokctl studio serve --tickets https://cloud.example.com --host 0.0.0.0 --port 4
   its release: 75 MB for 400 workflows. The other half is for what is opened and read: what does not fit waits up to 10 seconds, and then answers
   `studio_busy`. Give it 1 GB and `MIMALLOC_PURGE_DELAY=0`, which gives freed memory back to the system at
   once: 20 heavy projects read together then peak at 760 to 820 MB, and without it at up to 1 GB. With 512 MB they can still end it.
+- **The disk is shared too.** Studio uses three quarters of 2 GB for the copies of the repositories (`BLOK_STUDIO_DISK_MB` says how much there
+  is). To open one it needs 464 MB for a moment, and then keeps what the copy takes, up to 192 MB. When there is no room, the copy used longest ago
+  goes, and is fetched from GitHub again when somebody works in that project: nobody's session ends and no draft is lost, since drafts wait in the
+  database. When every copy is in use, the change waits 10 seconds and then answers 503 `studio_busy`.
 - **A repository costs the others little.** Its copy stays on disk, so a project that edits counts as 8 MB more. It takes up to 64 MB of workflows
   and nodes, 16 MB of it workflows with their tests and drawings (`git_too_large`). A file over 2 MB, or a JSON file that would take over 16 MB once
   read (about 3,000 steps), opens nowhere and is never erased or moved (`file_too_large`). When the workflows that wait are too large to check
