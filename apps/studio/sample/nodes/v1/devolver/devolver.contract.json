@@ -1,0 +1,49 @@
+{
+  "id": "pix/devolver@1",
+  "description": "Gives a Pix charge back.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "total": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "id",
+      "total"
+    ]
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "additionalProperties": false
+  },
+  "effects": [
+    "payment"
+  ],
+  "errors": [
+    "nao_devolveu"
+  ],
+  "properties": [
+    {
+      "name": "same charge",
+      "holds": "output.id == input.id"
+    }
+  ],
+  "reuse": {
+    "checked": [
+      "http/request@1"
+    ],
+    "why": "Plays an outside service for the Studio's sample app, with no network."
+  }
+}

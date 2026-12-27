@@ -1,0 +1,84 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "pedidos/reembolsar",
+  "description": "Gives an order back, by a person or by the app.",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/reembolsos",
+      "auth": {
+        "mode": "public"
+      },
+      "body": {
+        "type": "object",
+        "required": [
+          "pedido"
+        ],
+        "properties": {
+          "pedido": {
+            "type": "integer"
+          },
+          "motivo": {
+            "type": "string"
+          }
+        }
+      },
+      "errors": {
+        "random_unavailable": 503,
+        "sem_caixa": 502
+      }
+    }
+  },
+  "steps": [
+    {
+      "parallel": [
+        {
+          "name": "cancela",
+          "node": "db/write@1",
+          "inputs": {
+            "query": "pedidos/cancelar",
+            "params": {
+              "id": "${request.body.pedido}"
+            }
+          }
+        },
+        {
+          "name": "avisa",
+          "node": "avisos/enviar@1",
+          "inputs": {
+            "para": "ana@exemplo.com",
+            "texto": "Reembolso a caminho"
+          }
+        }
+      ]
+    },
+    {
+      "name": "numero",
+      "node": "id/uuid@1",
+      "if": "${request.body.pedido} > 0"
+    },
+    {
+      "name": "fila",
+      "node": "queue/enqueue@1",
+      "inputs": {
+        "queue": "importar",
+        "payload": {
+          "itens": [
+            {
+              "sku": "cafe-500g",
+              "preco": 3200
+            },
+            {
+              "sku": "filtro",
+              "preco": 1490
+            },
+            {
+              "sku": "moedor",
+              "preco": 24900
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
