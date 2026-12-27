@@ -275,6 +275,7 @@ button.fault-cell:hover { background: var(--mb); }
 /* A phone: the page fills it, the areas stand at the foot, the sidebar is a drawer. */
 .phone { height: 100dvh; }
 .phone .page-body { padding: 8px 16px calc(104px + env(safe-area-inset-bottom)); gap: 12px; }
+.phone .page-body > * { flex-shrink: 0; }
 .phone-top { order: -1; position: relative; z-index: 6; flex: none; background: var(--bg); padding: 0 8px 0 16px; }
 .phone-top > div:first-child { display: flex; align-items: center; gap: 12px; height: 60px; }
 .phone-top h1 { flex: 1; min-width: 0; font-size: 17px; line-height: 24px; font-weight: 500; }
