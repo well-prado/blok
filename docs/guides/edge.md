@@ -149,7 +149,7 @@ chmod 600 certs/docs.key
 blokctl edge --config edge.json --check
 blokctl edge --config edge.json & EDGE=$!
 curl -s --retry 30 --retry-all-errors --retry-delay 1 http://127.0.0.1:19180/health
-curl -fsS --cacert certs/docs.pem --resolve docs.example.com:18443:127.0.0.1 \
+curl -fsS --noproxy "*" --cacert certs/docs.pem --resolve docs.example.com:18443:127.0.0.1 \
   https://docs.example.com:18443/index.html | grep '<h1>docs</h1>'
 test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: docs.example.com' http://127.0.0.1:18080/)" = 308
 curl -fsS http://127.0.0.1:19180/status | jq -e '.routes | length == 1'
