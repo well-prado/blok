@@ -459,7 +459,8 @@ const BUILTIN_SIDECARS: &[SidecarCatalogRow] = &[
         display_name: "Elixir",
         default_port: 10010,
         binary: "elixir",
-        version_args: &["--version"],
+        // `--version` starts with the version of Erlang.
+        version_args: &["--short-version"],
         min_version: "1.18.0",
         aliases: &[],
         macos: "brew install elixir",

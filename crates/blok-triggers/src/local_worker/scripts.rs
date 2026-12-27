@@ -244,7 +244,7 @@ for await (const line of rl) {
 "#;
 
 pub(super) const PYTHON_WORKER_SCRIPT: &str = r#"
-import contextvars, importlib.util, json, sys, threading
+import builtins, contextvars, importlib.machinery, importlib.util, json, os, sys, threading, types
 
 proto_out = sys.stdout
 cache = {}
@@ -357,15 +357,83 @@ def details_of(exc):
     except Exception:
         return None
 
+# The files beside a handler (BLOK-656): `from helper import rate` and `from .helper import rate` read
+# the node's own helper.py, as a module of that node alone, and `from ....lib.base.base import rate`
+# follows the folders up to a shared one. Python's library and the handlers of the folder keep their
+# names: a stripe.py that imports stripe gets the package.
+def beside(folder, name):
+    if name in getattr(sys, "stdlib_module_names", ()) or os.path.isfile(os.path.join(folder, name + ".contract.json")):
+        return False
+    path = os.path.join(folder, name)
+    return (path + ".py" not in cache and os.path.isfile(path + ".py")) or os.path.isfile(os.path.join(path, "__init__.py"))
+
+# A folder as a package of its own; its name, by path.
+places = {}
+
+def place(folder):
+    if folder not in places:
+        package = types.ModuleType(f"_blok_folder_{len(places)}")
+        package.__path__, package.__package__ = [folder], package.__name__
+        sys.modules[package.__name__] = package
+        node_builtins[package.__name__] = importer(package.__name__, folder)
+        places[folder] = package.__name__
+    return places[folder]
+
+def importer(root, root_folder):
+    def imports(name, globals=None, locals=None, fromlist=(), level=0):
+        package, file = (globals or {}).get("__package__"), (globals or {}).get("__file__")
+        if not package or not file or 0 < level <= package.count(".") + 1:
+            return builtins.__import__(name, globals, locals, fromlist, level)
+        folder = os.path.dirname(file)
+        if level:
+            above = place(os.path.normpath(os.path.join(folder, *[".."] * (level - 1))))
+            return builtins.__import__(f"{above}.{name}" if name else above, globals, locals, fromlist, 0)
+        first = name.partition(".")[0]
+        for package, folder in ((package, folder), (root, root_folder)):
+            if beside(folder, first):
+                found = builtins.__import__(f"{package}.{name}", globals, locals, fromlist, 0)
+                return found if fromlist else sys.modules[f"{package}.{first}"]
+        return builtins.__import__(name, globals, locals, fromlist, 0)
+    return {**vars(builtins), "__import__": imports}
+
+class NodeLoader(importlib.machinery.SourceFileLoader):
+    # No __pycache__: it knows a file by its size and the second it was saved in, so an edit that
+    # comes right after another one would run the code before it.
+    def path_stats(self, path):
+        raise OSError("not cached")
+    def exec_module(self, module):
+        module.__dict__["__builtins__"] = node_builtins[module.__name__.partition(".")[0]]
+        super().exec_module(module)
+
+class NodeFinder:
+    @staticmethod
+    def find_spec(name, path=None, target=None):
+        if name.partition(".")[0] not in node_builtins:
+            return None
+        spec = importlib.machinery.PathFinder.find_spec(name, path, target)
+        if spec is not None and type(spec.loader) is importlib.machinery.SourceFileLoader:
+            spec.loader = NodeLoader(name, spec.origin)
+        return spec
+
+node_builtins = {}
+sys.meta_path.insert(0, NodeFinder)
+
 def load_mod(path):
     mod = cache.get(path)
     if mod is None:
-        spec = importlib.util.spec_from_file_location(f"_blok_node_{len(cache)}", path)
+        node, folder = f"_blok_node_{len(node_builtins)}", os.path.dirname(path)
+        node_builtins[node] = importer(node, folder)
+        spec = importlib.util.spec_from_file_location(node, path, loader=NodeLoader(node, path), submodule_search_locations=[folder])
         if spec is None or spec.loader is None:
             raise RuntimeError(f"Cannot load Python module at {path}")
         mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        cache[path] = mod
+        # In sys.modules as any module is: a dataclass, pickle or typing looks its own up there.
+        sys.modules[node] = cache[path] = mod
+        try:
+            spec.loader.exec_module(mod)
+        except BaseException:
+            del cache[path]
+            raise
     return mod
 
 class SqlError(Exception):

@@ -121,26 +121,26 @@ public final class Blok {
         public void count(String name) { give("count", name, 1, null); }
 
         /** Adds {@code value} to a counter. */
-        public void count(String name, double value) { give("count", name, value, null); }
+        public void count(String name, Number value) { give("count", name, value, null); }
 
-        public void count(String name, double value, Map<String, ?> labels) { give("count", name, value, labels); }
+        public void count(String name, Number value, Map<String, ?> labels) { give("count", name, value, labels); }
 
         /** Sets the value a gauge has now. */
-        public void gauge(String name, double value) { give("gauge", name, value, null); }
+        public void gauge(String name, Number value) { give("gauge", name, value, null); }
 
-        public void gauge(String name, double value, Map<String, ?> labels) { give("gauge", name, value, labels); }
+        public void gauge(String name, Number value, Map<String, ?> labels) { give("gauge", name, value, labels); }
 
         /** Puts a time, in milliseconds, in a histogram. */
-        public void time(String name, double value) { give("time", name, value, null); }
+        public void time(String name, Number value) { give("time", name, value, null); }
 
-        public void time(String name, double value, Map<String, ?> labels) { give("time", name, value, labels); }
+        public void time(String name, Number value, Map<String, ?> labels) { give("time", name, value, labels); }
 
-        private void give(String kind, String name, double value, Map<String, ?> labels) {
+        private void give(String kind, String name, Number value, Map<String, ?> labels) {
             Map<String, Object> line = new LinkedHashMap<>();
             line.put("call", "metric");
             line.put("kind", kind);
             line.put("name", String.valueOf(name));
-            line.put("value", Double.isFinite(value) ? value : null);
+            line.put("value", value != null && Double.isFinite(value.doubleValue()) ? value : null);
             line.put("labels", labels);
             tell.accept(line);
         }

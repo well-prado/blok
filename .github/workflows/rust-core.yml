@@ -253,6 +253,9 @@ jobs:
       - name: A stopped run's step hears of it in the 13 languages (BLOK-463)
         run: cargo test -p blok-triggers --test polyglot_stop -- --nocapture --test-threads=2
 
+      - name: Files beside a handler, shared modules, and types from the contract (BLOK-656, BLOK-91)
+        run: cargo test -p blok-triggers --test polyglot_files --test polyglot_types -- --nocapture --test-threads=2
+
       - name: Third-party packages per language (ADR 0042, every polyglot_deps_<lang> test)
         run: cargo test -p blok-triggers --test 'polyglot_deps_*' -- --nocapture --test-threads=2
 

@@ -99,9 +99,15 @@ pub fn check_isolation(
         project_dir,
         modules: &modules,
     };
+    let mut files = Vec::new();
     for unit in &units {
         check_unit(&ctx, unit, &mut problems)?;
+        code_files(&unit.root, &unit.root, &mut files);
     }
+    files.sort();
+    files.dedup();
+    let rel = |file: &Path| rel(project_dir, file);
+    problems.extend(crate::isolation_names::repeated_names(&files, rel));
     Ok(problems)
 }
 

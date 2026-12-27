@@ -340,6 +340,15 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    pub(super) fn required_or_null(key: &str) -> Prop {
+        Prop {
+            key: key.to_owned(),
+            ty: Ty::Str,
+            required: true,
+            nullable: true,
+        }
+    }
+
     pub(super) fn sample() -> NodeTypes {
         let contract: blok_domain::NodeContract = serde_json::from_value(json!({
             "id": "shop/create-order@1",

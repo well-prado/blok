@@ -73,11 +73,16 @@ const fn probes(lang: PolyLang) -> &'static [(&'static str, &'static str)] {
     }
 }
 
+/// Whether the tests of `lang` run here.
+pub fn has_poly(lang: PolyLang) -> bool {
+    let is_compiled = !matches!(lang, PolyLang::Ruby | PolyLang::Php | PolyLang::Elixir);
+    !skips(lang.slug(), is_compiled, probes(lang))
+}
+
 /// `source` as the handler `file` of `node_id`, its worker built; `None` where the language is not
 /// installed.
 pub async fn poly(lang: PolyLang, node_id: &str, file: &str, source: &str) -> Option<Ready> {
-    let is_compiled = !matches!(lang, PolyLang::Ruby | PolyLang::Php | PolyLang::Elixir);
-    if skips(lang.slug(), is_compiled, probes(lang)) {
+    if !has_poly(lang) {
         return None;
     }
     let name = file.split('.').next().unwrap();
@@ -105,16 +110,26 @@ pub async fn poly(lang: PolyLang, node_id: &str, file: &str, source: &str) -> Op
     })
 }
 
-/// The same for JavaScript (`node`, `bun`) and Python, whose worker needs no build.
-pub fn script(kind: LocalWorkerKind, file: &str, source: &str) -> Option<Ready> {
-    let (slug, program) = match kind {
+const fn program(kind: LocalWorkerKind) -> (&'static str, &'static str) {
+    match kind {
         LocalWorkerKind::NodeJs => ("nodejs", "node"),
         LocalWorkerKind::Bun => ("bun", "bun"),
         LocalWorkerKind::Python3 => ("python3", "python3"),
-    };
-    if skips(slug, false, &[(program, "--version")]) {
+    }
+}
+
+/// Whether the tests of `kind` run here.
+pub fn has_script(kind: LocalWorkerKind) -> bool {
+    let (slug, program) = program(kind);
+    !skips(slug, false, &[(program, "--version")])
+}
+
+/// The same for JavaScript (`node`, `bun`) and Python, whose worker needs no build.
+pub fn script(kind: LocalWorkerKind, file: &str, source: &str) -> Option<Ready> {
+    if !has_script(kind) {
         return None;
     }
+    let (slug, _) = program(kind);
     let name = file.split('.').next().unwrap();
     let dir = folder(name, slug);
     let path = dir.join("nodes/v1").join(name).join(file);

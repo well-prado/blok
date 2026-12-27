@@ -358,8 +358,8 @@ fun execute(input: Map<String, Any?>, ctx: Map<String, Any?>): Any? {
     val who = input["who"] as String
     val plan = mapOf("plan" to "pro")
     Blok.log(ctx).info("hello $who", mapOf("cents" to 990, "cpf" to "123.456.789-09"))
-    Blok.metrics(ctx).count("greetings", 2.0, plan)
-    Blok.metrics(ctx).gauge("seats", -3.0, plan)
+    Blok.metrics(ctx).count("greetings", 2, plan)
+    Blok.metrics(ctx).gauge("seats", -3, plan)
     Blok.metrics(ctx).time("quote_ms", 12.5, plan)
     Blok.sql(ctx, "SELECT 1")
     Blok.log(ctx).warn("after $who")

@@ -132,6 +132,7 @@ impl WorkerLaunch {
         // connections their contract declares, never with the server's own credentials: a
         // handler (or a package it imports) that reads the environment finds none of them.
         without_server_secrets(&mut cmd);
+        speak_utf8(&mut cmd);
         for (name, value) in &self.env {
             cmd.env(name, value);
         }
@@ -171,6 +172,36 @@ fn die_with_host(cmd: &mut Command) {
 
 #[cfg(not(target_os = "linux"))]
 fn die_with_host(_: &mut Command) {}
+
+/// Gives `cmd` a UTF-8 locale when the environment names none (a container, a service, a CI job): with
+/// the C locale Ruby reads its input as ASCII and fails at the first accent, and `javac` and
+/// `kotlinc` cannot open a project in a folder with one (BLOK-654).
+pub(crate) fn speak_utf8(cmd: &mut Command) {
+    let value = if cfg!(target_os = "macos") {
+        "UTF-8"
+    } else {
+        "C.UTF-8"
+    };
+    if !cfg!(windows)
+        && let Some(name) = locale_to_set(|name| std::env::var(name).ok())
+    {
+        cmd.env(name, value);
+    }
+}
+
+/// The variable that must change for text to be UTF-8, if any: `LC_ALL` wins over `LC_CTYPE`, which
+/// wins over `LANG`.
+fn locale_to_set(lookup: impl Fn(&str) -> Option<String>) -> Option<&'static str> {
+    let set = |name| lookup(name).filter(|value| !value.is_empty());
+    let all = set("LC_ALL");
+    let to_set = if all.is_some() { "LC_ALL" } else { "LC_CTYPE" };
+    let used = all.or_else(|| set("LC_CTYPE")).or_else(|| set("LANG"));
+    let is_utf8 = used.is_some_and(|value| {
+        let value = value.to_ascii_lowercase();
+        value.contains("utf-8") || value.contains("utf8")
+    });
+    (!is_utf8).then_some(to_set)
+}
 
 /// Starts `cmd` without the server's own secrets: for a program that runs the app's code.
 pub fn without_server_secrets(cmd: &mut Command) {

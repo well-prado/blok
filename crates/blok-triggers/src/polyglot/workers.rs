@@ -11,7 +11,8 @@ use serde_json::Value;
 use tokio::sync::{Mutex, OnceCell};
 
 use super::{
-    PolyHandler, PolyLang, PolyWorkers, PolyglotHost, build, deps, poly_build_dir, prepare_lang,
+    PolyHandler, PolyLang, PolyWorkers, PolyglotHost, build, deps, parts, poly_build_dir,
+    prepare_lang,
 };
 use crate::local_worker::{PersistentLocalWorker, Reload, WorkerLaunch};
 use crate::syntax_check::check_handler_syntax;
@@ -29,21 +30,26 @@ type LiveCell = OnceCell<Result<Arc<Live>, BlokError>>;
 #[derive(Debug)]
 struct LangState {
     handlers: Vec<PolyHandler>,
-    /// The contracts' `uses.packages` when this generation was made: a change rebuilds (ADR 0042).
-    packages: Packages,
+    /// The contracts' `uses` when this generation was made: a change rebuilds (ADR 0042).
+    uses: Uses,
     live: LiveCell,
 }
 
-type Packages = Option<BTreeMap<String, BTreeMap<String, String>>>;
+/// `uses.packages` by node, and `uses.modules` in the order of the handlers.
+type Uses = (
+    Option<BTreeMap<String, BTreeMap<String, String>>>,
+    Vec<Vec<String>>,
+);
 
-fn packages_of(handlers: &[PolyHandler]) -> Packages {
-    deps::uses_of(handlers).ok()
+fn uses_of(handlers: &[PolyHandler]) -> Uses {
+    let modules = handlers.iter().map(|h| parts::modules_of(&h.path));
+    (deps::uses_of(handlers).ok(), modules.collect())
 }
 
 impl LangState {
     fn unbuilt(handlers: Vec<PolyHandler>) -> Arc<Self> {
         Arc::new(Self {
-            packages: packages_of(&handlers),
+            uses: uses_of(&handlers),
             handlers,
             live: OnceCell::new(),
         })
@@ -51,7 +57,7 @@ impl LangState {
 
     fn built(handlers: Vec<PolyHandler>, live: Result<Arc<Live>, BlokError>) -> Arc<Self> {
         Arc::new(Self {
-            packages: packages_of(&handlers),
+            uses: uses_of(&handlers),
             handlers,
             live: OnceCell::new_with(Some(live)),
         })
@@ -114,7 +120,7 @@ impl PolyglotWorkers {
             .map(|(lang, list)| {
                 let state = current
                     .get(&lang)
-                    .filter(|state| state.handlers == list && state.packages == packages_of(&list))
+                    .filter(|state| state.handlers == list && state.uses == uses_of(&list))
                     .map_or_else(|| LangState::unbuilt(list), Arc::clone);
                 (lang, state)
             })

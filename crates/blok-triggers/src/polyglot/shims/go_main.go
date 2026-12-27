@@ -116,11 +116,14 @@ func sqlFor(id *uint64) func(any, ...any) (any, error) {
 			Message string `json:"message"`
 			Results []any  `json:"results"`
 		}
-		if err := json.Unmarshal(raw, &answer); err != nil || !answer.Ok || len(answer.Results) == 0 {
+		if err := blok.Decode(raw, &answer); err != nil || !answer.Ok || len(answer.Results) == 0 {
 			if answer.Code == "" {
 				answer.Code = "sql_error"
 			}
 			return nil, blok.NewError(answer.Code, answer.Message)
+		}
+		for i := range answer.Results {
+			answer.Results[i] = blok.Exact(answer.Results[i])
 		}
 		if batch {
 			return answer.Results, nil
@@ -202,6 +205,8 @@ func handle(req line) map[string]any {
 	if !ok {
 		return failure("invalid_handler", "no Go handler registered for "+module)
 	}
+	blok.Exact(req.Input)
+	blok.Exact(req.Ctx)
 	if req.Input == nil {
 		req.Input = map[string]any{}
 	}
@@ -278,7 +283,7 @@ func main() {
 		raw, readErr := reader.ReadBytes('\n')
 		if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 {
 			var req line
-			if err := json.Unmarshal(trimmed, &req); err != nil {
+			if err := blok.Decode(trimmed, &req); err != nil {
 				_ = writeFrame(nil, failure("node_runtime_error", "invalid request: "+err.Error()))
 			} else if req.Stop {
 				endContext(req.ID)

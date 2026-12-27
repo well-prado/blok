@@ -22,7 +22,7 @@
 //! keys; arrays and scalars must be equal); the contract's closed `output` schema is checked by
 //! the engine on every call anyway.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -585,12 +585,18 @@ impl TestReport {
     #[must_use]
     pub fn render(&self) -> String {
         let mut out = String::new();
+        // A handler that does not build fails every case with the same page of compiler output.
+        let mut shown = BTreeSet::new();
         for file in &self.files {
             let _ = writeln!(out, "{} ({})", file.node, file.path);
             for case in &file.cases {
                 let mark = if case.ok { "ok  " } else { "FAIL" };
                 let _ = writeln!(out, "  {mark} {} ({} ms)", case.name, case.ms);
                 if let Some(message) = &case.message {
+                    if message.lines().count() > 3 && !shown.insert(message) {
+                        let _ = writeln!(out, "       the same error as above");
+                        continue;
+                    }
                     for line in message.lines() {
                         let _ = writeln!(out, "       {line}");
                     }
@@ -1121,6 +1127,34 @@ pub fn starter_test(node_id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_error_is_shown_once() {
+        let case = |name: &str, message: &str| CaseReport {
+            name: name.into(),
+            ok: false,
+            ms: 1,
+            message: Some(message.into()),
+            seed: None,
+            counterexample: None,
+        };
+        let page = "does not build\n1\n2\n3";
+        let mut report = TestReport::default();
+        report.add(FileReport {
+            node: "a@1".into(),
+            path: "a.test.json".into(),
+            cases: vec![
+                case("x", page),
+                case("y", page),
+                case("z", "short"),
+                case("w", "short"),
+            ],
+        });
+        let text = report.render();
+        assert_eq!(text.matches("does not build").count(), 1, "{text}");
+        assert_eq!(text.matches("the same error as above").count(), 1, "{text}");
+        assert_eq!(text.matches("short").count(), 2, "{text}");
+    }
 
     #[test]
     fn output_matches_as_a_subset() {
