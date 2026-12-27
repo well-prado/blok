@@ -27,6 +27,8 @@ Studio edits a published app through Git, shows and queries its tables, and draf
   alert for the app is wanted, not one for each `instance`.
 - A cron or a `channel` workflow whose only change is one commit no longer has a row in `blok_runs` for each run (BLOK-557), and a run of one that changed
   nothing is in the history once a minute. Count its runs with `/metrics`, or set `BLOK_TRACE_RUNS_PER_SECOND=all` to keep them all.
+- `blokctl serve` now sends `Strict-Transport-Security: max-age=31536000`, without `includeSubDomains`. An app that wants every subdomain on https
+  too says so in blok.json: `"defaults": { "response": { "headers": { "Strict-Transport-Security": "max-age=31536000; includeSubDomains" } } }` (BLOK-645).
 
 ### Added
 
@@ -125,6 +127,10 @@ Studio edits a published app through Git, shows and queries its tables, and draf
   `studio_not_published`, and the page asks to publish the app again.
 - **An own host of BLOK Cloud no longer restarts every app when the system updates libc6 (CLOUD-588).** systemd starts itself again at that moment, and
   the agent took its silence for apps that had stopped. Now it asks again.
+- **An app on a root domain no longer shuts the plain http of its neighbours (BLOK-645).** `blokctl serve` sent `includeSubDomains` by default: one visit
+  to an app on `example.com` made that browser refuse http on every other site of the domain for a year. The next visit clears it.
+- **A request held for a sleeping app survives a restart of the host's edge (BLOK-623).** The edge that stops no longer hears the agent, so a request it
+  still held was cut when the drain ended. It now wakes the app through the edge that took over, and passes the request on.
 - In Studio, choosing from a list inside the filters of the runs no longer closes the filters.
 - **A first walk through the Studio with two real apps.** Building: blocks are found by their name in Portuguese, the most used come first, and
   "e-mail" finds "email"; the start of a route asks for the app's access rule, without which it could not be saved; the body typed in "Rodar com"
