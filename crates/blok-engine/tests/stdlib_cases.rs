@@ -144,6 +144,7 @@ fn every_stdlib_node_has_a_test_file_and_a_closed_contract() {
         "db/touch@1",
         "data/map@1",
         "render/template@1",
+        "captcha/verify@1",
         "http/request@1",
         "queue/enqueue@1",
         "run/signal@1",

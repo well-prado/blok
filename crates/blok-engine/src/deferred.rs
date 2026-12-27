@@ -759,9 +759,9 @@ mod tests {
             contract,
             finished: Arc::clone(&finished),
         };
-        let wf = json!({ "name": "Slow", "version": "1.0.0",
-            "steps": [{ "name": "slow", "node": "t/slow@1" }] });
-        let wf = serde_json::from_value(wf).unwrap();
+        let steps = json!([{ "name": "slow", "node": "t/slow@1" }]);
+        let wf = json!({ "name": "Slow", "version": "1.0.0", "steps": steps });
+        let wf: blok_domain::Workflow = serde_json::from_value(wf).unwrap();
         let (engine, _) = crate::EngineBuilder::new()
             .node(Arc::new(slow))
             .workflow("t/run@1", wf)

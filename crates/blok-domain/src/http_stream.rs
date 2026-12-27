@@ -10,6 +10,7 @@ use crate::access::ACCESS_STEP;
 use crate::expr::{TemplatePart, parse_template};
 use crate::http_lines::waits;
 use crate::ir::{Branch, Entry, HttpTrigger, Workflow};
+use crate::problem::{Code, Problem};
 use crate::referenced_units;
 use crate::response::MaxAge;
 
@@ -175,12 +176,12 @@ fn response_problems(response: &crate::HttpResponse, before: &BTreeSet<&str>) ->
 }
 
 /// A wait would leave the caller with an open stream that nothing continues.
-pub(crate) fn check_waits(workflows: &[(String, Workflow)], problems: &mut Vec<String>) {
+pub(crate) fn check_waits(workflows: &[(String, Workflow)], problems: &mut Vec<Problem>) {
     let streams = |wf: &Workflow| {
         let http = wf.trigger.as_ref().and_then(|t| t.http.as_ref());
         http.is_some_and(|http| http.stream.is_some())
     };
-    for (id, _) in workflows.iter().filter(|(_, wf)| streams(wf)) {
+    for (id, wf) in workflows.iter().filter(|(_, wf)| streams(wf)) {
         let mut todo = vec![id.clone()];
         let mut seen = BTreeSet::new();
         while let Some(unit) = todo.pop() {
@@ -191,9 +192,13 @@ pub(crate) fn check_waits(workflows: &[(String, Workflow)], problems: &mut Vec<S
                 continue;
             }
             if waits(&called.steps) {
-                problems.push(format!(
+                let line = format!(
                     "{id}: its caller holds the stream open, and {unit} has a wait, which ends the request. Start that part as a run of its own (run/start@1)."
-                ));
+                );
+                problems.push(
+                    Problem::in_field(Code::UnfitNode, id, "trigger.http.stream", line)
+                        .at_call(wf, &unit),
+                );
             }
             todo.extend(referenced_units(&called.steps));
         }

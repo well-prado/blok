@@ -15,6 +15,7 @@ use crate::context::NodeContext;
 use crate::ports::{
     CODE_RUN_KEY_BUSY, Clock, NodeHandler, RunJournal, RunLease, RunRecord, RunStatus,
 };
+use crate::run_search::RunFacts;
 use crate::stdlib::contract as parse;
 
 pub const ID: &str = "run/start@1";
@@ -135,12 +136,20 @@ impl StartNode {
     ) -> Result<Option<RunRecord>, BlokError> {
         let now = self.clock.now_ms();
         let auth = self.journal.get_run(parent).await?.and_then(|run| run.auth);
+        let input = json!({ "body": ask.input });
+        // Its tags are read from its input when it first runs.
+        let facts = RunFacts {
+            started_by: Some("run".to_owned()),
+            subject: auth.as_ref().map(|by| by.subject.clone()),
+            ..RunFacts::default()
+        };
         let mut record = RunRecord {
             run_id: child_id.to_owned(),
             workflow_id: ask.workflow.clone(),
             plan_hash: None,
             status: RunStatus::Running,
-            input: json!({ "body": ask.input }),
+            input,
+            facts,
             auth,
             output: None,
             error: None,

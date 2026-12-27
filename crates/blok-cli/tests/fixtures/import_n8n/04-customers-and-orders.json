@@ -1,0 +1,211 @@
+{
+  "id": "04customersandor",
+  "name": "Customers and their orders",
+  "nodes": [
+    {
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "customers-and-orders",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "customers-and-orders",
+      "id": "00000000-0000-4000-8000-000000000000",
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "name": "Customers",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "GET",
+        "url": "http://127.0.0.1:18888/customers",
+        "options": {},
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "country",
+              "value": "={{ $json.body.country }}"
+            }
+          ]
+        }
+      },
+      "id": "00000000-0000-4000-8000-000000000001",
+      "position": [
+        200,
+        0
+      ]
+    },
+    {
+      "name": "Orders",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "GET",
+        "url": "http://127.0.0.1:18888/orders",
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000002",
+      "position": [
+        400,
+        0
+      ]
+    },
+    {
+      "name": "Join",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "parameters": {
+        "mode": "combine",
+        "advanced": true,
+        "mergeByFields": {
+          "values": [
+            {
+              "field1": "id",
+              "field2": "customerId"
+            }
+          ]
+        },
+        "joinMode": "enrichInput1",
+        "options": {}
+      },
+      "position": [
+        600,
+        0
+      ],
+      "id": "00000000-0000-4000-8000-000000000003"
+    },
+    {
+      "name": "Biggest first",
+      "type": "n8n-nodes-base.sort",
+      "typeVersion": 1,
+      "parameters": {
+        "sortFieldsUi": {
+          "sortField": [
+            {
+              "fieldName": "total",
+              "order": "descending"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000004",
+      "position": [
+        800,
+        0
+      ]
+    },
+    {
+      "name": "Top three",
+      "type": "n8n-nodes-base.limit",
+      "typeVersion": 1,
+      "parameters": {
+        "maxItems": 3
+      },
+      "id": "00000000-0000-4000-8000-000000000005",
+      "position": [
+        1000,
+        0
+      ]
+    },
+    {
+      "name": "Answer",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "parameters": {
+        "respondWith": "allIncomingItems",
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000006",
+      "position": [
+        1200,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Customers",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Orders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Customers": {
+      "main": [
+        [
+          {
+            "node": "Join",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Orders": {
+      "main": [
+        [
+          {
+            "node": "Join",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Join": {
+      "main": [
+        [
+          {
+            "node": "Biggest first",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Biggest first": {
+      "main": [
+        [
+          {
+            "node": "Top three",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Top three": {
+      "main": [
+        [
+          {
+            "node": "Answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": true
+}

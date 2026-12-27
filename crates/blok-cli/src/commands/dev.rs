@@ -17,7 +17,7 @@ use blok_domain::{
 };
 use blok_engine::{
     Clock, ConcurrencyLeaseStore, DispatchItem, DispatchStore, Engine, HostBinaryProbe, RunJournal,
-    RuntimeManager, SqlGateway, StudioMetadataStore, TraceStore, Work, freeze,
+    RuntimeManager, SqlGateway, StudioMetadataStore, TraceStore, Work, freeze, rest,
 };
 use blok_http::{Authenticator, HttpRequest};
 use blok_server::{BlokServer, BlokServerBuilder, Readiness, RealtimeHub, ServerConfig};
@@ -256,6 +256,8 @@ pub(crate) struct ServerParts {
     realtime_hub: Arc<RealtimeHub>,
     /// `ctx.kv` on the project database (ADR 0050), publishing to `realtime_hub`.
     kv: Arc<SqlKv>,
+    /// Studio's catalog of blocks (BLOK-438).
+    shelf: Arc<super::studio_shelf::ProjectShelf>,
     /// The edge `serve` runs in front of the app (`blok.json` `"edge"`), for Studio's panel.
     edge: Option<Arc<super::edge::Edge>>,
     /// BLOK evaluates `alerts/rules.json` over the metrics the app keeps (CLOUD-16).
@@ -313,7 +315,14 @@ impl ServerParts {
         if stores.sql.is_postgres() {
             blok_engine::live().connect(Arc::clone(&kv) as Arc<dyn blok_engine::KvStore>);
         }
+        // `serve` runs what was deployed: nodes are added where the project is written.
+        let shelf = super::studio_shelf::ProjectShelf::new(
+            project_dir,
+            !surface.studio_require_auth,
+            surface.jwt_secret.clone(),
+        );
         Ok(Self {
+            shelf: Arc::new(shelf),
             project_dir: project_dir.to_path_buf(),
             studio_dir: studio_dir.map(Path::to_path_buf),
             probe,
@@ -385,6 +394,7 @@ impl ServerParts {
         if self.surface.enable_studio {
             builder = builder
                 .dashboards_dir(self.project_dir.join("dashboards"))
+                .shelf(Arc::clone(&self.shelf) as _)
                 .observability(self.obs.stores().backends(self.alert_store()));
         }
         configure_web_options(builder, &self.project_dir)
@@ -621,14 +631,12 @@ pub async fn cmd_serve(
     app.router = Observability::mount(app.router, readiness.clone());
     app.alerting = parts.alerting();
     let crons = served_crons(opts, &app.loaded.borrow().workflows);
+    let _rest = rest_task(&parts, opts, &app.loaded, crons.clone()).await?;
     app.router = super::frozen::mount(app.router, &parts.stores.sql, &trace, crons);
     let draining = drain_on_signal(readiness);
     let wake = spawn_wake_hints(&parts.stores.sql, opts.memory, draining)?;
     let _listen = connection_tasks(&parts, &project, opts, connections.as_ref());
-    let retention = (opts.enable_workers && !opts.memory).then(|| {
-        eprintln!("blok: {}", retention::describe(retention_ages));
-        parts.stores.sql.spawn_retention(retention_ages)
-    });
+    let retention = retention_task(&parts, opts, retention_ages);
     if ssr.is_some() {
         super::client::wait_ssr(&project_dir.join("public")).await;
     }
@@ -645,7 +653,7 @@ pub async fn cmd_serve(
         app,
     )
     .await;
-    if let Some(Some(task)) = retention {
+    if let Some(task) = retention {
         task.abort();
     }
     finish_edge(edge, out.is_ok()).await;
@@ -660,6 +668,32 @@ pub async fn cmd_serve(
         reporter.report_idle(&store).await;
     }
     out
+}
+
+/// Deletes what the project no longer keeps, beside the workers.
+fn retention_task(
+    parts: &ServerParts,
+    opts: &ServeOptions,
+    ages: blok_store_sql::RetentionAges,
+) -> Option<tokio::task::JoinHandle<()>> {
+    if !opts.enable_workers || opts.memory {
+        return None;
+    }
+    eprintln!("blok: {}", retention::describe(ages));
+    parts.stores.sql.spawn_retention(ages)
+}
+
+/// Leaves a Postgres nobody uses alone, until work comes or falls due.
+async fn rest_task(
+    parts: &ServerParts,
+    opts: &ServeOptions,
+    loaded: &watch::Receiver<Loaded>,
+    crons: Vec<CronJob>,
+) -> Result<Option<super::db_rest::RestTask>, BlokError> {
+    let workflows = loaded.borrow().workflows.clone();
+    let listens = parts.stores.listen_dsn.is_some();
+    let sql = &parts.stores.sql;
+    super::db_rest::start(sql, listens, &workflows, opts.enable_workers, crons).await
 }
 
 /// The server parts of `serve`, and the edge in front of it when `blok.json` has `"edge"`
@@ -934,8 +968,12 @@ fn spawn_queue(
                 more = slot.fill(limit, &mut running).await;
             }
             slot.backlog.store(more, Ordering::Relaxed);
+            let polls = async {
+                tokio::time::sleep_until(next_poll).await;
+                rest().over().await;
+            };
             tokio::select! {
-                () = tokio::time::sleep_until(next_poll) => {
+                () = polls => {
                     more = true;
                     next_poll = tokio::time::Instant::now() + period;
                 },
@@ -966,7 +1004,7 @@ impl QueueSlot {
     /// whether a job of its went back to the queue); whether claiming again now may find more.
     async fn fill(&self, limit: usize, running: &mut tokio::task::JoinSet<bool>) -> bool {
         let work = freeze().background().await;
-        let claim = self.worker.claim_many(limit - running.len());
+        let claim = rest().looking(self.worker.claim_many(limit - running.len()));
         let Some(claimed) = freeze().unless_lost(claim).await else {
             return true;
         };
@@ -1029,12 +1067,12 @@ fn spawn_run_claimer(
         loop {
             let free = u32::try_from(max_runs.saturating_sub(running.len())).unwrap_or(u32::MAX);
             let work = freeze().background().await;
-            let scan = claim_and_scan(&engine, free, &mut running);
+            let scan = rest().looking(claim_and_scan(&engine, free, &mut running));
             // Given up after a thaw: the next round starts on connections of its own.
             let _ = freeze().unless_lost(scan).await;
             drop(work);
             tokio::select! {
-                () = tokio::time::sleep(period) => {},
+                () = rest().pause(period) => {},
                 Some(_) = running.join_next(), if !running.is_empty() => {},
                 Ok(()) = wake.changed() => {},
                 _ = shutdown.changed() => break,

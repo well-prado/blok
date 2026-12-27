@@ -212,7 +212,7 @@ impl SpanSink for PrometheusMetricsRegistry {
     fn record(&self, span: Span) {
         let status = match (&span.ok, span.error.as_deref()) {
             (true, _) => "ok",
-            (false, Some(CODE_WORKFLOW_SUSPENDED)) => "suspended",
+            (_, Some(CODE_WORKFLOW_SUSPENDED)) => "suspended",
             (false, Some(CODE_RUN_CANCELLED)) => "cancelled",
             (false, _) => "error",
         };

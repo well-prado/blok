@@ -175,10 +175,14 @@ fn lower_workflow(
         title,
         timeout,
         trigger,
+        tags,
     } = options.map_or_else(|| Ok(Options::default()), workflow_options)?;
     let mut ir = json!({ "name": title.unwrap_or_else(|| name.to_owned()), "steps": steps });
     if !trigger.is_empty() {
         ir["trigger"] = Value::Object(trigger);
+    }
+    if let Some(tags) = tags {
+        ir["tags"] = tags;
     }
     if let Some(timeout) = timeout {
         ir["timeout"] = timeout;
@@ -204,14 +208,15 @@ fn expressions<'e, 'a>(args: &'e [Argument<'a>]) -> Lowered<Vec<&'e Expression<'
         .collect()
 }
 
-/// `{ id, name, timeout, trigger }`: the workflow's id, its name, how long a run may take and what
-/// starts it.
+/// `{ id, name, timeout, trigger, tags }`: the workflow's id, its name, how long a run may take, what
+/// starts it and what its runs are about.
 #[derive(Default)]
 struct Options {
     id: Option<String>,
     title: Option<String>,
     timeout: Option<Value>,
     trigger: Map<String, Value>,
+    tags: Option<Value>,
 }
 
 fn workflow_options(expr: &Expression<'_>) -> Lowered<Options> {
@@ -233,10 +238,11 @@ fn workflow_options(expr: &Expression<'_>) -> Lowered<Options> {
                     _ => json!(text(value, "the timeout")?),
                 });
             }
+            "tags" => options.tags = Some(plain_object(value)?),
             _ => {
                 return refuse(
                     value.span(),
-                    "a workflow takes id, name, timeout and trigger",
+                    "a workflow takes id, name, timeout, trigger and tags",
                 );
             }
         }

@@ -13,11 +13,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use blok_domain::error::RETRY_AFTER_MS;
 use blok_domain::{
     BlokError, Branch, CODE_LEASE_LOST, CODE_RUN_CANCELLED, CODE_WORKFLOW_SUSPENDED,
-    ConnectionBudget, Entry, ErrorCategory, Lookup, NodeContract, NodeShape, OnTimeout, Principal,
-    Scope, Span, Step, UnitKind, WaitEntry, Workflow, WorkflowShape, access_step, check_workflows,
-    coerce_request, dig_json, eval_condition, normalize_json_in_place, parse_duration_ms,
-    parse_rfc3339_ms, recheck_workflows, render_json, render_string, render_with_nulls,
-    required_paths, validate_and_apply_defaults,
+    ConnectionBudget, Entry, ErrorCategory, Finding, Lookup, NodeContract, NodeShape, OnTimeout,
+    Principal, Problem, Recheck, Scope, Span, Step, UnitKind, WaitEntry, Workflow, WorkflowShape,
+    access_step, coerce_request, dig_json, eval_condition, find_problems, normalize_json_in_place,
+    parse_duration_ms, parse_rfc3339_ms, recheck_workflows, render_json, render_string,
+    render_with_nulls, required_paths, validate_and_apply_defaults, verify_workflow,
 };
 use futures::future::join_all;
 use serde_json::{Map, Value, json};
@@ -34,7 +34,7 @@ use crate::forget::Replay;
 use crate::kept_values::{KeepValues, Keeping};
 use crate::layers::{
     ConnectionInjectionLayer, IdempotencyLayer, JournalLayer, Next, RetryTimeoutLayer, SpanLayer,
-    SqlCapabilityLayer, StepCall, StepLayer, ValidationLayer,
+    SqlCapabilityLayer, StepCall, StepLayer, ValidationLayer, is_waiting,
 };
 use crate::live::{LiveState, Subject};
 use crate::nodes::SystemDeps;
@@ -52,6 +52,7 @@ use crate::ports::{
 };
 use crate::queries::{NamedQuery, check_queries};
 use crate::redact::{RedactingLogger, Redactor, blank_headers, input_lost_secrets, open_run_input};
+use crate::run_search::{BATCH_TAG, RunFacts, tags_of};
 use crate::run_trace::{
     RunTraceSink, collect_spans, inside_traced_run, keep_ended, keep_input, keep_request,
     learn_secrets, next_run_id, next_worker_id, persist_run,
@@ -479,18 +480,17 @@ impl EngineBuilder {
             parse_named_files(&self.workflows, &self.queries, &self.templates);
         let (queries, templates) = (Arc::new(queries), Arc::new(templates));
         self.register_system_nodes(Arc::clone(&queries), Arc::clone(&templates));
-        let contracts: BTreeMap<String, NodeContract> = self
-            .nodes
-            .iter()
+        let nodes = self.nodes.iter();
+        let contracts: BTreeMap<String, NodeContract> = nodes
             .map(|(id, h)| (id.clone(), h.contract().clone()))
             .collect();
-        let (checked, shapes) = check_workflows(&self.workflows, &contracts);
+        let (checked, shapes) = find_problems(&self.workflows, &contracts);
         problems.extend(checked);
+        let mut problems = said(&problems);
         problems.extend(self.config_problems());
         if !problems.is_empty() {
             return Err(problems);
         }
-
         let spans = self.spans_per_run();
         let journal_in_tx = self.journal_in_tx();
         let journal = self.deferred_journal();
@@ -683,6 +683,11 @@ impl std::fmt::Debug for Engine {
     }
 }
 
+/// Each problem as the terminal shows it.
+fn said(problems: &[Problem]) -> Vec<String> {
+    problems.iter().map(Problem::to_string).collect()
+}
+
 #[derive(Clone)]
 pub(crate) struct UndoRecord {
     step_name: String,
@@ -730,6 +735,36 @@ impl SubUndos {
 }
 
 impl Engine {
+    /// What `blokctl check` would say of `workflows` after the `changed` ones (by id) were edited,
+    /// added or removed, on this engine's nodes, queries and templates. Nothing is built, so
+    /// Studio checks a draft with it. `shapes` is what this engine's workflows were checked into.
+    pub fn recheck(
+        &self,
+        workflows: &[(String, Workflow)],
+        changed: &BTreeSet<String>,
+        shapes: &BTreeMap<String, WorkflowShape>,
+    ) -> Recheck {
+        let node = |id: &str| self.nodes.get(id).map(|n| NodeShape::from(n.contract()));
+        let mut recheck = recheck_workflows(workflows, &node, changed, shapes);
+        let edited: Vec<(String, Workflow)> = workflows
+            .iter()
+            .filter(|(id, _)| recheck.rechecked.contains(id))
+            .cloned()
+            .collect();
+        let mut problems = check_queries(&edited, &self.queries);
+        problems.extend(check_templates(&edited, &self.templates));
+        problems.append(&mut recheck.problems);
+        recheck.problems = problems;
+        recheck
+    }
+
+    /// The verifier's findings (ADR 0041) in the workflow `id` of `workflows`, on this engine's
+    /// nodes.
+    pub fn verify(&self, id: &str, workflows: &[(String, Workflow)]) -> Vec<Finding> {
+        let contract = |id: &str| self.nodes.get(id).map(|node| node.contract());
+        verify_workflow(id, workflows, &contract)
+    }
+
     /// This engine with `workflows` as its workflows, after the `changed` ones (by id) were
     /// edited, added or removed: only those and the workflows that call them are checked again
     /// (against `shapes`, what this engine's workflows were checked into) and get a new plan;
@@ -741,18 +776,9 @@ impl Engine {
         changed: &BTreeSet<String>,
         shapes: &BTreeMap<String, WorkflowShape>,
     ) -> Result<(Self, BTreeMap<String, WorkflowShape>), Vec<String>> {
-        let node = |id: &str| self.nodes.get(id).map(|n| NodeShape::from(n.contract()));
-        let recheck = recheck_workflows(&workflows, &node, changed, shapes);
-        let edited: Vec<(String, Workflow)> = workflows
-            .iter()
-            .filter(|(id, _)| recheck.rechecked.contains(id))
-            .cloned()
-            .collect();
-        let mut problems = check_queries(&edited, &self.queries);
-        problems.extend(check_templates(&edited, &self.templates));
-        problems.extend(recheck.problems);
-        if !problems.is_empty() {
-            return Err(problems);
+        let recheck = self.recheck(&workflows, changed, shapes);
+        if !recheck.problems.is_empty() {
+            return Err(said(&recheck.problems));
         }
         let headers = credential_headers(&workflows);
         let (redactor, never_store) = hiding(&self.redactor, &self.never_store, &headers);
@@ -951,6 +977,8 @@ impl Engine {
             .clone()
             .unwrap_or_else(|| next_run_id(started_at_ms));
         options.run_id.get_or_insert_with(|| run_id.clone());
+        let facts = self.facts_of(id, &input, &options);
+        options.facts = Some(Arc::clone(&facts));
         let start = std::time::Instant::now();
         let incoming = incoming_trace();
         let seg = TraceContext::for_segment(incoming, &run_id, started_at_ms);
@@ -968,6 +996,7 @@ impl Engine {
             started_at_ms,
             trace_id: Some(seg.trace_id_hex()),
             parent_span_id: incoming.map(|c| format!("{:016x}", c.span_id)),
+            facts: Arc::unwrap_or_clone(facts),
         };
         // A run that failed may have gone on as a durable one, which a later execution finishes.
         let whole = !journaled && (run.ok || self.plans.get(id).is_some_and(|p| !p.durable()));
@@ -1255,6 +1284,7 @@ impl Engine {
         // A claimed `unwinding` run fails at its first step not done, with its first error.
         let unwinding = cancel::unwinding_error(&record);
         let answers_again = record.run_key.is_some() && !record.holds_business_key();
+        let facts = self.facts_again(&record, plan.as_ref());
         let age = Some(Box::new(RunAge::of(&record)));
         let opts = CallOptions {
             run_id: Some(record.run_id),
@@ -1264,6 +1294,7 @@ impl Engine {
             answers_again,
             parent_run: record.parent_run_id,
             unwinding,
+            facts: Some(Arc::new(facts)),
             age,
             attempt: u32::try_from(record.lease.attempt).unwrap_or(u32::MAX),
             ..CallOptions::default()
@@ -1505,7 +1536,7 @@ impl Engine {
             key,
             ms,
             attempts: 1,
-            ok: outcome.is_ok(),
+            ok: outcome.as_ref().err().is_none_or(is_waiting),
             error: outcome.as_ref().err().map(|e| e.code.clone()),
             path,
             within,
@@ -1787,8 +1818,58 @@ impl Engine {
             }
         }
 
+        Ok(self.request_scope(request_val, options))
+    }
+
+    /// Who starts this run and what it is about: the ones a resumed run has, else what the
+    /// workflow's `tags` read of the request.
+    fn facts_of(&self, id: &str, given: &Value, options: &CallOptions) -> Arc<RunFacts> {
+        if let Some(facts) = &options.facts {
+            return Arc::clone(facts);
+        }
+        let subject = options.auth.as_ref().map(|by| by.subject.clone());
+        let mut facts = RunFacts {
+            started_by: options.started_by.map(str::to_owned),
+            subject: subject.filter(|_| options.started_by.is_some()),
+            ..RunFacts::default()
+        };
+        let plan = options.plan.as_ref().or_else(|| self.plans.get(id));
+        let tagged = plan.and_then(|plan| plan.workflow(id));
+        if let Some(wf) = tagged.filter(|wf| !wf.workflow.tags.is_empty()) {
+            let request = coerce_request(given, wf.request_shape.as_ref());
+            let scope = self.request_scope(Value::Object(request), options);
+            let hides = |name: &str| {
+                self.redactor.hides(name)
+                    || crate::redact::is_sensitive_header(name)
+                    || self
+                        .never_store
+                        .iter()
+                        .any(|h| h.eq_ignore_ascii_case(name))
+            };
+            facts.tags = tags_of(&wf.workflow, &scope, &hides, id);
+        }
+        Arc::new(facts)
+    }
+
+    /// The facts of a run that goes on: its own, with its tags when nothing read them yet, as of a
+    /// child run, which another run made.
+    fn facts_again(&self, run: &RunRecord, plan: Option<&Arc<RunPlan>>) -> RunFacts {
+        let mut facts = run.facts.clone();
+        if facts.tags.keys().all(|name| name == BATCH_TAG) {
+            let options = CallOptions {
+                auth: run.auth.clone(),
+                plan: plan.cloned(),
+                ..CallOptions::default()
+            };
+            let read = self.facts_of(&run.workflow_id, &run.input, &options);
+            facts.tags.extend(read.tags.clone());
+        }
+        facts
+    }
+
+    fn request_scope(&self, request: Value, options: &CallOptions) -> Scope {
         let mut scope = Scope::new();
-        scope.set("request", request_val);
+        scope.set("request", request);
         let env_obj: Map<String, Value> = self
             .env
             .iter()
@@ -1803,7 +1884,7 @@ impl Engine {
             .map_or(Value::Null, Principal::to_json);
         scope.set("auth", principal);
         scope.clear_root("prev");
-        Ok(scope)
+        scope
     }
 
     async fn execute_workflow_body(
@@ -2104,6 +2185,7 @@ impl Engine {
                 waited_ms: 0,
                 created_at_ms: now,
                 updated_at_ms: now,
+                facts: self.facts_of(&wf.id, given, options).as_ref().clone(),
                 // The caller holds the run: if it dies, a worker claims the run once this expires.
                 lease: held,
             })

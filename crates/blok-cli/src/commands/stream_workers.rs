@@ -20,7 +20,7 @@ use blok_domain::{StreamTrigger, Workflow};
 use blok_engine::streams::Retention;
 use blok_engine::streams_source::sweep_read;
 use blok_engine::streams_tier::{SegmentTier, TierPolicy, partitions, sweep_spanning, tier_out};
-use blok_engine::{Clock, Engine, SqlGateway, freeze};
+use blok_engine::{Clock, Engine, SqlGateway, freeze, rest};
 use blok_store_sql::{FsyncPolicy, SegmentConfig, SegmentStore};
 use blok_triggers::{PartitionPoll, SourcePoll, SourceWorker, StreamWorker, retry_after_ms};
 use tokio::sync::watch;
@@ -249,11 +249,12 @@ fn spawn_read_sweeper(
     tokio::spawn(async move {
         loop {
             tokio::select! {
-                () = tokio::time::sleep(SWEEP_EVERY) => {},
+                () = rest().pause(SWEEP_EVERY) => {},
                 _ = shutdown.changed() => break,
             }
             let before = clock.now_ms().saturating_sub(keep_ms);
-            if let Err(err) = sweep_read(db.as_ref(), &stream, &groups, before).await {
+            let sweep = sweep_read(db.as_ref(), &stream, &groups, before);
+            if let Err(err) = rest().looking(sweep).await {
                 eprintln!(
                     "[blok-worker] stream {stream} retention error: {}",
                     err.message
@@ -302,7 +303,12 @@ async fn consume(
         if retry_at.is_none_or(|at| Instant::now() >= at) {
             retry_at = None;
             let _work = freeze().background().await;
-            match worker.poll(partition).await {
+            let polled = rest().looking(worker.poll(partition)).await;
+            // Only a partition with nothing to run is no use of the database.
+            if !matches!(polled, Ok(PartitionPoll::CaughtUp { delivered: 0 })) {
+                rest().wake();
+            }
+            match polled {
                 Ok(PartitionPoll::CaughtUp { delivered }) if delivered > 0 => continue,
                 Ok(PartitionPoll::DeadLettered {
                     offset,
@@ -331,8 +337,15 @@ async fn consume(
                 Err(err) => eprintln!("[blok-worker] stream poll error: {}", err.message),
             }
         }
+        let waited = async {
+            tokio::time::sleep(pause).await;
+            // A record waiting for its next try is work this process knows of.
+            if retry_at.is_none() {
+                rest().over().await;
+            }
+        };
         tokio::select! {
-            () = tokio::time::sleep(pause) => {},
+            () = waited => {},
             Ok(()) = wake.changed(), if retry_at.is_none() => {},
             _ = shutdown.changed() => {},
         }
@@ -386,13 +399,13 @@ fn spawn_sweeper(
     tokio::spawn(async move {
         loop {
             tokio::select! {
-                () = tokio::time::sleep(SWEEP_EVERY) => {},
+                () = rest().pause(SWEEP_EVERY) => {},
                 _ = shutdown.changed() => break,
             }
             for (stream, kept) in &retention {
                 let now = clock.now_ms();
-                let swept = sweep_spanning(db.as_ref(), tier.as_deref(), stream, kept, now).await;
-                if let Err(err) = swept {
+                let swept = sweep_spanning(db.as_ref(), tier.as_deref(), stream, kept, now);
+                if let Err(err) = rest().looking(swept).await {
                     eprintln!(
                         "[blok-worker] stream {stream} retention error: {}",
                         err.message
@@ -461,7 +474,7 @@ fn spawn_tierer(
     tokio::spawn(async move {
         loop {
             for stream in &streams {
-                let count = match partitions(db.as_ref(), stream).await {
+                let count = match rest().looking(partitions(db.as_ref(), stream)).await {
                     Ok(n) => n,
                     Err(err) => {
                         eprintln!(
@@ -474,7 +487,7 @@ fn spawn_tierer(
                 for part in 0..count {
                     let now = clock.now_ms();
                     let moved = tier_out(db.as_ref(), store.as_ref(), (stream, part), &policy, now);
-                    if let Err(err) = moved.await {
+                    if let Err(err) = rest().looking(moved).await {
                         eprintln!(
                             "[blok-worker] stream {stream} partition {part} tiering error: {}",
                             err.message
@@ -483,7 +496,7 @@ fn spawn_tierer(
                 }
             }
             tokio::select! {
-                () = tokio::time::sleep(TIER_EVERY) => {},
+                () = rest().pause(TIER_EVERY) => {},
                 _ = shutdown.changed() => break,
             }
         }

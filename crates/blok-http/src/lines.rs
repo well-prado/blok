@@ -270,6 +270,7 @@ impl Taker<'_> {
         let call = CallOptions {
             auth: self.principal.cloned(),
             caller_waits: true,
+            started_by: Some("http"),
             ..CallOptions::default()
         };
         let ran = self.engine.call_with_options(&lines.run, input, call).await;

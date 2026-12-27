@@ -11,6 +11,7 @@ use crate::checker::NodeShape;
 use crate::expr::{TemplatePart, parse_template};
 use crate::http_lines::waits;
 use crate::ir::{HttpTrigger, Workflow, parse_duration_ms};
+use crate::problem::{Code, Problem};
 use crate::{DB_READ, DB_TOUCH, KV_READ, referenced_units};
 
 /// How long one request lasts when the trigger says nothing: a stream, then a long poll.
@@ -217,11 +218,11 @@ fn duration_problems(live: &HttpLive) -> Vec<String> {
 pub(crate) fn check_reads(
     workflows: &[(String, Workflow)],
     node: &dyn Fn(&str) -> Option<NodeShape>,
-    problems: &mut Vec<String>,
+    problems: &mut Vec<Problem>,
 ) {
     for (id, wf) in workflows {
-        let live = |wf: &Workflow| wf.trigger.as_ref()?.http.as_ref()?.live.clone();
-        if live(wf).is_none() {
+        let looks = |wf: &Workflow| wf.trigger.as_ref()?.http.as_ref()?.live.clone();
+        if looks(wf).is_none() {
             continue;
         }
         let mut todo = vec![id.clone()];
@@ -232,9 +233,13 @@ pub(crate) fn check_reads(
             }
             if let Some((_, called)) = workflows.iter().find(|(other, _)| *other == unit) {
                 if waits(&called.steps) {
-                    problems.push(format!(
+                    let line = format!(
                         "{id}: a live route looks again by itself, and {unit} has a wait. Take the wait out."
-                    ));
+                    );
+                    problems.push(
+                        Problem::in_field(Code::UnfitNode, id, "trigger.http.live", line)
+                            .at_call(wf, &unit),
+                    );
                 }
                 todo.extend(referenced_units(&called.steps));
                 continue;
@@ -244,9 +249,13 @@ pub(crate) fn check_reads(
                 .iter()
                 .find(|e| ![DB_READ, DB_TOUCH, KV_READ].contains(&e.as_str()))
             {
-                problems.push(format!(
+                let line = format!(
                     "{id}: a live route runs again and again, so its steps only read the app's own data ({DB_READ}, {KV_READ}, {DB_TOUCH}), and \"{unit}\" declares \"{effect}\"."
-                ));
+                );
+                problems.push(
+                    Problem::in_field(Code::UnfitNode, id, "trigger.http.live", line)
+                        .at_call(wf, &unit),
+                );
             }
         }
     }
@@ -370,6 +379,9 @@ mod tests {
             let shape = |_: &str| Some(NodeShape::default());
             crate::check_workflow(&serde_json::from_value(wf.clone()).unwrap(), &shape)
                 .problems
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
                 .join(" | ")
         };
         assert!(

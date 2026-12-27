@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use blok_domain::{BlokError, ErrorCategory};
 use blok_engine::{
-    CODE_KV_NOT_A_NUMBER, CODE_KV_UNAVAILABLE, KvDeliver, KvOp, KvStore as KvPort, freeze,
+    CODE_KV_NOT_A_NUMBER, CODE_KV_UNAVAILABLE, KvDeliver, KvOp, KvStore as KvPort, freeze, rest,
 };
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{Value, json};
@@ -52,7 +52,7 @@ const SWEEP_BATCH: i64 = 1_000;
 
 const GET: &str = "SELECT value_json, expires_at_ms FROM blok_kv WHERE kv_key = $1";
 
-const UPSERT: &str =
+pub(crate) const UPSERT: &str =
     "INSERT INTO blok_kv (kv_key, value_json, version, expires_at_ms, updated_at_ms)
     VALUES ($1, $2, 1, CAST($3 AS BIGINT), $4)
     ON CONFLICT (kv_key) DO UPDATE SET value_json = excluded.value_json,
@@ -508,11 +508,11 @@ fn incr_failed(key: &str, err: &sqlx::Error) -> BlokError {
 
 async fn sweep_loop(kv: Weak<SqlKv>) {
     loop {
-        tokio::time::sleep(SWEEP_EVERY).await;
+        rest().pause(SWEEP_EVERY).await;
         let Some(kv) = kv.upgrade() else {
             return;
         };
-        if let Err(err) = kv.sweep_expired().await {
+        if let Err(err) = rest().looking(kv.sweep_expired()).await {
             eprintln!("blok: kv sweep of expired keys failed: {err}");
         }
     }
@@ -524,6 +524,8 @@ async fn listen_loop(kv: Weak<SqlKv>, dsn: String) {
     let mut phase = freeze().watch();
     loop {
         freeze().open().await;
+        // A database that sleeps ends its sessions: opening one again would wake it for nothing.
+        rest().over().await;
         phase.mark_unchanged();
         // Read before listening: a thaw after it leaves the cache off until the next round.
         let thaws = freeze().thaws();
@@ -551,9 +553,11 @@ async fn listen_loop(kv: Weak<SqlKv>, dsn: String) {
                     break;
                 }
                 Heard::Lost(err) => {
-                    eprintln!(
-                        "blok: LISTEN {KV_CHANNEL} lost its connection ({err}); the kv cache is off until it is back"
-                    );
+                    if !rest().is_resting() {
+                        eprintln!(
+                            "blok: LISTEN {KV_CHANNEL} lost its connection ({err}); the kv cache is off until it is back"
+                        );
+                    }
                     this.cache.reset(None);
                     break;
                 }

@@ -305,6 +305,7 @@ impl LiveStream {
         let call = CallOptions {
             auth: self.principal.clone(),
             caller_waits: true,
+            started_by: Some("http"),
             ..CallOptions::default()
         };
         engine

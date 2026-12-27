@@ -13,12 +13,13 @@ use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use async_trait::async_trait;
 use blok_domain::{BlokError, FailureKind};
 use blok_engine::{
-    CancelledRun, ConcurrencyLeaseStore, DeadLetter, DeadReason, DispatchItem, DispatchStatus,
-    DispatchStore, ExternalSpan, FailureEnd, Fence, IdempotencyStore, MetadataRecord, NotedFailure,
-    OverdueDeadline, QueueStats, RunAbandon, RunCancel, RunEvent, RunEventKind, RunFailure,
-    RunJournal, RunLease, RunRecord, RunStatus, RunValues, Signal, SignalTarget,
-    StudioMetadataStore, TraceQuery, TraceRun, TraceSpan, TraceStore, UndoEntry, run_backoff_ms,
-    run_error, run_key_busy,
+    CancelledRun, ConcurrencyLeaseStore, DeadLetter, DeadReason, DeletedRuns, DispatchItem,
+    DispatchStatus, DispatchStore, ExternalSpan, FailureEnd, Fence, IdempotencyStore, KeptWhy,
+    MetadataRecord, NotedFailure, OpenSteps, OverdueDeadline, PathStep, QueueStats, RunAbandon,
+    RunCancel, RunCursor, RunEvent, RunEventKind, RunFailure, RunJournal, RunLease, RunPage,
+    RunRecord, RunRow, RunSearch, RunState, RunStatus, RunValues, Signal, SignalTarget,
+    StudioMetadataStore, TraceQuery, TraceRun, TraceSpan, TraceStore, UndoEntry, kept_because,
+    path_of, run_backoff_ms, run_error, run_key_busy,
 };
 use serde_json::Value;
 
@@ -48,6 +49,9 @@ struct MemoryState {
     dead: Vec<DeadLetter>,
     trace_runs: BTreeMap<String, TraceRun>,
     trace_spans: BTreeMap<String, Vec<TraceSpan>>,
+    /// Each run's number, and the last one each workflow gave.
+    numbers: BTreeMap<String, u64>,
+    last_numbers: BTreeMap<String, u64>,
     /// Outside spans by trace id, then span id (CLOUD-15).
     external_spans: BTreeMap<String, BTreeMap<String, ExternalSpan>>,
     metadata: BTreeMap<MetaKey, MetadataRecord>,
@@ -60,6 +64,14 @@ struct StoredSignal {
     at_ms: u64,
     /// The wait that took it.
     taken_by: Option<String>,
+}
+
+/// The order of a list of runs: newest first; of one millisecond, the ones with a journal, then by
+/// id.
+fn order(a: &RunCursor, b: &RunCursor) -> std::cmp::Ordering {
+    (b.started_at_ms.cmp(&a.started_at_ms))
+        .then(b.durable.cmp(&a.durable))
+        .then(a.run_id.cmp(&b.run_id))
 }
 
 fn is_open(run: &RunRecord) -> bool {
@@ -225,6 +237,64 @@ impl MemoryState {
             };
         }
         true
+    }
+
+    /// Gives a run its number among its workflow's, once.
+    fn number(&mut self, run: &TraceRun) {
+        if self.numbers.contains_key(&run.run_id) || run.workflow_id.is_empty() {
+            return;
+        }
+        let last = self
+            .last_numbers
+            .entry(run.workflow_id.clone())
+            .or_default();
+        *last += 1;
+        self.numbers.insert(run.run_id.clone(), *last);
+    }
+
+    fn found(&self, search: &RunSearch) -> Vec<RunRow> {
+        let durable = self.runs.values().map(|run| {
+            let mut row = RunRow::durable(run.clone());
+            if let Some(trace) = self.trace_runs.get(&run.run_id) {
+                row.see(trace.trace_id.clone(), trace.duration_ms);
+                let tags = &trace.facts.tags;
+                row.facts.tags.extend(tags.clone());
+            }
+            row
+        });
+        let plain = self.trace_runs.values();
+        let plain = plain.filter(|run| !self.runs.contains_key(&run.run_id));
+        let rows = durable.chain(plain.cloned().map(RunRow::plain));
+        let numbered = rows.map(|mut row| {
+            row.number = self.numbers.get(&row.id).copied();
+            row
+        });
+        numbered.filter(|row| row.matches(search)).collect()
+    }
+
+    /// Why a run may not be deleted now, if so.
+    fn kept(&self, run_id: &str, now_ms: u64) -> Option<KeptWhy> {
+        let Some(run) = self.runs.get(run_id) else {
+            let traced = self.trace_runs.contains_key(run_id);
+            return (!traced).then_some(KeptWhy::NotFound);
+        };
+        let parent = run.parent_run_id.as_ref().and_then(|id| self.runs.get(id));
+        let job = run_id.strip_prefix("job:");
+        let dead = job.is_some_and(|job| self.dead.iter().any(|dead| dead.item.id == job));
+        let parent_open = parent.is_some_and(|run| !run.status.has_ended());
+        kept_because(run, parent_open, dead, now_ms)
+    }
+
+    fn forget_run(&mut self, run_id: &str) {
+        self.runs.remove(run_id);
+        self.steps.retain(|(run, _), _| run != run_id);
+        self.signals.retain(|(run, _), _| run != run_id);
+        self.deadlines.retain(|(run, _), _| run != run_id);
+        self.undos.remove(run_id);
+        self.events.remove(run_id);
+        self.numbers.remove(run_id);
+        self.trace_runs.remove(run_id);
+        self.trace_spans.remove(run_id);
     }
 
     fn push_event(&mut self, event: RunEvent) {
@@ -1307,6 +1377,7 @@ impl TraceStore for MemoryStore {
             run.trace_id = old.trace_id.clone().or(run.trace_id);
             run.parent_span_id = old.parent_span_id.clone().or(run.parent_span_id);
         }
+        st.number(&run);
         st.trace_runs.insert(run.run_id.clone(), run);
         Ok(())
     }
@@ -1357,6 +1428,59 @@ impl TraceStore for MemoryStore {
             .get(run_id)
             .cloned()
             .unwrap_or_default())
+    }
+
+    async fn search_runs(&self, search: &RunSearch) -> Result<RunPage, BlokError> {
+        let mut found = self.read()?.found(search);
+        found.sort_by(|a, b| order(&a.cursor(), &b.cursor()));
+        if let Some(after) = &search.after {
+            found.retain(|run| order(&run.cursor(), after).is_gt());
+        }
+        Ok(RunPage::of(found, search.limit.max(1)))
+    }
+
+    async fn count_runs(&self, search: &RunSearch) -> Result<BTreeMap<RunState, u64>, BlokError> {
+        let mut counts = BTreeMap::new();
+        for run in self.read()?.found(search) {
+            *counts.entry(run.status).or_default() += 1;
+        }
+        Ok(counts)
+    }
+
+    async fn run_paths(
+        &self,
+        runs: &[RunRow],
+    ) -> Result<BTreeMap<String, Vec<PathStep>>, BlokError> {
+        let st = self.read()?;
+        let path = |run: &RunRow| {
+            let events = st.events.get(&run.id).map_or(&[][..], Vec::as_slice);
+            let keys = |kind: RunEventKind| {
+                let of = events.iter().filter(move |event| event.kind == kind);
+                of.map(|event| event.step_key.clone()).collect()
+            };
+            let open = OpenSteps {
+                done: keys(RunEventKind::Succeeded),
+                started: keys(RunEventKind::Started),
+            };
+            let spans = st.trace_spans.get(&run.id).map_or(&[][..], Vec::as_slice);
+            (run.id.clone(), path_of(run, spans, &open))
+        };
+        Ok(runs.iter().map(path).collect())
+    }
+
+    async fn delete_runs(&self, run_ids: &[String], now_ms: u64) -> Result<DeletedRuns, BlokError> {
+        let mut st = self.write()?;
+        let mut done = DeletedRuns::default();
+        for id in run_ids {
+            match st.kept(id, now_ms) {
+                Some(why) => done.kept.push((id.clone(), why)),
+                None => done.deleted.push(id.clone()),
+            }
+        }
+        for id in &done.deleted {
+            st.forget_run(id);
+        }
+        Ok(done)
     }
 
     async fn save_external_spans(&self, spans: &[ExternalSpan]) -> Result<(), BlokError> {

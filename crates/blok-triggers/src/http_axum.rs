@@ -147,9 +147,7 @@ pub fn check_routes(bindings: &[HttpBinding]) -> Result<(), RouteProblem> {
     let mut seen = BTreeSet::new();
     let mut held: BTreeMap<String, String> = BTreeMap::new();
     for binding in bindings {
-        let own = std::iter::once((binding.method, binding.path.as_str()));
-        let aliases = binding.aliases.iter().map(|(m, path)| (*m, path.as_str()));
-        for (method, path) in own.chain(aliases) {
+        for (method, path) in binding.routes() {
             let route = format!("{} {path}", method.as_str());
             let problem = |code, message| RouteProblem {
                 workflow_id: binding.workflow_id.clone(),
@@ -209,9 +207,7 @@ pub fn build_http_router(
     let mut asked: BTreeMap<String, Vec<(HttpMethod, Option<HttpCors>)>> = BTreeMap::new();
     for binding in bindings {
         let binding = Arc::new(binding);
-        let own = std::iter::once((binding.method, binding.path.as_str()));
-        let aliases = binding.aliases.iter().map(|(m, path)| (*m, path.as_str()));
-        for (method, path) in own.chain(aliases) {
+        for (method, path) in binding.routes() {
             let (_, params) = path_shape(path.trim_end_matches('/'));
             let clean_path = mounted_path(path);
             let state = Arc::new(RouteState {

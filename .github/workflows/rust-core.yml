@@ -119,7 +119,7 @@ jobs:
         run: |
           export PATH="$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -n 1):$PATH"
           cargo test -p blok-cli --test resilience_replica_kill --test resilience_queue_kill \
-            --test resilience_wait_signals --test resilience_postgres_restart --test resilience_realtime_replicas --test resilience_studio_live --test resilience_push_wake --test resilience_freeze --test resilience_sleep --test revoked_tokens_e2e --test chaos_durable -- --ignored --nocapture --test-threads=1
+            --test resilience_wait_signals --test resilience_postgres_restart --test resilience_realtime_replicas --test resilience_studio_live --test resilience_push_wake --test resilience_freeze --test resilience_db_rest --test resilience_sleep --test revoked_tokens_e2e --test chaos_durable -- --ignored --nocapture --test-threads=1
 
   sleeping-apps:
     # A job of its own: it needs root, and a machine whose systemd it may write units for.

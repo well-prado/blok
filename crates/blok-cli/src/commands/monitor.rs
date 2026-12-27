@@ -109,15 +109,18 @@ fn render_monitor_view(
         let ok = m["succeeded"].as_u64().unwrap_or(0);
         let fail = m["failed"].as_u64().unwrap_or(0);
         let avg = m["avgDurationMs"].as_f64().unwrap_or(0.0);
+        // A run that waits has neither passed nor failed yet.
+        let open = m["open"].as_u64().unwrap_or(0);
+        let ended = total.saturating_sub(open);
         #[allow(clippy::cast_precision_loss)]
-        let rate = if total > 0 {
-            (ok as f64 / total as f64) * 100.0
+        let rate = if ended > 0 {
+            (ok as f64 / ended as f64) * 100.0
         } else {
             100.0
         };
         let _ = writeln!(
             &mut out,
-            "Runs: {total} total ({ok} ok / {fail} failed, {rate:.1}% success) | Avg latency: {avg:.2} ms"
+            "Runs: {total} total ({ok} ok / {fail} failed / {open} open, {rate:.1}% success) | Avg latency: {avg:.2} ms"
         );
     }
 
@@ -191,14 +194,16 @@ fn append_recent_runs(out: &mut String, list: &[Value]) {
     for r in list.iter().take(10) {
         let id = r["runId"].as_str().unwrap_or("-");
         let wf = r["workflowId"].as_str().unwrap_or("-");
-        let st = if r["ok"].as_bool().unwrap_or(false) {
-            "OK  "
+        // An app older than BLOK-422 says only `ok`.
+        let old = if r["ok"] == true {
+            "completed"
         } else {
-            "FAIL"
+            "failed"
         };
+        let st = r["status"].as_str().unwrap_or(old);
         let ms = r["durationMs"].as_f64().unwrap_or(0.0);
         let err = r["errorCode"].as_str().unwrap_or("");
-        let _ = writeln!(out, "  [{st}] {id:<24} {wf:<28} {ms:>7.2}ms  {err}");
+        let _ = writeln!(out, "  {st:<11} {id:<24} {wf:<28} {ms:>7.2}ms  {err}");
     }
 }
 

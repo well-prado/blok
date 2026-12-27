@@ -166,6 +166,9 @@ pub struct ProjectDefaultsConfig {
     /// Which other sites' pages may call, by route prefix (a route's own `cors` wins).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cors: Vec<blok_domain::CorsOfPrefix>,
+    /// The look of the pages `trigger.http.form` serves (the form's own wins).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub form: Option<blok_domain::FormLook>,
     /// How long a whole run of a workflow with no `timeout` of its own may take (BLOK-421).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout: Option<blok_domain::RunTimeout>,
@@ -177,6 +180,7 @@ impl ProjectDefaultsConfig {
             && self.response.is_empty()
             && self.error_body.is_empty()
             && self.cors.is_empty()
+            && self.form.is_none()
             && self.timeout.is_none()
     }
 }
@@ -987,8 +991,17 @@ impl WorkflowReader {
     /// The workflow in `path` and its id; `None` for a `.ts` or `.rs` file that holds none.
     pub fn read(&mut self, path: &Path) -> Result<Option<(String, Workflow)>, BlokError> {
         let raw = std::fs::read_to_string(path).map_err(|e| cli_io("read workflow", &e))?;
+        self.read_text(path, &raw)
+    }
+
+    /// The workflow `raw` is as the file at `path`.
+    pub fn read_text(
+        &mut self,
+        path: &Path,
+        raw: &str,
+    ) -> Result<Option<(String, Workflow)>, BlokError> {
         let Some((given_id, mut wf, lines)) =
-            read_workflow(path, &raw, &self.node_paths, &self.project_dir)?
+            read_workflow(path, raw, &self.node_paths, &self.project_dir)?
         else {
             return Ok(None);
         };
@@ -1021,7 +1034,7 @@ impl WorkflowReader {
         let id =
             given_id.unwrap_or_else(|| workflow_id(&workflow_key_from_path(&wf_root, path), &wf));
         let added = wf.steps.len() - own;
-        let source = self.source(path, &raw, lines, added);
+        let source = self.source(path, raw, lines, added);
         self.sources.insert(id.clone(), source);
         Ok(Some((id, wf)))
     }
@@ -1074,6 +1087,9 @@ impl WorkflowReader {
                 .cors
                 .take()
                 .or_else(|| blok_domain::cors_for(&self.defaults.cors, &http.path));
+            if let (Some(form), Some(base)) = (&mut http.form, &self.defaults.form) {
+                form.wear(base);
+            }
             if !self.defaults.response.is_empty() {
                 let own = &mut wf.response.get_or_insert_default().headers;
                 for (name, value) in &self.defaults.response.headers {
@@ -1450,7 +1466,7 @@ pub(crate) fn sanitize_slug(raw: &str) -> String {
         .to_owned()
 }
 
-fn collect_files_with_suffix(
+pub(crate) fn collect_files_with_suffix(
     dir: &Path,
     suffix: &str,
     out: &mut Vec<PathBuf>,

@@ -109,6 +109,9 @@ pub struct NodeTestFile {
     /// `{{http}}` in the file is its base URL (`node_test_http`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub http: Vec<crate::commands::node_test_http::FakeResponse>,
+    /// The base URL of that service, once it runs.
+    #[serde(skip)]
+    pub(crate) fake_base: Option<String>,
 }
 
 /// One case: the input, and what the node must answer.
@@ -333,6 +336,7 @@ pub async fn cmd_test_with(
     if let Some(path) = &extras.junit {
         crate::commands::junit::write(path, &report)?;
     }
+    crate::commands::test_record::write(project_dir, &loaded, &report);
     finish(&report, as_json)
 }
 
@@ -723,7 +727,7 @@ impl TestBench {
         }
         let db_path = std::env::temp_dir().join(format!("{name}.sqlite"));
         let _ = std::fs::remove_file(&db_path);
-        let dsn = format!("sqlite://{}?mode=rwc", db_path.display());
+        let dsn = format!("sqlite://{}?mode=rwc&attach=none", db_path.display());
         Ok((BenchDb::Sqlite(db_path), dsn))
     }
 
@@ -753,7 +757,7 @@ impl TestBench {
             builder,
             Arc::new(test_secrets(file)),
             site.workers,
-            crate::commands::engine_loader::Outbound::Open,
+            crate::commands::contained::outbound(file)?,
         )
         .await
     }

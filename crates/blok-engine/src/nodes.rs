@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::ports::{Clock, ExternalSql, HttpClient, RunJournal, SqlGateway};
-use blok_domain::Workflow;
+use blok_domain::{Problem, Workflow};
 
 use crate::queries::{NamedQuery, check_queries, named_queries};
 use crate::templates::{Template, check_templates, named_templates};
@@ -42,7 +42,7 @@ pub fn check_named_files(
     workflows: &[(String, Workflow)],
     queries: &BTreeMap<String, String>,
     templates: &BTreeMap<String, String>,
-) -> Vec<String> {
+) -> Vec<Problem> {
     parse_named_files(workflows, queries, templates).2
 }
 
@@ -53,7 +53,7 @@ pub(crate) fn parse_named_files(
 ) -> (
     BTreeMap<String, NamedQuery>,
     BTreeMap<String, Template>,
-    Vec<String>,
+    Vec<Problem>,
 ) {
     let (queries, mut problems) = named_queries(queries);
     problems.extend(check_queries(workflows, &queries));

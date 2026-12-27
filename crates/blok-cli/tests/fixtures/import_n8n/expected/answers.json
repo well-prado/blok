@@ -1,0 +1,570 @@
+[
+ {
+  "workflow": "01-new-lead",
+  "body": {
+   "name": "  ana souza ",
+   "email": "Ana@Padaria.com.br",
+   "pages": [
+    1,
+    2,
+    3
+   ],
+   "source": "ad"
+  },
+  "status": 201,
+  "answer": {
+   "created": true,
+   "id": 77,
+   "name": "Ana Souza"
+  },
+  "calls": [
+   {
+    "method": "POST",
+    "path": "/crm/leads",
+    "body": {
+     "name": "Ana Souza",
+     "email": "ana@padaria.com.br",
+     "source": "ad"
+    }
+   }
+  ]
+ },
+ {
+  "workflow": "01-new-lead",
+  "body": {
+   "name": "BOB",
+   "email": "bob@gmail.com",
+   "pages": [
+    1,
+    2,
+    3
+   ]
+  },
+  "status": 200,
+  "answer": "Thank you, BOB!",
+  "calls": []
+ },
+ {
+  "workflow": "01-new-lead",
+  "body": {
+   "name": "joão d'ávila",
+   "email": "j@x.io",
+   "pages": [
+    1,
+    2
+   ]
+  },
+  "status": 201,
+  "answer": {
+   "created": true,
+   "id": 77,
+   "name": "João D'ávila"
+  },
+  "calls": [
+   {
+    "method": "POST",
+    "path": "/crm/leads",
+    "body": {
+     "name": "João D'ávila",
+     "email": "j@x.io",
+     "source": "site"
+    }
+   }
+  ]
+ },
+ {
+  "workflow": "02-order-lines",
+  "body": {
+   "lines": [
+    {
+     "sku": "BR-1",
+     "price": 10.555,
+     "quantity": 3,
+     "stock": 2
+    },
+    {
+     "sku": "US-1",
+     "price": 1,
+     "quantity": 1,
+     "stock": 9
+    },
+    {
+     "sku": "BR-2",
+     "price": 5,
+     "quantity": 2,
+     "stock": 0
+    },
+    {
+     "sku": "BR-3",
+     "price": 2.5,
+     "quantity": 4,
+     "stock": 1
+    }
+   ]
+  },
+  "status": 200,
+  "answer": {
+   "lines": [
+    {
+     "sku": "BR-1",
+     "quantity": 3,
+     "total": 31.66,
+     "label": "3x BR-1"
+    },
+    {
+     "sku": "BR-3",
+     "quantity": 4,
+     "total": 10,
+     "label": "4x BR-3"
+    }
+   ]
+  },
+  "calls": []
+ },
+ {
+  "workflow": "03-support-ticket",
+  "body": {
+   "kind": "BUG",
+   "text": "the site is down"
+  },
+  "status": 200,
+  "answer": {
+   "ticket": 5,
+   "team": "engineering"
+  },
+  "calls": [
+   {
+    "method": "POST",
+    "path": "/tickets",
+    "body": {
+     "team": "engineering",
+     "text": "the site is down"
+    }
+   }
+  ]
+ },
+ {
+  "workflow": "03-support-ticket",
+  "body": {
+   "kind": "billing",
+   "text": "two charges"
+  },
+  "status": 200,
+  "answer": {
+   "ticket": 5,
+   "team": "finance"
+  },
+  "calls": [
+   {
+    "method": "POST",
+    "path": "/tickets",
+    "body": {
+     "team": "finance",
+     "text": "two charges"
+    }
+   }
+  ]
+ },
+ {
+  "workflow": "03-support-ticket",
+  "body": {
+   "kind": "other",
+   "text": "hello"
+  },
+  "status": 200,
+  "answer": {
+   "ticket": 5,
+   "team": "support"
+  },
+  "calls": [
+   {
+    "method": "POST",
+    "path": "/tickets",
+    "body": {
+     "team": "support",
+     "text": "hello"
+    }
+   }
+  ]
+ },
+ {
+  "workflow": "04-customers-and-orders",
+  "body": {
+   "country": "BR"
+  },
+  "status": 200,
+  "answer": [
+   {
+    "id": 4,
+    "name": "Duda"
+   },
+   {
+    "id": 3,
+    "name": "Caio",
+    "customerId": 3,
+    "total": 99.5
+   },
+   {
+    "id": 2,
+    "name": "Bia",
+    "customerId": 2,
+    "total": 40
+   }
+  ],
+  "calls": [
+   {
+    "method": "GET",
+    "path": "/customers?country=BR",
+    "body": null
+   },
+   {
+    "method": "GET",
+    "path": "/orders",
+    "body": null
+   }
+  ]
+ },
+ {
+  "workflow": "05-batches",
+  "body": {
+   "people": [
+    {
+     "name": "Ana",
+     "phone": "1"
+    },
+    {
+     "name": "Bia",
+     "phone": "2"
+    },
+    {
+     "name": "Caio",
+     "phone": "3"
+    },
+    {
+     "name": "Duda",
+     "phone": "4"
+    },
+    {
+     "name": "Edu",
+     "phone": "5"
+    }
+   ]
+  },
+  "status": 200,
+  "answer": {
+   "count_id": 5,
+   "concatenated_to": "1,2,3,4,5"
+  },
+  "calls": [
+   {
+    "method": "POST",
+    "path": "/messages",
+    "body": {
+     "to": "1",
+     "text": "Hi Ana, batch 0"
+    }
+   },
+   {
+    "method": "POST",
+    "path": "/messages",
+    "body": {
+     "to": "2",
+     "text": "Hi Bia, batch 0"
+    }
+   },
+   {
+    "method": "POST",
+    "path": "/messages",
+    "body": {
+     "to": "3",
+     "text": "Hi Caio, batch 1"
+    }
+   },
+   {
+    "method": "POST",
+    "path": "/messages",
+    "body": {
+     "to": "4",
+     "text": "Hi Duda, batch 1"
+    }
+   },
+   {
+    "method": "POST",
+    "path": "/messages",
+    "body": {
+     "to": "5",
+     "text": "Hi Edu, batch 2"
+    }
+   }
+  ]
+ },
+ {
+  "workflow": "06-report",
+  "body": {
+   "rate": 8,
+   "stores": [
+    {
+     "name": "Centro",
+     "sales": [
+      50,
+      150,
+      200
+     ]
+    },
+    {
+     "name": "Praia",
+     "sales": [
+      90
+     ]
+    }
+   ]
+  },
+  "status": 200,
+  "answer": {
+   "store": [
+    "Centro",
+    "Praia"
+   ],
+   "amounts": [
+    400,
+    90
+   ],
+   "max_tax": [
+    16,
+    7.2
+   ]
+  },
+  "calls": []
+ },
+ {
+  "workflow": "07-when-it-fails",
+  "body": {
+   "card": "good"
+  },
+  "status": 200,
+  "answer": {
+   "paid": true,
+   "charge": "ch_1"
+  },
+  "calls": [
+   {
+    "method": "POST",
+    "path": "/charges/good",
+    "body": null
+   }
+  ]
+ },
+ {
+  "workflow": "07-when-it-fails",
+  "body": {
+   "card": "bad"
+  },
+  "status": 200,
+  "answer": {
+   "paid": false,
+   "status": 404,
+   "why": "no funds"
+  },
+  "calls": [
+   {
+    "method": "POST",
+    "path": "/charges/bad",
+    "body": null
+   },
+   {
+    "method": "GET",
+    "path": "/reasons/404",
+    "body": null
+   }
+  ]
+ },
+ {
+  "workflow": "08-dates-and-texts",
+  "body": {
+   "date": "2026-12-26T10:00:00.000-03:00",
+   "end": "2027-01-02T10:00:00.000-03:00",
+   "title": "Big News Today",
+   "tags": [
+    "a",
+    "b",
+    "a",
+    ""
+   ],
+   "numbers": [
+    1,
+    5,
+    3
+   ],
+   "deep": {
+    "x": [
+     1
+    ]
+   },
+   "none": ""
+  },
+  "status": 200,
+  "answer": {
+   "due": "29/12/2026",
+   "week": 52,
+   "days": 7,
+   "future": true,
+   "slug": "big_news_today",
+   "short": "Big News T…",
+   "hash": "9cdd7f68316163e9c03d3a533624acdfd7fa00b322c1d3c83868a133968baa7d",
+   "tags": [
+    "a",
+    "b"
+   ],
+   "sum": 9,
+   "first": "a",
+   "missing": "[]",
+   "mix": "Total: 5 / a,b,a, / [object Object]",
+   "nested": {
+    "value": "many"
+   },
+   "empty": "nobody"
+  },
+  "calls": []
+ },
+ {
+  "workflow": "09-invoice",
+  "body": {
+   "number": "A-1",
+   "discount": 5,
+   "lines": [
+    {
+     "price": 10,
+     "quantity": 2
+    },
+    {
+     "price": 3,
+     "quantity": 5
+    }
+   ]
+  },
+  "status": 200,
+  "answer": {
+   "number": "A-1",
+   "total": 30
+  },
+  "calls": []
+ },
+ {
+  "workflow": "10-feed-to-telegram",
+  "body": {
+   "chat": "42"
+  },
+  "status": 200,
+  "answer": {
+   "message": [
+    1,
+    2
+   ],
+   "post": [
+    "https://b.co/1",
+    "https://b.co/2"
+   ]
+  },
+  "calls": [
+   {
+    "method": "GET",
+    "path": "/posts",
+    "body": null
+   },
+   {
+    "method": "POST",
+    "path": "/bot/sendMessage",
+    "body": {
+     "chat_id": "42",
+     "text": "<b>One</b>\nhttps://b.co/1",
+     "parse_mode": "HTML"
+    }
+   },
+   {
+    "method": "POST",
+    "path": "/bot/sendMessage",
+    "body": {
+     "chat_id": "42",
+     "text": "<b>Two</b>\nhttps://b.co/2",
+     "parse_mode": "HTML"
+    }
+   }
+  ]
+ },
+ {
+  "workflow": "11-file-round-trip",
+  "body": {
+   "rows": [
+    {
+     "id": 1,
+     "name": "Café \"São\", 500g",
+     "stock": 12
+    },
+    {
+     "id": 2,
+     "name": "Tea",
+     "stock": 0
+    }
+   ]
+  },
+  "status": 200,
+  "answer": {
+   "data": [
+    {
+     "name": "Café \"São\", 500g",
+     "stock": "12",
+     "hash": "6b51d431df5d7f141cbececcf79edf3dd861c3b4069f0b11661a3eefacbba918"
+    },
+    {
+     "name": "Tea",
+     "stock": "0",
+     "hash": "5feceb66ffc86f38d952786c6d696c79c2dbc239dd4e91b46729d73a27fb57e9"
+    }
+   ]
+  },
+  "calls": []
+ },
+ {
+  "workflow": "12-triage-with-ai",
+  "body": {
+   "text": "nothing works"
+  },
+  "status": 200,
+  "answer": {
+   "call": true,
+   "summary": "All is down"
+  },
+  "calls": []
+ },
+ {
+  "workflow": "12-triage-with-ai",
+  "body": {
+   "text": "thanks"
+  },
+  "status": 200,
+  "answer": {
+   "call": false,
+   "summary": "A thank you"
+  },
+  "calls": []
+ },
+ {
+  "workflow": "13-morning-digest",
+  "calls": [
+   {
+    "method": "GET",
+    "path": "/customers",
+    "body": null
+   },
+   {
+    "method": "POST",
+    "path": "/messages",
+    "body": {
+     "to": "team",
+     "text": "Good morning: Ana, Bia",
+     "at": "string"
+    }
+   }
+  ]
+ }
+]

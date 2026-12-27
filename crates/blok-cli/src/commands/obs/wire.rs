@@ -2,13 +2,13 @@
 //! the sinks, decorators, scrape-time collectors and routes `blokctl serve` and `dev` mount.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use blok_alerting::AlertStore;
 use blok_domain::{BlokError, NodeContract};
-use blok_engine::{Logger, SpanSink, SqlGateway, TraceStore};
+use blok_engine::{Logger, SpanSink, SqlGateway, TraceStore, rest};
 use blok_server::metrics::{Collector, Family};
 use blok_server::otlp::{OtlpStats, TraceSampling};
 use blok_server::studio_api::observability::{Backends, LogsBackend, MetricsBackend};
@@ -16,7 +16,7 @@ use blok_server::{
     JsonLogger, MeteredSqlGateway, OtlpTraceStore, PrometheusMetricsRegistry, Readiness,
     ReadyCheck, around, observe_request, with_ready,
 };
-use blok_store_sql::SqlStore;
+use blok_store_sql::{RunGauge, SqlStore};
 use blok_triggers::polyglot::PolyglotWorkers;
 use blok_triggers::{LocalWorkerPool, WorkerLaunch, set_worker_output_sink};
 
@@ -211,7 +211,13 @@ impl Observability {
         let ping = Arc::clone(store);
         let check: ReadyCheck = Arc::new(move || {
             let store = Arc::clone(&ping);
-            Box::pin(async move { store.ping().await.map_err(|e| e.message) })
+            Box::pin(async move {
+                // Asking would wake a database that sleeps, for as long as somebody probes.
+                if rest().is_resting() {
+                    return Ok(());
+                }
+                rest().looking(store.ping()).await.map_err(|e| e.message)
+            })
         });
         self.readiness.set("database", check);
         self.collect(store_collector(Arc::clone(store), self.service.clone()));
@@ -373,14 +379,15 @@ fn otlp_collector(stats: Arc<OtlpStats>, service: String) -> Collector {
 }
 
 fn store_collector(store: Arc<SqlStore>, service: String) -> Collector {
+    let last: Arc<Mutex<Option<Vec<RunGauge>>>> = Arc::default();
     Arc::new(move || {
-        let (store, service) = (Arc::clone(&store), service.clone());
+        let (store, service, last) = (Arc::clone(&store), service.clone(), Arc::clone(&last));
         Box::pin(async move {
             let mut out = String::new();
             write_trace_writer(&mut out, &service, &store);
             write_pool(&mut out, &service, &store);
             let now = now_ms();
-            let gauges = store.run_gauges(now).await;
+            let gauges = run_gauges(&store, &last, now).await;
             Family::new(
                 &mut out,
                 &service,
@@ -410,6 +417,21 @@ fn store_collector(store: Arc<SqlStore>, service: String) -> Collector {
             out
         })
     })
+}
+
+/// The unfinished runs, which stay as last read while the process leaves its database alone.
+async fn run_gauges(
+    store: &SqlStore,
+    last: &Mutex<Option<Vec<RunGauge>>>,
+    now: u64,
+) -> Result<Vec<RunGauge>, BlokError> {
+    let kept = last.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    if let Some(gauges) = kept.filter(|_| rest().is_resting()) {
+        return Ok(gauges);
+    }
+    let gauges = rest().looking(store.run_gauges(now)).await?;
+    *last.lock().unwrap_or_else(PoisonError::into_inner) = Some(gauges.clone());
+    Ok(gauges)
 }
 
 #[allow(clippy::cast_precision_loss)]

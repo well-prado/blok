@@ -73,6 +73,10 @@ The project's manifest at its root: its name, the BLOK release it is on, its run
 | `defaults.errorBody[].contentType` | string |  | The error's content type instead of application/json (application/problem+json). |
 | `defaults.errorBody[].headers` | map of string |  | Header name to a template as body has ({ "x-should-retry": "false" }); one that renders to nothing sends no header. They go on every error. |
 | `defaults.errorBody[].prefix` | string | yes | The start of the routes' paths (/api/). Pattern: `^/`. |
+| `defaults.form` | object |  | The look of every page an http trigger's form serves; the form's own wins. |
+| `defaults.form.color` | string |  | The app's color (#0a7d4f), for the button and the focus ring. Pattern: `^#[0-9A-Fa-f]{6}$`. |
+| `defaults.form.lang` | `"en"` \| `"pt-BR"` |  | The language of the page's own texts (en when absent). |
+| `defaults.form.logo` | string |  | A picture above the title: a path of the app (/logo.svg) or an https:// address. |
 | `defaults.httpErrors` | map of integer |  | An error code to the http status it answers with, unless the workflow's trigger.http.errors maps it. |
 | `defaults.response` | object |  | What every http route answers with. |
 | `defaults.response.headers` | map of string |  | Header name to a ${} template. |

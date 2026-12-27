@@ -42,9 +42,40 @@ pub(super) fn of(workflows: &[(String, Workflow)]) -> Vec<Link> {
             links: &mut all,
         };
         from.trigger(workflow);
-        from.entries(&workflow.steps, "/steps");
+        each_step(&workflow.steps, "/steps", &mut |step, at| {
+            from.step(step, at);
+        });
     }
     all
+}
+
+/// Every step in `entries`, wherever it is, with its JSON pointer; `at` is theirs.
+pub(super) fn each_step<'a>(entries: &'a [Entry], at: &str, see: &mut dyn FnMut(&'a Step, &str)) {
+    for (idx, entry) in entries.iter().enumerate() {
+        let at = format!("{at}/{idx}");
+        match entry {
+            Entry::Step(step) => {
+                see(step, &at);
+                for (key, entries) in [("onError", &step.on_error), ("undo", &step.undo)] {
+                    if let Some(entries) = entries {
+                        each_step(entries, &format!("{at}/{key}"), see);
+                    }
+                }
+            }
+            Entry::Conditions { conditions } => {
+                for (idx, branch) in conditions.iter().enumerate() {
+                    let (steps, key) = match branch {
+                        Branch::If { steps, .. } => (steps, "steps"),
+                        Branch::Else { steps } => (steps, "else"),
+                    };
+                    each_step(steps, &format!("{at}/conditions/{idx}/{key}"), see);
+                }
+            }
+            Entry::Parallel { parallel } => each_step(parallel, &format!("{at}/parallel"), see),
+            Entry::Transaction(tx) => each_step(&tx.steps, &format!("{at}/steps"), see),
+            Entry::Wait(_) | Entry::Fail(_) => {}
+        }
+    }
 }
 
 struct From<'a> {
@@ -66,27 +97,6 @@ impl From<'_> {
         for (kind, run) in handed {
             if let Some(run) = run {
                 self.workflow(kind, None, run);
-            }
-        }
-    }
-
-    fn entries(&mut self, entries: &[Entry], at: &str) {
-        for (idx, entry) in entries.iter().enumerate() {
-            let at = format!("{at}/{idx}");
-            match entry {
-                Entry::Step(step) => self.step(step, &at),
-                Entry::Conditions { conditions } => {
-                    for (idx, branch) in conditions.iter().enumerate() {
-                        let (steps, key) = match branch {
-                            Branch::If { steps, .. } => (steps, "steps"),
-                            Branch::Else { steps } => (steps, "else"),
-                        };
-                        self.entries(steps, &format!("{at}/conditions/{idx}/{key}"));
-                    }
-                }
-                Entry::Parallel { parallel } => self.entries(parallel, &format!("{at}/parallel")),
-                Entry::Transaction(tx) => self.entries(&tx.steps, &format!("{at}/steps")),
-                Entry::Wait(_) | Entry::Fail(_) => {}
             }
         }
     }
@@ -123,11 +133,6 @@ impl From<'_> {
                 self.workflow("call", Some(at), node);
             }
             _ => {}
-        }
-        for (key, entries) in [("onError", &step.on_error), ("undo", &step.undo)] {
-            if let Some(entries) = entries {
-                self.entries(entries, &format!("{at}/{key}"));
-            }
         }
     }
 

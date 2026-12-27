@@ -725,6 +725,7 @@ async fn production_s10_env_secrets_and_background_queue_workers_work_end_to_end
         })],
         result: None,
         response: None,
+        tags: std::collections::BTreeMap::new(),
         timeout: None,
     };
     let mem = Arc::new(MemoryStore::new());
@@ -779,6 +780,7 @@ async fn production_s10_env_secrets_and_background_queue_workers_work_end_to_end
             lease_until_ms: Some(2),
             next_at_ms: Some(2),
         },
+        facts: blok_engine::RunFacts::default(),
     })
     .await
     .unwrap();

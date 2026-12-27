@@ -196,6 +196,11 @@ pub struct CallOptions {
     /// Set on a claimed `unwinding` run (CLOUD-35): the error that started its unwinding, which
     /// every step with effects it has not finished fails with, so the run only resumes its undos.
     pub unwinding: Option<String>,
+    /// What starts the run, as its history shows it: `http`, `cron`, `queue` (see `RunFacts`).
+    pub started_by: Option<&'static str>,
+    /// Who started the run and what it is about: a resumed run brings its own, and the engine
+    /// reads a new one's from its workflow's `tags`.
+    pub facts: Option<Arc<crate::run_search::RunFacts>>,
     /// Raised by the run's watchdog once the run was asked to stop (BLOK-416): the next step fails
     /// with `run_cancelled` before it starts. Undo steps do not carry it.
     pub cancel_seen: Option<Arc<std::sync::atomic::AtomicBool>>,

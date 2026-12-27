@@ -514,7 +514,7 @@ fn contains_word(hay: &str, needle: &str) -> bool {
 }
 
 /// The handler files next to a contract: `<stem>.<ext>` first, else any source in the folder.
-fn handler_files(contract_path: &Path) -> Vec<PathBuf> {
+pub(crate) fn handler_files(contract_path: &Path) -> Vec<PathBuf> {
     let Some(dir) = contract_path.parent() else {
         return Vec::new();
     };

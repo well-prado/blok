@@ -1,0 +1,14 @@
+# Workflows for `import_n8n_e2e`
+
+Thirteen workflows in n8n's export format, written for this test: none comes from n8n's
+repository, from its template library or from anybody's account, and no code of n8n is here. The
+names, texts, addresses and credentials in them are made up.
+
+`expected/answers.json` holds what a real n8n (3.7.6, its public Docker image used as a black box)
+answered to the same requests, and the calls it made to the same fake services: status, body, and
+each call's method, address and body. Two things were taken out, because they do not change what a
+person gets: Telegram's `disable_web_page_preview`, and `+` for a space in an address, written
+`%20`.
+
+The first eleven but `08` and `10`, and `13`, need nothing from outside. `08` needs Luxon, `10` and
+`12` the Nodes of the catalog: set `BLOK_TEST_CATALOG` to a checkout of it to run all of them.

@@ -88,6 +88,7 @@ async fn main() {
         version: Some("1.0.0".to_owned()),
         trigger: Some(Trigger {
             http: Some(HttpTrigger {
+                form: None,
                 aliases: vec![],
                 lines: None,
                 frames: None,
@@ -159,6 +160,7 @@ async fn main() {
         ],
         result: None,
         response: None,
+        tags: std::collections::BTreeMap::new(),
         timeout: None,
     };
 

@@ -287,6 +287,7 @@ impl<'a> Once<'a> {
             auth: self.principal.cloned(),
             run_id: Some(record.run_id.clone()),
             run_key: Some(self.run_key.clone()),
+            started_by: Some("http"),
             ..CallOptions::default()
         };
         let input = crate::handler::payload(self.binding, self.request, self.options);

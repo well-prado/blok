@@ -47,6 +47,7 @@ fn ping_workflow() -> Workflow {
         version: Some("1.0.0".to_owned()),
         trigger: Some(Trigger {
             http: Some(HttpTrigger {
+                form: None,
                 aliases: vec![],
                 lines: None,
                 frames: None,
@@ -92,6 +93,7 @@ fn ping_workflow() -> Workflow {
         })],
         result: None,
         response: None,
+        tags: std::collections::BTreeMap::new(),
         timeout: None,
     }
 }
@@ -147,6 +149,7 @@ async fn blok_server_enforces_runtime_readiness_and_serves_http_health_and_studi
             started_at_ms: 5_000,
             trace_id: None,
             parent_span_id: None,
+            facts: blok_engine::RunFacts::default(),
         })
         .await
         .unwrap();

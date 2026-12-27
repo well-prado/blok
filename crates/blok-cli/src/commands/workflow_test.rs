@@ -13,7 +13,7 @@ use axum::body::Body;
 use axum::http::Request;
 use base64::Engine as _;
 use blok_domain::{BlokError, HttpFrames};
-use blok_engine::{EngineBuilder, RunJournal};
+use blok_engine::{CallOptions, EngineBuilder, KeepValues, RunJournal, TraceStore};
 use blok_http::{join_frames, split_frames};
 use blok_server::{BlokServerBuilder, ServerConfig};
 use blok_store_memory::MemoryStore;
@@ -48,6 +48,9 @@ pub struct WorkflowTestFile {
     /// `{{http}}` in the file is its base URL (`node_test_http`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub http: Vec<crate::commands::node_test_http::FakeResponse>,
+    /// The base URL of that service, once it runs.
+    #[serde(skip)]
+    pub(crate) fake_base: Option<String>,
     #[serde(default)]
     pub cases: Vec<WorkflowTestCase>,
 }
@@ -156,6 +159,7 @@ pub(crate) async fn run_workflow_test(
     let bench_file = NodeTestFile {
         connections: file.connections.clone(),
         setup: file.setup.clone(),
+        fake_base: file.fake_base.clone(),
         ..NodeTestFile::default()
     };
     // Runs are journaled in the app's database, as `serve` keeps them: a step that fails rolls
@@ -165,7 +169,9 @@ pub(crate) async fn run_workflow_test(
     };
     let cases = match TestBench::start_with(site, &bench_file, true, &journaled).await {
         Ok(bench) => {
-            let cases = match http_bench(site.dir, &bench, &id) {
+            let ready = route_of(&bench, &id)
+                .and_then(|route| Ok((app_router(site.dir, &bench, false)?, route)));
+            let cases = match ready {
                 Ok((router, route)) => run_cases(&bench, &router, &route, file).await,
                 Err(err) => vec![failed(started, &err)],
             };
@@ -222,14 +228,8 @@ struct Route {
     frames: Option<HttpFrames>,
 }
 
-/// The app's router around the bench's engine (dev tokens, no Studio), and the route of the
-/// workflow under test.
-fn http_bench(
-    project_dir: &Path,
-    bench: &TestBench,
-    workflow_id: &str,
-) -> Result<(Router, Route), BlokError> {
-    let route = bench
+fn route_of(bench: &TestBench, workflow_id: &str) -> Result<Route, BlokError> {
+    bench
         .workflows
         .iter()
         .find(|(id, _)| id == workflow_id)
@@ -244,11 +244,26 @@ fn http_bench(
                 format!("{workflow_id} is not a workflow with an http trigger"),
                 "cli.test",
             )
-        })?;
+        })
+}
+
+/// The app's router around the bench's engine, with dev tokens; `studio` also serves the runs the
+/// bench's database keeps.
+fn app_router(project_dir: &Path, bench: &TestBench, studio: bool) -> Result<Router, BlokError> {
     let (engine, database) = bench.parts();
     let memory = Arc::new(MemoryStore::new());
+    let journal: Arc<dyn RunJournal> = if studio {
+        Arc::clone(&database) as _
+    } else {
+        Arc::clone(&memory) as _
+    };
+    let traces: Arc<dyn TraceStore> = if studio {
+        Arc::clone(&database) as _
+    } else {
+        memory
+    };
     let config = ServerConfig {
-        enable_studio: false,
+        enable_studio: studio,
         enable_realtime: false,
         enforce_runtime_readiness: false,
         plain_http_cookies: true,
@@ -257,15 +272,139 @@ fn http_bench(
     let builder = BlokServerBuilder::new(engine, bench.workflows.clone(), bench.shapes.clone())
         .config(config)
         .authenticator(Arc::new(DevBearerAuthenticator::new()))
-        .journal(Arc::clone(&memory) as Arc<dyn blok_engine::RunJournal>)
-        .trace_store(memory as Arc<dyn blok_engine::TraceStore>)
+        .journal(journal)
+        .trace_store(traces)
         .http_idempotency(database as Arc<dyn blok_http::IdempotencyKeys>);
     let builder = with_inertia(builder, project_dir, &bench.workflows, None)?;
     let builder = with_limits(builder, &BlokProjectConfig::load(project_dir)?)?;
     let server = builder.build()?;
     // A live route answers with what is there now: nothing speaks on its channels during a case.
     server.realtime_hub().close();
-    Ok((server.into_router(), route))
+    Ok(server.into_router())
+}
+
+/// What the app answered to a request.
+struct Answered {
+    status: u16,
+    headers: Vec<(String, String)>,
+    bytes: Vec<u8>,
+}
+
+async fn send(router: &Router, request: Request<Body>) -> Result<Answered, String> {
+    let answer = router
+        .clone()
+        .oneshot(request)
+        .await
+        .map_err(|e| format!("the router failed: {e}"))?;
+    let status = answer.status().as_u16();
+    let headers = answer
+        .headers()
+        .iter()
+        .map(|(k, v)| (k.as_str().to_owned(), v.to_str().unwrap_or("").to_owned()))
+        .collect();
+    let bytes = axum::body::to_bytes(answer.into_body(), 16 * 1024 * 1024)
+        .await
+        .map_err(|e| format!("reading the answer failed: {e}"))?
+        .to_vec();
+    Ok(Answered {
+        status,
+        headers,
+        bytes,
+    })
+}
+
+/// Runs a workflow once on a fresh bench (`blokctl mcp`'s `run_workflow`) and says what came of it:
+/// the answer of its route, or its output when it has none, and the run with every step.
+pub(crate) async fn answer_once(
+    site: &BenchSite<'_>,
+    workflow_id: &str,
+    file: &WorkflowTestFile,
+    request: &TestRequest,
+) -> Result<Value, BlokError> {
+    let bench_file = NodeTestFile {
+        connections: file.connections.clone(),
+        setup: file.setup.clone(),
+        fake_base: file.fake_base.clone(),
+        ..NodeTestFile::default()
+    };
+    let watched = |builder: EngineBuilder, database: &Arc<SqlStore>| {
+        builder
+            .journal(Arc::clone(database) as Arc<dyn RunJournal>)
+            .trace_store(Arc::clone(database) as Arc<dyn TraceStore>)
+            .keep_values(KeepValues::All)
+    };
+    let bench = TestBench::start_with(site, &bench_file, true, &watched).await?;
+    let answered = answer_on(site.dir, &bench, workflow_id, request).await;
+    bench.close().await;
+    answered
+}
+
+async fn answer_on(
+    project_dir: &Path,
+    bench: &TestBench,
+    workflow_id: &str,
+    request: &TestRequest,
+) -> Result<Value, BlokError> {
+    let refuse = |why: String| BlokError::invalid_input(why, "cli.test");
+    let found = bench.workflows.iter().find(|(id, _)| id == workflow_id);
+    let Some((_, workflow)) = found else {
+        let have: Vec<&str> = bench.workflows.iter().map(|(id, _)| id.as_str()).collect();
+        let have = have.join(", ");
+        return Err(refuse(format!(
+            "There is no workflow {workflow_id}; there are: {have}"
+        )));
+    };
+    let router = app_router(project_dir, bench, true)?;
+    let has_route = workflow.trigger.as_ref().is_some_and(|t| t.http.is_some());
+    let mut said = if has_route {
+        let route = route_of(bench, workflow_id)?;
+        let asked = build_request(&route, request).map_err(refuse)?;
+        let answer = send(&router, asked).await.map_err(refuse)?;
+        let kind = answer
+            .headers
+            .iter()
+            .find(|(name, _)| name == "content-type");
+        let text = String::from_utf8_lossy(&answer.bytes);
+        let body = answer_body(kind.map_or("", |(_, kind)| kind), &text);
+        let headers: serde_json::Map<String, Value> = answer
+            .headers
+            .iter()
+            .map(|(name, value)| (name.clone(), json!(value)))
+            .collect();
+        json!({ "status": answer.status, "headers": headers, "body": body })
+    } else {
+        let input =
+            json!({ "body": request.body, "query": request.query, "params": {}, "headers": {} });
+        match bench.call(workflow_id, input, CallOptions::default()).await {
+            Ok(output) => json!({ "output": output }),
+            Err(err) => json!({ "error": { "code": err.code, "message": err.message } }),
+        }
+    };
+    said["run"] = kept_run(&router, workflow_id).await;
+    Ok(said)
+}
+
+/// The run the request made, once its trace is written; null when none started (a refused request).
+async fn kept_run(router: &Router, workflow_id: &str) -> Value {
+    let read = |path: String| async move {
+        let request = Request::builder().uri(path).header("host", "127.0.0.1");
+        let answer = send(router, request.body(Body::empty()).ok()?).await.ok()?;
+        serde_json::from_slice::<Value>(&answer.bytes).ok()
+    };
+    for _ in 0..20 {
+        let list = read("/__blok/api/runs?limit=100".to_owned()).await;
+        let runs = list.as_ref().and_then(|l| l["runs"].as_array());
+        let own = runs.and_then(|runs| runs.iter().find(|r| r["workflowId"] == workflow_id));
+        if let Some(id) = own.and_then(|run| run["runId"].as_str())
+            && let Some(mut run) = read(format!("/__blok/api/v1/runs/{id}")).await
+        {
+            // The caller has the file.
+            run.as_object_mut().and_then(|r| r.remove("workflow"));
+            return run;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    Value::Null
 }
 
 async fn run_case(
@@ -279,20 +418,11 @@ async fn run_case(
         .await
         .map_err(|e| format!("setup failed: [{}] {}", e.code, e.message))?;
     let request = build_request(route, &case.request)?;
-    let answer = router
-        .clone()
-        .oneshot(request)
-        .await
-        .map_err(|e| format!("the router failed: {e}"))?;
-    let status = answer.status().as_u16();
-    let headers: Vec<(String, String)> = answer
-        .headers()
-        .iter()
-        .map(|(k, v)| (k.as_str().to_owned(), v.to_str().unwrap_or("").to_owned()))
-        .collect();
-    let bytes = axum::body::to_bytes(answer.into_body(), 16 * 1024 * 1024)
-        .await
-        .map_err(|e| format!("reading the answer failed: {e}"))?;
+    let Answered {
+        status,
+        headers,
+        bytes,
+    } = send(router, request).await?;
     let text = String::from_utf8_lossy(&bytes).into_owned();
     let kind = headers.iter().find(|(name, _)| name == "content-type");
     let sent = route

@@ -29,6 +29,8 @@ fn spawn(dsn: String) -> tokio::task::JoinHandle<()> {
                 Ok(mut inbox) => {
                     blok_engine::wakeups().wake("");
                     while let Some(topic) = inbox.recv().await {
+                        // What was announced may fall due later than now.
+                        blok_engine::rest().wake();
                         blok_engine::wakeups().wake(&topic);
                     }
                     return;

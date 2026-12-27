@@ -21,9 +21,13 @@ mod plan;
 pub mod ports;
 pub mod queries;
 pub mod redact;
+mod request_parts;
 mod response;
+pub mod rest;
 mod revocation;
+pub mod run_search;
 mod run_trace;
+pub use run_trace::fresh_id;
 pub mod runtime;
 mod sealed;
 mod stdlib;
@@ -87,7 +91,12 @@ pub use redact::{
     DEFAULT_REDACT_KEYS, REDACTED, Redactor, input_lost_secrets, is_sensitive_header,
     redact_run_input,
 };
+pub use rest::{Rest, rest};
 pub use revocation::{REVOKED_CHANNEL, revoked_id_key, revoked_token_key};
+pub use run_search::{
+    BATCH_TAG, DeletedRuns, KeptWhy, OpenSteps, PATH_MAX, PathStep, RunCursor, RunFacts, RunPage,
+    RunRow, RunSearch, RunState, TAG_VALUE_MAX, hidden_tag, kept_because, path_of, tag_value,
+};
 pub use runtime::{FakeBinaryProbe, HostBinaryProbe, RuntimeManager, RuntimePlugin};
 pub use telling::{LogLevel, Measure, MeasureKind, NodeLine, NodeOrigin};
 pub use trace_context::TraceContext;

@@ -34,6 +34,12 @@ pub struct NodeContract {
     pub id: String,
     #[serde(default)]
     pub kind: UnitKind,
+    /// What people call it, in Studio (`Charge a card`); from its id when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The name of its icon in Studio: a service (`stripe`) or a thing (`mail`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
     pub input: JsonSchema,
@@ -226,6 +232,8 @@ impl NodeContract {
         Self {
             id: id.into(),
             kind: UnitKind::Node,
+            title: None,
+            icon: None,
             description: String::new(),
             input,
             output,

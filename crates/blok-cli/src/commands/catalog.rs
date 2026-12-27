@@ -213,6 +213,8 @@ fn clone(url: &str, tag: Option<&str>) -> Result<PathBuf, BlokError> {
     if let Some(tag) = tag {
         git.args(["--branch", tag]);
     }
+    // `blokctl mcp` speaks its protocol on this process's own stdin.
+    git.stdin(std::process::Stdio::null());
     let cloned = git.arg(url).arg(&dest).status().is_ok_and(|s| s.success());
     if !cloned {
         let at = tag.map(|t| format!(" at tag {t}")).unwrap_or_default();

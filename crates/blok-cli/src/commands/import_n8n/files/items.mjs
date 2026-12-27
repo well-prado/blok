@@ -1,0 +1,915 @@
+// What a workflow imported from n8n needs to go on working with lists of items: each step gets the
+// items of the one before it and gives its own, `{ json, binary?, from }`. `from` says which item of
+// each earlier step it came from, which is what `$('Step').item` follows.
+// Written by `blokctl import n8n`; it is yours to change.
+import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash } from "node:crypto";
+import { STATUS_CODES } from "node:http";
+
+const fail = (code, message) => Object.assign(new Error(message), { code });
+/** The same error under a code the step's contract declares. */
+const known = (error, code) =>
+  ["expression_failed", "not_translated", "code_failed", "stopped", "call_failed"].includes(error?.code) ? error : fail(code, error?.message ?? String(error));
+/** Stops where a part of the original still has to be written; take `pending` out once it is. */
+const ready = (options) => {
+  if (options.pending) throw fail("not_translated", `"${options.name}" is not ready: ${options.pending}`);
+};
+const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const isEmpty = (v) =>
+  v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0) ||
+  (isObject(v) && !isDate(v) && Object.keys(v).length === 0);
+
+/** Set by dates.mjs, which only the steps that read a date import. */
+export const dates = { DateTime: null };
+/** The workflow's time zone, for a date whose text names none. */
+export const zones = new AsyncLocalStorage();
+const isDate = (v) => v instanceof Date || Boolean(dates.DateTime?.isDateTime(v));
+
+// ---------------------------------------------------------------- items
+
+/** One input's items: its value is the list of lists that arrive there. */
+const flat = (lists) => (lists ?? []).flatMap((list) => list ?? []);
+
+/** An item as an expression sees it; `from` stays out of what `JSON.stringify` and `...` copy. */
+const open = (item) => {
+  const json = item.order ? Object.fromEntries(item.order.map((k) => [k, item.json[k]])) : (item.json ?? {});
+  const seen = { json, ...(item.binary ? { binary: item.binary } : {}) };
+  return Object.defineProperty(seen, "from", { value: item.from ?? {}, enumerable: false });
+};
+
+/** Gives each item its place in the step `name`, so that a later step can find it again. */
+const stamp = (name, list, output = 0) =>
+  list.map((item, at) => ({
+    json: plain(item.json ?? {}),
+    ...(item.binary ? { binary: item.binary } : {}),
+    ...inPlace(item.json ?? {}),
+    from: { ...item.from, [name]: output ? [output, at] : at },
+  }));
+
+/** The fields' order, when it says something: a run keeps its data with the names sorted. */
+const inPlace = (json) => {
+  const keys = Object.keys(json);
+  return keys.every((k, at) => at === 0 || keys[at - 1] <= k) ? {} : { order: keys };
+};
+
+/** Dates leave a step as the text JSON gives them. */
+const plain = (value) => (value === undefined ? null : JSON.parse(JSON.stringify(value)));
+
+/** The outputs of an earlier step, read by `$('Step')`. */
+function step(name, outputs, run) {
+  if (!outputs) {
+    const never = () => {
+      throw fail("expression_failed", `The step "${name}" did not run before "${run.options.name}".`);
+    };
+    return { isExecuted: false, all: never, first: never, last: never, itemMatching: never, get item() { return never(); }, params: {}, context: {} };
+  }
+  const lists = outputs.map((sources) => flat([sources].flat(1)).map(open));
+  const matching = (at) => {
+    const place = run.list[at]?.from?.[name];
+    if (Array.isArray(place)) return lists[place[0]]?.[place[1]];
+    if (place !== undefined) return lists[0]?.[place];
+    const all = lists.flat();
+    // An item made without saying where it came from: only a step with one item has no doubt.
+    if (all.length === 1 || all.length > 0 && run.list.length === 1) return all[0];
+    if (all.length === run.list.length) return all[at];
+    throw fail("expression_failed", `Item ${at} does not say which item of "${name}" it came from; use .first() or .all().`);
+  };
+  return {
+    isExecuted: lists.some((list) => list.length > 0),
+    all: (output) => (output === undefined ? (lists.find((l) => l.length) ?? []) : (lists[output] ?? [])),
+    first: (output) => (output === undefined ? lists.flat()[0] : lists[output]?.[0]),
+    last: (output) => (output === undefined ? lists.flat().at(-1) : lists[output]?.at(-1)),
+    itemMatching: matching,
+    get item() { return matching(run.at); },
+    params: {},
+    context: {},
+  };
+}
+
+/** The names an expression or a piece of code may read, for the item at `at`. */
+function scope(run, at) {
+  const { options, input, ctx, list } = run;
+  const here = { ...run, at };
+  const named = (name) => step(name, input.nodes?.[name], here);
+  const byName = new Proxy({}, {
+    get: (_, name) => {
+      const found = named(name);
+      const item = () => found.item ?? {};
+      return { ...found, get json() { return item().json; }, get binary() { return item().binary; } };
+    },
+  });
+  const zone = options.zone;
+  return {
+    $json: list[at]?.json ?? {},
+    $binary: list[at]?.binary ?? {},
+    $data: list[at]?.json ?? {},
+    $input: {
+      item: list[at],
+      all: () => list,
+      first: () => list[0],
+      last: () => list.at(-1),
+      params: {},
+      context: {},
+    },
+    $: named,
+    $node: byName,
+    $items: (name) => (name === undefined ? list : named(name).all()),
+    items: list,
+    item: list[at],
+    $itemIndex: at,
+    $position: at,
+    $runIndex: input.run ?? 0,
+    $workflow: { active: true, ...options.workflow },
+    $execution: { id: String(ctx.stepKey ?? "").split(":")[0], mode: "production", customData: { set() {}, setAll() {}, get() {}, getAll: () => ({}) } },
+    $prevNode: { name: options.input ?? "", outputIndex: 0, runIndex: 0 },
+    $env: input.env ?? {},
+    $vars: input.env ?? {},
+    $if: (test, yes, no) => (test ? yes : no),
+    $ifEmpty: (value, other) => (isEmpty(value) ? other : value),
+    $max: (...n) => Math.max(...n),
+    $min: (...n) => Math.min(...n),
+    numberList: (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i),
+    $getWorkflowStaticData: (kind) => (run.state[kind] ??= {}),
+    get $now() { return dates.DateTime.fromMillis(ctx.now ?? Date.now(), { zone }); },
+    get $today() { return dates.DateTime.fromMillis(ctx.now ?? Date.now(), { zone }).startOf("day"); },
+  };
+}
+
+const outputsOf = (options) => options.outputs ?? ["items"];
+const nothing = (options) => Object.fromEntries(outputsOf(options).map((name) => [name, []]));
+
+/**
+ * A step's handler. `work` gets the run and gives the list of items, or a list for each output.
+ * A step no item reaches does nothing, as in n8n.
+ */
+export function items(options, work) {
+  return async (input, ctx) => {
+    const inputs = (input.inputs ?? [input.items]).map((lists) => flat(lists).map(open));
+    const list = options.once ? inputs[0].slice(0, 1) : inputs[0];
+    const run = { options, input, ctx, inputs, list, at: 0, state: {} };
+    if (!inputs.some((one) => one.length > 0)) return { ...nothing(options), ...options.idle };
+    ready(options);
+    const key = `n8n:static:${options.workflow?.id}`;
+    if (options.keepsState) run.state = (await ctx.kv.get(key)) ?? {};
+    const before = JSON.stringify(run.state);
+    let made;
+    try {
+      made = await zones.run(options.zone, () => work(run));
+    } catch (thrown) {
+      const error = known(thrown, options.failure ?? "expression_failed");
+      if (!options.onError) throw error;
+      const failed = list.map((item) => ({ json: { error: error.message }, from: item.from }));
+      made = { [outputsOf(options).includes("error") ? "error" : "items"]: failed };
+    }
+    if (options.keepsState && JSON.stringify(run.state) !== before) await ctx.kv.set(key, run.state);
+    if (Array.isArray(made)) made = { items: made };
+    if (options.always && outputsOf(options).every((name) => !made[name]?.length)) {
+      made = { ...made, [outputsOf(options)[0]]: [{ json: {}, from: list[0]?.from }] };
+    }
+    const outputs = outputsOf(options).map((name, at) => [name, stamp(options.name, made[name] ?? [], at)]);
+    return { ...made, ...Object.fromEntries(outputs) };
+  };
+}
+
+const eachItem = (run, make) => run.list.flatMap((item, at) => make(scope(run, at), item, at));
+
+/** What arrives goes on. With `pending` it stops the run where the original did its work. */
+export const pass = (options) => items(options, (run) => run.list);
+
+// ---------------------------------------------------------------- expressions
+
+/** The value of an expression; reading inside something that is not there gives undefined. */
+export function read(expression) {
+  try {
+    return expression();
+  } catch (error) {
+    if (error instanceof TypeError) return undefined;
+    throw error;
+  }
+}
+
+/** The same, as part of a text: a list or an object reads as JavaScript writes it there. */
+export function text(expression) {
+  const value = typeof expression === "function" ? read(expression) : expression;
+  return value === undefined || value === null ? "" : String(value);
+}
+
+/** A value as a text of its own: a list or an object as JSON. */
+export function written(value) {
+  if (value === undefined || value === null) return "";
+  if (dates.DateTime?.isDateTime(value)) return value.toISO();
+  return typeof value === "object" ? JSON.stringify(value) : String(value);
+}
+
+const words = (s) => s.replace(/[^\p{L}\p{N}\s_-]/gu, "").split(/[\s_-]+/).filter(Boolean);
+const query = (o) => new URLSearchParams(Object.entries(o).map(([k, v]) => [k, String(v)])).toString();
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const unique = (list, keys = []) =>
+  list.filter((v, at) => at === list.findIndex((o) => (keys.length ? keys.every((k) => same(o?.[k], v?.[k])) : same(o, v))));
+const toNumber = (v) => {
+  const n = Number(v);
+  if (Number.isNaN(n)) throw fail("expression_failed", `"${v}" is not a number.`);
+  return n;
+};
+const toDate = (v, format) => {
+  const { DateTime } = dates;
+  if (DateTime.isDateTime(v)) return v;
+  if (typeof v === "number") return format === "s" ? DateTime.fromSeconds(v) : DateTime.fromMillis(v);
+  if (v instanceof Date) return DateTime.fromJSDate(v);
+  const reads = format
+    ? [() => DateTime.fromFormat(v, format)]
+    : ["fromISO", "fromSQL", "fromRFC2822", "fromHTTP"].map((from) => () => DateTime[from](v, { setZone: true }));
+  const found = [...reads, () => DateTime.fromJSDate(new Date(v))].map((one) => one()).find((d) => d.isValid);
+  if (!found) throw fail("expression_failed", `"${v}" is not a date.`);
+  return found;
+};
+/** A whole address or e-mail; a text that only has one inside is neither. */
+const parsedUrl = (s) => (/^https?:\/\/\S+$/i.test(s) && URL.canParse(s) ? new URL(s) : undefined);
+
+const letters = { ß: "ss", ł: "l", Ł: "L", ø: "o", Ø: "O", æ: "ae", Æ: "AE", œ: "oe", Œ: "OE", đ: "d", Đ: "D" };
+const small = new Set("a an and as at because but by en for if in neither nor of on only or over per so some than that the to up upon via vs when with without yet".split(" "));
+/** English titles: small words stay small between others, and so do addresses. */
+const titled = (s) => {
+  const parts = s.split(/(\s+)/);
+  const ends = [parts.findIndex((p) => p.trim()), parts.findLastIndex((p) => p.trim())];
+  return parts.map((part, at) => {
+    if (/[.:@]\S/.test(part) || (small.has(part) && !ends.includes(at))) return part;
+    return part.replace(/(^|-)([^\p{L}]*)(\p{Ll})/gu, (_, a, b, c) => a + b + c.toUpperCase());
+  }).join("");
+};
+
+const any = {
+  isEmpty: (v) => isEmpty(v),
+  isNotEmpty: (v) => !isEmpty(v),
+  toJsonString: (v) => JSON.stringify(v),
+};
+const onText = {
+  base64Encode: (s) => Buffer.from(s).toString("base64"),
+  base64Decode: (s) => Buffer.from(s, "base64").toString(),
+  extractDomain: (s) => parsedUrl(s)?.hostname ?? s.match(/^(?:[^\s@]+@)?((?:[a-z0-9-]+\.)+[a-z]{2,})$/i)?.[1],
+  extractEmail: (s) => s.match(/[^\s@<>"',;:]+@[^\s@<>"',;:]+\.[a-z]{2,}/i)?.[0],
+  extractUrl: (s) => s.match(/https?:\/\/[^\s"'<>)]+/)?.[0],
+  extractUrlPath: (s) => parsedUrl(s)?.pathname,
+  hash: (s, kind = "md5") => createHash(kind.toLowerCase()).update(s).digest("hex"),
+  isDomain: (s) => /^(?:[a-z0-9-]+\.)+[a-z]{2,}$/i.test(s),
+  isEmail: (s) => /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(s),
+  isNumeric: (s) => s.trim() !== "" && !Number.isNaN(Number(s)),
+  isUrl: (s) => /^https?:\/\/\S+$/i.test(s),
+  parseJson: (s) => JSON.parse(s),
+  quote: (s, mark = '"') => `${mark}${s.replaceAll(mark, `\\${mark}`)}${mark}`,
+  removeTags: (s) => s.replace(/<[^>]*>/g, ""),
+  removeMarkdown: (s) =>
+    s.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/^\s{0,3}(?:#{1,6}|>|[-*+])\s+/gm, "").replace(/(\*\*|__|~~|`+|\*|_)(.+?)\1/g, "$2"),
+  replaceSpecialChars: (s) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[ßłŁøØæÆœŒđĐ]/g, (c) => letters[c]),
+  toBoolean: (s) => !["false", "0", "no", "off", ""].includes(s.trim().toLowerCase()),
+  toNumber,
+  toInt: (s) => Number.parseInt(s, 10),
+  toFloat: (s) => Number.parseFloat(s),
+  toSentenceCase: (s) => s.toLowerCase().replace(/(^\s*|[.!?]\s*)(\p{L})/gu, (_, a, b) => a + b.toUpperCase()),
+  toSnakeCase: (s) => words(s).join("_").toLowerCase(),
+  toTitleCase: titled,
+  toDateTime: (s, format) => toDate(s, format),
+  toDate: (s) => new Date(s),
+  urlEncode: (s, whole) => (whole ? encodeURI(s) : encodeURIComponent(s)),
+  urlDecode: (s, whole) => (whole ? decodeURI(s) : decodeURIComponent(s)),
+};
+const onNumber = {
+  abs: Math.abs,
+  ceil: Math.ceil,
+  floor: Math.floor,
+  round: (n, places = 0) => Number(n.toFixed(places)),
+  isEmpty: (n) => n === 0,
+  isNotEmpty: (n) => n !== 0,
+  format: (n, locale = "en-US", how) => n.toLocaleString(locale, how),
+  isEven: (n) => n % 2 === 0,
+  isOdd: (n) => Math.abs(n % 2) === 1,
+  isInteger: Number.isInteger,
+  toBoolean: (n) => n !== 0,
+  toNumber: (n) => n,
+  toInt: Math.round,
+  toFloat: (n) => n,
+  toDateTime: (n, format) => toDate(n, format),
+};
+const onList = {
+  append: (l, ...more) => [...l, ...more],
+  average: (l) => (l.length ? onList.sum(l) / l.length : 0),
+  chunk: (l, size) => Array.from({ length: Math.ceil(l.length / size) }, (_, i) => l.slice(i * size, (i + 1) * size)),
+  compact: (l) => l.filter((v) => !isEmpty(v)),
+  difference: (l, other) => l.filter((v) => !other.some((o) => same(o, v))),
+  first: (l) => l[0],
+  intersection: (l, other) => unique(l.filter((v) => other.some((o) => same(o, v)))),
+  last: (l) => l.at(-1),
+  max: (l) => Math.max(...l.map(toNumber)),
+  min: (l) => Math.min(...l.map(toNumber)),
+  mergeIntoObject: (l) => Object.assign({}, ...l),
+  merge: (l, other) => Object.assign({}, ...(other ?? l).map((o, at) => ({ ...o, ...l[at] }))),
+  pluck: (l, ...keys) => l.map((o) => {
+    const some = keys.map((k) => o?.[k]).filter((v) => v !== undefined);
+    return some.length > 1 ? some : some[0];
+  }),
+  randomItem: (l) => l[Math.floor(Math.random() * l.length)],
+  removeDuplicates: (l, ...keys) => unique(l, keys.flat()),
+  unique: (l, ...keys) => unique(l, keys.flat()),
+  renameKeys: (l, from, to) => l.map((o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k === from ? to : k, v]))),
+  smartJoin: (l, key, value) => Object.fromEntries(l.map((o) => [o[key], o[value]])),
+  sum: (l) => l.reduce((all, n) => all + toNumber(n), 0),
+  union: (l, other) => unique([...l, ...other]),
+};
+const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o && k in o).map((k) => [k, o[k]]));
+const onObject = {
+  compact: (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => !isEmpty(v))),
+  hasField: (o, name) => Object.hasOwn(o, name),
+  keys: Object.keys,
+  values: Object.values,
+  merge: (o, other) => ({ ...other, ...o }),
+  removeField: (o, name) => Object.fromEntries(Object.entries(o).filter(([k]) => k !== name)),
+  removeFieldsContaining: (o, part) => Object.fromEntries(Object.entries(o).filter(([, v]) => !String(v).includes(part))),
+  keepFieldsContaining: (o, part) => Object.fromEntries(Object.entries(o).filter(([, v]) => String(v).includes(part))),
+  urlEncode: (o) => query(o),
+};
+const onDate = {
+  format: (d, how = "yyyy-MM-dd") => d.toFormat(how),
+  plus: (d, n, unit) => d.plus(typeof n === "number" ? { [unit ?? "milliseconds"]: n } : n),
+  minus: (d, n, unit) => d.minus(typeof n === "number" ? { [unit ?? "milliseconds"]: n } : n),
+  beginningOf: (d, unit = "week") => d.startOf(unit),
+  endOfMonth: (d) => d.endOf("month"),
+  isWeekend: (d) => d.weekday > 5,
+  isInLast: (d, n = 0, unit = "minutes") => d <= dates.DateTime.now() && d >= dates.DateTime.now().minus({ [unit]: n }),
+  toDate: (d) => d.toJSDate(),
+  diffTo: (d, other, unit = "days") => difference(d, other, unit),
+  diffToNow: (d, unit = "days") => difference(d, dates.DateTime.now(), unit),
+  extract: (d, part = "week") => (part === "week" ? d.weekNumber : d.get(part)),
+  isBetween: (d, a, b) => d > toDate(a) && d < toDate(b),
+  toDateTime: (d) => d,
+  isEmpty: () => false,
+  isNotEmpty: () => true,
+};
+const difference = (a, b, unit) => {
+  const other = dates.DateTime.isDateTime(b) ? b : toDate(b);
+  const gap = a.diff(other, unit).toObject();
+  return Array.isArray(unit) ? gap : gap[unit.endsWith("s") ? unit : `${unit}s`];
+};
+
+/** A method n8n adds to a value: `$json.name.toTitleCase()`. The value's own method wins. */
+export function ext(value, name, ...args) {
+  const date = dates.DateTime?.isDateTime(value);
+  if (date && onDate[name]) return onDate[name](value, ...args);
+  if (typeof value?.[name] === "function") return value[name](...args);
+  const own = typeof value === "string" ? onText
+    : typeof value === "number" ? onNumber
+    : typeof value === "boolean" ? { isEmpty: (v) => !v, isNotEmpty: (v) => v, toNumber: Number, toInt: Number, toBoolean: (v) => v }
+    : Array.isArray(value) ? onList
+    : value instanceof Date ? { toDateTime: toDate }
+    : isObject(value) ? onObject : {};
+  const method = own[name] ?? any[name];
+  if (!method) throw new TypeError(`${name} is not a method of ${value}`);
+  return method(value, ...args);
+}
+
+// ---------------------------------------------------------------- the steps n8n has of its own
+
+const get = (o, path) =>
+  isObject(o) && path in o ? o[path] : String(path).replace(/\[(\w+)\]/g, ".$1").split(".").reduce((v, k) => v?.[k.replace(/^["']|["']$/g, "")], o);
+const put = (o, path, value, dots = true) => {
+  const keys = dots ? String(path).replace(/\[(\w+)\]/g, ".$1").split(".") : [path];
+  let at = o;
+  for (const [i, key] of keys.slice(0, -1).entries()) {
+    if (at[key] === null || typeof at[key] !== "object") at[key] = /^\d+$/.test(keys[i + 1]) ? [] : {};
+    at = at[key];
+  }
+  at[keys.at(-1)] = value;
+  return o;
+};
+const names = (value) => (Array.isArray(value) ? value : String(value ?? "").split(",")).map((s) => String(s).trim()).filter(Boolean);
+
+const parsed = (value, what) => {
+  if (typeof value !== "string") return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    throw fail("expression_failed", `${what} is not JSON: ${value.slice(0, 200)}`);
+  }
+};
+
+const orNull = (make) => (v) => (v === undefined || v === null ? null : make(v));
+const typed = {
+  string: orNull((v) => written(v)),
+  number: orNull((v) => (v === "" ? null : toNumber(v))),
+  boolean: orNull((v) => (typeof v === "string" ? ["true", "1"].includes(v.trim().toLowerCase()) : Boolean(v))),
+  array: orNull((v) => (v === "" ? [] : parsed(v, "The list"))),
+  object: orNull((v) => (v === "" ? {} : parsed(v, "The object"))),
+};
+
+/** Edit Fields (Set). `make` gives `[name, type, value]` for each field, or one whole object. */
+export const set = (options, how, make) =>
+  items(options, (run) =>
+    eachItem(run, (s, item) => {
+      const made = make(s);
+      const kept = how.keep === "all" ? structuredClone(item.json)
+        : how.keep === "selected" ? pick(item.json, names(how.fields))
+        : how.keep === "except" ? Object.fromEntries(Object.entries(item.json).filter(([k]) => !names(how.fields).includes(k)))
+        : {};
+      const json = Array.isArray(made)
+        ? made.reduce((o, [name, type, value]) => {
+            const as = (typed[type] ?? ((v) => v))(value);
+            return as === undefined ? o : put(o, name, as, how.dots !== false);
+          }, kept)
+        : { ...kept, ...parsed(made, "The object") };
+      return { json, binary: item.binary, from: item.from };
+    }));
+
+const lower = (v, o) => (o.ignoreCase && typeof v === "string" ? v.toLowerCase() : v);
+const pattern = (raw) => {
+  const parts = String(raw).match(/^\/(.*)\/([a-z]*)$/s);
+  return parts ? new RegExp(parts[1], parts[2].replace("g", "")) : new RegExp(raw);
+};
+const when = (v) => (dates.DateTime?.isDateTime(v) ? v.toMillis() : typeof v === "number" ? v : new Date(v).getTime());
+const compare = {
+  equals: (a, b) => a === b,
+  contains: (a, b) => (Array.isArray(a) ? a.includes(b) : written(a).includes(written(b))),
+  startsWith: (a, b) => written(a).startsWith(written(b)),
+  endsWith: (a, b) => written(a).endsWith(written(b)),
+  regex: (a, b) => pattern(b).test(written(a)),
+  gt: (a, b) => a > b,
+  gte: (a, b) => a >= b,
+  lt: (a, b) => a < b,
+  lte: (a, b) => a <= b,
+};
+const sizes = { lengthEquals: "equals", lengthGt: "gt", lengthGte: "gte", lengthLt: "lt", lengthLte: "lte" };
+const moments = { after: "gt", afterOrEquals: "gte", before: "lt", beforeOrEquals: "lte" };
+
+/** Whether one condition holds: `[left, type, operation, right]`. */
+function holds([left, type, operation, right], options) {
+  const negative = operation.match(/^not([A-Z].*)$/);
+  if (operation === "exists") return left !== undefined && left !== null;
+  if (operation === "notExists") return left === undefined || left === null;
+  if (operation === "empty") return isEmpty(left);
+  if (operation === "notEmpty") return !isEmpty(left);
+  if (operation === "true") return typed.boolean(left) === true;
+  if (operation === "false") return typed.boolean(left) === false;
+  if (operation === "lengthNotEquals") return !holds([left, type, "lengthEquals", right], options);
+  if (negative) return !holds([left, type, negative[1][0].toLowerCase() + negative[1].slice(1), right], options);
+  if (sizes[operation]) return compare[sizes[operation]](left?.length ?? 0, Number(right));
+  const test = compare[moments[operation] ?? operation];
+  if (!test) throw fail("expression_failed", `The condition "${operation}" is not known.`);
+  if (type === "dateTime") return test(when(left), when(right));
+  if (type === "number") return left !== undefined && left !== null && left !== "" && test(Number(left), Number(right));
+  if (type === "boolean") return test(typed.boolean(left), typed.boolean(right));
+  if (type === "string") return test(lower(written(left), options), lower(written(right), options));
+  if (operation === "equals") return same(left, right);
+  return Array.isArray(left) && options.ignoreCase ? test(left.map((v) => lower(v, options)), lower(right, options)) : test(left, right);
+}
+const all = (rule, options) =>
+  rule.any ? rule.tests.some((t) => holds(t, options)) : rule.tests.every((t) => holds(t, options));
+
+/** IF and Filter: `make` gives `{ any, tests }`. */
+export const branch = (options, how, make) =>
+  items(options, (run) => {
+    const out = { yes: [], no: [] };
+    eachItem(run, (s, item) => { out[all(make(s), how) ? "yes" : "no"].push(item); return []; });
+    return options.outputs?.includes("yes") ? out : { items: out.yes };
+  });
+
+/** Switch: `make` gives one rule for each output, or the number of the output. */
+export const route = (options, how, make) =>
+  items(options, (run) => {
+    const out = nothing(options);
+    eachItem(run, (s, item) => {
+      const made = make(s);
+      let hits = Array.isArray(made)
+        ? made.flatMap((rule, at) => (all(rule, how) ? [at] : []))
+        : [Number(made)];
+      if (Array.isArray(made) && !how.every) hits = hits.slice(0, 1);
+      if (how.to) hits = hits.map((at) => how.to[at]);
+      if (!hits.length && how.otherwise !== undefined) hits = [how.otherwise];
+      for (const at of hits) out[`out${at}`]?.push(item);
+      return [];
+    });
+    return out;
+  });
+
+/** `b` over `a`, what is inside them too, as n8n merges two items; `whole` replaces it instead. */
+const over = (a, b, how) =>
+  Object.entries(b ?? {}).reduce((o, [k, v]) => {
+    if (how.keepFilled && isEmpty(v) && !isEmpty(o[k])) return o;
+    const alike = (isObject(v) && isObject(o[k])) || (Array.isArray(v) && Array.isArray(o[k]));
+    o[k] = alike && !how.whole ? over(o[k], v, how) : v;
+    return o;
+  }, Array.isArray(a) ? [...a] : { ...a });
+const both = (a, b, how) => {
+  const from = { ...a.from, ...b.from };
+  const prefer = how.prefer ?? (how.keep === "enrichInput2" ? 0 : 1);
+  const [first, second] = prefer === 0 ? [b, a] : [a, b];
+  const binary = a.binary || b.binary ? { ...first.binary, ...second.binary } : undefined;
+  if (how.suffix) {
+    const renamed = (o, n) => Object.fromEntries(Object.entries(o).map(([k, v]) => [`${k}_${n}`, v]));
+    return { json: { ...renamed(a.json, 1), ...renamed(b.json, 2) }, binary, from };
+  }
+  return { json: over(first.json, second.json, how), binary, from };
+};
+
+/** Merge. `how.by`: append, position, fields, every (each with each) or input (one of them). */
+export const merge = (options, how) =>
+  items(options, (run) => {
+    const [a = [], b = []] = run.inputs;
+    if (how.by === "append") return run.inputs.flat();
+    if (how.by === "input") return how.empty ? [{ json: {} }] : (run.inputs[how.use ?? 0] ?? []);
+    if (how.by === "position") {
+      const lengths = run.inputs.map((l) => l.length);
+      const size = how.unpaired ? Math.max(...lengths) : Math.min(...lengths);
+      return Array.from({ length: size }, (_, i) => run.inputs.map((l) => l[i]).filter(Boolean).reduce((x, y) => both(x, y, how)));
+    }
+    if (how.by === "every") return a.flatMap((x) => b.map((y) => both(x, y, how)));
+    return joined(a, b, how);
+  });
+
+function joined(a, b, how) {
+  const loose = (v) => (how.loose ? written(v) : JSON.stringify(v));
+  const fits = (x, y) => how.fields.every(([l, r]) => {
+    const left = get(x.json, l);
+    return left !== undefined && loose(left) === loose(get(y.json, r));
+  });
+  const used = new Set();
+  const pairs = [];
+  const alone = [];
+  for (const x of a) {
+    let hits = b.filter((y) => fits(x, y));
+    if (how.first) hits = hits.slice(0, 1);
+    for (const y of hits) { used.add(y); pairs.push({ x, y }); }
+    if (!hits.length) { alone.push(x); pairs.push({ x }); }
+  }
+  const rest = b.filter((y) => !used.has(y));
+  const matched = pairs.filter((p) => p.y);
+  const merged = (p) => (p.y ? both(p.x, p.y, how) : p.x);
+  switch (how.keep) {
+    case "keepNonMatches": {
+      const marked = (list, n) => list.map((i) => ({ ...i, json: { ...i.json, _source: `input${n}` } }));
+      return how.output === 0 ? alone : how.output === 1 ? rest : [...marked(alone, 1), ...marked(rest, 2)];
+    }
+    case "keepEverything": return [...pairs.map(merged), ...rest];
+    case "enrichInput1": return pairs.map(merged);
+    case "enrichInput2": return b.flatMap((y) => {
+      const hits = matched.filter((p) => p.y === y);
+      return hits.length ? hits.map(merged) : [y];
+    });
+    default: return how.output === 0 ? a.filter((x) => !alone.includes(x)) : how.output === 1 ? b.filter((y) => used.has(y)) : matched.map(merged);
+  }
+}
+
+/** Split Out: an item for each entry of a list. */
+export const splitOut = (options, make) =>
+  items(options, (run) =>
+    eachItem(run, (s, item) => {
+      const how = make(s);
+      const fields = names(how.field);
+      const targets = names(how.as);
+      const lists = fields.map((f) => {
+        const value = get(item.json, f);
+        return Array.isArray(value) ? value : isObject(value) ? Object.values(value) : value === undefined || value === null ? [] : [value];
+      });
+      const rest = how.include === "allOtherFields" ? Object.fromEntries(Object.entries(item.json).filter(([k]) => !fields.includes(k)))
+        : how.include === "selectedOtherFields" ? Object.fromEntries(names(how.others).map((f) => [f, get(item.json, f)])) : {};
+      return Array.from({ length: Math.max(0, ...lists.map((l) => l.length)) }, (_, i) => {
+        const whole = fields.length === 1 && !targets.length && isObject(lists[0][i]) && how.include !== "allOtherFields" && how.include !== "selectedOtherFields";
+        const json = whole ? lists[0][i]
+          : { ...rest, ...Object.fromEntries(fields.flatMap((f, n) => (lists[n][i] === undefined ? [] : [[targets[n] ?? f, lists[n][i]]]))) };
+        return { json, from: item.from };
+      });
+    }));
+
+/** Aggregate: one item out of all of them. */
+export const aggregate = (options, make) =>
+  items(options, (run) => {
+    const how = make(scope(run, 0));
+    const from = run.list[0]?.from;
+    if (how.whole) {
+      const some = names(how.fields);
+      const kept = run.list.map((i) => (how.include === "specifiedFields" ? pick(i.json, some)
+        : how.include === "allFieldsExcept" ? Object.fromEntries(Object.entries(i.json).filter(([k]) => !some.includes(k))) : i.json));
+      return [{ json: { [how.as || "data"]: kept }, from }];
+    }
+    const json = {};
+    for (const { field, as } of how.lists) {
+      let values = run.list.map((i) => get(i.json, field));
+      if (!how.keepMissing) values = values.filter((v) => v !== undefined && v !== null);
+      if (how.flat) values = values.flat();
+      put(json, as || String(field).split(".").at(-1), values);
+    }
+    return [{ json, from }];
+  });
+
+const inOrder = (a, b) => {
+  const [x, y] = typeof a === "string" && typeof b === "string" ? [a.toLowerCase(), b.toLowerCase()] : [a, b];
+  return x === y ? 0 : x < y ? -1 : 1;
+};
+
+/** Sort by `[field, descending]`. */
+export const sort = (options, make) =>
+  items(options, (run) => {
+    const fields = make(scope(run, 0));
+    return [...run.list].sort((a, b) => {
+      for (const [field, down] of fields) {
+        const order = inOrder(get(a.json, field), get(b.json, field));
+        if (order) return down ? -order : order;
+      }
+      return 0;
+    });
+  });
+
+/** Limit: the first or the last items. */
+export const limit = (options, make) =>
+  items(options, (run) => {
+    const { max, last } = make(scope(run, 0));
+    return last ? run.list.slice(-max) : run.list.slice(0, max);
+  });
+
+/** Remove Duplicates among the items that came together. */
+export const distinct = (options, make) =>
+  items(options, (run) => {
+    const how = make(scope(run, 0));
+    const some = names(how.fields);
+    const part = (i) => JSON.stringify(how.compare === "selectedFields" ? some.map((f) => get(i.json, f))
+      : how.compare === "allFieldsExcept" ? Object.entries(i.json).filter(([k]) => !some.includes(k)) : i.json);
+    const seen = new Set();
+    return run.list.filter((i) => !seen.has(part(i)) && seen.add(part(i)));
+  });
+
+const totals = {
+  count: (v) => v.filter((x) => !isEmpty(x)).length,
+  countUnique: (v) => unique(v.filter((x) => !isEmpty(x))).length,
+  sum: (v) => onList.sum(v.filter((x) => !isEmpty(x))),
+  average: (v) => onList.average(v.filter((x) => !isEmpty(x))),
+  min: (v) => v.filter((x) => !isEmpty(x)).reduce((a, b) => (b < a ? b : a)),
+  max: (v) => v.filter((x) => !isEmpty(x)).reduce((a, b) => (b > a ? b : a)),
+  append: (v, f) => (f.empty ? v : v.filter((x) => !isEmpty(x))),
+  concatenate: (v, f) => (f.empty ? v : v.filter((x) => !isEmpty(x))).map(written).join(f.with ?? ","),
+};
+const totalNames = { count: "count", countUnique: "unique_count", sum: "sum", average: "average", min: "min", max: "max", append: "appended", concatenate: "concatenated" };
+
+/** Summarize: totals of the items, for each group. */
+export const summarize = (options, make) =>
+  items(options, (run) => {
+    const { by, values, oneItem } = make(scope(run, 0));
+    const sums = (group) => Object.fromEntries(values.map((f) =>
+      [`${totalNames[f.total]}_${String(f.field).replaceAll(".", "_")}`, totals[f.total](group.map((i) => get(i.json, f.field)), f)]));
+    const given = (group, [field, ...rest], json) => {
+      if (!field) return [{ json: { ...json, ...sums(group) }, from: group[0].from }];
+      return [...grouped(group, field)].flatMap(([value, some]) => given(some, rest, { ...json, [field]: value }));
+    };
+    const nested = (group, [field, ...rest]) =>
+      field ? Object.fromEntries([...grouped(group, field)].map(([value, some]) => [String(value), nested(some, rest)])) : sums(group);
+    return oneItem ? [{ json: nested(run.list, names(by)), from: run.list[0].from }] : given(run.list, names(by), {});
+  });
+const grouped = (list, field) => list.reduce((all, item) => {
+  const value = get(item.json, field);
+  return all.set(value, [...(all.get(value) ?? []), item]);
+}, new Map());
+
+const answered = (made) =>
+  (Array.isArray(made) ? made : made === undefined || made === null ? [] : [made]).map((one) =>
+    isObject(one) && isObject(one.json) ? one : { json: isObject(one) ? one : { data: one } });
+
+/** A Code step: `each` runs it once for each item. */
+export const code = (options, each, body) =>
+  items(options, async (run) => {
+    const paired = (list, item) => list.map((one, at) => {
+      const pair = isObject(one.pairedItem) ? one.pairedItem.item : one.pairedItem;
+      const parent = item ?? run.list[pair ?? (run.list.length === list.length ? at : run.list.length === 1 ? 0 : -1)];
+      return { json: one.json, binary: one.binary, from: one.from ?? parent?.from };
+    });
+    if (!each) return paired(answered(await body(scope(run, 0))));
+    const out = [];
+    for (const [at, item] of run.list.entries()) out.push(...paired(answered(await body(scope(run, at))).slice(0, 1), item));
+    return out;
+  });
+
+/** A step that writes fields on each item: `make` gives what changes. */
+export const extend = (options, make) =>
+  items(options, (run) => eachItem(run, (s, item) => {
+    const made = make(s, item);
+    return { json: { ...item.json, ...made.json }, binary: made.binary ? { ...item.binary, ...made.binary } : item.binary, from: item.from };
+  }));
+
+const quoted = (v) => (/[",\n\r]/.test(v) ? `"${v.replaceAll('"', '""')}"` : v);
+/** An object inside a row, as columns named by the path to each value. */
+const flattened = (o, under = "") =>
+  Object.assign({}, ...Object.entries(o).map(([k, v]) => (isObject(v) ? flattened(v, `${under}${k}.`) : { [under + k]: v })));
+const makers = {
+  json: (list) => [JSON.stringify(list.map((i) => i.json)), "application/json", "json"],
+  csv: (all) => {
+    const list = all.map((i) => ({ json: flattened(i.json) }));
+    const columns = [...new Set(list.flatMap((i) => Object.keys(i.json)))];
+    const lines = [columns, ...list.map((i) => columns.map((c) => i.json[c]))];
+    return [lines.map((l) => l.map((v) => quoted(typeof v === "boolean" ? String(v).toUpperCase() : written(v))).join(",")).join("\n"), "text/csv", "csv"];
+  },
+};
+/** Convert to File: every item in one file, or a file for each. */
+export const toFile = (options, how, make) =>
+  items(options, (run) => {
+    const name = (s, end) => written(make(s).name) || `file.${end}`;
+    if (makers[how.kind] && !how.each) {
+      const [body, type, end] = makers[how.kind](run.list);
+      return [{ json: {}, binary: { [how.as]: binary(Buffer.from(body).toString("base64"), type, name(scope(run, 0), end)) }, from: run.list[0].from }];
+    }
+    return eachItem(run, (s, item) => {
+      const value = how.kind === "json" ? JSON.stringify(item.json) : written(get(item.json, how.field));
+      const [type, end] = { json: ["application/json", "json"], text: ["text/plain", "txt"] }[how.kind] ?? [make(s).type, "bin"];
+      const data = how.kind === "binary" ? value.replace(/^data:[^,]*,/, "") : Buffer.from(value).toString("base64");
+      return { json: {}, binary: { [how.as]: binary(data, type, name(s, end)) }, from: item.from };
+    });
+  });
+/** The text of a file an item carries. */
+export const fileText = (all, name) => Buffer.from(file(all, name).data, "base64").toString();
+/** The digest of a text or a file. */
+export const digest = (value, kind = "MD5", encoding = "hex") => createHash(kind.toLowerCase()).update(value).digest(encoding);
+
+/** Stop and Error. */
+export const stop = (options, make) =>
+  items(options, (run) => {
+    throw fail("stopped", written(make(scope(run, 0))) || `Stopped at "${options.name}".`);
+  });
+
+/** A short wait, which holds the step; longer ones are `wait` entries of the workflow. */
+export const pause = (options, ms) =>
+  items(options, async (run) => {
+    await new Promise((resolve) => setTimeout(resolve, ms));
+    return run.list;
+  });
+
+/** The time a long wait ends, for the workflow's `wait`. */
+export const until = (options, make) =>
+  items({ ...options, idle: { until: "" } }, (run) => ({ items: run.list, until: new Date(make(scope(run, 0), run.ctx.now ?? Date.now())).toISOString() }));
+
+// ---------------------------------------------------------------- what starts a workflow
+
+/** The first items of a workflow: what `make` reads in the request. */
+export const start = (options, make) => async (input, ctx) => {
+  const made = await make(input, ctx);
+  return { items: stamp(options.name, (Array.isArray(made) ? made : [made]).map((one) => (isObject(one?.json) ? one : { json: one ?? {} }))) };
+};
+
+/** A request's headers without what signs the caller in: a run keeps its input. */
+export const withoutKeys = (headers) =>
+  Object.fromEntries(Object.entries(headers ?? {}).filter(([k]) => !["authorization", "cookie", "x-api-key"].includes(k.toLowerCase())));
+
+/** A schedule's item: the moment, in the parts n8n gives. */
+export const moment = (now, zone = "UTC") => {
+  const at = new Date(now ?? Date.now());
+  const part = (how) => new Intl.DateTimeFormat("en-US", { timeZone: zone, ...how }).format(at);
+  return {
+    timestamp: at.toISOString(),
+    "Readable date": part({ dateStyle: "long", timeStyle: "medium" }),
+    "Readable time": part({ timeStyle: "medium" }),
+    "Day of week": part({ weekday: "long" }),
+    Year: part({ year: "numeric" }),
+    Month: part({ month: "long" }),
+    "Day of month": part({ day: "2-digit" }),
+    Hour: part({ hour: "2-digit", hourCycle: "h23" }),
+    Minute: part({ minute: "2-digit" }).padStart(2, "0"),
+    Second: part({ second: "2-digit" }).padStart(2, "0"),
+    Timezone: zone,
+  };
+};
+
+// ---------------------------------------------------------------- loops
+
+/** Loop Over Items: the items in batches, one run of the loop's own workflow for each. */
+export const batches = (options, size, onlyFirst) => async (input) => {
+  const all = onList.chunk(flat(input.items), Math.max(1, size));
+  const parts = onlyFirst ? all.slice(0, 1) : all;
+  return { batches: parts.map((part, run) => ({ run, items: stamp(options.name, part) })) };
+};
+
+/** What the loop gave, once every batch ended. */
+export const collected = (options) => async (input) => {
+  const runs = input.results ?? [];
+  const nodes = Object.fromEntries((options.nodes ?? []).map((name) => [name, runs.at(-1)?.nodes?.[name] ?? [[]]]));
+  return { items: stamp(options.name, runs.flatMap((r) => flat(r.items))), nodes };
+};
+
+// ---------------------------------------------------------------- services
+
+/** Before a service's Node: `make` gives its input for an item (`call`) and what `results` needs. */
+export const prepare = (options, make) => async (input, ctx) => {
+  const list = flat(input.items).map(open);
+  const run = { options, input, ctx, inputs: [list], list: options.once ? list.slice(0, 1) : list, at: 0, state: {} };
+  const out = { items: [], kept: [], parents: [], failed: [] };
+  if (run.list.length) ready(options);
+  for (const [at, item] of run.list.entries()) {
+    try {
+      const { call, keep } = await zones.run(options.zone, () => make(scope(run, at)));
+      out.items.push(plain(present(call)));
+      out.kept.push(plain(keep ?? {}));
+      out.parents.push(plain(item.from));
+    } catch (thrown) {
+      const error = known(thrown, "expression_failed");
+      if (!options.onError) throw error;
+      out.failed.push({ json: { error: error.message }, from: item.from });
+    }
+  }
+  // One call with the items of all of them, for a workflow that n8n runs once.
+  if (options.together && out.items.length) {
+    const [first] = out.items;
+    const items = out.items.flatMap((call) => (call.input ?? call).items);
+    out.items = [first.input ? { ...first, input: { items } } : { items }];
+  }
+  return out;
+};
+/** Without the fields that have no value. */
+const present = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== null && v !== ""));
+
+/** A failed call, as the step after it reads it: `$json.error.message`. */
+const told = ({ code, message, details }) => ({
+  name: code ?? "Error",
+  message: details?.status ? `${details.status} - ${JSON.stringify(written(details.body))}` : (message ?? "The call failed."),
+  ...details,
+});
+
+/** After it: the items n8n would have given, read from what the Node answered. */
+export const results = (options, read) => async (input) => {
+  const { items: sent = [], kept = [], parents = [], failed = [] } = input.sent ?? {};
+  const outputs = outputsOf(options);
+  const wrong = [...failed];
+  let given = input.results ?? [];
+  const status = input.error?.details?.status;
+  if (options.never && status) given = [{ status, headers: {}, body: input.error.details.body }];
+  else if (options.never && input.error && !options.onError) throw fail("call_failed", input.error.message);
+  else if (input.error) {
+    wrong.push(...parents.map((from) => ({ json: { error: told(input.error) }, from })));
+  }
+  const list = given.flatMap((out, at) => {
+    const made = read(out, { ...kept[at], sent: sent[at] ?? {} });
+    const several = Array.isArray(made) ? made : [made];
+    return several.map((one, n) => {
+      const item = isObject(one) && (isObject(one.json) || one.binary) ? one : { json: isObject(one) ? one : { data: one } };
+      return { ...item, from: parents[options.together && several.length === parents.length ? n : at] };
+    });
+  });
+  const place = outputs.includes("error") ? "error" : outputs[0];
+  const made = { [outputs[0]]: list };
+  made[place] = [...(made[place] ?? []), ...wrong];
+  if (options.always && parents.length && !Object.values(made).some((l) => l.length)) made[outputs[0]] = [{ json: {}, from: parents[0] }];
+  return Object.fromEntries(outputs.map((name, at) => [name, stamp(options.name, made[name] ?? [], at)]));
+};
+
+/** The whole answer of an HTTP call; a text comes under `data`. */
+export const whole = ({ status, headers, body }) => ({
+  [typeof body === "string" ? "data" : "body"]: body, headers, statusCode: status, statusMessage: STATUS_CODES[status] ?? "",
+});
+/** Fields whose names are paths: `customer.name` goes inside `customer`. */
+export const nested = (fields) => Object.entries(fields).reduce((o, [k, v]) => put(o, k, v), {});
+
+/** What another workflow gives back: its items, each from the one that called it. */
+export const called = (out) => flat(out?.items).map(({ json, binary }) => ({ json, binary }));
+
+/** The id inside a Google address, or the last part of another one. */
+export const idFromUrl = (value) => {
+  const url = written(value);
+  return url.match(/\/(?:d|folders)\/([\w-]+)/)?.[1] ?? url.match(/[?&](?:id|gid)=([\w-]+)/)?.[1] ?? url.split(/[?#]/)[0].split("/").filter(Boolean).at(-1);
+};
+/** A file an item carries, in base64. */
+export const file = (binary, name = "data") => {
+  const found = binary?.[name];
+  if (!found) throw fail("expression_failed", `The item has no file "${name}".`);
+  return found;
+};
+/** A file for an item to carry. */
+export const binary = (data, mimeType, fileName) => ({
+  data, mimeType: mimeType || "application/octet-stream", ...(fileName ? { fileName, fileExtension: fileName.split(".").at(-1) } : {}),
+});
+export const list = names;
+export { get, isEmpty, parsed as json, put, typed };
+
+/** The body of a form, as one of the two kinds a browser sends. */
+export const form = {
+  urlencoded: (fields) => {
+    const pairs = (v, under) => (v !== null && typeof v === "object"
+      ? Object.entries(v).flatMap(([k, one]) => pairs(one, `${under}[${k}]`))
+      : [`${encodeURIComponent(under)}=${encodeURIComponent(written(v))}`]);
+    return Object.entries(fields).flatMap(([k, v]) => pairs(v, k)).join("&");
+  },
+  multipart: (fields, mark) => `${Object.entries(fields).map(([k, v]) => `--${mark}\r\nContent-Disposition: form-data; name="${k}"\r\n\r\n${written(v)}\r\n`).join("")}--${mark}--\r\n`,
+};
+
+// ---------------------------------------------------------------- answers
+
+/** Respond to Webhook: its items go on, and `answer` waits for the end of the workflow. */
+export const respond = (options, make) =>
+  items({ ...options, idle: { answer: [] } }, (run) => ({ items: run.list, answer: [plain(make(scope(run, 0), run.list))] }));
+
+/** What the route answers. */
+export const answer = (how) => async (input) => {
+  const given = flat(input.answers)[0];
+  if (given) return { answer: given };
+  if (how.mode === "last") {
+    const last = (input.items ?? []).findLast((one) => one?.length) ?? [];
+    if (how.data === "noData") return { answer: { status: how.status ?? 200, rawText: "" } };
+    const body = how.data === "allEntries" ? last.map((i) => i.json) : (last[0]?.json ?? {});
+    const part = how.property ? get(body, how.property) : body;
+    return { answer: { status: how.status ?? 200, headers: how.headers ?? {}, body: part } };
+  }
+  if (how.mode === "node") return { answer: { status: 200, rawText: "" } };
+  return { answer: how.text === undefined
+    ? { status: how.status ?? 200, headers: how.headers ?? {}, body: { message: "Workflow was started" } }
+    : { status: how.status ?? 200, headers: how.headers ?? {}, rawText: how.text } };
+};

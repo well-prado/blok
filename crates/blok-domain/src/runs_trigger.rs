@@ -150,9 +150,9 @@ mod tests {
         let wf = json!({ "name": "alerts/failed", "trigger": { "runs": runs }, "result": {},
             "steps": [{ "name": "n", "node": "test/n@1", "inputs": { "x": reads } }] });
         let shape = |_: &str| Some(NodeShape::default());
-        crate::check_workflow(&serde_json::from_value(wf).unwrap(), &shape)
-            .problems
-            .join(" | ")
+        let found = crate::check_workflow(&serde_json::from_value(wf).unwrap(), &shape).problems;
+        let lines: Vec<String> = found.iter().map(ToString::to_string).collect();
+        lines.join(" | ")
     }
 
     #[test]
