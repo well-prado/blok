@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { RunRow } from "@/api/types";
 import { rowsOf } from "./ComparePage";
 import { type Spans, drawTrace } from "./TracePage";
-import { chips, readSearch, starterOf, toCsv, toQuery } from "./filters";
+import { chips, readSearch, starterOf, timesOf, toCsv, toQuery, together } from "./filters";
 
 const row = (more: Partial<RunRow> = {}): RunRow => ({
 	id: "run_1",
@@ -97,5 +97,23 @@ describe("the trace", () => {
 	});
 	it("draws nothing of a run with no trace", () => {
 		expect(drawTrace({ spans: [], trace: null }, "loja").rows).toEqual([]);
+	});
+});
+
+describe("the runs of schedules", () => {
+	const joined = (times: number, more: Partial<RunRow> = {}, failed = 0) => ({ run: row({ id: "c1", startedBy: "cron", startedAtMs: 50, ...more }), window: "hour" as const, times, failed });
+	const runs = [row({ id: "b", startedAtMs: 90 }), row({ id: "a", startedAtMs: 10 })];
+
+	it("are one row, where the newest goes", () => {
+		const all = together(runs, [joined(3600)], false);
+		expect(all.map((one) => ("run" in one ? one.times : one.id))).toEqual(["b", 3600, "a"]);
+		expect(together(runs, [joined(1)], false).map((one) => ("run" in one ? one.times : one.id))).toEqual(["b", "c1", "a"]);
+		// It is older than the page: it comes with the next one.
+		expect(together(runs, [joined(5, { startedAtMs: 5 })], true)).toEqual(runs);
+	});
+
+	it("say how many they were", () => {
+		expect(timesOf(joined(3600))).toBe("3.600 vezes na última hora");
+		expect(timesOf({ ...joined(8, {}, 2), window: "day" })).toBe("8 vezes hoje, 2 falharam");
 	});
 });

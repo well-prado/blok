@@ -156,6 +156,7 @@ impl Known {
             && self.at < search.until_ms.unwrap_or(u64::MAX)
             && took >= search.min_ms.unwrap_or(0)
             && same(&search.started_by, Some(self.by))
+            && search.not_started_by.as_deref() != Some(self.by)
             && same(&search.subject, self.subject.as_deref())
             && same(&search.parent_run_id, self.parent.as_deref())
             && same(&search.retry_of, self.retry_of.as_deref())
@@ -199,6 +200,7 @@ fn searches() -> Vec<RunSearch> {
     add(&|s| s.min_ms = Some(300));
     add(&|s| (s.min_ms, s.states) = (Some(300), vec![RunState::Completed]));
     add(&|s| s.started_by = text("cron"));
+    add(&|s| s.not_started_by = text("cron"));
     add(&|s| s.subject = text("ana"));
     add(&|s| s.parent_run_id = text("find_parent"));
     add(&|s| s.retry_of = text("find_first"));

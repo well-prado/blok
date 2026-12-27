@@ -7,6 +7,7 @@ DELETE /__blok/api/v1/keys/:id                                   all
 GET    /__blok/api/v1/audit                                      all
 GET    /__blok/api/v1/runs                                       see
 GET    /__blok/api/v1/runs/count                                 see
+GET    /__blok/api/v1/runs/schedules                             see
 GET    /__blok/api/v1/runs/compare                               see
 GET    /__blok/api/v1/runs/export                                see seeValues
 POST   /__blok/api/v1/runs/rerun                                 see operate

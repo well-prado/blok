@@ -104,6 +104,7 @@ pub(crate) const RULES: &[Rule] = &[
     get("/__blok/api/v1/audit", Need::Keys),
     get("/__blok/api/v1/runs", Need::SeeWithoutData),
     get("/__blok/api/v1/runs/count", SEE),
+    get("/__blok/api/v1/runs/schedules", SEE),
     get("/__blok/api/v1/runs/compare", Need::SeeWithoutData),
     get("/__blok/api/v1/runs/export", DATA),
     act("POST", "/__blok/api/v1/runs/rerun", OPERATE).in_app(Again::Never),

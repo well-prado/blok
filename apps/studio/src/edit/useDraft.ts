@@ -81,10 +81,11 @@ export function wrongLine(text: string): number | undefined {
 		JSON.parse(text);
 	} catch (error) {
 		const why = String(error);
+		const written = text.trimEnd();
 		const line = /line (\d+)/.exec(why)?.[1];
-		if (line) return Number(line);
-		const at = /position (\d+)/.exec(why)?.[1] ?? (/end of/i.test(why) ? text.trimEnd().length : undefined);
-		if (at !== undefined) return text.slice(0, Number(at)).split("\n").length;
+		if (line) return Math.min(Number(line), written.split("\n").length);
+		const at = /position (\d+)/.exec(why)?.[1] ?? (/end of/i.test(why) ? written.length : undefined);
+		if (at !== undefined) return written.slice(0, Number(at)).split("\n").length;
 	}
 	return undefined;
 }

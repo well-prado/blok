@@ -59,6 +59,14 @@ export interface RunRow {
 	path?: { path: string; state: StepState }[];
 }
 
+/** What a schedule ran, joined: its newest run, and how many there were. */
+export interface ScheduleRuns {
+	run: RunRow;
+	window: "hour" | "day";
+	times: number;
+	failed: number;
+}
+
 export interface RunPage {
 	runs: RunRow[];
 	next: string | null;
