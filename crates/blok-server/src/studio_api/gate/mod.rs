@@ -36,10 +36,13 @@ use super::access::{Caller, as_http_request, came_from, refuse};
 use super::screens::{HOME, Screens, framed_by};
 
 const API: &str = "/__blok/api/v1";
+const LIVE: &str = "/__blok/api/v1/live";
 const SESSION: &str = "/__blok/api/v1/session";
 const TICKET_BODY_MAX: usize = 4096;
 const REVOKE: &str = "/revoke";
 const REVOKE_BODY_MAX: usize = 1024 * 1024;
+/// The store's error for a statement that answered too much.
+const TOO_MUCH: &str = "answer_too_large";
 const ERROR_MAX: usize = 64 * 1024;
 /// What an answer of the API may do when a browser is made to show it as a page: nothing. Values of
 /// a run are somebody's, and every project here has the same origin.
@@ -63,11 +66,13 @@ impl std::fmt::Debug for Gate {
 }
 
 impl Gate {
+    /// `memory`: what the open projects may take together, in bytes.
     pub fn new(
         panel: Panel,
         screens: Screens,
         opener: Arc<dyn OpensProjects>,
         clock: Arc<dyn Clock>,
+        memory: Option<u64>,
     ) -> Result<Arc<Self>, BlokError> {
         let policy = framed_by(panel.origin())
             .map_err(|_| BlokError::unexpected("The panel's address is no header.", "studio"))?;
@@ -76,7 +81,7 @@ impl Gate {
             screens,
             policy,
             clock,
-            sessions: Arc::new(Sessions::new(opener)),
+            sessions: Arc::new(Sessions::new(opener, memory)),
         }))
     }
 
@@ -366,6 +371,13 @@ async fn inside(
         inner.extensions_mut().insert(peer);
     }
     inner.extensions_mut().insert(session.caller.clone());
+    // An action may wait for the app, and a live view stays.
+    let reads = inner.method() == Method::GET && rest != LIVE;
+    let _read = if reads {
+        session.project.reads.acquire().await.ok()
+    } else {
+        None
+    };
     let router = session.project.router.clone();
     let answer = match router.oneshot(inner).await {
         Ok(answer) => answer,
@@ -384,11 +396,17 @@ async fn without_the_store(answer: Response) -> Response {
     let body = axum::body::to_bytes(body, ERROR_MAX).await;
     let body = body.unwrap_or_default();
     let said: Value = serde_json::from_slice(&body).unwrap_or_default();
-    let code = |key: &str| said[key].as_str() == Some("store_sql_error");
-    if code("error") || code("errorType") {
-        return database_unavailable();
+    let code = said["errorType"]
+        .as_str()
+        .or_else(|| said["error"].as_str());
+    match code {
+        Some("store_sql_error") => database_unavailable(),
+        Some(TOO_MUCH) => {
+            let message = "This is too large for Studio to show.";
+            refuse(StatusCode::UNPROCESSABLE_ENTITY, TOO_MUCH, message)
+        }
+        _ => Response::from_parts(parts, Body::from(body)),
     }
-    Response::from_parts(parts, Body::from(body))
 }
 
 fn database_unavailable() -> Response {
@@ -443,9 +461,15 @@ fn with_cookie(project: &str, id: &str, seconds: u64, plain: bool) -> Response {
     (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response()
 }
 
+fn release_too_large() -> Response {
+    let message = "The last release of this project is too large for Studio to show.";
+    refuse(StatusCode::CONFLICT, TOO_LARGE, message)
+}
+
 fn not_opened(why: NotOpened, project: &str) -> Response {
     match why {
         NotOpened::Revoked => no_grant(NoGrant::Ticket, project),
+        NotOpened::TooLarge => release_too_large(),
         NotOpened::Full => {
             let message = "Too many people have the Studio open. Try again in a few minutes.";
             refuse(StatusCode::SERVICE_UNAVAILABLE, "studio_full", message)
@@ -493,9 +517,8 @@ fn did_not_open(project: &str, err: &BlokError) -> Response {
     if err.code == "studio_app_too_old" {
         return refuse(StatusCode::CONFLICT, &err.code, &err.message);
     }
-    if err.code == TOO_LARGE {
-        let message = "The last release of this project is too large for Studio to show.";
-        return refuse(StatusCode::CONFLICT, TOO_LARGE, message);
+    if [TOO_LARGE, TOO_MUCH].contains(&err.code.as_str()) {
+        return release_too_large();
     }
     database_unavailable()
 }

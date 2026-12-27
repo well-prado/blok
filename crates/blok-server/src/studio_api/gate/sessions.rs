@@ -2,6 +2,7 @@
 //! memory: when the service ends nothing is left, and the page asks for another ticket.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
@@ -12,7 +13,7 @@ use blok_engine::studio_access::StudioAccess;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 
 use super::lines::PanelLine;
 use super::panel::Grant;
@@ -26,6 +27,10 @@ const SESSIONS_MAX: usize = 5_000;
 const OF_A_PERSON: usize = 20;
 const OF_A_PROJECT: usize = 200;
 /// The requests a page already sent when it brought another ticket still carry the old cookie.
+/// Requests of one project that read its database at once; the next ones wait.
+const READS: usize = 2;
+/// A project somebody used this recently is not closed to make room for another.
+const IN_USE_MS: u64 = 60_000;
 const LET_GO: Duration = Duration::from_secs(5);
 /// Whatever the panel says, a session is short: who left the team is out when it ends.
 const LONGEST_MS: u64 = 60 * 60_000;
@@ -46,6 +51,8 @@ pub struct ProjectStudio {
     pub releases: Arc<Releases>,
     /// The release it shows; `None` before the first.
     pub release: Option<i64>,
+    /// About the memory it takes while it is open, in bytes.
+    pub weight: u64,
 }
 
 impl std::fmt::Debug for ProjectStudio {
@@ -68,6 +75,9 @@ pub trait OpensProjects: Send + Sync {
 pub(super) struct Project {
     pub router: Router,
     pub studio: ProjectStudio,
+    /// Each holds what the project's database answered while it writes its own answer.
+    pub reads: Semaphore,
+    used_at_ms: AtomicU64,
 }
 
 pub(super) struct Session {
@@ -105,7 +115,10 @@ impl Revoked {
 /// Why no session was opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum NotOpened {
+    /// No room for one more person, or for the project.
     Full,
+    /// The project alone is more than there is room for.
+    TooLarge,
     /// The panel took the person out while their ticket was being traded.
     Revoked,
 }
@@ -122,6 +135,8 @@ pub(super) struct Sessions {
     /// The last ones, with when.
     revoked: Mutex<Vec<(u64, Revoked)>>,
     failures: Mutex<(u64, BTreeMap<String, u32>)>,
+    /// The memory the open projects may take together, in bytes.
+    memory: Option<u64>,
 }
 
 /// Nothing here is left half written by a panic.
@@ -144,13 +159,14 @@ pub(super) fn hash_of<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
 }
 
 impl Sessions {
-    pub(super) fn new(opener: Arc<dyn OpensProjects>) -> Self {
+    pub(super) fn new(opener: Arc<dyn OpensProjects>, memory: Option<u64>) -> Self {
         Self {
             opener,
             open: Shared::default(),
             projects: Shared::default(),
             revoked: Mutex::default(),
             failures: Mutex::default(),
+            memory,
         }
     }
 
@@ -206,6 +222,8 @@ impl Sessions {
         let project = Arc::new(Project {
             router: studio.server.router(),
             studio,
+            reads: Semaphore::new(READS),
+            used_at_ms: AtomicU64::new(0),
         });
         *seat = Arc::downgrade(&project);
         Ok(project)
@@ -220,6 +238,7 @@ impl Sessions {
     ) -> Result<(), NotOpened> {
         session.ends_at_ms = session.ends_at_ms.min(now_ms + LONGEST_MS);
         let lasts = Duration::from_millis(session.ends_at_ms.saturating_sub(now_ms));
+        session.project.used_at_ms.store(now_ms, Ordering::Relaxed);
         // Dropped after the lock, as in `end`.
         let mut crowded = Vec::new();
         {
@@ -235,6 +254,16 @@ impl Sessions {
             crowded.extend(oldest_over(&mut open, OF_A_PROJECT, |one| {
                 one.project_id == session.project_id
             }));
+            if self
+                .memory
+                .is_some_and(|all| session.project.studio.weight > all)
+            {
+                return Err(NotOpened::TooLarge);
+            }
+            let Some(closed) = make_room(&mut open, &session.project, self.memory, now_ms) else {
+                return Err(NotOpened::Full);
+            };
+            crowded.extend(closed);
             if open.len() >= SESSIONS_MAX {
                 return Err(NotOpened::Full);
             }
@@ -282,7 +311,9 @@ impl Sessions {
 
     pub(super) fn of(&self, kept: &str, now_ms: u64) -> Option<Arc<Session>> {
         let session = hold(&self.open).get(kept).cloned();
-        session.filter(|session| now_ms < session.ends_at_ms)
+        let session = session.filter(|session| now_ms < session.ends_at_ms)?;
+        session.project.used_at_ms.store(now_ms, Ordering::Relaxed);
+        Some(session)
     }
 
     pub(super) fn end(&self, kept: &str) {
@@ -297,6 +328,58 @@ impl Sessions {
             session.project.studio.server.realtime_hub().close();
         }
     }
+}
+
+/// Takes out the sessions of the projects used longest ago, until `one` fits in `memory` with the
+/// rest; `None` when it does not without closing one in use. Whoever comes back to a closed one gets
+/// in with another ticket, which their page asks for by itself.
+fn make_room(
+    open: &mut BTreeMap<String, Arc<Session>>,
+    one: &Arc<Project>,
+    memory: Option<u64>,
+    now_ms: u64,
+) -> Option<Vec<Arc<Session>>> {
+    let Some(memory) = memory else {
+        return Some(Vec::new());
+    };
+    let others = open.values().map(|session| &session.project);
+    let others = others.filter(|other| !Arc::ptr_eq(other, one));
+    let mut others: Vec<(u64, Arc<Project>)> = others
+        .map(|other| (other.used_at_ms.load(Ordering::Relaxed), Arc::clone(other)))
+        .collect();
+    others.sort_by_key(|(used, project)| (*used, Arc::as_ptr(project)));
+    others.dedup_by(|(_, a), (_, b)| Arc::ptr_eq(a, b));
+    let weights = others
+        .iter()
+        .map(|(used, other)| (*used, other.studio.weight));
+    let close = to_close(weights.collect(), one.studio.weight, memory, now_ms)?;
+    let closing = &others[..close];
+    let goes = |one: &Session| closing.iter().any(|(_, p)| Arc::ptr_eq(p, &one.project));
+    let going: Vec<String> = open
+        .iter()
+        .filter(|(_, session)| goes(session))
+        .map(|(kept, _)| kept.clone())
+        .collect();
+    Some(going.iter().filter_map(|kept| open.remove(kept)).collect())
+}
+
+/// How many of `others`, each with when it was used and its weight, the oldest first, close for one
+/// more of `weight`.
+fn to_close(others: Vec<(u64, u64)>, weight: u64, memory: u64, now_ms: u64) -> Option<usize> {
+    let taken: u64 = others.iter().map(|(_, weight)| weight).sum();
+    let mut over = (taken + weight).saturating_sub(memory);
+    let mut close = 0;
+    for (used, weight) in others {
+        if over == 0 {
+            break;
+        }
+        if now_ms.saturating_sub(used) < IN_USE_MS {
+            return None;
+        }
+        over = over.saturating_sub(weight);
+        close += 1;
+    }
+    (over == 0).then_some(close)
 }
 
 /// Takes out the oldest sessions `of` one person or project, so that with one more there are `most`.
@@ -318,4 +401,22 @@ fn oldest_over(
 /// Whether nobody holds the project of `seat`, nor is opening it.
 fn is_empty(seat: &Seat) -> bool {
     Arc::strong_count(seat) == 1 && seat.try_lock().is_ok_and(|one| one.strong_count() == 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_projects_used_longest_ago_make_room() {
+        let now = 10 * IN_USE_MS;
+        let others = || vec![(0, 40), (IN_USE_MS, 40), (now - 1, 40)];
+        let close = |weight, memory| to_close(others(), weight, memory, now);
+        assert_eq!(close(40, 160), Some(0));
+        assert_eq!(close(41, 160), Some(1));
+        assert_eq!(close(80, 160), Some(1));
+        assert_eq!(close(81, 160), Some(2));
+        assert_eq!(close(121, 160), None, "one is in use");
+        assert_eq!(to_close(Vec::new(), 161, 160, now), None, "it never fits");
+    }
 }

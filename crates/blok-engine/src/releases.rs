@@ -45,9 +45,9 @@ const SIZE: &str = "SELECT CAST(COALESCE(SUM(LENGTH(i.about) + COALESCE(LENGTH(p
     AS BIGINT) AS n FROM blok_release_items i LEFT JOIN blok_release_parts p ON p.hash = i.hash
     WHERE i.change <> 'removed' AND i.number = (SELECT MAX(j.number) FROM blok_release_items j
         WHERE j.kind = i.kind AND j.id = i.id AND j.number <= $1)";
-/// The text of a large project is a few MB. The tables are in a database its owner writes to, and
+/// The text of a large project (400 workflows) is under 2 MB. The tables are in a database its owner writes to, and
 /// who reads them shows other projects too.
-const SIZE_MAX: i64 = 16 * 1024 * 1024;
+const SIZE_MAX: i64 = 8 * 1024 * 1024;
 /// The error of a release over that.
 pub const TOO_LARGE: &str = "release_too_large";
 const LIST: &str = "SELECT number, at_ms, about FROM blok_releases
@@ -280,22 +280,28 @@ impl Releases {
         Ok(last.first().and_then(|row| cell(row, "number")))
     }
 
+    /// The bytes of text of everything release `number` had.
+    pub async fn size(&self, number: i64) -> Result<Option<i64>, BlokError> {
+        let size = self.rows(SIZE, vec![json!(number)]).await?;
+        Ok(size.first().and_then(|row| cell(row, "n")))
+    }
+
     /// The project as its last release had it, each thing with its body (null where none is kept); `None`
     /// before the first release.
     pub async fn last(&self) -> Result<Option<(i64, Vec<(Kept, Value)>)>, BlokError> {
         let Some(number) = self.newest().await? else {
             return Ok(None);
         };
-        let size = self.rows(SIZE, vec![json!(number)]).await?;
-        let size = size.first().and_then(|row| cell(row, "n"));
-        if size.is_none_or(|size| size > SIZE_MAX) {
+        if self.size(number).await?.is_none_or(|size| size > SIZE_MAX) {
             let message = "The last release is too large to show.";
             let category = ErrorCategory::Conflict;
             return Err(BlokError::new(TOO_LARGE, message, "releases", category));
         }
         let rows = self.rows(WHOLE, vec![json!(number)]).await?;
         let read = |row: &Row| {
-            let body = serde_json::from_str(&text(row, "body")).unwrap_or_default();
+            // A text over the size a process that looks takes reads as one string (BLOK-598).
+            let body: Option<Value> = serde_json::from_str(&text(row, "body")).ok();
+            let body = body.filter(Value::is_object).unwrap_or_default();
             Some((kept(row)?, body))
         };
         Ok(Some((number, rows.iter().filter_map(read).collect())))

@@ -16,6 +16,7 @@ const WORDS: Record<string, string> = {
 	release_too_large: "Esta publicação é grande demais para o Studio",
 	studio_app_too_old: "Publique o projeto de novo, em um BLOK mais novo",
 	database_unavailable: "O banco do projeto não respondeu",
+	studio_full: "O Studio está cheio. Tente de novo em um minuto",
 	rate_limited: "Muitas tentativas. Espere um pouco",
 };
 

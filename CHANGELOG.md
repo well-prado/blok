@@ -37,9 +37,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   It listens on `127.0.0.1` and refuses any other address until a key exists. `serve --studio` works as before and says what replaces it.
   Host migration 39.
 - **The Studio inside a panel holds up better against its own guests.** A security review of `studio serve --tickets` found no way from one project
-  into another, and six smaller holes, all closed: a new ticket ends the browser's session of somebody else or of an older role, and signing out
-  ends the live views (BLOK-568); one person has at most 20 sessions and a project 200 (BLOK-569); a release over 16 MB is refused and a statement
-  stops after 15 s (BLOK-570); waking an app follows no redirect (BLOK-571); a database error no longer repeats the driver's words (BLOK-572).
+  into another, and smaller holes, all closed: a new ticket ends the browser's session of somebody else or of an older role, and signing out
+  ends the live views (BLOK-568); one person has at most 20 sessions and a project 200 (BLOK-569); a statement stops after 15 s
+  (BLOK-570), a giant value or answer is never held in memory (BLOK-598) and the open projects share half of it (BLOK-599); waking an app follows no redirect (BLOK-571); a database error no longer repeats the driver's words (BLOK-572).
   The panel ends what somebody has open the moment they leave a team, with `POST /revoke` (BLOK-596).
 - **Studio, any server: `GET /__blok/api/logs/count` no longer tells what log lines say to a key without `seeValues` (BLOK-567).** `by=email`
   answered the e-mails. Without that permission it counts by `level`, `app`, `replica`, `source` and `environment` alone, and refuses `q` and `sum`.

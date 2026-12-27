@@ -1,6 +1,7 @@
 //! `SqlStore` connection management, schema bootstrap, and DRY SQL helpers.
 
 use std::borrow::Cow;
+use std::fmt::Write as _;
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Once, OnceLock};
@@ -95,6 +96,11 @@ pub(crate) fn host_pool_size(max: u32, workers: u32) -> u32 {
 /// A process that shows many projects has few connections to each, and what is behind a table is its
 /// owner's doing: no statement keeps one for longer.
 const LOOKS_FOR: &str = "SET statement_timeout = '15s'";
+/// About what the answers of one of its statements take once read, in bytes. The driver counts it
+/// as they arrive, and puts [`TOO_LARGE_VALUE`] in place of a value over 1 MB.
+const LOOKS_AT: usize = 48 * 1024 * 1024;
+/// The error of a statement that answered more.
+pub const ANSWER_TOO_LARGE: &str = "answer_too_large";
 
 /// [`pool_options`] of the project database, where this process announces the work it commits
 /// itself (BLOK-298) instead of the triggers.
@@ -250,7 +256,12 @@ impl SqlStore {
     /// schema, which is of the BLOK that app runs: `studio_app_too_old` when it is older than what
     /// Studio reads. `host_max` connections at most, and as many again for its queries.
     pub async fn connect_to_look(database_url: &str, host_max: u32) -> Result<Self, BlokError> {
-        let store = Self::open_as(database_url, host_max, Some(host_max), true).await?;
+        let mut url = database_url.to_owned();
+        if url.starts_with("postgres") {
+            url.push(if url.contains('?') { '&' } else { '?' });
+            let _ = write!(url, "answer-max={LOOKS_AT}");
+        }
+        let store = Self::open_as(&url, host_max, Some(host_max), true).await?;
         if store.applied().await?.contains(&STUDIO_READS_FROM) {
             return Ok(store);
         }
@@ -689,6 +700,11 @@ pub(crate) fn u32_from_i64(val: i64) -> u32 {
 }
 
 pub(crate) fn map_sql_err(op: &str, err: &sqlx::Error) -> BlokError {
+    if matches!(err, sqlx::Error::Protocol(why) if why.starts_with("answer too large")) {
+        let message = "The database answered more than can be shown at once.";
+        let category = ErrorCategory::Conflict;
+        return BlokError::new(ANSWER_TOO_LARGE, message, "store.sql", category);
+    }
     BlokError::new(
         "store_sql_error",
         format!("SQL store operation \"{op}\" failed: {err}"),

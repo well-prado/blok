@@ -31,6 +31,39 @@ const SECRET: &str = "BLOK_STUDIO_TICKETS_SECRET";
 /// Connections to one project's database for BLOK's tables, and as many for the rest.
 const CONNECTIONS: u32 = 2;
 
+/// What an open project takes besides its release, and for each byte of the release's text: 400
+/// workflows in 1.6 MB of text took 75 MB (CLOUD-580).
+const EMPTY: u64 = 5 * 1024 * 1024;
+const EACH_BYTE: u64 = 45;
+/// The memory this process has, in MB, where its container does not say.
+const MEMORY: &str = "BLOK_STUDIO_MEMORY_MB";
+
+async fn weight(releases: &Releases, release: Option<i64>) -> Result<u64, BlokError> {
+    let text = match release {
+        Some(number) => releases.size(number).await?,
+        None => None,
+    };
+    let text = text.and_then(|text| u64::try_from(text).ok());
+    Ok(EMPTY + text.unwrap_or_default().saturating_mul(EACH_BYTE))
+}
+
+/// What the open projects may take together: half of the memory there is. The rest is for what is
+/// read of them.
+fn for_projects() -> Option<u64> {
+    let told = std::env::var(MEMORY).ok();
+    let told = told.and_then(|mb| mb.trim().parse::<u64>().ok());
+    let told = told.map(|mb| mb.saturating_mul(1024 * 1024));
+    let files = [
+        "/sys/fs/cgroup/memory.max",
+        "/sys/fs/cgroup/memory/memory.limit_in_bytes",
+    ];
+    let mut kept = files.iter().filter_map(|file| {
+        let text = std::fs::read_to_string(file).ok()?;
+        text.trim().parse::<u64>().ok()
+    });
+    told.or_else(|| kept.next()).map(|bytes| bytes / 2)
+}
+
 /// Opens each project with what its ticket gave.
 struct Projects {
     panel: String,
@@ -56,7 +89,13 @@ pub(super) async fn serve(
         panel: from.clone(),
     });
     let screens = super::studio::screens(studio_dir);
-    let gate = Gate::new(panel, screens, opener, Arc::new(SystemClock))?;
+    let gate = Gate::new(
+        panel,
+        screens,
+        opener,
+        Arc::new(SystemClock),
+        for_projects(),
+    )?;
     let listener = tokio::net::TcpListener::bind(address).await;
     let listener = listener.map_err(|e| {
         let message = format!("Failed to bind {address}: {e}");
@@ -100,6 +139,15 @@ fn numbers(published: &Published, grant: &Grant, sql: &Arc<dyn SqlGateway>) -> R
     RunNumbers::new(Arc::clone(sql), name, published.every_run_for_ms())
 }
 
+fn backends(published: &Published, grant: &Grant, store: &Arc<SqlStore>) -> Backends {
+    let sql = Arc::clone(store) as Arc<dyn SqlGateway>;
+    Backends {
+        runs: Some(Arc::new(numbers(published, grant, &sql))),
+        alerts: published.alerts().then(|| Arc::clone(store) as _),
+        ..Backends::default()
+    }
+}
+
 /// Its connections, when both the panel and the release say theirs: with one alone, some that are
 /// there would look missing.
 fn connections(
@@ -132,6 +180,7 @@ impl OpensProjects for Projects {
         let sql = Arc::clone(&store) as Arc<dyn SqlGateway>;
         let releases = Arc::new(Releases::new(Arc::clone(&sql)));
         let published = Published::read(&releases).await?;
+        let weight = weight(&releases, published.release).await?;
         let mut engine = EngineBuilder::new()
             .only_to_show(published.contracts.clone())
             .redact_keys(published.hidden())
@@ -152,11 +201,7 @@ impl OpensProjects for Projects {
         let asks = Arc::clone(&store) as _;
         let fleet = Fleet::new(asks, Arc::clone(&clock), None, published.keeps());
         let apart = Apart::new(Arc::clone(&store) as _, clock, grant.url.clone(), false);
-        let own = Backends {
-            runs: Some(Arc::new(numbers(&published, grant, &sql))),
-            alerts: published.alerts().then(|| Arc::clone(&store) as _),
-            ..Backends::default()
-        };
+        let own = backends(&published, grant, &store);
         let connections = connections(&published, grant, &sql);
         let mut server = BlokServerBuilder::new(Arc::new(engine), published.workflows, shapes)
             .app_name(&grant.name)
@@ -184,6 +229,7 @@ impl OpensProjects for Projects {
             record: store,
             releases,
             release: published.release,
+            weight,
         })
     }
 

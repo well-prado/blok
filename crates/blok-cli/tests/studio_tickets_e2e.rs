@@ -373,12 +373,17 @@ impl Cloud {
 }
 
 async fn studio(panel: &str, secret: &str, dir: &Path) -> Process {
+    studio_with(panel, secret, dir, "1024").await
+}
+
+async fn studio_with(panel: &str, secret: &str, dir: &Path, memory: &str) -> Process {
     let mut command = Command::new(BIN);
     command
         .current_dir(dir)
         .args(["studio", "serve", "--tickets", panel])
         .env_remove("DATABASE_URL")
-        .env("BLOK_STUDIO_TICKETS_SECRET", secret);
+        .env("BLOK_STUDIO_TICKETS_SECRET", secret)
+        .env("BLOK_STUDIO_MEMORY_MB", memory);
     start(&mut command, &dir.join("log")).await
 }
 
@@ -1097,4 +1102,116 @@ async fn a_project_does_not_reach_past_itself() {
         cloud.somebody(bank, EVERYTHING).await;
         cloud.done().await;
     }
+}
+
+/// The most memory the Studio ever took, in MB.
+fn peak(cloud: &Cloud) -> u64 {
+    let status = format!("/proc/{}/status", cloud.studio.child.id());
+    let status = std::fs::read_to_string(status).unwrap();
+    let line = status.lines().find(|line| line.starts_with("VmHWM:"));
+    let kb = line.and_then(|line| line.split_whitespace().nth(1));
+    kb.unwrap().parse::<u64>().unwrap() / 1024
+}
+
+/// BLOK-598: a value nobody could show is dropped as it arrives, and answers that take much more
+/// memory than their text end early. Only Postgres is somebody else's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_giant_row_costs_the_studio_little() {
+    const RUNS: &str = "/p_shop/__blok/api/v1/runs";
+    let Ok(postgres) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let cloud = Cloud::on(Some(&postgres)).await;
+    let [shop, bank] = &cloud.apps;
+    let run = shop.run("x").await;
+    let numbers = |n: u32| format!("'{{\"x\":[0' || repeat(',0', {n}) || ']}}'");
+    let set = async |sql: String| {
+        shop.one(&sql).await;
+    };
+    let cookie = cloud.somebody(shop, EVERYTHING).await;
+    assert_eq!(cloud.get(RUNS, &cookie).await.0, 200);
+    let before = peak(&cloud);
+
+    // A step of 100 MB, and an error of 100 MB in the list of runs.
+    let text = "repeat('a', 100000000)";
+    set(format!(
+        "UPDATE blok_run_steps SET output_json = '\"' || {text} || '\"' WHERE run_id = '{run}'"
+    ))
+    .await;
+    let path = format!("{RUNS}/{run}");
+    let (status, shown) = cloud.get(&path, &cookie).await;
+    assert_eq!(status, 200, "{shown}");
+    let step = &shown["steps"][0]["output"];
+    assert_eq!(*step, json!({ "kept": false, "why": "too_large" }));
+    set(format!(
+        "UPDATE blok_runs SET error_text = {text} WHERE run_id = '{run}'"
+    ))
+    .await;
+    let (status, shown) = cloud.get(RUNS, &cookie).await;
+    assert!(
+        status == 200 && shown.to_string().contains(&run),
+        "{status}"
+    );
+
+    // Two under the limit of one value are shown, at the most a page of it costs.
+    let some = |from: u32, to: u32| {
+        format!(
+            "INSERT INTO blok_run_steps (run_id, step_key, output_json, generation, at_ms)
+             SELECT run_id, 'more_' || n, {}, 1, 0
+             FROM blok_runs, generate_series({from}, {to}) n WHERE run_id = '{run}'",
+            numbers(450_000)
+        )
+    };
+    set(some(1, 2)).await;
+    assert_eq!(cloud.get(&path, &cookie).await.0, 200);
+    // 40 steps under the limit of one value, small to send and large to read.
+    set(some(3, 40)).await;
+    let (status, shown) = cloud.get(&path, &cookie).await;
+    assert_eq!((status, &shown["error"]), (422, &json!("answer_too_large")));
+    assert_eq!(
+        cloud.get(RUNS, &cookie).await.0,
+        200,
+        "the connection is good again"
+    );
+
+    // A release of 6 MB of numbers opens without what is too large.
+    set(format!("UPDATE blok_release_parts SET body = {} WHERE hash = (SELECT MIN(hash) FROM blok_release_parts)", numbers(3_000_000))).await;
+    let ticket = cloud.ticket(shop, EVERYTHING, |gives| gives["journal_keys"] = json!([]));
+    assert_eq!(
+        cloud.enter("p_shop", &ticket).await.0,
+        204,
+        "{}",
+        cloud.log()
+    );
+    let took = peak(&cloud) - before;
+    assert!(took < 200, "it took {took} MB more");
+    eprintln!("it took {took} MB more");
+    cloud.somebody(bank, EVERYTHING).await;
+    cloud.done().await;
+}
+
+/// BLOK-599: the projects open together take no more than there is, and one in use stays open.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_that_does_not_fit_waits_for_its_turn() {
+    let mut cloud = Cloud::on(None).await;
+    // Half of it is for the projects, and one takes 5 MB and what its release is.
+    cloud.studio = studio_with(&cloud.panel, SECRET, &cloud.dir, "19").await;
+    let [shop, bank] = &cloud.apps;
+    let shop_runs = "/p_shop/__blok/api/v1/runs";
+    let ana = cloud.somebody(shop, EVERYTHING).await;
+    cloud.somebody(shop, EVERYTHING).await;
+    let ticket = || {
+        cloud.ticket(bank, EVERYTHING, |gives| {
+            gives["who"]["id"] = json!("usr_2");
+        })
+    };
+    let (status, said, _) = cloud.enter("p_bank", &ticket()).await;
+    assert_eq!(
+        (status.as_u16(), &said["error"]),
+        (503, &json!("studio_full"))
+    );
+    assert_eq!(cloud.get(shop_runs, &ana).await.0, 200);
+    revoke(&cloud, SECRET, &json!({ "user_id": "usr_1" })).await;
+    assert_eq!(cloud.enter("p_bank", &ticket()).await.0, 204);
+    cloud.done().await;
 }
