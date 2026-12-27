@@ -174,6 +174,9 @@ async fn an_idle_app_lets_its_database_sleep_and_misses_nothing() {
     let late = charged_at(&db, "nightly", "first", 5).await - minute * 60_000;
     println!("RESULT db-rest cron late by {late} ms");
     assert!(late < 2_500, "the cron was {late} ms late");
+    // The database slept and woke: no loss to report (BLOK-604).
+    let log = app.log();
+    assert!(!log.contains("lost its"), "{log}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
