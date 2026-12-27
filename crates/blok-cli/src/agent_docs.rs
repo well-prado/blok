@@ -121,7 +121,7 @@ blokctl doctor --reuse     # Reuse lint: fails while a custom node duplicates a 
 blokctl doctor --workflows # Workflow lint: fails on a workflow copied for one more route, a name that is not its path or ends in a number, no description, a write with no `body` schema
 blokctl openapi            # Preview OpenAPI 3.1 spec
 blokctl dev --port 3000    # Local dev: HTTP + OpenAPI + MCP + Studio (/__blok) + SQLite (.blok/dev.sqlite); hot-reloads nodes/, workflows/ (an edited workflow alone, with the ones that call it), schemas/, queries/ + templates/
-blokctl studio              # Opens the project's Studio in the browser, on the running dev or one it starts
+blokctl studio              # Opens the project's Studio in the browser, on the running dev or one it starts; a person changes, tries and tests workflows there, and it saves the same JSON files you edit: read a file again before you change it
 blokctl studio keys add --name Ana --can see,operate --db postgres://..  # A key for the Studio of a server (`serve --studio`), shown once; `see`, `seeValues`, `operate`, `edit`; `keys ls|rm <id>` (a cancelled one stops at once); every action is recorded, GET /__blok/api/v1/audit
 blokctl dev --vm           # Same, with every language's workers in a microVM built like the production image (macOS on Apple Silicon or Linux; fetches libkrun once)
 blokctl dev --workers      # Same, and runs queued jobs, crons and durable retries (as serve --workers)

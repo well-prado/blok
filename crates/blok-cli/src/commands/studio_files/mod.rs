@@ -24,6 +24,8 @@ const DRAFTS: &str = ".blok/studio/drafts";
 const LAYOUT: &str = "studio/layout";
 /// Where `blokctl` and the person's own tools read the key of the running `dev`.
 const KEY_FILE: &str = ".blok/studio.secret.json";
+/// What stays on this computer: every secret, the drafts and the trash.
+const NOT_FOR_GIT: [&str; 2] = [".blok/*.secret.json", ".blok/studio/"];
 /// A browser that was just opened asks for the page at once.
 const TICKET_LASTS: Duration = Duration::from_mins(1);
 /// A drawing larger than this is not one.
@@ -51,6 +53,37 @@ pub(crate) struct Kept {
 pub(crate) fn kept_key(dir: &Path) -> Option<Kept> {
     let raw = std::fs::read_to_string(dir.join(KEY_FILE)).ok()?;
     serde_json::from_str(&raw).ok()
+}
+
+/// Keeps the secrets, the drafts and the trash out of the project's Git. A folder that is not one of
+/// Git's gets no `.gitignore` of ours.
+fn keep_out_of_git(root: &Path) -> Result<(), BlokError> {
+    const WHOLE: [&str; 5] = [".blok", ".blok/", "/.blok", "/.blok/", ".blok/*"];
+    let path = root.join(".gitignore");
+    let known = read(&path)?;
+    if known.is_none() && !root.join(".git").exists() {
+        return Ok(());
+    }
+    let mut text = known.unwrap_or_default();
+    let has = |text: &str, line: &str| text.lines().any(|l| l.trim() == line);
+    if WHOLE.iter().any(|line| has(&text, line)) {
+        return Ok(());
+    }
+    let before = text.len();
+    for line in NOT_FOR_GIT {
+        if has(&text, line) {
+            continue;
+        }
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(line);
+        text.push('\n');
+    }
+    if text.len() == before {
+        return Ok(());
+    }
+    std::fs::write(&path, text).map_err(|e| cli_io("write .gitignore", &e))
 }
 
 /// Names a `dev` by its key without giving it away.
@@ -137,6 +170,7 @@ impl Files {
             one: Mutex::new(()),
             tickets: Mutex::default(),
         };
+        keep_out_of_git(project_dir)?;
         files.write_key(None)?;
         Ok(files)
     }
@@ -496,4 +530,30 @@ fn layout_file(file: &str) -> Result<String, BlokError> {
     })?;
     let rest = rest.strip_suffix(".json").unwrap_or(rest);
     Ok(format!("{LAYOUT}/{rest}.json"))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::Files;
+
+    /// BLOK-544: `git add` of a project took the key of its `dev` along.
+    #[test]
+    fn git_is_told_to_leave_the_key_and_the_drafts() {
+        let dir = tempfile::tempdir().unwrap();
+        let ignore = dir.path().join(".gitignore");
+        Files::start(dir.path()).unwrap();
+        assert!(!ignore.exists(), "a folder outside Git gets no file");
+
+        let ours = ".blok/*.secret.json\n.blok/studio/\n";
+        std::fs::write(&ignore, "target/").unwrap();
+        Files::start(dir.path()).unwrap();
+        Files::start(dir.path()).unwrap();
+        let text = std::fs::read_to_string(&ignore).unwrap();
+        assert_eq!(text, format!("target/\n{ours}"));
+
+        std::fs::write(&ignore, ".blok/\n").unwrap();
+        Files::start(dir.path()).unwrap();
+        assert_eq!(std::fs::read_to_string(&ignore).unwrap(), ".blok/\n");
+    }
 }

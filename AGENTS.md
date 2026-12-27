@@ -167,4 +167,6 @@ on the `blokctl dev` that runs in the folder or on one it starts
 each run block by block. On a server (`serve --studio`) it asks for a key of
 `blokctl studio keys add|ls|rm`; what each route of its API asks of a key is one
 line in `crates/blok-server/src/studio_api/access/routes.rs`, and a new route
-without one is refused to everybody.
+without one is refused to everybody. Studio writes a workflow's own file and only
+under `dev`; the change reaches production through Git, never from the screen
+(docs/guides/studio-workflows.md).
