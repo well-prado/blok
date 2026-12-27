@@ -196,20 +196,30 @@ impl Server {
     }
 }
 
+/// `replicas` processes started at once, each ready.
+async fn published(dir: &Path, db: &str, name: &str, replicas: usize) -> Vec<Server> {
+    let started: Vec<_> = (0..replicas)
+        .map(|n| Server::start(dir, db, &format!("{name}-{n}")))
+        .collect();
+    for server in &started {
+        server.ready().await;
+    }
+    started
+}
+
+/// This publication leaves the `before` runs there were, and ends.
+async fn runs_nothing(started: Vec<Server>, before: usize) {
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let ran = started[0].ran().await;
+    assert_eq!(ran.len(), before, "{}", started[0].log());
+}
+
 /// The same `replicas` processes at once on `db`, for three publications.
 async fn runs_once_for_each_version(tag: &str, db: impl Fn(&Path) -> String, replicas: usize) {
     let service = Service::start().await;
     let dir = project(tag, &service.url).await;
     let db = db(&dir);
-    let publish = async |name: &str| {
-        let started: Vec<_> = (0..replicas)
-            .map(|n| Server::start(&dir, &db, &format!("{name}-{n}")))
-            .collect();
-        for server in &started {
-            server.ready().await;
-        }
-        started
-    };
+    let publish = async |name: &str| published(&dir, &db, name, replicas).await;
 
     let first = publish("first").await;
     assert!(
@@ -222,10 +232,7 @@ async fn runs_once_for_each_version(tag: &str, db: impl Fn(&Path) -> String, rep
     drop(first);
 
     // The same files, published again.
-    let again = publish("again").await;
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    assert_eq!(again[0].ran().await.len(), 1, "{}", again[0].log());
-    drop(again);
+    runs_nothing(publish("again").await, 1).await;
 
     sync(&dir, &service.url, "Syncs the prices, all of them.");
     let second = publish("second").await;
@@ -237,11 +244,8 @@ async fn runs_once_for_each_version(tag: &str, db: impl Fn(&Path) -> String, rep
 
     // Back to the first version: it ran already.
     sync(&dir, &service.url, "Syncs the prices.");
-    let back = publish("back").await;
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    assert_eq!(back[0].ran().await.len(), 2, "{}", back[0].log());
+    runs_nothing(publish("back").await, 2).await;
     assert_eq!(service.asked.load(Ordering::SeqCst), 3);
-    drop(back);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

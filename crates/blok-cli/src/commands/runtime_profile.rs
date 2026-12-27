@@ -85,6 +85,19 @@ pub struct LongSyncRoute {
     pub in_pieces: bool,
 }
 
+impl Triggers {
+    fn count(&mut self, trigger: &blok_domain::Trigger) {
+        self.http += usize::from(trigger.http.is_some());
+        self.cron += usize::from(trigger.cron.is_some());
+        self.queue += usize::from(trigger.queue.is_some());
+        self.stream += usize::from(trigger.stream.is_some());
+        self.channel += usize::from(trigger.channel.is_some());
+        self.runs += usize::from(trigger.runs.is_some());
+        self.release += usize::from(trigger.release.is_some());
+        self.mcp += usize::from(trigger.mcp.is_some());
+    }
+}
+
 /// Builds the profile of a loaded project.
 pub fn profile(project_dir: &Path, loaded: &LoadedProject) -> RuntimeProfile {
     let mut out = RuntimeProfile {
@@ -103,8 +116,8 @@ pub fn profile(project_dir: &Path, loaded: &LoadedProject) -> RuntimeProfile {
         let Some(trigger) = &wf.trigger else {
             continue;
         };
+        out.triggers.count(trigger);
         if let Some(cron) = &trigger.cron {
-            out.triggers.cron += 1;
             let tz = cron.timezone.as_deref().unwrap_or("UTC");
             if let Some(gap) = min_interval(&cron.schedule, tz) {
                 out.min_cron_interval_seconds =
@@ -112,11 +125,9 @@ pub fn profile(project_dir: &Path, loaded: &LoadedProject) -> RuntimeProfile {
             }
         }
         if let Some(queue) = &trigger.queue {
-            out.triggers.queue += 1;
             queues.insert(queue.name.clone());
         }
         if let Some(stream) = &trigger.stream {
-            out.triggers.stream += 1;
             streams.insert(stream.name.clone());
             if let Some(source) = &stream.source {
                 let contract = loaded.contracts.get(&source.node);
@@ -125,12 +136,7 @@ pub fn profile(project_dir: &Path, loaded: &LoadedProject) -> RuntimeProfile {
                 of.insert(stream.name.clone());
             }
         }
-        out.triggers.channel += usize::from(trigger.channel.is_some());
-        out.triggers.runs += usize::from(trigger.runs.is_some());
-        out.triggers.release += usize::from(trigger.release.is_some());
-        out.triggers.mcp += usize::from(trigger.mcp.is_some());
         if let Some(http) = &trigger.http {
-            out.triggers.http += 1;
             let calls: Vec<String> = nodes.into_iter().filter(|n| calls_out(n, loaded)).collect();
             if !waits && !calls.is_empty() {
                 out.long_sync_routes.push(LongSyncRoute {

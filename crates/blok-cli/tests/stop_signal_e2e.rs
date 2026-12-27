@@ -36,7 +36,7 @@ export default async function execute({ parts, heeds }, ctx) {
 }
 "#;
 
-fn workflow(dir: &Path, name: &str, rest: Value) {
+fn workflow(dir: &Path, name: &str, rest: &Value) {
     let mut wf = json!({
         "$schema": "../../../../.blok/project-workflow.schema.json",
         "name": format!("jobs/{name}"),
@@ -58,7 +58,7 @@ fn workflows(dir: &Path) {
     workflow(
         dir,
         "work",
-        json!({ "steps": [{
+        &json!({ "steps": [{
             "name": "parts", "node": "jobs/parts@1",
             "inputs": { "parts": "${request.body.parts}", "heeds": "${request.body.heeds}" },
             "undo": [{ "name": "undone", "node": "db/write@1", "inputs": { "query": "jobs/undone",
@@ -68,7 +68,7 @@ fn workflows(dir: &Path) {
     workflow(
         dir,
         "start",
-        json!({ "trigger": http("POST", "/jobs"), "steps": [{
+        &json!({ "trigger": http("POST", "/jobs"), "steps": [{
             "name": "started", "node": "run/start@1",
             "inputs": { "workflow": "workflows/jobs/work@1", "input": "${request.body}",
                 "key": "job:${request.body.id}", "wait": false }
@@ -77,7 +77,7 @@ fn workflows(dir: &Path) {
     workflow(
         dir,
         "stop",
-        json!({ "trigger": http("POST", "/jobs/:id/stop"), "steps": [{
+        &json!({ "trigger": http("POST", "/jobs/:id/stop"), "steps": [{
             "name": "stopped", "node": "run/cancel@1",
             "inputs": { "key": "job:${request.params.id}", "reason": "The customer gave up." }
         }], "result": { "ok": true } }),
@@ -85,7 +85,7 @@ fn workflows(dir: &Path) {
     workflow(
         dir,
         "undone",
-        json!({ "trigger": http("GET", "/undone"), "steps": [{
+        &json!({ "trigger": http("GET", "/undone"), "steps": [{
             "name": "found", "node": "db/query@1", "inputs": { "query": "jobs/list" }
         }], "result": "${found.rows}" }),
     );

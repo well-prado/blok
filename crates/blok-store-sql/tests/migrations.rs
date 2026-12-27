@@ -92,6 +92,8 @@ async fn make_legacy(store: &SqlStore) {
         "DROP TABLE blok_run_numbers",
         "DROP INDEX blok_trace_runs_plain",
         "DROP INDEX blok_trace_runs_plain_of",
+        "ALTER TABLE blok_stream_sources DROP COLUMN next_at_ms",
+        "ALTER TABLE blok_stream_sources DROP COLUMN next_for",
         "DROP INDEX blok_trace_runs_plain_failed",
         "ALTER TABLE blok_trace_runs DROP COLUMN started_by",
         "ALTER TABLE blok_trace_runs DROP COLUMN subject",
