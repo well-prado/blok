@@ -34,7 +34,7 @@ const EXPORT_PAGE: u32 = 500;
 /// Runs one request deletes at most; it says when there are more.
 const DELETE_MAX: usize = 5_000;
 /// What was deleted, by whom and why, in the metadata store.
-const DELETIONS: &str = "run-deletions";
+pub(in crate::studio_api) const DELETIONS: &str = "run-deletions";
 
 /// `GET /runs`: a page of the runs the filters find, newest first; `include=path` adds the steps
 /// each did.

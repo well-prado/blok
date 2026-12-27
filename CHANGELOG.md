@@ -11,6 +11,26 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Upgrade
+
+- `blokctl upgrade` brings `@blok/auth` 3.6.0 with the migration `blok_auth_3_5.sql`. Accounts that exist are not touched.
+- The first time somebody proves the e-mail of an account that was opened with a password after this (a code, a link, a provider), that password and the
+  sessions, API keys and passkeys from before end, unless two-factor sign-in is on (BLOK-688). Tell your users they may set the password again. An app that
+  proves the e-mail at sign-up in a flow of its own deletes the user's row of `blok_auth_unproven_emails` when it does.
+- `GET /auth/oidc/callback` now wants the cookie `blok_oidc_state` that `GET /auth/oidc/start` sets (BLOK-689). A client that is not a browser and
+  finishes the sign-in must send it. A copy of these two workflows of your own should do the same.
+- `/__blok/api/metadata/<namespace>` answers 403 `reserved_namespace` for what BLOK keeps there itself (`blok.*`, `studio-*`, `run-deletions`; BLOK-690).
+
+### Security
+
+- **An account opened with somebody else's e-mail no longer stays in the hands of who opened it (BLOK-688).** `@blok/auth` noted no difference between an
+  e-mail that was typed and one that was proved, so a person could open an account with your address, wait for you to sign in by code, link or
+  provider, and still get in with their password. The first proof now closes everything from before it, and for 15 minutes that account takes no new API key,
+  passkey or second factor, since an access token from before lives that long.
+- **A sign-in through a provider ends in the browser that started it (BLOK-689).** Somebody could send you the end of their own sign-in and leave you in
+  their account. `returnTo` also refuses control characters, which a browser drops while it reads an address.
+- **A Studio key with only `edit` could pause a workflow or clear what others read** through the metadata routes (BLOK-690).
+
 ## [3.0.0-beta.44] — 2026-12-27
 
 Studio edits a published app through Git, shows and queries its tables, and drafts a workflow from words; far more of n8n comes over; and the docs site covers every subject.

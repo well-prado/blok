@@ -20,12 +20,19 @@ This writes:
 | `nodes/v1/auth/profile/`, `nodes/v1/auth/refresh/` | The current user; trade a refresh token for a new session. |
 | `nodes/v1/auth/lib/` | A module the auth nodes share (`module.json`). |
 | `workflows/v1/auth/{login,me,refresh}/` | `POST /auth/login`, `GET /auth/me`, `POST /auth/refresh`. |
-| `migrations/0001_blok_auth.sql`, `0002_blok_auth_3.sql` | The users and refresh-token tables. |
+| `migrations/0001_blok_auth.sql` to `0007_blok_auth_3_5.sql` | The users, the refresh tokens and the rest the block keeps. |
 | `blocks/auth.block.json` | What was ejected, so `blokctl upgrade` can merge a newer version. |
 
 Every node comes with its `<name>.test.json`. `--with code,magic-link,api-keys,totp`
 adds sign-in by e-mailed code, magic link, API keys or an authenticator app
 (`blokctl blocks list` describes each).
+
+A sign-up with a password proves nothing about the e-mail, so anyone can open an account with somebody else's.
+The first time the e-mail is proved (a code, a link, a provider), the block ends the password, the sessions, the API
+keys and the passkeys that were there before, and for 15 minutes the account takes no new API key, passkey or second
+factor. An account with two-factor sign-in on is left as it is. So give `auth/issue-session@1` an `email` only when
+the workflow proved it, and a `userId` otherwise. If your sign-up proves the e-mail in a flow of its own, delete the
+user's row of `blok_auth_unproven_emails` there, and the password stays.
 
 An e-mail is one account in the whole app. When the app serves many shops or resellers, each with its own
 people, add `--with tenants`: [users per tenant](auth-tenants.md).

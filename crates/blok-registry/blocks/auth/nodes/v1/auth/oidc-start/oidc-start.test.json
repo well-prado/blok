@@ -163,6 +163,7 @@
           }
         ]
       }
-    }
+    },
+    {"name": "a returnTo with a tab, which a browser drops, answers invalid_input", "input": {"returnTo": "/\t/evil.example"}, "expect": {"error": "invalid_input"}}
   ]
 }

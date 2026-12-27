@@ -1,9 +1,9 @@
 // Official @blok/auth OpenID Connect sign-in, step 3 (adapter: {{ADAPTER}}).
 // Maps the claims of an id_token jwt/verify@1 accepted to a user: the identity (issuer, sub) it
 // was linked to before, else the user of its e-mail when the provider says the e-mail is verified
-// (linked from now on), else a new passwordless user when the step allows sign-up. The nonce must
+// (linked from now on; what a password sign-up opened before that proof ends), else a new passwordless user when the step allows sign-up. The nonce must
 // be the one auth/oidc-start@1 sent, so a token minted for another sign-in is refused.
-import { NO_PASSWORD, createUser, fail, normalizeEmail, nowSeconds, sameText, scopeOf, userByEmail, userById } from "../lib/lib.mjs";
+import { NO_PASSWORD, claimEmail, createUser, fail, normalizeEmail, nowSeconds, sameText, scopeOf, userByEmail, userById } from "../lib/lib.mjs";
 
 async function identity(ctx, issuer, subject, scope) {
   return (
@@ -36,6 +36,7 @@ export default async function execute(input, ctx) {
     if (input.allowSignup === false) fail("unknown_user", "No user has this e-mail.");
     ({ user, created } = await createUser(ctx, email, NO_PASSWORD, "{{ADAPTER}}", scope));
   }
+  if (!created) await claimEmail(ctx, user, now);
   await ctx.sql(
     `INSERT INTO blok_auth_identities (issuer, subject, user_id, email, created_at${scope.column}) VALUES ($1, $2, $3, $4, $5${scope.value(6)}) ON CONFLICT (${scope.unique("issuer, subject")}) DO NOTHING`,
     [issuer, subject, user.id, email, now, ...scope.params],

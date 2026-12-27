@@ -28,5 +28,8 @@
     }
   ],
   "result": "${start}",
-  "response": { "location": "${start.url}" }
+  "response": {
+    "location": "${start.url}",
+    "cookies": { "blok_oidc_state": { "value": "${start.state}", "maxAge": 600 } }
+  }
 }

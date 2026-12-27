@@ -22,7 +22,7 @@ use crate::layer2::{BlockFile, BlockTemplate};
 /// Built-in modular block catalog (14 official blocks).
 pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
     vec![
-        auth_block_template("3.5.0"),
+        auth_block_template("3.6.0"),
         billing_block_template("3.0.1"),
         notifications_block_template("4.0.2"),
         storage_block_template("1.2.1"),
@@ -140,6 +140,7 @@ const AUTH_FILES: &[(&str, &str)] = auth_files![
     "migrations/blok_auth_3_2.sql",
     "migrations/blok_auth_3_3.sql",
     "migrations/blok_auth_3_4.sql",
+    "migrations/blok_auth_3_5.sql",
     "nodes/v1/auth/lib/module.json",
     "nodes/v1/auth/lib/lib.mjs",
     "nodes/v1/auth/lib/tenancy.mjs",
@@ -446,6 +447,7 @@ const AUTH_MEMORY_EMPTY: &[&str] = &[
     "migrations/blok_auth_3_2.sql",
     "migrations/blok_auth_3_3.sql",
     "migrations/blok_auth_3_4.sql",
+    "migrations/blok_auth_3_5.sql",
 ];
 
 fn auth_block_template(version: &str) -> BlockTemplate {
