@@ -39,7 +39,7 @@ export const useAbout = () => useQuery(queries.about());
 /** What this person may do here. Before the app answers, only to look. */
 export function useCan() {
 	const about = useAbout().data;
-	return { see: true, operate: false, edit: false, ...about?.can };
+	return { see: true, operate: false, edit: false, keys: false, ...about?.can };
 }
 
 /** The runs a filter finds, page after page. The first page is read again while it is the only one. */

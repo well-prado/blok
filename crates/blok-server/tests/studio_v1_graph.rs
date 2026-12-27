@@ -53,6 +53,11 @@ fn workflows() -> Vec<(String, Workflow)> {
         (ROOT, json!({ "http": http }), root),
         ("workflows/orders/ship@1", Value::Null, json!([map("box")])),
         (
+            "workflows/alerts/tell@1",
+            json!({ "runs": { "on": ["deadline_missed"], "workflows": ["mail/*", "alerts/*"] } }),
+            json!([map("box")]),
+        ),
+        (
             "workflows/mail/send@1",
             json!({ "queue": { "name": "emails" } }),
             json!([map("one")]),
@@ -232,7 +237,11 @@ async fn a_block_says_where_it_is_written() {
 async fn the_map_says_who_hands_work_to_whom() {
     let (app, _) = app(0);
     let (_, map) = get(&app, "/map").await;
-    assert_eq!(map["workflows"].as_array().unwrap().len(), 4);
+    assert_eq!(map["workflows"].as_array().unwrap().len(), 5);
+    assert_eq!(
+        map["workflows"][0]["shape"], "bdbpbwbbbbb",
+        "a decision is followed by its first branch"
+    );
     let ship = "workflows/orders/ship@1";
     assert_eq!(
         map["links"],
@@ -242,7 +251,8 @@ async fn the_map_says_who_hands_work_to_whom() {
             { "kind": "queue", "from": ROOT, "at": "/steps/6", "through": "nobody", "to": null },
             { "kind": "queue", "from": ROOT, "at": "/steps/7", "through": "${request.body.queue}", "to": null, "why": "dynamic" },
             { "kind": "channel", "from": ROOT, "at": "/steps/8", "through": "order:${request.body.id}", "to": "workflows/orders/live@1" },
-            { "kind": "start", "from": ROOT, "at": "/steps/9", "to": ship }
+            { "kind": "start", "from": ROOT, "at": "/steps/9", "to": ship },
+            { "kind": "runs", "from": "workflows/mail/send@1", "to": "workflows/alerts/tell@1" }
         ])
     );
     let (_, one) = get(&app, &format!("/workflows/{ship}")).await;

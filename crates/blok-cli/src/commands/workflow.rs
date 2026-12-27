@@ -110,6 +110,7 @@ pub(crate) async fn check_project(
     isolation_report(project_dir, &loaded, &mut report)?;
     verify_report(project_dir, &loaded, &mut report);
     prove_report(project_dir, &loaded, &mut report);
+    observability_report(project_dir, &mut report);
     crate::commands::family::family_report(project_dir, &loaded, &mut report);
     if let Err(err) = crate::commands::migrate::checked(project_dir) {
         let hint = "Fix the file in migrations/: `dev` and `serve` stop on it.";
@@ -368,20 +369,11 @@ fn verify_report(project_dir: &Path, loaded: &LoadedProject, report: &mut Report
 fn hidden_tags_report(project_dir: &Path, loaded: &LoadedProject, report: &mut Report) {
     let redact = BlokProjectConfig::load(project_dir).map(|project| project.redact);
     let redactor = blok_engine::Redactor::new(redact.unwrap_or_default());
-    let hides = |name: &str| redactor.hides(name);
-    let mut found = Vec::new();
-    for (id, workflow) in &loaded.workflows {
-        for (name, template) in &workflow.tags {
-            if blok_engine::hidden_tag(name, template, &hides) {
-                found.push(format!(
-                    "{id} never keeps its tag \"{name}\": it shows a name that is redacted, and tags are stored in clear."
-                ));
-            }
-        }
-    }
+    let of =
+        |(id, workflow): &(String, Workflow)| blok_engine::hidden_tags(id, workflow, &redactor);
+    let found: Vec<Problem> = loaded.workflows.iter().flat_map(of).collect();
     let head = format!("\nTags: {} warning(s) (BLOK-423).\n", found.len());
-    let hint = "Tag the run with something that is not a secret.";
-    report.findings(false, &head, warnings("hidden-tag", hint, found));
+    report.findings(false, &head, found);
 }
 
 /// Writes `.blok/runtime-profile.json` and warns about synchronous routes that call out.
@@ -434,6 +426,15 @@ fn function_report(project_dir: &Path, report: &mut Report) {
     }
     let (head, found) = crate::commands::sql_function_lint::report(project_dir);
     let found = warnings("slow-function", "Write it in LANGUAGE plpgsql.", found);
+    report.findings(false, &head, found);
+}
+
+/// Dashboards and alert rules nothing could draw or evaluate (BLOK-450).
+fn observability_report(project_dir: &Path, report: &mut Report) {
+    let found = crate::commands::observability_files::all(project_dir);
+    let head = format!("\nDashboards and alerts: {} warning(s).\n", found.len());
+    let hint = "Correct the file; its \"$schema\" says what it takes.";
+    let found = warnings("observability-file", hint, found);
     report.findings(false, &head, found);
 }
 

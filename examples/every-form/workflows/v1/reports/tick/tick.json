@@ -1,0 +1,30 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "reports/tick",
+  "description": "Marks that time passes.",
+  "version": "1.0.0",
+  "trigger": {
+    "cron": {
+      "schedule": "*/5 * * * * *",
+      "timezone": "America/Sao_Paulo"
+    }
+  },
+  "steps": [
+    {
+      "name": "id",
+      "node": "id/uuid@1"
+    },
+    {
+      "name": "heard",
+      "node": "db/write@1",
+      "inputs": {
+        "query": "heard/add",
+        "params": {
+          "id": "${id.id}",
+          "who": "reports/tick",
+          "what": "tick"
+        }
+      }
+    }
+  ]
+}

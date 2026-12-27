@@ -14,14 +14,17 @@ use blok_registry::{
 use blok_server::studio_api::shelf::{
     CatalogState, Checked, Draft, Facts, Offer, Offers, Shelf, Source, Tests,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::commands::catalog::{Catalog, text};
 use crate::commands::engine_loader::load_secret_store;
 use crate::commands::node_test::{read_test_file, test_path_for};
 use crate::commands::prove::node_digest;
+use crate::commands::release_notes::{CURRENT, Version};
 use crate::commands::reuse::handler_files;
+use crate::commands::self_update;
 use crate::commands::test_record;
+use crate::connection_store::accounts::from_catalog;
 use crate::project::{
     BlokProjectConfig, ConnectionSecretsFile, IsolationMode, WorkflowReader,
     collect_files_with_suffix,
@@ -29,6 +32,8 @@ use crate::project::{
 
 /// How long an unreachable catalog is left alone.
 const TRY_AGAIN: Duration = Duration::from_secs(60);
+/// How long the newest BLOK release known is good for.
+const ASK_AGAIN: Duration = Duration::from_hours(12);
 
 static BLOCKS: LazyLock<Arc<Vec<Offer>>> = LazyLock::new(|| {
     let blocks = builtin_block_catalog();
@@ -41,8 +46,8 @@ enum Fetched {
     #[default]
     Never,
     Loading,
-    /// The blocks' nodes, then the catalog's.
-    Ready(Arc<Vec<Offer>>),
+    /// The blocks' nodes, then the catalog's; and its connectors and recipes.
+    Ready(Arc<Vec<Offer>>, Arc<Value>),
     Failed(Instant),
 }
 
@@ -52,6 +57,14 @@ pub(crate) struct ProjectShelf {
     adds: bool,
     jwt_secret: Option<String>,
     fetched: Arc<Mutex<Fetched>>,
+    newest: Arc<Mutex<Newest>>,
+}
+
+/// The newest BLOK release, as it was when somebody last asked GitHub.
+#[derive(Default)]
+struct Newest {
+    asked: Option<Instant>,
+    version: Option<Version>,
 }
 
 impl ProjectShelf {
@@ -61,6 +74,7 @@ impl ProjectShelf {
             adds,
             jwt_secret,
             fetched: Arc::default(),
+            newest: Arc::default(),
         }
     }
 
@@ -129,6 +143,77 @@ impl Shelf for ProjectShelf {
         store.names().map(str::to_owned).chain(providers).collect()
     }
 
+    /// Asks in the background: the first look says nothing, and an unreachable GitHub says
+    /// nothing either.
+    fn newer_blok(&self) -> Option<String> {
+        if !self.adds {
+            return None;
+        }
+        let mut newest = locked(&self.newest);
+        if newest.asked.is_none_or(|at| at.elapsed() > ASK_AGAIN)
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            newest.asked = Some(Instant::now());
+            let slot = Arc::clone(&self.newest);
+            runtime.spawn(async move {
+                let client = self_update::http_client().ok()?;
+                let release = self_update::resolve(&client, None).await.ok()?;
+                locked(&slot).version = Some(release.version);
+                Some(())
+            });
+        }
+        let current = Version::parse(CURRENT)?;
+        let newer = newest.version.as_ref().filter(|v| **v > current);
+        newer.map(ToString::to_string)
+    }
+
+    fn packs(&self) -> Value {
+        // It says where the catalog is, and fetches it the first time.
+        let state = self.offers().catalog;
+        let packs = match &*locked(&self.fetched) {
+            Fetched::Ready(_, packs) => Arc::clone(packs),
+            _ => Arc::default(),
+        };
+        let has = |slug: &str| {
+            let manifest = self.dir.join(format!("blocks/{slug}.block.json"));
+            let manifest = BlockInstallManifest::load(&manifest).ok()?;
+            Some(manifest.version)
+        };
+        let of = |kind: &str, prefix: &str| -> Vec<Value> {
+            let entries = packs[kind].as_array().into_iter().flatten();
+            entries
+                .map(|entry| {
+                    let slug = format!("{prefix}{}", text(entry, "name"));
+                    json!({
+                        "name": entry["name"], "version": entry["version"],
+                        "title": entry["title"], "description": entry["description"],
+                        "category": entry["category"], "icon": entry["icon"],
+                        "keywords": entry["keywords"], "nodes": entry["nodes"],
+                        "blocks": entry["blocks"], "connectors": entry["connectors"],
+                        "account": entry["account"],
+                        "has": has(&slug),
+                    })
+                })
+                .collect()
+        };
+        let blocks = builtin_block_catalog();
+        let blocks = blocks.iter().map(|block| {
+            let parts = blok_registry::block_features(&block.slug).iter();
+            let parts =
+                parts.map(|part| json!({ "name": part.name, "description": part.description }));
+            json!({
+                "name": block.name, "version": block.version, "description": block.description,
+                "adapters": block.supported_adapters, "with": parts.collect::<Vec<_>>(),
+                "has": has(&block.slug),
+            })
+        });
+        json!({
+            "blocks": blocks.collect::<Vec<_>>(),
+            "connectors": of("connectors", ""), "recipes": of("recipes", "recipe-"),
+            "catalog": state,
+        })
+    }
+
     fn offers(&self) -> Offers {
         if !self.adds {
             return Offers::default();
@@ -139,7 +224,7 @@ impl Shelf for ProjectShelf {
             catalog,
         };
         match &*fetched {
-            Fetched::Ready(nodes) => Offers {
+            Fetched::Ready(nodes, _) => Offers {
                 nodes: Arc::clone(nodes),
                 catalog: CatalogState::Ready,
             },
@@ -210,7 +295,7 @@ impl Shelf for ProjectShelf {
     }
 }
 
-fn locked(slot: &Mutex<Fetched>) -> MutexGuard<'_, Fetched> {
+fn locked<T>(slot: &Mutex<T>) -> MutexGuard<'_, T> {
     slot.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -226,10 +311,29 @@ fn fetch() -> Fetched {
     let offers = crate::commands::node_catalog::offers(&catalog);
     let nodes = offers.iter().filter_map(of_catalog);
     let nodes = BLOCKS.iter().cloned().chain(nodes).collect();
+    let mut packs = json!({ "connectors": catalog.connectors, "recipes": catalog.recipes });
+    for entry in packs["connectors"].as_array_mut().into_iter().flatten() {
+        let own = catalog.connector(text(entry, "name"));
+        entry["account"] = own.map_or(Value::Null, |own| account_of(&own));
+    }
     if catalog.root != Path::new(&catalog.source) {
         let _left = std::fs::remove_dir_all(&catalog.root);
     }
-    Fetched::Ready(Arc::new(nodes))
+    Fetched::Ready(Arc::new(nodes), Arc::new(packs))
+}
+
+/// What signing in to a connector takes: the client connection's name and fields. `null` for one
+/// that asks for a key.
+fn account_of(connector: &Value) -> Value {
+    let Some(fields) = from_catalog::client_fields(connector) else {
+        return Value::Null;
+    };
+    let fields = fields.into_iter();
+    let fields = fields.map(|(name, optional)| json!({ "name": name, "optional": optional }));
+    json!({
+        "client": from_catalog::client_name(connector),
+        "fields": fields.collect::<Vec<_>>(),
+    })
 }
 
 /// `None` for an entry this BLOK cannot read, which `blokctl node add` would refuse too.

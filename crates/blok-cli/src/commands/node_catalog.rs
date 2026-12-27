@@ -476,7 +476,8 @@ fn finish(
     offer: &Offer<'_>,
     out: &mut String,
 ) -> Result<(), BlokError> {
-    lock(project_dir, template, &catalog.source, Kind::Node)?;
+    let about = catalog.about(offer.connector.unwrap_or_default(), offer.entry);
+    lock(project_dir, template, &catalog.source, Kind::Node, about)?;
     let packages = add_packages(project_dir, offer.entry)?;
     if !packages.is_empty() {
         let _ = writeln!(

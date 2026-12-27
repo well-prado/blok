@@ -51,6 +51,7 @@ export interface Row {
 	key: string;
 	cells: ReactNode[];
 	selected?: boolean;
+	onPick?: () => void;
 	link?: Pick<LinkProps, "to" | "params" | "search">;
 }
 
@@ -79,7 +80,15 @@ export function Table({ label, columns, rows, minWidth }: { label: string; colum
 							{line(row.cells, "cell")}
 						</Link>
 					) : (
-						<div key={row.key} {...shared}>
+						<div
+							key={row.key}
+							{...shared}
+							className={cx(shared.className, row.onPick && "pick")}
+							tabIndex={row.onPick ? 0 : undefined}
+							aria-selected={row.onPick ? !!row.selected : undefined}
+							onClick={row.onPick}
+							onKeyDown={row.onPick && ((event) => event.key === "Enter" && row.onPick?.())}
+						>
 							{line(row.cells, "cell")}
 						</div>
 					);

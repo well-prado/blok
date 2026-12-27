@@ -44,7 +44,8 @@ fn temp_sqlite(tag: &str) -> (std::path::PathBuf, String) {
     (path, url)
 }
 
-/// What takes a migrated database back to one written before migrations and before `auth_json`.
+/// What turns a migrated database back into one written before migrations and before `auth_json`,
+/// with a run in it.
 const LEGACY: &[&str] = &[
     "DROP TABLE blok_schema_migrations",
     "DROP TABLE blok_secrets",
@@ -52,6 +53,10 @@ const LEGACY: &[&str] = &[
     "DROP TABLE blok_secret_reads",
     "DROP TABLE blok_secret_read_cuts",
     "DROP TABLE blok_secret_audit",
+    "DROP TABLE blok_studio_keys",
+    "DROP TABLE blok_studio_sessions",
+    "DROP TABLE blok_studio_failures",
+    "DROP TABLE blok_studio_acts",
     "DROP TABLE blok_locks",
     "DROP TABLE blok_limits",
     "DROP TABLE blok_once",
@@ -100,15 +105,13 @@ const LEGACY: &[&str] = &[
     "DROP TABLE blok_run_steps",
     "DROP TABLE blok_runs",
     "CREATE TABLE blok_runs (
-        run_id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL, status TEXT NOT NULL,
-        input_json TEXT NOT NULL, output_json TEXT, error_text TEXT, wakeup_step_key TEXT,
-        wakeup_at_ms BIGINT, created_at_ms BIGINT NOT NULL, updated_at_ms BIGINT NOT NULL)",
+            run_id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL, status TEXT NOT NULL,
+            input_json TEXT NOT NULL, output_json TEXT, error_text TEXT, wakeup_step_key TEXT,
+            wakeup_at_ms BIGINT, created_at_ms BIGINT NOT NULL, updated_at_ms BIGINT NOT NULL)",
     "INSERT INTO blok_runs (run_id, workflow_id, status, input_json, created_at_ms, updated_at_ms)
-     VALUES ('r1', 'orders/place@1', 'completed', '{}', 1, 1)",
+         VALUES ('r1', 'orders/place@1', 'completed', '{}', 1, 1)",
 ];
 
-/// Turns a migrated database back into one written before migrations and before `auth_json`, with
-/// a run in it.
 async fn make_legacy(store: &SqlStore) {
     for sql in LEGACY {
         store.run(&[st(sql)]).await.unwrap();
@@ -166,6 +169,10 @@ async fn sqlite_records_each_host_migration_once() {
         { "scope": "host", "version": 31, "name": "run_waited" },
         { "scope": "host", "version": 32, "name": "run_search" },
         { "scope": "host", "version": 33, "name": "ai_usage" },
+        { "scope": "host", "version": 34, "name": "stream_replays" },
+        { "scope": "host", "version": 35, "name": "connection_refusals" },
+        { "scope": "host", "version": 36, "name": "releases" },
+        { "scope": "host", "version": 38, "name": "studio_access" },
         { "scope": "host", "version": 39, "name": "run_durations_finer" }
     ]);
     assert_eq!(host_migrations(&store).await, expected);

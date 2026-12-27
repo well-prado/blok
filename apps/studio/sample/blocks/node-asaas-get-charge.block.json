@@ -1,0 +1,16 @@
+{
+  "name": "asaas/get-charge@1",
+  "slug": "node-asaas-get-charge",
+  "version": "0.6.0",
+  "adapter": "node",
+  "files": {
+    "nodes/v1/asaas/get-charge/get-charge.contract.json": "sha256:d4ffc14f139a3c12076d313ec0dd6032d8c76a3f9b69036a5b57ab71b2f3f062",
+    "nodes/v1/asaas/get-charge/get-charge.test.json": "sha256:24594b6e7ee0111645c1c60bb755da65a329cdf357236142da0c93ac6289b0e0",
+    "nodes/v1/asaas/get-charge/get-charge.ts": "sha256:d758c0c22061fa2a5196b5ff836d7e174a389a962f6abf6b726e99f8451fb965",
+    "nodes/v1/asaas/lib/client.ts": "sha256:fc859d5a000f67070ce3205b11c4da6b9f4e1e11122e4075cf7aa605c80ac60d",
+    "nodes/v1/asaas/lib/module.json": "sha256:5424099e60f24b9dabbeeee6e51748ce7c6799fcce1d8b4fab42ffe156628c6e",
+    "nodes/v1/asaas/lib/refund.ts": "sha256:d24739930dc16bc795d66b5670bbcd2158311f0cb3ead5f933d6f311b7da892d",
+    "nodes/v1/asaas/lib/registration.ts": "sha256:220921e06078cf64996496318bd19fd8b81a90172ba53e6f221cd2f78ab8e87c",
+    "nodes/v1/asaas/lib/webhooks.ts": "sha256:e6e9851a79c2aede0c4e8331b1e7e72b48a2436929c6a2269da46f7189af2427"
+  }
+}

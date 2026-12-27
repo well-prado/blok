@@ -1,0 +1,36 @@
+{
+  "node": "bank/refund@1",
+  "cases": [
+    {
+      "name": "refunds",
+      "input": {
+        "order": "a"
+      },
+      "expect": {
+        "output": {
+          "refunded": "a"
+        },
+        "sql": [
+          {
+            "sql": "SELECT did FROM bank WHERE order_id = 'a'",
+            "rows": [
+              {
+                "did": "refunded"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "keeps the money",
+      "input": {
+        "order": "a",
+        "broken": true
+      },
+      "expect": {
+        "error": "refund_refused"
+      }
+    }
+  ]
+}

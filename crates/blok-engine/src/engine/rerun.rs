@@ -14,7 +14,7 @@ use crate::nodes::signal::fresh_dedupe_key;
 use crate::ports::{
     CODE_RUN_NOT_FOUND, RetryOf, RunEventKind, RunJournal, RunLease, RunRecord, RunStatus,
 };
-use crate::redact::REDACTED;
+use crate::redact::{REDACTED, blank_headers};
 use crate::run_search::{BATCH_TAG, RunFacts};
 
 /// The run stored no input, or one whose secrets are gone and were not given again.
@@ -172,7 +172,7 @@ impl Engine {
             }
         }
         let mut places = Vec::new();
-        placeholders(&input, &mut String::new(), &mut places);
+        find_hidden(&input, &mut String::new(), &mut places);
         for (place, value) in &ask.fill {
             let slot = places.iter().position(|known| known == place);
             let (Some(at), Some(target)) = (slot, input.pointer_mut(place)) else {
@@ -190,6 +190,34 @@ impl Engine {
         }
         places.sort_unstable();
         Ok((input, places))
+    }
+
+    /// A request a run had, for a file other people read: nothing the project hides, and of the
+    /// headers and cookies only those the workflow reads by name.
+    pub fn input_to_share(&self, workflow: &str, input: &Value) -> Value {
+        let hidden = self.redactor.finished_input(input);
+        let mut input = hidden.unwrap_or_else(|| input.clone());
+        blank_headers(&mut input, &self.never_store);
+        let text = self.plans.get(workflow).map(|plan| plan.json());
+        let text = text.unwrap_or_default().to_ascii_lowercase();
+        for part in ["headers", "cookies"] {
+            let Some(Value::Object(values)) = input.get_mut(part) else {
+                continue;
+            };
+            values.retain(|name, _| {
+                let name = name.to_ascii_lowercase();
+                [".", "['", "[\\\""].iter().any(|opens| {
+                    let reads = format!("request.{part}{opens}{name}");
+                    let mut found = text.match_indices(&reads);
+                    // `x-id` is not read by `x-id-2`.
+                    found.any(|(at, _)| {
+                        let next = text[at + reads.len()..].chars().next();
+                        !next.is_some_and(|c| c.is_ascii_alphanumeric() || "-_".contains(c))
+                    })
+                })
+            });
+        }
+        input
     }
 
     fn never_stored(&self, place: &str) -> bool {
@@ -262,12 +290,18 @@ fn new_run_id(run_id: &str, key: Option<&str>) -> String {
 }
 
 /// The JSON pointers at which `value` reads [`REDACTED`].
-fn placeholders(value: &Value, at: &mut String, found: &mut Vec<String>) {
+pub fn placeholders(value: &Value) -> Vec<String> {
+    let mut found = Vec::new();
+    find_hidden(value, &mut String::new(), &mut found);
+    found
+}
+
+fn find_hidden(value: &Value, at: &mut String, found: &mut Vec<String>) {
     let mut inside = |name: &str, inner: &Value| {
         let len = at.len();
         at.push('/');
         at.push_str(&name.replace('~', "~0").replace('/', "~1"));
-        placeholders(inner, at, found);
+        find_hidden(inner, at, found);
         at.truncate(len);
     };
     match value {

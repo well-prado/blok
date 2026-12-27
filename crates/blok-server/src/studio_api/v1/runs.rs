@@ -1,5 +1,6 @@
 //! `/__blok/api/v1/runs`: finding runs, comparing two, and acting on many (BLOK-423, BLOK-435).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -16,6 +17,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
+use super::graph;
 use super::run;
 use crate::studio_api::StudioState;
 use crate::studio_api::run_filter::{
@@ -53,20 +55,38 @@ pub(super) async fn list(State(state): State<StudioState>, Query(pairs): Pairs) 
         Ok(search) => search,
         Err(why) => return invalid(&why),
     };
-    match page(store.as_ref(), &search, paths).await {
+    match page(&state, store.as_ref(), &search, paths).await {
         Ok(answer) => shown(&state, answer),
         Err(err) => server_error(&err),
     }
 }
 
-async fn page(store: &dyn TraceStore, search: &RunSearch, paths: bool) -> Result<Value, BlokError> {
+async fn page(
+    state: &StudioState,
+    store: &dyn TraceStore,
+    search: &RunSearch,
+    paths: bool,
+) -> Result<Value, BlokError> {
     let found = store.search_runs(search).await?;
     let mut runs = json!(found.runs);
     if paths {
         let mut of = store.run_paths(&found.runs).await?;
+        let mut waits: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for run in runs.as_array_mut().into_iter().flatten() {
-            let path = run["id"].as_str().and_then(|id| of.remove(id));
-            run["path"] = json!(path.unwrap_or_default());
+            let steps = run["id"].as_str().and_then(|id| of.remove(id));
+            let workflow = run["workflow"].as_str().unwrap_or_default().to_owned();
+            let waits = waits.entry(workflow);
+            let waits = waits.or_insert_with_key(|id| graph::waits(state, id));
+            let steps = steps.unwrap_or_default();
+            let steps = steps.iter().map(|step| {
+                let kind = if waits.contains(&step.path) {
+                    "wait"
+                } else {
+                    "step"
+                };
+                json!({ "path": step.path, "state": step.state, "kind": kind })
+            });
+            run["path"] = steps.collect();
         }
     }
     let next = found.next.map(|next| next.to_string());

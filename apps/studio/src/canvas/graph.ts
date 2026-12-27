@@ -1,5 +1,6 @@
 import type { EntryView, WorkflowDetail } from "@/api/types";
 import type { IconName } from "@/ds";
+import { ICONS as ICON_PATHS } from "@/ds/icons";
 import { duration } from "@/lib/format";
 import { family, stepName } from "@/lib/names";
 import { type StartLook, lookOf } from "@/lib/triggers";
@@ -8,7 +9,8 @@ import { type StartLook, lookOf } from "@/lib/triggers";
 export interface Block {
 	/** Its JSON pointer in the definition, or `start:0` for what starts the workflow. */
 	id: string;
-	kind: "start" | "step" | "wait" | "fail" | "decision" | "transaction";
+	/** `new` is the empty place where a person is choosing a block. */
+	kind: "start" | "step" | "wait" | "fail" | "decision" | "transaction" | "new";
 	name: string;
 	/** Under the name: its node's family, or a wait's time. */
 	ref: string;
@@ -32,15 +34,24 @@ export interface Block {
 	undo?: string;
 	/** The steps whose data it reads, by block id. */
 	reads: string[];
+	/** Of a decision: what each way out is for, and the block it goes to. */
+	exits?: { on: string; to: string }[];
 }
 
 /** Blocks one after the other. */
 export type Sequence = Item[];
 
+export interface Lane {
+	label?: string;
+	items: Sequence;
+	/** The JSON pointer of its list, where a block may go in. */
+	list?: string;
+}
+
 export type Item =
 	| { type: "block"; block: Block }
 	/** A decision's branches, or steps at the same time (no `block`). */
-	| { type: "fork"; block?: Block; lanes: { label?: string; items: Sequence }[] };
+	| { type: "fork"; block?: Block; lanes: Lane[] };
 
 export interface Graph {
 	starts: Block[];
@@ -88,6 +99,9 @@ const ICONS: [RegExp, IconName][] = [
 	[/time|cron/, "clock"],
 	[/file|storage|zip|html/, "file"],
 ];
+
+/** The icon a contract names, when the Studio has it. */
+export const iconFor = (node: { id: string; icon: string | null }): IconName => (node.icon && node.icon in ICON_PATHS ? (node.icon as IconName) : iconOf(node.id));
 
 export function iconOf(node: string): IconName {
 	if (node.startsWith("workflows/")) return "flow";
@@ -178,12 +192,14 @@ export function buildGraph(detail: Pick<WorkflowDetail, "definition" | "entries"
 			case "conditions": {
 				const branches = entry.branches ?? [];
 				const block = decision(entry, entry.at, branches[0]?.if ?? "");
-				const lanes = branches.map((branch, index) => ({
+				const lanes: Lane[] = branches.map((branch, index) => ({
+					list: `${branch.at}/${branch.if ? "steps" : "else"}`,
 					label: index === 0 ? undefined : branch.if ? plain(branch.if) : "senão",
 					items: (branch.entries ?? []).map(item),
 				}));
 				// Without an else the run goes on past the branches.
-				if (branches.every((branch) => branch.if)) lanes.push({ label: "senão", items: [] });
+				if (branches.every((branch) => branch.if)) lanes.push({ label: "senão", items: [], list: `${entry.at}/conditions/+else` });
+				block.exits = lanes.map((lane) => ({ on: lane.label ?? "sim", to: firstName(lane.items) }));
 				return { type: "fork", block, lanes };
 			}
 			case "parallel":
@@ -205,6 +221,7 @@ export function buildGraph(detail: Pick<WorkflowDetail, "definition" | "entries"
 				return { type: "fork", block: rule, lanes: [{ items: [] }, { label: "sim", items: [{ type: "block", block }] }] };
 			}
 			default:
+				if ("+new" in at(definition, entry.at)) return { type: "block", block: keep({ id: entry.at, kind: "new", name: "Novo bloco", ref: "", icon: "plus", fields: [], reads: [] }) };
 				return { type: "block", block: step(entry) };
 		}
 	};
@@ -217,6 +234,12 @@ export function buildGraph(detail: Pick<WorkflowDetail, "definition" | "entries"
 	named.set("request", "start:0");
 	named.set("auth", "start:0");
 	return { starts, items: detail.entries.map(item), blocks };
+}
+
+/** Where a way out goes. */
+function firstName(items: Sequence): string {
+	const [first] = items;
+	return !first ? "segue" : first.type === "block" ? first.block.name : (first.block?.name ?? "juntos");
 }
 
 /** The steps of blocks inside a transaction, which draws them one under the other. */

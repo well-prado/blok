@@ -39,6 +39,8 @@ pub struct ConnectOptions {
     pub db: Option<String>,
     pub by: Option<String>,
     pub no_open: bool,
+    /// Writes the account in blok.json and leaves the sign-in for later.
+    pub no_sign_in: bool,
 }
 
 struct Open {
@@ -63,8 +65,14 @@ async fn open(
     let (sql, _) = crate::commands::migrate::open(dir, db).await?;
     let gateway: Arc<dyn SqlGateway> = Arc::new(sql.clone());
     let dev = cmd::on_dev_database(db);
-    let made =
-        crate::commands::workflow::project_connections(dir, project, None, Some(gateway), dev);
+    let made = crate::commands::workflow::project_connections(
+        dir,
+        project,
+        None,
+        Some(gateway),
+        dev,
+        false,
+    );
     match made.await {
         Ok(connections) => Ok(Open { connections, sql }),
         Err(err) => {
@@ -114,10 +122,7 @@ fn declare(
             .client
             .clone()
             .or_else(|| before.as_ref().map(|b| b.client.clone()))
-            .unwrap_or_else(|| {
-                let provider = from_catalog::provider_of(&about).unwrap_or(connector);
-                format!("{provider}-app")
-            });
+            .unwrap_or_else(|| from_catalog::client_name(&about));
         let one = from_catalog::account(&about, &client, &|node| {
             known.is_none_or(|known| known.contains(node))
         })?;
@@ -160,6 +165,9 @@ pub async fn cmd_connect(
             account.client,
             account.scope()
         );
+    }
+    if options.no_sign_in {
+        return Ok(out);
     }
     if !project.connections.accounts.contains_key(name) {
         return Err(problem(format!(

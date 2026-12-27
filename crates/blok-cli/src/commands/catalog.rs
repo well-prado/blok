@@ -12,7 +12,7 @@ use blok_registry::{
     BlockFile, BlockTemplate, BlokLockfile, LockedConnector, add_block, compute_digest,
     find_builtin_block, remove_block, upgrade_block,
 };
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::commands::blueprint::block_adapter;
 use crate::commands::marketplace::{cmd_add_block_with, enable_block_runtime};
@@ -87,6 +87,21 @@ impl Catalog {
         let raw = std::fs::read_to_string(path.join("connector.json"))
             .map_err(|e| unreadable(e.to_string()))?;
         serde_json::from_str(&raw).map_err(|e| unreadable(e.to_string()))
+    }
+
+    /// What `blok.lock` keeps of the connections of `entry`, a node of connector `name` or that
+    /// connector: what to fill in and, when the connector says it, how to test one.
+    pub(crate) fn about(&self, name: &str, entry: &Value) -> Option<Value> {
+        let connections = entry.get("connections")?;
+        if connections.as_object().is_none_or(Map::is_empty) {
+            return None;
+        }
+        let mut about = json!({ "connections": connections });
+        let own = self.connector(name).ok();
+        if let Some(test) = own.as_ref().and_then(|own| own.get("test")) {
+            about["test"] = test.clone();
+        }
+        Some(about)
     }
 
     fn find(&self, name: &str) -> Result<&Value, BlokError> {
@@ -482,7 +497,7 @@ pub fn cmd_add_recipe(
         report.manifest_path.display()
     );
     out.push_str(&named);
-    lock(project_dir, &template, &catalog.source, Kind::Recipe)?;
+    lock(project_dir, &template, &catalog.source, Kind::Recipe, None)?;
     let loaded = load_project_units(project_dir)?;
     let _ = write_dynamic_workflow_schema(project_dir, &loaded.contracts);
     for step in strings(entry, "setup") {
@@ -541,6 +556,9 @@ pub(crate) fn upgrade_connectors(
         };
         let latest = text(entry, "version");
         if latest == locked.version {
+            if apply && locked.about.is_none() {
+                keep_about(project_dir, name, catalog.about(name, entry))?;
+            }
             let _ = writeln!(out, "  {name} {latest}: up to date");
         } else if apply {
             let done = upgrade_from(project_dir, &catalog, name, None)?;
@@ -552,6 +570,16 @@ pub(crate) fn upgrade_connectors(
         }
     }
     Ok(out)
+}
+
+/// Fills what `blok.lock` lacks of a connector pinned before it kept what the catalog says.
+fn keep_about(project_dir: &Path, name: &str, about: Option<Value>) -> Result<(), BlokError> {
+    let path = project_dir.join("blok.lock");
+    let mut lock = BlokLockfile::load_or_default(&path)?;
+    if let Some(locked) = lock.connectors.get_mut(name) {
+        locked.about = about;
+    }
+    lock.save(&path)
 }
 
 /// `blokctl remove connector <name>`: removes the files the app has not edited.
@@ -581,7 +609,14 @@ fn finish(
     entry: &Value,
     out: &mut String,
 ) -> Result<(), BlokError> {
-    lock(project_dir, template, &catalog.source, Kind::Connector)?;
+    let about = catalog.about(text(entry, "name"), entry);
+    lock(
+        project_dir,
+        template,
+        &catalog.source,
+        Kind::Connector,
+        about,
+    )?;
     let packages = add_packages(project_dir, entry)?;
     if !packages.is_empty() {
         let _ = writeln!(
@@ -614,6 +649,7 @@ pub(crate) fn lock(
     template: &BlockTemplate,
     source: &str,
     kind: Kind,
+    about: Option<Value>,
 ) -> Result<(), BlokError> {
     let mut bytes = Vec::new();
     for file in &template.files {
@@ -635,6 +671,7 @@ pub(crate) fn lock(
             version: template.version.clone(),
             source: source.to_owned(),
             integrity: compute_digest(&bytes),
+            about,
         },
     );
     lock.save(&lock_path)

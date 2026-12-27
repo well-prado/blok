@@ -3,10 +3,10 @@
 //! the person at the machine, so an agent writes it only when they said so (`--allow-code`).
 
 /// The longest file a tool reads or writes.
-pub(super) const MAX_FILE: usize = 512 * 1024;
+pub(crate) const MAX_FILE: usize = 512 * 1024;
 
 /// A path of the project in its one spelling, or why it is none.
-pub(super) fn clean(path: &str) -> Result<String, String> {
+pub(crate) fn clean(path: &str) -> Result<String, String> {
     let path = path.trim().trim_start_matches("./");
     let odd =
         |c: char| c.is_control() || matches!(c, '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|');
@@ -27,7 +27,7 @@ pub(super) fn clean(path: &str) -> Result<String, String> {
 
 /// Whether a file of the project stays out of a draft, and so out of every tool: secrets, hidden
 /// files (`.blok`, `.env`, `.npmrc`), keys, dependencies and builds.
-pub(super) fn hidden(rel: &str) -> bool {
+pub(crate) fn hidden(rel: &str) -> bool {
     let name = rel.rsplit('/').next().unwrap_or(rel).to_ascii_lowercase();
     let key = [
         ".pem",
@@ -45,7 +45,7 @@ pub(super) fn hidden(rel: &str) -> bool {
 }
 
 /// Why an agent may not write `path`; `known` when the project already has it.
-pub(super) fn writable(path: &str, known: bool, allow_code: bool) -> Result<(), String> {
+pub(crate) fn writable(path: &str, known: bool, allow_code: bool) -> Result<(), String> {
     let folder = path.split('/').next().unwrap_or_default();
     let ends = |ends: &[&str]| ends.iter().any(|end| path.ends_with(end));
     if hidden(path) {
@@ -77,7 +77,7 @@ pub(super) fn writable(path: &str, known: bool, allow_code: bool) -> Result<(), 
             "{path} is code, which would run with the rights of the person at this machine. Look for a ready node with search_catalog; if there is none, say what is missing: the person can start the server with --allow-code"
         )),
         (false, false) => Err(format!(
-            "{path} is not one of the files an agent writes: workflows/*.json, their *.test.json, queries/, migrations/ and seeds/ (*.sql), templates/, schemas/ and dashboards/. Say what should change in the others, and the person does it"
+            "{path} is not one of the files written from here: workflows/*.json, their *.test.json, queries/, migrations/ and seeds/ (*.sql), templates/, schemas/ and dashboards/. The others are changed by the person, in their editor"
         )),
     }
 }

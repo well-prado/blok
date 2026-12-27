@@ -3,7 +3,7 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 use blok_domain::{ErrorCategory, JsonSchema, NodeContract};
-use blok_engine::streams::{Append, append, list};
+use blok_engine::streams::{Append, StreamReset, append, list, reset};
 use blok_engine::{EngineBuilder, FixedClock, NodeContext, NodeHandler, RunJournal};
 use blok_store_sql::SqlStore;
 
@@ -357,6 +357,40 @@ async fn a_worker_that_dies_mid_record_loses_nothing_and_repeats_only_that_recor
     );
     assert_eq!(s.seen(), vec![0, 1, 2, 2, 3, 4]);
     assert_eq!(s.next_offset().await, 5);
+}
+
+/// BLOK-496: a group moved back does its records' work again, each time it is moved; a record tried
+/// again after that is still one run, and one skipped forward and never run keeps its first.
+#[tokio::test]
+async fn a_group_moved_back_runs_its_records_again() {
+    let s = Setup::new().await;
+    let w = s.worker("w1", None);
+    w.start().await.unwrap();
+    for n in 0..3 {
+        s.append(n).await;
+    }
+    w.poll(0).await.unwrap();
+    let to = async |at| {
+        let group = ("orders", "billing");
+        reset(s.store.as_ref(), group, at, None, 1).await.unwrap();
+    };
+    to(StreamReset::Offset(1)).await;
+    w.poll(0).await.unwrap();
+    assert_eq!(s.seen(), vec![0, 1, 2, 1, 2]);
+    to(StreamReset::Earliest).await;
+    w.poll(0).await.unwrap();
+    assert_eq!(s.seen()[5..], [0, 1, 2]);
+
+    s.append(3).await;
+    to(StreamReset::Latest).await;
+    w.poll(0).await.unwrap();
+    assert_eq!(s.seen().len(), 8, "3 was skipped");
+    let h = Holder {
+        replays: 2,
+        ..w.holder(0)
+    };
+    let run = s.store.get_run(&run_id(&h, 2)).await.unwrap();
+    assert!(run.is_some(), "the third time over is a run of its own");
 }
 
 /// BLOK-252: a record that kills its worker each time (no failure is ever recorded) still ends in

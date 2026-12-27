@@ -292,6 +292,8 @@ pub struct Holder<'a> {
     pub group: &'a str,
     pub partition: u32,
     pub owner: &'a str,
+    /// [`Held::replays`], once it is known: a group moved back since then settles nothing.
+    pub replays: u32,
 }
 
 /// What a holder knows of its partition once it holds it.
@@ -301,12 +303,14 @@ pub struct Held {
     /// Runs of the record at `next_offset` so far that failed, or that a worker counted at their
     /// start and did not finish.
     pub attempts: u32,
+    /// How many times the group was moved back here.
+    pub replays: u32,
 }
 
 const CLAIM: &str = "UPDATE blok_stream_offsets SET owner = $4, lease_until_ms = $5
     WHERE stream = $1 AND grp = $2 AND part = $3
       AND (owner IS NULL OR owner = $4 OR lease_until_ms IS NULL OR lease_until_ms <= $6)
-    RETURNING next_offset, attempts";
+    RETURNING next_offset, attempts, replays";
 
 /// Takes (or renews) the partition for `lease_ms`, unless another holder's lease is still on.
 pub async fn claim(
@@ -328,6 +332,7 @@ pub async fn claim(
     Ok(first_row(&done, 0).map(|row| Held {
         next_offset: u64_cell(row, "next_offset"),
         attempts: u32_cell(row, "attempts"),
+        replays: u32_cell(row, "replays"),
     }))
 }
 
@@ -384,7 +389,8 @@ pub(crate) fn records(
 
 const COMMIT: &str = "UPDATE blok_stream_offsets
     SET next_offset = $5, attempts = 0, last_error_json = NULL, updated_at_ms = $6
-    WHERE stream = $1 AND grp = $2 AND part = $3 AND owner = $4 AND next_offset < $5";
+    WHERE stream = $1 AND grp = $2 AND part = $3 AND owner = $4 AND replays = $7
+      AND next_offset < $5";
 
 /// Moves the group past `offset` once its run succeeded; false when the holder lost the
 /// partition (its lease ran out, or `blokctl stream reset` moved the group).
@@ -395,13 +401,16 @@ pub async fn commit(
     now_ms: u64,
 ) -> Result<bool, BlokError> {
     let next = offset.saturating_add(1);
-    let params = holder_params(h, vec![json!(int(next)), json!(int(now_ms))]);
+    let params = holder_params(
+        h,
+        vec![json!(int(next)), json!(int(now_ms)), json!(h.replays)],
+    );
     let done = db.run(&[statement(COMMIT, params)]).await?;
     Ok(done.first().is_some_and(|r| r.rows_affected > 0))
 }
 
 const STARTED: &str = "UPDATE blok_stream_offsets SET attempts = $5, updated_at_ms = $6
-    WHERE stream = $1 AND grp = $2 AND part = $3 AND owner = $4";
+    WHERE stream = $1 AND grp = $2 AND part = $3 AND owner = $4 AND replays = $7";
 
 /// Counts an attempt of the record at the group's offset before it runs, so one that kills the
 /// process counts too (BLOK-252); false when the holder lost the partition.
@@ -411,14 +420,17 @@ pub async fn record_start(
     attempts: u32,
     now_ms: u64,
 ) -> Result<bool, BlokError> {
-    let params = holder_params(h, vec![json!(attempts), json!(int(now_ms))]);
+    let params = holder_params(
+        h,
+        vec![json!(attempts), json!(int(now_ms)), json!(h.replays)],
+    );
     let done = db.run(&[statement(STARTED, params)]).await?;
     Ok(done.first().is_some_and(|r| r.rows_affected > 0))
 }
 
 const FAILED: &str = "UPDATE blok_stream_offsets
     SET attempts = $7, last_error_json = $5, updated_at_ms = $6
-    WHERE stream = $1 AND grp = $2 AND part = $3 AND owner = $4";
+    WHERE stream = $1 AND grp = $2 AND part = $3 AND owner = $4 AND replays = $8";
 
 /// Records the failed `attempts`th run of the record at the group's offset, which stays where it
 /// is.
@@ -433,6 +445,7 @@ pub async fn record_failure(
         json!(error.to_string()),
         json!(int(now_ms)),
         json!(attempts),
+        json!(h.replays),
     ];
     let params = holder_params(h, failure);
     let done = db.run(&[statement(FAILED, params)]).await?;

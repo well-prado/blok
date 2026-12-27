@@ -280,6 +280,8 @@ fn plain_conditions(sql: &mut Sql, search: &RunSearch) -> bool {
     // `durable` is only set on newer rows, so the journal is asked too.
     sql.and("t.durable IS NULL AND t.workflow_id <> ''".to_owned());
     sql.and("NOT EXISTS (SELECT 1 FROM blok_runs j WHERE j.run_id = t.run_id)".to_owned());
+    // Somebody trying a workflow out is no run of the app.
+    sql.and("t.run_id NOT LIKE 'try!_%' ESCAPE '!'".to_owned());
     HISTORY.common(sql, search);
     if !states.is_empty() {
         sql.and(format!("({})", states.join(" OR ")));
