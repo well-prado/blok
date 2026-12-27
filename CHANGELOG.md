@@ -11,8 +11,18 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.45] — 2026-12-27
+
+A node works the same in all 13 languages, a failed run says why, much more of n8n comes over, and signing in closes three doors.
+
 ### Upgrade
 
+- `blokctl upgrade` brings `@blok/auth` 3.6.0 with the migration `blok_auth_3_5.sql`. Accounts that exist are not touched.
+- The first time somebody proves the e-mail of an account that was opened with a password after this (a code, a link, a provider), that password and the
+  sessions, API keys and passkeys from before end, unless two-factor sign-in is on (BLOK-688). Tell your users they may set the password again. An app that
+  proves the e-mail at sign-up in a flow of its own deletes the user's row of `blok_auth_unproven_emails` when it does.
+- `GET /auth/oidc/callback` now wants the cookie `blok_oidc_state` that `GET /auth/oidc/start` sets (BLOK-689). A client that is not a browser and
+  finishes the sign-in must send it. A copy of these two workflows of your own should do the same.
 - Run `blokctl deploy init` again (or let `blokctl upgrade` merge the Dockerfile), so that a build whose Bun or Node.js did not download stops
   (BLOK-680).
 - For who writes tests in Rust with the fault kit: `run_with_faults` takes `&Arc<Engine>` (BLOK-652).
@@ -52,12 +62,6 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   workflow` now gives 429 to `rate_limited` on a node with no connection.
 - Studio's list of blocks says which service a catalog block is of, and no longer reports an optional connection as missing (BLOK-632).
 - "Run with" in Studio starts with the fields the route asks for and its blocks read, and asks a GET for its query and path instead of a body (BLOK-644).
-- `blokctl upgrade` brings `@blok/auth` 3.6.0 with the migration `blok_auth_3_5.sql`. Accounts that exist are not touched.
-- The first time somebody proves the e-mail of an account that was opened with a password after this (a code, a link, a provider), that password and the
-  sessions, API keys and passkeys from before end, unless two-factor sign-in is on (BLOK-688). Tell your users they may set the password again. An app that
-  proves the e-mail at sign-up in a flow of its own deletes the user's row of `blok_auth_unproven_emails` when it does.
-- `GET /auth/oidc/callback` now wants the cookie `blok_oidc_state` that `GET /auth/oidc/start` sets (BLOK-689). A client that is not a browser and
-  finishes the sign-in must send it. A copy of these two workflows of your own should do the same.
 - `/__blok/api/metadata/<namespace>` answers 403 `reserved_namespace` for what BLOK keeps there itself (`blok.*`, `studio-*`, `run-deletions`; BLOK-690).
 
 ### Fixed
