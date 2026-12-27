@@ -28,6 +28,7 @@ mod own;
 mod report;
 mod rounds;
 mod service;
+mod sorts;
 mod sql;
 mod tables;
 mod tools;

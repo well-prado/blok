@@ -1043,15 +1043,15 @@ export const results = (options, read) => async (input) => {
     try {
       made = read(error ? { status, headers: {}, body } : answer, { ...kept[at], sent: sent[at] ?? {} });
     } catch (thrown) {
-      if (!options.onError) throw known(thrown, "call_failed");
+      if (!options.onError) throw fail("call_failed", thrown?.message ?? String(thrown));
       add(at, place, { json: { ...kept[at]?.asked, error: told(thrown) } }, parents[at]);
       continue;
     }
     const several = Array.isArray(made) ? made : [made];
     for (const [n, one] of several.entries()) {
       const whole = isObject(one) && (isObject(one.json) || one.binary || (Array.isArray(one.json) && Object.keys(one).length === 1));
-      const item = whole ? one : { json: isObject(one) ? one : { data: one } };
-      add(at, outputs[0], item, one?.from ?? parents[options.together && several.length === parents.length ? n : at]);
+      const item = one?.to !== undefined ? { json: one.json, ...(one.binary ? { binary: one.binary } : {}) } : whole ? one : { json: isObject(one) ? one : { data: one } };
+      add(at, outputs[one?.to ?? 0], item, one?.from ?? parents[options.together && several.length === parents.length ? n : at]);
     }
   }
   if (options.otherwise && !rows.length && sent.length) add(0, outputs[0], { json: options.otherwise }, parents[0]);

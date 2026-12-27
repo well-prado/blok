@@ -6,7 +6,7 @@ use serde_json::Value;
 use super::called::Index;
 use super::export::{Node, Workflow};
 use super::js::{Js, literal, wrap};
-use super::made::{Arg, Call, Code, Made};
+use super::made::{Arg, Call, Code, Made, after as then};
 use super::service::{given, helpers, picked, results, service};
 
 /// n8n's model part or node, the catalog's Node and its connection.
@@ -44,6 +44,9 @@ pub(super) fn translate(wf: &Workflow, at: usize, index: &Index) -> Option<Resul
             super::agents::translate(wf, at, index)
         }
         "chainLlm" | "agent" | "informationExtractor" => chain(wf, at),
+        "textClassifier" | "sentimentAnalysis" | "chainSummarization" => {
+            return super::sorts::translate(wf, at);
+        }
         "openAi" if matches!(node.word("resource"), "image" | "audio") => return None,
         "openAi" | "googleGemini" | "anthropic" => alone(node),
         _ => return None,
@@ -61,9 +64,13 @@ pub(super) fn is_carried(kind: &str) -> bool {
 }
 
 /// What the call needs, as JavaScript.
-struct Ask {
-    messages: Vec<String>,
-    schema: Option<String>,
+#[derive(Default)]
+pub(super) struct Ask {
+    pub messages: Vec<String>,
+    pub schema: Option<String>,
+    /// What the step after the call reads of the item, and statements that come first.
+    pub keep: Option<String>,
+    pub first: Option<String>,
 }
 
 pub(super) struct Model<'a> {
@@ -107,6 +114,7 @@ fn chain(wf: &Workflow, at: usize) -> Result<Made, String> {
     let ask = Ask {
         messages: messages(node, &mut js)?,
         schema,
+        ..Ask::default()
     };
     let text = match (ask.schema.is_some(), node.kind.as_str()) {
         (true, _) => format!("({{ output: answered(out, {wrapped}) }})"),
@@ -116,7 +124,7 @@ fn chain(wf: &Workflow, at: usize) -> Result<Made, String> {
     Ok(asked(node, &model, &ask, js, text, review))
 }
 
-fn asked(
+pub(super) fn asked(
     node: &Node,
     model: &Model<'_>,
     ask: &Ask,
@@ -152,8 +160,15 @@ fn asked(
         fields.push("schema");
     }
     js.ours("conversation(1)", &helpers());
-    let body = given(&wrap("{ ", &parts, " }"), None);
-    let prepare = Code::new("prepare", vec![Arg::Scoped(body)], js);
+    if let Some(keep) = &ask.keep {
+        js.ours(keep, &helpers());
+    }
+    let body = given(&wrap("{ ", &parts, " }"), ask.keep.as_deref());
+    let arg = match &ask.first {
+        Some(first) => Arg::Block(then(first, &body)),
+        None => Arg::Scoped(body),
+    };
+    let prepare = Code::new("prepare", vec![arg], js);
     let mut after = Js::default();
     after.ours(&items, &helpers());
     let call = Call {
@@ -369,7 +384,7 @@ fn alone(node: &Node) -> Result<Made, String> {
     let text = if as_json { "answered(out)" } else { "out.text" };
     let ask = Ask {
         messages: all,
-        schema: None,
+        ..Ask::default()
     };
     let model = model(node)?;
     let items = match node.kind.as_str() {

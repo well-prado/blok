@@ -116,6 +116,50 @@ export const answered = (out, wrapped) => {
   return wrapped ? found.items : found;
 };
 
+// A model that sorts a text, or makes it short.
+/** The instructions with the list of categories in their place. */
+export const naming = (text, names) => written(text).replaceAll("{categories}", names.join(", "));
+/** The text a model reads: a step with none has nothing to ask. */
+export const needed = (text) => {
+  if (!written(text).trim()) throw Object.assign(new Error("There is no text for the model to read."), { code: "expression_failed" });
+  return written(text);
+};
+/** What each category is for, and how many a text may have. */
+export const sorting = (kinds, many) =>
+  `\n\n${kinds.map(({ name, about }) => `- ${name}${about ? `: ${about}` : ""}`).join("\n")}\n\n${many ? "Give every category that fits" : "Give the one category that fits best"}, by its exact name. Give an empty list when none fits.`;
+export const sorted = (names) => ({ type: "object", properties: { categories: { type: "array", items: { type: "string", enum: names } } }, required: ["categories"], additionalProperties: false });
+/** The item, in the output of each category it got; with `other`, in the last one when it got none. */
+export const sortedInto = (out, { names, item }, many, other) => {
+  const got = names.flatMap((name, to) => (answered(out).categories.includes(name) ? [to] : []));
+  const all = got.length || !other ? got.slice(0, many ? undefined : 1) : [names.length];
+  return all.map((to) => ({ ...item, to }));
+};
+export const feeling = (names) => ({
+  type: "object", required: ["sentiment", "strength", "confidence"], additionalProperties: false,
+  properties: {
+    sentiment: { type: "string", enum: names },
+    strength: { type: "number", description: "How strong the feeling is, from 0 to 1." },
+    confidence: { type: "number", description: "How sure you are, from 0 to 1." },
+  },
+});
+/** The item with its feeling, in the output of that feeling. */
+export const felt = (out, { names, item }, detailed) => {
+  const { sentiment: category, strength, confidence } = answered(out);
+  const to = names.indexOf(category);
+  if (to < 0) throw Object.assign(new Error(`The model answered "${category}", which is none of: ${names.join(", ")}.`), { code: "expression_failed" });
+  return { ...item, json: { ...item.json, sentimentAnalysis: { category, ...(detailed ? { strength, confidence } : {}) } }, to };
+};
+/** A question about a text, which goes where `{text}` is. */
+export const telling = (prompt, text) => written(prompt).replaceAll("{text}", () => text);
+/** Every text inside a value, in its order. */
+export const allTexts = (v) => (typeof v === "string" ? [v] : v && typeof v === "object" ? Object.values(v).map(allTexts) : []).flat().filter(Boolean).join("\n\n");
+/** The words of a file of text. */
+export const textOf = (binary, name) => {
+  const { data, mimeType = "" } = file(binary, name);
+  if (/pdf|^image|^audio|^video|officedocument/.test(mimeType)) throw Object.assign(new Error(`"${name}" is a ${mimeType}, not a text: read it first, a PDF with pdf/extract-text@1.`), { code: "not_translated" });
+  return Buffer.from(data, "base64").toString();
+};
+
 // Files: what n8n kept on its own disk is in a bucket.
 /** The key of a file, from the path it had on the disk. */
 export const place = (path) => written(path).replaceAll("\\", "/").replace(/^[a-z]:/i, "").replace(/^\/home\/node\/\.n8n-files\//, "").replace(/^(\.?\/)+/, "");

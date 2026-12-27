@@ -71,6 +71,16 @@ pub(super) const SERVICES: &[&str] = &[
     "perplexed",
     "templated",
     "blocks",
+    "naming",
+    "needed",
+    "sorting",
+    "sorted",
+    "sortedInto",
+    "feeling",
+    "felt",
+    "telling",
+    "allTexts",
+    "textOf",
 ];
 
 /// The functions of files/vectors.mjs.
@@ -457,7 +467,8 @@ impl Code {
         if self.options.iter().any(|(k, _)| *k == "pending") {
             errors.push("not_translated");
         }
-        if self.options.iter().any(|(k, _)| *k == "never") {
+        // An answer that says something else than what the step reads stops the run by name.
+        if self.make == "results" || self.options.iter().any(|(k, _)| *k == "never") {
             errors.push("call_failed");
         }
         errors.sort_unstable();
@@ -515,6 +526,11 @@ fn typed(kind: &str) -> Value {
 
 /// `const p = {..}; return {..}` as a handler's body.
 pub(super) fn with_params(params: &str, given: &str) -> String {
-    let body = format!("const p = {params};\nreturn {given};");
+    after(&format!("const p = {params};"), given)
+}
+
+/// What `prepare` gives for an item, after some statements.
+pub(super) fn after(first: &str, given: &str) -> String {
+    let body = format!("{first}\nreturn {given};");
     format!("  {}", indent(&body))
 }
