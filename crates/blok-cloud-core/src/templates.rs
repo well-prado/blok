@@ -105,7 +105,9 @@ pub enum Template {
     ReadOsRelease,
     /// `uname -m` (the architecture: `x86_64`, `aarch64`).
     Uname,
-    /// Installs [`PACKAGES`] with apt, non-interactive.
+    /// Installs [`PACKAGES`] with apt, non-interactive, and makes Docker Hub the registry of an image
+    /// named without one (`FROM oven/bun:1`), which Podman refuses on both distributions. A registry
+    /// the owner chose stays.
     InstallPackages { distro: Distro },
     /// Downloads `url` over HTTPS, refuses it unless its SHA-256 is `sha256`, installs it at
     /// [`BLOKCTL_PATH`] and checks that `blokctl --version` names `version`.
@@ -244,7 +246,11 @@ fn install_packages(distro: Distro) -> String {
     };
     format!(
         "set -eu\nexport DEBIAN_FRONTEND=noninteractive\n{universe}apt-get update -q\n\
-         apt-get install -y -q --no-install-recommends {}\n",
+         apt-get install -y -q --no-install-recommends {}\n\
+         if ! grep -rqs '^[[:space:]]*unqualified-search-registries' /etc/containers/registries.conf /etc/containers/registries.conf.d; then\n\
+         install -d -m 0755 /etc/containers/registries.conf.d\n\
+         printf '%s\\n' 'unqualified-search-registries = [\"docker.io\"]' > /etc/containers/registries.conf.d/000-blok.conf\n\
+         fi\n",
         PACKAGES.join(" ")
     )
 }
@@ -431,6 +437,9 @@ mod tests {
             let r = render(&Template::InstallPackages { distro });
             assert!(r.argv_script.contains(
                 "apt-get install -y -q --no-install-recommends podman netavark iptables wireguard-tools nftables iproute2 curl git"
+            ));
+            assert!(r.argv_script.contains(
+                "printf '%s\\n' 'unqualified-search-registries = [\"docker.io\"]' > /etc/containers/registries.conf.d/000-blok.conf\n"
             ));
         }
     }
