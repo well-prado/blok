@@ -66,7 +66,7 @@ impl Said {
 
 impl GitHub {
     pub(super) fn new(at: Arc<Where>, secrets: Arc<dyn SecretStore>) -> Result<Self, BlokError> {
-        let client = reqwest::Client::builder()
+        let client = blok_server::with_extra_roots(reqwest::Client::builder())
             .timeout(TIMEOUT)
             .user_agent("blok-studio")
             .build()

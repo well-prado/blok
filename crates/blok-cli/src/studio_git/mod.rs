@@ -591,12 +591,38 @@ fn drawings(copy: &Copy) -> Result<BTreeMap<String, String>, BlokError> {
         .collect())
 }
 
-/// A key's name as Git and GitHub take it: on one line, and calling nobody.
+/// A person's or key's name as Git and GitHub take it: on one line, calling nobody, and with no
+/// address, since others may read the repository. Who is only an address is what is before its `@`.
 fn plain_name(who: &str) -> String {
-    let fine = |c: &char| !c.is_control() && !matches!(c, '<' | '>' | '@');
-    let name: String = who.chars().filter(fine).take(80).collect();
+    let named = who.split_whitespace().filter(|word| !word.contains('@'));
+    let mut name = named.collect::<Vec<_>>().join(" ");
+    if name.is_empty() {
+        name = who.split('@').next().unwrap_or_default().to_owned();
+    }
+    let fine = |c: &char| !c.is_control() && !matches!(c, '<' | '>');
+    let name: String = name.chars().filter(fine).take(80).collect();
     match name.trim() {
         "" => "Studio".to_owned(),
         name => name.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plain_name;
+
+    #[test]
+    fn a_commit_names_a_person_and_never_their_address() {
+        for (who, name) in [
+            ("Ana Reis", "Ana Reis"),
+            ("ana@example.com", "ana"),
+            ("Ana <ana@example.com>", "Ana"),
+            ("<ana@example.com>", "ana"),
+            ("Ana\nCo-Authored-By: x", "Ana Co-Authored-By: x"),
+            (" @all ", "Studio"),
+            ("", "Studio"),
+        ] {
+            assert_eq!(plain_name(who), name, "{who:?}");
+        }
     }
 }
