@@ -104,5 +104,8 @@ const NAMES: Record<string, string> = {
 	"zip/create": "criar zip",
 };
 
+/** The nodes that come with BLOK, found by what they are called here. */
+export const namedHere = (found: (name: string) => boolean): string[] => Object.keys(NAMES).flatMap((id) => (found(NAMES[id] ?? "") ? [`${id}@1`] : []));
+
 /** `db/write@1` as `gravar`. */
 export const nodeName = (node: { id: string; title: string }) => NAMES[node.id.replace(/@\d+$/, "")] ?? node.title;

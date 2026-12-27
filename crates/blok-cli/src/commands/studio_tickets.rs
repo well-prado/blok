@@ -6,20 +6,27 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 
-use blok_domain::{BlokError, ErrorCategory, NodeContract, Workflow};
-use blok_engine::releases::{Kept, PartKind, Releases};
+use blok_domain::{BlokError, ErrorCategory, parse_rfc3339_ms};
+use blok_engine::releases::{Releases, TOO_LARGE};
 use blok_engine::{Clock, EngineBuilder, SqlGateway, StudioMetadataStore, SystemClock};
+use blok_logs::parse_ndjson_line;
 use blok_server::BlokServerBuilder;
 use blok_server::studio_api::apart::Apart;
+use blok_server::studio_api::fleet::Fleet;
 use blok_server::studio_api::gate::{
-    Gate, GitToken, Grant, GrantedGit, OpensProjects, Panel, ProjectStudio,
+    Gate, GitToken, Grant, GrantedGit, OpensProjects, Panel, PanelLine, ProjectStudio, Room,
 };
+use blok_server::studio_api::observability::Backends;
+use blok_server::studio_api::run_numbers::RunNumbers;
 use blok_server::studio_api::v1::streams::Streams;
-use blok_server::studio_api::{WorkflowSource, WorkflowSources};
 use blok_store_sql::{JournalSeal, SqlStore};
 use serde_json::Value;
 
 use super::dev::shutdown_signal;
+use super::obs::backend::line_row;
+use super::studio_published::Published;
+use crate::connection_store::looked::LookedAt;
+use crate::project::ConnectionStoreKind;
 use crate::studio_git::{Git, GitFiles, GitShelf};
 
 /// What this service and the panel both know.
@@ -27,11 +34,52 @@ const SECRET: &str = "BLOK_STUDIO_TICKETS_SECRET";
 /// Connections to one project's database for BLOK's tables, and as many for the rest.
 const CONNECTIONS: u32 = 2;
 
+/// What an open project takes besides its release, and for each byte of the release's text: 400
+/// workflows in 1.6 MB of text took 75 MB (CLOUD-580).
+const EMPTY: u64 = 5 * 1024 * 1024;
+const EACH_BYTE: u64 = 45;
+/// The memory this process has, in MB, where its container does not say.
+const MEMORY: &str = "BLOK_STUDIO_MEMORY_MB";
+
+/// The memory this process has, in bytes.
+fn memory() -> Option<u64> {
+    let told = std::env::var(MEMORY).ok();
+    let told = told.and_then(|mb| mb.trim().parse::<u64>().ok());
+    let told = told.map(|mb| mb.saturating_mul(1024 * 1024));
+    let files = [
+        "/sys/fs/cgroup/memory.max",
+        "/sys/fs/cgroup/memory/memory.limit_in_bytes",
+    ];
+    let mut kept = files.iter().filter_map(|file| {
+        let text = std::fs::read_to_string(file).ok()?;
+        text.trim().parse::<u64>().ok()
+    });
+    told.or_else(|| kept.next())
+}
+
 /// Opens each project with what its ticket gave.
 struct Projects {
     panel: String,
     /// The panel is on this machine: a SQLite file is then a database too.
     trying: bool,
+    room: Arc<Room>,
+}
+
+impl Projects {
+    /// About what the project of `releases` takes while it is open.
+    async fn weight(&self, releases: &Releases) -> Result<u64, BlokError> {
+        let text = match releases.newest().await? {
+            Some(number) => releases.size(number).await?,
+            None => None,
+        };
+        let text = text.and_then(|text| u64::try_from(text).ok());
+        let weight = EMPTY + text.unwrap_or_default().saturating_mul(EACH_BYTE);
+        if self.room.projects().is_some_and(|all| weight > all) {
+            let message = "The last release is more than this Studio has memory for.".to_owned();
+            return Err(refused(TOO_LARGE, message));
+        }
+        Ok(weight)
+    }
 }
 
 /// `blokctl studio serve --tickets <panel>`, listening at `address`.
@@ -47,12 +95,14 @@ pub(super) async fn serve(
     }
     let panel = Panel::new(panel, secret.trim())?;
     let from = panel.origin().to_owned();
+    let room = Arc::new(Room::new(memory()));
     let opener = Arc::new(Projects {
+        room: Arc::clone(&room),
         trying: panel.is_here(),
         panel: from.clone(),
     });
     let screens = super::studio::screens(studio_dir);
-    let gate = Gate::new(panel, screens, opener, Arc::new(SystemClock))?;
+    let gate = Gate::new(panel, screens, opener, Arc::new(SystemClock), room)?;
     let listener = tokio::net::TcpListener::bind(address).await;
     let listener = listener.map_err(|e| {
         let message = format!("Failed to bind {address}: {e}");
@@ -79,64 +129,6 @@ fn refused(code: &str, message: String) -> BlokError {
     BlokError::new(code, message, "studio.serve", ErrorCategory::Configuration)
 }
 
-/// What the last release of a project had.
-#[derive(Default)]
-struct Published {
-    release: Option<i64>,
-    workflows: Vec<(String, Workflow)>,
-    sources: WorkflowSources,
-    contracts: Vec<NodeContract>,
-}
-
-impl Published {
-    async fn read(releases: &Releases) -> Result<Self, BlokError> {
-        let mut read = Self::default();
-        let Some((number, parts)) = releases.last().await? else {
-            return Ok(read);
-        };
-        read.release = Some(number);
-        for (kept, mut body) in parts {
-            match kept.kind {
-                PartKind::Workflow => read.workflow(kept, &mut body),
-                PartKind::Node => {
-                    let contract = serde_json::from_value(body["contract"].take());
-                    read.contracts.extend(contract.ok());
-                }
-                PartKind::File => {}
-            }
-        }
-        Ok(read)
-    }
-
-    /// One a newer BLOK wrote, with something this one does not know, is left out.
-    fn workflow(&mut self, kept: Kept, body: &mut Value) {
-        let Ok(workflow) = serde_json::from_value(body["definition"].take()) else {
-            eprintln!("[blok-studio] a workflow was left out: this BLOK does not read it");
-            return;
-        };
-        if let Some(source) = source_of(&kept.about, body) {
-            self.sources.insert(kept.id.clone(), source);
-        }
-        self.workflows.push((kept.id, workflow));
-    }
-}
-
-/// The file a workflow was read from, when the release says it.
-fn source_of(about: &Value, body: &mut Value) -> Option<WorkflowSource> {
-    let text = body["text"].as_str().unwrap_or_default();
-    Some(WorkflowSource {
-        file: about["file"].as_str()?.to_owned(),
-        language: match about["language"].as_str()? {
-            "rust" => "rust",
-            "typescript" => "typescript",
-            _ => "json",
-        },
-        hash: super::migrate::checksum(text),
-        lines: serde_json::from_value(body["lines"].take()).unwrap_or_default(),
-        added: serde_json::from_value(body["added"].take()).unwrap_or_default(),
-    })
-}
-
 /// The app's key and its older ones. A key that is none leaves the values of the runs closed, and
 /// the rest of the Studio open.
 fn seal_of(keys: &[String]) -> Option<JournalSeal> {
@@ -148,24 +140,56 @@ fn seal_of(keys: &[String]) -> Option<JournalSeal> {
     seal.ok()
 }
 
-fn first(git: &GrantedGit) -> Arc<GitToken> {
-    let token = GitToken::default();
-    token.set(&git.token);
-    Arc::new(token)
+/// The app's numbers, counted from the runs in its database.
+fn numbers(published: &Published, grant: &Grant, sql: &Arc<dyn SqlGateway>) -> RunNumbers {
+    let name = published.name().unwrap_or(&grant.name);
+    RunNumbers::new(Arc::clone(sql), name, published.every_run_for_ms())
 }
 
-/// Lets who may edit write the project's repository.
+fn backends(published: &Published, grant: &Grant, store: &Arc<SqlStore>) -> Backends {
+    let sql = Arc::clone(store) as Arc<dyn SqlGateway>;
+    Backends {
+        runs: Some(Arc::new(numbers(published, grant, &sql))),
+        alerts: published.alerts().then(|| Arc::clone(store) as _),
+        ..Backends::default()
+    }
+}
+
+/// Its connections, when both the panel and the release say theirs: with one alone, some that are
+/// there would look missing.
+fn connections(
+    published: &Published,
+    grant: &Grant,
+    sql: &Arc<dyn SqlGateway>,
+) -> Option<LookedAt> {
+    let config = published.connections()?;
+    // Those of another server are neither in the environment nor in the database.
+    if config.store == Some(ConnectionStoreKind::Cloud) {
+        return None;
+    }
+    let given = grant.connections.clone()?;
+    let sql = Arc::clone(sql);
+    Some(LookedAt::new(config, given, &published.lock, sql))
+}
+
+/// Lets who may edit write the project's repository, when it has one, with the newest token in what
+/// comes back.
 fn edits(
     server: BlokServerBuilder,
-    git: &GrantedGit,
-    token: &Arc<GitToken>,
+    git: Option<&GrantedGit>,
     kept: Arc<dyn StudioMetadataStore>,
-) -> Result<BlokServerBuilder, BlokError> {
-    let git = Arc::new(Git::granted(git, Arc::clone(token), kept)?);
-    Ok(server
+) -> Result<(BlokServerBuilder, Option<Arc<GitToken>>), BlokError> {
+    let Some(git) = git else {
+        return Ok((server, None));
+    };
+    let token = Arc::new(GitToken::default());
+    token.set(&git.token);
+    let git = Arc::new(Git::granted(git, Arc::clone(&token), kept)?);
+    let server = server
         .files(Arc::new(GitFiles::new(Arc::clone(&git))))
         .shelf(Arc::new(GitShelf(Arc::clone(&git))))
-        .publisher(git))
+        .publisher(git);
+    Ok((server, Some(token)))
 }
 
 #[async_trait::async_trait]
@@ -182,9 +206,14 @@ impl OpensProjects for Projects {
         let store = Arc::new(store.with_seal_to_look(seal_of(&grant.journal_keys)));
         let sql = Arc::clone(&store) as Arc<dyn SqlGateway>;
         let releases = Arc::new(Releases::new(Arc::clone(&sql)));
+        let weight = self.weight(&releases).await?;
+        let _work = self.room.work(weight).await;
         let published = Published::read(&releases).await?;
         let mut engine = EngineBuilder::new()
             .only_to_show(published.contracts.clone())
+            .redact_keys(published.hidden())
+            .budgets(published.budgets())
+            .ai(published.ai())
             .sql(Arc::clone(&sql))
             .journal(Arc::clone(&store) as _)
             .trace_store(Arc::clone(&store) as _)
@@ -197,8 +226,12 @@ impl OpensProjects for Projects {
             BlokError::unexpected(format!("{count} problems in the last release"), "studio")
         })?;
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+        let asks = Arc::clone(&store) as _;
+        let fleet = Fleet::new(asks, Arc::clone(&clock), None, published.keeps());
         let apart = Apart::new(Arc::clone(&store) as _, clock, grant.url.clone(), false);
-        let server = BlokServerBuilder::new(Arc::new(engine), published.workflows, shapes)
+        let own = backends(&published, grant, &store);
+        let connections = connections(&published, grant, &sql);
+        let mut server = BlokServerBuilder::new(Arc::new(engine), published.workflows, shapes)
             .app_name(&grant.name)
             .contracts(published.contracts)
             .workflow_sources(published.sources)
@@ -211,22 +244,35 @@ impl OpensProjects for Projects {
                 tier: Arc::new(|| None),
             })
             .studio_access(Arc::clone(&store) as _)
-            .releases(Arc::clone(&releases));
-        let mut token = None;
-        let server = match &grant.git {
-            Some(git) => {
-                let kept = Arc::clone(&store) as Arc<dyn StudioMetadataStore>;
-                edits(server, git, token.insert(first(git)), kept)?
-            }
-            None => server,
-        };
+            .releases(Arc::clone(&releases))
+            .dashboards(published.dashboards)
+            .observability(own)
+            .fleet(fleet);
+        if let Some(connections) = connections {
+            server = server.connections(Arc::new(connections));
+        }
+        let (server, token) = edits(server, grant.git.as_ref(), Arc::clone(&store) as _)?;
         let server = server.build_studio_behind(&self.panel, apart)?;
         Ok(ProjectStudio {
             server,
             record: store,
             releases,
             release: published.release,
+            weight,
             token,
         })
+    }
+
+    fn line(&self, line: &PanelLine) -> Value {
+        let at = parse_rfc3339_ms(&line.at).ok();
+        let at = at.and_then(|at| i64::try_from(at).ok()).unwrap_or_default();
+        let mut read = parse_ndjson_line(&line.text, at.saturating_mul(1_000_000));
+        if read.replica.is_empty() {
+            read.replica.clone_from(&line.replica);
+        }
+        if read.level.is_empty() {
+            "info".clone_into(&mut read.level);
+        }
+        line_row(read)
     }
 }

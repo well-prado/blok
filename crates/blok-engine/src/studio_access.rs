@@ -30,10 +30,22 @@ pub enum Permission {
     Operate,
     /// Connections, dashboards and, where they may be written, workflows.
     Edit,
+    /// The rows of the app's own tables, which hold its customers (BLOK-452). No other
+    /// permission, a key with the first four included, gives it.
+    SeeTables,
 }
 
 impl Permission {
-    pub const ALL: [Self; 4] = [Self::See, Self::SeeValues, Self::Operate, Self::Edit];
+    pub const ALL: [Self; 5] = [
+        Self::See,
+        Self::SeeValues,
+        Self::Operate,
+        Self::Edit,
+        Self::SeeTables,
+    ];
+
+    /// What a key that manages the others has.
+    pub const KEEPER: [Self; 4] = [Self::See, Self::SeeValues, Self::Operate, Self::Edit];
 
     #[must_use]
     pub fn as_str(self) -> &'static str {
@@ -42,6 +54,7 @@ impl Permission {
             Self::SeeValues => "seeValues",
             Self::Operate => "operate",
             Self::Edit => "edit",
+            Self::SeeTables => "seeTables",
         }
     }
 

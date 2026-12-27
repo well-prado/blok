@@ -5,13 +5,15 @@
 use std::sync::Arc;
 
 use blok_domain::BlokError;
-use blok_engine::{CODE_SQL_CONSTRAINT_FAILED, SqlExpect, SqlStatement};
+use blok_engine::{CODE_SQL_CONSTRAINT_FAILED, SqlExpect, SqlGateway, SqlStatement};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::provider::{Fields, Grant};
 use super::sign_in::Pending;
-use crate::connection_store::db::{Chain, DbStore, audit_row, bad, expect_one, int, stmt, text};
+use crate::connection_store::db::{
+    Chain, DbStore, audit_row, bad, expect_one, int, query, stmt, text,
+};
 
 /// The tokens of an account, sealed in its row.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,6 +114,13 @@ pub(crate) fn lost_race(err: &BlokError) -> bool {
     err.code == "sql_expect_failed" || err.code == CODE_SQL_CONSTRAINT_FAILED
 }
 
+/// The account `name` as the database has it, its tokens sealed.
+pub(super) async fn load(sql: &Arc<dyn SqlGateway>, name: &str) -> Result<Option<Row>, BlokError> {
+    let select = format!("SELECT {COLUMNS} FROM blok_accounts WHERE name = $1");
+    let rows = query(sql, &select, vec![json!(name)]).await?;
+    Ok(rows.first().map(read_row))
+}
+
 impl AccountRows {
     pub(crate) fn new(db: Arc<DbStore>) -> Self {
         Self(db)
@@ -122,9 +131,7 @@ impl AccountRows {
     }
 
     pub(crate) async fn load(&self, name: &str) -> Result<Option<Row>, BlokError> {
-        let sql = format!("SELECT {COLUMNS} FROM blok_accounts WHERE name = $1");
-        let rows = self.0.query(&sql, vec![json!(name)]).await?;
-        Ok(rows.first().map(read_row))
+        load(&self.0.sql, name).await
     }
 
     /// The tokens of `row`; `None` when it holds none, or none that opens.

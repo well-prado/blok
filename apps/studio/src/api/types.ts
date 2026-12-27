@@ -11,7 +11,9 @@ export interface About {
 	who?: { name: string; keyId: string | null; expiresAtMs: number | null; expiresInMs?: number | null } | null;
 	/** The panel this Studio is inside of: it gives the ticket that signs in, and the next one. */
 	ticketsFrom?: string | null;
-	can?: Partial<Record<"see" | "operate" | "edit" | "build" | "publish" | "seeValues" | "keys" | "test" | "try", boolean>>;
+	/** What the Studio inside a panel has of the app besides its database. */
+	shows?: { connections: boolean; panels: boolean } | null;
+	can?: Partial<Record<"see" | "operate" | "edit" | "build" | "publish" | "seeValues" | "seeTables" | "keys" | "test" | "try", boolean>>;
 	keeps?: { history: boolean; stepOutputs: string; stepValues: string };
 }
 

@@ -32,6 +32,8 @@ pub struct PgConnectOptions {
     pub(crate) log_settings: LogSettings,
     pub(crate) extra_float_digits: Option<Cow<'static, str>>,
     pub(crate) options: Option<String>,
+    // BLOK patch: the most one statement answers, by weight (`connection/answer.rs`).
+    pub(crate) answer_max: Option<usize>,
 }
 
 impl Default for PgConnectOptions {
@@ -111,6 +113,7 @@ impl PgConnectOptions {
             extra_float_digits: Some("2".into()),
             log_settings: Default::default(),
             options: var("PGOPTIONS").ok(),
+            answer_max: None,
         }
     }
 

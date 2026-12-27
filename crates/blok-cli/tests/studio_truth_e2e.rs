@@ -673,14 +673,14 @@ async fn the_studio_shows_what_the_engine_did_on_postgres() {
     db.drop_database().await.unwrap();
 }
 
-/// Each of the 116 screens of the approved design names the tests that hold its data to what is
+/// Each of the 134 screens of the approved design names the tests that hold its data to what is
 /// there, the issue that brings what it still lacks, or why it shows none.
 #[test]
 fn every_screen_names_the_test_of_its_data() {
     let here = Path::new(env!("CARGO_MANIFEST_DIR"));
     let map = std::fs::read_to_string(here.join("tests/fixtures/studio_screens.json")).unwrap();
     let map: BTreeMap<String, Value> = serde_json::from_str(&map).unwrap();
-    assert_eq!(map.len(), 116);
+    assert_eq!(map.len(), 134);
     for (screen, of) in &map {
         let tests = of["tests"].as_array().cloned().unwrap_or_default();
         let excused = of["waits"].is_string() || of["none"].is_string();

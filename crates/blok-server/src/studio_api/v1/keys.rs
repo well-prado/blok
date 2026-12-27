@@ -1,5 +1,5 @@
 //! `/__blok/api/v1/keys` and `/audit`: the keys that open this Studio, and who did what with them
-//! (BLOK-454). Both ask for a key with every permission.
+//! (BLOK-454). Both ask for a key that keeps the others.
 
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -93,6 +93,10 @@ async fn create(
         let message = "Send {\"name\": \"Ana\", \"can\": [\"see\", \"seeValues\", \"operate\", \"edit\"], \"expires\": \"90d\"}.";
         return refuse(StatusCode::BAD_REQUEST, "invalid_request", message);
     };
+    if !asked.can.iter().all(|p| caller.may(*p)) {
+        let message = "Your key cannot give what it does not have.";
+        return refuse(StatusCode::FORBIDDEN, "forbidden", message);
+    }
     let now = state.clock.now_ms();
     let own_end = caller.key.as_ref().and_then(|key| key.expires_at_ms);
     let made = ends_at(&asked.expires, now).and_then(|end| {

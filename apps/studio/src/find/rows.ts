@@ -55,7 +55,7 @@ export function rowsOf(typed: string, found: Found | undefined, workflows: Workf
 	const rows: FoundRow[] = [];
 	if (words.length) {
 		for (const { id } of found?.workflows?.hits ?? []) {
-			rows.push({ key: `workflow ${id}`, group: "found", icon: "flow", text: split(id).name, workflow: known.get(id), link: { to: "/w/$", params: { _splat: id } } });
+			rows.push({ key: `workflow ${id}`, group: "found", icon: "flow", text: split(id).name, note: split(id).folders.join("/"), workflow: known.get(id), link: { to: "/w/$", params: { _splat: id } } });
 		}
 		for (const run of found?.runs?.hits ?? []) {
 			const name = run.number ? `nº ${run.number}` : run.id;

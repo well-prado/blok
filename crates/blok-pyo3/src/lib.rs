@@ -5,7 +5,7 @@
 #![allow(unsafe_code, clippy::needless_pass_by_value)]
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use blok_domain::BlokError;
@@ -34,74 +34,58 @@ fn shared_runtime() -> PyResult<&'static tokio::runtime::Runtime> {
         .ok_or_else(|| PyRuntimeError::new_err("Tokio runtime initialization failed."))
 }
 
-/// The Python callbacks running now.
-///
-/// A call that times out leaves its callback running on a thread of Tokio. When Python ends
-/// meanwhile, `CPython` (3.11 and 3.12) ends that thread with `pthread_exit` as it asks for the GIL
-/// again, which Rust cannot unwind: the process aborts (`FATAL: exception not rethrown`). So the
-/// end of Python waits for them, as it does for the threads of a `ThreadPoolExecutor`.
-struct Callbacks {
-    now: Mutex<Running>,
-    fewer: Condvar,
-}
-
-#[derive(Default)]
-struct Running {
-    count: usize,
-    /// Python is ending: no callback starts any more.
-    closed: bool,
-}
-
-static CALLBACKS: Callbacks = Callbacks {
-    now: Mutex::new(Running {
-        count: 0,
-        closed: false,
-    }),
-    fewer: Condvar::new(),
+/// Python handlers under way. One that went past its `timeoutMs` still runs after its call answered.
+static HANDLERS: Handlers = Handlers {
+    running: Mutex::new(0),
+    ended: Condvar::new(),
 };
 
-/// How long the end of Python waits for a callback that goes on.
-const LAST_CALLBACKS: Duration = Duration::from_secs(10);
+struct Handlers {
+    running: Mutex<usize>,
+    ended: Condvar,
+}
 
-/// One callback, counted until it is dropped.
-struct Callback;
+/// One handler under way, until it is dropped.
+struct Running;
 
-impl Callbacks {
-    fn lock(&self) -> MutexGuard<'_, Running> {
-        self.now.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn enter(&self) -> Option<Callback> {
-        let mut now = self.lock();
-        if now.closed {
-            return None;
-        }
-        now.count += 1;
-        Some(Callback)
-    }
-
-    /// Lets no callback start from here on, and waits for the ones that run.
-    fn close(&self) {
-        let mut now = self.lock();
-        now.closed = true;
-        let ended = self
-            .fewer
-            .wait_timeout_while(now, LAST_CALLBACKS, |now| now.count > 0);
-        drop(ended);
+impl Running {
+    fn begin() -> Self {
+        *HANDLERS
+            .running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) += 1;
+        Self
     }
 }
 
-impl Drop for Callback {
+impl Drop for Running {
     fn drop(&mut self) {
-        CALLBACKS.lock().count -= 1;
-        CALLBACKS.fewer.notify_all();
+        *HANDLERS
+            .running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) -= 1;
+        HANDLERS.ended.notify_all();
     }
 }
 
-/// Registered with Python's `atexit`.
+/// Runs at the interpreter's exit: waits for the handlers under way, as Python does for its own
+/// threads. One that came back to a closed interpreter would abort the process. Ctrl-C ends it.
 #[pyfunction]
-fn end_callbacks(py: Python<'_>) {
-    py.detach(|| CALLBACKS.close());
+fn wait_for_handlers(py: Python<'_>) -> PyResult<()> {
+    let over = || {
+        let running = HANDLERS
+            .running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let wait = HANDLERS
+            .ended
+            .wait_timeout_while(running, Duration::from_millis(100), |n| *n > 0);
+        *wait.unwrap_or_else(PoisonError::into_inner).0 == 0
+    };
+    while !py.detach(over) {
+        py.check_signals()?;
+    }
+    Ok(())
 }
 
 /// Mutable kernel builder exposed to Python as `blok_pyo3.BlokKernelBuilder()`.
@@ -158,10 +142,10 @@ impl BlokKernelBuilder {
                         let ctx_json = serde_json::to_string(&call_ctx)
                             .map_err(|e| BlokError::unexpected(e.to_string(), &call_ctx.node_id))?;
                         let node_id = call_ctx.node_id.clone();
+                        // Counted before it starts, and until it has left the interpreter.
+                        let running = Running::begin();
                         tokio::task::spawn_blocking(move || {
-                            let Some(_running) = CALLBACKS.enter() else {
-                                return Err(BlokError::unexpected("Python is ending.", &node_id));
-                            };
+                            let _running = running;
                             Python::attach(|py| {
                                 let res =
                                     callable.call1(py, (input_json, ctx_json)).map_err(|e| {
@@ -337,8 +321,10 @@ fn blok_pyo3(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<BlokKernelBuilder>()?;
     m.add_class::<BlokKernel>()?;
     m.add_function(wrap_pyfunction!(next_schedule_run, m)?)?;
-    let end = wrap_pyfunction!(end_callbacks, m)?;
-    m.py().import("atexit")?.call_method1("register", (end,))?;
+    let at_exit = wrap_pyfunction!(wait_for_handlers, m)?;
+    m.py()
+        .import("atexit")?
+        .call_method1("register", (at_exit,))?;
     Ok(())
 }
 

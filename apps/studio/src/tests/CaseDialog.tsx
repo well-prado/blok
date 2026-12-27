@@ -3,12 +3,12 @@ import { useState } from "react";
 import type { ApiError } from "@/api/client";
 import type { RunDetail } from "@/api/types";
 import { Button, Dialog, Input, Select } from "@/ds";
+import { REDACTED } from "@/lib/format";
 import { type NewCase, addCase } from "./api";
 
-const HIDDEN = "[REDACTED]";
 
 function places(value: unknown, at = ""): string[] {
-	if (value === HIDDEN) return [at];
+	if (value === REDACTED) return [at];
 	if (typeof value !== "object" || value === null) return [];
 	return Object.entries(value).flatMap(([key, inside]) => places(inside, `${at}/${key.replaceAll("~", "~0").replaceAll("/", "~1")}`));
 }
