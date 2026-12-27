@@ -45,6 +45,7 @@ fn consumer() -> Workflow {
         description: None,
         version: Some("1.0.0".to_owned()),
         trigger: Some(Trigger {
+            release: None,
             http: None,
             cron: None,
             queue: Some(QueueTrigger {

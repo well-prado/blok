@@ -902,12 +902,29 @@ impl<'a> WorkflowChecker<'a> {
             );
         }
         self.check_response(&visible);
+        self.check_late_tags(&visible);
         self.context.clear();
 
         self.check_http_trigger();
         self.check_non_http_triggers();
         self.check_verify(lookup);
         self.check_stream_source(lookup);
+    }
+
+    /// The tags that read a step (BLOK-476): the fields they read exist. A step in a branch is not
+    /// there for every run, and such a run goes without the tag.
+    fn check_late_tags(&mut self, visible: &Visible) {
+        for (name, template) in &self.workflow.tags {
+            let read = crate::run_tags::steps_read(template);
+            if read.is_empty() || read.iter().any(|step| !visible.contains_key(step)) {
+                continue;
+            }
+            let place = format!("tags.{name}");
+            let text = Value::String(template.clone());
+            self.skip_ok = true;
+            self.check_value(&text, None, visible, &At::new(&place, &place), LOOSE);
+            self.skip_ok = false;
+        }
     }
 
     /// What a live route's channels and first cursor read of the request and its access rule.

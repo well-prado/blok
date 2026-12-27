@@ -724,6 +724,15 @@ pub trait RunJournal: Send + Sync {
         self.start_run(record).await?;
         Ok(true)
     }
+    /// Keeps tags a run got from a step that ended (BLOK-476), over the ones it has of the same
+    /// names: a step that ran again after a crash may have given another value.
+    async fn tag_run(
+        &self,
+        _run_id: &str,
+        _tags: &BTreeMap<String, String>,
+    ) -> Result<(), BlokError> {
+        Ok(())
+    }
     async fn complete_run(
         &self,
         fence: &Fence,

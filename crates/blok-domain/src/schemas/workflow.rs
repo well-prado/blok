@@ -45,7 +45,7 @@ fn workflow_properties() -> Value {
 fn tags() -> Value {
     let mut tags = map_of(
         json!({ "type": "string" }),
-        "What a run is about, so a person finds it by a value of the business: { \"order\": \"${request.body.orderId}\", \"customer\": \"${auth.subject}\" }. Read when the run starts, from request, auth and env only; kept as written for as long as the run, at most 200 characters each. One whose name or path blok.json \"redact\" hides is not kept.",
+        "What a run is about, so a person finds it by a value of the business: { \"order\": \"${request.body.orderId}\", \"customer\": \"${auth.subject}\" }. One that reads request, auth and env is kept when the run starts, and one that reads a step or a wait (\"${order.id}\") once that ended; a run that skips the step goes without it. Kept as written for as long as the run, at most 200 characters each. One whose name or path blok.json \"redact\" hides is not kept.",
     );
     tags["maxProperties"] = json!(crate::run_tags::MAX_TAGS);
     tags

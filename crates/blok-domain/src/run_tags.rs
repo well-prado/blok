@@ -2,14 +2,15 @@
 //! customer (BLOK-423).
 
 use crate::expr::{TemplatePart, parse_template};
-use crate::ir::Workflow;
+use crate::ir::{Branch, Entry, Workflow};
 use crate::problem::Code;
 
 /// The most tags a workflow gives its runs.
 pub const MAX_TAGS: usize = 8;
 /// The longest name of a tag.
 const NAME_MAX: usize = 40;
-/// What a tag may read: a run gets its tags when it starts, before any step.
+/// What a run has when it starts. A tag that reads only this is kept then; one that reads a step or
+/// a wait too is kept once each of those ended (BLOK-476).
 const ROOTS: [&str; 3] = ["request", "auth", "env"];
 
 fn is_name(name: &str) -> bool {
@@ -17,6 +18,37 @@ fn is_name(name: &str) -> bool {
     name.len() <= NAME_MAX
         && name.starts_with(|c: char| c.is_ascii_alphabetic())
         && name.chars().all(letter)
+}
+
+/// The steps and waits a tag's template reads; none for one a run gets when it starts, nor for a
+/// template that does not parse.
+#[must_use]
+pub fn steps_read(template: &str) -> Vec<String> {
+    let mut read = Vec::new();
+    for part in parse_template(template).unwrap_or_default() {
+        if let TemplatePart::Path(path) = part
+            && let Some(root) = path.into_iter().next()
+            && !ROOTS.contains(&root.as_str())
+            && !read.contains(&root)
+        {
+            read.push(root);
+        }
+    }
+    read
+}
+
+/// Whether a step or a wait of the workflow has this name, inside a block too.
+fn has_step(entries: &[Entry], name: &str) -> bool {
+    entries.iter().any(|entry| match entry {
+        Entry::Step(step) => step.name == name,
+        Entry::Wait(wait) => wait.name.as_deref() == Some(name),
+        Entry::Fail(_) => false,
+        Entry::Transaction(tx) => has_step(&tx.steps, name),
+        Entry::Parallel { parallel } => has_step(parallel, name),
+        Entry::Conditions { conditions } => conditions.iter().any(|branch| match branch {
+            Branch::If { steps, .. } | Branch::Else { steps } => has_step(steps, name),
+        }),
+    })
 }
 
 /// What is wrong with the tags: the code, the field and the sentence of each problem.
@@ -50,12 +82,11 @@ pub(crate) fn check(workflow: &Workflow) -> Vec<(Code, String, String)> {
             let TemplatePart::Path(path) = part else {
                 continue;
             };
-            if !path
-                .first()
-                .is_some_and(|root| ROOTS.contains(&root.as_str()))
-            {
+            if !path.first().is_some_and(|root| {
+                ROOTS.contains(&root.as_str()) || has_step(&workflow.steps, root)
+            }) {
                 let line = format!(
-                    "tags.{name} reads \"${{{}}}\". A run gets its tags when it starts, so they read only request, auth and env.",
+                    "tags.{name} reads \"${{{}}}\". A tag reads request, auth, env and the workflow's own steps.",
                     path.join(".")
                 );
                 problems.push((Code::UnknownReference, field.clone(), line));
@@ -85,6 +116,25 @@ mod tests {
         let step = problems(&json!({ "order": "${order.id}" }));
         assert!(step[0].contains("${order.id}"), "{step:?}");
         assert_eq!(problems(&json!({ "order": "${}" })).len(), 1);
+    }
+
+    #[test]
+    fn a_tag_may_read_a_step_or_a_wait_of_the_workflow() {
+        let workflow = |tag: &str| {
+            json!({ "name": "pay", "tags": { "order": tag }, "steps": [
+                { "conditions": [{ "if": "${request.body.new} == true", "steps": [
+                    { "name": "made", "node": "id/uuid@1" }] }] },
+                { "name": "paid", "wait": { "event": "paid" } }
+            ] })
+        };
+        let lines = |tag| check(&serde_json::from_value(workflow(tag)).unwrap()).len();
+        assert_eq!(lines("${made.id}-${paid.payload.n}"), 0);
+        assert_eq!(lines("${request.body.id}-${other.id}"), 1);
+        assert_eq!(
+            steps_read("${made.id}-${request.body.a}-${paid.n}"),
+            ["made", "paid"]
+        );
+        assert_eq!(steps_read("${request.body.a}"), Vec::<String>::new());
     }
 
     #[test]
