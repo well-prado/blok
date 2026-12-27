@@ -160,11 +160,11 @@ blokctl studio serve --tickets https://cloud.example.com --host 0.0.0.0 --port 4
 - **One project does not take the service from the others**: a person has 20 sessions at once (`who.id` says who), a project 200, and one more
   ends the oldest; a statement on a project's database stops after 15 seconds; a release over 8 MB of text is not shown (`release_too_large`).
 - **A project's owner cannot fill its memory** by writing in their tables. A value over 1 MB is dropped as it arrives and reads as too large, and
-  a statement whose answers would take about 48 MB is refused (`answer_too_large`). The projects open together take at most half of the memory of
-  the container (`BLOK_STUDIO_MEMORY_MB` says how much there is where the container does not): the one used longest ago closes first, and its
-  page comes back with another ticket. A project takes 5 MB and about 45 times the text of its release: 75 MB for 400 workflows. The
-  other half is for what is opened and read: what does not fit waits up to 10 seconds, and then answers `studio_busy`. Give it 1 GB: eight
-  projects with the heaviest run Studio shows, read at the same time, took 520 to 560 MB.
+  a statement whose answers would take about 48 MB is refused (`answer_too_large`). It counts on three quarters
+  of the memory of the container (`BLOK_STUDIO_MEMORY_MB` says how much there is where the container does not). Half of that is for the open
+  projects: the one used longest ago closes first, and its page comes back with another ticket. A project counts as 5 MB and 45 times the text of
+  its release: 75 MB for 400 workflows. The other half is for what is opened and read: what does not fit waits up to 10 seconds, and then answers
+  `studio_busy`. Give it 1 GB; with 512 MB, many heavy projects at once can still end it.
 - A run sealed under a journal key the panel does not have shows without its values.
 - **Panels** count the runs in the project's database, so they work with the app asleep and need nothing turned on. They go back as far as every
   run is kept (7 days, or less with blok.json `"retention"`), and say so when the period is longer. A number of your own (`ctx.metrics`) is asked

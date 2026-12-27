@@ -37,9 +37,11 @@ pub(super) struct Turn<'a> {
 }
 
 impl Room {
-    /// Of a process that has `memory` bytes.
+    /// Of a process that has `memory` bytes, a quarter of which is left alone: what is freed does not
+    /// go back to the system at once.
     #[must_use]
     pub fn new(memory: Option<u64>) -> Self {
+        let memory = memory.map(|all| all / 4 * 3);
         let work = memory.map(|all| ((all / 2).saturating_sub(ITSELF) / MB).max(1));
         let most = work.and_then(|mb| u32::try_from(mb).ok());
         let most = most.unwrap_or(u32::MAX >> 4);
@@ -109,18 +111,20 @@ mod tests {
 
     #[tokio::test]
     async fn what_does_not_fit_waits() {
-        // 448 MB to work in: five requests.
+        // 320 MB to work in: four requests.
         let room = Room::new(Some(1024 * MB));
-        assert_eq!(room.projects(), Some(512 * MB));
+        assert_eq!(room.projects(), Some(384 * MB));
         let mut turns = Vec::new();
-        for n in 0..5 {
-            let person = if n < 4 { "ana" } else { "bia" };
-            turns.push(room.turn(person, None).await.unwrap());
+        for _ in 0..4 {
+            turns.push(room.turn("ana", None).await.unwrap());
         }
         assert!(waits(room.turn("bia", None)).await, "no memory");
-        drop(turns.pop());
-        assert!(waits(room.turn("ana", None)).await, "no slot");
+        // The answers are made, and none is sent yet.
+        let mut slots: Vec<_> = turns.into_iter().map(|turn| turn.slot).collect();
         assert!(!waits(room.turn("bia", None)).await);
+        assert!(waits(room.turn("ana", None)).await, "no slot");
+        slots.pop();
+        assert!(!waits(room.turn("ana", None)).await);
     }
 
     #[tokio::test]

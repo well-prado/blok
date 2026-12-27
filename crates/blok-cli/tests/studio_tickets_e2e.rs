@@ -1113,6 +1113,17 @@ fn peak(cloud: &Cloud) -> u64 {
     kb.unwrap().parse::<u64>().unwrap() / 1024
 }
 
+/// A release of 6 MB of numbers opens without what is too large.
+async fn a_dense_release_opens(cloud: &Cloud, shop: &App, numbers: &str) {
+    let sql = format!(
+        "UPDATE blok_release_parts SET body = {numbers} WHERE hash = (SELECT MIN(hash) FROM blok_release_parts)"
+    );
+    shop.one(&sql).await;
+    let ticket = cloud.ticket(shop, EVERYTHING, |gives| gives["journal_keys"] = json!([]));
+    let status = cloud.enter("p_shop", &ticket).await.0;
+    assert_eq!(status, 204, "{}", cloud.log());
+}
+
 /// BLOK-598: a value nobody could show is dropped as it arrives, and answers that take much more
 /// memory than their text end early. Only Postgres is somebody else's.
 #[tokio::test(flavor = "multi_thread")]
@@ -1153,6 +1164,16 @@ async fn a_giant_row_costs_the_studio_little() {
         "{status}"
     );
 
+    // A span as large is left out, and the rest of the run is there.
+    set(format!(
+        "UPDATE blok_trace_spans SET span_json = '{{\"id\":\"' || {text} || '\"}}' WHERE run_id = '{run}'"
+    ))
+    .await;
+    for path in [path.as_str(), RUNS] {
+        let (status, shown) = cloud.get(path, &cookie).await;
+        assert_eq!(status, 200, "{path}: {shown}");
+    }
+
     // Two under the limit of one value are shown, at the most a page of it costs.
     let some = |from: u32, to: u32| {
         format!(
@@ -1174,15 +1195,7 @@ async fn a_giant_row_costs_the_studio_little() {
         "the connection is good again"
     );
 
-    // A release of 6 MB of numbers opens without what is too large.
-    set(format!("UPDATE blok_release_parts SET body = {} WHERE hash = (SELECT MIN(hash) FROM blok_release_parts)", numbers(3_000_000))).await;
-    let ticket = cloud.ticket(shop, EVERYTHING, |gives| gives["journal_keys"] = json!([]));
-    assert_eq!(
-        cloud.enter("p_shop", &ticket).await.0,
-        204,
-        "{}",
-        cloud.log()
-    );
+    a_dense_release_opens(&cloud, shop, &numbers(3_000_000)).await;
     let took = peak(&cloud) - before;
     assert!(took < 200, "it took {took} MB more");
     eprintln!("it took {took} MB more");
@@ -1194,8 +1207,8 @@ async fn a_giant_row_costs_the_studio_little() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_project_that_does_not_fit_waits_for_its_turn() {
     let mut cloud = Cloud::on(None).await;
-    // Half of it is for the projects, and one takes 5 MB and what its release is.
-    cloud.studio = studio_with(&cloud.panel, SECRET, &cloud.dir, "19").await;
+    // Three eighths of it are for the projects, and one takes 5 MB and what its release is.
+    cloud.studio = studio_with(&cloud.panel, SECRET, &cloud.dir, "26").await;
     let [shop, bank] = &cloud.apps;
     let shop_runs = "/p_shop/__blok/api/v1/runs";
     let ana = cloud.somebody(shop, EVERYTHING).await;
@@ -1260,5 +1273,46 @@ async fn heavy_projects_together_fit_in_the_memory() {
     let most = peak(&cloud);
     eprintln!("{PROJECTS} heavy projects read with {most} MB");
     assert!(most < 900, "it took {most} MB: {answers:?}");
+    cloud.done().await;
+}
+
+/// BLOK-598: the limits are for what nobody has; a project of 1,000 workflows opens.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_very_large_project_opens() {
+    let postgres = std::env::var("BLOK_TEST_POSTGRES_URL").ok();
+    let cloud = Cloud::on(postgres.as_deref()).await;
+    let [shop, _] = &cloud.apps;
+    let step = |n: usize| {
+        json!({ "name": format!("step_{n}"), "node": "counter/incr@1",
+            "inputs": { "key": format!("{}:${{request.body.order}}", "k".repeat(220)) } })
+    };
+    let steps: Vec<Value> = (0..20).map(step).collect();
+    let definition = json!({ "name": "big-@", "version": "1.0.0", "description": "Large.",
+        "trigger": { "http": { "method": "POST", "path": "/big-@" } }, "steps": steps });
+    let body = json!({ "definition": definition });
+    let many = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)";
+    shop.one(&format!(
+        "{many} INSERT INTO blok_release_parts (hash, body)
+         SELECT 'big' || i, replace('{body}', '@', CAST(i AS TEXT)) FROM n"
+    ))
+    .await;
+    shop.one(&format!(
+        "{many} INSERT INTO blok_release_items (kind, id, number, change, hash, about)
+         SELECT w.kind, replace(w.id, 'pay-p_shop', 'big-' || i), w.number, 'added', 'big' || i, w.about
+         FROM n, blok_release_items w WHERE w.kind = 'workflow'"
+    ))
+    .await;
+    let size = "SELECT CAST(SUM(LENGTH(body)) AS BIGINT) AS n FROM blok_release_parts";
+    assert!(shop.one(size).await > 5_000_000);
+    let cookie = cloud.somebody(shop, EVERYTHING).await;
+    let (status, shown) = cloud.get("/p_shop/__blok/api/v1/workflows", &cookie).await;
+    let text = shown.to_string();
+    assert!(
+        status == 200 && text.contains("big-1000") && text.contains("big-1@"),
+        "{status} {}\n{}",
+        text.chars().take(600).collect::<String>(),
+        cloud.log()
+    );
+    eprintln!("1,000 workflows shown with {} MB", peak(&cloud));
     cloud.done().await;
 }

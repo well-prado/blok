@@ -33,22 +33,28 @@ const STATE: &str = "SELECT i.kind, i.id, i.number, i.hash, i.about FROM blok_re
     WHERE i.change <> 'removed' AND i.number = (SELECT MAX(j.number) FROM blok_release_items j
         WHERE j.kind = i.kind AND j.id = i.id AND j.number <= $1)
     ORDER BY i.kind, i.id";
-/// The same with what is read of each thing alone.
+/// The same with what is read of each thing alone, [`PAGE`] of them after `$2` and `$3`.
 const WHOLE: &str =
     "SELECT i.kind, i.id, i.number, i.hash, i.about, p.body FROM blok_release_items i
     LEFT JOIN blok_release_parts p ON p.hash = i.hash
     WHERE i.change <> 'removed' AND i.number = (SELECT MAX(j.number) FROM blok_release_items j
         WHERE j.kind = i.kind AND j.id = i.id AND j.number <= $1)
-    ORDER BY i.kind, i.id";
+        AND (i.kind, i.id) > ($2, $3)
+    ORDER BY i.kind, i.id LIMIT $4";
+/// A process that looks takes only so much of one answer (BLOK-598).
+const PAGE: usize = 50;
 /// How much text [`WHOLE`] would bring.
 const SIZE: &str = "SELECT CAST(COALESCE(SUM(LENGTH(i.about) + COALESCE(LENGTH(p.body), 0)), 0)
     AS BIGINT) AS n FROM blok_release_items i LEFT JOIN blok_release_parts p ON p.hash = i.hash
     WHERE i.change <> 'removed' AND i.number = (SELECT MAX(j.number) FROM blok_release_items j
         WHERE j.kind = i.kind AND j.id = i.id AND j.number <= $1)";
-/// The text of a large project (400 workflows) is under 2 MB. The tables are in a database its owner writes to, and
+/// The text of 1,000 workflows is under 7 MB. The tables are in a database its owner writes to, and
 /// who reads them shows other projects too.
 const SIZE_MAX: i64 = 8 * 1024 * 1024;
-/// The error of a release over that.
+/// About what a release takes once read, which can be far more than its text; 1,000 workflows of 20
+/// steps take 91 MB.
+const READ_MAX: usize = 160 * 1024 * 1024;
+/// The error of a release over those.
 pub const TOO_LARGE: &str = "release_too_large";
 const LIST: &str = "SELECT number, at_ms, about FROM blok_releases
     WHERE number < $1 ORDER BY number DESC LIMIT $2";
@@ -293,18 +299,32 @@ impl Releases {
             return Ok(None);
         };
         if self.size(number).await?.is_none_or(|size| size > SIZE_MAX) {
-            let message = "The last release is too large to show.";
-            let category = ErrorCategory::Conflict;
-            return Err(BlokError::new(TOO_LARGE, message, "releases", category));
+            return Err(too_large());
         }
-        let rows = self.rows(WHOLE, vec![json!(number)]).await?;
         let read = |row: &Row| {
             // A text over the size a process that looks takes reads as one string (BLOK-598).
             let body: Option<Value> = serde_json::from_str(&text(row, "body")).ok();
             let body = body.filter(Value::is_object).unwrap_or_default();
             Some((kept(row)?, body))
         };
-        Ok(Some((number, rows.iter().filter_map(read).collect())))
+        let (mut all, mut takes) = (Vec::new(), 0);
+        let mut after = (String::new(), String::new());
+        loop {
+            let of = vec![json!(number), json!(after.0), json!(after.1), json!(PAGE)];
+            let rows = self.rows(WHOLE, of).await?;
+            takes += rows
+                .iter()
+                .map(|row| once_read(&text(row, "body")))
+                .sum::<usize>();
+            if takes > READ_MAX {
+                return Err(too_large());
+            }
+            all.extend(rows.iter().filter_map(read));
+            match rows.last() {
+                Some(last) if rows.len() == PAGE => after = (text(last, "kind"), text(last, "id")),
+                _ => return Ok(Some((number, all))),
+            }
+        }
     }
 
     /// The releases that changed the thing `id`, the newest first.
@@ -392,6 +412,21 @@ fn kept(row: &Row) -> Option<Kept> {
         hash: text(row, "hash"),
         about: serde_json::from_str(&text(row, "about")).unwrap_or_default(),
     })
+}
+
+fn too_large() -> BlokError {
+    let message = "The last release is too large to show.";
+    BlokError::new(TOO_LARGE, message, "releases", ErrorCategory::Conflict)
+}
+
+/// About the memory the JSON `text` takes: an object has a map of its own.
+fn once_read(text: &str) -> usize {
+    let extra = |byte: u8| match byte {
+        b'{' => 600,
+        b',' | b'[' => 32,
+        _ => 0,
+    };
+    text.len() + text.bytes().map(extra).sum::<usize>()
 }
 
 fn text(row: &Row, key: &str) -> String {
