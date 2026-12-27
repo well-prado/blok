@@ -22,7 +22,7 @@ use async_trait::async_trait;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64_URL;
 use blok_domain::{BlokError, ErrorCategory};
-use blok_engine::{SecretReader, SecretStore};
+use blok_engine::{SecretReader, SecretStore, SqlGateway};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{Value, json};
 
@@ -681,14 +681,22 @@ impl Accounts {
 
     /// What a screen or a terminal may show of each account: no token, no secret.
     pub(crate) async fn status(&self) -> Result<Vec<Value>, BlokError> {
-        let now = now_ms();
-        let mut out = Vec::new();
-        for (name, config) in &self.configs {
-            let row = self.rows.load(name).await?;
-            out.push(describe(name, config, row.as_ref(), now));
-        }
-        Ok(out)
+        status_of(&self.rows.db().sql, &self.configs).await
     }
+}
+
+/// How each account of `configs` is, from what the database says of it: no key is needed.
+pub(crate) async fn status_of(
+    sql: &Arc<dyn SqlGateway>,
+    configs: &BTreeMap<String, AccountConfig>,
+) -> Result<Vec<Value>, BlokError> {
+    let now = now_ms();
+    let mut out = Vec::new();
+    for (name, config) in configs {
+        let row = store::load(sql, name).await?;
+        out.push(describe(name, config, row.as_ref(), now));
+    }
+    Ok(out)
 }
 
 /// The row as [`AccountRows::keep`] leaves it, for the step that renewed it.

@@ -28,6 +28,7 @@ mod json;
 mod lexer;
 mod model;
 mod parser;
+mod parts;
 mod quantile;
 mod query;
 pub mod scrape;
@@ -40,6 +41,7 @@ pub use model::{
     is_stale, labels, stale_nan,
 };
 pub use parser::parse;
+pub use parts::{Part, When, check};
 pub use quantile::{Bucket, bucket_quantile};
 pub use query::{
     DEFAULT_LOOKBACK_MS, Engine, MAX_POINTS_PER_SERIES, QueryResult, VectorSample, instant_query,

@@ -180,6 +180,10 @@ pub(crate) const RULES: &[Rule] = &[
     get("/__blok/api/v1/settings", SEE),
     get("/__blok/api/v1/catalog", SEE),
     get("/__blok/api/v1/languages", SEE),
+    get("/__blok/api/v1/publish", SEE),
+    act("POST", "/__blok/api/v1/publish", EDIT),
+    act("DELETE", "/__blok/api/v1/publish", EDIT),
+    get("/__blok/api/v1/publish/files/*file", SEE),
     // The routes before v1.
     get("/__blok/health", SEE),
     get("/__blok/workflows", SEE),
@@ -303,6 +307,8 @@ mod tests {
         let mut routes = BTreeSet::new();
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/studio_api");
         read(&src, &mut routes);
+        // What a process answers about itself through the database is on no port.
+        routes.retain(|(_, path)| path != "/__blok/api/metrics/part");
         let rules: BTreeSet<_> = RULES
             .iter()
             .map(|rule| (rule.method.to_owned(), rule.path.to_owned()))

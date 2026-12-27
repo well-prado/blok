@@ -4,10 +4,12 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { idPath, v1 } from "@/api/client";
 import { queries, useAbout, useCan } from "@/api/hooks";
 import type { WorkflowInfo } from "@/api/types";
-import { Button, Divider, Empty, Icon, Keys, Logo, Mark, MenuItem, Mono, type Place, Popover, Search, Skeleton, below, cx } from "@/ds";
+import { Button, Divider, Empty, Icon, Keys, Logo, Mark, MenuItem, Mono, type Place, Popover, Search, Skeleton, below, cx, type Tone } from "@/ds";
 import { useBroken } from "@/connections/api";
 import { edits } from "@/edit/api";
 import { drafted, folderOf } from "@/edit/names";
+import { PublishRow } from "@/publish/PublishButton";
+import { useWaiting, withWaiting } from "@/publish/api";
 import { useFiles } from "@/edit/useFiles";
 import { useDoor } from "@/find/Doors";
 import { MOD } from "@/find/Shortcuts";
@@ -127,6 +129,7 @@ export function Sidebar({ onClose }: { onClose?: () => void }) {
 				})}
 			</nav>
 			{min ? <div style={{ flex: 1 }} /> : <Workflows path={path} />}
+			<PublishRow small={min} />
 			<div className="ft">
 				<Link to="/settings" className={cx("sb", path.startsWith("/settings") && "on")} aria-label="Ajustes" title="Ajustes">
 					<Icon name="gear" size={17} />
@@ -202,7 +205,11 @@ function Workflows({ path }: { path: string }) {
 	const carried = useRef<WorkflowInfo | null>(null);
 	const say = useSay();
 
-	const all = useMemo(() => [...(data ?? []), ...drafted(drafts ?? [], data ?? [])], [data, drafts]);
+	const waiting = useWaiting();
+	const all = useMemo(() => {
+		const known = withWaiting(data ?? [], waiting);
+		return [...known, ...drafted(drafts ?? [], known)];
+	}, [data, drafts, waiting]);
 	const chosen = path.startsWith("/w/") ? decodeURIComponent(path.slice(3)) : undefined;
 	const found = words ? all.filter((one) => one.id.toLowerCase().includes(words.toLowerCase())) : all;
 	const root = useMemo(() => tree(found, words ? [] : made), [found, words, made]);
@@ -427,9 +434,11 @@ function Workflows({ path }: { path: string }) {
 				</MenuItem>
 				{can.edit && (
 					<>
-						<MenuItem icon="play" onClick={() => go({ to: "/w/$", params: { _splat: id }, search: { try: true } })}>
-							Rodar
-						</MenuItem>
+						{can.try && (
+							<MenuItem icon="play" onClick={() => go({ to: "/w/$", params: { _splat: id }, search: { try: true } })}>
+								Rodar
+							</MenuItem>
+						)}
 						<MenuItem icon="edit" right={<Keys keys={["F2"]} />} onClick={() => files.ask({ what: "rename", workflow })}>
 							Mudar o nome
 						</MenuItem>
@@ -470,6 +479,13 @@ function Workflows({ path }: { path: string }) {
 	}
 }
 
+/** What waits to be published of a workflow. */
+const WAITS: Record<NonNullable<WorkflowInfo["waits"]>, [Tone, string]> = {
+	new: ["green", "Novo, por publicar"],
+	changed: ["data", "Mudou, por publicar"],
+	gone: ["red", "Sai quando publicar"],
+};
+
 interface ItemProps {
 	workflow: WorkflowInfo;
 	news?: News;
@@ -501,6 +517,11 @@ function Item({ workflow, news, on, onMore, onRename, onCarry }: ItemProps) {
 				<Mono color="t3" size={12}>
 					rascunho
 				</Mono>
+			)}
+			{workflow.waits && (
+				<span title={WAITS[workflow.waits][1]}>
+					<Mark color={WAITS[workflow.waits][0]} size={7} />
+				</span>
 			)}
 			{news && <NewsMark news={news} />}
 			<SideButton icon="more" label={`Mais de ${name}`} className="mo" onClick={(event) => onMore(event.currentTarget)} />

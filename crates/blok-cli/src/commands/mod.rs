@@ -87,6 +87,7 @@ pub(crate) mod studio_files;
 pub(crate) mod studio_history;
 pub(crate) mod studio_keys;
 pub(crate) mod studio_plans;
+mod studio_published;
 pub(crate) mod studio_serve;
 pub(crate) mod studio_settings;
 pub(crate) mod studio_shelf;

@@ -381,7 +381,9 @@ impl SqlStore {
             placeholders(1, ids.len())
         );
         for row in of_runs(&mut conn, sql, &ids).await? {
-            let (span, _) = span_of(&row)?;
+            let Some((span, _)) = span_of(&row)? else {
+                continue;
+            };
             spans.entry(span.run_id.clone()).or_default().push(span);
         }
         let mut open: HashMap<String, OpenSteps> = HashMap::new();

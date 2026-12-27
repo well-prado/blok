@@ -13,12 +13,19 @@ use axum::routing::{delete, get};
 use axum::{Extension, Json, Router};
 use blok_alerting::{AlertStore, Matcher, Silence, alert_views, put_silence};
 use blok_domain::{BlokError, Principal};
+use blok_engine::studio_access::Permission;
+use blok_engine::studio_asks::StudioAnswer;
+use blok_promql::{Engine, Part, When};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 use crate::otlp_ingest::Taken;
 use crate::studio_api::StudioState;
+use crate::studio_api::access::Caller;
+use crate::studio_api::fleet::{Fleet, Heard, Keeps, one_count, one_search, unavailable};
+use crate::studio_api::gate::PanelLines;
+use crate::studio_api::run_numbers::{NoCount, RunNumbers};
 
 /// The lines a log search returns when not told.
 const LOG_LIMIT: usize = 200;
@@ -40,8 +47,9 @@ pub struct Answer {
 /// Answers `PromQL` over the app's own metrics, in the Prometheus HTTP API shapes. Its calls
 /// read files: the routes run them on the blocking pool.
 pub trait MetricsBackend: Send + Sync {
-    fn query(&self, query: &str, at_ms: i64) -> Answer;
-    fn query_range(&self, query: &str, start_ms: i64, end_ms: i64, step_ms: i64) -> Answer;
+    fn query(&self, query: &str, when: When) -> Answer;
+    /// What this app's series give to `query`, as [`Part::to_json`] writes it.
+    fn part(&self, query: &str, when: When) -> Answer;
     /// Keeps the points of an OTLP metrics request, in its JSON shape; `Err`: none was kept, and
     /// the exporter should send it again.
     fn ingest_otlp(&self, request: &Value) -> Result<Taken, String>;
@@ -86,6 +94,8 @@ pub trait LogsBackend: Send + Sync {
 #[derive(Clone, Default)]
 pub struct Backends {
     pub metrics: Option<Arc<dyn MetricsBackend>>,
+    /// The numbers of the runs, from the database: asked first, and for the runs alone.
+    pub runs: Option<Arc<RunNumbers>>,
     pub logs: Option<Arc<dyn LogsBackend>>,
     /// The alerts BLOK evaluates and their silences.
     pub alerts: Option<Arc<dyn AlertStore>>,
@@ -95,6 +105,7 @@ impl std::fmt::Debug for Backends {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Backends")
             .field("metrics", &self.metrics.is_some())
+            .field("runs", &self.runs.is_some())
             .field("logs", &self.logs.is_some())
             .field("alerts", &self.alerts.is_some())
             .finish()
@@ -123,12 +134,12 @@ impl IntoResponse for Answer {
     }
 }
 
-fn error(status: StatusCode, kind: &str, message: &str) -> Response {
+pub(crate) fn error(status: StatusCode, kind: &str, message: &str) -> Response {
     let body = json!({ "status": "error", "errorType": kind, "error": message });
     (status, Json(body)).into_response()
 }
 
-fn disabled(module: &str) -> Response {
+pub(crate) fn disabled(module: &str) -> Response {
     let message =
         format!("This server keeps no {module}: run `blokctl obs add {module} --backend blok`.");
     error(StatusCode::NOT_FOUND, "no_backend", &message)
@@ -138,12 +149,13 @@ fn disabled(module: &str) -> Response {
 async fn blocking(call: impl FnOnce() -> Answer + Send + 'static) -> Response {
     match tokio::task::spawn_blocking(call).await {
         Ok(answer) => answer.into_response(),
-        Err(_) => error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal",
-            "The query failed.",
-        ),
+        Err(_) => failed(),
     }
+}
+
+fn failed() -> Response {
+    let message = "The query failed.";
+    error(StatusCode::INTERNAL_SERVER_ERROR, "internal", message)
 }
 
 type Params = BTreeMap<String, String>;
@@ -177,28 +189,171 @@ fn now_ms(state: &StudioState) -> i64 {
 }
 
 async fn query(State(state): State<StudioState>, Query(params): Query<Params>) -> Response {
-    let Some(metrics) = state.observability.metrics.clone() else {
-        return disabled("metrics");
-    };
-    let at = match seconds(&params, "time") {
-        Ok(at) => at.unwrap_or_else(|| now_ms(&state)),
-        Err(why) => return bad_data(&why),
-    };
-    let text = params.get("query").cloned().unwrap_or_default();
-    blocking(move || metrics.query(&text, at)).await
+    match seconds(&params, "time") {
+        Ok(at) => {
+            let at = at.unwrap_or_else(|| now_ms(&state));
+            metrics(&state, &params, When::At(at)).await
+        }
+        Err(why) => bad_data(&why),
+    }
 }
 
 async fn query_range(State(state): State<StudioState>, Query(params): Query<Params>) -> Response {
-    let Some(metrics) = state.observability.metrics.clone() else {
+    let read = |name| required(&params, name);
+    match (read("start"), read("end"), read("step")) {
+        (Ok(start_ms), Ok(end_ms), Ok(step_ms)) => {
+            let when = When::Range {
+                start_ms,
+                end_ms,
+                step_ms,
+            };
+            metrics(&state, &params, when).await
+        }
+        (Err(why), ..) | (_, Err(why), _) | (.., Err(why)) => bad_data(&why),
+    }
+}
+
+/// The app's other processes, when it has any and this Studio may ask them.
+async fn elsewhere(
+    state: &StudioState,
+    keeps: fn(Keeps) -> bool,
+) -> Option<(Arc<Fleet>, Vec<String>)> {
+    let fleet = state.fleet.clone().filter(|f| keeps(f.keeps()))?;
+    let others = fleet.others().await;
+    (fleet.is_apart() || !others.is_empty()).then_some((fleet, others))
+}
+
+/// `query` over this process's series and those of every other, as one store would answer it.
+async fn metrics(state: &StudioState, params: &Params, when: When) -> Response {
+    let query = params.get("query").cloned().unwrap_or_default();
+    if let Some(answer) = of_runs(state, &query, when).await {
+        return answer;
+    }
+    let own = state.observability.metrics.clone();
+    let Some((fleet, others)) = elsewhere(state, |keeps| keeps.metrics).await else {
+        let Some(own) = own else {
+            return disabled("metrics");
+        };
+        return blocking(move || own.query(&query, when)).await;
+    };
+    if let Err(err) = blok_promql::check(&query, when) {
+        return refused(&err).into_response();
+    }
+    if own.is_none() && others.is_empty() {
+        return away();
+    }
+    let (asked, uri) = (query.clone(), part_uri(&query, when));
+    let mine = own.map(|own| tokio::task::spawn_blocking(move || own.part(&asked, when)));
+    let mut heard = fleet.ask_each(others, &uri).await;
+    hear_mine(&mut heard, mine).await;
+    if heard.refused.is_some() || heard.said.is_empty() {
+        return heard.nothing().unwrap_or_else(|| disabled("metrics"));
+    }
+    let said = std::mem::take(&mut heard.said);
+    // Thousands of points: not on the request threads.
+    let whole = tokio::task::spawn_blocking(move || {
+        let parts = said.iter().map(|text| Part::from_json(text));
+        let parts = parts.collect::<Result<_, _>>()?;
+        Engine::default().whole(&query, when, parts)
+    });
+    match whole.await {
+        Ok(Ok(result)) => heard.over(serde_json::from_str(&result.to_json()).unwrap_or_default()),
+        Ok(Err(err)) => refused(&err).into_response(),
+        Err(_) => failed(),
+    }
+}
+
+/// The answer counted from the runs in the database, where they are read and are all it asks for.
+async fn of_runs(state: &StudioState, query: &str, when: When) -> Option<Response> {
+    let runs = state.observability.runs.as_ref()?;
+    match runs.answer(query, when, now_ms(state)).await {
+        Ok(counted) => counted.map(|counted| Json(counted.into_json()).into_response()),
+        Err(NoCount::Query(err)) => Some(refused(&err).into_response()),
+        Err(NoCount::Database(err)) => {
+            eprintln!("[blok-studio] the runs were not counted: {}", err.code);
+            let message = "The app's database did not answer.";
+            Some(error(
+                StatusCode::BAD_GATEWAY,
+                "database_unavailable",
+                message,
+            ))
+        }
+    }
+}
+
+/// Counts in what this process keeps itself.
+async fn hear_mine(heard: &mut Heard, mine: Option<tokio::task::JoinHandle<Answer>>) {
+    let Some(mine) = mine else {
+        return;
+    };
+    let answer = mine.await.ok().map(|answer| StudioAnswer {
+        status: answer.status,
+        content_type: String::new(),
+        body: answer.body,
+    });
+    heard.take("this one".to_owned(), answer);
+}
+
+fn refused(err: &blok_promql::Error) -> Answer {
+    Answer {
+        status: err.http_status(),
+        body: blok_promql::error_json(err),
+    }
+}
+
+fn away() -> Response {
+    let message = "No process of the app is running, and each keeps its own.";
+    unavailable("app_away", message)
+}
+
+/// The path and query that ask `path` with `params`.
+fn uri(path: &str, params: &[(&str, String)]) -> String {
+    let query = reqwest::Url::parse_with_params("http://app/", params);
+    let query = query.ok().and_then(|url| url.query().map(str::to_owned));
+    format!("/__blok/api/{path}?{}", query.unwrap_or_default())
+}
+
+fn part_uri(query: &str, when: When) -> String {
+    let query = ("query", query.to_owned());
+    match when {
+        When::At(at) => uri("metrics/part", &[query, ("at", at.to_string())]),
+        When::Range {
+            start_ms,
+            end_ms,
+            step_ms,
+        } => uri(
+            "metrics/part",
+            &[
+                query,
+                ("from", start_ms.to_string()),
+                ("to", end_ms.to_string()),
+                ("step", step_ms.to_string()),
+            ],
+        ),
+    }
+}
+
+/// What one process of the app answers another's Studio about its own series; no port serves it.
+pub(crate) fn of_itself() -> Router<StudioState> {
+    Router::new().route("/__blok/api/metrics/part", get(part))
+}
+
+async fn part(State(state): State<StudioState>, Query(params): Query<Params>) -> Response {
+    let Some(own) = state.observability.metrics.clone() else {
         return disabled("metrics");
     };
-    let read = |name| required(&params, name);
-    let (start, end, step) = match (read("start"), read("end"), read("step")) {
-        (Ok(start), Ok(end), Ok(step)) => (start, end, step),
-        (Err(why), ..) | (_, Err(why), _) | (.., Err(why)) => return bad_data(&why),
+    let ms = |name: &str| params.get(name).and_then(|v| v.parse::<i64>().ok());
+    let when = match (ms("at"), ms("from"), ms("to"), ms("step")) {
+        (Some(at), ..) => When::At(at),
+        (None, Some(start_ms), Some(end_ms), Some(step_ms)) => When::Range {
+            start_ms,
+            end_ms,
+            step_ms,
+        },
+        _ => return bad_data("a part needs its time"),
     };
-    let text = params.get("query").cloned().unwrap_or_default();
-    blocking(move || metrics.query_range(&text, start, end, step)).await
+    let query = params.get("query").cloned().unwrap_or_default();
+    blocking(move || own.part(&query, when)).await
 }
 
 fn log_search(params: &Params, (default, max): (usize, usize)) -> Result<LogSearch, String> {
@@ -227,14 +382,53 @@ fn log_search(params: &Params, (default, max): (usize, usize)) -> Result<LogSear
     })
 }
 
-async fn search_logs(State(state): State<StudioState>, Query(params): Query<Params>) -> Response {
-    let Some(logs) = state.observability.logs.clone() else {
-        return disabled("logging");
+async fn search_logs(
+    State(state): State<StudioState>,
+    kept: Option<Extension<PanelLines>>,
+    Query(params): Query<Params>,
+) -> Response {
+    let search = match log_search(&params, (LOG_LIMIT, LOG_MAX)) {
+        Ok(search) => search,
+        Err(why) => return bad_data(&why),
     };
-    match log_search(&params, (LOG_LIMIT, LOG_MAX)) {
-        Ok(search) => blocking(move || logs.search(&search)).await,
-        Err(why) => bad_data(&why),
+    if let Some(Extension(panel)) = kept {
+        return panel.search(&search, now_ms(&state)).await;
     }
+    let limit = search.limit;
+    let asked: Vec<_> = params
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.clone()))
+        .collect();
+    let uri = uri("logs/search", &asked);
+    let mine = move |logs: Arc<dyn LogsBackend>| logs.search(&search);
+    lines(&state, &uri, mine, |said| one_search(said, limit)).await
+}
+
+/// What `mine` answers from this process's lines, and `one` makes of every process's.
+async fn lines(
+    state: &StudioState,
+    uri: &str,
+    mine: impl FnOnce(Arc<dyn LogsBackend>) -> Answer + Send + 'static,
+    one: impl FnOnce(&[String]) -> Value,
+) -> Response {
+    let own = state.observability.logs.clone();
+    let Some((fleet, others)) = elsewhere(state, |keeps| keeps.logs).await else {
+        let Some(own) = own else {
+            return disabled("logging");
+        };
+        return blocking(move || mine(own)).await;
+    };
+    if own.is_none() && others.is_empty() {
+        return away();
+    }
+    let mine = own.map(|own| tokio::task::spawn_blocking(move || mine(own)));
+    let mut heard = fleet.ask_each(others, uri).await;
+    hear_mine(&mut heard, mine).await;
+    if heard.refused.is_none() && !heard.said.is_empty() {
+        let said = std::mem::take(&mut heard.said);
+        return heard.over(one(&said));
+    }
+    heard.nothing().unwrap_or_else(|| disabled("logging"))
 }
 
 fn log_count(params: &Params) -> Result<LogCount, String> {
@@ -247,16 +441,56 @@ fn log_count(params: &Params) -> Result<LogCount, String> {
     })
 }
 
+/// Whether the answer would say something of what the app wrote in its lines, and not only how many
+/// there are: a field's values are somebody's e-mail as easily as a plan's name.
+fn tells_values(count: &LogCount) -> bool {
+    const OF_BLOK: [&str; 5] = ["level", "app", "replica", "source", "environment"];
+    let by = count.by.as_deref();
+    let by = by.is_some_and(|by| !OF_BLOK.contains(&by));
+    by || count.sum.is_some() || !count.search.text.is_empty()
+}
+
 /// `GET /__blok/api/logs/count`: lines, or the sum of a number in them, by a field or label and
 /// by time step, in the shapes of the metrics queries.
-async fn count_logs(State(state): State<StudioState>, Query(params): Query<Params>) -> Response {
-    let Some(logs) = state.observability.logs.clone() else {
-        return disabled("logging");
+async fn count_logs(
+    State(state): State<StudioState>,
+    caller: Option<Extension<Caller>>,
+    kept: Option<Extension<PanelLines>>,
+    Query(params): Query<Params>,
+) -> Response {
+    let mut count = match log_count(&params) {
+        Ok(count) => count,
+        Err(why) => return bad_data(&why),
     };
-    match log_count(&params) {
-        Ok(count) => blocking(move || logs.count(&count)).await,
-        Err(why) => bad_data(&why),
+    let hides = caller.is_some_and(|Extension(who)| !who.may(Permission::SeeValues));
+    if hides && tells_values(&count) {
+        let message = "Counting lines by what they say needs the permission seeValues.";
+        return error(StatusCode::FORBIDDEN, "forbidden", message);
     }
+    if let Some(Extension(panel)) = kept {
+        return panel.count(&count, now_ms(&state)).await;
+    }
+    let (limit, by) = (count.search.limit, count.by.clone());
+    if elsewhere(&state, |keeps| keeps.logs).await.is_none() {
+        let mine = move |logs: Arc<dyn LogsBackend>| logs.count(&count);
+        return lines(&state, "", mine, |_| Value::Null).await;
+    }
+    // The same time for every process, and the values one shows fewer of.
+    let end = count.search.end_ms.unwrap_or_else(|| now_ms(&state));
+    count.search.end_ms = Some(end);
+    count.search.limit = GROUPS_MAX;
+    let kept = params
+        .iter()
+        .filter(|(k, _)| !["end", "limit"].contains(&k.as_str()));
+    let mut asked: Vec<_> = kept.map(|(k, v)| (k.as_str(), v.clone())).collect();
+    asked.push(("end", format!("{}.{:03}", end / 1000, end % 1000)));
+    asked.push(("limit", GROUPS_MAX.to_string()));
+    let uri = uri("logs/count", &asked);
+    let mine = move |logs: Arc<dyn LogsBackend>| logs.count(&count);
+    lines(&state, &uri, mine, |said| {
+        one_count(said, limit, by.as_deref())
+    })
+    .await
 }
 
 fn store_failed(err: &BlokError) -> Response {
@@ -403,6 +637,22 @@ mod tests {
         assert_eq!(search.start_ms, Some(10_000));
         assert_eq!((search.end_ms, search.limit), (None, LOG_MAX));
         assert!(log_search(&params(&[("limit", "0")]), (1, 1)).is_err());
+    }
+
+    #[test]
+    fn a_count_that_tells_what_lines_say_is_known() {
+        let tells = |pairs: &[(&str, &str)]| tells_values(&log_count(&params(pairs)).unwrap());
+        for safe in ["level", "app", "replica", "source", "environment"] {
+            assert!(!tells(&[("by", safe), ("level", "error"), ("step", "60")]));
+        }
+        for asked in [
+            ("by", "email"),
+            ("by", "field.level"),
+            ("sum", "cents"),
+            ("q", "4242"),
+        ] {
+            assert!(tells(&[asked]), "{asked:?}");
+        }
     }
 
     #[test]

@@ -7,7 +7,7 @@ import { promDuration } from "@/lib/dashboard/timeRange";
 import { count, duration } from "@/lib/format";
 import { split, stepName } from "@/lib/names";
 import { ENDED } from "./measures";
-import { Missing } from "./parts";
+import { Missing, Since } from "./parts";
 import { change, filled, ranked } from "./series";
 
 /** How far apart the points are, for each range, and how that is said. */
@@ -51,8 +51,10 @@ export function Overview({ minutes }: { minutes: number }) {
 	if (!all || all.isPending || used?.isPending || chart.isPending) return <Loading />;
 
 	const one = (query: { data?: Series[] } | undefined) => query?.data?.[0]?.points.at(-1)?.[1];
+	/** Of the period before, only when the app has all of it. */
+	const before = (query: { data?: Series[] } | undefined) => (query?.data?.[0]?.since ? undefined : one(query));
 	const runs = Math.round(one(all) ?? 0);
-	if (!runs && !one(allPast)) {
+	if (!runs && !before(allPast)) {
 		return (
 			<div className="page-mid">
 				<Empty title="Nada para mostrar ainda" />
@@ -62,10 +64,11 @@ export function Overview({ minutes }: { minutes: number }) {
 
 	const part = (good: number | undefined, of: number | undefined) => (of ? Math.min(1, (good ?? 0) / of) : undefined);
 	const fine = part(one(good), one(all));
-	const finePast = part(one(goodPast), one(allPast));
+	const finePast = part(before(goodPast), before(allPast));
 	const time = one(median);
-	const timePast = one(medianPast);
-	const more = change(runs, one(allPast));
+	const timePast = before(medianPast);
+	const more = change(runs, before(allPast));
+	const since = all.data?.[0]?.since;
 	const { end, start } = rangeOf(span);
 	const points = filled(chart.data?.[0]?.points ?? [], span, end).map(([at, value]): [number, number] => [at, Math.round(value)]);
 	const calls = new Map(many?.data?.map((row) => [`${row.labels.workflow} ${row.labels.step}`, row.points.at(-1)?.[1] ?? 0]));
@@ -90,7 +93,7 @@ export function Overview({ minutes }: { minutes: number }) {
 					<Stat name="Presas" value={stuck === undefined ? "…" : count(stuck)} color={stuck ? "var(--rtxt)" : undefined} note={!!stuck && <Link to="/runs" search={{ tab: "failed" }} className="crumb">Ver</Link>} />
 				</section>
 			</div>
-			<Panel title={`Execuções ${said}`}>
+			<Panel title={`Execuções ${said}`} right={since && <Since at={since} />}>
 				<Lines label={`Execuções ${said}`} lines={[{ name: "Execuções", color: "var(--green)", points }]} start={start} end={end} step={step} format={(value) => count(value)} />
 			</Panel>
 			<div className="halves">

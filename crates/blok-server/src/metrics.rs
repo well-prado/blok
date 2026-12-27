@@ -246,7 +246,7 @@ impl SpanSink for PrometheusMetricsRegistry {
 }
 
 /// A step's name without its `forEach` index (`charge[3]` is `charge`), so items share a series.
-fn step_name(key: Option<&str>) -> &str {
+pub(crate) fn step_name(key: Option<&str>) -> &str {
     let key = key.unwrap_or_default();
     match key.split_once('[') {
         Some((name, _)) => name,
