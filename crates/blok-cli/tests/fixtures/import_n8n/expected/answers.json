@@ -747,5 +747,78 @@
    ]
   },
   "calls": []
+ },
+ {
+  "workflow": "22-supplier-prices",
+  "body": {
+   "letter": "<h2>New prices</h2><p>From <b>1 March</b>, see <a href=\"https://supplier.test/list\">the list</a>:</p><ul><li>Coffee is <i>cheaper</i></li><li>Tea &amp; sugar stay</li></ul>",
+   "feed": "<?xml version=\"1.0\"?>\n<prices currency=\"BRL\">\n  <product code=\"C1\"><name>Coffee &amp; milk</name><price>12.5</price></product>\n  <product code=\"T1\"><name>Tea</name><price>8</price></product>\n</prices>"
+  },
+  "status": 200,
+  "answer": {
+   "note": "## New prices\n\nFrom **1 March**, see [the list](https://supplier.test/list):\n\n* Coffee is _cheaper_\n* Tea & sugar stay",
+   "products": [
+    {
+     "code": "C1",
+     "name": "Coffee & milk",
+     "price": "12.5"
+    },
+    {
+     "code": "T1",
+     "name": "Tea",
+     "price": "8"
+    }
+   ],
+   "names": [
+    "Coffee & milk",
+    "Tea"
+   ],
+   "table": "<table style='border-spacing:0; font-family:helvetica,arial,sans-serif' ><thead style='margin:0; padding:7px 20px 7px 0px; border-bottom:1px solid #eee; text-align:left; color:#888; font-weight:normal' ><tr><th>Code</th><th>Name</th><th>Price</th></tr></thead><tbody><tr  ><td style='margin:0; padding:7px 20px 7px 0px; border-bottom:1px solid #eee' >C1</td><td style='margin:0; padding:7px 20px 7px 0px; border-bottom:1px solid #eee' >Coffee & milk</td><td style='margin:0; padding:7px 20px 7px 0px; border-bottom:1px solid #eee' >12.5</td></tr><tr  ><td style='margin:0; padding:7px 20px 7px 0px; border-bottom:1px solid #eee' >T1</td><td style='margin:0; padding:7px 20px 7px 0px; border-bottom:1px solid #eee' >Tea</td><td style='margin:0; padding:7px 20px 7px 0px; border-bottom:1px solid #eee' >8</td></tr></tbody></table>",
+   "type": "text/plain"
+  },
+  "calls": []
+ },
+ {
+  "workflow": "23-delivery-dates",
+  "body": {
+   "orders": [
+    {
+     "placed": "2026-03-05T22:20:30-03:00",
+     "days": 3
+    },
+    {
+     "placed": "2026-12-28",
+     "days": 10
+    }
+   ]
+  },
+  "status": 200,
+  "answer": [
+   {
+    "placed": "2026-03-05T22:20:30-03:00",
+    "days": 3,
+    "due": "2026-03-09T01:20:30.000Z",
+    "words": "Sunday, March 8th 2026, 22:20",
+    "day": "05/03/2026",
+    "week": "2026-03-02T00:00:00.000-03:00",
+    "wait": {
+     "weeks": 0,
+     "days": 3
+    }
+   },
+   {
+    "placed": "2026-12-28",
+    "days": 10,
+    "due": "2027-01-07T00:00:00.000Z",
+    "words": "Wednesday, January 6th 2027, 21:00",
+    "day": "27/12/2026",
+    "week": "2027-01-04T00:00:00.000-03:00",
+    "wait": {
+     "weeks": 1,
+     "days": 3
+    }
+   }
+  ],
+  "calls": []
  }
 ]
