@@ -114,6 +114,10 @@ async fn make_legacy(store: &SqlStore) {
 
 async fn assert_upgrades_keeping_rows(url: &str) {
     let first = SqlStore::connect(url).await.unwrap();
+    for column in ["next_at_ms", "next_for"] {
+        let sql = format!("ALTER TABLE blok_stream_sources DROP COLUMN {column}");
+        first.run(&[st(&sql)]).await.unwrap();
+    }
     make_legacy(&first).await;
     first.close().await;
 
@@ -162,7 +166,8 @@ async fn sqlite_records_each_host_migration_once() {
         { "scope": "host", "version": 30, "name": "run_failures" },
         { "scope": "host", "version": 31, "name": "run_waited" },
         { "scope": "host", "version": 32, "name": "run_search" },
-        { "scope": "host", "version": 33, "name": "ai_usage" }
+        { "scope": "host", "version": 33, "name": "ai_usage" },
+        { "scope": "host", "version": 35, "name": "source_next_call" }
     ]);
     assert_eq!(host_migrations(&store).await, expected);
     store.migrate().await.unwrap();

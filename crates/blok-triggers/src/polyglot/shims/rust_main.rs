@@ -208,18 +208,34 @@ pub mod blok {
         json!([{ "sql": query, "params": params }])
     }
 
+    /// Whether the run was asked to stop, or nobody waits for the answer (BLOK-463): a handler that
+    /// works long asks between two parts of its work, and may end early. On the handler's own
+    /// thread, as `sql`.
+    pub fn stopped() -> bool {
+        let Ok(line) = ask(json!({ "call": "stopped" })) else {
+            return true;
+        };
+        let reply: Value = serde_json::from_str(&line).unwrap_or_default();
+        reply["ok"] != Value::Bool(true) || reply["value"] == Value::Bool(true)
+    }
+
+    fn call(statements: Value) -> Result<String, NodeError> {
+        ask(json!({ "call": "sql", "statements": statements }))
+    }
+
     /// Writes a call frame with this request's id and waits for the reply: this thread reads it
     /// itself when no other thread is reading, so a request alone never changes threads.
-    fn call(statements: Value) -> Result<String, NodeError> {
+    fn ask(mut call: Value) -> Result<String, NodeError> {
         let fail = |message: String| NodeError::new("sql_error", message);
         let Some(id) = crate::REQUEST.with(std::cell::Cell::get) else {
-            return Err(fail("sql() runs on its handler's own thread".to_owned()));
+            return Err(fail("a call to the host runs on its handler's own thread".to_owned()));
         };
-        let frame = serde_json::to_vec(&json!({ "call": "sql", "id": id, "statements": statements }))?;
+        call["id"] = json!(id);
+        let frame = serde_json::to_vec(&call)?;
         crate::write_frame(&[&frame]).map_err(|e| fail(e.to_string()))?;
         crate::next(crate::Want::Reply(id))
             .map(|(_, line)| line)
-            .ok_or_else(|| fail("the Blok host closed the worker during sql()".to_owned()))
+            .ok_or_else(|| fail("the Blok host closed the worker during a call".to_owned()))
     }
 }
 

@@ -97,7 +97,7 @@ async fn gate(State(host): State<Host>, req: Request, next: Next) -> Response {
     Response::from_parts(parts, Body::new(Counted { body, _work: work }))
 }
 
-fn holds(token: &Secret, headers: &HeaderMap) -> bool {
+pub(crate) fn holds(token: &Secret, headers: &HeaderMap) -> bool {
     headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())

@@ -19,7 +19,7 @@ use blok_engine::{
     RunCancel, RunCursor, RunEvent, RunEventKind, RunFailure, RunJournal, RunLease, RunPage,
     RunRecord, RunRow, RunSearch, RunState, RunStatus, RunValues, Signal, SignalTarget,
     StudioMetadataStore, TraceQuery, TraceRun, TraceSpan, TraceStore, UndoEntry, kept_because,
-    path_of, run_backoff_ms, run_error, run_key_busy,
+    path_of, run_backoff_ms, run_error, run_key_busy, stops,
 };
 use serde_json::Value;
 
@@ -51,6 +51,8 @@ struct MemoryState {
     trace_spans: BTreeMap<String, Vec<TraceSpan>>,
     /// Each run's number, and the last one each workflow gave.
     numbers: BTreeMap<String, u64>,
+    /// The tags its steps gave a run.
+    late_tags: BTreeMap<String, BTreeMap<String, String>>,
     last_numbers: BTreeMap<String, u64>,
     /// Outside spans by trace id, then span id (CLOUD-15).
     external_spans: BTreeMap<String, BTreeMap<String, ExternalSpan>>,
@@ -260,6 +262,9 @@ impl MemoryState {
                 let tags = &trace.facts.tags;
                 row.facts.tags.extend(tags.clone());
             }
+            if let Some(tags) = self.late_tags.get(&run.run_id) {
+                row.facts.tags.extend(tags.clone());
+            }
             row
         });
         let plain = self.trace_runs.values();
@@ -293,6 +298,7 @@ impl MemoryState {
         self.undos.remove(run_id);
         self.events.remove(run_id);
         self.numbers.remove(run_id);
+        self.late_tags.remove(run_id);
         self.trace_runs.remove(run_id);
         self.trace_spans.remove(run_id);
     }
@@ -316,6 +322,17 @@ fn now_ms() -> u64 {
 
 #[async_trait]
 impl RunJournal for MemoryStore {
+    async fn tag_run(
+        &self,
+        run_id: &str,
+        tags: &BTreeMap<String, String>,
+    ) -> Result<(), BlokError> {
+        let mut st = self.write()?;
+        let kept = st.late_tags.entry(run_id.to_owned()).or_default();
+        kept.extend(tags.clone());
+        Ok(())
+    }
+
     async fn start_run(&self, record: &RunRecord) -> Result<RunLease, BlokError> {
         let mut st = self.write()?;
         if let Some(existing) = st.runs.get_mut(&record.run_id) {
@@ -408,11 +425,19 @@ impl RunJournal for MemoryStore {
             return Ok(reached);
         }
         reached.extend(st.cancel_started(run.run_id, cancel));
+        let working = reached
+            .iter()
+            .filter(|run| run.status == RunStatus::Running);
+        working.for_each(|run| stops().raise(&run.run_id));
         Ok(reached)
     }
 
     async fn cancel_children(&self, run_id: &str, cancel: &RunCancel) -> Result<(), BlokError> {
-        self.write()?.cancel_started(run_id.to_owned(), cancel);
+        let reached = self.write()?.cancel_started(run_id.to_owned(), cancel);
+        let working = reached
+            .iter()
+            .filter(|run| run.status == RunStatus::Running);
+        working.for_each(|run| stops().raise(&run.run_id));
         Ok(())
     }
 

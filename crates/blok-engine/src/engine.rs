@@ -2,6 +2,7 @@
 
 mod cancel;
 mod failures;
+mod releases;
 mod rerun;
 mod timeout;
 
@@ -24,6 +25,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::Semaphore;
 
 pub use failures::{FAILURE_GAP_MS, FailedStep};
+pub use releases::RELEASES;
 pub use rerun::{CODE_INPUT_NOT_KEPT, Rerun, RerunAsk, RerunPlan};
 
 use crate::ai_usage::{AiUsage, AiUsageLayer};
@@ -52,7 +54,7 @@ use crate::ports::{
 };
 use crate::queries::{NamedQuery, check_queries};
 use crate::redact::{RedactingLogger, Redactor, blank_headers, input_lost_secrets, open_run_input};
-use crate::run_search::{BATCH_TAG, RunFacts, tags_of};
+use crate::run_search::{BATCH_TAG, LateTags, RunFacts, tags_of};
 use crate::run_trace::{
     RunTraceSink, collect_spans, inside_traced_run, keep_ended, keep_input, keep_request,
     learn_secrets, next_run_id, next_worker_id, persist_run,
@@ -938,6 +940,9 @@ impl Engine {
         mut options: CallOptions,
     ) -> Pin<Box<dyn std::future::Future<Output = Result<Value, BlokError>> + Send + 'a>> {
         Box::pin(async move {
+            if options.parent.is_none() {
+                options.late_tags = self.late_tags(id, &options);
+            }
             match &self.trace_store {
                 Some(store) if !inside_traced_run() => {
                     Box::pin(self.dispatch_traced(store.as_ref(), id, input, options)).await
@@ -979,6 +984,7 @@ impl Engine {
         options.run_id.get_or_insert_with(|| run_id.clone());
         let facts = self.facts_of(id, &input, &options);
         options.facts = Some(Arc::clone(&facts));
+        let late = options.late_tags.clone();
         let start = std::time::Instant::now();
         let incoming = incoming_trace();
         let seg = TraceContext::for_segment(incoming, &run_id, started_at_ms);
@@ -987,6 +993,10 @@ impl Engine {
             collect_spans(&self.keeping, self.dispatch(id, input, options)),
         ))
         .await;
+        let mut facts = Arc::unwrap_or_clone(facts);
+        if let Some(late) = late {
+            facts.tags.extend(late.all());
+        }
         let run = TraceRun {
             run_id,
             workflow_id: id.to_owned(),
@@ -996,7 +1006,7 @@ impl Engine {
             started_at_ms,
             trace_id: Some(seg.trace_id_hex()),
             parent_span_id: incoming.map(|c| format!("{:016x}", c.span_id)),
-            facts: Arc::unwrap_or_clone(facts),
+            facts,
         };
         // A run that failed may have gone on as a durable one, which a later execution finishes.
         let whole = !journaled && (run.ok || self.plans.get(id).is_some_and(|p| !p.durable()));
@@ -1051,6 +1061,11 @@ impl Engine {
             format!("Nothing is called \"{id}\"."),
             id,
         ))
+    }
+
+    /// The contract of the node `id`.
+    pub fn contract(&self, id: &str) -> Option<&NodeContract> {
+        self.contracts.get(id).map(Arc::as_ref)
     }
 
     pub fn workflow(&self, id: &str) -> Option<&Workflow> {
@@ -1739,6 +1754,8 @@ impl Engine {
             return work.await;
         };
         let _held = self.holding.hold(fence);
+        let flag = options.cancel_seen.as_ref();
+        let _told = flag.map(|flag| crate::stops().hold(&fence.run_id, flag));
         tokio::select! {
             out = work => out,
             lost = self.watchdog(journal, fence, options) => Err(self.still_running(options, lost)),
@@ -1838,17 +1855,45 @@ impl Engine {
         if let Some(wf) = tagged.filter(|wf| !wf.workflow.tags.is_empty()) {
             let request = coerce_request(given, wf.request_shape.as_ref());
             let scope = self.request_scope(Value::Object(request), options);
-            let hides = |name: &str| {
-                self.redactor.hides(name)
-                    || crate::redact::is_sensitive_header(name)
-                    || self
-                        .never_store
-                        .iter()
-                        .any(|h| h.eq_ignore_ascii_case(name))
-            };
-            facts.tags = tags_of(&wf.workflow, &scope, &hides, id);
+            facts.tags = tags_of(&wf.workflow, &scope, &|name| self.hides_in_tag(name), id);
         }
         Arc::new(facts)
+    }
+
+    fn hides_in_tag(&self, name: &str) -> bool {
+        self.redactor.hides(name)
+            || crate::redact::is_sensitive_header(name)
+            || (self.never_store.iter()).any(|header| header.eq_ignore_ascii_case(name))
+    }
+
+    /// The tags a run of `id` reads from its steps.
+    fn late_tags(&self, id: &str, options: &CallOptions) -> Option<Arc<LateTags>> {
+        let plan = options.plan.as_ref().or_else(|| self.plans.get(id))?;
+        let workflow = &plan.workflow(id)?.workflow;
+        LateTags::of(workflow, &|name| self.hides_in_tag(name)).map(Arc::new)
+    }
+
+    /// Keeps the tags whose steps ended by now, so the run is found by them while it still works.
+    /// Not inside a `transaction` block, which may be undone. A failed write is only logged: a
+    /// tag never fails a run, and its history gets it at the end.
+    async fn keep_late_tags(&self, wf_id: &str, scope: &Scope, options: &CallOptions) {
+        let Some(late) = &options.late_tags else {
+            return;
+        };
+        if options.transaction.is_some() {
+            return;
+        }
+        let tags = late.read(scope, wf_id);
+        if tags.is_empty() {
+            return;
+        }
+        if let (Some(journal), Some(fence)) = (&self.journal, &options.fence)
+            && let Err(err) = journal.tag_run(&fence.run_id, &tags).await
+        {
+            let id = &fence.run_id;
+            self.log
+                .error(&format!("the tags of run {id} were not kept: {err}"));
+        }
     }
 
     /// The facts of a run that goes on: its own, with its tags when nothing read them yet, as of a
@@ -1896,7 +1941,8 @@ impl Engine {
         let mut undos = Vec::new();
         let ran = self
             .run_entries(&wf.id, &wf.workflow.steps, &mut scope, &mut undos, options)
-            .await;
+            .await
+            .and_then(|()| cancel::asked(options));
         // A sub-workflow hands its undos to its caller, which decides (ADR 0035); a suspension
         // or a lost lease replays it, undos included.
         match (ran, &options.sub_undos) {
@@ -2418,6 +2464,7 @@ impl Engine {
                         self.run_step(wf_id, step, scope, undos, options).await?;
                     }
                 }
+                self.keep_late_tags(wf_id, scope, options).await;
             }
             Ok(())
         })
@@ -2622,7 +2669,7 @@ impl Engine {
         undos: &mut Vec<UndoRecord>,
         options: &CallOptions,
     ) -> Result<(), BlokError> {
-        let err = out_of_step_retries(step, options, err);
+        let err = cancel::or_stopped(options, out_of_step_retries(step, options, err));
         let run_ends = err.stops_run() || err.cancels_run() || err.times_run_out();
         if run_ends || self.will_retry(options, &err).await? {
             return Err(err);
@@ -3045,6 +3092,7 @@ impl Engine {
             undo_opts.unwinding = None;
             undo_opts.cancel_seen = None;
             undo_opts.ends = None;
+            undo_opts.late_tags = None;
             let mut ignored = Vec::new();
             let undone = self
                 .run_entries(wf_id, &record.steps, &mut inside, &mut ignored, &undo_opts)

@@ -632,6 +632,8 @@ pub async fn cmd_serve(
     app.alerting = parts.alerting();
     let crons = served_crons(opts, &app.loaded.borrow().workflows);
     let _rest = rest_task(&parts, opts, &app.loaded, crons.clone()).await?;
+    let _releases = release_task(project_dir, opts, &app)?;
+    app.router = super::workers_notice::mount(app.router, opts.enable_workers);
     app.router = super::frozen::mount(app.router, &parts.stores.sql, &trace, crons);
     let draining = drain_on_signal(readiness);
     let wake = spawn_wake_hints(&parts.stores.sql, opts.memory, draining)?;
@@ -683,13 +685,26 @@ fn retention_task(
     parts.stores.sql.spawn_retention(ages)
 }
 
+/// Starts what runs once for each published version.
+fn release_task(
+    project_dir: &Path,
+    opts: &ServeOptions,
+    app: &ServeApp,
+) -> Result<Option<super::releases::ReleaseTask>, BlokError> {
+    if !opts.enable_workers || !background_starts() {
+        return Ok(None);
+    }
+    let Loaded { engine, workflows } = app.loaded.borrow().clone();
+    super::releases::spawn(project_dir, &engine, &app.marks, &workflows)
+}
+
 /// Leaves a Postgres nobody uses alone, until work comes or falls due.
 async fn rest_task(
     parts: &ServerParts,
     opts: &ServeOptions,
     loaded: &watch::Receiver<Loaded>,
     crons: Vec<CronJob>,
-) -> Result<Option<super::db_rest::RestTask>, BlokError> {
+) -> Result<super::db_rest::RestTasks, BlokError> {
     let workflows = loaded.borrow().workflows.clone();
     let listens = parts.stores.listen_dsn.is_some();
     let sql = &parts.stores.sql;
@@ -834,7 +849,9 @@ pub fn spawn_background_workers(
             tasks.push(spawn_cron(cron, &clock, period, shutdown.clone()));
         }
     } else {
-        eprintln!("blok: BLOK_CRONS=off, so this process fires no cron and no channel trigger");
+        eprintln!(
+            "blok: BLOK_CRONS=off, so this process fires no cron, no channel trigger and no release trigger"
+        );
     }
     tasks.push(spawn_run_claimer(engine, max_runs, period, shutdown));
     tokio::spawn(async move {

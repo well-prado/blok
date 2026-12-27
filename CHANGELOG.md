@@ -15,6 +15,7 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 - `blokctl check` now fails on a workflow's `<name>.test.json` that `blokctl test` cannot run: one that does not read, names a workflow that does not
   exist, or has cases for a workflow with no `http` trigger. The message says what to write.
+- A run stopped while its last step works now ends `cancelled` and undoes its steps. It used to end `completed` if that step finished.
 
 ### Added
 
@@ -34,6 +35,14 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `workflows/agents/answer@1` remembers the conversation and uses your workflows as tools, each `free`, `ask` (a person decides first, through `@blok/approvals`) or
   `never`. Guards, a number of turns and a cost stop it, and it says why. A crash repeats no tool that ended. See the guide [An AI agent](docs/guides/agents.md).
 - **An `each` that stops (BLOK-419).** `"until": "${look.done} == true"` runs the items one at a time, and none after the one for which it holds.
+- **A workflow that runs once for each published version (BLOK-473, ADR 0082).** `"trigger": { "release": {} }` runs under `serve --workers` when the app's files
+  changed, once for all the replicas, in the background, with retries and its place in Studio. See the guide [Once per published version](docs/guides/releases.md).
+- **A working step hears that its run was stopped (BLOK-463).** `ctx.signal` is an `AbortSignal`, and every other language has its form. A handler that looks ends in under a
+  second and returns what it did, which its `undo` gets. One that does not look works as before. See [Stopping a run](docs/guides/stopping-runs.md#a-step-that-stops-early).
+- **Tags from a step's output (BLOK-476).** `"tags": { "invoice": "${invoice.id}" }` is kept once the step ended, so a run that still works or waits is found by it.
+- **Routes and workers apart let their database sleep (BLOK-491).** With `BLOK_WORKERS_URL` and `BLOK_WORKERS_TOKEN`, `serve` tells its `serve --workers` of new work over HTTP. A job queued
+  while the database slept runs at once.
+- **A stream source that polls lets its app sleep (BLOK-472).** It returns `nextAt`, and the host counts that time in the wake it asks of the platform (`BLOK_WAKE_URL`). Host migration 35.
 - **A workflow without a trigger declares its `input` (BLOK-419),** checked where it is called, and `workflow/describe@1` answers what workflows take.
 
 - **A pull request from an agent's draft (BLOK-481).** `blokctl mcp pr <draft>` commits a proposed draft on top of the main branch of `origin`, pushes it as

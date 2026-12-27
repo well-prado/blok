@@ -438,10 +438,12 @@ async fn assert_a_queue_job_never_starts_it_again<S: RunJournal + 'static>(store
     assert_eq!((count(&bed.first), count(&bed.undo)), (1, 1));
 }
 
-/// Whatever comes first, the run's end or the request, the run ends once, in that state.
+/// Whatever comes first, the run's end or the request, the run ends once, in that state. One asked
+/// to stop while its last step works is undone too: that step may have ended early (BLOK-463).
 async fn assert_a_cancel_and_an_end_leave_one_state<S: RunJournal + 'static>(store: S) {
     let bed = Bed::new(store);
     let engine = bed.engine();
+    let mut completed = 0;
     for n in 0..40_u32 {
         let id = format!("race-{n}");
         let call = engine.call_with_options("workflows/steps@1", json!({}), run_opts(&id));
@@ -452,17 +454,19 @@ async fn assert_a_cancel_and_an_end_leave_one_state<S: RunJournal + 'static>(sto
         let (ended, asked) = tokio::join!(call, request);
         let status = bed.run(&id).await.status;
         match (ended, asked) {
-            (Ok(_), _) => assert_eq!(status, RunStatus::Completed, "{id}"),
+            (Ok(_), _) => {
+                completed += 1;
+                assert_eq!(status, RunStatus::Completed, "{id}");
+            }
             (Err(err), Ok(_)) if err.cancels_run() => {
                 assert_eq!(status, RunStatus::Cancelled, "{id}");
             }
             other => panic!("{id} ended {status:?}: {other:?}"),
         }
     }
-    let done = count(&bed.first);
     assert_eq!(
         count(&bed.undo),
-        done - count(&bed.after),
+        count(&bed.first) - completed,
         "a run that did not reach its end undid what it did"
     );
 }

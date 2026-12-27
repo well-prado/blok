@@ -111,3 +111,12 @@ together has to know the engine's step keys, and shows a waiting run as a failed
   tag 1 ms on SQLite and 5 ms on Postgres, by state 8 to 40 ms, the other filters 5 to 15 ms; 95 of 100 pages of each under 100 ms. Counting all of them takes
   1.1 s and 0.2 s. The three indexes on `blok_runs` make the two bare statements that start and end a run about 14% dearer on Postgres
   (`pgbench`, 8 clients: 8.0 to 6.9 thousand a second).
+
+## Addendum: tags from a step's output (BLOK-476, 2026-12-27)
+
+A tag could read only the start of a run, but the id people search by is often made by a step: the invoice, the provider's charge.
+
+- A tag that names a step or a wait is read once every one it names ended, and written then with `tag_run`, over an older value: a step that ran again after a crash may have made another id.
+- Never from inside a `transaction` block, which may be rolled back. It is read when the block ended.
+- `redact` counts for each name in the path, as before. The check refuses a step or a field that does not exist.
+- A run without a journal gets them in its history, with the ones of its start.

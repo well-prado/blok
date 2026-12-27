@@ -468,6 +468,8 @@ pub struct Trigger {
     pub channel: Option<crate::ChannelTrigger>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runs: Option<crate::RunsTrigger>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<crate::ReleaseTrigger>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mcp: Option<Box<McpTrigger>>,
 }

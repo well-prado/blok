@@ -45,7 +45,7 @@ fn workflow_properties() -> Value {
 fn tags() -> Value {
     let mut tags = map_of(
         json!({ "type": "string" }),
-        "What a run is about, so a person finds it by a value of the business: { \"order\": \"${request.body.orderId}\", \"customer\": \"${auth.subject}\" }. Read when the run starts, from request, auth and env only; kept as written for as long as the run, at most 200 characters each. One whose name or path blok.json \"redact\" hides is not kept.",
+        "What a run is about, so a person finds it by a value of the business: { \"order\": \"${request.body.orderId}\", \"customer\": \"${auth.subject}\" }. One that reads request, auth and env is kept when the run starts, and one that reads a step or a wait (\"${order.id}\") once that ended; a run that skips the step goes without it. Kept as written for as long as the run, at most 200 characters each. One whose name or path blok.json \"redact\" hides is not kept.",
     );
     tags["maxProperties"] = json!(crate::run_tags::MAX_TAGS);
     tags
@@ -224,6 +224,11 @@ fn trigger() -> Value {
                     "on": { "type": "array", "minItems": 1, "items": { "enum": ["failed", "stuck", "deadline_missed"] }, "description": "What starts it: failed (no try is left), stuck (an undo failed: a person has to look), deadline_missed (a step was not done by its deadline). failed and stuck when unset." },
                     "workflows": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 }, "description": "The workflows it hears about: names (billing/charge) or how they begin (billing/*). Every one when unset." }
                 }),
+                &[],
+            ),
+            "release": closed(
+                "Runs once for each version of the app that is published, under serve --workers (ADR 0082): on one replica, as a durable run, while the app already answers. A version is what the project's files say, so publishing the same files again, a restart and a rollback run nothing. It reads ${request.body}: { version, previous (null the first time) }.",
+                json!({}),
                 &[],
             ),
             "mcp": mcp_trigger()

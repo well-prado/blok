@@ -70,6 +70,8 @@ export interface Ctx<Connections = Record<string, Record<string, string>>> {
   kv: Kv;
   log: Log;
   metrics: Metrics;
+  /** Aborts once the run was asked to stop, or nobody waits for the answer (BLOK-463): give it to `fetch` or look at `signal.aborted`. End early by returning what is done, which its `undo` then gets, or by throwing when nothing was. */
+  signal: AbortSignal;
   /** Sends a piece of the answer to the caller while the node still works, for a contract with `writes` (ADR 0071). There only while a caller listens: test for it (`await ctx.write?.({ text })`), and return the whole output either way. */
   write?(chunk: unknown): Promise<void>;
   /** Only for a node with `effects: ["stream.source"]` that a `stream` trigger names as its source: stores the messages in the stream, with the cursor past them, and answers how many were new. Acknowledge them to the broker only after it. */

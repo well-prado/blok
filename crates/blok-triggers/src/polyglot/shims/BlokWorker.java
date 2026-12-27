@@ -24,8 +24,10 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiFunction;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
@@ -40,6 +42,8 @@ public final class BlokWorker {
     private static final BufferedReader IN = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
     /** Requests waiting for the host's reply to their call, by request id. */
     private static final Map<Long, CompletableFuture<String>> WAITING = new ConcurrentHashMap<>();
+    /** Whether each request that runs need not go on (BLOK-463), by its id. */
+    private static final Map<Long, AtomicBoolean> RUNNING = new ConcurrentHashMap<>();
     private static volatile boolean closed;
 
     @SuppressWarnings("unchecked")
@@ -61,11 +65,17 @@ public final class BlokWorker {
             }
             Map<String, Object> req = parsed instanceof Map ? (Map<String, Object>) parsed : new HashMap<>();
             Long id = req.get("id") instanceof Long n ? n : null;
+            if (req.containsKey("stop")) {
+                AtomicBoolean stopped = id == null ? null : RUNNING.get(id);
+                if (stopped != null) stopped.set(true);
+                continue;
+            }
             if (!req.containsKey("module")) {
                 CompletableFuture<String> waiting = WAITING.remove(id == null ? 0L : id);
                 if (waiting != null) waiting.complete(trimmed);
                 continue;
             }
+            if (id != null) RUNNING.put(id, new AtomicBoolean());
             pool.execute(() -> {
                 Map<String, Object> payload;
                 try {
@@ -73,6 +83,7 @@ public final class BlokWorker {
                 } catch (Throwable e) {
                     payload = failure("node_runtime_error", String.valueOf(e));
                 }
+                if (id != null) RUNNING.remove(id);
                 frame(id, payload);
             });
         }
@@ -222,6 +233,8 @@ public final class BlokWorker {
         Map<String, Object> ctx = req.get("ctx") instanceof Map ? (Map<String, Object>) req.get("ctx") : new LinkedHashMap<>();
         ctx.put("sql", sqlFor(id));
         ctx.put("tell", tellFor(id));
+        AtomicBoolean stopped = id == null ? new AtomicBoolean() : RUNNING.getOrDefault(id, new AtomicBoolean());
+        ctx.put("stopped", (BooleanSupplier) stopped::get);
         try {
             Object out = handler.invoke(null, input, ctx);
             Map<String, Object> ok = new LinkedHashMap<>();
