@@ -48,6 +48,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 - **A stream's group moved back runs its records again (BLOK-496).** After `blokctl stream reset --earliest`, a workflow that writes or sends
   something passed the records by without doing it: each one found its old run, already finished. They are new runs now. Host migration 34.
+- **A scheduled workflow may read the time it was due (BLOK-504).** The host hands it `${request.params.scheduledAtMs}` and
+  `${request.params.timezone}`, and `blokctl check` refused both.
 - **`blokctl stream ls` counts the records in segment files in a group's lag (BLOK-494).** With `BLOK_STREAM_SEGMENTS_DIR`, a group far behind
   looked nearly up to date. `stream reset` also refuses an offset past the end, which would skip records nobody wrote yet.
 

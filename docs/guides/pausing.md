@@ -5,19 +5,56 @@ and after a restart. What was already running goes on to its end.
 
 ## Pause it
 
-`$TOKEN` is a token with the scope `blok:studio`. `blokctl serve` answers here with `--studio`. Under `blokctl dev` no token is needed.
+A route that takes orders, with a step already turned off (see [the end](#turn-one-step-off)):
 
-```bash
-# "reason" may be left out.
-curl -X PUT $APP/__blok/api/v1/pauses/workflows/orders/create@1 \
-  -H "authorization: Bearer $TOKEN" -d '{ "reason": "The provider is down." }'
+```bash guide-test
+blokctl init shop --runtimes runtime.nodejs
+cd shop
+```
+
+```json file=workflows/v1/orders/create/create.json
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "orders/create",
+  "description": "Takes an order.",
+  "version": "1.0.0",
+  "trigger": { "http": { "method": "POST", "path": "/orders", "errors": { "random_unavailable": 503 } } },
+  "steps": [
+    { "name": "order", "node": "id/uuid@1" },
+    { "name": "notify", "node": "slack/send@1", "off": true, "inputs": { "text": "New order" } }
+  ],
+  "result": { "id": "${order.id}" }
+}
+```
+
+```bash guide-test
+blokctl check
+blokctl dev --port 3000 &
+curl -sf --retry 60 --retry-delay 1 --retry-all-errors http://localhost:3000/health >/dev/null
+```
+
+Pause it by its id. `"reason"` may be left out:
+
+```bash guide-test
+PAUSES=http://localhost:3000/__blok/api/v1/pauses
+curl -sf -X PUT $PAUSES/workflows/orders/create@1 -d '{ "reason": "The provider is down." }'
 
 # Who paused what, when and why.
-curl $APP/__blok/api/v1/pauses -H "authorization: Bearer $TOKEN"
+curl -sf $PAUSES | grep "The provider is down."
 
-# Let it start again.
-curl -X DELETE $APP/__blok/api/v1/pauses/workflows/orders/create@1 -H "authorization: Bearer $TOKEN"
+# It takes no order: 503, `workflow_paused`.
+curl -s -X POST http://localhost:3000/orders | grep workflow_paused
 ```
+
+Let it start again:
+
+```bash guide-test
+curl -sf -X DELETE $PAUSES/workflows/orders/create@1
+curl -sf -X POST http://localhost:3000/orders | grep '"id"'
+```
+
+In production `blokctl serve --studio` answers at the same address, and each call sends
+`-H "authorization: Bearer $TOKEN"`, a token with the scope `blok:studio`.
 
 A pause holds on the replica you asked at once, and on the others within 2 seconds. Pausing twice keeps the first pause.
 
@@ -42,11 +79,8 @@ A pause holds on the replica you asked at once, and on the others within 2 secon
 
 ## Turn one step off
 
-`"off": true` on a step makes every run go past it, as if its `if` did not hold:
-
-```json
-{ "name": "notify", "node": "slack/send@1", "off": true, "inputs": { "text": "New order" } }
-```
+`"off": true` on a step makes every run go past it, as if its `if` did not hold. The step `notify` above needs a node the project does
+not have yet, and the order is taken all the same.
 
 - It is part of the file, so it goes to production as any other edit does.
 - **`blokctl check` refuses what still reads its output** (`step-off`): turn that off too, or take the read out.

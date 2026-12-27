@@ -292,9 +292,9 @@ fn given_by(trigger: &crate::ir::Trigger) -> [(&'static str, bool, &'static [&'s
     let body_only: &'static [&'static str] = &["body"];
     [
         (
-            "a schedule, which hands it a body and nothing else",
+            "a schedule, which hands it a body and params (scheduledAtMs, timezone)",
             trigger.cron.is_some(),
-            body_only,
+            &["body", "params"],
         ),
         (
             "a queue message, which hands it a body and nothing else",
