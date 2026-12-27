@@ -1,0 +1,105 @@
+{
+  "id": "agents/allow@1",
+  "description": "Reads one tool call: finds the tool among the agent's own, adds the app's fields and keeps the call in the trail. Used by the workflows of @blok/agent ({{ADAPTER}} adapter).",
+  "input": {
+    "type": "object",
+    "properties": {
+      "answer": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 100
+      },
+      "seq": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "Its place in the conversation."
+      },
+      "id": {
+        "type": "string",
+        "maxLength": 500,
+        "description": "The model's id of the call."
+      },
+      "name": {
+        "type": "string",
+        "maxLength": 500
+      },
+      "input": {}
+    },
+    "required": [
+      "answer",
+      "seq",
+      "id",
+      "name",
+      "input"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "checks": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "schema": {
+              "type": "object"
+            },
+            "value": {}
+          },
+          "required": [
+            "schema",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "guards": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "workflow": {
+              "type": "string"
+            },
+            "input": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "workflow",
+            "input"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "required": [
+      "checks",
+      "guards"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [],
+  "effects": [
+    "db"
+  ],
+  "uses": {
+    "modules": [
+      "agents/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "db/write@1",
+      "data/merge@1"
+    ],
+    "why": "The model names the tool: it is looked up in the agent kept in the database, and one that is not there is answered as such."
+  },
+  "properties": [
+    {
+      "name": "a call is checked at most once",
+      "holds": "len(output.checks) <= 1"
+    }
+  ]
+}

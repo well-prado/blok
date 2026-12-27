@@ -86,6 +86,7 @@ fn step(name: &str, node: &str, inputs: &[(&str, &str)]) -> Entry {
         condition: None,
         each: None,
         concurrency: None,
+        until: None,
         retries: None,
         deadline: None,
         on_error: None,
@@ -97,6 +98,7 @@ fn step(name: &str, node: &str, inputs: &[(&str, &str)]) -> Entry {
 
 fn workflow(name: &str, path: &str, steps: Vec<Entry>) -> Workflow {
     Workflow {
+        input: None,
         schema: None,
         name: name.to_owned(),
         description: None,

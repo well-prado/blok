@@ -1355,6 +1355,7 @@ where
     let crash_flag = Arc::new(AtomicBool::new(true));
 
     let wf = Workflow {
+        input: None,
         schema: None,
         name: "CrashReplay".to_owned(),
         description: None,
@@ -1371,6 +1372,7 @@ where
                 condition: None,
                 each: None,
                 concurrency: None,
+                until: None,
                 retries: None,
                 deadline: None,
                 on_error: None,
@@ -1388,6 +1390,7 @@ where
                 condition: None,
                 each: None,
                 concurrency: None,
+                until: None,
                 retries: None,
                 deadline: None,
                 on_error: None,
@@ -1405,6 +1408,7 @@ where
                 condition: None,
                 each: None,
                 concurrency: None,
+                until: None,
                 retries: None,
                 deadline: None,
                 on_error: None,
@@ -1521,6 +1525,7 @@ where
     let clock = Arc::new(FixedClock::new(100_000));
 
     let wf = Workflow {
+        input: None,
         schema: None,
         name: "DurableWait".to_owned(),
         description: None,
@@ -1537,6 +1542,7 @@ where
                 condition: None,
                 each: None,
                 concurrency: None,
+                until: None,
                 retries: None,
                 deadline: None,
                 on_error: None,
@@ -1551,6 +1557,7 @@ where
                     condition: None,
                     each: None,
                     concurrency: None,
+                    until: None,
                     retries: None,
                     deadline: None,
                     on_error: None,
@@ -1580,6 +1587,7 @@ where
                 condition: None,
                 each: None,
                 concurrency: None,
+                until: None,
                 retries: None,
                 deadline: None,
                 on_error: None,
@@ -1707,6 +1715,7 @@ where
     let undo_order = Arc::new(Mutex::new(Vec::<String>::new()));
 
     let wf = Workflow {
+        input: None,
         schema: None,
         name: "PostCrashUndo".to_owned(),
         description: None,
@@ -1723,6 +1732,7 @@ where
                 condition: None,
                 each: None,
                 concurrency: None,
+                until: None,
                 retries: None,
                 deadline: None,
                 on_error: None,
@@ -1737,6 +1747,7 @@ where
                     condition: None,
                     each: None,
                     concurrency: None,
+                    until: None,
                     retries: None,
                     deadline: None,
                     on_error: None,
@@ -1756,6 +1767,7 @@ where
                 condition: None,
                 each: None,
                 concurrency: None,
+                until: None,
                 retries: None,
                 deadline: None,
                 on_error: None,
@@ -1770,6 +1782,7 @@ where
                     condition: None,
                     each: None,
                     concurrency: None,
+                    until: None,
                     retries: None,
                     deadline: None,
                     on_error: None,
@@ -1800,6 +1813,7 @@ where
                 condition: None,
                 each: None,
                 concurrency: None,
+                until: None,
                 retries: None,
                 deadline: None,
                 on_error: None,
@@ -1999,6 +2013,7 @@ fn plain_step(name: &str, node: &str) -> Entry {
         condition: None,
         each: None,
         concurrency: None,
+        until: None,
         retries: None,
         deadline: None,
         on_error: None,
@@ -2024,6 +2039,7 @@ fn deferred_engine<S: RunJournal + 'static>(
         log_tag: None,
     };
     let wf = Workflow {
+        input: None,
         schema: None,
         name: "DeferredSteps".to_owned(),
         description: None,

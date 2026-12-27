@@ -1,0 +1,257 @@
+{
+  "node": "agents/begin@1",
+  "now": "2026-03-01T12:00:00Z",
+  "cases": [
+    {
+      "name": "what was said, from the person's second last message",
+      "setup": [
+        {
+          "sql": "DELETE FROM blok_agent_conversations",
+          "params": []
+        },
+        {
+          "sql": "DELETE FROM blok_agent_answers",
+          "params": []
+        },
+        {
+          "sql": "DELETE FROM blok_agent_messages",
+          "params": []
+        },
+        {
+          "sql": "DELETE FROM blok_agent_calls",
+          "params": []
+        },
+        {
+          "sql": "INSERT INTO blok_agent_conversations (id, agent, owner, open_answer, answers, cost_nanos, created_at, updated_at) VALUES ($1, $2, $3, $4, 1, $5, 't', 't')",
+          "params": [
+            "c1",
+            "support",
+            "rui",
+            "a1",
+            0
+          ]
+        },
+        {
+          "sql": "INSERT INTO blok_agent_answers (id, run_id, conversation_id, number, status, setup_json, created_at) VALUES ('a1', 'run_1', 'c1', 1, $1, $2, 't')",
+          "params": [
+            "open",
+            "{\"agent\": \"support\", \"model\": \"small\", \"instructions\": \"Be kind.\", \"maxTurns\": 2, \"memory\": 2, \"maxTokens\": 4000, \"maxCostNanos\": null, \"approval\": {\"approvers\": [{\"id\": \"ana\", \"email\": \"ana@example.com\"}]}, \"guards\": {\"tool\": [], \"output\": []}, \"tools\": [{\"name\": \"find\", \"description\": \"Finds.\", \"use\": \"free\", \"with\": {\"customer\": \"rui\"}, \"schema\": {\"type\": \"object\"}, \"shown\": {\"type\": \"object\"}, \"workflow\": \"workflows/orders/find@1\", \"remote\": null}, {\"name\": \"refund\", \"description\": \"Refunds.\", \"use\": \"ask\", \"with\": {}, \"schema\": {\"type\": \"object\"}, \"shown\": {\"type\": \"object\"}, \"workflow\": \"workflows/orders/refund@1\", \"remote\": null}, {\"name\": \"search\", \"description\": \"\", \"use\": \"free\", \"with\": {}, \"schema\": null, \"shown\": {\"type\": \"object\"}, \"workflow\": \"workflows/mcp/call@1\", \"remote\": \"search\"}]}"
+          ]
+        },
+        {
+          "sql": "INSERT INTO blok_agent_messages (conversation_id, seq, answer_id, role, text, message_json, created_at) VALUES ('c1', $1, $2, $3, '', $4, 't')",
+          "params": [
+            1,
+            "a1",
+            "user",
+            "{\"calls\":[],\"message\":{\"role\":\"user\",\"content\":\"one\"}}"
+          ]
+        },
+        {
+          "sql": "INSERT INTO blok_agent_messages (conversation_id, seq, answer_id, role, text, message_json, created_at) VALUES ('c1', $1, $2, $3, '', $4, 't')",
+          "params": [
+            2,
+            "a1",
+            "user",
+            "{\"calls\":[],\"message\":{\"role\":\"user\",\"content\":\"two\"}}"
+          ]
+        },
+        {
+          "sql": "INSERT INTO blok_agent_messages (conversation_id, seq, answer_id, role, text, message_json, created_at) VALUES ('c1', $1, $2, $3, '', $4, 't')",
+          "params": [
+            3,
+            "a1",
+            "assistant",
+            "{\"calls\":[],\"message\":{\"role\":\"assistant\",\"content\":\"ok\"}}"
+          ]
+        },
+        {
+          "sql": "INSERT INTO blok_agent_messages (conversation_id, seq, answer_id, role, text, message_json, created_at) VALUES ('c1', $1, $2, $3, '', $4, 't')",
+          "params": [
+            1000000,
+            "a1",
+            "user",
+            "{\"calls\":[],\"message\":{\"role\":\"user\",\"content\":\"three\"}}"
+          ]
+        }
+      ],
+      "input": {
+        "answer": "a1"
+      },
+      "expect": {
+        "output": {
+          "stop": null,
+          "model": "small",
+          "system": "Be kind.",
+          "maxTokens": 4000,
+          "messages": [
+            {
+              "role": "user",
+              "content": "two"
+            },
+            {
+              "role": "assistant",
+              "content": "ok"
+            },
+            {
+              "role": "user",
+              "content": "three"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "a tool call a stopped run left open gets an answer",
+      "setup": [
+        {
+          "sql": "DELETE FROM blok_agent_conversations",
+          "params": []
+        },
+        {
+          "sql": "DELETE FROM blok_agent_answers",
+          "params": []
+        },
+        {
+          "sql": "DELETE FROM blok_agent_messages",
+          "params": []
+        },
+        {
+          "sql": "DELETE FROM blok_agent_calls",
+          "params": []
+        },
+        {
+          "sql": "INSERT INTO blok_agent_conversations (id, agent, owner, open_answer, answers, cost_nanos, created_at, updated_at) VALUES ($1, $2, $3, $4, 1, $5, 't', 't')",
+          "params": [
+            "c1",
+            "support",
+            "rui",
+            "a1",
+            0
+          ]
+        },
+        {
+          "sql": "INSERT INTO blok_agent_answers (id, run_id, conversation_id, number, status, setup_json, created_at) VALUES ('a1', 'run_1', 'c1', 1, $1, $2, 't')",
+          "params": [
+            "open",
+            "{\"agent\": \"support\", \"model\": \"small\", \"instructions\": \"Be kind.\", \"maxTurns\": 2, \"memory\": 2, \"maxTokens\": 4000, \"maxCostNanos\": null, \"approval\": {\"approvers\": [{\"id\": \"ana\", \"email\": \"ana@example.com\"}]}, \"guards\": {\"tool\": [], \"output\": []}, \"tools\": [{\"name\": \"find\", \"description\": \"Finds.\", \"use\": \"free\", \"with\": {\"customer\": \"rui\"}, \"schema\": {\"type\": \"object\"}, \"shown\": {\"type\": \"object\"}, \"workflow\": \"workflows/orders/find@1\", \"remote\": null}, {\"name\": \"refund\", \"description\": \"Refunds.\", \"use\": \"ask\", \"with\": {}, \"schema\": {\"type\": \"object\"}, \"shown\": {\"type\": \"object\"}, \"workflow\": \"workflows/orders/refund@1\", \"remote\": null}, {\"name\": \"search\", \"description\": \"\", \"use\": \"free\", \"with\": {}, \"schema\": null, \"shown\": {\"type\": \"object\"}, \"workflow\": \"workflows/mcp/call@1\", \"remote\": \"search\"}]}"
+          ]
+        },
+        {
+          "sql": "INSERT INTO blok_agent_messages (conversation_id, seq, answer_id, role, text, message_json, created_at) VALUES ('c1', $1, $2, $3, '', $4, 't')",
+          "params": [
+            1,
+            "a1",
+            "user",
+            "{\"calls\":[],\"message\":{\"role\":\"user\",\"content\":\"one\"}}"
+          ]
+        },
+        {
+          "sql": "INSERT INTO blok_agent_messages (conversation_id, seq, answer_id, role, text, message_json, created_at) VALUES ('c1', $1, $2, $3, '', $4, 't')",
+          "params": [
+            2,
+            "a1",
+            "assistant",
+            "{\"calls\":[\"x\",\"y\"],\"message\":{\"role\":\"assistant\",\"content\":\"\"}}"
+          ]
+        },
+        {
+          "sql": "INSERT INTO blok_agent_messages (conversation_id, seq, answer_id, role, text, message_json, created_at) VALUES ('c1', $1, $2, $3, '', $4, 't')",
+          "params": [
+            3,
+            "a1",
+            "tool",
+            "{\"calls\":[],\"message\":{\"role\":\"tool\",\"toolCallId\":\"x\",\"content\":\"done\"}}"
+          ]
+        },
+        {
+          "sql": "INSERT INTO blok_agent_messages (conversation_id, seq, answer_id, role, text, message_json, created_at) VALUES ('c1', $1, $2, $3, '', $4, 't')",
+          "params": [
+            1000000,
+            "a1",
+            "user",
+            "{\"calls\":[],\"message\":{\"role\":\"user\",\"content\":\"two\"}}"
+          ]
+        }
+      ],
+      "input": {
+        "answer": "a1"
+      },
+      "expect": {
+        "output": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "one"
+            },
+            {
+              "role": "assistant",
+              "content": ""
+            },
+            {
+              "role": "tool",
+              "toolCallId": "x",
+              "content": "done"
+            },
+            {
+              "role": "tool",
+              "toolCallId": "y",
+              "content": "This was stopped before it ended.",
+              "isError": true
+            },
+            {
+              "role": "user",
+              "content": "two"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "the conversation spent its limit",
+      "setup": [
+        {
+          "sql": "DELETE FROM blok_agent_conversations",
+          "params": []
+        },
+        {
+          "sql": "DELETE FROM blok_agent_answers",
+          "params": []
+        },
+        {
+          "sql": "DELETE FROM blok_agent_messages",
+          "params": []
+        },
+        {
+          "sql": "DELETE FROM blok_agent_calls",
+          "params": []
+        },
+        {
+          "sql": "INSERT INTO blok_agent_conversations (id, agent, owner, open_answer, answers, cost_nanos, created_at, updated_at) VALUES ($1, $2, $3, $4, 1, $5, 't', 't')",
+          "params": [
+            "c1",
+            "support",
+            "rui",
+            "a1",
+            500
+          ]
+        },
+        {
+          "sql": "INSERT INTO blok_agent_answers (id, run_id, conversation_id, number, status, setup_json, created_at) VALUES ('a1', 'run_1', 'c1', 1, $1, $2, 't')",
+          "params": [
+            "open",
+            "{\"agent\": \"support\", \"model\": \"small\", \"instructions\": \"Be kind.\", \"maxTurns\": 2, \"memory\": 2, \"maxTokens\": 4000, \"maxCostNanos\": 500, \"approval\": {\"approvers\": [{\"id\": \"ana\", \"email\": \"ana@example.com\"}]}, \"guards\": {\"tool\": [], \"output\": []}, \"tools\": [{\"name\": \"find\", \"description\": \"Finds.\", \"use\": \"free\", \"with\": {\"customer\": \"rui\"}, \"schema\": {\"type\": \"object\"}, \"shown\": {\"type\": \"object\"}, \"workflow\": \"workflows/orders/find@1\", \"remote\": null}, {\"name\": \"refund\", \"description\": \"Refunds.\", \"use\": \"ask\", \"with\": {}, \"schema\": {\"type\": \"object\"}, \"shown\": {\"type\": \"object\"}, \"workflow\": \"workflows/orders/refund@1\", \"remote\": null}, {\"name\": \"search\", \"description\": \"\", \"use\": \"free\", \"with\": {}, \"schema\": null, \"shown\": {\"type\": \"object\"}, \"workflow\": \"workflows/mcp/call@1\", \"remote\": \"search\"}]}"
+          ]
+        }
+      ],
+      "input": {
+        "answer": "a1"
+      },
+      "expect": {
+        "output": {
+          "stop": "This conversation reached its limit of cost."
+        }
+      }
+    }
+  ]
+}

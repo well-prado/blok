@@ -68,8 +68,8 @@ pub use cron::{
     previous_run,
 };
 pub use error::{
-    BlokError, CODE_LEASE_LOST, CODE_RUN_CANCELLED, CODE_RUN_TIMEOUT, CODE_WORKFLOW_SUSPENDED,
-    ErrorCategory, ErrorSeverity,
+    ACCOUNT_CODES, BlokError, CODE_LEASE_LOST, CODE_RUN_CANCELLED, CODE_RUN_TIMEOUT,
+    CODE_WORKFLOW_SUSPENDED, CONNECTIONS_NODE, ErrorCategory, ErrorSeverity,
 };
 pub use expr::{
     Condition, ConditionExpr, ConditionOp, ConditionRhs, Lookup, Scope, TemplatePart,
@@ -98,7 +98,8 @@ pub use ir::{
     Branch, Catch, CronTrigger, Entry, FailEntry, HttpAlias, HttpMethod, HttpTrigger, McpTrigger,
     OnTimeout, OrderedInputs, QueueTrigger, SignatureConfig, SignatureEncoding, SignatureScheme,
     Step, StreamRetention, StreamSource, StreamStart, StreamTrigger, TransactionEntry, Trigger,
-    WaitEntry, WaitSpec, Workflow, parse_duration_ms, parse_rfc3339_ms, tool_name, workflow_id,
+    WaitEntry, WaitSpec, Workflow, parse_duration_ms, parse_rfc3339_ms, tool_input, tool_name,
+    workflow_id,
 };
 pub use mcp::{MCP_PATH, McpServerConfig, McpSwitch, ToolAnnotations};
 pub use named_limit::{

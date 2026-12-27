@@ -1,0 +1,137 @@
+{
+  "id": "agents/decide@1",
+  "description": "Whether one tool call may run: its input fits, no guard stops it, and a person allowed it when the agent says so. Called before anybody is asked (people null) and after. Used by the workflows of @blok/agent ({{ADAPTER}} adapter).",
+  "input": {
+    "type": "object",
+    "properties": {
+      "answer": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 100
+      },
+      "seq": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "Its place in the conversation."
+      },
+      "id": {
+        "type": "string",
+        "maxLength": 500,
+        "description": "The model's id of the call."
+      },
+      "fits": {
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "type": "object"
+        }
+      },
+      "judged": {
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "type": "object"
+        },
+        "maxItems": 10,
+        "description": "What each guard's run answered."
+      },
+      "people": {
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "type": "object"
+        },
+        "maxItems": 1
+      }
+    },
+    "required": [
+      "answer",
+      "seq",
+      "id"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "questions": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "workflow": {
+              "type": "string"
+            },
+            "input": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "workflow",
+            "input"
+          ],
+          "additionalProperties": false
+        },
+        "maxItems": 1
+      },
+      "runs": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "workflow": {
+              "type": "string"
+            },
+            "input": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "workflow",
+            "input"
+          ],
+          "additionalProperties": false
+        },
+        "maxItems": 1
+      }
+    },
+    "required": [
+      "questions",
+      "runs"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [],
+  "effects": [
+    "db"
+  ],
+  "uses": {
+    "modules": [
+      "agents/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "db/write@1",
+      "data/filter@1"
+    ],
+    "why": "The one place that lets a tool run: it reads the agent kept in the database, not what the model or the person wrote."
+  },
+  "properties": [
+    {
+      "name": "nothing runs before people were asked",
+      "when": "input.people == null",
+      "holds": "len(output.runs) == 0"
+    },
+    {
+      "name": "it asks or runs, never both",
+      "holds": "len(output.questions) + len(output.runs) <= 1"
+    }
+  ]
+}

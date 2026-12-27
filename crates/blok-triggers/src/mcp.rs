@@ -16,7 +16,7 @@ use axum::routing::post;
 use axum::{Json, Router};
 use blok_domain::{
     AuthMode, AuthPolicy, JsonSchema, McpServerConfig, McpTrigger, Principal, ToolAnnotations,
-    Workflow, WorkflowShape, tool_name,
+    Workflow, WorkflowShape, tool_input, tool_name,
 };
 use blok_engine::{CallOptions, Clock, Engine, SystemClock};
 use blok_http::{
@@ -406,15 +406,6 @@ fn tool_of(
 ) -> Result<McpToolDef, String> {
     let route = wf.trigger.as_ref().and_then(|t| t.http.as_ref());
     let body = mcp.body.as_ref().or_else(|| route?.body.as_ref()).cloned();
-    let read = || shape?.request.properties.as_ref()?.get("body");
-    let mut input_schema = body
-        .as_ref()
-        .or_else(read)
-        .and_then(|body| serde_json::to_value(body).ok())
-        .unwrap_or_else(|| json!({}));
-    if input_schema["type"].is_null() {
-        input_schema["type"] = json!("object");
-    }
     let rate_limit = mcp
         .rate_limit
         .as_ref()
@@ -431,7 +422,7 @@ fn tool_of(
             .clone()
             .or_else(|| wf.description.clone())
             .unwrap_or_else(|| wf.name.clone()),
-        input_schema,
+        input_schema: tool_input(wf, shape),
         annotations: mcp.annotations.clone(),
         body,
         auth: mcp.auth.clone(),
