@@ -79,6 +79,14 @@ impl Evaluator {
         Ok(Self { data, lookback_ms })
     }
 
+    /// Over points already worked out: selector `n` reads the `n`th, exactly at each time.
+    pub fn given(data: Vec<Vec<Series>>) -> Self {
+        Self {
+            data,
+            lookback_ms: 1,
+        }
+    }
+
     fn series_of(&self, sel: &Selector) -> &[Series] {
         self.data.get(sel.id).map_or(&[], Vec::as_slice)
     }
