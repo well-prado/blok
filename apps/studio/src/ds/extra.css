@@ -74,6 +74,11 @@ button.field:hover { background: var(--mb); }
 .wires { position: absolute; left: 0; top: 0; overflow: visible; fill: none; stroke-linecap: round; pointer-events: none; }
 .head { position: absolute; width: 18px; height: 18px; margin: -9px 0 0 -9px; transform: rotate(45deg); border-radius: 5px; pointer-events: none; }
 .dock { display: inline-flex; align-items: center; gap: 4px; padding: 6px; border-radius: 15px; white-space: nowrap; }
+.ask { box-sizing: border-box; width: min(720px, 100%); padding: 8px 8px 8px 18px; border-radius: 16px; display: flex; align-items: center; gap: 10px; }
+.ask input { flex: 1; min-width: 0; height: 40px; font-size: 15px; background: none; outline: none; }
+.ask-pen { display: flex; color: var(--gtxt); }
+.ask-wait { color: var(--t3); font-size: 14px; }
+.ask-said { max-width: 520px; white-space: normal; }
 .dock-sep { width: 1px; height: 20px; background: var(--line); margin: 0 4px; }
 
 /* The timeline. */
@@ -376,6 +381,8 @@ details.plan-note { display: block; }
 .sign-red .bk:not(.kd) { box-shadow: inset 0 1px 0 var(--hi), 0 0 0 2px var(--red); }
 .sign-amber .bk:not(.kd) { box-shadow: inset 0 1px 0 var(--hi), 0 0 0 2px var(--amber); }
 .sign-data .bk:not(.kd) { box-shadow: inset 0 1px 0 var(--hi), 0 0 0 2px var(--data); }
+.sign-ghost .bk:not(.kd) { background: transparent; box-shadow: none; outline: 1.5px dashed var(--port); outline-offset: -1px; }
+.sign-ghost .tray { box-shadow: none; outline: 1.5px dashed var(--port); outline-offset: -1px; }
 .sign-red .tray, .sign-amber .tray, .sign-data .tray { box-shadow: inset 0 0 0 2px currentColor; }
 .sign-red .tray { color: var(--red); } .sign-amber .tray { color: var(--amber); } .sign-data .tray { color: var(--data); }
 .tray .bk { color: var(--t1); }

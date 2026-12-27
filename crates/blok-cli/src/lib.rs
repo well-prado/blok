@@ -15,6 +15,7 @@ macro_rules! eprintln {
 }
 
 pub mod agent_docs;
+mod assistant;
 mod bun_only;
 mod capabilities;
 pub mod commands;

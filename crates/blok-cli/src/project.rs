@@ -655,7 +655,7 @@ pub fn load_project_units(project_dir: &Path) -> Result<LoadedProject, BlokError
     let found = crate::schema_notes::in_workflows(project_dir, &loaded);
     loaded.unchecked_keywords.extend(found);
     loaded.queries = load_queries(project_dir)?;
-    loaded.templates = load_named_files(&project_dir.join("templates"), "")?;
+    loaded.templates = load_templates(project_dir)?;
     Ok(loaded)
 }
 
@@ -821,6 +821,11 @@ fn check_error_inputs(contract: &NodeContract) -> Result<(), String> {
 /// `queries/**/*.sql` by name (`portal/sales` for `queries/portal/sales.sql`).
 pub fn load_queries(project_dir: &Path) -> Result<BTreeMap<String, String>, BlokError> {
     load_named_files(&project_dir.join("queries"), ".sql")
+}
+
+/// The templates (`templates/**/*`) by path.
+pub(crate) fn load_templates(project_dir: &Path) -> Result<BTreeMap<String, String>, BlokError> {
+    load_named_files(&project_dir.join("templates"), "")
 }
 
 /// The files under `root` ending in `suffix`, by path without that suffix:

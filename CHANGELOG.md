@@ -11,6 +11,14 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **Ask for a workflow in words, in Studio (BLOK-451).** Say what you want ("when an order arrives, tell the team in Slack") and the blocks appear dashed
+  over the drawing, already checked. They stay only if you accept them, and you still save. It uses your own AI account (Claude, or any service with OpenAI's
+  API, one on your machine included), set in the settings; without a key the button is not there. The model is told names and contracts of nodes, never
+  runs, secrets or the values written in the workflow. `blokctl dev` only.
+  See [Asking for a workflow in words](docs/guides/studio-api.md#asking-for-a-workflow-in-words).
+
 ## [3.0.0-beta.43] — 2026-12-27
 
 The new Studio, which opens with one command and writes, tries and tests workflows, AI agents as a step, `blokctl eval` for AI answers, and more of n8n brought over.

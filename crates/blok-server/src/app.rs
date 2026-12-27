@@ -195,6 +195,7 @@ pub struct BlokServerBuilder {
     releases: Option<Arc<blok_engine::releases::Releases>>,
     tests: Option<Arc<dyn crate::studio_api::tests::ProjectTests>>,
     plans: Option<Arc<dyn crate::studio_api::plans::ProjectPlans>>,
+    assistant: Option<Arc<dyn crate::studio_api::ask::Assistant>>,
     app_name: Option<String>,
     settings: Option<Arc<dyn crate::studio_api::settings::ProjectSettings>>,
     public_dir: Option<PathBuf>,
@@ -258,6 +259,7 @@ impl BlokServerBuilder {
             releases: None,
             tests: None,
             plans: None,
+            assistant: None,
             app_name: None,
             settings: None,
             public_dir: None,
@@ -403,6 +405,13 @@ impl BlokServerBuilder {
     #[must_use]
     pub fn plans(mut self, plans: Arc<dyn crate::studio_api::plans::ProjectPlans>) -> Self {
         self.plans = Some(plans);
+        self
+    }
+
+    /// Who writes a workflow asked for in words, for Studio.
+    #[must_use]
+    pub fn assistant(mut self, assistant: Arc<dyn crate::studio_api::ask::Assistant>) -> Self {
+        self.assistant = Some(assistant);
         self
     }
 
@@ -986,6 +995,7 @@ impl BlokServerBuilder {
             releases: self.releases,
             tests: self.tests,
             plans: self.plans,
+            assistant: self.assistant,
             app: self.app_name,
             settings: self.settings,
             clock: self.clock,

@@ -2,7 +2,9 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError } from "@/api/client";
+import { useCan } from "@/api/hooks";
 import type { RunDetail } from "@/api/types";
+import { AskView } from "@/ask/AskView";
 import { Canvas, type CanvasHandle, type Insets, type Sign, type Tools } from "@/canvas/Canvas";
 import { entriesOf, infoOf } from "@/canvas/entries";
 import { type Block, buildGraph } from "@/canvas/graph";
@@ -57,6 +59,8 @@ export function EditPage({ id, file, last, tabs, search, change }: EditPageProps
 	const [menu, setMenu] = useState<{ id: string; at: At } | null>(null);
 	const [dialog, setDialog] = useState<"save" | "blocked" | null>(null);
 	const [running, setRunning] = useState(!!search.try);
+	const [inWordsOpen, setInWordsOpen] = useState(false);
+	const can = useCan();
 	const [hovered, setHovered] = useState<string | null>(null);
 	const [zoom, setZoom] = useState(100);
 	const [seen, setSeen] = useState<number | null>(null);
@@ -207,6 +211,8 @@ export function EditPage({ id, file, last, tabs, search, change }: EditPageProps
 
 	const keys = useRef((_: KeyboardEvent) => {});
 	keys.current = (event) => {
+		// Nothing changes under what somebody is asking for.
+		if (inWordsOpen) return;
 		const target = event.target instanceof Element ? event.target : null;
 		const inField = !!target?.closest("input, textarea, dialog, [role=menu], [role=dialog]");
 		const ctrl = event.metaKey || event.ctrlKey;
@@ -281,11 +287,34 @@ export function EditPage({ id, file, last, tabs, search, change }: EditPageProps
 		);
 	}
 	if (!definition || !graph) return <Page label={name}>{header}</Page>;
+	const askInWords = can.ask
+		? () => {
+				open(null);
+				setInWordsOpen(true);
+			}
+		: undefined;
+	if (inWordsOpen) {
+		return (
+			<AskView
+				id={id}
+				name={name}
+				file={file}
+				definition={definition}
+				header={<Header path={folders.map(title)} title={name} />}
+				onClose={() => setInWordsOpen(false)}
+				onTake={(next) => {
+					put({ definition: next, at: null }, false);
+					setInWordsOpen(false);
+				}}
+			/>
+		);
+	}
 	if (!Object.keys(definition.trigger).length && !definition.steps.length && !definition.input) {
 		return (
 			<Page label={name}>
 				{header}
 				<StartChoice
+					onAsk={askInWords}
 					name={id.replace(/^workflows\//, "").split("@")[0] ?? name}
 					onChoose={(trigger, more) => {
 						work.change({ ...definition, ...more, trigger });
@@ -408,6 +437,11 @@ export function EditPage({ id, file, last, tabs, search, change }: EditPageProps
 					<Button icon="code" selected={code} onClick={() => change({ code: code ? undefined : true }, true)}>
 						Código
 					</Button>
+					{askInWords && (
+						<Button icon="pen" onClick={askInWords}>
+							Pedir
+						</Button>
+					)}
 					<span className="dock-sep" />
 					<Button icon="undo" label="Voltar" disabled={!work.canUndo} onClick={work.undo} />
 					<span style={{ display: "flex", transform: "scaleX(-1)" }}>

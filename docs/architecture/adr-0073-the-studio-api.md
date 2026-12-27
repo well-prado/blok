@@ -328,3 +328,16 @@ A tag could read only the start of a run, but the id people search by is often m
   holds is never a page or a script for another. The screens may be framed by the panel alone, also when the browser kept them and gets a 304.
 - **Live views read the database every second** and end with the session. A listener for each open project would keep a connection on each.
 - **Only Postgres**, unless the panel is on this machine: otherwise the address of a file would open a file of the service.
+
+## Addendum: asking in words (BLOK-451)
+
+- **The person's own account pays, and nothing else is tried.** The key is typed in the settings and kept in the home folder, not in the project, where it
+  could be committed. A key in the environment is not picked up: it may belong to the app, or to somebody else.
+- **The model proposes and the check decides.** It writes the whole workflow, reads what `blokctl check` says, and tries again. A proposal with a node
+  that does not exist, or that cannot be read, is never shown. Another problem is shown on its block, as in any draft.
+- **It has no tool that writes, and none that reads the app.** Its five tools find a node, read a contract, read the guide, ask to bring something and
+  propose. So a text that tries to give it orders can at most change a proposal that a person reads.
+- **Values become marks before they leave** (`assistant/mask.rs`). A literal in a workflow is often a customer's address or a price; the structure is
+  enough to change it, and the marks turn back into the same texts on the way in. A mark that does not exist is refused.
+- **Bringing a connector is a plan of the person**, with the same dialog as from the catalog. The ask is made again after it.
+- **Plain HTTP and two APIs, no SDK.** Most services and local servers speak one of the two. Redirects are not followed, since the key would go along.

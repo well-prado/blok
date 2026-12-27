@@ -23,6 +23,10 @@ GET    /__blok/api/v1/nodes/*id                                  see
 GET    /__blok/api/v1/ai/usage                                   see
 GET    /__blok/api/v1/schedules                                  see
 POST   /__blok/api/v1/check                                      see
+GET    /__blok/api/v1/ai/key                                     see
+PUT    /__blok/api/v1/ai/key                                     see edit
+DELETE /__blok/api/v1/ai/key                                     see edit
+POST   /__blok/api/v1/ask                                        see edit
 POST   /__blok/api/v1/try                                        see seeValues edit
 GET    /__blok/api/v1/connections                                see
 GET    /__blok/api/v1/connections/:name                          see

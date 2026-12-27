@@ -46,6 +46,7 @@ impl IntoResponse for Refused {
         let status = match (err.code.as_str(), err.category) {
             ("read_only", _) => StatusCode::NOT_IMPLEMENTED,
             ("wrong_key", _) => StatusCode::FORBIDDEN,
+            ("ai_unavailable", _) => StatusCode::BAD_GATEWAY,
             (_, ErrorCategory::NotFound) => StatusCode::NOT_FOUND,
             (_, ErrorCategory::Conflict) => StatusCode::CONFLICT,
             (_, ErrorCategory::Validation | ErrorCategory::Configuration) => {

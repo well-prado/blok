@@ -27,6 +27,19 @@ Your work is kept as a draft while you go, so closing the tab loses nothing, and
 
 Workflows written in Rust or TypeScript are shown and not edited.
 
+## Ask for it in words
+
+Put the key of your own AI account in **Ajustes**, under **IA para pedir em palavras**: Claude, or any service with OpenAI's API, one on your computer
+included. Then **Pedir** is next to **Código**, and **Pedir em palavras** is on a new workflow. Without a key neither is there.
+
+Write what you want and press **Pedir**. New blocks come dashed, a changed one says what changes, and a line says which ones leave. Write again
+to correct it, **Aceitar** to keep it in your draft, or **Descartar**. Nothing is saved until you press **Salvar**, and undo takes it back.
+
+When the project lacks a Node for it, **Trazer** shows what would come in, and the ask goes on after it.
+
+The AI gets your words and the names and contracts of the Nodes. The values written in the workflow, the runs and the secrets stay on your computer, so do not
+write a secret in the words. Your AI account pays for each ask.
+
 ## Try it before you save
 
 **Rodar** runs the draft with a request you write, a case of its tests or the last request it had, on the Nodes, the connections and the database of

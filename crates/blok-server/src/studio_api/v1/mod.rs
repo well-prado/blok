@@ -3,6 +3,7 @@
 //! not keep is said (`kept: false`, `workflowFrom: "now"`), never guessed.
 
 mod ai;
+mod ask;
 mod check;
 mod connection_state;
 mod connection_test;
@@ -52,6 +53,7 @@ pub fn router() -> Router<StudioState> {
         .route("/__blok/api/v1/runs/delete", post(runs::delete))
         .route("/__blok/api/v1/runs/deletions", get(runs::deletions))
         .route("/__blok/api/v1/runs/:id", get(run::get_run))
+        .merge(ask::router())
         .merge(connections::router())
         .merge(files::router())
         .merge(history::router())
@@ -87,6 +89,7 @@ fn can(state: &StudioState, caller: Option<&Caller>) -> Value {
         "operate": operate && state.journal.is_some(),
         "seeValues": values,
         "edit": edit && state.files.is_some(),
+        "ask": edit && state.assistant.as_ref().is_some_and(|with| with.is_ready()),
         "test": edit && values && state.tests.is_some(),
         "try": edit && values && tries,
         "keys": caller.is_some_and(Caller::keeps_keys),

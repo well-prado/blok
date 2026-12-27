@@ -2,6 +2,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useState } from "react";
 import { useAbout, useCan } from "@/api/hooks";
 import type { Applied } from "@/api/plans";
+import { KeyRow } from "@/ask/KeyRow";
 import { Button, Dialog, Input, KeyValue, Mono, Panel, Select, Skeleton, Status, Switch, Tabs } from "@/ds";
 import { useDoor } from "@/find/Doors";
 import { count } from "@/lib/format";
@@ -98,7 +99,7 @@ export function SettingsPage({ search }: { search: SettingsSearch }) {
 					<Panel title="Segredos">{SECRETS.map(row)}</Panel>
 				</>
 			)}
-			<Studio />
+			<Studio edits={can.edit} />
 			{can.edit && !!all && (
 				<Panel>
 					<KeyValue label="Apagar todas as execuções">
@@ -150,8 +151,8 @@ const THEMES: { value: ThemeChoice; text: string }[] = [
 	{ value: "system", text: "Do sistema" },
 ];
 
-/** What this browser alone remembers. */
-function Studio() {
+/** What this browser remembers, and the AI account of who writes here. */
+function Studio({ edits }: { edits: boolean }) {
 	const [, setTheme, theme] = useTheme();
 	const [motion, setMotion] = useMotion();
 	const door = useDoor();
@@ -168,6 +169,7 @@ function Studio() {
 					Ver
 				</Button>
 			</KeyValue>
+			{edits && <KeyRow />}
 		</Panel>
 	);
 }

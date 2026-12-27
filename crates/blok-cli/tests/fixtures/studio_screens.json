@@ -102,7 +102,7 @@
   "Paineis": {"tests": ["blok-server/tests/studio_dashboards.rs::lists_and_serves_the_apps_dashboards", "blok-cli/tests/obs_backend_e2e.rs::an_app_keeps_its_metrics_and_logs_and_delivers_its_alerts"]},
   "PaineisVazio": {"tests": ["blok-server/tests/studio_dashboards.rs::lists_and_serves_the_apps_dashboards", "blok-cli/tests/obs_backend_e2e.rs::an_app_keeps_its_metrics_and_logs_and_delivers_its_alerts"]},
   "PainelEditar": {"tests": ["blok-cli/tests/studio_plans_e2e.rs::a_dashboard_and_an_alert_are_saved_only_when_they_can_be_read"]},
-  "Pedir": {"waits": "BLOK-451"},
+  "Pedir": {"tests": ["blok-cli/tests/studio_ask_e2e.rs::without_a_key_nobody_asks_and_the_key_is_never_told", "blok-cli/tests/studio_ask_e2e.rs::the_answer_is_checked_and_nothing_is_written_nor_told", "blok-cli/tests/studio_ask_e2e.rs::what_the_project_lacks_is_asked_for_and_words_alone_change_nothing"]},
   "Problemas": {"tests": ["blok-cli/tests/check_json_e2e.rs::a_draft_is_checked_while_the_app_runs"]},
   "Publicado": {"tests": ["blok-cli/tests/studio_history_e2e.rs::under_serve_each_published_project_is_a_release", "blok-cli/tests/studio_history_e2e.rs::under_dev_the_versions_are_the_commits_and_one_comes_back_as_a_draft"]},
   "Publicar": {"tests": ["blok-cli/tests/studio_history_e2e.rs::under_dev_the_versions_are_the_commits_and_one_comes_back_as_a_draft", "blok-cli/tests/studio_tests_e2e.rs::it_says_what_the_terminal_says_as_it_happens", "blok-cli/tests/check_json_e2e.rs::a_draft_is_checked_while_the_app_runs"], "waits": "BLOK-458"},
