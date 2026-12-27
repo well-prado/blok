@@ -155,6 +155,7 @@ fn modular_runtimes_fail_closed_with_os_install_instructions_when_missing_or_out
 async fn axum_http_and_mcp_routers_serve_workflows_and_enforce_auth() {
     let calls = Arc::new(AtomicU32::new(0));
     let wf = Workflow {
+        input: None,
         schema: None,
         name: "Greet".to_owned(),
         description: Some("Greets a caller".to_owned()),
@@ -217,6 +218,7 @@ async fn axum_http_and_mcp_routers_serve_workflows_and_enforce_auth() {
             condition: None,
             each: None,
             concurrency: None,
+            until: None,
             retries: None,
             deadline: None,
             on_error: None,
@@ -405,6 +407,7 @@ async fn distributed_cron_executes_once_across_competing_replicas_and_queue_work
     let queue_calls = Arc::new(AtomicU32::new(0));
 
     let cron_wf = Workflow {
+        input: None,
         schema: None,
         name: "Tick".to_owned(),
         description: None,
@@ -420,6 +423,7 @@ async fn distributed_cron_executes_once_across_competing_replicas_and_queue_work
             condition: None,
             each: None,
             concurrency: None,
+            until: None,
             retries: None,
             deadline: None,
             on_error: None,
@@ -433,6 +437,7 @@ async fn distributed_cron_executes_once_across_competing_replicas_and_queue_work
         timeout: None,
     };
     let queue_wf = Workflow {
+        input: None,
         schema: None,
         name: "Job".to_owned(),
         description: None,
@@ -448,6 +453,7 @@ async fn distributed_cron_executes_once_across_competing_replicas_and_queue_work
             condition: None,
             each: None,
             concurrency: None,
+            until: None,
             retries: None,
             deadline: None,
             on_error: None,
@@ -562,6 +568,7 @@ async fn a_queue_job_longer_than_its_lease_is_not_claimed_twice() {
     let store = Arc::new(MemoryStore::new());
     let calls = Arc::new(AtomicU32::new(0));
     let wf = Workflow {
+        input: None,
         schema: None,
         name: "Slow".to_owned(),
         description: None,
@@ -577,6 +584,7 @@ async fn a_queue_job_longer_than_its_lease_is_not_claimed_twice() {
             condition: None,
             each: None,
             concurrency: None,
+            until: None,
             retries: None,
             deadline: None,
             on_error: None,
@@ -663,6 +671,7 @@ async fn a_queue_job_whose_second_step_fails_once_runs_its_first_step_once() {
             condition: None,
             each: None,
             concurrency: None,
+            until: None,
             retries: None,
             deadline: None,
             on_error: None,
@@ -672,6 +681,7 @@ async fn a_queue_job_whose_second_step_fails_once_runs_its_first_step_once() {
         })
     };
     let wf = Workflow {
+        input: None,
         schema: None,
         name: "TwoSteps".to_owned(),
         description: None,

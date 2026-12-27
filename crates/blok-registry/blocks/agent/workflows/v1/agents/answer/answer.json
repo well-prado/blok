@@ -1,0 +1,168 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "agents/answer",
+  "description": "One answer of an AI agent ({{ADAPTER}}). Call it as a step (`\"node\": \"workflows/agents/answer@1\"`): `agent`, `instructions`, `model`, `text` and `tools`, a list of the project's workflows; `use: \"ask\"` on a tool waits for a person of `approval` (needs @blok/approvals). Its output is { outcome: answered | blocked | too_many_turns | budget_exceeded, text, reason, conversation, turns, costNanos }. The run sleeps while a tool or a person works, and a restart repeats no tool that ended. Needs `--workers`.",
+  "version": "1.0.0",
+  "steps": [
+    {
+      "name": "setup",
+      "node": "agents/setup@1",
+      "inputs": {
+        "agent": "${request.body.agent}",
+        "conversation": "${request.body.conversation}",
+        "owner": "${request.body.owner}",
+        "text": "${request.body.text}",
+        "tools": "${request.body.tools}",
+        "approval": "${request.body.approval}",
+        "guards": "${request.body.guards}"
+      }
+    },
+    {
+      "name": "needed",
+      "node": "workflow/describe@1",
+      "inputs": {
+        "ids": "${setup.needed}"
+      }
+    },
+    {
+      "name": "described",
+      "node": "workflow/describe@1",
+      "inputs": {
+        "ids": "${setup.tools}"
+      }
+    },
+    {
+      "name": "opened",
+      "node": "agents/open@1",
+      "inputs": {
+        "agent": "${request.body.agent}",
+        "conversation": "${request.body.conversation}",
+        "owner": "${request.body.owner}"
+      },
+      "undo": [
+        {
+          "name": "closed",
+          "node": "agents/end@1",
+          "inputs": {
+            "answer": "${opened.answer}",
+            "failed": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "lists",
+      "node": "run/start@1",
+      "each": "${setup.sources}",
+      "inputs": {
+        "workflow": "${item.workflow}",
+        "input": "${item.input}"
+      }
+    },
+    {
+      "name": "judged",
+      "node": "run/start@1",
+      "each": "${setup.guards}",
+      "inputs": {
+        "workflow": "${item.workflow}",
+        "input": "${item.input}"
+      },
+      "catch": {
+        "as": "unsure"
+      }
+    },
+    {
+      "conditions": [
+        {
+          "if": "${unsure} == null",
+          "steps": [
+            {
+              "name": "started",
+              "node": "agents/start@1",
+              "inputs": {
+                "answer": "${opened.answer}",
+                "agent": "${request.body.agent}",
+                "text": "${request.body.text}",
+                "instructions": "${request.body.instructions}",
+                "model": "${request.body.model}",
+                "maxTurns": "${request.body.maxTurns}",
+                "memory": "${request.body.memory}",
+                "maxTokens": "${request.body.maxTokens}",
+                "maxCost": "${request.body.maxCost}",
+                "tools": "${request.body.tools}",
+                "approval": "${request.body.approval}",
+                "guards": "${request.body.guards}",
+                "cards": "${described.workflows}",
+                "lists": "${lists}",
+                "judged": "${judged}"
+              }
+            }
+          ]
+        },
+        {
+          "else": [
+            {
+              "name": "started",
+              "node": "agents/start@1",
+              "inputs": {
+                "answer": "${opened.answer}",
+                "agent": "${request.body.agent}",
+                "text": "${request.body.text}",
+                "instructions": "${request.body.instructions}",
+                "model": "${request.body.model}",
+                "maxTurns": "${request.body.maxTurns}",
+                "memory": "${request.body.memory}",
+                "maxTokens": "${request.body.maxTokens}",
+                "maxCost": "${request.body.maxCost}",
+                "tools": "${request.body.tools}",
+                "approval": "${request.body.approval}",
+                "guards": "${request.body.guards}",
+                "cards": "${described.workflows}",
+                "lists": "${lists}",
+                "judged": []
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "told",
+      "node": "realtime/publish@1",
+      "inputs": {
+        "channel": "agents:${opened.conversation}"
+      },
+      "catch": {
+        "as": "untold"
+      }
+    },
+    {
+      "name": "turn",
+      "node": "workflows/agents/turn@1",
+      "each": "${started.turns}",
+      "until": "${turn.done} == true",
+      "onError": [
+        {
+          "name": "broken",
+          "node": "agents/end@1",
+          "inputs": {
+            "answer": "${opened.answer}",
+            "failed": true
+          }
+        }
+      ],
+      "inputs": {
+        "answer": "${opened.answer}",
+        "turn": "${item}"
+      }
+    },
+    {
+      "name": "ended",
+      "node": "agents/end@1",
+      "inputs": {
+        "answer": "${opened.answer}"
+      }
+    }
+  ],
+  "result": "${ended}"
+}

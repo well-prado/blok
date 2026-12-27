@@ -1,0 +1,23 @@
+{
+  "node": "openai/chat@1",
+  "cases": [
+    {
+      "name": "says the last part of the script",
+      "input": {
+        "model": "small",
+        "messages": [
+          {
+            "role": "user",
+            "content": "say:hi"
+          }
+        ]
+      },
+      "expect": {
+        "output": {
+          "text": "hi",
+          "stopReason": "end"
+        }
+      }
+    }
+  ]
+}

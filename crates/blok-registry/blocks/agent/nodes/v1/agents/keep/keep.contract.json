@@ -1,0 +1,141 @@
+{
+  "id": "agents/keep@1",
+  "description": "Keeps what the model answered in one turn, with its tokens and cost, and lists the tools it asked for. Used by the workflows of @blok/agent ({{ADAPTER}} adapter).",
+  "input": {
+    "type": "object",
+    "properties": {
+      "answer": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 100
+      },
+      "turn": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "reply": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "description": "What the llm/chat@1 node answered; null when the turn never asked it."
+      },
+      "costNanos": {
+        "type": [
+          "integer",
+          "null"
+        ],
+        "minimum": 0
+      },
+      "priced": {
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "stop": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "answer",
+      "turn"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "asked": {
+        "type": "integer",
+        "description": "How many tools it asked for."
+      },
+      "conversation": {
+        "type": "string"
+      },
+      "text": {
+        "type": "string"
+      },
+      "calls": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "answer": {
+              "type": "string"
+            },
+            "seq": {
+              "type": "integer"
+            },
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "input": {}
+          },
+          "required": [
+            "answer",
+            "seq",
+            "id",
+            "name",
+            "input"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "guards": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "workflow": {
+              "type": "string"
+            },
+            "input": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "workflow",
+            "input"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "required": [
+      "asked",
+      "conversation",
+      "text",
+      "calls",
+      "guards"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [],
+  "effects": [
+    "db"
+  ],
+  "uses": {
+    "modules": [
+      "agents/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "db/write@1"
+    ],
+    "why": "Counts a turn's cost once however often its step runs, in the transaction that keeps the message."
+  },
+  "properties": [
+    {
+      "name": "an answer with tools to run is not looked at as the last one",
+      "holds": "len(output.calls) == 0 || len(output.guards) == 0"
+    }
+  ]
+}
