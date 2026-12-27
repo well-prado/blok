@@ -331,7 +331,7 @@ impl LogsBackend for LogBackend {
         };
         match store.search(TEAM, &query(search)) {
             Ok(hits) => {
-                let lines: Vec<Value> = hits.into_iter().map(|hit| row(hit.line)).collect();
+                let lines: Vec<Value> = hits.into_iter().map(|hit| line_row(hit.line)).collect();
                 Answer {
                     status: 200,
                     body: json!({ "lines": lines }).to_string(),
@@ -391,7 +391,7 @@ fn set_default(slot: &mut String, value: &str) {
 }
 
 /// A line as Studio reads it.
-fn row(line: blok_logs::LogLine) -> Value {
+pub(crate) fn line_row(line: blok_logs::LogLine) -> Value {
     let mut labels = line.labels;
     for (name, value) in [("source", line.source), ("replica", line.replica)] {
         if !value.is_empty() {

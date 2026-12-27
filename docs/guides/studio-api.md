@@ -502,6 +502,31 @@ A connection says:
   `.blok/connections.secret.json`, and the next step uses it with no restart. What the environment sets (`BLOK_CONN_*`) is changed there (`conflict`).
 - Under `dev`, what changes something needs the key of [writing a workflow](#writing-a-workflow).
 
+## The app's tables
+
+`GET /__blok/api/v1/tables` lists the tables of the app's database, without BLOK's own: `name`, the `block` whose migration made it (or `null`),
+`rows`, and the workflows that write (`writes`) and read it (`reads`), found in the SQL of its queries and handlers. `rows.sure` says how good the
+count is: `exact`, `guess` (the database's own, for a big table) or `atLeast` (counting stopped at 10,000). `GET /tables/:table` adds the
+`columns`: `type`, `kind`, `nullable`, `key`, `pointsTo` and `hidden`.
+
+The rows need the permission [`seeTables`](studio.md#on-a-server):
+
+```bash
+curl -s "$api/v1/tables/orders/rows" -H "authorization: Bearer $KEY" -H 'content-type: application/json' \
+  -d '{"filters": [{"column": "state", "op": "is", "value": "paid"}], "order": {"column": "total", "down": true}}'
+curl -s "$api/v1/tables/orders/row" -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d '{"key": {"id": "42"}}'
+```
+
+- **It is a POST so that no value goes in an address**, which proxies and logs keep. Nothing is written.
+- **A page** is 50 rows, the newest key first; `from` skips that many. `cells` follow `columns` as texts, `null` when empty, and `more` says whether
+  there is another page. `names` has what each foreign key points to is called, `cut` the columns whose value goes on.
+- **`op`** is `is`, `isNot`, `contains`, `over`, `under`, `empty` or `filled`, up to 8 filters. A JSON or binary column takes only the last two.
+- **One row** comes with its values whole and `links`: the rows of other tables it points to and that point to it.
+- **What is hidden is not there.** A secret column is not in `columns`, and a filter or an order by it answers 400.
+- **Refusals:** 409 `no_tables` where Studio has no hand on the app's database (`studio serve --tickets`), 504 `table_too_slow` after 2 seconds, 400 `table_bad_value` for a value the column cannot hold, 403 `forbidden` with what it `needs`.
+
+Each of the two is in the record, as `/tables/orders/rows?by=state`: the columns looked by and never the values.
+
 ## Finding anything
 
 `GET /__blok/api/v1/search?q=checkout` looks in one go through what the app has. Each kind answers its best `hits` and how many there are (`total`):

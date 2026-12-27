@@ -20,6 +20,7 @@ use blok_engine::{
     RuntimeManager, SqlGateway, StudioMetadataStore, TraceStore, Work, freeze, rest,
 };
 use blok_http::{Authenticator, HttpRequest};
+use blok_server::studio_api::fleet::{Fleet, Keeps};
 use blok_server::{BlokServer, BlokServerBuilder, Readiness, RealtimeHub, ServerConfig};
 use blok_store_memory::MemoryStore;
 use blok_store_sql::{SqlKv, SqlStore};
@@ -228,6 +229,8 @@ pub(super) struct Surface {
     is_memory: bool,
     /// Only Studio, in a process that is not the app's.
     pub alone: Option<StudioAlone>,
+    /// Where the app answers.
+    pub port: Option<u16>,
     /// The HS256 secret production tokens are verified with. Steps that bind the `jwt`
     /// connection (the `@blok/auth` login) sign with it, unless the project binds its own.
     jwt_secret: Option<String>,
@@ -237,6 +240,19 @@ impl Surface {
     /// Whether a Studio in another process finds this one through the database (BLOK-453).
     fn takes_asks(&self) -> bool {
         self.studio_require_auth && !self.is_memory && self.alone.is_none()
+    }
+
+    /// `blokctl dev`: whoever reaches it is the developer.
+    fn dev(port: Option<u16>, is_memory: bool) -> Self {
+        Self {
+            alone: None,
+            port,
+            authenticator: Some(Arc::new(DevBearerAuthenticator::new())),
+            enable_studio: true,
+            studio_require_auth: false,
+            is_memory,
+            jwt_secret: None,
+        }
     }
 
     /// The production surface: HS256 JWT auth with `jwt_secret` (none: auth routes refuse).
@@ -256,6 +272,7 @@ impl Surface {
             studio_require_auth: true,
             is_memory,
             alone: None,
+            port: None,
             jwt_secret,
         })
     }
@@ -316,7 +333,8 @@ impl ServerParts {
         stores: ServerStores,
         surface: Surface,
     ) -> Result<Self, BlokError> {
-        let obs = Observability::from_project(project, project_dir, !surface.studio_require_auth);
+        let is_dev = !surface.studio_require_auth;
+        let obs = Observability::from_project(project, project_dir, surface.port, is_dev);
         if surface.alone.is_none() {
             obs.start_stores();
         }
@@ -346,13 +364,10 @@ impl ServerParts {
             blok_engine::live().connect(Arc::clone(&kv) as Arc<dyn blok_engine::KvStore>);
         }
         // `serve` runs what was deployed: nodes are added where the project is written.
-        let shelf = super::studio_shelf::ProjectShelf::new(
-            project_dir,
-            !surface.studio_require_auth,
-            surface.jwt_secret.clone(),
-        );
+        let secret = surface.jwt_secret.clone();
+        let shelf = super::studio_shelf::ProjectShelf::new(project_dir, is_dev, secret);
         // What runs in production got there through Git, and so does its next version.
-        let edits = surface.enable_studio && !surface.studio_require_auth;
+        let edits = surface.enable_studio && is_dev;
         let files = edits.then(|| super::studio_files::Files::start(project_dir));
         let files = files.transpose()?.map(Arc::new);
         let tests = edits.then(|| Arc::new(super::studio_tests::Tests::new(project_dir)));
@@ -404,6 +419,17 @@ impl ServerParts {
         Some(blok_server::studio_api::apart::Apart::new(
             asks, clock, app_url, hears,
         ))
+    }
+
+    /// The app's processes, `me` when this is one of them.
+    fn fleet(&self, me: Option<String>) -> Fleet {
+        let stores = self.obs.stores();
+        let keeps = Keeps {
+            metrics: stores.metrics.is_some(),
+            logs: stores.logs.is_some(),
+        };
+        let clock = Arc::new(blok_engine::SystemClock);
+        Fleet::new(Arc::clone(&self.stores.sql) as _, clock, me, keeps)
     }
 
     /// Where the alerts BLOK evaluates live, when it does.
@@ -460,13 +486,15 @@ impl ServerParts {
         if let Some(edge) = &self.edge {
             builder = builder.edge_status(Arc::clone(edge) as _);
         }
+        // Also without Studio here: one in another process asks for them.
+        builder = builder.observability(self.observability());
         if self.surface.enable_studio {
             builder = builder
                 .studio_screens(super::studio::screens(self.studio_dir.as_deref()))
                 .studio_access(Arc::clone(&self.stores.sql) as _)
                 .dashboards_dir(self.project_dir.join("dashboards"))
                 .shelf(Arc::clone(&self.shelf) as _)
-                .observability(self.observability());
+                .tables(Arc::clone(&self.stores.sql) as _);
         }
         if let Some(files) = &self.files {
             builder = builder.files(Arc::clone(files) as _);
@@ -482,7 +510,11 @@ impl ServerParts {
         }
         if self.surface.takes_asks() {
             let sql = &self.stores.sql;
-            builder = builder.studio_asks(Arc::clone(sql) as _, Arc::clone(sql) as _);
+            builder = builder
+                .studio_asks(Arc::clone(sql) as _, Arc::clone(sql) as _)
+                .fleet(self.fleet(Some(super::studio_asks::me())));
+        } else if self.surface.alone.is_some() {
+            builder = builder.fleet(self.fleet(None));
         }
         if let Some(plans) = &self.plans {
             builder = builder.plans(Arc::clone(plans) as _);
@@ -519,14 +551,7 @@ pub async fn build_project_dev_server(
     let project = BlokProjectConfig::load(project_dir)?;
     RuntimeManager::with_builtin_catalog()
         .assert_project_ready(&project.runtimes, probe.as_ref())?;
-    let surface = Surface {
-        alone: None,
-        authenticator: Some(Arc::new(DevBearerAuthenticator::new())),
-        enable_studio: true,
-        studio_require_auth: false,
-        is_memory: true,
-        jwt_secret: None,
-    };
+    let surface = Surface::dev(None, true);
     let parts = ServerParts::new(
         project_dir,
         &project,
@@ -619,14 +644,7 @@ pub async fn cmd_dev(
     if dev_reload::enabled() {
         migrate::watch(Arc::clone(&stores.sql), project_dir.to_path_buf());
     }
-    let surface = Surface {
-        alone: None,
-        authenticator: Some(Arc::new(DevBearerAuthenticator::new())),
-        enable_studio: true,
-        studio_require_auth: false,
-        is_memory: opts.memory,
-        jwt_secret: None,
-    };
+    let surface = Surface::dev(Some(opts.port), opts.memory);
     let parts = ServerParts::new(
         project_dir,
         &project,
@@ -744,7 +762,7 @@ pub async fn cmd_serve(
     app.router = super::workers_notice::mount(app.router, opts.enable_workers);
     app.router = super::frozen::mount(app.router, &parts.stores.sql, &trace, crons);
     let draining = drain_on_signal(readiness);
-    let asks = super::studio_asks::start(desk, opts, &parts.stores.sql, draining.clone());
+    let asks = super::studio_asks::start(desk, opts, &parts, draining.clone());
     let wake = spawn_wake_hints(&parts.stores.sql, opts.memory, draining)?;
     let _listen = connection_tasks(&parts, &project, opts, connections.as_ref());
     let retention = retention_task(&parts, opts, retention_ages);
@@ -849,8 +867,9 @@ fn serve_parts(
     project: &BlokProjectConfig,
     opts: &ServeOptions,
     stores: ServerStores,
-    surface: Surface,
+    mut surface: Surface,
 ) -> Result<(ServerParts, Option<Front>), BlokError> {
+    surface.port = Some(opts.port);
     let edge =
         super::edge::start_for_serve(project_dir, project.edge.as_ref(), &opts.host, opts.port)?;
     let mut parts = ServerParts::new(
@@ -1800,7 +1819,8 @@ fn sqlite_creating(raw: &str) -> Result<String, BlokError> {
     Ok(format!("sqlite://{file}?{query}"))
 }
 
-/// The listeners under `serve`: `blok_wake` for the workers (CLOUD-36), and the `db` connection
+/// The listeners under `serve`: `blok_wake` for the workers (CLOUD-36) and what a Studio elsewhere
+/// asks of the numbers and lines this process keeps (BLOK-456), and the `db` connection
 /// store's (CLOUD-21) `LISTEN blok_secrets` on Postgres plus, with `--workers`, the hourly sweep of
 /// retiring versions and of the read log.
 fn connection_tasks(
@@ -1812,7 +1832,8 @@ fn connection_tasks(
     Option<wake_listen::WakeListener>,
     [Option<crate::connection_store::SecretsListener>; 2],
 ) {
-    let wake = wake_listen::start(parts.stores.listen_dsn.as_deref(), opts.enable_workers);
+    let listens = opts.enable_workers || parts.obs.stores().any();
+    let wake = wake_listen::start(parts.stores.listen_dsn.as_deref(), listens);
     let listen =
         crate::connection_store::listen(parts.stores.listen_dsn.as_deref(), &project.connections);
     let upkeep = connections

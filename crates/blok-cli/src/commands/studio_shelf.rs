@@ -2,7 +2,7 @@
 //! and proof of its nodes, the connections it has, and under `blokctl dev` the nodes of BLOK's
 //! blocks and of its catalog, which is fetched once, the first time somebody opens the list.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -34,6 +34,12 @@ use crate::project::{
 const TRY_AGAIN: Duration = Duration::from_secs(60);
 /// How long the newest BLOK release known is good for.
 const ASK_AGAIN: Duration = Duration::from_hours(12);
+
+/// The name of each block, by its slug.
+static BLOCK_NAMES: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
+    let blocks = builtin_block_catalog().into_iter();
+    blocks.map(|block| (block.slug, block.name)).collect()
+});
 
 static BLOCKS: LazyLock<Arc<Vec<Offer>>> = LazyLock::new(|| {
     let blocks = builtin_block_catalog();
@@ -79,15 +85,19 @@ impl ProjectShelf {
     }
 
     /// The contract of `id` in the project's folder.
-    fn contract_of(&self, id: &str) -> Option<PathBuf> {
+    fn contracts(&self) -> Vec<PathBuf> {
         let mut files = Vec::new();
         for (folder, suffix) in [
             ("nodes", ".contract.json"),
             (".blok/packages", "contract.json"),
         ] {
-            collect_files_with_suffix(&self.dir.join(folder), suffix, &mut files).ok()?;
+            let _ = collect_files_with_suffix(&self.dir.join(folder), suffix, &mut files);
         }
-        files.into_iter().find(|path| {
+        files
+    }
+
+    fn contract_of(&self, id: &str) -> Option<PathBuf> {
+        self.contracts().into_iter().find(|path| {
             let text = std::fs::read_to_string(path).unwrap_or_default();
             serde_json::from_str::<Value>(&text).is_ok_and(|contract| contract["id"] == id)
         })
@@ -250,6 +260,41 @@ impl Shelf for ProjectShelf {
         })
     }
 
+    fn tables_made(&self) -> BTreeMap<String, Option<String>> {
+        let mut files = Vec::new();
+        collect_files_with_suffix(&self.dir.join("migrations"), ".sql", &mut files).ok();
+        files.sort();
+        let mut made = BTreeMap::new();
+        for file in files {
+            let name = file.file_stem().unwrap_or_default().to_string_lossy();
+            let block = block_of(&name);
+            for table in tables_created(&std::fs::read_to_string(&file).unwrap_or_default()) {
+                made.entry(table).or_insert_with(|| block.clone());
+            }
+        }
+        made
+    }
+
+    fn query(&self, name: &str) -> Option<String> {
+        let path = self.dir.join("queries").join(format!("{name}.sql"));
+        let mut parts = Path::new(name).components();
+        let inside = parts.all(|part| matches!(part, Component::Normal(_)));
+        inside.then(|| std::fs::read_to_string(path).ok())?
+    }
+
+    fn code_of(&self, nodes: &BTreeSet<&str>) -> BTreeMap<String, String> {
+        // One look at the contracts for all of them: an app has hundreds.
+        let contracts = self.contracts().into_iter();
+        let code = contracts.filter_map(|path| {
+            let text = std::fs::read_to_string(&path).ok()?;
+            let contract: Value = serde_json::from_str(&text).ok()?;
+            let id = contract["id"].as_str().filter(|id| nodes.contains(id))?;
+            let code = std::fs::read_to_string(handler_files(&path).first()?).ok()?;
+            Some((id.to_owned(), code))
+        });
+        code.collect()
+    }
+
     fn offers(&self) -> Offers {
         if !self.adds {
             return Offers::default();
@@ -308,6 +353,43 @@ impl Shelf for ProjectShelf {
 
 fn locked<T>(slot: &Mutex<T>) -> MutexGuard<'_, T> {
     slot.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The block whose migration a file is: a block's are ejected as `0007_blok_auth_3.sql`.
+fn block_of(migration: &str) -> Option<String> {
+    let (number, name) = migration.split_once('_')?;
+    let of_block = number.chars().all(|c| c.is_ascii_digit());
+    let name = name.strip_prefix("blok_").filter(|_| of_block)?;
+    let slug = name.split(['_', '.']).next()?;
+    BLOCK_NAMES.get(slug).cloned()
+}
+
+/// The tables the SQL of a migration makes.
+fn tables_created(sql: &str) -> Vec<String> {
+    let lines = sql
+        .lines()
+        .map(|line| line.split("--").next().unwrap_or_default());
+    let sql = lines.collect::<Vec<_>>().join("\n");
+    let words = sql.split(|c: char| !(c.is_alphanumeric() || c == '_'));
+    let words: Vec<&str> = words.filter(|word| !word.is_empty()).collect();
+    let is = |at: usize, word: &str| words.get(at).is_some_and(|w| w.eq_ignore_ascii_case(word));
+    let mut tables = Vec::new();
+    for at in 0..words.len() {
+        if !is(at, "create") {
+            continue;
+        }
+        let mut name = at + 1 + usize::from(is(at + 1, "unlogged"));
+        if !is(name, "table") {
+            continue;
+        }
+        name += 1;
+        if is(name, "if") {
+            name += 3;
+        }
+        name += usize::from(is(name, "public"));
+        tables.extend(words.get(name).map(|word| (*word).to_owned()));
+    }
+    tables
 }
 
 /// The catalog's nodes. A clone is deleted once it is read.
@@ -425,4 +507,21 @@ fn of_block(block: &BlockTemplate) -> Vec<Offer> {
         }
     }
     nodes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_migration_says_which_tables_it_makes_and_whose_it_is() {
+        let sql = "-- CREATE TABLE no (a int);\nCREATE TABLE IF NOT EXISTS \"orders\" (id int);\n\
+                   create unlogged table public.marks(id int); CREATE INDEX i ON orders (id);";
+        assert_eq!(tables_created(sql), ["orders", "marks"]);
+        let block = |name| block_of(name).unwrap_or_default();
+        assert_eq!(block("0002_blok_auth_3_1"), "@blok/auth");
+        assert_eq!(block("0007_blok_auth_tenants_unique.sqlite"), "@blok/auth");
+        assert_eq!(block("0003_blok_shop"), "");
+        assert_eq!(block("0003_create_orders"), "");
+    }
 }

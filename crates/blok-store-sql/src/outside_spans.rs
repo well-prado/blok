@@ -11,7 +11,7 @@ use sqlx::any::AnyRow;
 use sqlx::{AssertSqlSafe, Connection, Row};
 
 use crate::store::{SqlStore, from_i64, map_json_err, map_sql_err, to_i64};
-use crate::trace::placeholders;
+use crate::trace::{is_too_large, placeholders};
 
 /// Columns a span takes, and spans per statement: 12 × 64 parameters stays under every SQLite's
 /// limit (999 before 3.32).
@@ -101,8 +101,11 @@ fn external_span(r: &AnyRow) -> Result<ExternalSpan, BlokError> {
         Ok(u8::try_from(raw).unwrap_or_default())
     };
     let raw: String = r.try_get("attributes_json").map_err(col)?;
-    let attributes: Map<String, Value> =
-        serde_json::from_str(&raw).map_err(|e| map_json_err("external_spans.attributes", &e))?;
+    let attributes: Map<String, Value> = if is_too_large(&raw) {
+        Map::new()
+    } else {
+        serde_json::from_str(&raw).map_err(|e| map_json_err("external_spans.attributes", &e))?
+    };
     Ok(ExternalSpan {
         trace_id: r.try_get("trace_id").map_err(col)?,
         span_id: r.try_get("span_id").map_err(col)?,
