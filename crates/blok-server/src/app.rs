@@ -191,6 +191,7 @@ pub struct BlokServerBuilder {
     workflow_sources: Arc<crate::studio_api::WorkflowSources>,
     shelf: Option<Arc<dyn crate::studio_api::shelf::Shelf>>,
     files: Option<Arc<dyn crate::studio_api::files::ProjectFiles>>,
+    publisher: Option<Arc<dyn crate::studio_api::publish::Publisher>>,
     history: Option<Arc<dyn crate::studio_api::history::History>>,
     releases: Option<Arc<blok_engine::releases::Releases>>,
     tests: Option<Arc<dyn crate::studio_api::tests::ProjectTests>>,
@@ -253,6 +254,7 @@ impl BlokServerBuilder {
             workflow_sources: Arc::default(),
             shelf: None,
             files: None,
+            publisher: None,
             history: None,
             releases: None,
             tests: None,
@@ -377,6 +379,13 @@ impl BlokServerBuilder {
     #[must_use]
     pub fn files(mut self, files: Arc<dyn crate::studio_api::files::ProjectFiles>) -> Self {
         self.files = Some(files);
+        self
+    }
+
+    /// The way of what Studio saved to the branch that is deployed.
+    #[must_use]
+    pub fn publisher(mut self, way: Arc<dyn crate::studio_api::publish::Publisher>) -> Self {
+        self.publisher = Some(way);
         self
     }
 
@@ -969,6 +978,7 @@ impl BlokServerBuilder {
             workflow_sources: self.workflow_sources,
             shelf: self.shelf,
             files: self.files,
+            publisher: self.publisher,
             history: self.history,
             releases: self.releases,
             tests: self.tests,

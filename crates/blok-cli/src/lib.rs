@@ -33,6 +33,7 @@ pub mod project;
 mod schema_notes;
 pub mod sealed;
 mod site_content;
+mod studio_git;
 mod workflow_types;
 
 use std::path::{Path, PathBuf};

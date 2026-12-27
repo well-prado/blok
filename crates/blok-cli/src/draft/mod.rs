@@ -2,7 +2,7 @@
 //! changes and `base/` the files as they were, which tell what changed and whether the project
 //! moved on since. Only `blokctl mcp apply`, typed by a person, brings a draft into the project.
 
-mod diff;
+pub(crate) mod diff;
 pub(crate) mod policy;
 
 use std::collections::{BTreeMap, BTreeSet};

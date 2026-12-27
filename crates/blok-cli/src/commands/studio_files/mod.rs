@@ -20,8 +20,8 @@ use crate::commands::workflow_test::{WorkflowTestCase, read_workflow_test, workf
 use crate::project::{cli_io, is_workflow_test_file};
 
 const NODE: &str = "studio.files";
-const DRAFTS: &str = ".blok/studio/drafts";
-const LAYOUT: &str = "studio/layout";
+pub(crate) const DRAFTS: &str = ".blok/studio/drafts";
+pub(crate) const LAYOUT: &str = "studio/layout";
 /// Where `blokctl` and the person's own tools read the key of the running `dev`.
 const KEY_FILE: &str = ".blok/studio.secret.json";
 /// What stays on this computer: every secret, the drafts and the trash.
@@ -173,6 +173,21 @@ impl Files {
         keep_out_of_git(project_dir)?;
         files.write_key(None)?;
         Ok(files)
+    }
+
+    /// Over a copy of the project that no `blokctl dev` runs: no key is left in it.
+    pub(crate) fn over(project_dir: &Path) -> Result<Self, BlokError> {
+        Ok(Self {
+            root: project_dir.to_path_buf(),
+            key: random_word()?,
+            one: Mutex::new(()),
+            tickets: Mutex::default(),
+        })
+    }
+
+    /// Takes a folder of the trash away.
+    pub(crate) fn empty(&self, trash: &Path) -> Result<(), BlokError> {
+        std::fs::remove_dir_all(self.root.join(trash)).map_err(|e| cli_io("empty the trash", &e))
     }
 
     pub(crate) fn key(&self) -> &str {
