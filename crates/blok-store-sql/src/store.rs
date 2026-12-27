@@ -12,7 +12,9 @@ use sqlx::any::AnyPoolOptions;
 use sqlx::pool::PoolConnection;
 use sqlx::postgres::PgConnection;
 use sqlx::{Any, AnyConnection, AnyPool, Connection};
+use sqlx_core::transaction::TransactionManager;
 
+use crate::gateway::Manager;
 use crate::kv_notes::KvNotes;
 use crate::schema::{HOST_MIGRATIONS, HOST_SCOPE, MIGRATIONS_TABLE, Migration};
 use crate::seal::JournalSeal;
@@ -575,6 +577,19 @@ async fn open_sqlite(database_url: &str) -> Result<AnyConnection, BlokError> {
         }
     }
     Ok(conn)
+}
+
+/// Begins a transaction that writes after it has read. On SQLite the write lock comes up front: a
+/// read that turns into a write while another connection writes fails at once, "database is
+/// locked", without waiting `busy_timeout` (BLOK-552). Inside a transaction it is a savepoint.
+pub(crate) async fn begin_write(
+    conn: &mut sqlx::AnyConnection,
+    is_postgres: bool,
+) -> Result<sqlx::Transaction<'_, sqlx::Any>, sqlx::Error> {
+    if is_postgres || Manager::get_transaction_depth(conn) > 0 {
+        return conn.begin().await;
+    }
+    conn.begin_with("BEGIN IMMEDIATE").await
 }
 
 /// Switching a new file to WAL needs an exclusive lock, and SQLite answers "database is locked"

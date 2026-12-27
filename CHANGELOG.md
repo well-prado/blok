@@ -86,6 +86,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **On SQLite, a step or a Studio page no longer fails with "database is locked" the moment two things write (BLOK-552).** A transaction that
+  read before it wrote (a `ctx.sql` list, the number of a run, deleting runs, recording an undo) was refused at once; now it waits its turn, up to 5 s.
 - **`blokctl check` no longer warns about paths that do not exist (BLOK-521).** `no-undo` followed a step's `onError` into the steps after it, though
   the run ends there. A `run/start@1` with `"wait": false` asked the route to map `child_failed`, and one that queues behind a busy key asked for
   `run_key_busy`. A contract's `errorInputs` may now name an input with its value: `{ "run_key_busy": ["onBusy=fail"] }`.

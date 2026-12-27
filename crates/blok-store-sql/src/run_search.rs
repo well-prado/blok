@@ -14,11 +14,11 @@ use blok_engine::{
 };
 use serde_json::Value;
 use sqlx::any::AnyRow;
-use sqlx::{AnyConnection, AssertSqlSafe, Connection, Row};
+use sqlx::{AnyConnection, AssertSqlSafe, Row};
 
 use crate::retention::{FINISHED, RUN_TABLES, delete_run_rows};
 use crate::run_labels::NUMBER;
-use crate::store::{SqlStore, from_i64, map_sql_err, to_i64};
+use crate::store::{SqlStore, begin_write, from_i64, map_sql_err, to_i64};
 use crate::trace::{placeholders, span_of, trace_run};
 
 /// Most spans, and most journaled steps, read of one run to draw its path.
@@ -410,7 +410,9 @@ impl SqlStore {
         if run_ids.is_empty() {
             return Ok(done);
         }
-        let mut tx = conn.begin().await.map_err(|e| failed(&e))?;
+        let mut tx = begin_write(&mut conn, self.is_postgres)
+            .await
+            .map_err(|e| failed(&e))?;
         let ids: Vec<&String> = run_ids.iter().collect();
         let list = placeholders(1, ids.len());
         // Held until the commit, so none is claimed, abandoned or run again meanwhile.
