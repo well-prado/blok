@@ -1,6 +1,7 @@
 import { useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useState } from "react";
 import { useCan } from "@/api/hooks";
+import type { Applied } from "@/api/plans";
 import { Button, Dialog, Input, KeyValue, Mono, Panel, Select, Skeleton, Status, Switch, Tabs } from "@/ds";
 import { useDoor } from "@/find/Doors";
 import { count } from "@/lib/format";
@@ -35,7 +36,27 @@ export function SettingsPage({ search }: { search: SettingsSearch }) {
 	const go = useNavigate();
 	const [changing, setChanging] = useState<{ setting: Setting; text: string } | null>(null);
 	const [deleting, setDeleting] = useState(false);
+	const say = useSay();
+	const undo = useUnset();
 	const all = told.data;
+	/** Here and not in the dialog, which is gone by the time somebody takes it back. */
+	const changed = ({ id, restart }: Applied, setting: Setting) => {
+		setChanging(null);
+		say({
+			text: restart?.length ? "Vale quando o app reiniciar" : setting.counts === "published" ? "Vale no app publicado" : "Guardado",
+			color: restart?.length ? "amber" : "green",
+			action: (
+				<Button
+					compact
+					variant="secondary"
+					icon="undo"
+					onClick={() => undo.mutate(id, { onSuccess: () => say({ text: "Voltou como estava" }), onError: (error) => say({ text: error.message, color: "red" }) })}
+				>
+					Desfazer
+				</Button>
+			),
+		});
+	};
 	const row = ({ key, text }: { key: string; text: string }) => {
 		const setting = all?.settings.find((one) => one.key === key);
 		if (!setting) return null;
@@ -85,7 +106,7 @@ export function SettingsPage({ search }: { search: SettingsSearch }) {
 					</KeyValue>
 				</Panel>
 			)}
-			{changing && <Change {...changing} onClose={() => setChanging(null)} />}
+			{changing && <Change {...changing} onClose={() => setChanging(null)} onDone={(applied) => changed(applied, changing.setting)} />}
 			{deleting && <DeleteAll onClose={() => setDeleting(false)} />}
 			{search.upgrade && all && can.edit && <UpgradeDialog from={all.blok.project ?? all.blok.running} onClose={() => upgrade(false)} />}
 		</Places>
@@ -152,41 +173,16 @@ function Studio() {
 const KEEP = ["all", "failures", "none"];
 const AGES = ["1d", "7d", "30d", "90d", "365d", "off"];
 
-function Change({ setting, text, onClose }: { setting: Setting; text: string; onClose: () => void }) {
+function Change({ setting, text, onClose, onDone }: { setting: Setting; text: string; onClose: () => void; onDone: (applied: Applied) => void }) {
 	const { key, value } = setting;
 	const list = Array.isArray(value);
 	const now = list ? value.join(", ") : value == null ? "" : typeof value === "string" ? value : JSON.stringify(value);
 	const [draft, setDraft] = useState(now);
 	const set = useSet();
-	const undo = useUnset();
-	const say = useSay();
 	const choices = key === "retention.age" ? AGES : key === "observability.keepValues" ? KEEP : null;
 	const options = choices && [...new Set([...choices, now])].filter(Boolean);
 	const next = list ? namesOf(draft) : draft.trim() || null;
-	const save = () =>
-		set.mutate(
-			{ [key]: next },
-			{
-				onSuccess: ({ id, restart }) => {
-					onClose();
-					const late = restart?.length ? "Vale quando o app reiniciar" : setting.counts === "published" ? "Vale no app publicado" : "Guardado";
-					say({
-						text: late,
-						color: restart?.length ? "amber" : "green",
-						action: (
-							<Button
-								compact
-								variant="secondary"
-								icon="undo"
-								onClick={() => undo.mutate(id, { onSuccess: () => say({ text: "Voltou como estava" }), onError: (error) => say({ text: error.message, color: "red" }) })}
-							>
-								Desfazer
-							</Button>
-						),
-					});
-				},
-			},
-		);
+	const save = () => set.mutate({ [key]: next }, { onSuccess: onDone });
 	return (
 		<Dialog
 			title={text}

@@ -1,9 +1,11 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
+import { useCan } from "@/api/hooks";
 import { Button, Cap, CapGrid, Empty, Search, Skeleton } from "@/ds";
 import { Header, Page, Trouble } from "@/shell/Page";
 import { useSay } from "@/shell/Toasts";
-import { type Connection, type Service, useAsked, useConnections } from "./api";
+import { type Connection, type Service, useAccountOf, useAsked, useConnections } from "./api";
+import { AccountForm } from "./AccountForm";
 import { Choose } from "./Choose";
 import { ConnectionDialog } from "./ConnectionDialog";
 import { ConnectionForm } from "./ConnectionForm";
@@ -94,8 +96,15 @@ function Open({ connection, can, onClose }: { connection: Connection; can: { wri
 
 function New({ service, taken, onClose, onDone }: { service: Service | null; taken: string[]; onClose: () => void; onDone: (name: string) => void }) {
 	const { asks, reading } = useAsked(service?.provider ?? null, service?.node, !!service);
+	const sign = useAccountOf(service?.name, useCan().edit);
+	const [byKey, setByKey] = useState(false);
 	const say = useSay();
-	if (reading) return null;
+	if (reading || sign.reading) return null;
+	if (service && sign.account && !byKey) {
+		return (
+			<AccountForm title={serviceName(service.name)} connector={service.name} account={sign.account} name={freeName(service.name, taken)} taken={taken} onKey={() => setByKey(true)} onClose={onClose} />
+		);
+	}
 	return (
 		<ConnectionForm
 			title={service ? serviceName(service.name) : "Outro serviço"}

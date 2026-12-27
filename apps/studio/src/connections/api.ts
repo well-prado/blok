@@ -64,6 +64,9 @@ export const useBroken = () => {
 };
 
 const at = (name: string) => `/connections/${encodeURIComponent(name)}`;
+export const connectionAt = at;
+/** Where the person lands after signing in at the service. */
+export const backTo = (name: string) => `/__blok/studio/connections?open=${encodeURIComponent(name)}`;
 
 function useChange<Given, Answer>(ask: (given: Given) => Promise<Answer>) {
 	const cache = useQueryClient();
@@ -158,4 +161,23 @@ export function useAsked(provider: string | null, node: string | undefined, enab
 interface Detail {
 	connections?: { handle: string; provider: string }[];
 	fields?: Record<string, Record<string, string>>;
+}
+
+/** What signing in to a connector takes: the connection with the app's own id at the service. */
+export interface AccountOf {
+	client: string;
+	fields: { name: string; optional: boolean }[];
+}
+
+/** Whether people sign in to a connector of the catalog, or give it a key. */
+export function useAccountOf(connector: string | undefined, enabled: boolean): { account: AccountOf | null; reading: boolean } {
+	const shelf = useQuery({
+		queryKey: ["catalog"],
+		queryFn: () => v1<{ connectors: { name: string; account?: AccountOf | null }[]; catalog: Found["catalog"] }>("/catalog"),
+		enabled: enabled && !!connector,
+		staleTime: 60_000,
+		refetchInterval: ({ state }) => (state.data?.catalog === "loading" ? 1_000 : false),
+	});
+	const account = shelf.data?.connectors.find((one) => one.name === connector)?.account ?? null;
+	return { account, reading: shelf.isLoading || shelf.data?.catalog === "loading" };
 }

@@ -10,3 +10,5 @@
 .cn-why { max-width: 280px; text-align: right; color: var(--rtxt); overflow-wrap: anywhere; }
 .cn-choose { display: flex; flex-direction: column; gap: 18px; }
 .cn-options { min-height: 304px; max-height: min(490px, calc(100vh - 230px)); overflow: auto; padding: 2px 0 6px; margin: 0 -6px; }
+.cn-back { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 4px 4px 12px; border-radius: 10px; background: var(--well); }
+.cn-back > .m { flex: 1; min-width: 0; overflow-wrap: anywhere; user-select: text; }

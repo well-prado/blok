@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import type { ApiError } from "@/api/client";
 import { type Plan, type PlanFile, applyPlan, dropPlan, makePlan, planText, useProjectChange, writePlanFile } from "@/api/plans";
-import { Button, Code, Dialog, Mark, Mono, Skeleton } from "@/ds";
+import { Button, Code, Dialog, Mark, Mono, Skeleton, Status } from "@/ds";
 import { useSay } from "@/shell/Toasts";
 
 /** Shows what a newer BLOK changes in the project, and does it once the person agrees. */
@@ -35,7 +35,15 @@ export function UpgradeDialog({ from, onClose }: { from: string; onClose: () => 
 			},
 		});
 	if (plan && choosing) return <Choose plan={plan} file={choosing} onDone={(next) => { if (next) setPlan(next); setChoosing(null); }} />;
-	const error: ApiError | null = make.error ?? apply.error;
+	const newest = make.error?.code === "nothing_to_do" || (!!plan && !plan.release);
+	const error: ApiError | null = (newest ? null : make.error) ?? apply.error;
+	if (newest) {
+		return (
+			<Dialog title="Atualizar o BLOK" onClose={close}>
+				<Status look="ok">Já está na versão mais nova</Status>
+			</Dialog>
+		);
+	}
 	return (
 		<Dialog
 			title={plan?.release ? `${short(from)} para ${short(plan.release)}` : "Atualizar o BLOK"}

@@ -5,7 +5,7 @@ import { Button, Dialog, Input, KeyValue, Mono, Status } from "@/ds";
 import { count, duration, moment } from "@/lib/format";
 import { split } from "@/lib/names";
 import { useSay } from "@/shell/Toasts";
-import { type Connection, type Connections, type TestAsk, type Tested, useConnect, useDisconnect, useRemove, useTest } from "./api";
+import { type Connection, type Connections, type TestAsk, type Tested, backTo, useConnect, useDisconnect, useRemove, useTest } from "./api";
 import { ConnectionForm } from "./ConnectionForm";
 import { askOf, labelOf, stateOf, troubleOf, workflows } from "./words";
 
@@ -59,7 +59,7 @@ export function ConnectionDialog({ connection, can, onClose }: { connection: Con
 		});
 	};
 	const enter = () =>
-		connect.mutate(`/__blok/studio/connections?open=${encodeURIComponent(name)}`, {
+		connect.mutate(backTo(name), {
 			onSuccess: ({ url }) => (url ? location.assign(url) : say({ text: `${name} conectada` })),
 			onError: (error) => say({ text: troubleOf(error), color: "red" }),
 		});

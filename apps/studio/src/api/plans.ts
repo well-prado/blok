@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { type ApiError, idPath, v1 } from "./client";
 
 /** What a plan is asked to do (docs/guides/studio-api.md, "Bringing something new into the project"). */
-export type PlanAsk = { do: "settings"; set: Record<string, unknown> } | { do: "upgrade"; to?: string };
+export type PlanAsk = { do: "settings"; set: Record<string, unknown> } | { do: "upgrade"; to?: string } | { do: "addAccount"; name: string; connector: string; client?: string };
 
 export interface PlanFile {
 	file: string;
