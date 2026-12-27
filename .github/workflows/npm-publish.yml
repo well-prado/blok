@@ -44,20 +44,35 @@ jobs:
         run: node npm/pack.mjs --version "${TAG#v}" --binaries binaries --out packages | tee order
       - name: Try the one of this machine
         run: sh npm/try.sh packages linux-x64
-      # The token: npmjs.com, a granular one that bypasses two-factor authentication, with "Read and
-      # write (publish and stage)" on the package `blokctl` and the scope `@blokjs`.
-      - name: Try the token
+      # No token (BLOK-706): each package names this workflow as its trusted publisher, on npmjs.com,
+      # in its Settings: GitHub Actions, well-prado, blok, npm-publish.yml, with `npm publish` allowed.
+      # npm then exchanges the identity GitHub gives this job, package by package. Only a package npm
+      # does not have yet needs the secret NPM_TOKEN, a granular token that bypasses two-factor
+      # authentication, for its first version.
+      - name: Try the sign-in
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          if [ -z "$NODE_AUTH_TOKEN" ]; then
-            echo "::error::The repository has no secret NPM_TOKEN"
-            exit 1
-          fi
-          npm whoami
+          identity=$(curl -sSf -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=npm:registry.npmjs.org" | jq -r .value)
+          echo "::add-mask::$identity"
+          refused=0
           while read -r package; do
+            name=$(node -p 'require(`./${process.argv[1]}/package.json`).name' "$package")
+            status=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $identity" \
+              "https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/${name/\//%2f}")
+            echo "$name: npm answers $status to this workflow"
+            case "$status" in 2*) ;; *) refused=$((refused + 1)) ;; esac
             npm publish "./$package" --access public --tag "$CHANNEL" --dry-run
           done < order
+          if [ "$refused" -gt 0 ]; then
+            if [ -z "$NODE_AUTH_TOKEN" ]; then
+              echo "::error::$refused packages do not name this workflow as their trusted publisher, and there is no secret NPM_TOKEN"
+              exit 1
+            fi
+            echo "::warning::$refused packages do not name this workflow as their trusted publisher: the secret NPM_TOKEN is used"
+            npm whoami
+          fi
       - name: Publish, the platforms first
         if: inputs.publish
         env:
