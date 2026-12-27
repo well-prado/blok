@@ -15,6 +15,7 @@ pub mod diff;
 pub mod error;
 pub mod expr;
 pub mod family;
+mod found;
 mod guard;
 pub mod http_cors;
 pub mod http_error_body;
@@ -82,6 +83,7 @@ pub use family::{
     COMMON_ERRORS, Interface, builtin_interfaces, implements_problems, resolve_providers,
     standard_findings,
 };
+pub use found::{found, worth};
 pub use http_cors::{CorsOfPrefix, HttpCors, cors_for};
 pub use http_error_body::{
     ErrorBody, ErrorBodyOfPrefix, ErrorCause, ErrorFacts, RenderedError, error_body_for,

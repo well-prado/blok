@@ -73,7 +73,7 @@ blokctl dev
 blok: watching nodes/ and workflows/ for changes (BLOK_DEV_WATCH=0 turns it off)
 Blok 3 server (dev) listening on http://127.0.0.1:3000
   Store:   .../my-app/.blok/dev.sqlite
-  Studio:  http://127.0.0.1:3000/__blok
+  Studio:  http://127.0.0.1:3000/__blok/studio#key=...
   Health:  http://127.0.0.1:3000/health
   OpenAPI: http://127.0.0.1:3000/openapi.json
   Live:    ws://127.0.0.1:3000/__blok/realtime/ws/:channel (SSE: /__blok/realtime/sse/:channel)

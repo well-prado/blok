@@ -62,6 +62,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- `blokctl node search`, `blokctl catalog search` and the search of Studio put a word that starts with what you typed before one that only has it inside:
+  "place" finds `open-meteo/search-place@1` first, not `google-docs/replace-text@1`. `node search` prints the 20 best and says how many more there are (BLOK-698).
+- The first page of an app made with `blokctl new --blueprint saas` or `internal-tool` leads to its resources, to sign in and to create an account (BLOK-699).
+- The sign-in and sign-up pages of those apps pass `tsc`. In an app you already have, add `"query": { "type": "object", "properties": { "returnTo": { "type":
+  "string" } } }` to the `http` trigger of `auth/page-login` and `auth/page-signup` (BLOK-701).
 - **An image without Bun or Node.js no longer builds as if all was well (BLOK-680).** When `bun.sh` or `deb.nodesource.com` did not answer, the
   Dockerfile of `deploy init` went on, and the app failed only at start with `missing_host_runtime` (or ran on Debian's older Node.js). The build
   now tries the download again, then stops and names the site. The same goes for `blokctl dev --vm`.

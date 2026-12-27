@@ -506,3 +506,30 @@ async fn search_shows_the_interface_first_and_the_editor_schema_offers_it() {
     assert!(ids.contains(&"smtp/send@1"), "{ids:?}");
     assert!(!ids.contains(&"sms/send@1"), "{ids:?}");
 }
+
+/// BLOK-698: "place" is a word of `maps/search-place@1` and only the end of "replace"; the
+/// terminal shows the best ones and says how many it left out, `--json` has them all.
+#[tokio::test]
+async fn search_puts_a_word_before_the_inside_of_another_and_prints_the_best() {
+    let catalog = fresh_dir("ranked");
+    let node = |id: String| json!({ "id": id, "description": "Does one thing.", "effects": [] });
+    let docs: Vec<Value> = (10..40)
+        .map(|n| node(format!("docs/replace-{n}@1")))
+        .collect();
+    let index = json!({ "connectors": [
+        { "name": "docs", "version": "0.1.0", "nodes": docs },
+        { "name": "maps", "version": "0.1.0", "nodes": [node("maps/search-place@1".to_owned())] }
+    ] });
+    std::fs::write(catalog.join("index.json"), index.to_string()).unwrap();
+    let from = catalog.to_str().unwrap();
+
+    let found = run(&catalog, &["node", "search", "place", "--from", from])
+        .await
+        .unwrap();
+    assert!(found.starts_with("maps/search-place@1  "), "{found}");
+    assert_eq!(found.matches("connector docs@").count(), 19, "{found}");
+    assert!(found.contains("11 more match less well"), "{found}");
+    let args = ["node", "search", "place", "--json", "--from", from];
+    let all: Value = serde_json::from_str(&run(&catalog, &args).await.unwrap()).unwrap();
+    assert_eq!(all.as_array().map(Vec::len), Some(31));
+}

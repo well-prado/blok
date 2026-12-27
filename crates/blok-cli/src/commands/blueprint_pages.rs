@@ -16,6 +16,7 @@ use crate::commands::blueprint_resources::{
     Field, ID, ID_NODE, OWNER, PAGE, ROW, Resource, SCHEMA_REF, body_params, created_errors,
     errors, parse_fields, pascal, rows_output, save_query, sql_step,
 };
+use crate::commands::client::HOME_TSX;
 use crate::project::{BlokProjectConfig, cli_io};
 
 /// Where a page app keeps its session: the cookie `JwtAuthenticator` (and `blokctl dev`) reads.
@@ -88,6 +89,11 @@ pub fn write_pages(
         }
         std::fs::write(&path, text).map_err(|e| cli_io("write page file", &e))?;
     }
+    let first = project_dir.join("client/src/pages/Home.tsx");
+    if std::fs::read_to_string(&first).is_ok_and(|text| text == HOME_TSX) {
+        std::fs::write(&first, home_tsx(resources))
+            .map_err(|e| cli_io("write the home page", &e))?;
+    }
     let mut project = BlokProjectConfig::load(project_dir)?;
     if project.inertia.login.is_none() {
         project.inertia.login = Some("/login".to_owned());
@@ -146,6 +152,14 @@ fn title_of(page: &str) -> &'static str {
 /// The page a visitor asked for before signing in (`returnTo`): a path on this site.
 const LOCAL_PATH: &str = r"^/([^/\\].*)?$";
 
+/// The page's address may say where to go after: declared, so the page's props type it as a text.
+fn show_trigger(path: &str) -> Value {
+    let mut trigger = page_http("GET", path, false, json!({}));
+    trigger["query"] =
+        json!({ "type": "object", "properties": { "returnTo": { "type": "string" } } });
+    trigger
+}
+
 fn session_cookie(value: &str, max_age: i64) -> Value {
     json!({ SESSION_COOKIE: { "value": value, "maxAge": max_age } })
 }
@@ -157,7 +171,7 @@ fn auth_files(home: &str, blueprint: &str) -> Vec<(String, String)> {
         let slug = page.to_ascii_lowercase();
         let show = (
             format!("Shows the {slug} page (blueprint {blueprint})."),
-            http(page_http("GET", path, false, json!({}))),
+            http(show_trigger(path)),
             vec![props_step(
                 json!({ "title": title_of(page), "returnTo": "${request.query.returnTo}" }),
             )],
@@ -341,7 +355,9 @@ fn resource_workflows(r: &str, fields: &[Field], blueprint: &str) -> Vec<(&'stat
     let new = page(
         "The page that creates one of the signed-in user's",
         page_http("GET", &format!("{all}/new"), true, json!({})),
-        vec![props_step(json!({ "title": format!("New {}", label(r)) }))],
+        vec![props_step(
+            json!({ "title": format!("Add to {}", label(r)) }),
+        )],
         Some(json!("${props}")),
         json!({ "page": format!("{name}/Create") }),
     );
@@ -447,6 +463,38 @@ fn label(name: &str) -> String {
     chars.next().map_or_else(String::new, |c| {
         c.to_ascii_uppercase().to_string() + chars.as_str()
     })
+}
+
+/// The first page with a way to each other one: who is not signed in passes by the sign-in page
+/// and arrives where the link goes.
+fn home_tsx(resources: &[Resource]) -> String {
+    let links = resources.iter().fold(String::new(), |mut out, r| {
+        let _ = write!(
+            out,
+            "\n        <Link href=\"/app/{}\">{}</Link>",
+            r.name,
+            label(&r.name)
+        );
+        out
+    });
+    format!(
+        r#"import {{ Link }} from "@inertiajs/react";
+
+// Made by the blueprint: the props are what workflows/v1/home/home.json returns
+// (`BlokPages["Home"]`, .blok/pages.d.ts). A visitor who is not signed in goes by /login first.
+export default function Home({{ greeting }}: BlokPages["Home"]) {{
+  return (
+    <main>
+      <h1>{{greeting}}</h1>
+      <nav>{links}
+        <Link href="/login">Sign in</Link>
+        <Link href="/signup">Create an account</Link>
+      </nav>
+    </main>
+  );
+}}
+"#
+    )
 }
 
 fn credentials_tsx(path: &str, signup: bool) -> String {
@@ -721,6 +769,13 @@ mod tests {
         assert!(save.contains("amount = :amount, done = CAST(:done AS INTEGER)"));
         assert!(!save.contains("COALESCE"));
         assert!(edit.contains("defaultValue={row.title ?? \"\"}"));
+    }
+
+    #[test]
+    fn the_first_page_leads_to_each_resource_and_to_an_account() {
+        let home = home_tsx(&[records()]);
+        assert!(home.contains(r#"<Link href="/app/records">Records</Link>"#));
+        assert!(home.contains(r#"<Link href="/signup">Create an account</Link>"#));
     }
 
     #[test]

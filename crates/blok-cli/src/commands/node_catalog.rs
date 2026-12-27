@@ -6,7 +6,7 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use blok_domain::{BlokError, ErrorCategory};
+use blok_domain::{BlokError, ErrorCategory, worth};
 use blok_registry::{BlockTemplate, BlokLockfile, add_block, remove_block, upgrade_block};
 use serde_json::{Value, json};
 
@@ -145,7 +145,8 @@ pub(crate) fn offers(catalog: &Catalog) -> Vec<Offer<'_>> {
     all
 }
 
-/// None unless every word is found; the id counts most, then keywords, then the rest.
+/// None unless every word is found; the id counts most, then keywords, then the rest, and in each
+/// the start of a word before the inside of one (BLOK-698).
 fn score(offer: &Offer<'_>, words: &[String]) -> Option<usize> {
     let id = offer.id.to_lowercase();
     let keywords = offer.keywords();
@@ -157,18 +158,14 @@ fn score(offer: &Offer<'_>, words: &[String]) -> Option<usize> {
     )
     .to_lowercase();
     words.iter().try_fold(1, |total, word| {
-        let points = if id.contains(word.as_str()) {
-            3
-        } else if keywords.iter().any(|k| k.contains(word.as_str())) {
-            2
-        } else if rest.contains(word.as_str()) {
-            1
-        } else {
-            return None;
-        };
-        Some(total + points)
+        let filed = keywords.iter().filter_map(|k| worth(2, k, word)).max();
+        let points = worth(3, &id, word).max(filed).max(worth(1, &rest, word));
+        Some(total + points?)
     })
 }
+
+/// How many nodes a search with words prints.
+const MOST_SHOWN: usize = 20;
 
 /// `blokctl node search [words..] [--json]`: the catalog's nodes that hold every word, best
 /// first; a node published alone comes before a connector's node with the same score.
@@ -216,7 +213,12 @@ pub fn cmd_node_search(
             out.push_str("Nodes:\n");
         }
     }
-    for (_, o) in hits {
+    let more = if words.is_empty() {
+        0
+    } else {
+        hits.len().saturating_sub(MOST_SHOWN)
+    };
+    for (_, o) in hits.iter().take(hits.len() - more) {
         let about = text(&o.contract, "description");
         let about = about.split(". ").next().unwrap_or("");
         let effects = o.contract.get("effects").map(Value::to_string);
@@ -227,6 +229,12 @@ pub fn cmd_node_search(
             o.source(),
             o.version,
             effects.unwrap_or_else(|| "[]".to_owned())
+        );
+    }
+    if more > 0 {
+        let _ = writeln!(
+            out,
+            "{more} more match less well: add a word, or list them all with --json."
         );
     }
     out.push_str("Add one with `blokctl node add <id>`.\n");
