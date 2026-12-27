@@ -24,11 +24,11 @@ pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
     vec![
         auth_block_template("3.5.0"),
         billing_block_template("3.0.1"),
-        notifications_block_template("4.0.1"),
+        notifications_block_template("4.0.2"),
         storage_block_template("1.2.1"),
         queue_block_template("2.2.1"),
         mail_block_template("1.5.0"),
-        webhooks_block_template("3.1.1"),
+        webhooks_block_template("3.1.2"),
         teams_block_template("3.0.1"),
         ledger_block_template("1.1.1"),
         audit_block_template("1.1.1"),

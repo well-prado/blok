@@ -452,7 +452,7 @@ What the app's nodes sign in to other services with. A value goes in and never c
 |---|---|
 | `GET /connections`, `GET /connections/<name>` | Each connection, the ones a workflow names and nobody gave included. |
 | `PUT /connections/<name>` | Writes a value: `{ "fields": { "apiKey": "sk_.." }, "keep": ["region"] }`. The whole connection becomes this; `keep` names the fields that stay as they are. |
-| `POST /connections/<name>/test` | Calls the service once, reading only, and answers `ok`, or the `error` of the service. |
+| `POST /connections/<name>/test` | Calls the service once, reading only, and answers `ok`, or the `error` of the service. `{ "inputs": { .. } }` gives what its connector asks for (422 `needs_inputs` names it), and nothing else. |
 | `DELETE /connections/<name>` | Takes it away. When workflows use it, 409 `in_use` with `usedBy`; `?force=true` does it anyway, and their steps fail with `missing_connection`. |
 | `GET .../versions`, `GET .../reads` | Its versions and who read it, where the store keeps them. |
 | `POST .../connect`, `POST .../disconnect` | Signs an account in or out ([connected accounts](connected-accounts.md)). |
