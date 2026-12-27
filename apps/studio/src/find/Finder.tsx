@@ -125,6 +125,13 @@ export function Finder({ onClose }: { onClose: () => void }) {
 
 function End({ row }: { row: FoundRow }) {
 	if (row.run) return <Status look={LOOK[row.run.status]}>{WORD[row.run.status]}</Status>;
-	if (row.workflow) return <Silhouette shape={shapeOf(row.workflow, undefined)} scale={0.6} />;
+	if (row.workflow) {
+		return (
+			<>
+				{row.note && <Mono color="t3">{row.note}</Mono>}
+				<Silhouette shape={shapeOf(row.workflow, undefined)} scale={0.6} />
+			</>
+		);
+	}
 	return row.note ? <Mono color="t3">{row.note}</Mono> : null;
 }

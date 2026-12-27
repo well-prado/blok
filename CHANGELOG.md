@@ -11,10 +11,82 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Upgrade
+
+- A Studio key without `seeValues` now gets 403 from `GET /__blok/api/logs/count` for `q`, `sum` or a `by` other than `level`, `app`, `replica`,
+  `source` and `environment` (BLOK-567).
+- The label `instance` of the app's own series is now `host:port`: change a panel or an alert that names one (BLOK-456).
+
+### Added
+
+- **The app's tables in Studio (BLOK-452).** The new Tables area lists the tables of the app with how many rows each has and the workflows that write
+  and read it, then its rows: filters, order, a row open in place with its links to other tables, and on a phone. It only reads. The rows ask for a new
+  permission, `seeTables`, that no existing key has: `blokctl studio keys add --name Ana --can see,seeTables`. Columns that hold a password or a token
+  are hidden from everybody, a search stops after 2 seconds, and each reading is recorded with the columns it was filtered by. See
+  [Studio](docs/guides/studio.md) and [the Studio API](docs/guides/studio-api.md).
+- **Workflows of a published app are edited in Studio, through Git (BLOK-458, CLOUD-513).** With `"studio": { "git": { "repository": "owner/name" } }` in
+  blok.json and a token in the connection `studio-git`, `blokctl studio serve` saves each change as a commit on `blok-studio/<branch>`, and the button
+  Publicar shows what waits, with its problems and the repository's tests, and opens a pull request or joins it. A protected branch takes only a pull
+  request, and nothing is ever forced. New routes `/__blok/api/v1/publish`. A panel gives the repository and a short token with its ticket (`git`), and
+  then may give `edit`.
+- **The Studio inside a panel holds up better against its own guests.** A security review of `studio serve --tickets` found no way from one project
+  into another, and smaller holes, all closed: a new ticket ends the browser's session of somebody else or of an older role, and signing out
+  ends the live views (BLOK-568); one person has at most 20 sessions and a project 200 (BLOK-569); a statement stops after 15 s
+  (BLOK-570); a giant value or answer is never held in memory (BLOK-598), and what is open and read shares what the container has, 1 GB
+  advised (BLOK-599); waking an app follows no redirect (BLOK-571); a database error no longer repeats the driver's words (BLOK-572).
+  The copy of a project's repository stays on disk and what is read of it has a limit (BLOK-612), and a draft in code is not read there, since one
+  nested deeply enough ended the service (BLOK-621). The panel ends what somebody has open the moment they leave a team, with `POST /revoke` (BLOK-596).
+- **Studio, any server: `GET /__blok/api/logs/count` no longer tells what log lines say to a key without `seeValues` (BLOK-567).** `by=email`
+  answered the e-mails. Without that permission it counts by `level`, `app`, `replica`, `source` and `environment` alone, and refuses `q` and `sum`.
+- **The Studio inside a panel also shows the app's connections, panels and log lines (BLOK-558).** Panels are counted from the runs in the
+  project's database, so they work with the app asleep and with no metrics turned on. A release now keeps the text of `blok.json`, `blok.lock` and
+  `dashboards/*.json`, so publish the app once more to see its own panels and connections. No value of a connection is opened, and the names in
+  `redact` are hidden there too. The panel's part of it is in [Studio](docs/guides/studio.md).
+- **Wrong keys and tickets of one visitor no longer lock out others behind the same network (BLOK-556).** Behind Cloudflare the last address of
+  `X-Forwarded-For` is shared; Studio now counts by the visitor in front of it, with a wider limit for all who come through one address.
+- **Panels and Logs show every replica (BLOK-456).** With `--backend blok` each process of `serve` keeps its own numbers and lines; Studio now asks
+  all of them and shows one answer, also from `blokctl studio serve`. A replica that does not answer is named (`missing`), never left out in silence.
+  The label `instance` of the app's own series is now `host:port`.
+- **Agents of n8n with tools and a memory come over (BLOK-541).** `blokctl import n8n` makes them a step of `@blok/agent`, and each tool a workflow whose
+  `input` says what the model fills (`$fromAI`): services, HTTP Request, workflows, code, the calculator, another agent and MCP servers.
+- **Vector stores of n8n come over (BLOK-551)**: Supabase, Qdrant, Pinecone, Postgres and the Simple Vector Store, as a step, as an agent's tool and
+  behind a chain that answers from documents, with their loaders, splitters, models of vectors and Cohere's reranker. Qdrant needs the catalog's
+  connector 0.2.0.
+- **An MCP server of n8n comes over (BLOK-561)**, at the same path and with the same token, with a workflow for each of its tools.
+- **More steps of n8n come over**: Text Classifier, Sentiment Analysis and Summarization Chain (BLOK-562), OpenAI's images and sound (BLOK-559), and ClickUp,
+  Jira, monday.com, YouTube, Reddit, OpenWeatherMap, Facebook Graph API, Perplexity, Apify, Discord by webhook, WhatsApp templates and more of Notion (BLOK-560).
+- **Texts, spreadsheets and dates of n8n come over (BLOK-563)**: HTML to Markdown, XML both ways, HTML tables, Excel files written and read, the old
+  Spreadsheet File, and Date & Time in both of its versions.
+- **A Code step of n8n keeps `this.helpers` (BLOK-564)** for the files it makes and reads and for `httpRequest`.
+- **A workflow of n8n that starts with a message on WhatsApp or in Slack comes over (BLOK-565)**: a route that checks who called and answers at once, and the
+  work as a run of its own.
+- **Files that n8n kept on its disk, and its S3 steps, go to a bucket (BLOK-542)**, with the catalog's `s3/*` Nodes.
+- **A question to a whole Slack channel or Telegram group (BLOK-540).** An approver's address may be the channel's id: anybody in it answers, and the trail
+  keeps who pressed. It needs the recipes `approvals-slack` or `approvals-telegram` 1.1.0.
+
 ### Fixed
 
 - `blokctl cloud domains` and its help no longer say that a domain of your own needs the Always-on plan: any plan takes one, and a visit to it
-  wakes an app that sleeps (CLOUD-586).
+  wakes an app that sleeps (CLOUD-586). A root domain (`example.com`) works with any DNS provider, and the list says when it sends visitors to its
+  `www` (CLOUD-587).
+- In Studio, choosing from a list inside the filters of the runs no longer closes the filters.
+- **A first walk through the Studio with two real apps.** Building: blocks are found by their name in Portuguese, the most used come first, and
+  "e-mail" finds "email"; the start of a route asks for the app's access rule, without which it could not be saved; the body typed in "Rodar com"
+  feeds the next blocks and tries; trying a draft with a mistake shows the mistake; a swapped block takes its new name; a common error gets its own
+  status (`invalid_input` 400, `rate_limited` 429) instead of 502. Running: a new workflow shows its runs at once, and a run refused before its first
+  step says why. Big apps: Tables opens in half a second instead of three, the map uses the width of the screen, the search says the folder of each
+  workflow, and queues with dead jobs come first, with a word when no worker runs here.
+- `blokctl studio` takes `--db` and `--workers`, as `blokctl dev` does.
+- Starting on SQLite no longer lists `.postgres.sql` migrations as applied: it says how many did nothing there. `blokctl runtime list` no longer takes
+  an address in `JAVA_TOOL_OPTIONS` for the version of Java.
+- **Two MCP servers of one app may each have a tool with the same name (BLOK-597).** `blokctl check` refused it, though each server lists only its own.
+- **What n8n's Extract from File gives (BLOK-542):** the file's content alone, unless the step keeps the item it came with.
+- **A cron that only reads no longer loses its turn when a deploy stops its worker (BLOK-603).** A platform may stop every process of a container at
+  once. The tick then ended as `worker_lost`, was logged as a failure and nothing ran it again. It now runs once more, on a fresh worker. A cron
+  with effects is a durable run, which was already handed to the next replica.
+- **A Python program that hosts the kernel (`blok_pyo3`) no longer aborts as it ends (BLOK-613).** A step past its `timeoutMs` still runs after its
+  call answered, and one that came back while Python closed took the process down with exit code 134. The exit now waits for it, as Python does
+  for its own threads; Ctrl-C ends the wait.
 
 ## [3.0.0-beta.43] — 2026-12-27
 
@@ -52,7 +124,7 @@ The new Studio, which opens with one command and writes, tries and tests workflo
   Host migration 40.
 - **One Studio for every project of a panel: `blokctl studio serve --tickets <panel>` (BLOK-547).** Made for BLOK Cloud: each project opens at
   `/<project id>/` inside the panel, with a ticket that works once and for a minute, and no key to type. A session reaches one project, may do what the
-  panel says (never edit) and ends when it says, with its live views. Workflows come from the project's last release, no table of the project is
+  panel says and ends when it says, with its live views. Workflows come from the project's last release, no table of the project is
   migrated, and database addresses and journal keys stay in memory and out of the log. `GET /__blok/api/v1` says `ticketsFrom` and
   `who.expiresInMs` there. The app needs this release or a newer one.
 - **`blokctl deploy init --studio` writes a Studio that is off or asleep until you want it (BLOK-455).** On KEDA, Cloud Run, Fly and Azure it is a

@@ -122,9 +122,25 @@ pub(crate) async fn apply(store: &SqlStore, project_dir: &Path) -> Result<Vec<St
 
 /// `serve` and `dev`: applies the pending migrations before serving; any failure stops the boot.
 pub(crate) async fn apply_at_boot(store: &SqlStore, project_dir: &Path) -> Result<(), BlokError> {
-    let ran = apply(store, project_dir).await?;
+    let files = checked(project_dir)?;
+    let postgres = store.is_postgres();
+    let ran = store.apply_app_migrations(&files).await?;
+    let idle = |name: &String| {
+        files
+            .iter()
+            .any(|f| f.name == *name && !f.runs_on(postgres))
+    };
+    let (other, ran): (Vec<_>, Vec<_>) = ran.into_iter().partition(idle);
     if !ran.is_empty() {
         eprintln!("blok: applied migrations {}", ran.join(", "));
+    }
+    if !other.is_empty() && !postgres {
+        eprintln!(
+            "blok: {} migration(s) are for Postgres only and did nothing here: {}. An app that \
+             needs their tables starts with --db postgres://user@host/name.",
+            other.len(),
+            other.join(", ")
+        );
     }
     Ok(())
 }

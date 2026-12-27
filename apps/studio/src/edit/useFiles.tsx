@@ -54,6 +54,7 @@ export function useFiles(all: WorkflowInfo[], chosen: string | undefined): Files
 
 	const refresh = () => {
 		cache.invalidateQueries({ queryKey: ["edit"] });
+		cache.invalidateQueries({ queryKey: ["publish"] });
 		// `blokctl dev` reads the project again a moment after a file changed.
 		for (const wait of [0, 700, 2000]) setTimeout(() => ["workflows", "workflow", "map"].forEach((key) => cache.invalidateQueries({ queryKey: [key] })), wait);
 	};

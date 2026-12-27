@@ -126,8 +126,12 @@ No request waits for either store. A line written while answering a request that
   app serves without the store.
 - **One process owns the folder**, by a file lock. A second one (a rolling restart on the same
   volume) serves as usual, answers `503` to these queries, and takes over when the first ends.
-- **Each replica keeps its own.** With several replicas Studio shows the series and lines of the
-  replica that answered. To see all of them together keep Prometheus or a log collector.
+- **Each replica keeps its own, and Studio reads them together.** A question goes to every replica of
+  `serve` through the app's database, and the answer is the one a single store would give: a sum, an average or a
+  quantile over all of them, and the newest lines of any. So does `blokctl studio serve`, which is in none of them.
+  When a replica does not answer in 4 seconds, the answer comes without it, and says so: `"missing": [{ "replica", "why" }]`
+  beside the data, and in Studio next to the period. A replica that is gone took its folder along, unless the folder is a volume.
+- **The alert rules see the replica that evaluates them**, not the sum. For a rule on a total over several replicas keep Prometheus.
 
 ## Alerts
 
@@ -161,7 +165,7 @@ a token with the `blok:studio` scope). A server without the backend answers `404
   queries (a `matrix` with `step`, else a `vector`). `by` is a field (`level`, `app`, `environment`, `replica`, `source`, `trace_id`,
   `span_id`, `run_id`) or a label's name; `limit` is how many of its values to answer with, most lines first (20 unless told, at most
   100), and `warnings` says what was left out. A line without the value counts under an empty `metric`. `sum=durationMs` adds up that
-  label's number instead. `step` is in seconds, at most 2,000 steps; they start on whole multiples of it (UTC), and an empty one is 0.
+  label's number instead. Whoever has no `seeValues` in the Studio counts only by `level`, `app`, `environment`, `replica` and `source`, without `q` and `sum`. `step` is in seconds, at most 2,000 steps; they start on whole multiples of it (UTC), and an empty one is 0.
   Lines by hour and level over 5 million lines take 30 ms on 4 cores.
 - `GET /alerts` → `{ "alerts": [{ "rule", "status": "pending"|"firing"|"silenced"|"resolved", "labels",
   "annotations", "value", "activeAt", "silencedBy", .. }], "now" }`

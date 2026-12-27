@@ -123,9 +123,9 @@ Options every command takes:
   - [`blokctl cloud logout`](#blokctl-cloud-logout): Sign the CLI out of BLOK Cloud (ends the session in the panel too)
   - [`blokctl cloud whoami`](#blokctl-cloud-whoami): Print who the CLI is signed in as, and to which panel
   - [`blokctl cloud run`](#blokctl-cloud-run): Run one command against the published app, with its image, secrets and variables (`blokctl cloud run forge -- blokctl migrate status`); allowed: blokctl migrate, run, connection, check, doctor and openapi. Needs `blokctl cloud login` (or `BLOK_CLOUD_TOKEN`)
-  - [`blokctl cloud domains`](#blokctl-cloud-domains): The project's own domains, like `vercel domains`: `add` prints the DNS records to create (a CNAME and a TXT), the panel checks them every few minutes and issues the HTTPS certificate by itself. Any plan takes one, and a visit to it wakes an app that sleeps; for an apex (example.com) add its `www` name and redirect the apex to it at the DNS provider. Needs `blokctl cloud login`
+  - [`blokctl cloud domains`](#blokctl-cloud-domains): The project's own domains, like `vercel domains`: `add` prints the DNS records to create (a CNAME, or an A record for some root domains, and a TXT), the panel checks them every few minutes and issues the HTTPS certificate by itself. Any plan takes one, and a visit to it wakes an app that sleeps. A root domain (`example.com`) opens the app when its DNS is at Cloudflare; anywhere else it sends visitors to its `www`, which is added with it (`ls` shows the records of both). Needs `blokctl cloud login`
     - [`blokctl cloud domains ls`](#blokctl-cloud-domains-ls): List the project's domains, with the records of those not live yet (the default)
-    - [`blokctl cloud domains add`](#blokctl-cloud-domains-add): Add a domain (`app.example.com`, or an apex such as `example.com`) and print its DNS records
+    - [`blokctl cloud domains add`](#blokctl-cloud-domains-add): Add a domain (`app.example.com`, or a root domain such as `example.com`) and print its DNS records
     - [`blokctl cloud domains verify`](#blokctl-cloud-domains-verify): Check the domain's DNS records now (the panel also checks them every few minutes)
     - [`blokctl cloud domains rm`](#blokctl-cloud-domains-rm): Remove the domain from the app and delete its certificate
   - [`blokctl cloud hosts`](#blokctl-cloud-hosts): Machines you own that run BLOK apps (the `hosts` provider): `add` has the control plane install Podman, `WireGuard`, nftables, Caddy and `blokctl agent` over SSH; `ls`, `drain`, `rm`. Needs `blokctl cloud login` (or `BLOK_CLOUD_TOKEN`)
@@ -921,6 +921,8 @@ blokctl studio [OPTIONS]
 | Argument | Description |
 | --- | --- |
 | `--port <PORT>` | The port to start on (default: the first free one from 3000) |
+| `--db <DB>` | PostgreSQL or SQLite URL of the app it starts (defaults to `.blok/dev.sqlite`) |
+| `--workers` | The app it starts also runs queued jobs, crons and durable retries, as `dev --workers`. |
 | `--no-open` | Only print the link. |
 
 ## blokctl studio serve
@@ -959,7 +961,7 @@ blokctl studio keys add [OPTIONS] --name <NAME>
 | Argument | Description |
 | --- | --- |
 | `--name <NAME>` | Who uses it: what the record of actions says. Required. |
-| `--can <CAN>` | What it may do: `see`, `seeValues` (the data of the runs), `operate`, `edit`. Only a key with all four manages keys in Studio. Default: `see,seeValues,operate,edit`. |
+| `--can <CAN>` | What it may do: `see`, `seeValues` (the data of the runs), `operate`, `edit`, and `seeTables` (the rows of the app's tables), which no key has unless you name it. Only a key with the first four manages keys in Studio. Default: `see,seeValues,operate,edit`. |
 | `--expires <EXPIRES>` | How long it lasts, such as `30d` or `12h`, or `never`. Default: `90d`. |
 | `--db <DB>` | PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`) |
 | `--json` |  |
@@ -1631,7 +1633,7 @@ blokctl cloud run [OPTIONS] [NAME] -- <ARGV>...
 
 ## blokctl cloud domains
 
-The project's own domains, like `vercel domains`: `add` prints the DNS records to create (a CNAME and a TXT), the panel checks them every few minutes and issues the HTTPS certificate by itself. Any plan takes one, and a visit to it wakes an app that sleeps; for an apex (example.com) add its `www` name and redirect the apex to it at the DNS provider. Needs `blokctl cloud login`
+The project's own domains, like `vercel domains`: `add` prints the DNS records to create (a CNAME, or an A record for some root domains, and a TXT), the panel checks them every few minutes and issues the HTTPS certificate by itself. Any plan takes one, and a visit to it wakes an app that sleeps. A root domain (`example.com`) opens the app when its DNS is at Cloudflare; anywhere else it sends visitors to its `www`, which is added with it (`ls` shows the records of both). Needs `blokctl cloud login`
 
 ```text
 blokctl cloud domains [OPTIONS] [COMMAND]
@@ -1647,7 +1649,7 @@ blokctl cloud domains ls [OPTIONS]
 
 ## blokctl cloud domains add
 
-Add a domain (`app.example.com`, or an apex such as `example.com`) and print its DNS records
+Add a domain (`app.example.com`, or a root domain such as `example.com`) and print its DNS records
 
 ```text
 blokctl cloud domains add [OPTIONS] <HOST>

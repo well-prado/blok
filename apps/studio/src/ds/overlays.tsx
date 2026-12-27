@@ -40,9 +40,16 @@ export function Popover(p: { label: string; at: Place; width?: number; role?: "m
 		const before = document.activeElement;
 		box.current?.querySelector<HTMLElement>("button, input")?.focus({ preventScroll: true });
 		const press = (event: PointerEvent) => {
-			if (!box.current?.contains(event.target as Node)) close.current();
+			const target = event.target as Element;
+			if (box.current?.contains(target)) return;
+			// The list of a field of this one stands after it in the page, not inside.
+			const other = target.closest?.(".over");
+			if (other && box.current && box.current.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING) return;
+			close.current();
 		};
 		const key = (event: KeyboardEvent) => {
+			// The keys are of the one opened last.
+			if ([...document.querySelectorAll(".over")].at(-1) !== box.current) return;
 			if (event.key === "Escape") {
 				event.stopPropagation();
 				// The dialog below it stays open.

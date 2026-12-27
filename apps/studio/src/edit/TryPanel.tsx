@@ -9,12 +9,12 @@ import type { Try } from "./api";
 export type With = Pick<Try, "request" | "case" | "run">;
 
 /** What the draft runs with: the last real request, a test's, or one written here. */
-export function TryPanel({ workflow, last, onRun, onClose }: { workflow: string; last: RunDetail | null; onRun: (request: With) => void; onClose: () => void }) {
+export function TryPanel({ workflow, last, typed, onRun, onClose }: { workflow: string; last: RunDetail | null; typed: { body: unknown } | null; onRun: (request: With) => void; onClose: () => void }) {
 	const cases = useQuery({ ...tests.list(), retry: false }).data?.files.find((file) => file.id === workflow)?.cases ?? [];
 	const body = (last?.run.input.kept ? (last.run.input.value as { body?: unknown } | null)?.body : undefined) ?? {};
-	const [text, setText] = useState(() => JSON.stringify(body, null, 2));
+	const [text, setText] = useState(() => JSON.stringify(typed ? typed.body : body, null, 2) ?? "");
 	const [error, setError] = useState<string>();
-	const [chosen, setChosen] = useState(last ? "last" : "own");
+	const [chosen, setChosen] = useState(last && !typed ? "last" : "own");
 	const run = () => {
 		if (chosen === "last" && last && text === JSON.stringify(body, null, 2)) return onRun({ run: last.run.id });
 		if (chosen.startsWith("case:")) return onRun({ case: chosen.slice(5) });

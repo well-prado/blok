@@ -4,6 +4,9 @@
 #![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+#[path = "support/github.rs"]
+mod github;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -17,6 +20,7 @@ use axum::{Json, Router};
 use blok_engine::studio_access::random_hex;
 use blok_engine::{SqlGateway, SqlStatement};
 use blok_store_sql::{ScratchDatabase, SqlStore};
+use github::{GitHub, TOKEN};
 use reqwest::{Client, Method, StatusCode, header};
 use serde_json::{Value, json};
 
@@ -133,7 +137,10 @@ impl App {
             .current_dir(&self.dir)
             .args(["serve", "--workers"])
             .env("DATABASE_URL", &self.dsn)
-            .env("BLOK_JOURNAL_KEY", &self.key);
+            // Every app of every test here is on one Postgres server, which takes 100.
+            .env("BLOK_DB_POOL_MAX", "2")
+            .env("BLOK_JOURNAL_KEY", &self.key)
+            .env("BLOK_SECRETS_KEY", &self.key);
         self.process = Some(start(&mut command, &self.dir.join("log")).await);
         let releases = format!(
             "SELECT COUNT(*) AS n FROM blok_releases WHERE number > {before} OR number < 0"
@@ -183,6 +190,36 @@ impl App {
 #[derive(Clone, Default)]
 struct Tickets(Arc<Mutex<BTreeMap<String, Value>>>);
 
+/// What reads the shop's log lines, for as long as the panel says.
+const PASS: &str = "what-ana-reads-lines-by";
+
+/// The panel's log store: one error line of the shop, whatever is asked.
+async fn logs(headers: HeaderMap, Json(ask): Json<Value>) -> (StatusCode, Json<Value>) {
+    assert_eq!(headers["authorization"], format!("Bearer {SECRET}"));
+    if ask["pass"] != PASS || ask["project_id"] != "p_shop" {
+        let no = json!({ "error": "invalid_pass" });
+        return (StatusCode::FORBIDDEN, Json(no));
+    }
+    assert_eq!((&ask["q"], &ask["limit"]), (&json!("card"), &json!(1000)));
+    assert_eq!(ask["levels"], json!(["error"]));
+    let (from, to) = (ask["from"].as_str(), ask["to"].as_str());
+    assert!(from < to && to.is_some_and(|to| to.ends_with('Z')), "{ask}");
+    let text = json!({ "level": "error", "message": "card refused", "run_id": "r1", "cents": 990 });
+    let line = json!({ "at": "2026-12-27T12:00:00.5Z", "stream": "stderr",
+        "text": text.to_string(), "replica": "shop-1" });
+    let lines = json!({ "kept": true, "lines": [line], "more": true });
+    (StatusCode::OK, Json(lines))
+}
+
+async fn count_logs(Json(ask): Json<Value>) -> Json<Value> {
+    assert_eq!(
+        (&ask["by"], &ask["step_seconds"]),
+        (&json!("level"), &json!(60))
+    );
+    let counts = json!([{ "at": "2026-12-27T12:01:00Z", "level": "error", "lines": 3 }]);
+    Json(json!({ "kept": true, "counts": counts }))
+}
+
 async fn redeem(
     State(tickets): State<Tickets>,
     headers: HeaderMap,
@@ -192,16 +229,25 @@ async fn redeem(
     if headers["authorization"] != format!("Bearer {SECRET}") {
         return no(StatusCode::UNAUTHORIZED, "unauthorized");
     }
-    let mut kept = tickets.0.lock().unwrap();
-    let ticket = ask["ticket"].as_str().unwrap_or_default();
-    let found = kept.get(ticket).cloned();
-    match found.filter(|found| found["project"]["id"] == ask["project_id"]) {
-        Some(found) if found.get("error").is_some() => no(
+    let found = {
+        let mut kept = tickets.0.lock().unwrap();
+        let ticket = ask["ticket"].as_str().unwrap_or_default();
+        let found = kept.get(ticket).cloned();
+        let found = found.filter(|found| found["project"]["id"] == ask["project_id"]);
+        if found.as_ref().is_some_and(|found| found["error"].is_null()) {
+            kept.remove(ticket);
+        }
+        found
+    };
+    match found {
+        Some(found) if !found["error"].is_null() => no(
             StatusCode::CONFLICT,
             found["error"].as_str().unwrap_or_default(),
         ),
         Some(found) => {
-            kept.remove(ticket);
+            if found["slow"] == true {
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+            }
             (StatusCode::OK, Json(found))
         }
         None => no(StatusCode::FORBIDDEN, "invalid_ticket"),
@@ -224,7 +270,10 @@ impl Cloud {
         let tickets = Tickets::default();
         let door = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let panel = format!("http://{}", door.local_addr().unwrap());
-        let router = Router::new().route("/v1/studio/redeem", post(redeem));
+        let router = Router::new()
+            .route("/v1/studio/redeem", post(redeem))
+            .route("/v1/studio/logs", post(logs))
+            .route("/v1/studio/logs/count", post(count_logs));
         let router = router.with_state(tickets.clone());
         tokio::spawn(async move { axum::serve(door, router).await });
         let dir = std::env::temp_dir().join(format!("studio_{}", &random_hex().unwrap()[..12]));
@@ -271,8 +320,19 @@ impl Cloud {
 
     /// Trades `ticket` at the address of `project`: the answer, and the browser's cookie.
     async fn enter(&self, project: &str, ticket: &str) -> (StatusCode, Value, String) {
+        self.enter_over(project, ticket, "").await
+    }
+
+    /// The same in a browser that has the cookie `was`.
+    async fn enter_over(
+        &self,
+        project: &str,
+        ticket: &str,
+        was: &str,
+    ) -> (StatusCode, Value, String) {
         let url = format!("{}/{project}/__blok/api/v1/session", self.studio.base);
         let ask = Client::new().post(url).json(&json!({ "ticket": ticket }));
+        let ask = ask.header("cookie", was);
         let answer = ask.send().await.unwrap();
         let cookie = answer.headers().get(header::SET_COOKIE);
         let cookie = cookie.map_or("", |c| c.to_str().unwrap()).to_owned();
@@ -317,12 +377,17 @@ impl Cloud {
 }
 
 async fn studio(panel: &str, secret: &str, dir: &Path) -> Process {
+    studio_with(panel, secret, dir, "1024").await
+}
+
+async fn studio_with(panel: &str, secret: &str, dir: &Path, memory: &str) -> Process {
     let mut command = Command::new(BIN);
     command
         .current_dir(dir)
         .args(["studio", "serve", "--tickets", panel])
         .env_remove("DATABASE_URL")
-        .env("BLOK_STUDIO_TICKETS_SECRET", secret);
+        .env("BLOK_STUDIO_TICKETS_SECRET", secret)
+        .env("BLOK_STUDIO_MEMORY_MB", memory);
     start(&mut command, &dir.join("log")).await
 }
 
@@ -591,6 +656,100 @@ async fn pages_are_for_the_panel_alone(cloud: &Cloud, cookie: &str) {
     }
 }
 
+/// One visitor who tries tickets is stopped, and not another behind the same network.
+async fn one_visitor_is_stopped(cloud: &Cloud) {
+    let url = format!("{}/p_shop/__blok/api/v1/session", cloud.studio.base);
+    let from = async |visitor: &str| {
+        let ask = Client::new()
+            .post(&url)
+            .header("x-forwarded-for", format!("{visitor}, 198.51.100.7"))
+            .json(&json!({ "ticket": "made-up-ticket" }));
+        ask.send().await.unwrap().status().as_u16()
+    };
+    for _ in 0..30 {
+        assert_eq!(from("203.0.113.9").await, 401);
+    }
+    assert_eq!(from("203.0.113.9").await, 429);
+    assert_eq!(from("203.0.113.10").await, 401);
+}
+
+/// CLOUD-513: the panel gives the project's repository with the ticket.
+#[tokio::test(flavor = "multi_thread")]
+async fn who_may_edit_writes_the_repository_the_panel_gave() {
+    let cloud = Cloud::on(None).await;
+    let [shop, _] = &cloud.apps;
+    let file = "workflows/v1/pay-p_shop/pay-p_shop.json";
+    let read = |file: &str| std::fs::read_to_string(shop.dir.join(file)).unwrap();
+    let (project, pay) = (read("blok.json"), read(file));
+    let github = GitHub::with(&[("blok.json", &project), (file, &pay)]).await;
+    let with = |token: &'static str| {
+        let git = json!({ "repository": "ana/shop", "branch": "main", "publish": "merge",
+            "api": github.base, "token": token });
+        move |gives: &mut Value| gives["git"] = git.clone()
+    };
+    let api = "/p_shop/__blok/api/v1";
+    let may = ["see", "seeValues", "operate", "edit"];
+
+    // No repository: nothing to edit, whatever the panel says.
+    let cookie = cloud.somebody(shop, &may).await;
+    let (_, about) = cloud.get(api, &cookie).await;
+    assert_eq!(about["can"]["edit"], false, "{about}");
+    // Who only looks sees what waits, and saves nothing.
+    let ticket = cloud.ticket(shop, &["see"], with(TOKEN));
+    let (_, _, viewer) = cloud.enter("p_shop", &ticket).await;
+    let path = format!("{api}/files/{file}");
+    let (status, open) = cloud.get(&path, &viewer).await;
+    assert_eq!(status, 200, "{open}");
+    let mut new: Value = serde_json::from_str(&pay).unwrap();
+    new["description"] = json!("Takes a payment, and says thanks.");
+    let body = json!({ "text": new.to_string(), "base": open["hash"] });
+    let (status, _) = cloud.ask(Method::PUT, &path, &viewer, &body).await;
+    assert_eq!(status, 403);
+    assert_eq!(github.tip("blok-studio/main"), None);
+
+    // The page is open for longer than a token lasts: the next ticket brings another.
+    drop(viewer);
+    let ended = cloud.ticket(shop, &may, with("ghs_that_ended"));
+    let (_, _, ana) = cloud.enter("p_shop", &ended).await;
+    let (status, why) = cloud.ask(Method::PUT, &path, &ana, &body).await;
+    assert_eq!(
+        (status, &why["error"]),
+        (422, &json!("git_not_connected")),
+        "{why}"
+    );
+    let ticket = cloud.ticket(shop, &may, with(TOKEN));
+    let (_, _, ana) = cloud.enter("p_shop", &ticket).await;
+    let (_, about) = cloud.get(api, &ana).await;
+    let can = &about["can"];
+    assert_eq!(
+        [&can["edit"], &can["publish"], &can["try"]],
+        [true, true, false],
+        "{can}"
+    );
+    let (status, saved) = cloud.ask(Method::PUT, &path, &ana, &body).await;
+    assert_eq!(status, 200, "{saved}");
+    assert!(github.log("blok-studio/main", "%an %s")[0].starts_with("Ana Edit"));
+
+    // A draft is read by the project's own rules, though this Studio has no folder of it.
+    let mut wrong = new.clone();
+    wrong["steps"][0]["node"] = json!("nobody/here@1");
+    let ask = json!({ "file": file, "text": wrong.to_string() });
+    let (status, said) = cloud
+        .ask(Method::POST, &format!("{api}/check"), &ana, &ask)
+        .await;
+    assert_eq!((status, &said["ok"]), (200, &json!(false)), "{said}");
+    let (_, waiting) = cloud.get(&format!("{api}/publish"), &ana).await;
+    assert_eq!(waiting["problems"], json!([]), "{waiting}");
+    let body = json!({ "head": waiting["head"] });
+    let (status, done) = cloud
+        .ask(Method::POST, &format!("{api}/publish"), &ana, &body)
+        .await;
+    assert_eq!((status, &done["how"]), (200, &json!("merge")), "{done}");
+    assert!(github.text("main", file).unwrap().contains("says thanks"));
+    assert!(!cloud.log().contains(TOKEN));
+    cloud.done().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn nothing_that_opens_a_project_is_told() {
     let cloud = Cloud::on(None).await;
@@ -636,6 +795,8 @@ async fn nothing_that_opens_a_project_is_told() {
     let ask = Client::new().post(url).json(&json!({ "ticket": far }));
     assert_eq!(ask.send().await.unwrap().status(), 502);
 
+    one_visitor_is_stopped(&cloud).await;
+
     // Who tries tickets is stopped, and the log has none of what opened or failed to.
     let mut last = 0;
     for _ in 0..40 {
@@ -653,5 +814,667 @@ async fn nothing_that_opens_a_project_is_told() {
     }
     assert!(log.contains("p_shop did not open"), "{log}");
     drop(other);
+    cloud.done().await;
+}
+
+/// Gives the shop connections, a dashboard and names to hide, and publishes it again.
+async fn dressed(shop: &mut App) {
+    let account = json!({ "client": "google-app", "authorizeUrl": "https://accounts.example.com/a",
+        "tokenUrl": "https://accounts.example.com/t", "scopes": ["mail"] });
+    let manifest = json!({ "name": "corner-shop", "version": "1.0.0", "runtimes": {},
+        "redact": ["order"], "connections": { "store": "db", "accounts": { "gmail": account } } });
+    write(&shop.dir.join("blok.json"), &manifest);
+    let board = json!({ "version": 1, "title": "Sales", "panels": [] });
+    write(&shop.dir.join("dashboards/sales.json"), &board);
+    write(
+        &shop.dir.join("stripe.json"),
+        &json!({ "apiKey": "nobody-reads-this" }),
+    );
+    let mut rotate = Command::new(BIN);
+    let rotated = rotate
+        .current_dir(&shop.dir)
+        .args(["connection", "rotate", "stripe", "--from", "stripe.json"])
+        .args(["--by", "ana", "--db", &shop.dsn])
+        .env("BLOK_SECRETS_KEY", &shop.key)
+        .output()
+        .unwrap();
+    assert!(rotated.status.success(), "{rotated:?}");
+    shop.publish("pay-p_shop").await;
+}
+
+async fn shows_the_connections(cloud: &Cloud, cookie: &str) {
+    let api = "/p_shop/__blok/api/v1";
+    let (_, about) = cloud.get(api, cookie).await;
+    let shows = json!({ "connections": true, "panels": true });
+    assert_eq!(about["shows"], shows, "{}", cloud.log());
+    let (status, found) = cloud.get(&format!("{api}/connections"), cookie).await;
+    assert_eq!(status, 200, "{found}");
+    assert_eq!(found["can"], json!({ "write": false, "connect": false }));
+    let rows = found["connections"].as_array().unwrap();
+    let of = |name: &str| rows.iter().find(|row| row["name"] == name).unwrap();
+    assert_eq!(of("resend")["source"], "env");
+    assert_eq!(of("resend")["asks"][0]["name"], "apiKey");
+    let stripe = of("stripe");
+    assert_eq!(
+        (&stripe["state"], &stripe["version"]),
+        (&json!("ok"), &json!(1))
+    );
+    assert_eq!(of("gmail")["state"], "not_connected");
+    assert_eq!(rows.len(), 3, "{found}");
+    let versions = format!("{api}/connections/stripe/versions");
+    let (_, versions) = cloud.get(&versions, cookie).await;
+    assert_eq!(versions["versions"][0]["createdBy"], "ana", "{versions}");
+    assert!(!format!("{found}{versions}").contains("nobody-reads-this"));
+    let value = json!({ "fields": { "apiKey": "another" } });
+    let put = format!("{api}/connections/stripe");
+    assert_eq!(
+        cloud.ask(Method::PUT, &put, cookie, &value).await.0,
+        403,
+        "nobody edits from a panel"
+    );
+}
+
+async fn shows_the_panels(cloud: &Cloud, shop: &App, cookie: &str) {
+    let api = "/p_shop/__blok/api";
+    let (_, boards) = cloud.get(&format!("{api}/dashboards"), cookie).await;
+    assert_eq!(boards["dashboards"][0]["name"], "sales", "{boards}");
+    let (status, board) = cloud.get(&format!("{api}/dashboards/sales"), cookie).await;
+    assert_eq!((status, &board["title"]), (200, &json!("Sales")));
+    let run = shop.run("numbered").await;
+    let sum = "sum(increase(blok_workflow_runs_total%7Bservice=%22corner-shop%22%7D%5B1h%5D))";
+    let ask = format!("{api}/metrics/query?query={sum}");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        // One run, once: what waits for its event has not ended.
+        let (status, found) = cloud.get(&ask, cookie).await;
+        assert_eq!(status, 200, "{found}\n{}", cloud.log());
+        let value = found["data"]["result"][0]["value"][1].as_str();
+        if value.and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) > 0.0 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{found}");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    let (_, seen) = cloud.get(&format!("{api}/v1/runs/{run}"), cookie).await;
+    assert!(!seen.to_string().contains("numbered"), "{seen}");
+}
+
+async fn shows_the_lines(cloud: &Cloud, shop: &App, cookie: &str) {
+    let ask = "/p_shop/__blok/api/logs/search?q=card&level=error&limit=9000";
+    let (status, found) = cloud.get(ask, cookie).await;
+    assert_eq!(status, 200, "{found}\n{}", cloud.log());
+    let line = &found["lines"][0];
+    assert_eq!(
+        (&line["message"], &line["level"], &line["run_id"]),
+        (&json!("card refused"), &json!("error"), &json!("r1"))
+    );
+    assert_eq!(found["more"], true);
+    let ask_count = "/p_shop/__blok/api/logs/count?by=level&step=60";
+    let (_, counted) = cloud.get(ask_count, cookie).await;
+    let points = &counted["data"]["result"][0]["values"];
+    assert_eq!(*points, json!([[1_798_372_860, "3"]]), "{counted}");
+
+    let viewer = with_lines(cloud, shop, &["see"], PASS).await;
+    assert_eq!(cloud.get(ask, &viewer).await.0, 403, "lines hold values");
+    assert_eq!(cloud.get(ask_count, &viewer).await.0, 200);
+    // BLOK-567: what lines say, one question at a time.
+    for asked in ["by=email", "sum=cents", "q=card"] {
+        let ask = format!("/p_shop/__blok/api/logs/count?{asked}");
+        assert_eq!(cloud.get(&ask, &viewer).await.0, 403, "{asked}");
+    }
+    let ended = with_lines(cloud, shop, EVERYTHING, "an-ended-pass").await;
+    let (status, said) = cloud.get(ask, &ended).await;
+    assert_eq!(
+        (status, &said["errorType"]),
+        (502, &json!("logs_unavailable"))
+    );
+}
+
+async fn with_lines(cloud: &Cloud, shop: &App, can: &[&str], pass: &str) -> String {
+    let ticket = cloud.ticket(shop, can, |gives| {
+        gives["connections"] = json!([{ "name": "resend", "fields": ["apiKey"] }]);
+        gives["logs"] = json!({ "pass": pass });
+    });
+    let (status, said, cookie) = cloud.enter(shop.id, &ticket).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{said}\n{}", cloud.log());
+    cookie
+}
+
+/// BLOK-558.
+#[tokio::test(flavor = "multi_thread")]
+async fn it_shows_what_the_panel_and_the_release_say_of_the_app() {
+    for mut cloud in Cloud::each().await {
+        dressed(&mut cloud.apps[0]).await;
+        let shop = &cloud.apps[0];
+        let cookie = with_lines(&cloud, shop, EVERYTHING, PASS).await;
+        shows_the_connections(&cloud, &cookie).await;
+        shows_the_panels(&cloud, shop, &cookie).await;
+        shows_the_lines(&cloud, shop, &cookie).await;
+
+        // A panel from before all this.
+        let older = cloud.somebody(shop, EVERYTHING).await;
+        let (_, about) = cloud.get("/p_shop/__blok/api/v1", &older).await;
+        let shows = json!({ "connections": false, "panels": true });
+        assert_eq!(about["shows"], shows);
+        let (status, said) = cloud.get("/p_shop/__blok/api/logs/search", &older).await;
+        assert_eq!((status, &said["errorType"]), (404, &json!("no_backend")));
+        cloud.done().await;
+    }
+}
+
+/// A live view of `run` in the shop, as an open page has it.
+async fn watches(cloud: &Cloud, run: &str, cookie: &str) -> reqwest::Response {
+    let live = format!("{}/p_shop/__blok/api/v1/live?run={run}", cloud.studio.base);
+    let live = Client::new().get(live).header("cookie", cookie).send();
+    let live = live.await.unwrap();
+    assert_eq!(live.status(), 200);
+    live
+}
+
+async fn ends(live: reqwest::Response, why: &str) {
+    let heard = tokio::time::timeout(Duration::from_secs(8), live.text()).await;
+    assert!(heard.is_ok(), "the live view outlived {why}");
+}
+
+/// BLOK-568: the panel says who is there now, and what was open before gives way.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_is_out_sees_nothing_more() {
+    const RUNS: &str = "/p_shop/__blok/api/v1/runs";
+    const SESSION: &str = "/p_shop/__blok/api/v1/session";
+    for cloud in Cloud::each().await {
+        let [shop, _] = &cloud.apps;
+        let run = shop.run("slow").await;
+        let ana = cloud.somebody(shop, EVERYTHING).await;
+        // The same page with its next ticket: what is on its way still works, and it goes on.
+        let mut live = watches(&cloud, &run, &ana).await;
+        let again = cloud.ticket(shop, EVERYTHING, |_| {});
+        let (_, _, next) = cloud.enter_over("p_shop", &again, &ana).await;
+        assert_eq!(cloud.get(RUNS, &ana).await.0, 200);
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        assert_eq!(cloud.get(RUNS, &ana).await.0, 401);
+        assert!(live.chunk().await.unwrap().is_some());
+        // Then with a smaller role.
+        let viewer = cloud.ticket(shop, &["see"], |_| {});
+        let (_, _, viewer) = cloud.enter_over("p_shop", &viewer, &next).await;
+        assert_eq!(cloud.get(RUNS, &next).await.0, 401);
+        ends(live, "the role it was opened with").await;
+        // Somebody else on the same browser.
+        let live = watches(&cloud, &run, &viewer).await;
+        let bia = cloud.ticket(shop, &["see"], |gives| {
+            gives["who"] = json!({ "id": "usr_2", "name": "Ana" });
+        });
+        let (_, _, bia) = cloud.enter_over("p_shop", &bia, &viewer).await;
+        assert_eq!(cloud.get(RUNS, &viewer).await.0, 401);
+        ends(live, "the person it was of").await;
+        let live = watches(&cloud, &run, &bia).await;
+        let out = cloud.ask(Method::DELETE, SESSION, &bia, &Value::Null).await;
+        assert_eq!(out.0, 204);
+        ends(live, "the sign-out").await;
+        cloud.done().await;
+    }
+}
+
+/// Asks the Studio, as whoever knows `secret`, to end sessions.
+async fn revoke(cloud: &Cloud, secret: &str, who: &Value) -> (u16, Value) {
+    let ask = Client::new().post(format!("{}/revoke", cloud.studio.base));
+    let answer = ask.bearer_auth(secret).json(who).send().await.unwrap();
+    let status = answer.status().as_u16();
+    (status, answer.json().await.unwrap_or_default())
+}
+
+/// BLOK-596: the panel took somebody out, and it counts at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_panel_ends_what_somebody_has_open() {
+    let cloud = Cloud::on(None).await;
+    let [shop, bank] = &cloud.apps;
+    let (in_shop, in_bank) = ("/p_shop/__blok/api/v1/runs", "/p_bank/__blok/api/v1/runs");
+    let run = shop.run("slow").await;
+    let ana = cloud.somebody(shop, EVERYTHING).await;
+    let phone = cloud.somebody(shop, &["see"]).await;
+    let bank_of_ana = cloud.somebody(bank, EVERYTHING).await;
+    let ticket = cloud.ticket(shop, EVERYTHING, |gives| {
+        gives["who"] = json!({ "id": "usr_2", "name": "Ana" });
+    });
+    let (_, _, bia) = cloud.enter("p_shop", &ticket).await;
+    let live = watches(&cloud, &run, &ana).await;
+
+    let out = json!({ "user_id": "usr_1", "project_ids": ["p_shop"] });
+    let wrong = "another-secret-of-the-same-size-0123";
+    assert_eq!(revoke(&cloud, wrong, &out).await.0, 401);
+    for bad in [
+        json!({}),
+        json!({ "user_id": "" }),
+        json!({ "user_id": "a", "all": 1 }),
+    ] {
+        assert_eq!(revoke(&cloud, SECRET, &bad).await.0, 400, "{bad}");
+    }
+    let nothing = json!({ "user_id": "usr_1", "project_ids": [] });
+    let none = (200, json!({ "ended": 0 }));
+    assert_eq!(revoke(&cloud, SECRET, &nothing).await, none);
+    assert_eq!(cloud.get(in_shop, &ana).await.0, 200);
+
+    let two = (200, json!({ "ended": 2 }));
+    assert_eq!(revoke(&cloud, SECRET, &out).await, two);
+    ends(live, "the person's place in the team").await;
+    for gone in [&ana, &phone] {
+        assert_eq!(cloud.get(in_shop, gone).await.0, 401);
+    }
+    assert_eq!(cloud.get(in_shop, &bia).await.0, 200);
+    assert_eq!(cloud.get(in_bank, &bank_of_ana).await.0, 200);
+    assert_eq!(revoke(&cloud, SECRET, &out).await, none);
+
+    // With another role, the panel gives another ticket, and it opens.
+    let again = cloud.somebody(shop, &["see"]).await;
+    let two = revoke(&cloud, SECRET, &json!({ "user_id": "usr_1" })).await;
+    assert_eq!(two.1["ended"], 2);
+    for (path, gone) in [(in_shop, &again), (in_bank, &bank_of_ana)] {
+        assert_eq!(cloud.get(path, gone).await.0, 401);
+    }
+    cloud.done().await;
+}
+
+/// The panel takes somebody out while the ticket it traded opens the project.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ticket_on_its_way_opens_nothing_for_who_is_out() {
+    let cloud = Cloud::on(None).await;
+    let [shop, _] = &cloud.apps;
+    let ticket = cloud.ticket(shop, EVERYTHING, |gives| gives["slow"] = json!(true));
+    let enter = cloud.enter("p_shop", &ticket);
+    let out = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        revoke(&cloud, SECRET, &json!({ "user_id": "usr_1" })).await
+    };
+    let ((status, said, _), out) = tokio::join!(enter, out);
+    assert_eq!(out, (200, json!({ "ended": 0 })));
+    assert_eq!(
+        (status, &said["error"]),
+        (StatusCode::UNAUTHORIZED, &json!("invalid_ticket"))
+    );
+    cloud.somebody(shop, EVERYTHING).await;
+    cloud.done().await;
+}
+
+/// BLOK-569: one person opens many, and only their own oldest ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_fills_the_studio_for_the_others() {
+    const RUNS: &str = "/v1/runs";
+    let cloud = Cloud::on(None).await;
+    let [shop, bank] = &cloud.apps;
+    let ticket = cloud.ticket(bank, EVERYTHING, |gives| {
+        gives["who"]["id"] = json!("usr_2");
+    });
+    let (_, _, other) = cloud.enter("p_bank", &ticket).await;
+    let mut mine = Vec::new();
+    for _ in 0..21 {
+        mine.push(cloud.somebody(shop, &["see"]).await);
+        // The oldest is the one that ends first.
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let shop_runs = format!("/p_shop/__blok/api{RUNS}");
+    assert_eq!(cloud.get(&shop_runs, &mine[0]).await.0, 401);
+    assert_eq!(cloud.get(&shop_runs, &mine[1]).await.0, 200);
+    assert_eq!(cloud.get(&shop_runs, &mine[20]).await.0, 200);
+    let bank_runs = format!("/p_bank/__blok/api{RUNS}");
+    assert_eq!(cloud.get(&bank_runs, &other).await.0, 200);
+    cloud.done().await;
+}
+
+/// BLOK-571: an app that sends the Studio to a neighbour. What the neighbour hears, in `heard`.
+async fn sends_elsewhere(heard: &Arc<Mutex<u32>>) -> String {
+    let door = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", door.local_addr().unwrap());
+    let to = format!("{base}/inside");
+    let asked = Arc::clone(heard);
+    let ready = move || {
+        *asked.lock().unwrap() += 1;
+        async move { axum::response::Redirect::temporary(&to) }
+    };
+    let inside = Arc::clone(heard);
+    let inside = move || async move { *inside.lock().unwrap() += 1000 };
+    let router = Router::new()
+        .route("/ready", axum::routing::get(ready))
+        .route("/inside", axum::routing::get(inside));
+    tokio::spawn(async move { axum::serve(door, router).await });
+    base
+}
+
+/// BLOK-570, BLOK-571, BLOK-572: what a project's owner can do to what everybody uses.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_does_not_reach_past_itself() {
+    for cloud in Cloud::each().await {
+        let [shop, bank] = &cloud.apps;
+        let run = shop.run("x").await;
+        let heard = Arc::new(Mutex::new(0));
+        let trap = sends_elsewhere(&heard).await;
+        let ticket = cloud.ticket(shop, EVERYTHING, |gives| {
+            gives["project"]["url"] = json!(trap);
+        });
+        let (_, _, cookie) = cloud.enter("p_shop", &ticket).await;
+        let cancel = format!("/p_shop/__blok/api/runs/{run}/cancel");
+        let why = json!({ "reason": "a test" });
+        cloud.ask(Method::POST, &cancel, &cookie, &why).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(*heard.lock().unwrap(), 1, "it followed the app elsewhere");
+
+        shop.one("ALTER TABLE blok_runs RENAME TO a_table_of_mine")
+            .await;
+        let (status, said) = cloud.get("/p_shop/__blok/api/v1/runs", &cookie).await;
+        assert_eq!(
+            (status, &said["error"]),
+            (502, &json!("database_unavailable"))
+        );
+        assert!(!said.to_string().contains("blok_runs"), "{said}");
+
+        // 17 MB, written by the database itself.
+        let big = if shop.scratch.is_some() {
+            "repeat('x', 17000000)"
+        } else {
+            "hex(zeroblob(8500000))"
+        };
+        shop.one(&format!("UPDATE blok_release_parts SET body = {big}"))
+            .await;
+        // Another key, so it is opened again.
+        let ticket = cloud.ticket(shop, EVERYTHING, |gives| gives["journal_keys"] = json!([]));
+        let (status, said, _) = cloud.enter("p_shop", &ticket).await;
+        assert_eq!(
+            (status, &said["error"]),
+            (StatusCode::CONFLICT, &json!("release_too_large"))
+        );
+        cloud.somebody(bank, EVERYTHING).await;
+        cloud.done().await;
+    }
+}
+
+/// The most memory the Studio ever took, in MB.
+fn peak(cloud: &Cloud) -> u64 {
+    let status = format!("/proc/{}/status", cloud.studio.child.id());
+    let status = std::fs::read_to_string(status).unwrap();
+    let line = status.lines().find(|line| line.starts_with("VmHWM:"));
+    let kb = line.and_then(|line| line.split_whitespace().nth(1));
+    kb.unwrap().parse::<u64>().unwrap() / 1024
+}
+
+/// A release of 6 MB of numbers opens without what is too large.
+async fn a_dense_release_opens(cloud: &Cloud, shop: &App, numbers: &str) {
+    let sql = format!(
+        "UPDATE blok_release_parts SET body = {numbers} WHERE hash = (SELECT MIN(hash) FROM blok_release_parts)"
+    );
+    shop.one(&sql).await;
+    let ticket = cloud.ticket(shop, EVERYTHING, |gives| gives["journal_keys"] = json!([]));
+    let status = cloud.enter("p_shop", &ticket).await.0;
+    assert_eq!(status, 204, "{}", cloud.log());
+}
+
+/// BLOK-598: a value nobody could show is dropped as it arrives, and answers that take much more
+/// memory than their text end early. Only Postgres is somebody else's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_giant_row_costs_the_studio_little() {
+    const RUNS: &str = "/p_shop/__blok/api/v1/runs";
+    let Ok(postgres) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let cloud = Cloud::on(Some(&postgres)).await;
+    let [shop, bank] = &cloud.apps;
+    let run = shop.run("x").await;
+    let numbers = |n: u32| format!("'{{\"x\":[0' || repeat(',0', {n}) || ']}}'");
+    let set = async |sql: String| {
+        shop.one(&sql).await;
+    };
+    let cookie = cloud.somebody(shop, EVERYTHING).await;
+    assert_eq!(cloud.get(RUNS, &cookie).await.0, 200);
+    let before = peak(&cloud);
+
+    // A step of 100 MB, and an error of 100 MB in the list of runs.
+    let text = "repeat('a', 100000000)";
+    set(format!(
+        "UPDATE blok_run_steps SET output_json = '\"' || {text} || '\"' WHERE run_id = '{run}'"
+    ))
+    .await;
+    let path = format!("{RUNS}/{run}");
+    let (status, shown) = cloud.get(&path, &cookie).await;
+    assert_eq!(status, 200, "{shown}");
+    let step = &shown["steps"][0]["output"];
+    assert_eq!(*step, json!({ "kept": false, "why": "too_large" }));
+    set(format!(
+        "UPDATE blok_runs SET error_text = {text} WHERE run_id = '{run}'"
+    ))
+    .await;
+    let (status, shown) = cloud.get(RUNS, &cookie).await;
+    assert!(
+        status == 200 && shown.to_string().contains(&run),
+        "{status}"
+    );
+
+    // A span as large is left out, and the rest of the run is there.
+    set(format!(
+        "UPDATE blok_trace_spans SET span_json = '{{\"id\":\"' || {text} || '\"}}' WHERE run_id = '{run}'"
+    ))
+    .await;
+    for path in [path.as_str(), RUNS] {
+        let (status, shown) = cloud.get(path, &cookie).await;
+        assert_eq!(status, 200, "{path}: {shown}");
+    }
+
+    // Two under the limit of one value are shown, at the most a page of it costs.
+    let some = |from: u32, to: u32| {
+        format!(
+            "INSERT INTO blok_run_steps (run_id, step_key, output_json, generation, at_ms)
+             SELECT run_id, 'more_' || n, {}, 1, 0
+             FROM blok_runs, generate_series({from}, {to}) n WHERE run_id = '{run}'",
+            numbers(450_000)
+        )
+    };
+    set(some(1, 2)).await;
+    assert_eq!(cloud.get(&path, &cookie).await.0, 200);
+    // 40 steps under the limit of one value, small to send and large to read.
+    set(some(3, 40)).await;
+    let (status, shown) = cloud.get(&path, &cookie).await;
+    assert_eq!((status, &shown["error"]), (422, &json!("answer_too_large")));
+    assert_eq!(
+        cloud.get(RUNS, &cookie).await.0,
+        200,
+        "the connection is good again"
+    );
+
+    a_dense_release_opens(&cloud, shop, &numbers(3_000_000)).await;
+    let took = peak(&cloud) - before;
+    assert!(took < 200, "it took {took} MB more");
+    eprintln!("it took {took} MB more");
+    cloud.somebody(bank, EVERYTHING).await;
+    cloud.done().await;
+}
+
+/// BLOK-599: the projects open together take no more than there is, and one in use stays open.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_that_does_not_fit_waits_for_its_turn() {
+    let mut cloud = Cloud::on(None).await;
+    // Three eighths of it are for the projects, and one takes 5 MB and what its release is.
+    cloud.studio = studio_with(&cloud.panel, SECRET, &cloud.dir, "26").await;
+    let [shop, bank] = &cloud.apps;
+    let shop_runs = "/p_shop/__blok/api/v1/runs";
+    let ana = cloud.somebody(shop, EVERYTHING).await;
+    cloud.somebody(shop, EVERYTHING).await;
+    let ticket = || {
+        cloud.ticket(bank, EVERYTHING, |gives| {
+            gives["who"]["id"] = json!("usr_2");
+        })
+    };
+    let (status, said, _) = cloud.enter("p_bank", &ticket()).await;
+    assert_eq!(
+        (status.as_u16(), &said["error"]),
+        (503, &json!("studio_full"))
+    );
+    assert_eq!(cloud.get(shop_runs, &ana).await.0, 200);
+    revoke(&cloud, SECRET, &json!({ "user_id": "usr_1" })).await;
+    assert_eq!(cloud.enter("p_bank", &ticket()).await.0, 204);
+    cloud.done().await;
+}
+
+/// BLOK-599: many projects with the heaviest run Studio shows, read all at once, stay under the 1 GB
+/// the container of the service has.
+#[tokio::test(flavor = "multi_thread")]
+async fn heavy_projects_together_fit_in_the_memory() {
+    const PROJECTS: usize = 6;
+    let Ok(postgres) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let cloud = Cloud::on(Some(&postgres)).await;
+    let [shop, _] = &cloud.apps;
+    let run = shop.run("x").await;
+    let numbers = |n: u32| format!("'{{\"x\":[0' || repeat(',0', {n}) || ']}}'");
+    // As much as one answer may bring, and a bit less than that.
+    shop.one(&format!(
+        "INSERT INTO blok_run_steps (run_id, step_key, output_json, generation, at_ms)
+         SELECT run_id, 'more_' || n, {}, 1, 0
+         FROM blok_runs, generate_series(1, 2) n WHERE run_id = '{run}'",
+        numbers(450_000)
+    ))
+    .await;
+    // Projects of the same database, each of somebody else.
+    let enter = async |n: usize| {
+        let ticket = cloud.ticket(shop, EVERYTHING, |gives| {
+            gives["project"]["id"] = json!(format!("p_{n}"));
+            gives["who"]["id"] = json!(format!("usr_{n}"));
+        });
+        let (status, said, cookie) = cloud.enter(&format!("p_{n}"), &ticket).await;
+        (status.as_u16(), said, cookie)
+    };
+    let open = futures::future::join_all((0..PROJECTS).map(&enter)).await;
+    let ask = async |n: usize| {
+        let path = format!("/p_{}/__blok/api/v1/runs/{run}", n % PROJECTS);
+        cloud.get(&path, &open[n % PROJECTS].2).await.0
+    };
+    assert!(open.iter().all(|one| one.0 == 204), "{open:?}");
+    let answers = futures::future::join_all((0..PROJECTS * 6).map(&ask)).await;
+    assert!(answers.contains(&200), "{answers:?}");
+    assert!(
+        answers.iter().all(|s| [200, 503].contains(s)),
+        "{answers:?}"
+    );
+    let most = peak(&cloud);
+    eprintln!("{PROJECTS} heavy projects read with {most} MB");
+    assert!(most < 900, "it took {most} MB: {answers:?}");
+    cloud.done().await;
+}
+
+/// BLOK-598: the limits are for what nobody has; a project of 1,000 workflows opens.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_very_large_project_opens() {
+    let postgres = std::env::var("BLOK_TEST_POSTGRES_URL").ok();
+    let cloud = Cloud::on(postgres.as_deref()).await;
+    let [shop, _] = &cloud.apps;
+    let step = |n: usize| {
+        json!({ "name": format!("step_{n}"), "node": "counter/incr@1",
+            "inputs": { "key": format!("{}:${{request.body.order}}", "k".repeat(220)) } })
+    };
+    let steps: Vec<Value> = (0..20).map(step).collect();
+    let definition = json!({ "name": "big-@", "version": "1.0.0", "description": "Large.",
+        "trigger": { "http": { "method": "POST", "path": "/big-@" } }, "steps": steps });
+    let body = json!({ "definition": definition });
+    let many = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)";
+    shop.one(&format!(
+        "{many} INSERT INTO blok_release_parts (hash, body)
+         SELECT 'big' || i, replace('{body}', '@', CAST(i AS TEXT)) FROM n"
+    ))
+    .await;
+    shop.one(&format!(
+        "{many} INSERT INTO blok_release_items (kind, id, number, change, hash, about)
+         SELECT w.kind, replace(w.id, 'pay-p_shop', 'big-' || i), w.number, 'added', 'big' || i, w.about
+         FROM n, blok_release_items w WHERE w.kind = 'workflow'"
+    ))
+    .await;
+    let size = "SELECT CAST(SUM(LENGTH(body)) AS BIGINT) AS n FROM blok_release_parts";
+    assert!(shop.one(size).await > 5_000_000);
+    let cookie = cloud.somebody(shop, EVERYTHING).await;
+    let (status, shown) = cloud.get("/p_shop/__blok/api/v1/workflows", &cookie).await;
+    let text = shown.to_string();
+    assert!(
+        status == 200 && text.contains("big-1000") && text.contains("big-1@"),
+        "{status} {}\n{}",
+        text.chars().take(600).collect::<String>(),
+        cloud.log()
+    );
+    eprintln!("1,000 workflows shown with {} MB", peak(&cloud));
+    cloud.done().await;
+}
+
+/// Reading code nested deeply enough ends the process, with everybody's projects (BLOK-621).
+async fn code_is_not_read(cloud: &Cloud, check: &str, cookie: &str) {
+    let (open, close) = ("(".repeat(200_000), ")".repeat(200_000));
+    for file in ["workflows/v1/a/a.rs", "workflows/v1/a/a.ts"] {
+        let ask = json!({ "file": file, "text": format!("fn a() {{ {open}1{close} }}") });
+        let (status, said) = cloud.ask(Method::POST, check, cookie, &ask).await;
+        let why = said["problems"][0]["message"].as_str().unwrap_or_default();
+        assert_eq!(status, 200, "{said}");
+        assert!(why.contains("is not a JSON workflow"), "{why}");
+    }
+}
+
+/// BLOK-612: what the repository of a project holds costs the others little, however much it is and
+/// however it is written.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repository_costs_the_studio_little() {
+    const PROJECTS: usize = 10;
+    let mut cloud = Cloud::on(None).await;
+    cloud.studio = studio_with(&cloud.panel, SECRET, &cloud.dir, "1024").await;
+    let [shop, _] = &cloud.apps;
+    let file = "workflows/v1/pay-p_shop/pay-p_shop.json";
+    let dense_file = "workflows/v1/dense/dense.json";
+    let read = |file: &str| std::fs::read_to_string(shop.dir.join(file)).unwrap();
+    let pay = read(file);
+    // 46 MB of handlers, 11 MB of tests, and a workflow of 1.8 MB that takes a hundred times that.
+    let line = "export const word = 'a line of code that somebody wrote';\n".repeat(32_000);
+    let long = "a".repeat(1_800_000);
+    let test = |n: usize| json!({ "cases": [], "why": format!("{n}{long}") }).to_string();
+    let dense = format!("{{\"steps\":[{}{{}}]}}", "{\"a\":0},".repeat(170_000));
+    let mut files = vec![
+        ("blok.json".to_owned(), read("blok.json")),
+        (file.to_owned(), pay.clone()),
+        (dense_file.to_owned(), dense.clone()),
+    ];
+    files.extend((0..25).map(|n| (format!("nodes/v1/n{n}/n{n}.mjs"), format!("//{n}\n{line}"))));
+    files.extend((0..6).map(|n| (format!("workflows/v1/t{n}/t{n}.test.json"), test(n))));
+    let files: Vec<(&str, &str)> = files.iter().map(|(f, t)| (&**f, &**t)).collect();
+    let github = GitHub::with(&files).await;
+
+    // Projects of somebody else each, with a copy of its own.
+    let enter = async |n: usize| {
+        let ticket = cloud.ticket(shop, &["see", "seeValues", "edit"], |gives| {
+            gives["project"]["id"] = json!(format!("p_{n}"));
+            gives["who"]["id"] = json!(format!("usr_{n}"));
+            gives["git"] = json!({ "repository": "ana/shop", "branch": "main",
+                "publish": "merge", "api": github.base, "token": TOKEN });
+        });
+        let (status, said, cookie) = cloud.enter(&format!("p_{n}"), &ticket).await;
+        assert_eq!(status, 204, "{said}");
+        cookie
+    };
+    let open = futures::future::join_all((0..PROJECTS).map(&enter)).await;
+    let api = |n: usize| format!("/p_{n}/__blok/api/v1");
+    let before = peak(&cloud);
+    for (n, cookie) in open.iter().enumerate() {
+        let (status, said) = cloud.get(&format!("{}/files/{file}", api(n)), cookie).await;
+        assert_eq!(status, 200, "{said}");
+    }
+    let took = peak(&cloud) - before;
+    eprintln!("{PROJECTS} repositories read with {took} MB more");
+    assert!(took < 80, "it took {took} MB");
+
+    // What somebody writes is as dense as they like.
+    let ana = &open[0];
+    let check = format!("{}/check", api(0));
+    let ask = json!({ "file": dense_file, "text": dense });
+    let (status, said) = cloud.ask(Method::POST, &check, ana, &ask).await;
+    assert_eq!((status, &said["ok"]), (200, &json!(false)), "{said}");
+    let path = format!("{}/files/workflows/v1/more/more.json", api(0));
+    let (status, said) = cloud
+        .ask(Method::PUT, &path, ana, &json!({ "text": dense }))
+        .await;
+    let too_large = json!("file_too_large");
+    assert_eq!((status, &said["error"]), (422, &too_large), "{said}");
+    let took = peak(&cloud) - before;
+    eprintln!("dense texts refused with {took} MB more");
+    assert!(took < 80, "it took {took} MB");
+    code_is_not_read(&cloud, &check, ana).await;
     cloud.done().await;
 }

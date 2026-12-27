@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
+import { useAbout } from "@/api/hooks";
 import { type LogFilter, type Series, observe, rangeOf } from "@/api/observe";
 import { type Bar, Button, Columns, Empty, Search, Skeleton } from "@/ds";
 import { count } from "@/lib/format";
@@ -34,10 +35,12 @@ export function LogsPage({ search }: { search: LogSearch }) {
 	const minutes = search.last ?? 60;
 	const [limit, setLimit] = useState(PAGE);
 	const filter: LogFilter = { q: search.q, level: search.bad ? "error" : undefined };
-	const every = search.live ? 2_000 : 15_000;
+	// A panel reads them from where many apps keep theirs.
+	const inPanel = !!useAbout().data?.ticketsFrom;
+	const every = search.live ? (inPanel ? 5_000 : 2_000) : 15_000;
 	const lines = useQuery(observe.logs(filter, minutes * 60, limit, every));
 	const span = spanOf(minutes, 45);
-	const counts = useQuery(observe.logCount({ ...filter, by: "level" }, span, false, search.live ? 5_000 : 15_000));
+	const counts = useQuery(observe.logCount({ ...filter, by: "level" }, span, false, search.live && !inPanel ? 5_000 : 15_000));
 	const { start, end } = rangeOf(span);
 	const bars = barsOf(counts.data ?? [], start, end, span.step);
 	const wider = RANGES.find((one) => Number(one.value) > minutes);

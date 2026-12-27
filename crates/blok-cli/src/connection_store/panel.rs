@@ -106,7 +106,7 @@ async fn stored(db: &DbStore, name: &str) -> Result<Option<Value>, BlokError> {
     })))
 }
 
-fn read_row(row: &Map<String, Value>) -> Value {
+pub(super) fn read_row(row: &Map<String, Value>) -> Value {
     json!({
         "atMs": int(row, "at_ms"),
         "version": int(row, "version"),

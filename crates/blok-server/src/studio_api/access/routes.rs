@@ -1,7 +1,7 @@
 //! What each route of the Studio's API asks of a caller. A route that is not here is refused to
 //! everybody: `every_route_says_who_may_call_it` fails until it gets its line.
 
-use blok_engine::studio_access::Permission::{self, Edit, Operate, See, SeeValues};
+use blok_engine::studio_access::Permission::{self, Edit, Operate, See, SeeTables, SeeValues};
 
 /// What a route asks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -12,7 +12,7 @@ pub(crate) enum Need {
     All(&'static [Permission]),
     /// To see; who may not see the data gets the answer without it.
     SeeWithoutData,
-    /// To manage keys and read the record: a key with every permission.
+    /// To manage keys and read the record: a key with the permissions of a keeper.
     Keys,
 }
 
@@ -50,6 +50,8 @@ impl Rule {
 
 const SEE: Need = Need::All(&[See]);
 const DATA: Need = Need::All(&[See, SeeValues]);
+/// The rows of the app's tables. Their routes record what was looked for by themselves.
+const TABLES: Need = Need::All(&[See, SeeTables]);
 const OPERATE: Need = Need::All(&[See, Operate]);
 const EDIT: Need = Need::All(&[See, Edit]);
 /// Runs the code somebody writes: it reads data and changes the app.
@@ -151,6 +153,10 @@ pub(crate) const RULES: &[Rule] = &[
         OPERATE,
     )
     .in_app(Again::Never),
+    get("/__blok/api/v1/tables", SEE),
+    get("/__blok/api/v1/tables/:table", SEE),
+    ask("/__blok/api/v1/tables/:table/rows", TABLES),
+    ask("/__blok/api/v1/tables/:table/row", TABLES),
     get("/__blok/api/v1/tests", SEE),
     act("POST", "/__blok/api/v1/tests", RUN_CODE),
     act("POST", "/__blok/api/v1/tests/cases", RUN_CODE),
@@ -180,6 +186,10 @@ pub(crate) const RULES: &[Rule] = &[
     get("/__blok/api/v1/settings", SEE),
     get("/__blok/api/v1/catalog", SEE),
     get("/__blok/api/v1/languages", SEE),
+    get("/__blok/api/v1/publish", SEE),
+    act("POST", "/__blok/api/v1/publish", EDIT),
+    act("DELETE", "/__blok/api/v1/publish", EDIT),
+    get("/__blok/api/v1/publish/files/*file", SEE),
     // The routes before v1.
     get("/__blok/health", SEE),
     get("/__blok/workflows", SEE),
@@ -303,6 +313,8 @@ mod tests {
         let mut routes = BTreeSet::new();
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/studio_api");
         read(&src, &mut routes);
+        // What a process answers about itself through the database is on no port.
+        routes.retain(|(_, path)| path != "/__blok/api/metrics/part");
         let rules: BTreeSet<_> = RULES
             .iter()
             .map(|rule| (rule.method.to_owned(), rule.path.to_owned()))
@@ -348,6 +360,9 @@ mod tests {
             ("POST", "/__blok/api/v1/session"),
             ("DELETE", "/__blok/api/v1/session"),
             ("POST", "/__blok/api/v1/check"),
+            // They record themselves, with the columns somebody looked by.
+            ("POST", "/__blok/api/v1/tables/:table/rows"),
+            ("POST", "/__blok/api/v1/tables/:table/row"),
             // The caller's own read marks, which change nothing for anybody else.
             ("POST", "/__blok/api/v1/notices/read"),
         ];

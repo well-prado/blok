@@ -73,7 +73,7 @@ export function BlocksPage({ search }: { search: BlocksSearch }) {
 					<span style={{ flex: 1 }} />
 					<Search value={words} onChange={(q) => change({ ...search, q: q || undefined })} placeholder="Buscar bloco" />
 					{search.of && <BringPack key={search.of} name={search.of} onDone={() => change({})} />}
-					{at === "app" && can.edit && (
+					{at === "app" && can.build && (
 						<Button variant="primary" icon="plus" onClick={() => go({ to: "/blocks/new" })}>
 							Novo bloco
 						</Button>
@@ -104,7 +104,7 @@ function Found({ at, nodes, search }: { at: Shelf; nodes: NodeRow[]; search: Blo
 	if (!found.length) {
 		return (
 			<div className="page-mid">
-				{words ? <Empty shape="bbb" title={`Nada com “${words}”`} action={at !== "catalog" ? <InCatalog words={words} /> : can.edit && <WriteIt />} /> : <Empty shape="bbb" title="Nenhum bloco seu ainda" />}
+				{words ? <Empty shape="bbb" title={`Nada com “${words}”`} action={at !== "catalog" ? <InCatalog words={words} /> : can.build && <WriteIt />} /> : <Empty shape="bbb" title="Nenhum bloco seu ainda" />}
 			</div>
 		);
 	}

@@ -233,7 +233,8 @@ workflows that call it are checked on the nodes, queries and templates of the ap
 ## Writing a workflow
 
 Only `blokctl dev` writes, and only for who has its key: each start makes a new one in `.blok/studio.secret.json`, sent in the header
-`x-blok-studio-key`. An app under `serve` answers `read_only`, since a workflow reaches it through Git.
+`x-blok-studio-key`. An app under `serve` answers `read_only`, since a workflow reaches it through Git. `blokctl studio serve` writes in the
+project's repository instead, when it knows it: see [Publishing](#publishing-what-was-saved).
 
 | Route | What it does |
 |---|---|
@@ -318,6 +319,25 @@ what to know first in `said`, and each file.
 | `blok` | The release `running`, the one the `project` is on, and the `newest`, when it is known and newer. |
 | `database`, `workers`, `journalSealed` | `sqlite`, `postgres` or `memory`; whether queues, crons and retries run here; whether the journal is sealed. |
 | `alwaysHidden` | The names hidden from logs and Studio, before the ones in `redact`. |
+
+## Publishing what was saved
+
+Where Studio is a process of its own and [knows the project's repository](studio.md#editing-a-published-app), the routes above write a commit on the
+branch `blok-studio/<branch>` (the answer says which in `commit`). `can.publish` is then true, and `can.build` and `can.try` are false: only workflows
+are edited there.
+
+| Route | What it does |
+|---|---|
+| `GET /publish` | What waits: `head` (null when nothing does), `files`, `commits`, `problems`, the repository's `tests`, the open `pull`, `conflict`, and the `ways` it may be published. |
+| `GET /publish/files/<file>` | One file `before` and `after`, and its `diff`. |
+| `POST /publish` | `{ "head", "how"?: "pull_request" or "merge", "message"?, "anyway"? }`. Without `how`, as the project says. |
+| `DELETE /publish?head=<head>` | Goes back to what is deployed, with one more commit, and closes the pull request. |
+
+- **`head` is what you looked at.** If somebody saved since, the answer is `409 head_changed` and nothing was published.
+- **`409 not_ready`** refuses a merge while a workflow has an error or the tests failed or still run; `"anyway": true` goes on. A pull request is never
+  refused for that.
+- `409 branch_protected` and `only_pull_requests` ask for a pull request, `publish_conflict` says that the deployed branch changed in the same place,
+  and `502 git_away` or `git_refused` that GitHub did not answer or did not take the token.
 
 ## The versions of a workflow
 
@@ -458,6 +478,31 @@ A connection says:
 - **Where it is written.** With `"connections": { "store": "db" }`, in the app's database, as a new version. Under `blokctl dev` without it, in
   `.blok/connections.secret.json`, and the next step uses it with no restart. What the environment sets (`BLOK_CONN_*`) is changed there (`conflict`).
 - Under `dev`, what changes something needs the key of [writing a workflow](#writing-a-workflow).
+
+## The app's tables
+
+`GET /__blok/api/v1/tables` lists the tables of the app's database, without BLOK's own: `name`, the `block` whose migration made it (or `null`),
+`rows`, and the workflows that write (`writes`) and read it (`reads`), found in the SQL of its queries and handlers. `rows.sure` says how good the
+count is: `exact`, `guess` (the database's own, for a big table) or `atLeast` (counting stopped at 10,000). `GET /tables/:table` adds the
+`columns`: `type`, `kind`, `nullable`, `key`, `pointsTo` and `hidden`.
+
+The rows need the permission [`seeTables`](studio.md#on-a-server):
+
+```bash
+curl -s "$api/v1/tables/orders/rows" -H "authorization: Bearer $KEY" -H 'content-type: application/json' \
+  -d '{"filters": [{"column": "state", "op": "is", "value": "paid"}], "order": {"column": "total", "down": true}}'
+curl -s "$api/v1/tables/orders/row" -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d '{"key": {"id": "42"}}'
+```
+
+- **It is a POST so that no value goes in an address**, which proxies and logs keep. Nothing is written.
+- **A page** is 50 rows, the newest key first; `from` skips that many. `cells` follow `columns` as texts, `null` when empty, and `more` says whether
+  there is another page. `names` has what each foreign key points to is called, `cut` the columns whose value goes on.
+- **`op`** is `is`, `isNot`, `contains`, `over`, `under`, `empty` or `filled`, up to 8 filters. A JSON or binary column takes only the last two.
+- **One row** comes with its values whole and `links`: the rows of other tables it points to and that point to it.
+- **What is hidden is not there.** A secret column is not in `columns`, and a filter or an order by it answers 400.
+- **Refusals:** 409 `no_tables` where Studio has no hand on the app's database (`studio serve --tickets`), 504 `table_too_slow` after 2 seconds, 400 `table_bad_value` for a value the column cannot hold, 403 `forbidden` with what it `needs`.
+
+Each of the two is in the record, as `/tables/orders/rows?by=state`: the columns looked by and never the values.
 
 ## Finding anything
 

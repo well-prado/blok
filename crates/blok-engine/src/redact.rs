@@ -24,6 +24,10 @@ use crate::telling::NodeLine;
 /// shows runs and holds none (`blokctl studio serve --tickets`).
 pub const SEALED_VALUE: &str = "[SEALED]";
 
+/// What a value over 1 MB reads as in a process that shows the databases of many (BLOK-598); the
+/// driver writes it (`crates/vendor/sqlx-postgres/src/connection/answer.rs`).
+pub const TOO_LARGE_VALUE: &str = "[TOO LARGE]";
+
 /// Value persisted in place of a redacted credential.
 pub const REDACTED: &str = "[REDACTED]";
 

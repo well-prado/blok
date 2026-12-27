@@ -19,7 +19,11 @@ async function person(input, row, ctx) {
   if (input.token) return find((r) => r.token_hash === sha256(input.token)) ?? fail("invalid_link", "This link is not valid.");
   if (input.address && !BUTTONS.includes(input.via)) fail("invalid_input", "address goes with via: slack, telegram or whatsapp.");
   const pressed = known(input.via, input.address);
-  const found = find((r) => (input.address ? known(input.via, r[input.via]) === pressed : r.approver_id === input.subject));
+  const at = (address) => find((r) => known(input.via, r[input.via]) === address);
+  // Asked in a channel or a group: whoever is there answers for it. A person's own chat on Telegram
+  // has the person's id, and a group's is negative.
+  const place = input.via === "telegram" && !input.place?.startsWith("-") ? null : input.place;
+  const found = input.address ? at(pressed) ?? (place ? at(place) : null) : find((r) => r.approver_id === input.subject);
   if (found && Number(found.round) <= Number(row.round)) return found;
   const who = input.subject ?? input.address;
   await ctx.sql([event(ctx, row.id, "denied", { who, via: input.via ?? "app" })]);
@@ -97,7 +101,7 @@ export default async function execute(input, ctx) {
           params: [row.id, given.status, new Date(ctx.now).toISOString(), who.approver_id, who.name, via,
             input.comment?.trim() || null, given.answer === null ? null : JSON.stringify(given.answer), who.round],
           expect: { rows: 1 } },
-        event(ctx, row.id, given.status, { who: who.approver_id, via, detail: input.comment?.trim() || null }),
+        event(ctx, row.id, given.status, { who: who.approver_id, via, detail: input.comment?.trim() || (input.place && input.place !== input.address && who[via] === input.place ? `pressed by ${input.address}` : null) }),
       ]);
     } catch (err) {
       if (err.code !== "sql_expect_failed") throw err;

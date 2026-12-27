@@ -51,6 +51,10 @@ GET    /__blok/api/v1/dead-letters                               see
 GET    /__blok/api/v1/streams                                    see
 GET    /__blok/api/v1/streams/:stream/records                    see seeValues
 POST   /__blok/api/v1/streams/:stream/groups/:group/move         see operate
+GET    /__blok/api/v1/tables                                    see
+GET    /__blok/api/v1/tables/:table                             see
+POST   /__blok/api/v1/tables/:table/rows                        see seeTables
+POST   /__blok/api/v1/tables/:table/row                         see seeTables
 GET    /__blok/api/v1/tests                                      see
 POST   /__blok/api/v1/tests                                      see seeValues edit
 POST   /__blok/api/v1/tests/cases                                see seeValues edit
@@ -79,6 +83,10 @@ GET    /__blok/api/v1/source/*file                               see
 GET    /__blok/api/v1/settings                                   see
 GET    /__blok/api/v1/catalog                                    see
 GET    /__blok/api/v1/languages                                  see
+GET    /__blok/api/v1/publish                                    see
+POST   /__blok/api/v1/publish                                    see edit
+DELETE /__blok/api/v1/publish                                    see edit
+GET    /__blok/api/v1/publish/files/*file                        see
 GET    /__blok/health                                            see
 GET    /__blok/workflows                                         see
 GET    /__blok/workflows/:name                                   see

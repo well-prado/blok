@@ -34,6 +34,7 @@ pub mod project;
 mod schema_notes;
 pub mod sealed;
 mod site_content;
+mod studio_git;
 mod workflow_types;
 
 use std::path::{Path, PathBuf};
@@ -72,7 +73,7 @@ use crate::commands::runtime::{
     cmd_doctor, cmd_init, cmd_runtime_add, cmd_runtime_list, cmd_runtime_remove,
 };
 use crate::commands::scaffold::{cmd_new_node, cmd_new_workflow};
-use crate::commands::studio::cmd_studio;
+use crate::commands::studio::{StudioStart, cmd_studio};
 use crate::commands::upgrade::{UpgradeOptions, cmd_upgrade};
 use crate::commands::workflow::{
     cmd_add_block_with, cmd_blocks_list, cmd_check, cmd_connection_add, cmd_connection_list,
@@ -404,12 +405,8 @@ pub enum Command {
     Studio {
         #[command(subcommand)]
         action: Option<StudioAction>,
-        /// The port to start on (default: the first free one from 3000).
-        #[arg(long)]
-        port: Option<u16>,
-        /// Only print the link.
-        #[arg(long)]
-        no_open: bool,
+        #[command(flatten)]
+        start: StudioStart,
     },
     /// Start the production / serverless Blok 3 HTTP server (HS256 JWT auth, `PORT` env, `SIGTERM` graceful drain).
     Serve {
@@ -765,8 +762,9 @@ pub enum StudioKeyAction {
         /// Who uses it: what the record of actions says.
         #[arg(long)]
         name: String,
-        /// What it may do: `see`, `seeValues` (the data of the runs), `operate`, `edit`. Only a key
-        /// with all four manages keys in Studio.
+        /// What it may do: `see`, `seeValues` (the data of the runs), `operate`, `edit`, and
+        /// `seeTables` (the rows of the app's tables), which no key has unless you name it. Only a
+        /// key with the first four manages keys in Studio.
         #[arg(
             long,
             value_delimiter = ',',
@@ -1036,10 +1034,11 @@ pub enum CloudAction {
         argv: Vec<String>,
     },
     /// The project's own domains, like `vercel domains`: `add` prints the DNS records to create
-    /// (a CNAME and a TXT), the panel checks them every few minutes and issues the HTTPS certificate
-    /// by itself. Any plan takes one, and a visit to it wakes an app that sleeps; for an apex
-    /// (example.com) add its `www` name and redirect the apex to it at the DNS provider. Needs
-    /// `blokctl cloud login`.
+    /// (a CNAME, or an A record for some root domains, and a TXT), the panel checks them every few
+    /// minutes and issues the HTTPS certificate by itself. Any plan takes one, and a visit to it
+    /// wakes an app that sleeps. A root domain (`example.com`) opens the app when its DNS is at
+    /// Cloudflare; anywhere else it sends visitors to its `www`, which is added with it (`ls` shows
+    /// the records of both). Needs `blokctl cloud login`.
     Domains {
         #[command(subcommand)]
         action: Option<DomainsAction>,
@@ -1188,7 +1187,7 @@ pub enum HostsAction {
 pub enum DomainsAction {
     /// List the project's domains, with the records of those not live yet (the default).
     Ls,
-    /// Add a domain (`app.example.com`, or an apex such as `example.com`) and print its DNS records.
+    /// Add a domain (`app.example.com`, or a root domain such as `example.com`) and print its DNS records.
     Add { host: String },
     /// Check the domain's DNS records now (the panel also checks them every few minutes).
     Verify {
@@ -2209,7 +2208,7 @@ async fn dispatch_server(
             action: Some(action),
             ..
         } => dispatch_studio(dir, action).await,
-        Command::Studio { port, no_open, .. } => cmd_studio(dir, port, !no_open, probe).await,
+        Command::Studio { start, .. } => cmd_studio(dir, start, probe).await,
         Command::Serve {
             host,
             port,

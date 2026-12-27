@@ -25,6 +25,8 @@ const WORDS: Record<string, string> = {
 	"POST /runs/:id/signals/:name": "Respondeu",
 	"POST /keys/:key/signals/:name": "Respondeu",
 	"POST /keys/:key/cancel": "Parou",
+	"POST /tables/:table/rows": "Leu a tabela",
+	"POST /tables/:table/row": "Abriu uma linha",
 	"POST /try": "Testou um bloco",
 	"PUT /connections/:name": "Guardou a conexão",
 	"DELETE /connections/:name": "Apagou a conexão",
@@ -48,6 +50,8 @@ const WORDS: Record<string, string> = {
 	"PUT /plans/:id/files/*file": "Escolheu a versão",
 	"POST /plans/:id/apply": "Mudou o projeto",
 	"POST /plans/:id/undo": "Desfez a mudança",
+	"POST /publish": "Publicou",
+	"DELETE /publish": "Descartou o que esperava",
 	"POST /alerts/silences": "Silenciou um alerta",
 	"DELETE /alerts/silences/:id": "Tirou o silêncio",
 };
@@ -70,21 +74,26 @@ export function actOf({ action, target }: Pick<Act, "action" | "target">): { tex
 	if (typed) return { text: typed, about: target };
 	const [method = "", route = ""] = action.split(" ", 2);
 	const names = route.replace(PREFIX, "").split("/");
-	const said = target.replace(PREFIX, "").split("/");
+	const [address = "", asked] = target.replace(PREFIX, "").split("?", 2);
+	const said = address.split("/");
 	const about: string[] = [];
 	for (const [index, name] of names.entries()) {
 		if (name.startsWith("*")) about.push(plain(said.slice(index).join("/")));
 		else if (name.startsWith(":") && !NOBODY_KNOWS.includes(names[index - 1] ?? "")) about.push(plain(said[index] ?? ""));
 	}
+	// The columns somebody looked by; what they looked for is not recorded.
+	const by = new URLSearchParams(asked).get("by");
+	if (by) about.push(`por ${by.replaceAll(",", ", ")}`);
 	const text = WORDS[`${method} ${names.join("/")}`];
 	const run = names[1] === "runs" && names[2] === ":id" ? plain(said[2] ?? "") : undefined;
 	return text ? { text, about: about.join(" · "), run } : { text: action.replace(/ \/__blok(?:\/api)?/, " "), about: "", run };
 }
 
-export type Permission = "see" | "seeValues" | "operate" | "edit";
+export type Permission = "see" | "seeValues" | "seeTables" | "operate" | "edit";
 export const PERMISSIONS: { value: Permission; text: string }[] = [
 	{ value: "see", text: "Ver" },
 	{ value: "seeValues", text: "Ver os dados" },
+	{ value: "seeTables", text: "Ver as linhas das tabelas" },
 	{ value: "operate", text: "Operar" },
 	{ value: "edit", text: "Editar" },
 ];

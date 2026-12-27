@@ -45,7 +45,8 @@ export function WorkflowPage({ id, search }: { id: string; search: WorkflowSearc
 	const detail = useQuery(queries.workflow(id));
 	const recent = useQuery(queries.runs({ workflow: id, limit: STRIP }, 10_000));
 	const runs = recent.data?.runs ?? NO_RUNS;
-	useLiveWorkflow(id);
+	// One nobody saved yet has no news to follow.
+	useLiveWorkflow(detail.data ? id : undefined);
 	const watching = search.view === "runs";
 	const runId = watching ? (search.run ?? runs[0]?.id) : runs.find((run) => !isOpen(run.status))?.id;
 	const run = useQuery({ ...queries.run(runId ?? ""), enabled: !!runId, placeholderData: undefined });
@@ -68,7 +69,7 @@ export function WorkflowPage({ id, search }: { id: string; search: WorkflowSearc
 			items={[
 				{ value: "canvas", text: phone ? "Blocos" : can.edit ? "Editar" : "Canvas" },
 				{ value: "runs", text: "Execuções" },
-				...(can.edit ? [{ value: "tests", text: "Testes" }] : []),
+				...(can.test ? [{ value: "tests", text: "Testes" }] : []),
 			]}
 			value={search.view ?? "canvas"}
 			onChange={(view) => change({ view: view === "runs" || view === "tests" ? view : undefined, run: undefined, block: undefined, case: undefined })}
@@ -86,7 +87,7 @@ export function WorkflowPage({ id, search }: { id: string; search: WorkflowSearc
 	// A run of a workflow that is not there any more still knows the version it ran.
 	const gone = detail.isError && watching && run.data?.workflow ? run.data.workflow : null;
 	if ((detail.isPending && !missing) || (watching && recent.isPending)) return <Page label={name}>{header}</Page>;
-	if (search.view === "tests" && can.edit) {
+	if (search.view === "tests" && can.test) {
 		const http = detail.data?.definition.trigger?.http as { auth?: { mode?: string } } | undefined;
 		return (
 			<Page label={name}>
@@ -283,6 +284,8 @@ function RunName({ run: detail, now, old }: { run: RunDetail; now: number; old: 
 	const waits = detail.steps.find((step) => step.state === "waiting");
 	const look = LOOK[run.status];
 	const words = run.status === "waiting" && waits?.event ? `Esperando ${waits.event}` : run.status === "retrying" ? "Tentando de novo" : WORD[run.status];
+	// No block says it when the run ended before any of them: a field the request did not bring.
+	const why = look === "fail" && !detail.steps.some((step) => step.state === "failed") ? (run.message ?? run.error) : undefined;
 	const time = run.durationMs ?? Math.max(0, now - run.startedAtMs);
 	return (
 		<>
@@ -295,6 +298,11 @@ function RunName({ run: detail, now, old }: { run: RunDetail; now: number; old: 
 			<span className="m" style={{ fontSize: 14, color: "var(--t3)", whiteSpace: "nowrap" }} title={moment(run.startedAtMs)}>
 				{duration(time)}
 			</span>
+			{why && (
+				<span className="tl-why cut" title={why}>
+					{why}
+				</span>
+			)}
 			{old && (
 				<span className="tl-old">
 					<Mark color="amber" size={7} />

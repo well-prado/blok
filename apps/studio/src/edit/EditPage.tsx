@@ -2,6 +2,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError } from "@/api/client";
+import { useCan } from "@/api/hooks";
 import type { RunDetail } from "@/api/types";
 import { Canvas, type CanvasHandle, type Insets, type Sign, type Tools } from "@/canvas/Canvas";
 import { entriesOf, infoOf } from "@/canvas/entries";
@@ -12,6 +13,7 @@ import type { Opened } from "@/canvas/sizes";
 import { Button, Divider, Keys, MenuItem, type Place as At, Popover, Toast, cx } from "@/ds";
 import { title } from "@/lib/format";
 import { split } from "@/lib/names";
+import { PublishButton } from "@/publish/PublishButton";
 import { useFilm } from "@/runs/useFilm";
 import { Header, Page, Trouble } from "@/shell/Page";
 import { useSay } from "@/shell/Toasts";
@@ -20,7 +22,7 @@ import type { WorkflowSearch } from "@/workflow/WorkflowPage";
 import { PICKER, Picker } from "./Picker";
 import { StartChoice } from "./StartChoice";
 import { type Problem, type Tried, edits, tryDraft } from "./api";
-import { type Changed, type Place, type Written, beside, change as edit, copyAfter, entryAt, entryOf, get, insert, insertCopy, kindOf, move, remove, unwrap, wrap, write } from "./change";
+import { type Changed, type Place, type Written, beside, change as edit, copyAfter, entryAt, entryOf, get, insert, insertCopy, kindOf, move, nameAfter, remove, unwrap, wrap, write } from "./change";
 import { useData } from "./data";
 import { BlockedDialog, ConfirmDialog, ConflictDialog, SaveDialog } from "./dialogs";
 import { BlockForm, FORM_WIDTH, formHeight, rowsOf } from "./forms";
@@ -56,12 +58,15 @@ export function EditPage({ id, file, last, tabs, search, change }: EditPageProps
 	const [picking, setPicking] = useState<Picking | null>(null);
 	const [menu, setMenu] = useState<{ id: string; at: At } | null>(null);
 	const [dialog, setDialog] = useState<"save" | "blocked" | null>(null);
+	const can = useCan();
 	const [running, setRunning] = useState(!!search.try);
 	const [hovered, setHovered] = useState<string | null>(null);
 	const [zoom, setZoom] = useState(100);
 	const [seen, setSeen] = useState<number | null>(null);
 	const handle = useRef<CanvasHandle | null>(null);
 	const [tried, setTried] = useState<{ run: Tried; of: string } | null>(null);
+	/** The body typed in "Rodar com": the blocks read it, and the next try sends it again. */
+	const [typed, setTyped] = useState<{ body: unknown } | null>(null);
 	const [asking, setAsking] = useState<{ effects: { step: string; node: string; effects: string[] }[]; again: () => void } | null>(null);
 
 	// The empty place of a block still being chosen is on the canvas, not in the workflow.
@@ -100,7 +105,8 @@ export function EditPage({ id, file, last, tabs, search, change }: EditPageProps
 		},
 		[change],
 	);
-	const groups = useData(definition, search.block ?? null, run);
+	const groups = useData(definition, search.block ?? null, run, typed);
+	const rules = useQuery(edits.rules()).data?.length ?? 0;
 	const opened = search.block ? graph?.blocks.get(search.block) : undefined;
 	const node = useQuery({ ...edits.node(opened?.node ?? ""), enabled: !!opened?.node && !opened.node.startsWith("workflows/") }).data;
 
@@ -131,7 +137,10 @@ export function EditPage({ id, file, last, tabs, search, change }: EditPageProps
 				setAsking({ effects, again: () => trying.mutate({ ...what, confirm: effects.map((one) => one.step) }) });
 				return;
 			}
-			if (error.code === "draft_has_problems") return setSeen(0);
+			if (error.code === "draft_has_problems") {
+				setRunning(false);
+				return setSeen(0);
+			}
 			if (error.code === "no_request") return setRunning(true);
 			say({ text: error.message, color: "red" });
 		},
@@ -147,7 +156,7 @@ export function EditPage({ id, file, last, tabs, search, change }: EditPageProps
 	}, [ready, arrived, change, tryNow]);
 	const tryUntil = (block: Block | undefined) => {
 		if (!block?.path) return setRunning(true);
-		trying.mutate({ until: block.path, ...(last ? { run: last.run.id } : {}) });
+		trying.mutate({ until: block.path, ...(typed ? { request: typed } : last ? { run: last.run.id } : {}) });
 	};
 
 	const { problems } = work;
@@ -257,9 +266,15 @@ export function EditPage({ id, file, last, tabs, search, change }: EditPageProps
 			middle={tabs}
 			right={
 				definition && (
-					<Button variant={work.dirty ? "primary" : "secondary"} disabled={!work.dirty} onClick={askSave}>
-						{work.dirty ? "Salvar" : "Salvo"}
-					</Button>
+					<>
+						{work.dirty ? (
+							<Button variant="primary" onClick={askSave}>
+								Salvar
+							</Button>
+						) : (
+							<PublishButton otherwise={<Button disabled variant="secondary">Salvo</Button>} />
+						)}
+					</>
 				)
 			}
 		/>
@@ -307,12 +322,12 @@ export function EditPage({ id, file, last, tabs, search, change }: EditPageProps
 					return put({ definition: write(definition, picking.undoOf, ["undo"], [made]), at: picking.undoOf });
 				}
 				const old = entryAt(definition, picking.swap);
-				const kept = entry.node && old.node ? { ...old, node: entry.node, inputs: { ...(entry.inputs as Written), ...sameFields(old.inputs, entry.inputs) } } : entry;
+				const kept = entry.node && old.node ? { ...old, name: nameAfter(definition, old, entry), node: entry.node, inputs: { ...(entry.inputs as Written), ...sameFields(old.inputs, entry.inputs) } } : entry;
 				put({ definition: edit(definition, (one) => Object.assign(clear(entryAt(one, picking.swap)), kept)), at: picking.swap });
 			};
 			return { facts: [], form: { ...PICKER, body: <Picker definition={definition} own={id} only={picking && "undoOf" in picking ? "step" : undefined} onChoose={choose} onClose={() => setPicking(null)} /> } };
 		}
-		const rows = rowsOf(definition, block.id, node?.contract.input);
+		const rows = rowsOf(definition, block.id, node?.contract.input, rules);
 		return {
 			facts: [],
 			form: {
@@ -378,8 +393,19 @@ export function EditPage({ id, file, last, tabs, search, change }: EditPageProps
 			{code && <CodePanel workflow={infoOf(id, definition)} definition={definition} draft={work.text()} blocks={blocks} lit={graph.blocks.get(hovered ?? openId ?? "")} onPick={open} onHover={setHovered} />}
 			{header}
 			<div className="foot foot-mid" style={{ gap: 12 }}>
-				{running && <TryPanel workflow={id} last={last} onClose={() => setRunning(false)} onRun={(what) => trying.mutate(what)} />}
-				{!running && !picking && definition.steps.length > 0 && work.checked && problems.length > 0 && (
+				{running && can.try && (
+					<TryPanel
+						workflow={id}
+						last={last}
+						typed={typed}
+						onClose={() => setRunning(false)}
+						onRun={(what) => {
+							setTyped(what.request ? { body: what.request.body } : null);
+							trying.mutate(what);
+						}}
+					/>
+				)}
+				{!(running && can.try) && !picking && definition.steps.length > 0 && work.checked && problems.length > 0 && (
 					<Toast
 						color={errors.length ? "red" : "amber"}
 						action={
@@ -399,9 +425,11 @@ export function EditPage({ id, file, last, tabs, search, change }: EditPageProps
 					</Toast>
 				)}
 				<div className="pan dock" role="toolbar" aria-label="Canvas">
-					<Button variant="primary" icon="play" disabled={trying.isPending || !definition.steps.length} onClick={() => setRunning(!running)}>
-						{trying.isPending ? "Rodando" : "Rodar"}
-					</Button>
+					{can.try && (
+						<Button variant="primary" icon="play" disabled={trying.isPending || !definition.steps.length} onClick={() => setRunning(!running)}>
+							{trying.isPending ? "Rodando" : "Rodar"}
+						</Button>
+					)}
 					<Button icon="plus" onClick={addAtEnd}>
 						Bloco
 					</Button>
@@ -428,7 +456,7 @@ export function EditPage({ id, file, last, tabs, search, change }: EditPageProps
 							Abrir
 						</MenuItem>
 					)}
-					{chosen.path && chosen.kind === "step" && (
+					{can.try && chosen.path && chosen.kind === "step" && (
 						<MenuItem icon="play" onClick={from(() => tryUntil(chosen))}>
 							Rodar até aqui
 						</MenuItem>

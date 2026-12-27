@@ -174,7 +174,7 @@ async fn pool_reuses_one_worker_sequentially_and_scales_on_parallel_burst() {
     let path = script(
         "burst",
         "pid.py",
-        "import os, time\ndef execute(inp, ctx):\n    time.sleep(inp.get('sleep', 0))\n    return {'pid': os.getpid()}\n",
+        "import os, time\ndef execute(inp, ctx):\n    if inp.get('meet'):\n        os.makedirs(inp['meet'], exist_ok=True)\n        open(os.path.join(inp['meet'], str(os.getpid())), 'w').close()\n        end = time.time() + 20\n        while len(os.listdir(inp['meet'])) < 2 and time.time() < end:\n            time.sleep(0.01)\n    return {'pid': os.getpid()}\n",
     );
     let worker =
         PersistentLocalWorker::with_pool_size(Arc::new(LocalWorkerKind::Python3.launch()), 2);
@@ -191,11 +191,14 @@ async fn pool_reuses_one_worker_sequentially_and_scales_on_parallel_burst() {
         .unwrap();
     assert_eq!(a["pid"], b["pid"]);
 
-    // Two blocking calls at once fan out across both processes.
-    let sleep = json!({ "sleep": 0.15 });
+    // Two calls at once fan out across both processes: each waits for the other to start, however
+    // slow the machine is (BLOK-550).
+    let meet = path.with_file_name("meet");
+    let _ = std::fs::remove_dir_all(&meet);
+    let both = json!({ "meet": meet });
     let (r1, r2) = tokio::join!(
-        worker.execute("test/pool@1", &path, &sleep, &ctx),
-        worker.execute("test/pool@1", &path, &sleep, &ctx),
+        worker.execute("test/pool@1", &path, &both, &ctx),
+        worker.execute("test/pool@1", &path, &both, &ctx),
     );
     assert_ne!(r1.unwrap()["pid"], r2.unwrap()["pid"]);
 }

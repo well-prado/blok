@@ -2,7 +2,7 @@
 //! is written and what checked it, which connections are set, and the nodes the project could add.
 //! `blokctl` knows these from the project's folder; an app without it answers with less.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use blok_domain::{BlokError, NodeContract, Workflow};
@@ -13,8 +13,9 @@ use crate::studio_api::WorkflowSource;
 
 /// Read at each request, so a test run or a connection added a moment ago shows.
 pub trait Shelf: Send + Sync {
-    /// The names and providers of the connections that are set, never a value of theirs.
-    fn connected(&self) -> BTreeSet<String>;
+    /// The names and providers of the connections that are set, never a value of theirs; `None`
+    /// where only the app knows.
+    fn connected(&self) -> Option<BTreeSet<String>>;
 
     /// The nodes the project could add.
     fn offers(&self) -> Offers;
@@ -25,6 +26,23 @@ pub trait Shelf: Send + Sync {
     /// The blocks, connectors and recipes there are, and which the project has.
     fn packs(&self) -> Value {
         Value::Null
+    }
+
+    /// Every table the project's migrations make, and the block whose migration it is.
+    fn tables_made(&self) -> BTreeMap<String, Option<String>> {
+        BTreeMap::new()
+    }
+
+    /// The SQL of a named query (`queries/<name>.sql`).
+    fn query(&self, name: &str) -> Option<String> {
+        let _ = name;
+        None
+    }
+
+    /// The code of the handlers of these nodes, by node: of those the project has.
+    fn code_of(&self, nodes: &BTreeSet<&str>) -> BTreeMap<String, String> {
+        let _ = nodes;
+        BTreeMap::new()
     }
 
     /// A BLOK release newer than this one, where the project can be upgraded; `None` too while
