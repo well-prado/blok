@@ -19,7 +19,7 @@ use blok_engine::{
     RunCancel, RunCursor, RunEvent, RunEventKind, RunFailure, RunJournal, RunLease, RunPage,
     RunRecord, RunRow, RunSearch, RunState, RunStatus, RunValues, Signal, SignalTarget,
     StudioMetadataStore, TraceQuery, TraceRun, TraceSpan, TraceStore, UndoEntry, kept_because,
-    path_of, run_backoff_ms, run_error, run_key_busy,
+    path_of, run_backoff_ms, run_error, run_key_busy, stops,
 };
 use serde_json::Value;
 
@@ -408,11 +408,19 @@ impl RunJournal for MemoryStore {
             return Ok(reached);
         }
         reached.extend(st.cancel_started(run.run_id, cancel));
+        let working = reached
+            .iter()
+            .filter(|run| run.status == RunStatus::Running);
+        working.for_each(|run| stops().raise(&run.run_id));
         Ok(reached)
     }
 
     async fn cancel_children(&self, run_id: &str, cancel: &RunCancel) -> Result<(), BlokError> {
-        self.write()?.cancel_started(run_id.to_owned(), cancel);
+        let reached = self.write()?.cancel_started(run_id.to_owned(), cancel);
+        let working = reached
+            .iter()
+            .filter(|run| run.status == RunStatus::Running);
+        working.for_each(|run| stops().raise(&run.run_id));
         Ok(())
     }
 

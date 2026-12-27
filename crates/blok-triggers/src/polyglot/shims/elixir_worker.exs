@@ -15,6 +15,12 @@ defmodule Blok do
   and returns one result each (ADR 0020). It raises `Blok.Error` with the host's code.
   """
   def sql(ctx, query, params \\ []), do: ctx["sql"].(query, params)
+
+  @doc """
+  Whether the run was asked to stop, or nobody waits for the answer (BLOK-463): a handler that works
+  long asks between two parts of its work, and may end early.
+  """
+  def stopped?(ctx), do: is_function(ctx["stopped"], 0) and ctx["stopped"].()
 end
 
 defmodule Blok.Log do
@@ -104,6 +110,8 @@ defmodule Blok.Worker do
     proto = Process.group_leader()
     :persistent_term.put(:blok_proto, proto)
     :ets.new(:blok_waiting, [:named_table, :public, :set])
+    # Each request that runs, and whether it need not go on (BLOK-463).
+    :ets.new(:blok_running, [:named_table, :public, :set])
     # User output (IO.puts) goes to stderr; the protocol keeps the original stdio device.
     # Request processes inherit this group leader.
     Process.group_leader(self(), Process.whereis(:standard_error))
@@ -148,6 +156,7 @@ defmodule Blok.Worker do
   defp dispatch(line) do
     case JSON.decode(line) do
       {:ok, %{"module" => _} = req} -> start(req)
+      {:ok, %{"stop" => _, "id" => id}} -> :ets.update_element(:blok_running, id, {2, true})
       {:ok, %{} = reply} -> route(Map.get(reply, "id", 0), line)
       _ -> frame(nil, %{"ok" => false, "code" => "node_runtime_error", "message" => "invalid request"})
     end
@@ -171,7 +180,13 @@ defmodule Blok.Worker do
 
     try do
       mod = load(req["module"])
-      spawn(fn -> frame(id, handle(id, mod, req)) end)
+      :ets.insert(:blok_running, {id, false})
+
+      spawn(fn ->
+        payload = handle(id, mod, req)
+        :ets.delete(:blok_running, id)
+        frame(id, payload)
+      end)
     rescue
       e -> frame(id, failure(e))
     end
@@ -188,6 +203,7 @@ defmodule Blok.Worker do
       (req["ctx"] || %{})
       |> Map.put("sql", fn query, params -> sql(id, query, params) end)
       |> Map.put("tell", fn line -> tell(id, line) end)
+      |> Map.put("stopped", fn -> :ets.lookup(:blok_running, id) == [{id, true}] end)
 
     out = mod.execute(req["input"] || %{}, ctx)
     %{"ok" => true, "output" => if(is_nil(out), do: %{}, else: out)}

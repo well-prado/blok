@@ -176,10 +176,13 @@ fn feed(next: Result<u64, u64>) -> Arc<Feed> {
     })
 }
 
+fn calls(node: &Feed) -> u32 {
+    node.calls.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// BLOK-472: nobody calls a source that polls before the time it named, not even another process,
 /// and the app's next wake is that time.
 async fn is_called_when_it_said(db: Arc<SqlStore>) {
-    let calls = |node: &Feed| node.calls.load(std::sync::atomic::Ordering::SeqCst);
     let far = 4_000_000_000_000;
     let node = feed(Ok(far));
     let handler = || Arc::clone(&node) as Arc<dyn NodeHandler>;
@@ -205,19 +208,32 @@ async fn is_called_when_it_said(db: Arc<SqlStore>) {
     assert_eq!(calls(&node), 1, "a new process called it early");
     two.release().await.unwrap();
 
-    // Another feed to watch is looked at once.
+    another_feed_is_looked_at_at_once(&db, &node).await;
+    a_failure_waits_as_asked(&db, far).await;
+}
+
+async fn another_feed_is_looked_at_at_once(db: &Arc<SqlStore>, node: &Arc<Feed>) {
     let mut other = source();
     other.inputs = json!({ "url": "https://example.com/feed" });
-    let gateway = Arc::clone(&db) as Arc<dyn SqlGateway>;
+    let gateway = Arc::clone(db) as Arc<dyn SqlGateway>;
     let stream = ("inbox".into(), 1, other);
-    let three = SourceWorker::new(engine(handler()), gateway, stream, vec![], "three");
+    let three = SourceWorker::new(
+        engine(Arc::clone(node) as Arc<dyn NodeHandler>),
+        gateway,
+        stream,
+        vec![],
+        "three",
+    );
     three.poll().await.unwrap();
-    assert_eq!(calls(&node), 2);
+    assert_eq!(calls(node), 2);
     three.release().await.unwrap();
+}
 
-    // One that fails is tried again after what the service asked, and the app may sleep until then.
+/// BLOK-472: one that fails is tried again after what the service asked, and the app may sleep until
+/// then.
+async fn a_failure_waits_as_asked(db: &Arc<SqlStore>, far: u64) {
     let down = feed(Err(7_200_000));
-    let four = worker(Arc::clone(&down) as Arc<dyn NodeHandler>, &db, "four");
+    let four = worker(Arc::clone(&down) as Arc<dyn NodeHandler>, db, "four");
     let polled = four.poll().await.unwrap();
     assert!(matches!(
         polled,

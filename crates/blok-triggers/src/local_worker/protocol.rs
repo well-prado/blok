@@ -442,6 +442,14 @@ pub(super) async fn answer_call(frame: &WorkerResponse, ctx: &NodeContext, id: u
     if frame.call.as_deref() == Some("kv") {
         return answer_kv(frame, ctx, id).await;
     }
+    if frame.call.as_deref() == Some("stopped") {
+        let stopped = ctx.stop.as_ref().is_some_and(blok_engine::StopFlag::is_up);
+        return CallReply::Kv {
+            id,
+            ok: true,
+            value: Value::from(stopped),
+        };
+    }
     if frame.call.as_deref() == Some("deliver") {
         return answer_deliver(frame, ctx, id).await;
     }

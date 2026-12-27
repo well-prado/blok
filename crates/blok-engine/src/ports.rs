@@ -279,6 +279,45 @@ impl RunRecord {
     pub const fn holds_business_key(&self) -> bool {
         self.run_key.is_some() && (self.parent_run_id.is_some() || self.retry_of.is_some())
     }
+
+    /// A run the host starts by itself, `by` a trigger, with this `request.body`: any worker may
+    /// claim it from `now`. Its tags are read from its input when it first runs.
+    pub(crate) fn from_host(
+        run_id: String,
+        workflow: &str,
+        by: &str,
+        body: &Value,
+        now: u64,
+    ) -> Self {
+        Self {
+            run_id,
+            workflow_id: workflow.to_owned(),
+            plan_hash: None,
+            status: RunStatus::Running,
+            input: serde_json::json!({ "body": body }),
+            auth: None,
+            output: None,
+            error: None,
+            wakeup_step_key: None,
+            wakeup_at_ms: None,
+            run_key: None,
+            parent_run_id: None,
+            retry_of: None,
+            abandoned: None,
+            cancel: None,
+            waited_ms: 0,
+            created_at_ms: now,
+            updated_at_ms: now,
+            facts: RunFacts {
+                started_by: Some(by.to_owned()),
+                ..RunFacts::default()
+            },
+            lease: RunLease {
+                next_at_ms: Some(now),
+                ..RunLease::default()
+            },
+        }
+    }
 }
 
 /// The run another one runs again, and who asked (BLOK-417).

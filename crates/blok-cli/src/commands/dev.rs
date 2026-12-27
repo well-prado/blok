@@ -632,6 +632,7 @@ pub async fn cmd_serve(
     app.alerting = parts.alerting();
     let crons = served_crons(opts, &app.loaded.borrow().workflows);
     let _rest = rest_task(&parts, opts, &app.loaded, crons.clone()).await?;
+    let _releases = release_task(project_dir, opts, &app)?;
     app.router = super::workers_notice::mount(app.router, opts.enable_workers);
     app.router = super::frozen::mount(app.router, &parts.stores.sql, &trace, crons);
     let draining = drain_on_signal(readiness);
@@ -682,6 +683,19 @@ fn retention_task(
     }
     eprintln!("blok: {}", retention::describe(ages));
     parts.stores.sql.spawn_retention(ages)
+}
+
+/// Starts what runs once for each published version.
+fn release_task(
+    project_dir: &Path,
+    opts: &ServeOptions,
+    app: &ServeApp,
+) -> Result<Option<super::releases::ReleaseTask>, BlokError> {
+    if !opts.enable_workers || !background_starts() {
+        return Ok(None);
+    }
+    let Loaded { engine, workflows } = app.loaded.borrow().clone();
+    super::releases::spawn(project_dir, &engine, &app.marks, &workflows)
 }
 
 /// Leaves a Postgres nobody uses alone, until work comes or falls due.
@@ -835,7 +849,9 @@ pub fn spawn_background_workers(
             tasks.push(spawn_cron(cron, &clock, period, shutdown.clone()));
         }
     } else {
-        eprintln!("blok: BLOK_CRONS=off, so this process fires no cron and no channel trigger");
+        eprintln!(
+            "blok: BLOK_CRONS=off, so this process fires no cron, no channel trigger and no release trigger"
+        );
     }
     tasks.push(spawn_run_claimer(engine, max_runs, period, shutdown));
     tokio::spawn(async move {
@@ -891,6 +907,7 @@ fn idle_workers_line(workflows: &[(String, Workflow)]) -> String {
                     || t.stream.is_some()
                     || t.channel.is_some()
                     || t.runs.is_some()
+                    || t.release.is_some()
             })
         })
         .map(|(id, _)| id.as_str())

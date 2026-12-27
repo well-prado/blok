@@ -226,6 +226,11 @@ fn trigger() -> Value {
                 }),
                 &[],
             ),
+            "release": closed(
+                "Runs once for each version of the app that is published, under serve --workers (ADR 0082): on one replica, as a durable run, while the app already answers. A version is what the project's files say, so publishing the same files again, a restart and a rollback run nothing. It reads ${request.body}: { version, previous (null the first time) }.",
+                json!({}),
+                &[],
+            ),
             "mcp": mcp_trigger()
         }),
         &[],

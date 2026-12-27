@@ -32,6 +32,7 @@ mod problem;
 pub mod property;
 pub mod property_balance;
 pub mod property_gen;
+mod release_trigger;
 pub mod response;
 pub mod run_tags;
 mod run_timeout;
@@ -112,6 +113,7 @@ pub use property::{
 };
 pub use property_balance::{Balance, balance};
 pub use property_gen::{Rng, generate, shrink};
+pub use release_trigger::ReleaseTrigger;
 pub use response::{Cookie, HttpResponse, PageProps, SameSite};
 pub use run_timeout::{RunLimits, RunLimitsMs, RunTimeout};
 pub use runs_trigger::{FailureKind, RunsTrigger};

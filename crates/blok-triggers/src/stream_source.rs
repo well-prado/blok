@@ -242,7 +242,13 @@ impl SourceWorker {
 fn hash_of(source: &StreamSource) -> String {
     let text = json!([source.node, source.inputs, source.connect]).to_string();
     let digest = Sha256::digest(text.as_bytes());
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    digest
+        .iter()
+        .fold(String::with_capacity(64), |mut hex, byte| {
+            use std::fmt::Write as _;
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        })
 }
 
 /// Where a listening node's messages go: the stream, once there is room.

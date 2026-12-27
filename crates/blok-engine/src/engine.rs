@@ -2,6 +2,7 @@
 
 mod cancel;
 mod failures;
+mod releases;
 mod rerun;
 mod timeout;
 
@@ -24,6 +25,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::Semaphore;
 
 pub use failures::{FAILURE_GAP_MS, FailedStep};
+pub use releases::RELEASES;
 pub use rerun::{CODE_INPUT_NOT_KEPT, Rerun, RerunAsk, RerunPlan};
 
 use crate::ai_usage::{AiUsage, AiUsageLayer};
@@ -1744,6 +1746,8 @@ impl Engine {
             return work.await;
         };
         let _held = self.holding.hold(fence);
+        let flag = options.cancel_seen.as_ref();
+        let _told = flag.map(|flag| crate::stops().hold(&fence.run_id, flag));
         tokio::select! {
             out = work => out,
             lost = self.watchdog(journal, fence, options) => Err(self.still_running(options, lost)),
@@ -1901,7 +1905,8 @@ impl Engine {
         let mut undos = Vec::new();
         let ran = self
             .run_entries(&wf.id, &wf.workflow.steps, &mut scope, &mut undos, options)
-            .await;
+            .await
+            .and_then(|()| cancel::asked(options));
         // A sub-workflow hands its undos to its caller, which decides (ADR 0035); a suspension
         // or a lost lease replays it, undos included.
         match (ran, &options.sub_undos) {
@@ -2627,7 +2632,7 @@ impl Engine {
         undos: &mut Vec<UndoRecord>,
         options: &CallOptions,
     ) -> Result<(), BlokError> {
-        let err = out_of_step_retries(step, options, err);
+        let err = cancel::or_stopped(options, out_of_step_retries(step, options, err));
         let run_ends = err.stops_run() || err.cancels_run() || err.times_run_out();
         if run_ends || self.will_retry(options, &err).await? {
             return Err(err);
