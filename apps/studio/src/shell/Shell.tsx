@@ -10,7 +10,7 @@ import { Dock } from "./Dock";
 import { Drawer, usePhone } from "./phone";
 import { Sidebar } from "./Sidebar";
 import { SignIn } from "./SignIn";
-import { Ticket, useNextTicket } from "./Ticket";
+import { Ticket, useNextTicket } from "./TicketGate";
 import { Toasts } from "./Toasts";
 
 export function Shell() {
