@@ -1,5 +1,5 @@
 import type { Definition } from "@/api/types";
-import { Icon, type IconName } from "@/ds";
+import { Button, Icon, type IconName } from "@/ds";
 import { split } from "@/lib/names";
 
 interface Start {
@@ -21,7 +21,7 @@ const STARTS: Start[] = [
 	{ icon: "flow", title: "Outro workflow", trigger: () => ({}), more: { input: { type: "object", properties: {} } } },
 ];
 
-export function StartChoice({ name, onChoose }: { name: string; onChoose: (trigger: Definition["trigger"], more?: Partial<Definition>) => void }) {
+export function StartChoice({ name, onChoose, onAsk }: { name: string; onChoose: (trigger: Definition["trigger"], more?: Partial<Definition>) => void; onAsk?: () => void }) {
 	return (
 		<div className="page-mid start-choice">
 			<h2>O que faz começar?</h2>
@@ -38,6 +38,11 @@ export function StartChoice({ name, onChoose }: { name: string; onChoose: (trigg
 					</button>
 				))}
 			</div>
+			{onAsk && (
+				<Button variant="secondary" icon="pen" onClick={onAsk}>
+					Pedir em palavras
+				</Button>
+			)}
 		</div>
 	);
 }

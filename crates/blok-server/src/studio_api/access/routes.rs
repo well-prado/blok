@@ -120,6 +120,11 @@ pub(crate) const RULES: &[Rule] = &[
     get("/__blok/api/v1/ai/usage", SEE),
     get("/__blok/api/v1/schedules", Need::SeeWithoutData),
     ask("/__blok/api/v1/check", SEE),
+    get("/__blok/api/v1/ai/key", SEE),
+    act("PUT", "/__blok/api/v1/ai/key", EDIT),
+    act("DELETE", "/__blok/api/v1/ai/key", EDIT),
+    // It writes nothing here, but spends in the person's account.
+    act("POST", "/__blok/api/v1/ask", EDIT),
     act("POST", "/__blok/api/v1/try", RUN_CODE),
     get("/__blok/api/v1/connections", SEE),
     get("/__blok/api/v1/connections/:name", SEE),

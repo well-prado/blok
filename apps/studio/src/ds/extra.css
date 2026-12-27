@@ -74,6 +74,11 @@ button.field:hover { background: var(--mb); }
 .wires { position: absolute; left: 0; top: 0; overflow: visible; fill: none; stroke-linecap: round; pointer-events: none; }
 .head { position: absolute; width: 18px; height: 18px; margin: -9px 0 0 -9px; transform: rotate(45deg); border-radius: 5px; pointer-events: none; }
 .dock { display: inline-flex; align-items: center; gap: 4px; padding: 6px; border-radius: 15px; white-space: nowrap; }
+.ask { box-sizing: border-box; width: min(720px, 100%); padding: 8px 8px 8px 18px; border-radius: 16px; display: flex; align-items: center; gap: 10px; }
+.ask input { flex: 1; min-width: 0; height: 40px; font-size: 15px; background: none; outline: none; }
+.ask-pen { display: flex; color: var(--gtxt); }
+.ask-wait { color: var(--t3); font-size: 14px; }
+.ask-said { max-width: 520px; white-space: normal; }
 .dock-sep { width: 1px; height: 20px; background: var(--line); margin: 0 4px; }
 
 /* The timeline. */
@@ -372,11 +377,15 @@ details.plan-note { display: block; }
 @media (hover: none) { .spot > span { opacity: 1; transform: none; background: var(--card2); color: var(--t2); } }
 .carried { position: absolute; z-index: 8; display: flex; align-items: center; gap: 8px; padding: 0 14px; height: 40px; margin: -20px 0 0 12px; border-radius: 11px; font-size: 14px; white-space: nowrap; pointer-events: none; rotate: -2deg; }
 .sign { position: absolute; left: 0; right: -40px; top: calc(100% + 8px); font-size: 13px; line-height: 18px; display: flex; align-items: center; gap: 7px; }
+/* Under what starts it, its address comes first. */
+.sign-low { top: calc(100% + 44px); }
 .sign::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 2px; transform: rotate(45deg); background: currentColor; }
 .sign-red .sign { color: var(--rtxt); } .sign-amber .sign { color: var(--atxt); }
 .sign-red .bk:not(.kd, .choice) { box-shadow: inset 0 1px 0 var(--hi), 0 0 0 2px var(--red); }
 .sign-amber .bk:not(.kd, .choice) { box-shadow: inset 0 1px 0 var(--hi), 0 0 0 2px var(--amber); }
 .sign-data .bk:not(.kd, .choice) { box-shadow: inset 0 1px 0 var(--hi), 0 0 0 2px var(--data); }
+.sign-ghost .bk:not(.kd, .choice) { background: transparent; box-shadow: none; outline: 1.5px dashed var(--port); outline-offset: -1px; }
+.sign-ghost .tray { box-shadow: none; outline: 1.5px dashed var(--port); outline-offset: -1px; }
 .sign-red .tray, .sign-amber .tray, .sign-data .tray { box-shadow: inset 0 0 0 2px currentColor; }
 .sign-red .tray { color: var(--red); } .sign-amber .tray { color: var(--amber); } .sign-data .tray { color: var(--data); }
 .tray .bk { color: var(--t1); }

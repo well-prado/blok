@@ -301,6 +301,8 @@ pub(crate) struct ServerParts {
     settings: Arc<super::studio_settings::Settings>,
     /// What Studio brings into the project, where it may edit (BLOK-446).
     plans: Option<Arc<super::studio_plans::Plans>>,
+    /// Who writes a workflow asked for in words, where Studio may edit (BLOK-451).
+    assistant: Option<Arc<crate::assistant::OwnModel>>,
     /// The edge `serve` runs in front of the app (`blok.json` `"edge"`), for Studio's panel.
     edge: Option<Arc<super::edge::Edge>>,
     /// BLOK evaluates `alerts/rules.json` over the metrics the app keeps (CLOUD-16).
@@ -376,10 +378,13 @@ impl ServerParts {
         };
         let settings = super::studio_settings::Settings::new(project_dir, database, edits);
         let plans = edits.then(|| Arc::new(super::studio_plans::Plans::new(project_dir)));
+        let assistant = edits.then(|| crate::assistant::OwnModel::new(project_dir));
+        let assistant = assistant.transpose()?.map(Arc::new);
         Ok(Self {
             app_name: project.name.clone(),
             settings: Arc::new(settings),
             plans,
+            assistant,
             shelf: Arc::new(shelf),
             files,
             tests,
@@ -513,6 +518,9 @@ impl ServerParts {
         }
         if let Some(plans) = &self.plans {
             builder = builder.plans(Arc::clone(plans) as _);
+        }
+        if let Some(assistant) = &self.assistant {
+            builder = builder.assistant(Arc::clone(assistant) as _);
         }
         builder = builder.settings(Arc::clone(&self.settings) as _);
         configure_web_options(builder, &self.project_dir)

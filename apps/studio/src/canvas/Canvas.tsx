@@ -36,7 +36,8 @@ export interface CanvasHandle {
 }
 
 export interface Sign {
-	color: "red" | "amber" | "data";
+	/** `ghost`: a block somebody still has to take. */
+	color: "red" | "amber" | "data" | "ghost";
 	text?: string;
 	/** The whole message. */
 	title?: string;
@@ -62,6 +63,8 @@ const CLOSE = 110;
 
 export interface CanvasProps {
 	tools?: Tools;
+	/** What the blocks say where nobody changes them. */
+	signs?: Map<string, Sign>;
 	graph: Graph;
 	/** A run on the blocks. Without `at` they show its results at rest. */
 	play: Play | null;
@@ -411,7 +414,7 @@ export function Canvas(p: CanvasProps) {
 					const { look, part } = lookAt(play, block.id, at);
 					const record = play?.records.get(block.id);
 					const waits = block.kind === "wait" ? waitFace(record?.steps[0]?.untilMs, record?.startMs, now) : undefined;
-					const sign = p.tools?.signs.get(block.id);
+					const sign = (p.tools?.signs ?? p.signs)?.get(block.id);
 					return (
 						<div
 							key={block.id}
@@ -438,7 +441,7 @@ export function Canvas(p: CanvasProps) {
 								onHover={hover}
 							/>
 							{sign?.text && (
-								<div className="sign" title={sign.title}>
+								<div className={cx("sign", block.kind === "start" && "sign-low")} title={sign.title}>
 									<span className="cut">{sign.text}</span>
 								</div>
 							)}

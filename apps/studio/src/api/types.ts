@@ -13,7 +13,7 @@ export interface About {
 	ticketsFrom?: string | null;
 	/** What the Studio inside a panel has of the app besides its database. */
 	shows?: { connections: boolean; panels: boolean } | null;
-	can?: Partial<Record<"see" | "operate" | "edit" | "build" | "publish" | "seeValues" | "seeTables" | "keys" | "test" | "try", boolean>>;
+	can?: Partial<Record<"see" | "operate" | "edit" | "build" | "publish" | "seeValues" | "seeTables" | "keys" | "test" | "try" | "ask", boolean>>;
 	keeps?: { history: boolean; stepOutputs: string; stepValues: string };
 }
 
