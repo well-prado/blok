@@ -12,7 +12,7 @@ use blok_domain::{BlokError, NEXT_AT, NodeContract, StreamSource};
 use blok_engine::streams::register;
 use blok_engine::streams_source::{
     CODE_SOURCE_LOST, MessageSink, NextCall, SourceFeed, SourceMessage, behind_by, claim_source,
-    declare_source, deliver, release_source, settle_source,
+    declare_source, deliver, plan_first_call, release_source, settle_source,
 };
 use blok_engine::{Clock, Engine, SqlGateway};
 use serde_json::{Value, json};
@@ -124,7 +124,11 @@ impl SourceWorker {
     pub async fn start(&self) -> Result<(), BlokError> {
         let now = self.clock.now_ms();
         register(self.db.as_ref(), &self.stream, self.partitions, now).await?;
-        declare_source(self.db.as_ref(), &self.stream, &self.source.node, now).await
+        declare_source(self.db.as_ref(), &self.stream, &self.source.node, now).await?;
+        if self.polls() {
+            plan_first_call(self.db.as_ref(), &self.stream, &self.next_call(now)).await?;
+        }
+        Ok(())
     }
 
     fn holder(&self) -> (&str, &str) {

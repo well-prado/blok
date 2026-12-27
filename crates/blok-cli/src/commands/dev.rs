@@ -907,7 +907,6 @@ fn idle_workers_line(workflows: &[(String, Workflow)]) -> String {
                     || t.stream.is_some()
                     || t.channel.is_some()
                     || t.runs.is_some()
-                    || t.release.is_some()
             })
         })
         .map(|(id, _)| id.as_str())

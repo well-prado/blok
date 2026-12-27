@@ -4074,6 +4074,12 @@
               ],
               "type": "object"
             },
+            "release": {
+              "additionalProperties": false,
+              "description": "Runs once for each version of the app that is published, under serve --workers (ADR 0082): on one replica, as a durable run, while the app already answers. A version is what the project's files say, so publishing the same files again, a restart and a rollback run nothing. It reads ${request.body}: { version, previous (null the first time) }.",
+              "properties": {},
+              "type": "object"
+            },
             "runs": {
               "additionalProperties": false,
               "description": "Runs when a run of another workflow fails for good, under serve --workers (ADR 0075). It reads ${request.body}: { runId, workflow, kind, step (null when none is known), error: { code, message, node }, startedAt, at, attempt, count (how many like it, of one minute, it speaks for) }. An answer below 500 to a caller who waits for it is no failure, and a run of a workflow with this trigger starts no other.",
@@ -4271,7 +4277,7 @@
           "additionalProperties": {
             "type": "string"
           },
-          "description": "What a run is about, so a person finds it by a value of the business: { \"order\": \"${request.body.orderId}\", \"customer\": \"${auth.subject}\" }. Read when the run starts, from request, auth and env only; kept as written for as long as the run, at most 200 characters each. One whose name or path blok.json \"redact\" hides is not kept.",
+          "description": "What a run is about, so a person finds it by a value of the business: { \"order\": \"${request.body.orderId}\", \"customer\": \"${auth.subject}\" }. One that reads request, auth and env is kept when the run starts, and one that reads a step or a wait (\"${order.id}\") once that ended; a run that skips the step goes without it. Kept as written for as long as the run, at most 200 characters each. One whose name or path blok.json \"redact\" hides is not kept.",
           "maxProperties": 8,
           "type": "object"
         },

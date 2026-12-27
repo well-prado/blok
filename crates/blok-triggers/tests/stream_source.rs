@@ -188,6 +188,7 @@ async fn is_called_when_it_said(db: Arc<SqlStore>) {
     let handler = || Arc::clone(&node) as Arc<dyn NodeHandler>;
     let one = worker(handler(), &db, "one");
     one.start().await.unwrap();
+    is_due_before(&db, far).await;
     for _ in 0..2 {
         let polled = one.poll().await.unwrap();
         assert!(
@@ -210,6 +211,12 @@ async fn is_called_when_it_said(db: Arc<SqlStore>) {
 
     another_feed_is_looked_at_at_once(&db, &node).await;
     a_failure_waits_as_asked(&db, far).await;
+}
+
+/// Stopped before its first call, the app is woken for it.
+async fn is_due_before(db: &Arc<SqlStore>, far: u64) {
+    let due = db.next_wake_ms().await.unwrap();
+    assert!(due.is_some_and(|at| at < far), "{due:?}");
 }
 
 async fn another_feed_is_looked_at_at_once(db: &Arc<SqlStore>, node: &Arc<Feed>) {

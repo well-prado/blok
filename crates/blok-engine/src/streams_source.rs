@@ -75,6 +75,21 @@ pub async fn declare_source(
     Ok(())
 }
 
+const PLAN_FIRST: &str = "UPDATE blok_stream_sources SET next_at_ms = $2, next_for = $3
+    WHERE stream = $1 AND (next_at_ms IS NULL OR next_for IS NULL OR next_for <> $3)";
+
+/// A source that polls and was never called with `first.inputs` is due at `first.at_ms`: an app
+/// stopped before that call ended must wake for it.
+pub async fn plan_first_call(
+    db: &dyn SqlGateway,
+    stream: &str,
+    first: &NextCall,
+) -> Result<(), BlokError> {
+    let params = vec![json!(stream), json!(int(first.at_ms)), json!(first.inputs)];
+    db.run(&[statement(PLAN_FIRST, params)]).await?;
+    Ok(())
+}
+
 /// What a listener knows of its source once it holds it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HeldSource {
