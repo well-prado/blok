@@ -902,7 +902,7 @@ pub enum ObsAction {
 pub enum DeployAction {
     /// Generate a minimal runtime-aware `Dockerfile` and scale-to-zero serverless manifests.
     Init {
-        /// Deployment target: `keda`, `cloudrun`, `fly`, `aws-lambda`, or `azure` (Azure Container Apps ARM body for `az rest`).
+        /// Deployment target: `keda`, `cloudrun`, `fly`, `aws-lambda`, `azure` (Azure Container Apps ARM body for `az rest`), `compose` (Docker Compose), or `systemd` (a machine of your own).
         #[arg(long, default_value = "keda")]
         target: String,
         /// Container image reference (e.g. `ghcr.io/org/app:latest`).
@@ -911,9 +911,13 @@ pub enum DeployAction {
         /// Base `blokctl` binary image (defaults to `ghcr.io/well-prado/blokctl:<this blokctl's version>`).
         #[arg(long)]
         base_image: Option<String>,
-        /// Public host domain for the KEDA HTTP Add-on's `InterceptorRoute`.
+        /// Public host domain for the KEDA HTTP Add-on's `InterceptorRoute`, and for `--studio`.
         #[arg(long)]
         domain: Option<String>,
+        /// Also write what runs Studio beside the app, in a process of its own that sleeps or is off
+        /// until you want it (`blokctl studio serve`).
+        #[arg(long)]
+        studio: bool,
     },
 }
 
@@ -1624,21 +1628,7 @@ pub async fn execute_cli(
         | Command::Cancel { .. }
         | Command::Stream { .. } => dispatch_migrate(dir, cli.command).await,
         Command::Build { .. } | Command::Deps { .. } => dispatch_build(dir, cli.command).await,
-        Command::Deploy {
-            action:
-                DeployAction::Init {
-                    target,
-                    image,
-                    base_image,
-                    domain,
-                },
-        } => cmd_deploy_init(
-            dir,
-            &target,
-            image.as_deref(),
-            base_image.as_deref(),
-            domain.as_deref(),
-        ),
+        Command::Deploy { action } => dispatch_deploy(dir, action),
         Command::Cloud { action } => dispatch_cloud(dir, action).await,
         #[cfg(unix)]
         Command::Agent { action } => dispatch_agent(action).await,
@@ -2079,6 +2069,18 @@ fn dispatch_block_cmd(dir: &Path, command: Command) -> Result<String, BlokError>
             "cli",
         )),
     }
+}
+
+fn dispatch_deploy(dir: &Path, action: DeployAction) -> Result<String, BlokError> {
+    let DeployAction::Init {
+        target,
+        image,
+        base_image,
+        domain,
+        studio,
+    } = action;
+    let (image, base_image) = (image.as_deref(), base_image.as_deref());
+    cmd_deploy_init(dir, &target, image, base_image, domain.as_deref(), studio)
 }
 
 async fn dispatch_studio(dir: &Path, action: StudioAction) -> Result<String, BlokError> {

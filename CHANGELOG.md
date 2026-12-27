@@ -36,6 +36,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   asked, once, even when either process is killed halfway. `--app <url>` wakes an app that sleeps; with no worker the buttons are off and say why.
   It listens on `127.0.0.1` and refuses any other address until a key exists. `serve --studio` works as before and says what replaces it.
   Host migration 39.
+- **`blokctl deploy init --studio` writes a Studio that is off or asleep until you want it (BLOK-455).** On KEDA, Cloud Run, Fly and Azure it is a
+  second service from the app's image that goes to zero, on `compose` a profile, on `systemd` a unit. The app's own files do not change. Two new
+  targets: `compose` (the app and its Postgres on one machine) and `systemd` (a machine of your own, with BLOK's edge for `studio.<domain>`).
 - **Studio's API writes, tests and judges connections (BLOK-447).** `GET /__blok/api/v1/connections` says which fields each one needs, what is left
   of its budget and, when a service refused its key, since when and which workflows stopped. The state comes from the engine's own calls and is the
   same on every replica (host migration 35). `POST .../<name>/test` proves a key with the read its connector declares, `PUT` also writes the project's

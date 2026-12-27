@@ -11,8 +11,11 @@ the manifests of a platform that scales it down to zero when idle.
 | `cloudrun` | Google Cloud Run | `deploy/cloudrun/service.yaml` |
 | `fly` | Fly.io | `fly.toml` |
 | `aws-lambda` | AWS Lambda with the Lambda Web Adapter | `Dockerfile.lambda`, `deploy/aws-lambda/template.yaml` |
+| `azure` | Azure Container Apps | `deploy/azure/{containerapp.json,README.md}` |
+| `compose` | Docker Compose on one machine, with its Postgres | `compose.yaml` |
+| `systemd` | A machine of your own ([guide](vps.md)) | `deploy/systemd/blok-<app>.service` |
 
-Every target also writes `Dockerfile` and `.dockerignore`. BLOK Cloud, the
+Every target but `systemd` also writes `Dockerfile` and `.dockerignore`. BLOK Cloud, the
 hosted option, takes the same app with `blokctl cloud deploy`.
 
 ## What production needs
@@ -95,6 +98,41 @@ kill -TERM %1
 wait %1 || true
 grep 'production' serve.log
 ```
+
+## Studio beside the app
+
+`--studio` also writes what runs [Studio](studio.md#studio-in-a-process-of-its-own) in a process of its own, from the app's image. The app's own
+files stay the same, and nothing of Studio runs until you turn it on.
+
+```bash guide-test
+for target in keda cloudrun fly azure compose systemd; do
+  blokctl deploy init --target $target --studio --domain shop.example.com --image ghcr.io/acme/shop:1.0.0
+done
+ls deploy/keda/studio/studio.yaml deploy/cloudrun/studio.yaml fly.studio.toml deploy/azure/studio.json
+grep 'profiles: \[studio\]' compose.yaml
+blokctl edge --config deploy/systemd/edge.json --check
+```
+
+First make a key for each person, on the app's database. Studio does not start without one:
+
+```bash
+DATABASE_URL=postgres://... blokctl studio keys add --name Ana
+```
+
+| Target | On | Idle | Address |
+|---|---|---|---|
+| `keda` | `kubectl apply -f deploy/keda/studio/` | No replica | `studio.<domain>`, through the same interceptor as the app |
+| `cloudrun` | `gcloud run services replace deploy/cloudrun/studio.yaml` | No instance | The service's own |
+| `fly` | `fly deploy -c fly.studio.toml --ha=false` | Stopped | `<app>-studio.fly.dev` |
+| `azure` | The `PUT` of the app, with `deploy/azure/studio.json` | No replica | The container app's own |
+| `compose` | `docker compose --profile studio up -d studio` | 60 MB | `127.0.0.1:4000` |
+| `systemd` | `systemctl start blok-<app>-studio` | 60 MB | `127.0.0.1:4000`, or `studio.<domain>` through [BLOK's edge](edge.md) |
+
+- Fill in what the file leaves between `<` and `>`, such as the app's address: Studio calls it to wake an app that sleeps.
+- An app that sets `BLOK_JOURNAL_KEY` gives it to Studio too.
+- On **AWS Lambda** there is nothing to run it on. Open it on your computer: `DATABASE_URL=postgres://... blokctl studio serve` in the app's folder.
+  You see the runs. Buttons stay off, since a function has no workers.
+- From another machine, reach a Studio on `127.0.0.1:4000` through SSH: `ssh -L 4000:127.0.0.1:4000 <server>`.
 
 ## Building and shipping
 

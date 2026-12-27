@@ -25,6 +25,7 @@ pub(crate) mod contained;
 pub mod db;
 pub(crate) mod db_rest;
 pub mod deploy;
+mod deploy_studio;
 pub mod deps;
 pub mod dev;
 pub(crate) mod dev_generation;
