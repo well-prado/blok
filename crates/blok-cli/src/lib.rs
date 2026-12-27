@@ -1036,9 +1036,11 @@ pub enum CloudAction {
         argv: Vec<String>,
     },
     /// The project's own domains, like `vercel domains`: `add` prints the DNS records to create
-    /// (CNAME, or A for an apex such as example.com, and a TXT), the panel checks them every few
-    /// minutes and issues the HTTPS certificate by itself. An apex needs Always-on; a subdomain works
-    /// on Hibernate too where the panel's edge serves customer domains. Needs `blokctl cloud login`.
+    /// (a CNAME, or an A record for some root domains, and a TXT), the panel checks them every few
+    /// minutes and issues the HTTPS certificate by itself. Any plan takes one, and a visit to it
+    /// wakes an app that sleeps. A root domain (`example.com`) opens the app when its DNS is at
+    /// Cloudflare; anywhere else it sends visitors to its `www`, which is added with it (`ls` shows
+    /// the records of both). Needs `blokctl cloud login`.
     Domains {
         #[command(subcommand)]
         action: Option<DomainsAction>,
@@ -1205,7 +1207,7 @@ pub enum HostsAction {
 pub enum DomainsAction {
     /// List the project's domains, with the records of those not live yet (the default).
     Ls,
-    /// Add a domain (`app.example.com`, or an apex such as `example.com`) and print its DNS records.
+    /// Add a domain (`app.example.com`, or a root domain such as `example.com`) and print its DNS records.
     Add { host: String },
     /// Check the domain's DNS records now (the panel also checks them every few minutes).
     Verify {

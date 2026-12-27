@@ -107,6 +107,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **Own hosts of BLOK Cloud reboot when an update asks for it (CLOUD-602).** The agent says when a new kernel waits for a reboot, and does it when the
   control plane asks. `blokctl cloud hosts ls` shows which hosts wait, and `blokctl cloud hosts reboot <id>` (or `--waiting`, for all of them) reboots
   a team's hosts one at a time, each with its instances moved away first. It needs this version on the host and in the panel.
+### Fixed
+
+- `blokctl cloud domains` and its help no longer say that a domain of your own needs the Always-on plan: any plan takes one, and a visit to it
+  wakes an app that sleeps (CLOUD-586). A root domain (`example.com`) works with any DNS provider, and the list says when it sends visitors to its
+  `www` (CLOUD-587).
 
 ## [3.0.0-beta.44] — 2026-12-27
 

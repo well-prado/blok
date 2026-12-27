@@ -1,11 +1,10 @@
 //! `blokctl cloud domains`: a project's own domains on BLOK Cloud, like `vercel domains`.
 //!
 //! The panel does the work (`/v1/projects/:id/domains`): `add` answers the DNS records to create
-//! (a CNAME to the app, or an A record to the environment's IP for an apex such as
-//! `example.com`, and a TXT `asuid.<host>` that proves the domain is yours), the panel then checks
-//! them by itself every few minutes, issues a free managed certificate and binds it. `verify`
-//! checks at once (`--wait` follows it until the domain is live). Custom domains need the
-//! Always-on plan and a public service.
+//! (a CNAME to the app, or an A record for a root domain whose DNS is not at Cloudflare, and a TXT
+//! that proves the domain is yours), the panel then checks them by itself every few minutes,
+//! issues a free certificate and serves it. `verify` checks at once (`--wait` follows it until the
+//! domain is live). The plan does not matter; the service has to be public.
 
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
@@ -25,14 +24,9 @@ pub async fn cmd_domains_list(app: &str) -> Result<String, BlokError> {
     let list = domains(&mut api, &id).await?;
     let items = list["domains"].as_array().cloned().unwrap_or_default();
     if items.is_empty() {
-        let mut out = format!("{app} has no custom domains.\n");
-        if list["plan"].as_str() != Some("always_on") {
-            out.push_str(
-                "An apex (example.com) needs the Always-on plan (`blokctl cloud deploy --tier always-on`); a subdomain (app.example.com) works on Hibernate too where the panel's edge serves customer domains.\n",
-            );
-        }
-        out.push_str("Add one: blokctl cloud domains add <host>\n");
-        return Ok(out);
+        return Ok(format!(
+            "{app} has no custom domains.\nAdd one, on any plan: blokctl cloud domains add www.example.com\n"
+        ));
     }
     let mut out = String::new();
     for d in &items {
@@ -54,6 +48,12 @@ pub async fn cmd_domains_add(app: &str, host: &str) -> Result<String, BlokError>
         .await?;
     let mut out = describe(&d);
     let host = d["host"].as_str().unwrap_or(host);
+    if let Some(to) = d["redirect_to"].as_str() {
+        let _ = writeln!(
+            out,
+            "\n{to} needs its records too: blokctl cloud domains ls"
+        );
+    }
     let _ = writeln!(
         out,
         "\nCreate the records at your DNS provider. BLOK Cloud checks them every 5 minutes and\n\
@@ -164,6 +164,9 @@ pub fn describe(d: &Value) -> String {
     if let Some(error) = d["error"].as_str().filter(|e| !e.is_empty()) {
         let _ = write!(out, ": {error}");
     }
+    if let Some(to) = d["redirect_to"].as_str() {
+        let _ = write!(out, " (sends visitors to {to})");
+    }
     out.push('\n');
     if status != "active" {
         out.push_str(&records(d));
@@ -224,6 +227,17 @@ mod tests {
         assert!(text.contains("  TXT    asuid.example.com  F2AB\n"));
         let live = json!({ "host": "example.com", "status": "active", "records": d["records"] });
         assert_eq!(describe(&live), "example.com  live with HTTPS\n");
+    }
+
+    #[test]
+    fn a_root_that_redirects_says_where() {
+        let d = json!({
+            "host": "example.com", "status": "active", "redirect_to": "www.example.com"
+        });
+        assert_eq!(
+            describe(&d),
+            "example.com  live with HTTPS (sends visitors to www.example.com)\n"
+        );
     }
 
     #[test]
