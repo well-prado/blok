@@ -62,6 +62,9 @@ The connector fills this in. For a service the catalog does not have, write it b
   `{ "accessToken": "access_token", "realmId": "callback.realmId" }` for a value the service sends back with the person.
 - `{field}` or `{field:default}` in an address reads the client connection: Microsoft's is
   `https://login.microsoftonline.com/{tenant:common}/oauth2/v2.0/token`.
+- `"callbackHost": "127.0.0.1"` is for a service that refuses `localhost` in the address a person comes back to
+  (Spotify): on your machine the address is then `http://127.0.0.1:3000/.well-known/blok/oauth/callback`, which is
+  the one to register. The published app's address stays the same.
 - What the service does not tell (Harvest's `userAgent`, the name of your app) stays in an ordinary connection with the account's name:
   `blokctl connection add harvest --name harvest --field userAgent=...`. A node gets both together.
 

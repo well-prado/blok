@@ -418,7 +418,6 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-util",
- "tower 0.4.13",
  "tracing",
 ]
 

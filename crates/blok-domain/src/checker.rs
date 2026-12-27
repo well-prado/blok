@@ -2625,6 +2625,10 @@ impl<'a> WorkflowChecker<'a> {
         if let Some(cors) = &http.cors {
             self.bad_trigger("trigger.http.cors", cors.problems());
         }
+        self.bad_trigger(
+            "trigger.http.fromAnySite",
+            crate::http_cors::any_site_problems(http),
+        );
         self.check_statuses(http);
         self.check_signature(http);
     }

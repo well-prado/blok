@@ -280,6 +280,24 @@ check the signature.
 Connections live in `.blok/connections.secret.json`, which `blokctl init` puts in
 `.gitignore`. Node tests never read it: each test file declares fake connections.
 
+### An answer another site posts
+
+A SAML provider ends a sign-in with a form its own page posts to your app. BLOK refuses a write from another site that brings
+your cookies (403 `cross_origin_request`), because anybody's page can send one. `"fromAnySite": true` takes it for one route:
+
+```json
+"trigger": { "http": { "method": "POST", "path": "/saml/answer", "fromAnySite": true } }
+```
+
+- The run gets none of what a browser sends by itself: `${request.cookies}` is empty, and so are the `Cookie` header and an
+  `Authorization` that is not `Bearer`. The route takes no `auth`, and `blokctl check` refuses one.
+- Anybody can post anything there. Check the answer itself: its signature, its audience, its time, and that it answers a
+  sign-in your app started and has not finished.
+- Do not open the session in this route. It cannot see in which browser the sign-in began, and a stranger could sign
+  somebody else into the stranger's account. Keep the checked answer under a code used once and redirect to a `GET` of
+  yours, such as `/saml/done?code=...`. There the cookie you set when the sign-in began is back: open the session only when
+  the code belongs to it.
+
 ## Pitfalls
 
 - **Never read `${auth.*}` on a public route.** `blokctl check` stops it; set the

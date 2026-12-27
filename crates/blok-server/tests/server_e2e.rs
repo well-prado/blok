@@ -53,6 +53,7 @@ fn ping_workflow() -> Workflow {
                 frames: None,
                 max_body_bytes: None,
                 require_body: false,
+                from_any_site: false,
                 error_body: None,
                 live: None,
                 stream: None,

@@ -11,6 +11,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Upgrade
+
+- `blokctl check` now fails on a workflow's `<name>.test.json` that `blokctl test` cannot run: one that does not read, names a workflow that does not
+  exist, or has cases for a workflow with no `http` trigger. The message says what to write.
+
 ### Added
 
 - **How good is an AI step, and did the change help? (BLOK-425)** `blokctl eval <workflow>` asks a workflow the cases of its `<name>.eval.json` (or a CSV),
@@ -18,6 +23,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   cost and what changed since the last round, which it keeps in `evals/`. It says what a round should cost before it spends, sends nothing
   outside, and fails a build with `--min` and `--max-drop`. `--add-run <run id>` makes a case of a run the app kept. See the guide
   [Is the AI step any good?](docs/guides/evaluating-ai.md) and ADR 0081.
+- **A route for what another site posts, such as a SAML answer (BLOK-477).** `"fromAnySite": true` on an `http` trigger takes the write whatever cookies
+  the browser sent along, which was refused with 403 `cross_origin_request`, and hides them from the run: `request.cookies` is empty, so nothing can sign
+  in by them. `blokctl check` refuses it next to `auth`. See "An answer another site posts" in `docs/guides/auth.md`.
+- **Accounts of services that refuse `localhost`, such as Spotify (BLOK-474).** `"callbackHost": "127.0.0.1"`, in the account or in its connector, sends
+  the person back to `http://127.0.0.1:<port>` on your machine.
 - **Files and keys of n8n's HTTP Request come over too (BLOK-495).** `blokctl import n8n` translates a file downloaded, sent as the body or in a form,
   a key that goes in the address and Custom Auth, with `http/request@1`. A form field given twice is sent twice.
 - **An AI agent as a step of a workflow (BLOK-419, ADR 0079).** `blokctl add block @blok/agent --db openai` (or one of eleven other providers). Its step
@@ -35,6 +45,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **`blokctl check` no longer warns about paths that do not exist (BLOK-521).** `no-undo` followed a step's `onError` into the steps after it, though
   the run ends there. A `run/start@1` with `"wait": false` asked the route to map `child_failed`, and one that queues behind a busy key asked for
   `run_key_busy`. A contract's `errorInputs` may now name an input with its value: `{ "run_key_busy": ["onBusy=fail"] }`.
+- **A statement through a connection pooler no longer fails after waiting 50 ms for a lock (BLOK-503).** BLOK asked Postgres what each statement returns on a
+  connection with a lock wait of 50 ms, set for the session. Behind a pooler in transaction mode (Neon's `-pooler` address, PgBouncer) that setting stayed on the server's
+  connection, and any statement of the app that got it next failed with "canceling statement due to lock timeout". The wait is now set for one transaction
+  only. A lock timeout is also a passing error, tried again in a durable run, and the counts of runs wait for their turn.
+- **`blokctl test --faults` runs the workflows a workflow starts (BLOK-488).** One with `run/start@1` and `wait` stayed `waiting`, and every plan came out
+  broken. The runs it starts are now driven, faulted and checked with it.
+- **A workflow test with the wrong `"workflow"` says the right one (BLOK-505)**, in `blokctl test` and in `blokctl check`, which said nothing of it.
+- **`blokctl dev` stops at once in a container of Kubernetes or Azure (BLOK-492).** It waited 5 s for a load balancer it does not have.
+- **`blokctl cloud run --help` names `blokctl connection` too (BLOK-498)**, which the panel already ran.
 - **A route whose account nobody connected says so (BLOK-499).** It answered 500 "The server could not complete the request.", like a defect of the
   app. `account_not_connected`, `account_needs_reconnect`, `account_refused` and `account_unavailable` now answer 503 with a sentence for the
   caller, or the status the trigger's `errors` gives them. The account's name and the command that connects it stay in the log. A step's

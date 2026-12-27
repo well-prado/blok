@@ -12,7 +12,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::Request;
 use base64::Engine as _;
-use blok_domain::{BlokError, HttpFrames};
+use blok_domain::{BlokError, HttpFrames, HttpTrigger, Workflow};
 use blok_engine::{CallOptions, EngineBuilder, KeepValues, RunJournal, TraceStore};
 use blok_http::{join_frames, split_frames};
 use blok_server::{BlokServerBuilder, ServerConfig};
@@ -169,10 +169,13 @@ pub(crate) async fn run_workflow_test(
     };
     let cases = match TestBench::start_with(site, &bench_file, true, &journaled).await {
         Ok(bench) => {
-            let ready = route_of(&bench, &id)
+            let ready = route_of(&bench.workflows, workflow_id, file)
+                .map(|http| http.map(Route::of))
+                .map_err(|problem| BlokError::invalid_input(problem, "cli.test"))
                 .and_then(|route| Ok((app_router(site.dir, &bench, false)?, route)));
             let cases = match ready {
-                Ok((router, route)) => run_cases(&bench, &router, &route, file).await,
+                Ok((router, Some(route))) => run_cases(&bench, &router, &route, file).await,
+                Ok((_, None)) => Vec::new(),
                 Err(err) => vec![failed(started, &err)],
             };
             bench.close().await;
@@ -228,23 +231,55 @@ struct Route {
     frames: Option<HttpFrames>,
 }
 
-fn route_of(bench: &TestBench, workflow_id: &str) -> Result<Route, BlokError> {
-    bench
-        .workflows
-        .iter()
-        .find(|(id, _)| id == workflow_id)
-        .and_then(|(_, wf)| wf.trigger.as_ref()?.http.as_ref())
-        .map(|http| Route {
+impl Route {
+    fn of(http: &HttpTrigger) -> Self {
+        Self {
             method: format!("{:?}", http.method).to_ascii_uppercase(),
             path: http.path.clone(),
             frames: http.frames.clone(),
-        })
-        .ok_or_else(|| {
-            BlokError::invalid_input(
-                format!("{workflow_id} is not a workflow with an http trigger"),
-                "cli.test",
-            )
-        })
+        }
+    }
+}
+
+/// The `http` trigger the test file beside the workflow `beside` sends its requests to, or what is
+/// wrong with the file (BLOK-505). None for a file with no cases beside a workflow with no route:
+/// it only lends its connections and setup to `blokctl test --faults`.
+fn route_of<'a>(
+    workflows: &'a [(String, Workflow)],
+    beside: &str,
+    file: &WorkflowTestFile,
+) -> Result<Option<&'a HttpTrigger>, String> {
+    let named = file.workflow.as_deref();
+    let id = named.unwrap_or(beside);
+    let Some((_, workflow)) = workflows.iter().find(|(known, _)| known == id) else {
+        return Err(format!(
+            "\"workflow\": \"{id}\" is no workflow of this project. The one beside this file is \"{beside}\", which it tests with no \"workflow\" key"
+        ));
+    };
+    let http = workflow.trigger.as_ref().and_then(|t| t.http.as_ref());
+    if http.is_some() || file.cases.is_empty() {
+        return Ok(http);
+    }
+    Err(format!(
+        "{id} has no http trigger, and the cases of a workflow's test are requests. `blokctl test --faults {id}` runs it without one"
+    ))
+}
+
+/// The test files of workflows that `blokctl test` cannot run, for `blokctl check`.
+pub(crate) fn test_file_problems(project_dir: &Path, loaded: &LoadedProject) -> Vec<String> {
+    let mut found = Vec::new();
+    for (id, path) in workflow_tests(loaded) {
+        let shown = path.strip_prefix(project_dir).unwrap_or(&path).display();
+        let problem = match read_workflow_test(&path) {
+            Ok(file) => route_of(&loaded.workflows, &id, &file).err(),
+            Err(err) => {
+                found.push(err.message);
+                None
+            }
+        };
+        found.extend(problem.map(|problem| format!("{shown}: {problem}")));
+    }
+    found
 }
 
 /// The app's router around the bench's engine, with dev tokens; `studio` also serves the runs the
@@ -355,10 +390,9 @@ async fn answer_on(
         )));
     };
     let router = app_router(project_dir, bench, true)?;
-    let has_route = workflow.trigger.as_ref().is_some_and(|t| t.http.is_some());
-    let mut said = if has_route {
-        let route = route_of(bench, workflow_id)?;
-        let asked = build_request(&route, request).map_err(refuse)?;
+    let http = workflow.trigger.as_ref().and_then(|t| t.http.as_ref());
+    let mut said = if let Some(http) = http {
+        let asked = build_request(&Route::of(http), request).map_err(refuse)?;
         let answer = send(&router, asked).await.map_err(refuse)?;
         let kind = answer
             .headers

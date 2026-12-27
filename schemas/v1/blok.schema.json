@@ -169,6 +169,13 @@
                 "description": "Where the person signs in, for authorization_code. {field} or {field:default} reads the client connection (https://login.microsoftonline.com/{tenant:common}/oauth2/v2.0/authorize).",
                 "type": "string"
               },
+              "callbackHost": {
+                "description": "This machine's name in the address a person comes back to while you develop: localhost (default), or 127.0.0.1 for a provider that refuses localhost, such as Spotify. A published app's address stays as it is.",
+                "enum": [
+                  "localhost",
+                  "127.0.0.1"
+                ]
+              },
               "choose": {
                 "additionalProperties": false,
                 "description": "What the person picks once signed in (a Facebook Page, one of several organizations), on a page BLOK shows when there is more than one. At least one of fields reads it, as chosen.<path>.",

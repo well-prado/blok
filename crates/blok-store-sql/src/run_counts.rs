@@ -14,13 +14,13 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use blok_domain::BlokError;
-use blok_engine::{DURATION_BOUNDS_MS, TraceRun, duration_bucket};
+use blok_engine::{DURATION_BOUNDS_MS, TraceRun, duration_bucket, jitter_permille};
 use sqlx::{AnyConnection, AssertSqlSafe, Connection};
 
-use crate::store::{map_sql_err, to_i64};
+use crate::store::{is_contended, map_sql_err, to_i64};
 use crate::trace::placeholders;
 
 pub(crate) const LEFT_OUT_KEY: &str = "blok.trace.left_out:";
@@ -29,6 +29,9 @@ pub(crate) const WINDOW_MS: u64 = 600_000;
 const KEPT_MS: u64 = 8 * 86_400_000;
 /// How long a run's count waits, so one write carries many.
 pub(crate) const COUNTS_EVERY: Duration = Duration::from_secs(5);
+
+/// How long a write goes on trying while other replicas hold its rows.
+const TAKES_TURNS_FOR: Duration = Duration::from_secs(5);
 
 const BUCKETS: usize = DURATION_BOUNDS_MS.len() + 1;
 /// Rows per statement, well under the parameters a statement may have.
@@ -101,24 +104,38 @@ impl RunCounts {
     }
 }
 
-/// Adds the counts to the database's, all or none.
+/// Adds the counts to the database's, all or none. Replicas that stop together all add to the
+/// same few rows at that moment, and none writes again after: one whose turn does not come in the
+/// time its connection waits for a lock tries again for a while (BLOK-503).
 pub(crate) async fn write(conn: &mut AnyConnection, counts: &Counts) -> Result<(), BlokError> {
+    let started = Instant::now();
+    loop {
+        match write_once(conn, counts).await {
+            Err(err) if is_contended(&err) && started.elapsed() < TAKES_TURNS_FOR => {
+                // From 50 to 100 ms, so replicas that met once do not meet again.
+                tokio::time::sleep(Duration::from_millis(jitter_permille() / 10)).await;
+            }
+            written => return written.map_err(|e| map_sql_err("trace.run_counts", &e)),
+        }
+    }
+}
+
+async fn write_once(conn: &mut AnyConnection, counts: &Counts) -> Result<(), sqlx::Error> {
     let mut rows: Vec<(u64, &str, &Count)> = counts
         .iter()
         .flat_map(|(at, of)| of.iter().map(|(id, count)| (*at, id.as_str(), count)))
         .collect();
     // One order in every replica, so two of them never deadlock.
     rows.sort_unstable_by_key(|(at, id, _)| (*at, *id));
-    let fail = |e: sqlx::Error| map_sql_err("trace.run_counts", &e);
-    let mut tx = conn.begin().await.map_err(fail)?;
+    let mut tx = conn.begin().await?;
     for chunk in rows.chunks(ROWS_PER_STATEMENT) {
-        add_durations(&mut tx, chunk).await.map_err(fail)?;
+        add_durations(&mut tx, chunk).await?;
     }
     rows.retain(|(_, _, count)| count.left_out > 0);
     for chunk in rows.chunks(ROWS_PER_STATEMENT) {
-        add_left_out(&mut tx, chunk).await.map_err(fail)?;
+        add_left_out(&mut tx, chunk).await?;
     }
-    tx.commit().await.map_err(fail)
+    tx.commit().await
 }
 
 async fn add_durations(

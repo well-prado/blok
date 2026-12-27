@@ -133,6 +133,8 @@ fn project_problems(project_dir: &Path, loaded: &LoadedProject, report: &mut Rep
     let found = crate::capabilities::undeclared_kv(loaded);
     let hint = "Add \"effects\": [\"kv\"] to the contract.";
     report.errors("undeclared-effect", hint, found);
+    let found = crate::commands::workflow_test::test_file_problems(project_dir, loaded);
+    report.errors("bad-test", "Fix the workflow's test file.", found);
 }
 
 fn warnings(code: &'static str, hint: &str, lines: Vec<String>) -> Vec<Problem> {
