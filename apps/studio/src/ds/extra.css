@@ -129,6 +129,28 @@ button.field:hover { background: var(--mb); }
 .tray .kd.r .tile { color: var(--gtxt); }
 .s-run .tray .kd:not(.r), .s-fail .tray .kd:not(.f), .s-undo .tray .kd:not(.u) { transform: none; box-shadow: inset 0 1px 0 var(--hi), 0 0 0 1px var(--line), 0 2px 0 var(--edge); }
 .open-block { padding: 14px 16px 16px 14px; display: flex; gap: 20px; cursor: default; }
+.open-whole { flex-direction: column; gap: 12px; }
+.open-two { flex: 1; min-height: 0; display: flex; gap: 18px; }
+.open-two > .main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+.open-two > .form { width: 236px; flex: none; min-height: 0; }
+.open-two > .form > .form-list { flex: 1; min-height: 0; }
+.well { border-radius: 11px; background: var(--card2); }
+.sql { padding: 10px 0; flex: none; }
+.sql .editor-no { background: var(--card2); width: 32px; }
+.sql:focus-within { box-shadow: inset 0 0 0 1.5px var(--green); }
+.sql.editor { line-height: 22px; font-size: 13px; padding-bottom: 10px; }
+.sql .editor-no > span, .sql .editor-paint > div > span { height: 22px; }
+.sql .key { color: var(--gtxt); } .sql .param { color: var(--data); } .sql .note { color: var(--t3); } .sql .text { color: var(--t2); }
+.said { display: flex; align-items: center; gap: 12px; font-size: 14px; line-height: 20px; }
+.said > .grow { flex: 1; min-width: 0; }
+.said-box { border-radius: 12px; padding: 12px 12px 12px 14px; box-shadow: 0 0 0 1px var(--line); display: flex; flex-direction: column; gap: 12px; }
+.brought { min-height: 0; overflow: auto; font-size: 12.5px; }
+.brought table { border-collapse: collapse; min-width: 100%; }
+.brought th { text-align: left; font-weight: 400; color: var(--t3); }
+.brought th, .brought td { height: 34px; padding: 0 14px 0 0; border-top: 1px solid var(--line); white-space: nowrap; max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+.brought thead th { position: sticky; top: 0; background: var(--card); }
+.tables-pick { flex: 1; min-height: 0; overflow-y: auto; display: grid; grid-template-columns: 1fr 1fr; align-content: start; gap: 12px 14px; padding: 2px; }
+.node .tables-pick > .bk { display: flex; align-items: center; gap: 10px; min-width: 0; height: 56px; padding: 0 12px; border-radius: 12px; background: var(--card2); font-size: 14px; font-weight: 500; text-align: left; }
 .facts { display: flex; flex-direction: column; gap: 10px; flex: none; }
 .facts-list { display: flex; flex-direction: column; gap: 10px; overflow-y: auto; }
 .facts-list > div { flex: none; }
@@ -345,6 +367,10 @@ button.field:hover { background: var(--mb); }
 .editor-no > span { display: block; height: 24px; }
 .editor-no > .bad { color: var(--rtxt); }
 .editor > textarea { flex: 1; min-width: 0; border: 0; padding: 0 20px 0 0; background: none; color: var(--t1); font: inherit; resize: none; outline: none; white-space: pre; overflow: hidden; tab-size: 2; }
+.editor-paint { position: relative; flex: 1; min-width: max-content; }
+.editor-paint > div > span { display: block; height: 24px; white-space: pre; tab-size: 2; padding-right: 20px; }
+.editor-paint > div > .bad { background: color-mix(in srgb, var(--red) 16%, transparent); }
+.editor-paint > textarea { position: absolute; inset: 0; width: 100%; box-sizing: border-box; border: 0; padding: 0 20px 0 0; background: none; color: transparent; caret-color: var(--t1); font: inherit; resize: none; outline: none; white-space: pre; overflow: hidden; tab-size: 2; }
 .editor:focus-within { box-shadow: inset 0 1.5px 0 var(--green); }
 .write { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
 .write-form { flex: 1 1 320px; min-width: 0; }

@@ -83,6 +83,8 @@ export function say(problem: Problem): string {
 			return "lê um passo desligado";
 		case "bad-query":
 			return ofQuery(problem.message);
+		case "bad-sql":
+			return "consulta com erro";
 		case "bad-template":
 			return "o modelo não serve";
 		case "unfit-node":

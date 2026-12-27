@@ -38,6 +38,11 @@ pub trait Shelf: Send + Sync {
         None
     }
 
+    /// The names of the queries there are.
+    fn queries(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// The code of the handlers of these nodes, by node: of those the project has.
     fn code_of(&self, nodes: &BTreeSet<&str>) -> BTreeMap<String, String> {
         let _ = nodes;

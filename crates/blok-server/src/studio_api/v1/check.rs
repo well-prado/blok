@@ -2,15 +2,18 @@
 //! writes it (BLOK-443). Nothing is written, and the app that runs is not built again: only the
 //! draft and the workflows that call it are checked, on the nodes the app has.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use blok_domain::{BlokError, ErrorCategory, Problem, Workflow};
+use blok_engine::Engine;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::links::each_step;
 use crate::studio_api::StudioState;
 use crate::studio_api::shelf::Draft;
 
@@ -21,6 +24,23 @@ pub(super) struct Ask {
     file: String,
     /// What the file would hold.
     text: String,
+    /// Queries that are written with it and not saved yet: the text of each, by its name.
+    #[serde(default)]
+    queries: Queries,
+}
+
+/// The text of queries, by name (`orders/one` for `queries/orders/one.sql`).
+pub(super) type Queries = BTreeMap<String, String>;
+
+/// The app's engine, with the queries that are not saved yet in it.
+pub(super) fn with_queries(
+    state: &StudioState,
+    queries: &Queries,
+) -> Result<Arc<Engine>, Vec<Problem>> {
+    if queries.is_empty() {
+        return Ok(Arc::clone(&state.engine));
+    }
+    state.engine.with_queries(queries).map(Arc::new)
 }
 
 pub(super) async fn draft(
@@ -53,7 +73,13 @@ fn check(state: &StudioState, ask: &Ask) -> Value {
         .as_ref()
         .map(|shelf| shelf.draft(&ask.file, &ask.text, &known));
     let (id, problems) = match read {
-        Some(Ok(draft)) => (Some(draft.id.clone()), of_draft(state, &draft)),
+        Some(Ok(draft)) => {
+            let problems = match with_queries(state, &ask.queries) {
+                Ok(engine) => of_draft(state, &engine, &draft, &ask.queries),
+                Err(problems) => problems,
+            };
+            (Some(draft.id.clone()), problems)
+        }
         Some(Err(err)) => (None, vec![unreadable(&ask.file, &err)]),
         None => (None, Vec::new()),
     };
@@ -87,7 +113,7 @@ pub(super) struct Edited {
     taken: bool,
 }
 
-pub(super) fn edited(state: &StudioState, draft: &Draft) -> Edited {
+pub(super) fn edited(state: &StudioState, draft: &Draft, queries: &Queries) -> Edited {
     // The id is made from the file and the version: an edit of the version leaves the old one.
     let was = state.workflow_sources.iter();
     let was = was
@@ -97,6 +123,16 @@ pub(super) fn edited(state: &StudioState, draft: &Draft) -> Edited {
     let taken =
         !changed.contains(&draft.id) && state.workflows.iter().any(|(id, _)| *id == draft.id);
     let mut workflows: Vec<(String, Workflow)> = state.workflows.to_vec();
+    let runs = |workflow: &Workflow| {
+        let mut found = false;
+        each_step(&workflow.steps, "/steps", &mut |step, _| {
+            let mut inputs = step.inputs.iter();
+            found |= inputs.any(|(name, value)| {
+                name == "query" && value.as_str().is_some_and(|q| queries.contains_key(q))
+            });
+        });
+        found
+    };
     let slot = workflows.iter().position(|(id, _)| changed.contains(id));
     let id = draft.id.clone();
     changed.insert(id.clone());
@@ -104,6 +140,9 @@ pub(super) fn edited(state: &StudioState, draft: &Draft) -> Edited {
         Some(slot) => workflows[slot] = (id, draft.workflow.clone()),
         None => workflows.push((id, draft.workflow.clone())),
     }
+    // Whoever runs a query that changed is checked again too.
+    let others = workflows.iter().filter(|(_, workflow)| runs(workflow));
+    changed.extend(others.map(|(id, _)| id.clone()));
     Edited {
         workflows,
         changed,
@@ -112,12 +151,17 @@ pub(super) fn edited(state: &StudioState, draft: &Draft) -> Edited {
 }
 
 /// The problems of the draft, and those it makes in the workflows that call it.
-pub(super) fn of_draft(state: &StudioState, draft: &Draft) -> Vec<Problem> {
+pub(super) fn of_draft(
+    state: &StudioState,
+    engine: &Engine,
+    draft: &Draft,
+    queries: &Queries,
+) -> Vec<Problem> {
     let Edited {
         workflows,
         changed,
         taken,
-    } = edited(state, draft);
+    } = edited(state, draft, queries);
     let id = draft.id.clone();
     let mut problems = Vec::new();
     if taken {
@@ -125,12 +169,7 @@ pub(super) fn of_draft(state: &StudioState, draft: &Draft) -> Vec<Problem> {
         let hint = "Change the file's name.";
         problems.push(Problem::new("already-taken", hint, line).placed(&workflows));
     }
-    problems.extend(
-        state
-            .engine
-            .recheck(&workflows, &changed, &state.shapes)
-            .problems,
-    );
+    problems.extend(engine.recheck(&workflows, &changed, &state.shapes).problems);
     if let Some(accepted) = &draft.accepts {
         let found = state.engine.verify(&id, &workflows);
         let found = found

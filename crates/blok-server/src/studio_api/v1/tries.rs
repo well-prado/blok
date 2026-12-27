@@ -17,7 +17,7 @@ use blok_http::parse_cookie_header;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::check::{edited, known, of_draft};
+use super::check::{Queries, edited, known, of_draft, with_queries};
 use super::files::{Headers, Refused, files, may_act};
 use super::run::{history, plain, steps_on};
 use super::steps::StepState;
@@ -31,6 +31,9 @@ pub(super) struct Ask {
     /// The workflow's file, and what it would hold.
     file: String,
     text: String,
+    /// Queries that are written with it and not saved yet: the text of each, by its name.
+    #[serde(default)]
+    queries: Queries,
     /// The request, written out: `{ body, query, params, headers }`.
     #[serde(default)]
     request: Option<Value>,
@@ -122,13 +125,20 @@ async fn drafted(
     ask: &Ask,
 ) -> Result<Result<(String, Engine), Response>, BlokError> {
     let (state, file, text) = (state.clone(), ask.file.clone(), ask.text.clone());
+    let queries = ask.queries.clone();
     let work = move || {
         let shelf = state.shelf.as_ref().ok_or_else(|| {
             let why = "This app does not know its project's folder, so it cannot read a draft.";
             refuse("read_only", ErrorCategory::Configuration, why)
         })?;
         let draft = shelf.draft(&file, &text, &known(&state))?;
-        let problems = of_draft(&state, &draft);
+        let (app, problems) = match with_queries(&state, &queries) {
+            Ok(app) => {
+                let problems = of_draft(&state, &app, &draft, &queries);
+                (Some(app), problems)
+            }
+            Err(problems) => (None, problems),
+        };
         if problems.iter().any(blok_domain::Problem::is_error) {
             let message = "The workflow has problems to fix before it runs.";
             let body = json!({ "error": "draft_has_problems", "message": message,
@@ -137,10 +147,9 @@ async fn drafted(
                 (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
             ));
         }
-        let edited = edited(&state, &draft);
-        let made = state
-            .engine
-            .with_workflows(edited.workflows, &edited.changed, &state.shapes);
+        let edited = edited(&state, &draft, &queries);
+        let app = app.as_deref().unwrap_or(&state.engine);
+        let made = app.with_workflows(edited.workflows, &edited.changed, &state.shapes);
         let (engine, _) = made.map_err(|said| {
             let category = ErrorCategory::Configuration;
             refuse("draft_has_problems", category, said.join("\n"))

@@ -57,7 +57,43 @@ function fieldsOf(schema: Schema | undefined, written: Written): { name: string;
 	return [...known, ...others.map((name) => ({ name, schema: undefined, needed: false }))];
 }
 
-const label = (name: string) => name.replaceAll(/[_-]/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, (first) => first.toUpperCase());
+export const label = (name: string) => name.replaceAll(/[_-]/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, (first) => first.toUpperCase());
+
+/** What any step may have, seldom needed: when it runs, for what, how often it tries. */
+export function StepMore(p: FormProps & { named?: boolean; children?: ReactNode }) {
+	const at = entryOf(p.at);
+	const entry = entryAt(p.definition, at);
+	const known = useQuery({ ...edits.node(String(entry.node ?? "")), enabled: !!entry.node && !String(entry.node).startsWith("workflows/") }).data;
+	const [all, setAll] = useState(false);
+	const set = (path: string[], value: unknown) => p.onChange(write(p.definition, at, path, value), `${at} ${path.join(".")}`);
+	const undo = Array.isArray(entry.undo) ? (entry.undo as Written[]) : [];
+	return (
+		<>
+			{all && (
+				<>
+					{p.named && <NameField {...p} at={at} />}
+					{p.children}
+					<DataInput label="Só se" value={entry.if} type="string" groups={p.groups} onChange={(next) => set(["if"], next)} />
+					<DataInput label="Para cada" value={entry.each} groups={p.groups} onChange={(next) => set(["each"], next)} />
+					<Input label="Tentar de novo" value={entry.retries === undefined ? "" : String(entry.retries)} placeholder="4" onChange={(text) => set(["retries"], text === "" ? undefined : parsed(text, "integer"))} />
+				</>
+			)}
+			{(all || undo.length > 0 || known?.leavesAChange) && (
+				<div className="data-in">
+					<span className="field-name">Para desfazer</span>
+					<Button variant="secondary" compact icon={undo.length ? "undo" : "plus"} onClick={p.onPickUndo}>
+						{undo.map((step) => String(step.node ?? step.name)).join(", ") || "Escolher"}
+					</Button>
+				</div>
+			)}
+			{!all && (
+				<Button compact icon="down" onClick={() => setAll(true)}>
+					Mais campos
+				</Button>
+			)}
+		</>
+	);
+}
 
 function StepForm(p: FormProps) {
 	const at = entryOf(p.at);
@@ -65,12 +101,10 @@ function StepForm(p: FormProps) {
 	const node = String(entry.node ?? "");
 	const known = useQuery({ ...edits.node(node), enabled: !!node && !node.startsWith("workflows/") }).data;
 	const inputs = record(entry.inputs);
-	const [all, setAll] = useState(false);
 	const fields = fieldsOf(known?.contract.input, inputs);
 	const main = fields.filter((field) => field.needed || field.name in inputs);
 	const rest = fields.filter((field) => !main.includes(field));
 	const set = (path: string[], value: unknown) => p.onChange(write(p.definition, at, path, value), `${at} ${path.join(".")}`);
-	const undo = Array.isArray(entry.undo) ? (entry.undo as Written[]) : [];
 
 	const one = (field: { name: string; schema?: Schema; needed: boolean }) => {
 		const value = inputs[field.name];
@@ -101,32 +135,12 @@ function StepForm(p: FormProps) {
 		<Form {...p}>
 			<NameField {...p} at={at} />
 			{main.map(one)}
-			{all && rest.map(one)}
-			{all && (
-				<>
-					<DataInput label="Só se" value={entry.if} type="string" groups={p.groups} onChange={(next) => set(["if"], next)} />
-					<DataInput label="Para cada" value={entry.each} groups={p.groups} onChange={(next) => set(["each"], next)} />
-					<Input label="Tentar de novo" value={entry.retries === undefined ? "" : String(entry.retries)} placeholder="4" onChange={(text) => set(["retries"], text === "" ? undefined : parsed(text, "integer"))} />
-				</>
-			)}
-			{(all || undo.length > 0 || known?.leavesAChange) && (
-				<div className="data-in">
-					<span className="field-name">Para desfazer</span>
-					<Button variant="secondary" compact icon={undo.length ? "undo" : "plus"} onClick={p.onPickUndo}>
-						{undo.map((step) => String(step.node ?? step.name)).join(", ") || "Escolher"}
-					</Button>
-				</div>
-			)}
-			{!all && (
-				<Button compact icon="down" onClick={() => setAll(true)}>
-					Mais campos
-				</Button>
-			)}
+			<StepMore {...p}>{rest.map(one)}</StepMore>
 		</Form>
 	);
 }
 
-function Form({ children, onTry, trying }: FormProps & { children: ReactNode }) {
+export function Form({ children, onTry, trying }: FormProps & { children: ReactNode }) {
 	return (
 		<div className="form">
 			<div className="form-list scr" data-scroll style={{ maxHeight: MOST }}>

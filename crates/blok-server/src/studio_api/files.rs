@@ -1,8 +1,10 @@
 //! The project's workflow files as Studio edits them (BLOK-442). `blokctl dev` has them; an app
 //! that runs what was deployed does not, since an edit gets there through Git.
 
+use std::collections::BTreeMap;
+
 use blok_domain::BlokError;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// A workflow file somebody writes, or its draft.
@@ -20,6 +22,19 @@ pub struct Written {
     /// Keep `text` to the byte. Otherwise only what it says differently is changed in the file.
     #[serde(default)]
     pub exact: bool,
+    /// The queries written with it, by name: `orders/one` for `queries/orders/one.sql`.
+    #[serde(default)]
+    pub queries: BTreeMap<String, QueryText>,
+}
+
+/// What the file of a query becomes.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueryText {
+    pub text: String,
+    /// The `hash` of the file this was made from; `null`: the query is new.
+    #[serde(default)]
+    pub base: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

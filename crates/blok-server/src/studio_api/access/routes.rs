@@ -157,6 +157,8 @@ pub(crate) const RULES: &[Rule] = &[
     get("/__blok/api/v1/tables/:table", SEE),
     ask("/__blok/api/v1/tables/:table/rows", TABLES),
     ask("/__blok/api/v1/tables/:table/row", TABLES),
+    get("/__blok/api/v1/queries", SEE),
+    ask("/__blok/api/v1/queries/check", SEE),
     get("/__blok/api/v1/tests", SEE),
     act("POST", "/__blok/api/v1/tests", RUN_CODE),
     act("POST", "/__blok/api/v1/tests/cases", RUN_CODE),
@@ -357,6 +359,8 @@ mod tests {
             // They record themselves, with the columns somebody looked by.
             ("POST", "/__blok/api/v1/tables/:table/rows"),
             ("POST", "/__blok/api/v1/tables/:table/row"),
+            // The database reads the text of a query and runs nothing.
+            ("POST", "/__blok/api/v1/queries/check"),
             // The caller's own read marks, which change nothing for anybody else.
             ("POST", "/__blok/api/v1/notices/read"),
         ];

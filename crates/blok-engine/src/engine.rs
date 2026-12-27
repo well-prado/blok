@@ -58,7 +58,7 @@ use crate::ports::{
     SqlTransaction, SystemClock, TraceRun, TraceStore, next_attempt, run_backoff_ms,
     run_never_ended,
 };
-use crate::queries::{NamedQuery, check_queries};
+use crate::queries::{NamedQuery, check_queries, named_queries};
 use crate::redact::{RedactingLogger, Redactor, blank_headers, input_lost_secrets, open_run_input};
 use crate::run_search::{BATCH_TAG, LateTags, RunFacts, tags_of};
 use crate::run_trace::{
@@ -862,7 +862,36 @@ impl Engine {
         let (redactor, never_store) = hiding(&self.redactor, &self.never_store, &headers);
         self.cards.fill(&workflows, &recheck.shapes);
         let plans = self.plans_after(workflows, &recheck.rechecked, &recheck.shapes);
-        let engine = Self {
+        let mut engine = self.with_plans(plans);
+        engine.keeping.redactor = Arc::clone(&redactor);
+        engine.keeping.never_store = Arc::clone(&never_store);
+        engine.redactor = redactor;
+        engine.never_store = never_store;
+        Ok((engine, recheck.shapes))
+    }
+
+    /// This engine with the named queries in `texts` in the place of its own by those names, or
+    /// beside them; or what is wrong with them. The steps that name them are not checked here.
+    pub fn with_queries(&self, texts: &BTreeMap<String, String>) -> Result<Self, Vec<Problem>> {
+        let (parsed, problems) = named_queries(texts);
+        if !problems.is_empty() {
+            return Err(problems);
+        }
+        let mut queries = (*self.queries).clone();
+        queries.extend(parsed);
+        let mut engine = self.with_plans(self.plans.clone());
+        engine.queries = Arc::new(queries);
+        for node in engine.nodes.values_mut() {
+            if let Some(other) = node.with_queries(&engine.queries) {
+                *node = other;
+            }
+        }
+        Ok(engine)
+    }
+
+    /// This engine again, with `plans` and nothing of its runs.
+    fn with_plans(&self, plans: BTreeMap<String, Arc<RunPlan>>) -> Self {
+        Self {
             nodes: self.nodes.clone(),
             contracts: self.contracts.clone(),
             native: self.native.clone(),
@@ -884,11 +913,11 @@ impl Engine {
             run_lease_ms: self.run_lease_ms,
             keeping: Keeping {
                 mode: self.keeping.mode,
-                redactor: Arc::clone(&redactor),
-                never_store: Arc::clone(&never_store),
+                redactor: Arc::clone(&self.keeping.redactor),
+                never_store: Arc::clone(&self.keeping.never_store),
             },
-            redactor,
-            never_store,
+            redactor: Arc::clone(&self.redactor),
+            never_store: Arc::clone(&self.never_store),
             warn_unsealed: Arc::clone(&self.warn_unsealed),
             queries: Arc::clone(&self.queries),
             templates: Arc::clone(&self.templates),
@@ -897,8 +926,7 @@ impl Engine {
             ai_usage: self.ai_usage.clone(),
             pauses: self.pauses.clone(),
             health: self.health.clone(),
-        };
-        Ok((engine, recheck.shapes))
+        }
     }
 
     /// This engine's plans for `workflows`: the `resealed` ones sealed again, the others kept.

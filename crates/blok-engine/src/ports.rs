@@ -17,6 +17,7 @@ use serde_json::Value;
 
 use crate::context::NodeContext;
 use crate::kept_values::StepValues;
+use crate::queries::NamedQuery;
 use crate::run_search::{DeletedRuns, PathStep, RunFacts, RunPage, RunRow, RunSearch, RunState};
 use crate::telling::{Measure, NodeLine};
 
@@ -25,6 +26,16 @@ use crate::telling::{Measure, NodeLine};
 pub trait NodeHandler: Send + Sync {
     fn contract(&self) -> &NodeContract;
     async fn run(&self, input: Value, ctx: &NodeContext) -> Result<Value, BlokError>;
+
+    /// This node with other named queries, when it runs them: Studio tries a query that is still
+    /// being written.
+    fn with_queries(
+        &self,
+        queries: &Arc<BTreeMap<String, NamedQuery>>,
+    ) -> Option<Arc<dyn NodeHandler>> {
+        let _ = queries;
+        None
+    }
 }
 
 /// Port for resolving managed external connection credentials (`S10`) outside `process.env`.

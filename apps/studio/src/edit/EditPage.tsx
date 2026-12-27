@@ -25,6 +25,8 @@ import { useData } from "./data";
 import { BlockedDialog, ConfirmDialog, ConflictDialog, SaveDialog } from "./dialogs";
 import { BlockForm, FORM_WIDTH, formHeight, rowsOf } from "./forms";
 import { linesOf } from "./lines";
+import { QUERY_BLOCK, QueryBlock } from "./QueryBlock";
+import { queryOf } from "./sql";
 import { runOn } from "./runOn";
 import { TryPanel, type With } from "./TryPanel";
 import { useDraft } from "./useDraft";
@@ -119,7 +121,7 @@ export function EditPage({ id, file, last, tabs, search, change }: EditPageProps
 	);
 
 	const trying = useMutation<Tried, ApiError, With & { until?: string; confirm?: string[] }>({
-		mutationFn: (what) => tryDraft({ file, text: work.text(), auth: wantsAuth(definition) ? { subject: "studio" } : undefined, ...what }),
+		mutationFn: (what) => tryDraft({ file, text: work.text(), queries: work.texts(), auth: wantsAuth(definition) ? { subject: "studio" } : undefined, ...what }),
 		onSuccess: (answer) => {
 			setRunning(false);
 			setTried({ run: answer, of: work.text() });
@@ -318,6 +320,25 @@ export function EditPage({ id, file, last, tabs, search, change }: EditPageProps
 			};
 			return { facts: [], form: { ...PICKER, body: <Picker definition={definition} own={id} only={picking && "undoOf" in picking ? "step" : undefined} onChoose={choose} onClose={() => setPicking(null)} /> } };
 		}
+		if (block.kind === "step" && queryOf(entryAt(definition, entryOf(block.id))) !== undefined) {
+			const body = (
+				<QueryBlock
+					key={block.id}
+					at={block.id}
+					workflow={id}
+					definition={definition}
+					written={work.queries}
+					groups={groups}
+					step={run?.steps.find((one) => one.path === block.path)}
+					tried={!!tried}
+					onChange={work.change}
+					onTry={() => tryUntil(block)}
+					trying={trying.isPending}
+					onPickUndo={() => setPicking({ undoOf: entryOf(block.id) })}
+				/>
+			);
+			return { facts: [], form: { ...QUERY_BLOCK, body } };
+		}
 		const rows = rowsOf(definition, block.id, node?.contract.input, rules);
 		return {
 			facts: [],
@@ -492,7 +513,7 @@ export function EditPage({ id, file, last, tabs, search, change }: EditPageProps
 					</MenuItem>
 				</Popover>
 			)}
-			{dialog === "save" && <SaveDialog name={name} saved={work.saved} now={definition} busy={saving.isPending} onClose={() => setDialog(null)} onSave={() => saving.mutate()} />}
+			{dialog === "save" && <SaveDialog name={name} saved={work.saved} now={definition} queries={work.queries} busy={saving.isPending} onClose={() => setDialog(null)} onSave={() => saving.mutate()} />}
 			{dialog === "blocked" && (
 				<BlockedDialog
 					problems={errors}
@@ -503,7 +524,7 @@ export function EditPage({ id, file, last, tabs, search, change }: EditPageProps
 					}}
 				/>
 			)}
-			{work.conflict && <ConflictDialog conflict={work.conflict} mine={definition} onTake={work.take} />}
+			{work.conflict && <ConflictDialog conflict={work.conflict} mine={definition} queries={work.queries} onTake={work.take} />}
 			{asking && (
 				<ConfirmDialog
 					effects={asking.effects}

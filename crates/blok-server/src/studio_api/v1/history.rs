@@ -148,6 +148,7 @@ async fn restore(
             base,
             draft: asked.draft,
             exact: true,
+            queries: BTreeMap::new(),
         };
         files.keep_draft(&file, &written)
     });

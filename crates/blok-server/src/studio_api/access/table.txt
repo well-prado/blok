@@ -55,6 +55,8 @@ GET    /__blok/api/v1/tables                                    see
 GET    /__blok/api/v1/tables/:table                             see
 POST   /__blok/api/v1/tables/:table/rows                        see seeTables
 POST   /__blok/api/v1/tables/:table/row                         see seeTables
+GET    /__blok/api/v1/queries                                   see
+POST   /__blok/api/v1/queries/check                             see
 GET    /__blok/api/v1/tests                                      see
 POST   /__blok/api/v1/tests                                      see seeValues edit
 POST   /__blok/api/v1/tests/cases                                see seeValues edit

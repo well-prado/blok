@@ -247,6 +247,11 @@ impl Shelf for ProjectShelf {
         inside.then(|| std::fs::read_to_string(path).ok())?
     }
 
+    fn queries(&self) -> Vec<String> {
+        let queries = crate::project::load_queries(&self.dir).unwrap_or_default();
+        queries.into_keys().collect()
+    }
+
     fn code_of(&self, nodes: &BTreeSet<&str>) -> BTreeMap<String, String> {
         // One look at the contracts for all of them: an app has hundreds.
         let contracts = self.contracts().into_iter();

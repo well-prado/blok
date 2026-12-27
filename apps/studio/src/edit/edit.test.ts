@@ -12,6 +12,7 @@ import { runOn } from "./runOn";
 import { readText, textOf } from "./useDraft";
 import { parsed, pathsIn, ruleOf, ruleText } from "./values";
 import { besideOf } from "./DataInput";
+import { linesOfWords, mended, paramsFor, paramsOf, starter, usesOf, withQuery } from "./sql";
 import { fixOf, say } from "./words";
 
 const step = (name: string, inputs: Record<string, unknown> = {}) => ({ name, node: "id/uuid@1", inputs });
@@ -195,5 +196,48 @@ describe("what the first walk through the Studio found", () => {
 		const blok = { name: "loja", access: { equipe: { node: "teams/access@1" }, livre: { open: "Lê só o que é público." } } };
 		expect(rulesOf(JSON.stringify(blok))).toEqual([{ name: "equipe", open: undefined }, { name: "livre", open: "Lê só o que é público." }]);
 		expect(rulesOf("{}")).toEqual([]);
+	});
+});
+
+describe("a query written inside its block", () => {
+	const column = (name: string, more: object = {}) => ({ name, type: "text", kind: "text" as const, nullable: true, key: false, pointsTo: null, hidden: false, ...more });
+
+	it("reads its parameters as blokctl does", () => {
+		const text = "SELECT id, total::text, ':skip' AS s, \"a:b\" -- :nope\nFROM sales /* :no */ WHERE m = :merchant AND (:status IS NULL OR s = :status) AND n = :merchant";
+		expect(paramsOf(text)).toEqual(["merchant", "status"]);
+		expect(paramsOf("select 'it''s :x'")).toEqual([]);
+	});
+
+	it("draws every letter that was written, line by line", () => {
+		const text = "select id, /* a\nb */ 'x\ny'\n\nfrom t where id = :id\n";
+		const lines = linesOfWords(text);
+		expect(lines.map((line) => line.map((word) => word.text).join("")).join("\n")).toBe(text);
+		expect(lines[0]?.[0]).toEqual({ text: "select", as: "key" });
+		expect(lines[4]?.at(-1)).toEqual({ text: ":id", as: "param" });
+	});
+
+	it("keeps the value of a parameter that only changed its name", () => {
+		expect(paramsFor({ id: "${a}", x: 1 }, ["id", "x"], ["client", "x"])).toEqual({ client: "${a}", x: 1 });
+		expect(paramsFor({ id: "${a}" }, ["id"], [])).toEqual({});
+		expect(paramsFor({ id: "${a}" }, ["id"], ["id", "more"])).toEqual({ id: "${a}" });
+	});
+
+	it("starts from a table and never names a hidden column", () => {
+		const columns = [column("id", { key: true, nullable: false }), column("nome", { nullable: false }), column("order"), column("senha", { hidden: true })];
+		expect(starter("clientes", columns, false)).toBe('select id, nome, "order"\nfrom clientes\nwhere id = :id\n');
+		expect(starter("clientes", columns, true)).toBe("insert into clientes (nome)\nvalues (:nome)\nreturning id\n");
+	});
+
+	it("puts the right name in the place of the wrong one, on its line alone", () => {
+		expect(mended("select emial, emials\nfrom emial", 1, "emial", "email")).toBe("select email, emials\nfrom emial");
+	});
+
+	it("finds the blocks that run each query, and changes one", () => {
+		const read = () => ({ name: "a", node: "db/query@1", inputs: { query: "x", params: { id: 1 }, expect: 1 } });
+		const made = flow({ transaction: "t", steps: [read()] }, { conditions: [{ if: "", steps: [read()] }, { else: [step("b")] }] });
+		expect(usesOf(made).map((use) => use.at)).toEqual(["/steps/0/steps/0", "/steps/1/conditions/0/steps/0"]);
+		const other = withQuery(made, "/steps/0/steps/0", "y", {});
+		expect(usesOf(other).map((use) => use.query)).toEqual(["y", "x"]);
+		expect((other.steps[0] as { steps: unknown[] }).steps[0]).toEqual({ ...read(), inputs: { query: "y", expect: 1 } });
 	});
 });
