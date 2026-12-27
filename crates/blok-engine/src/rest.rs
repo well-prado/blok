@@ -9,10 +9,11 @@
 //! - The first use ends it, and so does the host, before the next work it knows of falls due.
 //!
 //! A host starts no rest unless it is the only one on its database: with its `LISTEN` gone it
-//! would not hear of another's work.
+//! would not hear of another's work. A server of routes that tells the workers of its own work is the
+//! exception (BLOK-682): it *shares* the database, and what others may change there it asks again.
 
 use std::sync::LazyLock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use tokio::sync::{Notify, watch};
@@ -39,6 +40,7 @@ pub struct Rest {
     ended: AtomicU64,
     /// Holds a permit from the first use nobody waited for.
     heard: Notify,
+    shared: AtomicBool,
 }
 
 impl Default for Rest {
@@ -50,6 +52,7 @@ impl Default for Rest {
             last_use: AtomicU64::new(0),
             ended: AtomicU64::new(NEVER),
             heard: Notify::new(),
+            shared: AtomicBool::new(false),
         }
     }
 }
@@ -87,6 +90,16 @@ impl Rest {
     /// waiter: a server that tells the workers elsewhere that the database is in use.
     pub async fn next_use(&self) {
         self.heard.notified().await;
+    }
+
+    /// Says that the workers of this database are elsewhere and are told of what is done here.
+    pub fn share(&self) {
+        self.shared.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether others may use the database while this process rests ([`Self::share`]).
+    pub fn is_shared(&self) -> bool {
+        self.shared.load(Ordering::Relaxed)
     }
 
     /// How many uses there have been, for [`Self::begin`].

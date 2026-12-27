@@ -37,6 +37,14 @@ fn var(name: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
 }
 
+/// Before the stores open: a server that will tell the workers elsewhere says so on its database,
+/// and may leave it alone while they are on it (BLOK-682).
+pub(crate) fn share_the_database(workers: bool) {
+    if !workers && matches!(Teller::from_env(), Ok(Some(_))) {
+        rest().share();
+    }
+}
+
 /// Tells the workers at one address.
 pub(crate) struct Teller {
     url: String,

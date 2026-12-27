@@ -2,8 +2,11 @@
 //! another process uses it, and when work next falls due.
 
 use blok_domain::BlokError;
+use blok_engine::rest;
 use sqlx::Row;
+use sqlx::postgres::PgListener;
 
+use crate::kv::KV_CHANNEL;
 use crate::store::{SqlStore, from_i64, map_sql_err, now_ms, to_i64};
 
 /// Set by a server that runs no workers, for the workers of its database.
@@ -11,10 +14,16 @@ const NO_WORKERS_KEY: &str = "blok:serves-without-workers";
 /// How long after its last start such a server counts as one that may come back.
 const NO_WORKERS_MS: u64 = 7 * 86_400_000;
 
-/// Every BLOK process on Postgres keeps one connection whose only statement was this `LISTEN`
+/// The last statement of the `LISTEN blok_kv` of a server that tells the workers of its work.
+const LISTEN_AND_TELL: &str = "LISTEN \"blok_kv\" /* tells the workers */";
+
+/// Every BLOK process on Postgres keeps one connection whose last statement was this `LISTEN`
 /// (`kv.rs`), one of an older version too. A session Postgres does not show is not counted, and
-/// neither is a process behind a pooler that shares sessions: no rest then.
-const LISTENERS: &str = "SELECT COUNT(*) FROM pg_stat_activity
+/// neither is a process behind a pooler that shares sessions: no rest then. Beside them, those that
+/// tell the workers over HTTP (BLOK-682).
+const LISTENERS: &str = "SELECT COUNT(*) AS listeners,
+        COUNT(*) FILTER (WHERE query = $4) AS tellers
+    FROM pg_stat_activity
     WHERE datname = current_database() AND query LIKE 'LISTEN \"blok_kv\"%'";
 
 /// The soonest retry, resume, `wait` timeout or step deadline of a run, failure to
@@ -38,6 +47,18 @@ const NEXT_DUE: &str = "SELECT MIN(t) FROM (
            AND queue IN (SELECT json_array_elements_text(CAST($3 AS JSON)))
      ) AS due";
 
+/// Opens the `LISTEN` of `ctx.kv`, which says whether the workers are told of this process's work.
+pub(crate) async fn listen_kv(dsn: &str) -> Result<PgListener, BlokError> {
+    let mut listener = crate::realtime::listen(dsn, KV_CHANNEL).await?;
+    if rest().is_shared() {
+        sqlx::query(LISTEN_AND_TELL)
+            .execute(&mut listener)
+            .await
+            .map_err(|e| map_sql_err("listen", &e))?;
+    }
+    Ok(listener)
+}
+
 /// What the look found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RestLook {
@@ -57,8 +78,9 @@ impl SqlStore {
             });
         }
         let sql = format!(
-            "SELECT ({LISTENERS}) AS listeners, ({NEXT_DUE}) AS next_at,
-                (SELECT COUNT(*) FROM blok_kv WHERE kv_key = $1 AND expires_at_ms > $2) AS others"
+            "SELECT l.listeners, l.tellers, ({NEXT_DUE}) AS next_at,
+                (SELECT COUNT(*) FROM blok_kv WHERE kv_key = $1 AND expires_at_ms > $2) AS others
+             FROM ({LISTENERS}) AS l"
         );
         let err = |e: sqlx::Error| map_sql_err("rest_look", &e);
         // Built from this file's constants only.
@@ -66,14 +88,19 @@ impl SqlStore {
             .bind(NO_WORKERS_KEY)
             .bind(to_i64(now_ms()))
             .bind(serde_json::json!(queues.unwrap_or_default()).to_string())
+            .bind(LISTEN_AND_TELL)
             .fetch_one(&mut *self.conn().await?)
             .await
             .map_err(err)?;
         let listeners: i64 = row.try_get("listeners").map_err(err)?;
+        let tellers: i64 = row.try_get("tellers").map_err(err)?;
         let others: i64 = row.try_get("others").map_err(err)?;
         let next: Option<i64> = row.try_get("next_at").map_err(err)?;
         Ok(RestLook {
-            alone: listeners == 1 && (queues.is_none() || others == 0),
+            alone: match queues {
+                Some(_) => listeners - tellers == 1 && others == 0,
+                None => listeners == 1 || rest().is_shared(),
+            },
             next_due_ms: next.filter(|_| queues.is_some()).map(from_i64),
         })
     }

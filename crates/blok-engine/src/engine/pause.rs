@@ -109,10 +109,10 @@ impl Pauses {
         }
     }
 
-    /// The pauses now. A database left alone is not asked: only this process is on it then.
+    /// The pauses now. A database left alone is not asked, unless others may be on it meanwhile.
     async fn now(self: &Arc<Self>) -> ById {
         let known = self.seen();
-        let rested = known.age.is_some() && rest().is_resting();
+        let rested = known.age.is_some() && rest().is_resting() && !rest().is_shared();
         if rested || known.is_fresh() {
             return known.pauses;
         }

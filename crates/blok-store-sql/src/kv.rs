@@ -533,7 +533,7 @@ async fn listen_loop(kv: Weak<SqlKv>, dsn: String) {
         phase.mark_unchanged();
         // Read before listening: a thaw after it leaves the cache off until the next round.
         let thaws = freeze().thaws();
-        let listener = crate::realtime::listen(&dsn, KV_CHANNEL).await;
+        let listener = crate::rest_look::listen_kv(&dsn).await;
         let Some(this) = kv.upgrade() else {
             return;
         };

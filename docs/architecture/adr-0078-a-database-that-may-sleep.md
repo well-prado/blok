@@ -80,6 +80,18 @@ ends every `LISTEN` when it suspends and opening one wakes it. The notice has to
   them while it is awake).
 - Conformance: `workers_apart_from_the_routes_rest_and_hear_of_new_work` in `resilience_db_rest.rs`.
 
+## Addendum: routes that stay up rest too (BLOK-682, 2026-12-27)
+
+The addendum above let the workers rest only once the routes had stopped: while both were up, each counted the other's `LISTEN "blok_kv"`, and an app on a server
+of its own never let its database sleep.
+
+- **A server that tells the workers says so in its `LISTEN`** (`LISTEN "blok_kv" /* tells the workers */`), and the workers count it out: its work reaches them over HTTP. One from beta.43 or
+  before does not say it, still counts, and keeps the database awake as it did.
+- **Such a server rests whoever else is there.** It takes no work from others, so it misses nothing by not listening, with two exceptions. Paused workflows are read again, not
+  taken from what it last read. And a WebSocket, an SSE stream or a live route that opens ends the rest, so what the workers publish reaches it; while one is open there is no rest.
+- Two servers of workers still never rest: work one queues must reach the other at once.
+- Conformance: `routes_and_workers_that_stay_up_both_rest`.
+
 ## Conformance
 
 `crates/blok-cli/tests/resilience_db_rest.rs` counts what a real Postgres hears, with every

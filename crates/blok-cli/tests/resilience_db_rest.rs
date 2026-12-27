@@ -270,6 +270,60 @@ async fn workers_apart_from_the_routes_rest_and_hear_of_new_work() {
     assert!(routes.log().contains("were not told"), "{}", routes.log());
 }
 
+/// BLOK-682: a server of the routes and one of the workers stay up, and their database still sleeps.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs initdb/pg_ctl; run with --ignored (CI resilience step)"]
+async fn routes_and_workers_that_stay_up_both_rest() {
+    let pg = Pg::init("rest-both");
+    pg.configure(LOG_ALL);
+    let db = Db::connect(&pg.url).await;
+    db.create_charges().await;
+    let dir = resilience_common::project("rest-both", &["@blok/queue"]).await;
+    let token = ("BLOK_WORKERS_TOKEN", "secret");
+    let workers = Replica::start_with(&dir, &pg.url, PORTS[3], &[token]).await;
+    let to_workers = [token, ("BLOK_WORKERS_URL", workers.base.as_str())];
+    let routes = Replica::start_routes(&dir, &pg.url, PORTS[4], &to_workers).await;
+    let store = SqlStore::connect(&pg.url).await.unwrap();
+
+    let within = Duration::from_secs(120);
+    for round in ["one", "two"] {
+        let asked = now_ms();
+        let job = json!({ "order": round, "ms": 0, "hold": 0 });
+        let url = format!("{}/queues/payments/jobs", routes.base);
+        let queued = enqueue_job(&client(), &url, &job).await;
+        assert!(queued.status < 300, "{queued:?}");
+        let ran = charged_at(&db, round, "first", 20).await - asked;
+        println!("RESULT db-rest job with both up: {ran} ms");
+        assert!(ran < 1_500, "the job waited {ran} ms");
+        // The workers' own look counts the routes out, and not another server of workers.
+        assert!(store.rest_look(Some(&[])).await.unwrap().alone);
+        assert!(!store.rest_look(None).await.unwrap().alone);
+        for app in [&workers, &routes] {
+            assert!(
+                silence(&pg, app, Duration::from_secs(12), within)
+                    .await
+                    .is_some(),
+                "one of them kept asking:\n{}",
+                tail(&pg.log())
+            );
+        }
+        pg.stop("fast");
+        pg.start();
+    }
+
+    // A page that listens to the routes must hear what the workers publish: they listen again.
+    let listens =
+        "SELECT COUNT(*) AS n FROM pg_stat_activity WHERE query LIKE 'LISTEN \"blok_kv\"%'";
+    let page = format!("{}/__blok/realtime/sse/news", routes.base);
+    let page = client().get(page).bearer_auth(resilience_common::token());
+    let open = page.send().await.unwrap();
+    assert_eq!(open.status(), 200);
+    assert!(
+        db.wait_for(listens, &[], 1, 10).await >= 1,
+        "nobody listens"
+    );
+}
+
 fn tail(log: &str) -> String {
     let lines: Vec<&str> = log.lines().rev().take(12).collect();
     lines.into_iter().rev().collect::<Vec<_>>().join("\n")

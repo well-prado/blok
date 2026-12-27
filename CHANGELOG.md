@@ -70,6 +70,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   after the last one asked the database for them first, one round trip more. A replica now hears of a pause as it is made, so it also holds on the
   others within milliseconds instead of 2 seconds.
 - **`bench/hardening/run.sh big` runs again (BLOK-674)**: it nested 20 workflows where BLOK takes 16, and timed requests in steps of 50 ms.
+### Fixed
+
+- **Routes and workers apart let their database sleep while both are up (BLOK-682).** With `BLOK_WORKERS_URL` it slept only once the server of the routes
+  had stopped, because each counted the other as a second user. Any number of servers of routes may now stay up beside one of workers.
 
 ## [3.0.0-beta.44] — 2026-12-27
 
