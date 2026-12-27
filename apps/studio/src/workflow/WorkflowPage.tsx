@@ -68,7 +68,7 @@ export function WorkflowPage({ id, search }: { id: string; search: WorkflowSearc
 			items={[
 				{ value: "canvas", text: phone ? "Blocos" : can.edit ? "Editar" : "Canvas" },
 				{ value: "runs", text: "Execuções" },
-				...(can.edit ? [{ value: "tests", text: "Testes" }] : []),
+				...(can.test ? [{ value: "tests", text: "Testes" }] : []),
 			]}
 			value={search.view ?? "canvas"}
 			onChange={(view) => change({ view: view === "runs" || view === "tests" ? view : undefined, run: undefined, block: undefined, case: undefined })}
@@ -86,7 +86,7 @@ export function WorkflowPage({ id, search }: { id: string; search: WorkflowSearc
 	// A run of a workflow that is not there any more still knows the version it ran.
 	const gone = detail.isError && watching && run.data?.workflow ? run.data.workflow : null;
 	if ((detail.isPending && !missing) || (watching && recent.isPending)) return <Page label={name}>{header}</Page>;
-	if (search.view === "tests" && can.edit) {
+	if (search.view === "tests" && can.test) {
 		const http = detail.data?.definition.trigger?.http as { auth?: { mode?: string } } | undefined;
 		return (
 			<Page label={name}>

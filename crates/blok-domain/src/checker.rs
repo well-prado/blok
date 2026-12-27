@@ -660,13 +660,17 @@ fn check_duplicate_triggers(workflows: &[(String, Workflow)], problems: &mut Vec
                 claim(key, id, "trigger.stream", why);
             }
         }
-        if trigger.mcp.is_some() {
+        if let Some(mcp) = &trigger.mcp {
             let tool = tool_name(id, wf);
+            // Each server lists its own tools (BLOK-597).
+            let server = mcp.server.as_deref().unwrap_or("");
             claim(
-                format!("mcp {tool}"),
+                format!("mcp {server} {tool}"),
                 id,
                 "trigger.mcp.tool",
-                format!("are both the tool \"{tool}\". A tool name belongs to one workflow."),
+                format!(
+                    "are both the tool \"{tool}\". A tool name belongs to one workflow of a server."
+                ),
             );
         }
     }

@@ -1,0 +1,363 @@
+{
+  "id": "21-sort-the-reviews",
+  "name": "Sort the reviews",
+  "nodes": [
+    {
+      "id": "webhook",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "sort-the-reviews",
+        "responseMode": "lastNode",
+        "responseData": "allEntries",
+        "options": {}
+      },
+      "webhookId": "sort-the-reviews"
+    },
+    {
+      "id": "each-review",
+      "name": "Each review",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        200,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "body.reviews",
+        "options": {}
+      }
+    },
+    {
+      "id": "what-it-is-about",
+      "name": "What it is about",
+      "type": "@n8n/n8n-nodes-langchain.textClassifier",
+      "typeVersion": 1.1,
+      "position": [
+        400,
+        0
+      ],
+      "parameters": {
+        "inputText": "={{ $json.text }}",
+        "categories": {
+          "categories": [
+            {
+              "category": "Delivery",
+              "description": "When or how it came"
+            },
+            {
+              "category": "Price",
+              "description": "What it cost"
+            }
+          ]
+        },
+        "options": {
+          "fallback": "other"
+        }
+      }
+    },
+    {
+      "id": "how-they-feel",
+      "name": "How they feel",
+      "type": "@n8n/n8n-nodes-langchain.sentimentAnalysis",
+      "typeVersion": 1.1,
+      "position": [
+        600,
+        -200
+      ],
+      "parameters": {
+        "inputText": "={{ $json.text }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "model",
+      "name": "Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        400,
+        300
+      ],
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "list",
+          "value": "gpt-4o-mini"
+        },
+        "options": {}
+      },
+      "credentials": {
+        "openAiApi": {
+          "id": "openai",
+          "name": "OpenAI"
+        }
+      }
+    },
+    {
+      "id": "thank-them",
+      "name": "Thank them",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        800,
+        -300
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "d",
+              "name": "desk",
+              "type": "string",
+              "value": "delivery"
+            },
+            {
+              "id": "n",
+              "name": "note",
+              "type": "string",
+              "value": "=Thanks, {{ $json.name }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "say-sorry",
+      "name": "Say sorry",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        800,
+        -100
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "d",
+              "name": "desk",
+              "type": "string",
+              "value": "delivery"
+            },
+            {
+              "id": "n",
+              "name": "note",
+              "type": "string",
+              "value": "=Sorry, {{ $json.name }}: {{ $json.sentimentAnalysis.category }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "price-desk",
+      "name": "Price desk",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        600,
+        100
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "d",
+              "name": "desk",
+              "type": "string",
+              "value": "price"
+            },
+            {
+              "id": "n",
+              "name": "note",
+              "type": "string",
+              "value": "={{ $json.name }}: {{ $json.text }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "other-desk",
+      "name": "Other desk",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        600,
+        300
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "d",
+              "name": "desk",
+              "type": "string",
+              "value": "other"
+            },
+            {
+              "id": "n",
+              "name": "note",
+              "type": "string",
+              "value": "={{ $json.name }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "all-of-them",
+      "name": "All of them",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1000,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 4
+      }
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Each review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Each review": {
+      "main": [
+        [
+          {
+            "node": "What it is about",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "What it is about": {
+      "main": [
+        [
+          {
+            "node": "How they feel",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Price desk",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Other desk",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "How they feel": {
+      "main": [
+        [
+          {
+            "node": "Thank them",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [],
+        [
+          {
+            "node": "Say sorry",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "What it is about",
+            "type": "ai_languageModel",
+            "index": 0
+          },
+          {
+            "node": "How they feel",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Thank them": {
+      "main": [
+        [
+          {
+            "node": "All of them",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Say sorry": {
+      "main": [
+        [
+          {
+            "node": "All of them",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Price desk": {
+      "main": [
+        [
+          {
+            "node": "All of them",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Other desk": {
+      "main": [
+        [
+          {
+            "node": "All of them",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {}
+}

@@ -1,0 +1,271 @@
+{
+  "id": "22-supplier-prices",
+  "name": "Supplier prices",
+  "nodes": [
+    {
+      "id": "webhook",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "supplier-prices",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "webhookId": "supplier-prices"
+    },
+    {
+      "id": "what-came",
+      "name": "What came",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        200,
+        0
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "feed",
+              "name": "feed",
+              "type": "string",
+              "value": "={{ $json.body.feed }}"
+            },
+            {
+              "id": "letter",
+              "name": "letter",
+              "type": "string",
+              "value": "={{ $json.body.letter }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "letter-as-markdown",
+      "name": "Letter as Markdown",
+      "type": "n8n-nodes-base.markdown",
+      "typeVersion": 1,
+      "position": [
+        400,
+        0
+      ],
+      "parameters": {
+        "html": "={{ $json.letter }}",
+        "destinationKey": "note",
+        "options": {}
+      }
+    },
+    {
+      "id": "read-the-feed",
+      "name": "Read the feed",
+      "type": "n8n-nodes-base.xml",
+      "typeVersion": 1,
+      "position": [
+        600,
+        0
+      ],
+      "parameters": {
+        "dataPropertyName": "feed",
+        "options": {}
+      }
+    },
+    {
+      "id": "each-product",
+      "name": "Each product",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        800,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "prices.product",
+        "options": {}
+      }
+    },
+    {
+      "id": "make-the-sheet",
+      "name": "Make the sheet",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        1000,
+        0
+      ],
+      "parameters": {
+        "operation": "xlsx",
+        "options": {
+          "fileName": "prices.xlsx",
+          "sheetName": "Prices"
+        }
+      }
+    },
+    {
+      "id": "read-the-sheet",
+      "name": "Read the sheet",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "operation": "xlsx",
+        "options": {}
+      }
+    },
+    {
+      "id": "table-for-the-e-mail",
+      "name": "Table for the e-mail",
+      "type": "n8n-nodes-base.html",
+      "typeVersion": 1.2,
+      "position": [
+        1400,
+        0
+      ],
+      "parameters": {
+        "operation": "convertToHtmlTable",
+        "options": {
+          "capitalize": true
+        }
+      }
+    },
+    {
+      "id": "list-of-names",
+      "name": "List of names",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1600,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const names = $('Read the sheet').all().map((row) => row.json.name);\nconst file = await this.helpers.prepareBinaryData(Buffer.from(names.join('\\n')), 'names.txt');\nreturn [{ json: { table: $input.first().json.table, type: file.mimeType }, binary: { names: file } }];"
+      }
+    },
+    {
+      "id": "answer",
+      "name": "Answer",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1800,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const bytes = await this.helpers.getBinaryDataBuffer(0, 'names');\nreturn [{ json: {\n  note: $('Letter as Markdown').first().json.note,\n  products: $('Read the sheet').all().map((row) => row.json),\n  names: bytes.toString().split('\\n'),\n  ...$input.first().json,\n} }];"
+      }
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "What came",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "What came": {
+      "main": [
+        [
+          {
+            "node": "Letter as Markdown",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Letter as Markdown": {
+      "main": [
+        [
+          {
+            "node": "Read the feed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read the feed": {
+      "main": [
+        [
+          {
+            "node": "Each product",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Each product": {
+      "main": [
+        [
+          {
+            "node": "Make the sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Make the sheet": {
+      "main": [
+        [
+          {
+            "node": "Read the sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read the sheet": {
+      "main": [
+        [
+          {
+            "node": "Table for the e-mail",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Table for the e-mail": {
+      "main": [
+        [
+          {
+            "node": "List of names",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List of names": {
+      "main": [
+        [
+          {
+            "node": "Answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {}
+}
