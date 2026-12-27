@@ -25,6 +25,7 @@ pub(crate) mod cmd;
 pub(crate) mod cmd_accounts;
 pub(crate) mod db;
 pub(crate) mod env_file;
+pub(crate) mod looked;
 pub(crate) mod panel;
 pub(crate) mod seal;
 

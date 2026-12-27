@@ -10,12 +10,14 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, Response};
 use blok_domain::{Principal, Workflow};
-use blok_engine::studio_access::Permission::{self, Edit, Operate, See, SeeValues};
+use blok_engine::studio_access::Permission::{self, Edit, Operate, See, SeeTables, SeeValues};
 use blok_engine::studio_access::{
     ActSearch, StudioAccess, StudioAct, StudioKey, random_hex, secret_hash,
 };
+use blok_engine::table_look::TableLook;
 use blok_engine::{
-    CallOptions, Clock, Engine, EngineBuilder, KeepValues, RunJournal, SqlGateway, TraceStore,
+    CallOptions, Clock, Engine, EngineBuilder, KeepValues, RunJournal, SqlGateway, SqlStatement,
+    TraceStore,
 };
 use blok_http::{Authenticator, HttpRequest};
 use blok_store_sql::{ScratchDatabase, SqlStore};
@@ -111,6 +113,7 @@ impl App {
             .journal(Arc::clone(&store) as Arc<dyn RunJournal>)
             .trace_store(Arc::clone(&store) as Arc<dyn TraceStore>)
             .studio_access(Arc::clone(&store) as Arc<dyn StudioAccess>)
+            .tables(Arc::clone(&store) as Arc<dyn TableLook>)
             .clock(Arc::new(clock.clone()))
             .config(ServerConfig {
                 studio_require_auth: true,
@@ -183,6 +186,43 @@ async fn read(answer: Response<Body>) -> (u16, Value) {
     )
 }
 
+#[tokio::test]
+async fn wrong_keys_of_one_visitor_lock_nobody_else_behind_the_same_network() {
+    for app in App::each().await {
+        let (_, good) = app.key("Ana", &[Permission::See], None).await;
+        let edge = "198.51.100.7";
+        let through = |who: &str| format!("{who}, {edge}");
+        for _ in 0..10 {
+            let answer = app
+                .sign_in("blok_studio_wrong", &through("203.0.113.9"))
+                .await;
+            assert_eq!(answer.status(), 401);
+        }
+        let status = async |from: &str| app.sign_in(&good, from).await.status().as_u16();
+        assert_eq!(status(&through("203.0.113.9")).await, 429);
+        assert_eq!(status(&through("203.0.113.10")).await, 204);
+        // A made-up visitor for each try does not go on for ever.
+        for n in 0..190 {
+            let made_up = through(&format!("10.1.0.{n}"));
+            app.sign_in("blok_studio_wrong", &made_up).await;
+        }
+        assert_eq!(status(&through("203.0.113.10")).await, 429);
+        assert_eq!(status("203.0.113.10, 198.51.100.8").await, 204);
+        app.done().await;
+    }
+}
+
+#[test]
+fn who_reaches_us_with_no_proxy_is_its_own_address() {
+    let mut req = Request::get("/").header("x-forwarded-for", "10.0.0.1, 10.0.0.2");
+    let peer: std::net::SocketAddr = "203.0.113.5:4000".parse().unwrap();
+    req.extensions_mut()
+        .unwrap()
+        .insert(axum::extract::ConnectInfo(peer));
+    let from = super::came_from(&req.body(Body::empty()).unwrap());
+    assert_eq!(from, [("203.0.113.5".to_owned(), 1)]);
+}
+
 /// What each route asks, written here a second time and by hand: a permission that changes in
 /// `routes.rs` has to change here too. `-` answers to anybody, `all` to a key that manages keys.
 const TABLE: &str = include_str!("table.txt");
@@ -195,7 +235,7 @@ fn table() -> Vec<(String, String, Vec<Permission>, bool)> {
         let needs: Vec<String> = words.collect();
         let manages = needs == ["all"];
         let needs = if manages {
-            Permission::ALL.to_vec()
+            Permission::KEEPER.to_vec()
         } else if needs == ["-"] {
             vec![]
         } else {
@@ -236,9 +276,11 @@ async fn each_route_opens_to_its_permission_and_to_nothing_less() {
 
     let app = App::new().await;
     let mut callers = vec![("customer".to_owned(), None), ("operator".to_owned(), None)];
-    for mask in 0..8_u8 {
+    for mask in 0..16_u8 {
         let mut can = vec![See];
-        let rest = [SeeValues, Operate, Edit].into_iter().enumerate();
+        let rest = [SeeValues, Operate, Edit, SeeTables]
+            .into_iter()
+            .enumerate();
         can.extend(
             rest.filter(|(bit, _)| mask & (1 << bit) != 0)
                 .map(|(_, p)| p),
@@ -264,10 +306,13 @@ async fn each_route_opens_to_its_permission_and_to_nothing_less() {
                 read(answer).await.1
             };
             let refused = status == 403 && body["error"] == "forbidden";
-            let opens = match can {
-                Some(can) => needs.iter().all(|p| can.contains(p)),
-                // As before there were keys: a token with the scope reaches everything but them.
-                None => needs.is_empty() || (token == "operator" && !manages),
+            let opens = if let Some(can) = can {
+                needs.iter().all(|p| can.contains(p))
+            } else {
+                // As before there were keys: a token with the scope reaches everything but them,
+                // and but the tables.
+                let none = *manages || needs.contains(&SeeTables);
+                needs.is_empty() || (token == "operator" && !none)
             };
             assert_eq!(
                 !refused, opens,
@@ -284,7 +329,7 @@ async fn each_route_opens_to_its_permission_and_to_nothing_less() {
             "{method} {path} with no key: {status}"
         );
     }
-    assert_eq!(asked, table.len() * 10);
+    assert_eq!(asked, table.len() * 18);
 }
 
 #[tokio::test]
@@ -581,4 +626,136 @@ async fn the_search_offers_what_the_key_opens_and_no_data() {
     assert!(offered.contains(&"runs.failed".to_owned()), "{found}");
     assert!(!offered.contains(&"workflow.new".to_owned()), "{found}");
     app.done().await;
+}
+
+async fn shop(app: &App) {
+    let gateway: &dyn SqlGateway = app.store.as_ref();
+    for sql in [
+        "CREATE TABLE clients (id bigint PRIMARY KEY, name text, password_hash text, prefs text)",
+        "CREATE TABLE orders (id bigint PRIMARY KEY, client bigint REFERENCES clients(id), state text)",
+        "INSERT INTO clients VALUES (7, 'Ana', 'hash-of-ana', '{\"token\":\"tk_ana\",\"lang\":\"pt\"}')",
+        "INSERT INTO orders VALUES (1, 7, 'paid'), (2, 7, 'open'), (3, NULL, 'paid')",
+    ] {
+        let statement = SqlStatement {
+            sql: sql.to_owned(),
+            params: vec![],
+            expect: None,
+        };
+        gateway.run(&[statement]).await.unwrap();
+    }
+}
+
+async fn ask(app: &App, path: &str, token: &str, body: Value) -> (u16, Value) {
+    let path = format!("/__blok/api/v1/tables/{path}");
+    let req = Request::post(path).header("authorization", format!("Bearer {token}"));
+    read(app.send(req, &body.to_string()).await).await
+}
+
+#[tokio::test]
+async fn rows_open_to_their_own_permission_and_each_reading_is_recorded() {
+    for app in App::each().await {
+        shop(&app).await;
+        let (_, keeper) = app.key("Bruno", &Permission::KEEPER, None).await;
+        let (_, looker) = app.key("Ana", &[SeeTables], None).await;
+
+        // Which tables there are, to whoever sees the app: none of BLOK's own.
+        let (_, body) = app.get("/__blok/api/v1/tables", &keeper).await;
+        let names = body["tables"].as_array().unwrap().iter();
+        let names: Vec<&str> = names.map(|t| t["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["clients", "orders"]);
+        assert_eq!(
+            body["tables"][1]["rows"],
+            json!({ "count": 3, "sure": "exact" })
+        );
+        let one = "/__blok/api/v1/tables/blok_studio_keys";
+        assert_eq!(app.get(one, &looker).await.0, 404);
+        assert_eq!(
+            ask(&app, "blok_studio_keys/rows", &looker, json!({}))
+                .await
+                .0,
+            404
+        );
+
+        // A key with every other permission does not open the rows, nor makes one that does.
+        let (status, body) = ask(&app, "orders/rows", &keeper, json!({})).await;
+        assert_eq!((status, &body["error"]), (403, &json!("forbidden")));
+        let make = Request::post("/__blok/api/v1/keys");
+        let make = make.header("authorization", format!("Bearer {keeper}"));
+        let asked = json!({ "name": "me", "can": ["seeTables"] }).to_string();
+        assert_eq!(app.send(make, &asked).await.status(), 403);
+
+        let paid = json!({ "filters": [{ "column": "state", "op": "is", "value": "paid" }] });
+        let (status, body) = ask(&app, "orders/rows", &looker, paid).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["columns"], json!(["id", "client", "state"]));
+        assert_eq!(body["rows"][0]["cells"], json!(["3", null, "paid"]));
+        assert_eq!(body["rows"][1]["names"], json!({ "client": "Ana" }));
+        assert_eq!(body["total"], json!({ "count": 2, "sure": "exact" }));
+
+        let acts = app
+            .store
+            .acts(&ActSearch {
+                limit: 9,
+                ..ActSearch::default()
+            })
+            .await;
+        // Two acts of the same millisecond have no order.
+        let read = "POST /__blok/api/v1/tables/:table/rows";
+        let acts = acts.unwrap().into_iter();
+        let acts: Vec<_> = acts
+            .filter(|a| a.action == read && a.who == "Ana")
+            .collect();
+        let [act] = acts.as_slice() else {
+            panic!("one reading, one line: {acts:?}");
+        };
+        assert_eq!(act.target, "/__blok/api/v1/tables/orders/rows?by=state");
+        assert_eq!(act.status, Some(200));
+        app.done().await;
+    }
+}
+
+#[tokio::test]
+async fn no_key_sees_a_secret_or_finds_a_row_by_one() {
+    for app in App::each().await {
+        shop(&app).await;
+        let (_, all) = app.key("Ana", &Permission::ALL, None).await;
+        let (_, body) = app.get("/__blok/api/v1/tables/clients", &all).await;
+        assert_eq!(body["columns"][2]["name"], "password_hash");
+        assert_eq!(body["columns"][2]["hidden"], true);
+
+        let open = json!({ "key": { "id": "7" } });
+        let (status, body) = ask(&app, "clients/row", &all, open).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["columns"], json!(["id", "name", "prefs"]));
+        let text = body.to_string();
+        assert!(
+            !text.contains("hash-of-ana") && !text.contains("tk_ana"),
+            "{text}"
+        );
+        assert!(text.contains("lang"), "{text}");
+        let links = json!([{ "table": "orders", "column": "client", "value": "7", "count": 2, "more": false }]);
+        assert_eq!(body["links"], links);
+
+        for asked in [
+            json!({ "filters": [{ "column": "password_hash", "op": "contains", "value": "a" }] }),
+            json!({ "filters": [{ "column": "password_hash", "op": "filled" }] }),
+            json!({ "order": { "column": "password_hash" } }),
+            json!({ "order": { "column": "id\" DESC; --" } }),
+        ] {
+            let (status, body) = ask(&app, "clients/rows", &all, asked.clone()).await;
+            assert_eq!(
+                (status, &body["error"]),
+                (400, &json!("invalid_request")),
+                "{asked}"
+            );
+        }
+        let inside =
+            json!({ "filters": [{ "column": "prefs", "op": "contains", "value": "tk_a" }] });
+        let (_, body) = ask(&app, "clients/rows", &all, inside).await;
+        assert_eq!(body["rows"], json!([]));
+        let word = json!({ "filters": [{ "column": "id", "op": "is", "value": "seven" }] });
+        let (status, body) = ask(&app, "clients/rows", &all, word).await;
+        assert_eq!((status, &body["error"]), (400, &json!("table_bad_value")));
+        app.done().await;
+    }
 }

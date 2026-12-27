@@ -40,7 +40,7 @@ export function ConnectionDialog({ connection, can, onClose }: { connection: Con
 	const [result, setResult] = useState<Tested | null>(null);
 	const since = refused?.sinceAtMs ?? (state === "ok" ? null : connection.stateSinceAtMs);
 	const stopped = [...new Set(refused?.stopped.map((one) => one.workflow))];
-	const lacking = connection.asks.filter((ask) => !ask.given && !ask.optional);
+	const lacking = connection.asks.filter((ask) => ask.given === false && !ask.optional);
 
 	const run = (ask: TestAsk) => {
 		setResult(null);

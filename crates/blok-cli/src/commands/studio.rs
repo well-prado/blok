@@ -62,31 +62,48 @@ pub(crate) fn browser_base(host: &str, port: u16) -> String {
     }
 }
 
-/// `blokctl studio [--port <n>] [--no-open]`.
+/// What `blokctl studio` was asked for. A `dev` that already runs keeps its own port, database
+/// and workers.
+#[derive(Debug, clap::Args)]
+pub struct StudioStart {
+    /// The port to start on (default: the first free one from 3000).
+    #[arg(long)]
+    pub port: Option<u16>,
+    /// PostgreSQL or SQLite URL of the app it starts (defaults to `.blok/dev.sqlite`).
+    #[arg(long)]
+    pub db: Option<String>,
+    /// The app it starts also runs queued jobs, crons and durable retries, as `dev --workers`.
+    #[arg(long)]
+    pub workers: bool,
+    /// Only print the link.
+    #[arg(long)]
+    pub no_open: bool,
+}
+
+/// `blokctl studio [--port <n>] [--db <url>] [--workers] [--no-open]`.
 pub async fn cmd_studio(
     project_dir: &Path,
-    port: Option<u16>,
-    open: bool,
+    start: StudioStart,
     probe: &dyn HostBinaryProbe,
 ) -> Result<String, BlokError> {
     if !project_dir.join("blok.json").is_file() {
         return Err(no_project(project_dir));
     }
     BlokProjectConfig::load(project_dir)?;
-    if let Some(found) = join(project_dir, open).await {
+    if let Some(found) = join(project_dir, !start.no_open).await {
         return Ok(found);
     }
-    let port = port.map_or_else(free_port, Ok)?;
+    let port = start.port.map_or_else(free_port, Ok)?;
     eprintln!("blok: starting the app and its Studio. Ctrl-C stops both.");
     let opts = DevOptions {
         host: "127.0.0.1".to_owned(),
         port,
-        db: None,
+        db: start.db,
         memory: false,
         studio_dir: None,
         vm: false,
-        workers: false,
-        open,
+        workers: start.workers,
+        open: !start.no_open,
     };
     super::services::dev_project(project_dir, &opts, probe).await
 }

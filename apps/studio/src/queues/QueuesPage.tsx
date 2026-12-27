@@ -2,21 +2,30 @@ import { Link } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { useKnown } from "@/api/known";
 import { shapeOf } from "@/canvas/silhouette";
-import { Button, Empty, Mono, Pieces, Search, Silhouette, Skeleton, type Tone } from "@/ds";
+import { Button, Empty, Mono, Pieces, Search, Silhouette, Skeleton, Status, type Tone } from "@/ds";
 import { count } from "@/lib/format";
+import { useSettings } from "@/settings/api";
 import { Trouble } from "@/shell/Page";
 import { type Queue, useQueues } from "./api";
 import { Places } from "./Places";
 
 export function QueuesPage() {
 	const list = useQueues();
+	const idle = useSettings().data?.workers === false;
 	const [words, setWords] = useState("");
 	const all = list.data ?? [];
 	const known = useKnown(useMemo(() => all.flatMap((queue) => queue.consumers[0] ?? []), [all]));
 	const typed = words.trim().toLowerCase();
-	const shown = all.filter((one) => one.queue.toLowerCase().includes(typed));
+	const shown = all.filter((one) => one.queue.toLowerCase().includes(typed)).toSorted((a, b) => rank(a) - rank(b));
 	return (
-		<Places at="/queues" right={all.length > 0 && <Search value={words} onChange={setWords} placeholder="Buscar fila" />}>
+		<Places at="/queues" right={
+				all.length > 0 && (
+					<>
+						{idle && <Status look="off">Não rodam aqui</Status>}
+						<Search value={words} onChange={setWords} placeholder="Buscar fila" />
+					</>
+				)
+			}>
 			{list.isError && !list.data ? (
 				<Trouble error={list.error} retry={list.refetch} shape="qbb" />
 			) : list.isPending ? (
@@ -40,6 +49,9 @@ export function QueuesPage() {
 		</Places>
 	);
 }
+
+/** The queues with dead jobs first, then the ones with work, then the empty ones. */
+const rank = (queue: Queue) => (queue.dead ? 0 : queue.running + queue.ready + queue.delayed ? 1 : 2);
 
 export const pilesOf = (queue: Queue) => [
 	{ color: "green" as Tone, many: queue.running },
