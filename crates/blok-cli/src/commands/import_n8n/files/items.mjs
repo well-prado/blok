@@ -999,6 +999,28 @@ const told = ({ code, message, details }) => ({
 });
 
 /** After it: the items n8n would have given, read from what the Node answered. */
+/** What a step makes of each item before it calls anything: `{ given, from }`. */
+export const each = async (options, input, ctx, make) => {
+  const list = flat(input.items).map(open);
+  const run = { options, input, ctx, inputs: [list], list: options.once ? list.slice(0, 1) : list, at: 0, state: {} };
+  if (run.list.length) ready(options);
+  const all = [];
+  for (const [at, item] of run.list.entries()) {
+    try {
+      all.push({ given: await zones.run(options.zone, () => make(scope(run, at))), from: plain(item.from) });
+    } catch (thrown) {
+      throw known(thrown, "expression_failed");
+    }
+  }
+  return all;
+};
+/** The items such a step ends with, and what a model reads of them when it is a tool. */
+export const ending = (options, list, heard) => {
+  const outputs = outputsOf(options);
+  const items = list.length || !options.always ? list : [{ json: {} }];
+  const all = outputs.map((name, at) => [name, stamp(options.name, at === 0 ? items : [], at)]);
+  return { ...Object.fromEntries(all), ...(options.says ? { said: plain(heard ?? list.map((item) => item.json)) } : {}) };
+};
 export const results = (options, read) => async (input) => {
   const { items: sent = [], kept = [], parents = [], failed = [] } = input.sent ?? {};
   const outputs = outputsOf(options);

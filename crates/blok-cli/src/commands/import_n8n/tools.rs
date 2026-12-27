@@ -107,7 +107,7 @@ pub(super) fn translate(wf: &Workflow, at: usize, index: &Index) -> Made {
     };
     tool.input = input.unwrap_or_else(|| schema(&asked(&node.params)));
     let mut made = made;
-    if let Shape::Service { call, .. } = &mut made.shape {
+    for (call, _) in made.calls_mut() {
         // The model reads an error at once, and says itself whether to try again.
         call.retries = call.retries.or(Some(0));
     }
@@ -144,6 +144,9 @@ fn work(wf: &Workflow, at: usize, index: &Index) -> Result<(Made, Option<Value>)
             let (as_call, schema) = called(node)?;
             Ok((super::called::translate(wf, &as_call, index)?, schema))
         }
+        kind if kind == "toolVectorStore" || kind.starts_with("vectorStore") => {
+            Ok((super::vectors::tool(wf, at)?, Some(sought())))
+        }
         "agentTool" => Ok((super::agents::translate(wf, at, index)?, None)),
         kind if node.package.contains("langchain") => {
             Err(format!("the tool \"{kind}\" has no translation"))
@@ -153,6 +156,12 @@ fn work(wf: &Workflow, at: usize, index: &Index) -> Result<(Made, Option<Value>)
             Ok((super::of_kind(wf, &node, index)?, None))
         }
     }
+}
+
+/// What the tool of a vector store takes.
+fn sought() -> Value {
+    json!({ "type": "object", "properties": { "input": { "type": "string", "description": "Query to search for. Required" } },
+        "required": ["input"], "additionalProperties": false })
 }
 
 /// The node a tool stands for: `gmailTool` is the node `gmail`.
@@ -349,6 +358,12 @@ fn given_about(node: &Node) -> &str {
 
 fn about(node: &Node) -> String {
     let given = given_about(node);
+    if node.kind == "toolVectorStore" {
+        let name = name(node);
+        return format!(
+            "Useful for when you need to answer questions about {name}. Whenever you need information about {given} you should ALWAYS use this. Input should be a fully formed question."
+        );
+    }
     if !given.is_empty() && !given.starts_with('=') {
         return given.to_owned();
     }
@@ -551,7 +566,13 @@ pub(super) fn says(made: &mut Made) {
     let last = made.codes_mut().into_iter().last();
     if let Some(code) = last.filter(|code| code.make != "tool") {
         code.option("says", "true");
-        code.others.push(("said", "array"));
+        // What a model answered is a text; everything else says a list.
+        let kind = if code.make == "replies" {
+            "string"
+        } else {
+            "array"
+        };
+        code.others.push(("said", kind));
     }
 }
 

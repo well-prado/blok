@@ -1,6 +1,6 @@
 # Workflows for `import_n8n_e2e`
 
-Eighteen workflows in n8n's export format, written for this test: none comes from n8n's
+Nineteen workflows in n8n's export format, written for this test: none comes from n8n's
 repository, from its template library or from anybody's account, and no code of n8n is here. The
 names, texts, addresses and credentials in them are made up.
 
@@ -18,3 +18,6 @@ the answer get what the real n8n gave them.
 
 `18` is an agent with tools and a memory. Its answer comes after its run ends, so it has a test of its
 own too, with the texts the real n8n answered to the same model. It needs the catalog.
+
+`19` keeps texts by their meaning, finds them and answers from them. The test has two small models of its own in place of
+the catalog's, so it needs nothing from outside; the texts and scores are the real n8n's, with the same model of vectors.

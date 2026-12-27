@@ -32,6 +32,7 @@ mod sql;
 mod tables;
 mod tools;
 mod triggers;
+mod vectors;
 
 use export::{Node, OnError, Workflow};
 use flow::{Flow, Output};
@@ -41,6 +42,7 @@ use triggers::Start;
 
 const ITEMS_FILE: &str = include_str!("files/items.mjs");
 const SERVICES_FILE: &str = include_str!("files/services.mjs");
+const VECTORS_FILE: &str = include_str!("files/vectors.mjs");
 const DATES_FILE: &str = include_str!("files/dates.mjs");
 
 fn fail(code: &str, message: String) -> BlokError {
@@ -115,6 +117,7 @@ pub fn cmd_import_n8n(project_dir: &Path, ask: &ImportN8n<'_>) -> Result<String,
     }
     files.shared(&done)?;
     tables::write(&files, project_dir, &tables)?;
+    vectors::migrate(&files, project_dir, &done)?;
     let mut added = add_nodes(project_dir, &done, catalog);
     added.extend(add_channels(project_dir, &done, ask.from));
     added.extend(add_agent(project_dir, provider));
@@ -269,6 +272,9 @@ fn one(wf: &Workflow, at: usize, index: &called::Index) -> Result<Made, String> 
     if wf.is_tool(at) {
         return Ok(tools::translate(wf, at, index));
     }
+    if let Some(made) = vectors::translate(wf, at) {
+        return made;
+    }
     if let Some(made) = ai::translate(wf, at, index) {
         return made;
     }
@@ -327,7 +333,7 @@ fn finished(wf: &Workflow, at: usize, made: Result<Made, String>) -> Made {
     errors(node, &mut made);
     let outputs = made.outputs.clone();
     for code in made.codes_mut() {
-        if code.make != "prepare" {
+        if !code.goes_on() {
             code.outputs.clone_from(&outputs);
         }
         named(code, wf, node);
@@ -356,17 +362,17 @@ fn errors(node: &Node, made: &mut Made) {
     }
     let goes_on = node.on_error != OnError::Stop;
     for code in made.codes_mut() {
-        if goes_on {
+        if goes_on && !code.uses_vectors() {
             code.option("onError", "true");
         }
         // An output of its own for errors gives the item's fields too, which this step alone has.
         if node.on_error == OnError::Output && code.make == "prepare" {
             code.option("asked", "true");
         }
-        if node.once && code.make != "results" {
+        if node.once && !matches!(code.make, "results") {
             code.option("once", "true");
         }
-        if node.always && code.make != "prepare" {
+        if node.always && !code.goes_on() {
             code.option("always", "true");
         }
         if code.js.keeps_state {
@@ -381,6 +387,11 @@ fn errors(node: &Node, made: &mut Made) {
         } else {
             call.catches |= goes_on;
         }
+    }
+    if goes_on && matches!(made.shape, Shape::Chain { .. }) {
+        made.review.push(
+            "in n8n the workflow went on after an error of this step: here the run fails, once its calls were tried again".to_owned(),
+        );
     }
 }
 
@@ -451,12 +462,13 @@ fn say_missing(made: &mut Made) {
 fn connections(wf: &Workflow, made: &mut [Made]) {
     let mut names: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (node, one) in wf.nodes.iter().zip(made.iter_mut()) {
-        let Shape::Service { call, .. } = &mut one.shape else {
-            continue;
-        };
-        let owner = wf.model_of(node).unwrap_or(node);
-        let label = owner.credentials.first().map_or("", |(_, name)| name);
-        for (handle, name) in &mut call.connect {
+        let model = wf.model_of(node).unwrap_or(node);
+        let all = one.calls_mut().into_iter().flat_map(|(call, part)| {
+            let owner = part.map_or(model, |at| &wf.nodes[at]);
+            let label = owner.credentials.first().map_or("", |(_, name)| name);
+            call.connect.iter_mut().map(move |one| (label, one))
+        });
+        for (label, (handle, name)) in all {
             if handle == "auth" {
                 continue;
             }
@@ -515,7 +527,9 @@ fn line(one: &Translated, at: usize) -> Line {
         let carried = |owner: &usize| {
             one.out.placed.contains(owner)
                 && one.made[*owner].missing.is_empty()
-                && if one.made[*owner].agent.is_some() {
+                && if !one.made[*owner].parts.is_empty() {
+                    one.made[*owner].parts.contains(&at)
+                } else if one.made[*owner].agent.is_some() {
                     agents::is_carried(&node.kind)
                         || (node.kind.starts_with("outputParser") && ai::is_carried(&node.kind))
                 } else {
@@ -538,7 +552,7 @@ fn line(one: &Translated, at: usize) -> Line {
             .any(|o| one.out.placed.contains(o) || !one.wf.owners(*o).is_empty())
         {
             status = Status::NotUsed;
-        } else if !owners.iter().all(carried) {
+        } else if !one.holders(at).iter().all(carried) {
             status = Status::Missing;
             notes.push(format!("it hangs from \"{}\"", names.join("\", \"")));
         }
@@ -616,9 +630,12 @@ fn needed(one: &Translated, catalog: Option<&Catalog>) -> Vec<Connection> {
                 was.map(|(_, name)| name.as_str()),
             );
         }
-        if let Shape::Service { call, .. } = &made.shape {
+        for (call, part) in made.calls() {
             let node = &one.wf.nodes[*at];
-            let owner = one.wf.model_of(node).unwrap_or(node);
+            let owner = match part {
+                Some(part) => &one.wf.nodes[part],
+                None => one.wf.model_of(node).unwrap_or(node),
+            };
             let was = owner.credentials.first().map(|(_, name)| name.as_str());
             let in_address = call.fields.iter().any(|f| f == "queryAuth");
             for (handle, name) in &call.connect {
@@ -700,10 +717,36 @@ impl Translated {
                     all.insert(format!("{slug}-in"), (**prepare).clone());
                     all.insert(slug.clone(), (**results).clone());
                 }
+                Shape::Chain { prepare, links } => {
+                    all.insert(format!("{slug}-in"), (**prepare).clone());
+                    for (at, link) in links.iter().enumerate() {
+                        let last = at + 1 == links.len();
+                        all.insert(flow::link_name(slug, link, last), link.then.clone());
+                    }
+                }
                 Shape::Skip | Shape::Loop { .. } => {}
             }
         }
         all
+    }
+
+    /// The steps a part hangs from, through other parts.
+    fn holders(&self, part: usize) -> Vec<usize> {
+        let mut seen = BTreeSet::new();
+        let mut open = self.wf.owners(part);
+        let mut out = Vec::new();
+        while let Some(at) = open.pop() {
+            if !seen.insert(at) {
+                continue;
+            }
+            let above = self.wf.owners(at);
+            if self.out.placed.contains(&at) || above.is_empty() {
+                out.push(at);
+            } else {
+                open.extend(above);
+            }
+        }
+        out
     }
 
     fn env(&self) -> BTreeSet<String> {
@@ -722,9 +765,8 @@ impl Translated {
     fn called(&self) -> BTreeSet<String> {
         let mut all: BTreeSet<String> = BTreeSet::new();
         for at in &self.out.placed {
-            if let Shape::Service { call, .. } = &self.made[*at].shape {
-                all.insert(call.node.clone());
-            }
+            let calls = self.made[*at].calls();
+            all.extend(calls.into_iter().map(|(call, _)| call.node.clone()));
             if let Some(provider) = self.made[*at].agent {
                 all.insert(provider.node.to_owned());
                 all.insert(agents::ANSWER.to_owned());
@@ -902,6 +944,18 @@ impl<'a> Files<'a> {
                 &json!({
                     "id": "n8n/services@1",
                     "description": "n8n's fields of a service as a Node's input.",
+                    "uses": { "modules": ["n8n/lib@1"] }
+                }),
+            )?;
+        }
+        if uses(Code::uses_vectors) {
+            self.module(
+                "vectors",
+                "vectors.mjs",
+                VECTORS_FILE,
+                &json!({
+                    "id": "n8n/vectors@1",
+                    "description": "Texts in pieces, their vectors, and the stores that keep them.",
                     "uses": { "modules": ["n8n/lib@1"] }
                 }),
             )?;

@@ -5,9 +5,18 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde_json::{Value, json};
 
-use super::export::{Link, Workflow};
-use super::made::{Arg, Call, Code, Made, Shape};
+use super::export::{Link as Line, Workflow};
+use super::made::{Arg, Call, Code, Link, Made, Shape};
 use super::triggers::{Answer, Start};
+
+/// The name of the handler after a call: the last one is the node's own.
+pub(super) fn link_name(slug: &str, link: &Link, last: bool) -> String {
+    if last {
+        slug.to_owned()
+    } else {
+        format!("{slug}-{}", link.then.make)
+    }
+}
 
 /// Everything the importer writes for one exported workflow.
 #[derive(Default)]
@@ -29,7 +38,7 @@ pub(super) struct Flow<'a> {
     /// What the files of this trigger's loops start with.
     pub(super) prefix: String,
     /// The lines back to the start of a loop drawn with arrows, which its turns stand for.
-    pub(super) cut: Vec<Link>,
+    pub(super) cut: Vec<Line>,
 }
 
 /// One workflow file being written.
@@ -72,8 +81,8 @@ impl<'a> Flow<'a> {
     }
 
     /// The lines between nodes, without the ones that a loop's turns stand for.
-    pub(super) fn links(&self) -> impl Iterator<Item = &Link> {
-        let gone = |l: &&Link| !self.cut.contains(l);
+    pub(super) fn links(&self) -> impl Iterator<Item = &Line> {
+        let gone = |l: &&Line| !self.cut.contains(l);
         self.wf.links.iter().filter(gone)
     }
 
@@ -348,7 +357,7 @@ impl<'a> Flow<'a> {
         inside: &HashMap<usize, usize>,
     ) -> Vec<Vec<String>> {
         let mut inputs: Vec<Vec<String>> = vec![Vec::new()];
-        let links: Vec<Link> = self
+        let links: Vec<Line> = self
             .wf
             .links
             .iter()
@@ -444,6 +453,20 @@ impl<'a> Flow<'a> {
                 let query = self.made[at].query.is_some();
                 self.call(&slug, &call, query, space);
             }
+            Shape::Chain { prepare, links } => {
+                let given = self.inputs(&prepare, &inputs, space);
+                let mut before = format!("{slug}-in");
+                space.entries.push(self.step(&before, &before, &given));
+                for (n, link) in links.iter().enumerate() {
+                    let name = format!("{slug}-{}", link.name);
+                    let query = link.call.node.starts_with("db/");
+                    let step = self.call_step(&name, &before, &slug, &link.call, query);
+                    let given = json!({ "results": format!("${{{name}}}"), "sent": format!("${{{before}}}") });
+                    space.entries.push(step);
+                    before = link_name(&slug, link, n + 1 == links.len());
+                    space.entries.push(self.step(&before, &before, &given));
+                }
+            }
         }
         let of = |name: &String| vec![format!("${{{slug}.{name}}}")];
         let sources: Vec<Vec<String>> = outputs.iter().map(of).collect();
@@ -453,6 +476,23 @@ impl<'a> Flow<'a> {
 
     /// The step that calls the service, and the one that reads what it gave.
     fn call(&self, slug: &str, call: &Call, query: bool, space: &mut Space) {
+        let name = format!("{slug}-call");
+        let mut step = self.call_step(&name, &format!("{slug}-in"), slug, call, query);
+        let mut given = json!({
+            "results": format!("${{{name}}}"), "sent": format!("${{{slug}-in}}")
+        });
+        // The items after one that failed are tried too.
+        if call.catches {
+            let errors = format!("{}_errors", slug.replace('-', "_"));
+            step["catch"] = json!({ "as": errors, "items": true });
+            given["errors"] = json!(format!("${{{errors}}}"));
+        }
+        space.entries.push(step);
+        space.entries.push(self.step(slug, slug, &given));
+    }
+
+    /// One call for each item of the step `before`.
+    fn call_step(&self, name: &str, before: &str, slug: &str, call: &Call, query: bool) -> Value {
         let mut fields = serde_json::Map::new();
         if query {
             fields.insert(
@@ -470,8 +510,8 @@ impl<'a> Flow<'a> {
             }
         }
         let mut step = json!({
-            "name": format!("{slug}-call"), "node": call.node,
-            "each": format!("${{{slug}-in.items}}"), "inputs": fields
+            "name": name, "node": call.node,
+            "each": format!("${{{before}.items}}"), "inputs": fields
         });
         if !call.connect.is_empty() {
             let all: serde_json::Map<String, Value> = call
@@ -485,17 +525,7 @@ impl<'a> Flow<'a> {
         if let Some(retries) = call.retries.or(call.catches.then_some(0)) {
             step["retries"] = json!(retries);
         }
-        let mut given = json!({
-            "results": format!("${{{slug}-call}}"), "sent": format!("${{{slug}-in}}")
-        });
-        // The items after one that failed are tried too.
-        if call.catches {
-            let errors = format!("{}_errors", slug.replace('-', "_"));
-            step["catch"] = json!({ "as": errors, "items": true });
-            given["errors"] = json!(format!("${{{errors}}}"));
-        }
-        space.entries.push(step);
-        space.entries.push(self.step(slug, slug, &given));
+        step
     }
 
     pub(super) fn inputs(&self, code: &Code, inputs: &[Vec<String>], space: &mut Space) -> Value {

@@ -246,8 +246,9 @@ fn workflows(into: &Path, base: &str, all: bool) -> Vec<String> {
         let Some(name) = name.strip_suffix(".json") else {
             continue;
         };
-        // The assistant's answer comes after its run: it has a test of its own.
-        if name != "18-shop-assistant" && (all || !OUTSIDE.contains(&name)) {
+        // The assistant's answer comes after its run, and the library's models are the test's own.
+        let apart = ["18-shop-assistant", "19-library"].contains(&name);
+        if !apart && (all || !OUTSIDE.contains(&name)) {
             let text = std::fs::read_to_string(file.path()).unwrap();
             let text = text.replace(FAKE, base);
             std::fs::write(into.join(format!("{name}.json")), text).unwrap();
@@ -644,6 +645,105 @@ async fn ended(dev: &Dev, run: &str) -> Value {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     panic!("{run} did not end:\n{}", dev.said());
+}
+
+/// A model of vectors and one that answers, in place of the catalog's: a word is one of 16 numbers,
+/// and the answer is what the model was told.
+fn own_models(app: &Path) {
+    let node = |name: &str, input: Value, output: Value, code: &str| {
+        let dir = app.join("nodes/v1/openai").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let closed = |fields: Value| json!({ "type": "object", "properties": fields, "additionalProperties": false });
+        let contract = json!({
+            "id": format!("openai/{name}@1"), "description": "For this test.",
+            "input": closed(input), "output": closed(output), "errors": [], "effects": [],
+            "connections": { "openai": { "provider": "openai" } }
+        });
+        std::fs::write(
+            dir.join(format!("{name}.contract.json")),
+            contract.to_string(),
+        )
+        .unwrap();
+        std::fs::write(dir.join(format!("{name}.mjs")), code).unwrap();
+    };
+    let (text, list) = (json!({ "type": "string" }), json!({ "type": "array" }));
+    node(
+        "embed",
+        json!({ "model": text, "inputs": list }),
+        json!({ "vectors": { "type": "array", "items": { "type": "array", "items": { "type": "number" } } } }),
+        r"const vector = (text) => {
+  const v = Array(16).fill(0.01);
+  for (const word of text.toLowerCase().match(/[a-z0-9]+/g) ?? []) {
+    let h = 7;
+    for (const c of word) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+    v[h % 16] += 1;
+  }
+  const size = Math.hypot(...v);
+  return v.map((x) => Number((x / size).toFixed(6)));
+};
+export default async ({ inputs }) => ({ vectors: inputs.map(vector) });
+",
+    );
+    node(
+        "chat",
+        json!({ "model": text, "system": text, "messages": list, "temperature": { "type": "number" } }),
+        json!({ "text": text }),
+        "export default async ({ system, messages }) => ({ text: `${system} | ${messages[0].content}` });\n",
+    );
+}
+
+/// Texts are cut, kept, found and answered from as in n8n, whose memory is a table here (BLOK-551).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_library_finds_its_texts_by_their_meaning() {
+    let app = fresh_dir("library");
+    ok(&app, &["init", "."]);
+    let bare = fresh_dir("library-no-catalog");
+    let file = fixtures().join("19-library.json");
+    let (file, bare) = (file.to_str().unwrap(), bare.to_str().unwrap());
+    let args = ["import", "n8n", file, "--from", bare];
+    let report = ok(&app, &args);
+    assert!(report.contains("100% translated"), "{report}");
+    own_models(&app);
+    connect(&app, "openai", &["apiKey=fake"]);
+    ok(&app, &["check"]);
+    let dev = Dev::start(&app, &[]).await;
+
+    // What the real n8n answered.
+    let keep = json!({ "pages": [
+        { "title": "Opening hours", "text": "The library opens at nine.\n\nOn Sundays it opens at noon and closes at five in the afternoon." },
+        { "title": "Loans", "text": "A book may be kept for three weeks.\nA film may be kept for two days." }
+    ] });
+    let piece = |title: &str, line: u8, text: &str| json!({ "title": title, "lines": { "from": line, "to": line }, "text": text });
+    let (hours, loans) = ("Opening hours", "Loans");
+    let kept = json!([
+        piece(hours, 1, "The library opens at nine."),
+        piece(
+            hours,
+            3,
+            "On Sundays it opens at noon and closes at five in the"
+        ),
+        piece(hours, 3, "and closes at five in the afternoon."),
+        piece(loans, 1, "A book may be kept for three weeks."),
+        piece(loans, 2, "A film may be kept for two days."),
+    ]);
+    let (status, body) = dev.post("library/keep", &keep).await;
+    assert_eq!((status, &body), (200, &kept), "{}", dev.said());
+
+    let about = json!({ "about": "when does it open on Sundays" });
+    let found = json!([
+        { "title": hours, "text": "On Sundays it opens at noon and closes at five in the", "score": 0.4919 },
+        { "title": hours, "text": "and closes at five in the afternoon.", "score": 0.3634 }
+    ]);
+    let (status, body) = dev.post("library/find", &about).await;
+    assert_eq!((status, &body), (200, &found), "{}", dev.said());
+
+    let question = "How long may a film be kept?";
+    let told = "Answer from these pages only:\nA film may be kept for two days.";
+    let (status, body) = dev
+        .post("library/ask", &json!({ "question": question }))
+        .await;
+    let answer = json!([{ "response": format!("{told} | {question}") }]);
+    assert_eq!((status, &body), (200, &answer), "{}", dev.said());
 }
 
 /// What has no translation stays in the app as a step that stops the run, named in the report.
