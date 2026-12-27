@@ -409,12 +409,16 @@ results are the same, and a test that hangs takes nothing of the app with it. St
 | `faults` | `blokctl test --faults` | `workflow`, and its request: `request`, `case` or `run`, as `POST /try` takes them (without one, the last real run's, else an empty one); `auth`, a subject |
 | `proofs` | `blokctl prove` | `only` |
 
+A `fault` event's `outcome` says its `fault` in one word (`crashBefore`, `crashAfter`, `stepTwice`, `loseLease`, `fail`, `cancel`, `undoTwice`), the
+`step` it met by its key in the run, and its `problems`: none when the run kept every promise.
+
 The events are the lines `--live` prints in the terminal: `start` (with the `total`), `file`, then one `case`, `fault` or `proof` for each result, and
 `end`, with `ok` and the `report` that `--json` prints, or the `code` and `message` of what kept the tests from running.
 
 **A case from a request.** `{ "workflow": "workflows/shop/order@1", "name": "a vip orders" }` takes the last real run, or the one in `run`, and adds the
 case to `<name>.test.json`, which it makes when there is none. It expects the status that run answered, when the run says it; send `expect`, as a test
-file writes it, to hold it to more. The file goes to Git, so it gets no secret: what the project hides reads `[REDACTED]`, and only the headers and
+file writes it, to hold it to more. A `request` in place of `run` (`{ "body", "query", "params", "headers" }`, as `POST /try` takes it) is one
+written for the test, and goes to the file as it is. The file goes to Git, so it gets no secret: what the project hides reads `[REDACTED]`, and only the headers and
 cookies the workflow reads by name are written. The answer lists the hidden places in `hidden`; give made-up values in
 `"fill": { "/body/password": "made up" }` when the route needs one. What is not a secret by its name is written as it was sent, names and e-mails
 included. Refusals: `case_exists`, `no_request`, `needs_auth` (say who in `auth`), `case_not_supported`, `no_route`, `test_file_broken`.

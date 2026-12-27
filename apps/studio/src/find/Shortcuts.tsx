@@ -10,6 +10,13 @@ const SHORTCUTS: { does: string; keys: string[] }[] = [
 	{ does: "Começo e fim", keys: ["Home", "End"] },
 	{ does: "Abrir bloco", keys: ["↵"] },
 	{ does: "Fechar", keys: ["esc"] },
+	{ does: "Novo workflow", keys: ["N"] },
+	{ does: "Mudar o nome", keys: ["F2"] },
+	{ does: "Guardar", keys: [MOD, "S"] },
+	{ does: "Desfazer", keys: [MOD, "Z"] },
+	{ does: "Copiar bloco", keys: [MOD, "C"] },
+	{ does: "Colar bloco", keys: [MOD, "V"] },
+	{ does: "Apagar bloco", keys: ["Del"] },
 ];
 
 export function Shortcuts({ onClose }: { onClose: () => void }) {

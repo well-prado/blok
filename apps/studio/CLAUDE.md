@@ -21,6 +21,8 @@ To act (stop, run again), open `/__blok/studio/#key=<key>` with the key of `samp
 | `src/ds` | The Design System: tokens, classes, components. Every screen uses these; a new look goes here first. |
 | `src/api` | The client of `/__blok/api/v1` (docs/guides/studio-api.md), its types, the queries, and live news over SSE. |
 | `src/canvas` | A workflow drawn: `graph` (definition to blocks), `layout` (places and wires), `play` (a run as a film), `preview` (a value as a drawing), `silhouette` (a workflow in one line), `Canvas` and `BlockView`. |
+| `src/edit` | A workflow being changed. `change` (every edit is a function from a definition to a new one), `useDraft` (undo, the draft kept in the app, the check, the file changing outside), `EditPage`, the forms and pickers inside a block, and `useFiles` (create, move, copy and delete from the sidebar). Saving writes the project's file; publishing is a push to Git. |
+| `src/tests` | The Testes tab of a workflow: its cases, a new case from the last request or written out, and the grid of what each fault does to each block (`faults`). `useTestRun` follows a run of tests live. |
 | `src/shell` | Sidebar, page header, errors, sign-in, toasts, "the app stopped". |
 | `src/workflow`, `src/runs`, `src/map` | One folder for each area. `src/routes.tsx` lists the addresses. |
 | `src/connections` | What the app signs in to other services with: `api` (routes), `words` (states, labels and icons of a service), the page and its dialogs. A field's value never comes back, so a form only says which ones stay. |
@@ -41,5 +43,6 @@ A new area: its folder, its routes in `src/routes.tsx`, and its line in `src/she
 - **The API leads.** A field that is not there yet is optional in `types.ts` and the screen does without it. Ask for a missing
   route instead of working around it.
 - **Every screen has its states**: reading (a skeleton, not a spinner), empty, nothing found, refused, broken with one way on.
+- **A phone (640px and less) looks and acts, it does not edit**: `usePhone()` gives lists in the place of canvases (`BlockList`, the groups of the map, the cards of the runs), `Dock` the areas, and the sidebar is a drawer.
 - Buttons that act show only when `useCan()` says so. An action that cannot be taken back asks for a reason.
 - Motion respects `prefers-reduced-motion`, and everything a mouse does a keyboard does too.

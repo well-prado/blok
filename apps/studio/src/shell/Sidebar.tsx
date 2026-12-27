@@ -1,15 +1,18 @@
-import { useQuery } from "@tanstack/react-query";
-import { Link, useRouterState } from "@tanstack/react-router";
-import { type ReactNode, useMemo, useState, useSyncExternalStore } from "react";
-import { queries, useAbout } from "@/api/hooks";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { idPath, v1 } from "@/api/client";
+import { queries, useAbout, useCan } from "@/api/hooks";
 import type { WorkflowInfo } from "@/api/types";
-import { Button, Divider, Empty, Icon, Logo, Mark, MenuItem, Mono, type Place, Popover, Search, Skeleton, below, cx } from "@/ds";
+import { Button, Divider, Empty, Icon, Keys, Logo, Mark, MenuItem, Mono, type Place, Popover, Search, Skeleton, below, cx } from "@/ds";
 import { useBroken } from "@/connections/api";
+import { edits } from "@/edit/api";
+import { drafted, folderOf } from "@/edit/names";
+import { useFiles } from "@/edit/useFiles";
 import { useDoor } from "@/find/Doors";
 import { MOD } from "@/find/Shortcuts";
 import { title } from "@/lib/format";
 import { type Folder, split, tree } from "@/lib/names";
-import { useTheme } from "@/lib/looks";
 import { useStored } from "@/lib/stored";
 import { Notices } from "@/notices/Notices";
 import { useNotices } from "@/notices/api";
@@ -18,6 +21,7 @@ import { type StartShape, lookOf } from "@/lib/triggers";
 import { type News, newsOf } from "./news";
 import { AREAS } from "./areas";
 import { useSay } from "./Toasts";
+import { useNarrow, useTheme } from "./phone";
 import { useSignOut } from "./SignIn";
 
 /** From this many workflows on, the list has a search of its own. */
@@ -63,12 +67,13 @@ function NewsMark({ news }: { news: News }) {
 	);
 }
 
-export function Sidebar() {
+/** `onClose`: it is the drawer of a phone. */
+export function Sidebar({ onClose }: { onClose?: () => void }) {
 	const path = useRouterState({ select: (state) => state.location.pathname });
 	const about = useAbout().data;
 	const [small, setMin] = useStored<boolean>("sidebar-small", false);
-	const min = useNarrow() || small;
-	const [theme, setTheme] = useTheme();
+	const min = (useNarrow() || small) && !onClose;
+	const { theme, turn } = useTheme();
 	const door = useDoor();
 	const unread = useNotices().data?.unread ?? 0;
 	const [notices, setNotices] = useState<Place | null>(null);
@@ -79,7 +84,7 @@ export function Sidebar() {
 	const signOut = useSignOut();
 	const name = about?.app ?? "Studio";
 	return (
-		<aside className={cx("sd gp", min && "min")} aria-label="Barra lateral">
+		<aside className={cx("sd gp", min && "min", onClose && "tc")} aria-label="Barra lateral">
 			<div className="sd-top">
 				{min ? (
 					<button type="button" className="sn" aria-label="Abrir a barra" onClick={() => setMin(false)}>
@@ -91,7 +96,7 @@ export function Sidebar() {
 							<Logo width={34} />
 							<span className="cut">{name}</span>
 						</Link>
-						<SideButton icon="side" label="Recolher a barra" onClick={() => setMin(true)} />
+						{onClose ? <SideButton icon="x" label="Fechar a barra" onClick={onClose} /> : <SideButton icon="side" label="Recolher a barra" onClick={() => setMin(true)} />}
 					</>
 				)}
 			</div>
@@ -134,7 +139,7 @@ export function Sidebar() {
 					/>
 					{unread > 0 && <Mark color="red" size={7} />}
 				</span>
-				<SideButton icon="sun" label={theme === "dark" ? "Usar o tema claro" : "Usar o tema escuro"} onClick={() => setTheme(theme === "dark" ? "light" : "dark")} />
+				<SideButton icon="sun" label={theme === "dark" ? "Usar o tema claro" : "Usar o tema escuro"} onClick={turn} />
 				<SideButton icon="user" label="Sua conta" onClick={(event) => setAccount({ left: event.currentTarget.getBoundingClientRect().left, bottom: 64 })} />
 			</div>
 			{notices && <Notices at={notices} onClose={() => setNotices(null)} />}
@@ -159,14 +164,6 @@ export function Sidebar() {
 	);
 }
 
-const NARROW = matchMedia("(max-width: 760px)");
-const hearNarrow = (tell: () => void) => {
-	NARROW.addEventListener("change", tell);
-	return () => NARROW.removeEventListener("change", tell);
-};
-/** A window with no room for the whole bar. */
-const useNarrow = () => useSyncExternalStore(hearNarrow, () => NARROW.matches);
-
 function SideButton(p: { icon: Parameters<typeof Icon>[0]["name"]; label: string; className?: string; onClick: (event: React.MouseEvent<HTMLButtonElement>) => void }) {
 	return (
 		<button type="button" className={cx("sb", p.className)} aria-label={p.label} title={p.label} onClick={p.onClick}>
@@ -175,11 +172,12 @@ function SideButton(p: { icon: Parameters<typeof Icon>[0]["name"]; label: string
 	);
 }
 
-function Section({ name, children }: { name: string; children: ReactNode }) {
+function Section({ name, right, children }: { name: string; right?: ReactNode; children: ReactNode }) {
 	return (
 		<>
 			<div className="sl">
 				<span>{name}</span>
+				{right}
 			</div>
 			{children}
 		</>
@@ -188,19 +186,50 @@ function Section({ name, children }: { name: string; children: ReactNode }) {
 
 function Workflows({ path }: { path: string }) {
 	const { data, isError, isPending, refetch } = useQuery(queries.workflows());
+	const can = useCan();
+	const cache = useQueryClient();
+	const go = useNavigate();
+	const drafts = useQuery({ ...edits.drafts(), enabled: can.edit }).data;
 	const recent = useQuery(queries.runs({ limit: 100 })).data?.runs;
 	const stuck = useQuery(queries.runs({ status: "stuck", limit: 100 }, 15_000)).data?.runs;
 	const news = useMemo(() => newsOf(recent ?? [], stuck ?? []), [recent, stuck]);
 	const [open, setOpen] = useStored<string[]>("folders", []);
 	const [stars, setStars] = useStored<string[]>("stars", []);
 	const [words, setWords] = useState("");
-	const [menu, setMenu] = useState<{ at: Place; workflow: WorkflowInfo } | null>(null);
+	const [menu, setMenu] = useState<{ at: Place; workflow?: WorkflowInfo; folder?: Folder; moving?: boolean } | null>(null);
+	const [made] = useStored<string[]>("new-folders", []);
+	const [over, setOver] = useState<string | null>(null);
+	const carried = useRef<WorkflowInfo | null>(null);
 	const say = useSay();
 
-	const all = data ?? [];
+	const all = useMemo(() => [...(data ?? []), ...drafted(drafts ?? [], data ?? [])], [data, drafts]);
 	const chosen = path.startsWith("/w/") ? decodeURIComponent(path.slice(3)) : undefined;
 	const found = words ? all.filter((one) => one.id.toLowerCase().includes(words.toLowerCase())) : all;
-	const root = useMemo(() => tree(found), [found]);
+	const root = useMemo(() => tree(found, words ? [] : made), [found, words, made]);
+	const files = useFiles(all, chosen);
+	const pause = useMutation({
+		mutationFn: (workflow: WorkflowInfo) => v1<unknown>(`/pauses/${idPath(workflow.id)}`, { method: workflow.paused ? "DELETE" : "PUT" }),
+		onSuccess: (_, workflow) => {
+			for (const key of ["workflows", "workflow", "map"]) cache.invalidateQueries({ queryKey: [key] });
+			say({ text: workflow.paused ? "Voltou a rodar" : "Parado: nada novo começa" });
+		},
+		onError: (error) => say({ text: error.message, color: "red" }),
+	});
+
+	const ask = useRef(files.ask);
+	ask.current = files.ask;
+	useEffect(() => {
+		if (!can.edit) return;
+		const press = (event: KeyboardEvent) => {
+			if (event.metaKey || event.ctrlKey || event.altKey || (event.target instanceof Element && event.target.closest("input, textarea, dialog, [role=menu]"))) return;
+			if (event.key === "n") {
+				event.preventDefault();
+				ask.current({ what: "new", folder: chosen ? folderOf(chosen) : "" });
+			}
+		};
+		addEventListener("keydown", press);
+		return () => removeEventListener("keydown", press);
+	}, [can.edit, chosen]);
 
 	if (isPending) {
 		return (
@@ -226,9 +255,22 @@ function Workflows({ path }: { path: string }) {
 						at={isError ? 1 : undefined}
 						state={isError ? "fail" : undefined}
 						title={isError ? "A lista não carregou" : "Nenhum workflow"}
-						action={isError && <Button variant="secondary" compact icon="refresh" onClick={() => refetch()}>Tentar de novo</Button>}
+						action={
+							isError ? (
+								<Button variant="secondary" compact icon="refresh" onClick={() => refetch()}>
+									Tentar de novo
+								</Button>
+							) : (
+								can.edit && (
+									<Button variant="secondary" compact icon="plus" onClick={() => files.ask({ what: "new", folder: "" })}>
+										Criar
+									</Button>
+								)
+							)
+						}
 					/>
 				</Section>
+				{files.dialog}
 			</div>
 		);
 	}
@@ -240,6 +282,15 @@ function Workflows({ path }: { path: string }) {
 			news={news.get(workflow.id)}
 			on={workflow.id === chosen}
 			onMore={(element) => setMenu({ at: below(element, 220), workflow })}
+			onRename={can.edit ? () => files.ask({ what: "rename", workflow }) : undefined}
+			onCarry={
+				can.edit
+					? (going) => {
+							carried.current = going ? workflow : null;
+							if (!going) setOver(null);
+						}
+					: undefined
+			}
 		/>
 	);
 	/** The folders of the workflow on the page are open, whatever was chosen before. */
@@ -251,10 +302,11 @@ function Workflows({ path }: { path: string }) {
 			{folder.folders.map((inside) => {
 				const shown = !!words || only || held.has(inside.path) || open.includes(inside.path);
 				return (
-					<div key={inside.path}>
+					<div key={inside.path} {...into(inside.path)}>
+						<div className={cx("sn", over === inside.path && "on")}>
 						<button
 							type="button"
-							className="sn"
+							className="sn-open"
 							aria-expanded={shown}
 							onClick={() => setOpen(open.includes(inside.path) ? open.filter((one) => one !== inside.path) : [...open, inside.path])}
 						>
@@ -268,12 +320,33 @@ function Workflows({ path }: { path: string }) {
 								{inside.total}
 							</Mono>
 						</button>
+						{can.edit && <SideButton icon="more" label={`Mais de ${title(inside.name)}`} className="mo" onClick={(event) => setMenu({ at: below(event.currentTarget, 220), folder: inside })} />}
+						</div>
 						{shown && <div className="sf">{list(inside)}</div>}
 					</div>
 				);
 			})}
 		</>
 	);
+	/** Where a workflow being carried may be let go. */
+	function into(folder: string) {
+		return {
+			onDragOver: (event: React.DragEvent) => {
+				if (!carried.current) return;
+				event.preventDefault();
+				event.stopPropagation();
+				setOver(folder);
+			},
+			onDrop: (event: React.DragEvent) => {
+				if (!carried.current) return;
+				event.preventDefault();
+				event.stopPropagation();
+				files.move(carried.current, folder);
+				carried.current = null;
+				setOver(null);
+			},
+		};
+	}
 	const starred = all.filter((one) => stars.includes(one.id));
 	return (
 		<div className="sd-list scr">
@@ -282,7 +355,11 @@ function Workflows({ path }: { path: string }) {
 					<div className="fl">{starred.map(item)}</div>
 				</Section>
 			)}
-			<Section name="Workflows">
+			<div {...into("")} style={{ minHeight: "60%" }}>
+			<Section
+				name="Workflows"
+				right={can.edit && <SideButton icon="plus" label="Criar" onClick={(event) => setMenu({ at: below(event.currentTarget, 220) })} />}
+			>
 				{all.length > MANY && (
 					<div style={{ padding: "0 0 6px" }}>
 						<Search value={words} onChange={setWords} placeholder="Buscar workflow" width="100%" />
@@ -291,46 +368,140 @@ function Workflows({ path }: { path: string }) {
 				{list(root)}
 				{!found.length && <div className="sn">Nada com esse nome</div>}
 			</Section>
+			</div>
 			{menu && (
-				<Popover label={`Mais de ${split(menu.workflow.id).name}`} at={menu.at} width={220} onClose={() => setMenu(null)}>
-					<MenuItem
-						icon="star"
-						onClick={() => {
-							const { id } = menu.workflow;
-							setStars(stars.includes(id) ? stars.filter((one) => one !== id) : [...stars, id]);
-							setMenu(null);
-						}}
-					>
-						{stars.includes(menu.workflow.id) ? "Tirar dos favoritos" : "Favoritar"}
-					</MenuItem>
-					{menu.workflow.file && (
-						<MenuItem
-							icon="copy"
-							onClick={() => {
-								navigator.clipboard.writeText(menu.workflow.file ?? "").then(
-									() => say({ text: "Caminho copiado" }),
-									() => say({ text: "O navegador não deixou copiar", color: "red" }),
-								);
-								setMenu(null);
-							}}
-						>
-							Copiar o caminho
-						</MenuItem>
-					)}
+				<Popover label={menu.workflow ? `Mais de ${split(menu.workflow.id).name}` : (menu.folder?.name ?? "Criar")} at={menu.at} width={220} onClose={() => setMenu(null)}>
+					<div onClick={() => setMenu((now) => (now === menu ? null : now))}>{menu.workflow ? menu.moving ? places(menu.workflow) : actions(menu.workflow, menu.at) : menu.folder ? folderActions(menu.folder) : create()}</div>
 				</Popover>
 			)}
+			{files.dialog}
 		</div>
 	);
+
+	function create() {
+		return (
+			<>
+				<MenuItem icon="flow" right={<Keys keys={["N"]} />} onClick={() => files.ask({ what: "new", folder: chosen ? folderOf(chosen) : "" })}>
+					Workflow
+				</MenuItem>
+				<MenuItem icon="folder" onClick={() => files.ask({ what: "folder" })}>
+					Pasta
+				</MenuItem>
+			</>
+		);
+	}
+
+	function folderActions(folder: Folder) {
+		return (
+			<>
+				<MenuItem icon="plus" onClick={() => files.ask({ what: "new", folder: folder.path })}>
+					Workflow aqui
+				</MenuItem>
+				<MenuItem icon="edit" onClick={() => files.ask({ what: "renameFolder", folder: folder.path })}>
+					Mudar o nome
+				</MenuItem>
+				<Divider />
+				<MenuItem icon="trash" danger onClick={() => files.ask({ what: "deleteFolder", folder: folder.path, total: folder.total })}>
+					Apagar
+				</MenuItem>
+			</>
+		);
+	}
+
+	function places(workflow: WorkflowInfo) {
+		const from = folderOf(workflow.id);
+		return ["", ...files.folders].map((folder) => (
+			<MenuItem key={folder} icon="folder" selected={folder === from} onClick={() => files.move(workflow, folder)}>
+				<span className="cut">{folder ? folder.split("/").map(title).join(" / ") : "Fora de pastas"}</span>
+			</MenuItem>
+		));
+	}
+
+	function actions(workflow: WorkflowInfo, at: Place) {
+		const { id, file } = workflow;
+		const starredNow = stars.includes(id);
+		return (
+			<>
+				<MenuItem icon="star" onClick={() => setStars(starredNow ? stars.filter((one) => one !== id) : [...stars, id])}>
+					{starredNow ? "Tirar dos favoritos" : "Favoritar"}
+				</MenuItem>
+				{can.edit && (
+					<>
+						<MenuItem icon="play" onClick={() => go({ to: "/w/$", params: { _splat: id }, search: { try: true } })}>
+							Rodar
+						</MenuItem>
+						<MenuItem icon="edit" right={<Keys keys={["F2"]} />} onClick={() => files.ask({ what: "rename", workflow })}>
+							Mudar o nome
+						</MenuItem>
+						<MenuItem icon="copy" onClick={() => files.copy(workflow)}>
+							Duplicar
+						</MenuItem>
+						<MenuItem icon="folder" right={<Icon name="right" size={14} />} onClick={() => setTimeout(() => setMenu({ at, workflow, moving: true }))}>
+							Mover para
+						</MenuItem>
+					</>
+				)}
+				{file && (
+					<MenuItem
+						icon="file"
+						onClick={() =>
+							navigator.clipboard.writeText(file).then(
+								() => say({ text: "Caminho copiado" }),
+								() => say({ text: "O navegador não deixou copiar", color: "red" }),
+							)
+						}
+					>
+						Copiar o caminho
+					</MenuItem>
+				)}
+				{(can.edit || (can.operate && workflow.triggers.length > 0)) && <Divider />}
+				{can.operate && workflow.triggers.length > 0 && (
+					<MenuItem icon={workflow.paused ? "play" : "pause"} onClick={() => pause.mutate(workflow)}>
+						{workflow.paused ? "Voltar a rodar" : "Parar"}
+					</MenuItem>
+				)}
+				{can.edit && (
+					<MenuItem icon="trash" danger onClick={() => files.ask({ what: "delete", workflow })}>
+						Apagar
+					</MenuItem>
+				)}
+			</>
+		);
+	}
 }
 
-function Item({ workflow, news, on, onMore }: { workflow: WorkflowInfo; news?: News; on: boolean; onMore: (element: Element) => void }) {
+interface ItemProps {
+	workflow: WorkflowInfo;
+	news?: News;
+	on: boolean;
+	onMore: (element: Element) => void;
+	onRename?: () => void;
+	/** Being carried to a folder, or let go. */
+	onCarry?: (going: boolean) => void;
+}
+
+function Item({ workflow, news, on, onMore, onRename, onCarry }: ItemProps) {
 	const { name } = split(workflow.id);
 	return (
-		<div className={cx("sn", on && "on")}>
-			<Glyph shape={lookOf(workflow.triggers[0]).shape} live={!workflow.paused} />
-			<Link to="/w/$" params={{ _splat: workflow.id }} className="nm" title={name} aria-current={on ? "page" : undefined}>
+		<div
+			className={cx("sn", on && "on")}
+			draggable={!!onCarry}
+			onDragStart={(event) => {
+				event.dataTransfer.effectAllowed = "move";
+				onCarry?.(true);
+			}}
+			onDragEnd={() => onCarry?.(false)}
+			onKeyDown={(event) => event.key === "F2" && onRename?.()}
+		>
+			<Glyph shape={lookOf(workflow.triggers[0]).shape} live={!workflow.paused && !workflow.draft} />
+			<Link to="/w/$" params={{ _splat: workflow.id }} className="nm" title={name} aria-current={on ? "page" : undefined} draggable={false} style={workflow.draft ? { fontStyle: "italic" } : undefined}>
 				{name}
 			</Link>
+			{workflow.draft && (
+				<Mono color="t3" size={12}>
+					rascunho
+				</Mono>
+			)}
 			{news && <NewsMark news={news} />}
 			<SideButton icon="more" label={`Mais de ${name}`} className="mo" onClick={(event) => onMore(event.currentTarget)} />
 		</div>

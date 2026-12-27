@@ -1,5 +1,5 @@
 import { type CSSProperties, type ReactNode, memo } from "react";
-import { Button, Code, Field, Icon, Tile, cx } from "@/ds";
+import { Button, Code, Field, Icon, Mark, Tile, cx } from "@/ds";
 import { left } from "@/lib/format";
 import { type Block, refOf } from "./graph";
 import type { Look } from "./play";
@@ -185,6 +185,8 @@ export interface BlockProps extends Face {
 	/** The step of a transaction that is open in its place. */
 	inner?: Face;
 	hasNext: boolean;
+	/** A person is changing the workflow: what starts it opens too. */
+	editing?: boolean;
 	onToggle: (id: string | null) => void;
 	onFact?: (index: number) => void;
 	onHover: (id: string | null) => void;
@@ -218,12 +220,12 @@ function StartView({ block }: { block: Block }) {
 	);
 }
 
-function Ports({ look, hasNext }: { look: Look; hasNext: boolean }) {
+function Ports({ look, hasNext, first }: { look: Look; hasNext: boolean; first?: boolean }) {
 	const middle: CSSProperties = { top: "calc(50% - 6px)" };
 	const came = look === "run" || look === "done" || look === "fail";
 	return (
 		<>
-			<span aria-hidden="true" className={cx("pt", came && "lit")} style={{ ...middle, left: -6 }} />
+			{!first && <span aria-hidden="true" className={cx("pt", came && "lit")} style={{ ...middle, left: -6 }} />}
 			{hasNext && <span aria-hidden="true" className={cx("pt", look === "done" && "lit")} style={{ ...middle, right: -6 }} />}
 		</>
 	);
@@ -258,12 +260,33 @@ function OpenView(p: BlockProps & { opened: Opened }) {
 		<div className="bk open-block">
 			<div style={{ flex: 1, minWidth: 0 }}>
 				<Head {...p} open />
+				{p.block.exits && (
+					<div className="m exits">
+						{p.block.exits.map((exit, index) => (
+							// biome-ignore lint/suspicious/noArrayIndexKey: two ways out may read the same
+							<span key={index}>
+								<Mark color={index === 0 ? "green" : "port"} size={8} />
+								<span className="cut" title={`${exit.on}: ${exit.to}`}>
+									{exit.on}, {exit.to}
+								</span>
+							</span>
+						))}
+					</div>
+				)}
 				{p.preview && (
 					<div style={{ marginTop: 14 }}>
 						<PreviewView preview={p.preview} look={p.look} part={p.part} wait={p.wait} />
 					</div>
 				)}
 			</div>
+			{opened.form ? (
+				<div className="facts" style={{ width: opened.form.w }}>
+					<div style={{ display: "flex", justifyContent: "flex-end", height: 32 }}>
+						<Button compact icon="x" label="Fechar" onClick={() => p.onToggle(null)} />
+					</div>
+					{opened.form.body}
+				</div>
+			) : (
 			<div className="facts" style={{ width: whole?.whole === undefined ? FACTS_WIDTH : FACTS_WIDTH + 84 }}>
 				<div style={{ display: "flex", justifyContent: "flex-end", height: 32 }}>
 					<Button compact icon="x" label="Fechar" onClick={() => p.onToggle(null)} />
@@ -286,6 +309,7 @@ function OpenView(p: BlockProps & { opened: Opened }) {
 					</Button>
 				)}
 			</div>
+			)}
 		</div>
 	);
 }
@@ -318,6 +342,7 @@ function TransactionView(p: BlockProps) {
 				{(inner ? [] : lines).map((line) => (
 					<button
 						key={line.block.id}
+						data-block={p.editing ? line.block.id : undefined}
 						type="button"
 						aria-label={`Abrir ${line.block.name}`}
 						className={cx("bk kd", LINE_CLASS[line.look])}
@@ -347,16 +372,24 @@ function TransactionView(p: BlockProps) {
 
 export const BlockView = memo(function BlockView(p: BlockProps) {
 	const { block, look } = p;
-	const opens = block.kind !== "start" && block.kind !== "transaction";
+	const opens = block.kind !== "transaction" && block.kind !== "new" && (block.kind !== "start" || !!p.editing);
 	const names = cx("node-in", CLASS[look], p.source && "src", p.hovered && "hv", block.off && "s-off", p.opened && "op");
 	const face = () => {
-		if (block.kind === "start") return <StartView block={block} />;
+		if (block.kind === "new") {
+			return (
+				<>
+					{p.opened?.form?.body}
+					<span aria-hidden="true" className="pt lit" style={{ left: -6, top: 32 }} />
+				</>
+			);
+		}
+		if (block.kind === "start" && !p.opened) return <StartView block={block} />;
 		if (block.kind === "transaction") return <TransactionView {...p} />;
 		if (p.opened) {
 			return (
 				<>
 					<OpenView {...p} opened={p.opened} />
-					<Ports look={look} hasNext={p.hasNext} />
+					<Ports look={look} hasNext={p.hasNext} first={block.kind === "start"} />
 				</>
 			);
 		}
