@@ -246,8 +246,9 @@ fn workflows(into: &Path, base: &str, all: bool) -> Vec<String> {
         let Some(name) = name.strip_suffix(".json") else {
             continue;
         };
-        // The assistant's answer comes after its run, and the library's models are the test's own.
-        let apart = ["18-shop-assistant", "19-library"].contains(&name);
+        // Each of these has a test of its own.
+        let apart = ["18-", "19-", "20-", "21-"];
+        let apart = apart.iter().any(|own| name.starts_with(own));
         if !apart && (all || !OUTSIDE.contains(&name)) {
             let text = std::fs::read_to_string(file.path()).unwrap();
             let text = text.replace(FAKE, base);
@@ -744,6 +745,126 @@ async fn a_library_finds_its_texts_by_their_meaning() {
         .await;
     let answer = json!([{ "response": format!("{told} | {question}") }]);
     assert_eq!((status, &body), (200, &answer), "{}", dev.said());
+}
+
+/// A new app with one of the workflows, brought with no catalog.
+fn alone(name: &str, base: &str) -> PathBuf {
+    let given = fresh_dir(&format!("files-{name}"));
+    let export = std::fs::read_to_string(fixtures().join(format!("{name}.json"))).unwrap();
+    let file = given.join("one.json");
+    std::fs::write(&file, export.replace(FAKE, base)).unwrap();
+    let app = fresh_dir(name);
+    ok(&app, &["init", "."]);
+    let (file, bare) = (file.to_str().unwrap(), given.to_str().unwrap());
+    let report = ok(&app, &["import", "n8n", file, "--from", bare]);
+    assert!(report.contains("100% translated"), "{report}");
+    app
+}
+
+/// An MCP server is one of the app, on the same path and with the same key, and each tool a
+/// workflow (BLOK-561). The texts are the real n8n's.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_mcp_server_keeps_its_address_its_key_and_its_tools() {
+    let (base, _) = fake().await;
+    let app = alone("20-shop-tools", &base);
+    let add = ["connection", "add", "custom", "--name", "shop-key"];
+    ok(&app, &[&add[..], &["--field", "value=s3cret"]].concat());
+    ok(&app, &["check"]);
+    let dev = Dev::start(&app, &[]).await;
+    let url = format!("{}/mcp/shop-tools", dev.base);
+    let ask = async |key: &str, method: &str, params: Value| -> (u16, Value) {
+        let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
+        let sent = client().post(&url).bearer_auth(key).json(&body).send();
+        let res = sent.await.unwrap();
+        (res.status().as_u16(), res.json().await.unwrap())
+    };
+    assert_eq!(ask("wrong", "tools/list", json!({})).await.0, 401);
+    let (_, listed) = ask("s3cret", "tools/list", json!({})).await;
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    let find = |name: &str| tools.iter().find(|t| t["name"] == name).unwrap();
+    assert_eq!(tools.len(), 3, "{listed}");
+    assert_eq!(
+        find("Order_status")["inputSchema"],
+        json!({ "type": "object", "required": ["order"], "properties": {
+            "order": { "type": "number", "description": "The number of the order" },
+            "language": { "type": "string", "description": "The language of the answer", "default": "en" }
+        } })
+    );
+    let days = "How many days a delivery to a state takes";
+    assert_eq!(find("Delivery_days")["description"], days);
+    for (name, given, want, refused) in [
+        (
+            "Order_status",
+            json!({ "order": 1042 }),
+            r#"[{"order":"1042","where":"on its way"}]"#,
+            false,
+        ),
+        ("Calculator", json!({ "input": "2*(3+4)" }), "14", false),
+        ("Delivery_days", json!({ "state": "SP" }), "1 day(s)", false),
+        (
+            "Delivery_days",
+            json!({ "state": "AM" }),
+            "No delivery to AM",
+            true,
+        ),
+    ] {
+        let call = json!({ "name": name, "arguments": given });
+        let (_, said) = ask("s3cret", "tools/call", call).await;
+        let said = &said["result"];
+        let text = said["content"][0]["text"].as_str().unwrap();
+        assert_eq!(said["isError"], refused, "{said}\n{}", dev.said());
+        assert!(
+            if refused {
+                text.contains(want)
+            } else {
+                text == want
+            },
+            "{said}"
+        );
+    }
+}
+
+/// A model that reads a review: what it is about, and how the person feels.
+const READER: &str = r#"export default async ({ messages }) => {
+  const text = messages.at(-1).content;
+  const has = (word) => text.includes(word);
+  const about = has("expensive") ? ["Price"] : has("colours") ? [] : ["Delivery"];
+  const said = { categories: about,
+    sentiment: has("never") ? "Negative" : has("a day") ? "Positive" : "Neutral", strength: 0.8, confidence: 0.9 };
+  return { text: JSON.stringify(said) };
+};
+"#;
+
+/// A model sorts the items: each goes on by the branch of its answer, as in n8n (BLOK-562).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_sorts_the_items_by_branch() {
+    let app = alone("21-sort-the-reviews", FAKE);
+    own_models(&app);
+    let chat = app.join("nodes/v1/openai/chat");
+    std::fs::write(chat.join("chat.mjs"), READER).unwrap();
+    let contract = chat.join("chat.contract.json");
+    let text = std::fs::read_to_string(&contract).unwrap();
+    let mut read: Value = serde_json::from_str(&text).unwrap();
+    read["input"]["properties"]["schema"] = json!({ "type": "object" });
+    std::fs::write(&contract, read.to_string()).unwrap();
+    connect(&app, "openai", &["apiKey=fake"]);
+    ok(&app, &["check"]);
+    let dev = Dev::start(&app, &[]).await;
+    let review = |name: &str, text: &str| json!({ "name": name, "text": text });
+    let given = json!({ "reviews": [
+        review("Ana", "It came in a day."), review("Bia", "It never came."), review("Caio", "Too expensive."),
+        review("Duda", "Nice colours."), review("Eva", "It came.")
+    ] });
+    let (status, body) = dev.post("sort-the-reviews", &given).await;
+    let to = |desk: &str, note: &str| json!({ "desk": desk, "note": note });
+    // Eva's is neutral, and nothing hangs from that branch.
+    let want = json!([
+        to("delivery", "Thanks, Ana"),
+        to("delivery", "Sorry, Bia: Negative"),
+        to("price", "Caio: Too expensive."),
+        to("other", "Duda"),
+    ]);
+    assert_eq!((status, &body), (200, &want), "{}", dev.said());
 }
 
 /// What has no translation stays in the app as a step that stops the run, named in the report.

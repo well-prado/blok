@@ -96,6 +96,11 @@ impl<'a> Flow<'a> {
 
     /// Writes the workflow one trigger starts.
     pub(super) fn trigger(&mut self, at: usize, start: &Start, several: bool) {
+        if start.server.is_some() {
+            // Its tools are the workflows.
+            self.out.placed.insert(at);
+            return;
+        }
         let slug = self.slug(at).to_owned();
         self.prefix = if several {
             format!("{slug}-")

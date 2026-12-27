@@ -106,8 +106,13 @@ The first line says how much was translated: `92% translated: 23 of 25 nodes, 4 
 | HTTP Request | [`http/request@1`](outside-services.md), with the files it downloads or sends. A key in the address goes in the connection, as `queryAuth`. |
 | An Agent with tools or a memory | A step that calls `workflows/agents/answer@1` of [`@blok/agent`](agents.md), with the block added to the app. Each tool is a workflow of its own, whose `input` says what the model fills (`$fromAI`): any service above, HTTP Request, a workflow, code, the calculator, Think, Wikipedia, another agent, or the tools of an MCP server. The conversation is kept in the project's database. |
 | Vector stores: Supabase, Qdrant, Pinecone, Postgres (pgvector) and Simple Vector Store | Steps that cut the texts, make their vectors (OpenAI, Gemini, Mistral, Azure OpenAI or Ollama) and write or search the store. A store given to an agent, Answer questions with a vector store, and the Question and Answer Chain become the same steps, with the model's answer at the end. The Simple Vector Store, which n8n kept in its memory, is the table `n8n_vectors` of the project's database. |
+| MCP Server Trigger | An [MCP server](mcp.md) of the app, in blok.json `mcp.servers`, at the address n8n used under `/mcp/`, with the same Bearer token or key. Each tool that hangs from it is a workflow with an `mcp` trigger. |
 | Files on disk, and S3 | The catalog's `s3/*` Nodes, on the bucket of the connection `s3`: `blokctl objects serve` is [one of your own](objects.md). |
-| Slack, Telegram, WhatsApp, Gmail, Google Sheets, Drive, Docs and Calendar, Notion, Airtable, HubSpot, GitHub, Supabase, Discord, X, LinkedIn, Todoist, Twilio, Redis, WordPress, RSS, e-mail | The catalog's Node, between a step that prepares its input and one that reads its answer. |
+| Slack, Telegram, WhatsApp, Gmail, Google Sheets, Drive, Docs and Calendar, Notion, Airtable, HubSpot, GitHub, Supabase, Discord, X, LinkedIn, Todoist, Twilio, Redis, WordPress, YouTube, Reddit, Jira, ClickUp, monday.com, RSS, e-mail | The catalog's Node, between a step that prepares its input and one that reads its answer. |
+| OpenWeatherMap, Facebook Graph API, Perplexity, Apify | The same HTTP call, made by `http/request@1`, with the key in a connection. |
+| Text Classifier, Sentiment Analysis | The connector's chat Node with a JSON schema; each item leaves by the branch of its answer. |
+| Summarization Chain | One call with the whole text. |
+| OpenAI's images and sound: generate or analyze an image, transcribe, make speech | The catalog's Node, with the file on the item. |
 | Basic LLM Chain, Information Extractor, a plain Agent, OpenAI, Gemini, Anthropic | The connector's chat Node, with a JSON schema when the answer has a shape. |
 
 These are always in **Missing**: Python code, SQL put together while the workflow runs, other vector stores (MongoDB Atlas, Weaviate, Milvus), the pages of a form after the first, and
@@ -139,6 +144,10 @@ files on disk read by a pattern.
 - **An agent with tools answers later.** Each tool is a run of its own, so a route that waits for the agent answers 202 with the `runId`, and the app needs
   `--workers`. Answer the person from the workflow (a message on Telegram, an e-mail), or read the run. A conversation starts empty here.
 - **An app's agents share one provider.** The report names an agent whose model was of another.
+- **A long text is summarized in one call.** n8n cut it in pieces, summarized each and then the summaries. Today's models read the whole text; when yours does
+  not, cut it with `text/chunk@1` and repeat the call with `each`.
+- **An MCP client of the old address.** The first version of n8n's MCP Server Trigger spoke SSE at `/mcp/<path>/sse`. BLOK speaks Streamable HTTP, so
+  give the clients `/mcp/<path>`. A wrong key gets 401 here, where n8n said 403.
 - **Two questions at once in one conversation**: the second gets `busy`. n8n let them run together, each without the other's answer.
 - **Fields lose their order between steps.** JSON has none, so a CSV made from data that came in a request has its columns in alphabetical order.
 - **A CSV read back is cleaner here.** n8n leaves an invisible mark in the name of the first column of the files it makes; BLOK does not.

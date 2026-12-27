@@ -125,7 +125,7 @@ pub fn cmd_import_n8n(project_dir: &Path, ask: &ImportN8n<'_>) -> Result<String,
     // A block or a recipe writes in blok.json too.
     let mut config = BlokProjectConfig::load(project_dir)?;
     let codes = error_codes(project_dir, &done);
-    configure(project_dir, &mut config, &reports, codes)?;
+    configure(project_dir, &mut config, &reports, codes, &done)?;
     for report in &mut reports {
         report.notes.extend(added.clone());
         let name = format!("import-n8n/{}.md", report.group);
@@ -330,7 +330,7 @@ fn finished(wf: &Workflow, at: usize, made: Result<Made, String>) -> Made {
     if matches!(made.shape, Shape::Skip) {
         made.outputs = vec!["items".to_owned()];
     }
-    tools::says(&mut made);
+    tools::says(&mut made, wf.served_by(at).is_some());
     errors(node, &mut made);
     let outputs = made.outputs.clone();
     for code in made.codes_mut() {
@@ -1034,8 +1034,25 @@ fn configure(
     config: &mut BlokProjectConfig,
     reports: &[Report],
     codes: BTreeSet<String>,
+    done: &[Translated],
 ) -> Result<(), BlokError> {
     let before = config.clone();
+    for (_, start) in done.iter().flat_map(|one| &one.starts) {
+        let Some((name, server)) = &start.server else {
+            continue;
+        };
+        let mut server: blok_domain::McpServerConfig = serde_json::from_value(server.clone())
+            .map_err(|why| fail("mcp_server_not_written", why.to_string()))?;
+        let others = config
+            .mcp
+            .servers
+            .iter()
+            .filter(|(other, _)| *other != name);
+        if others.clone().any(|(_, other)| other.path == server.path) {
+            server.path = Some(format!("/mcp/{name}"));
+        }
+        config.mcp.servers.insert(name.clone(), server);
+    }
     for code in codes {
         let status = if code == "not_translated" { 501 } else { 500 };
         config.defaults.http_errors.entry(code).or_insert(status);

@@ -11,6 +11,7 @@ use super::export::{Node, Workflow, slug};
 use super::flow::{Flow, Space};
 use super::js::{Js, key, literal, wrap};
 use super::made::{Arg, Code, Made, Shape};
+use super::triggers::server_name;
 
 /// A value the model fills.
 #[derive(Debug, Clone, PartialEq)]
@@ -61,6 +62,13 @@ const WIKIPEDIA: &str =
     "Finds articles of Wikipedia about a subject and answers the beginning of each one.";
 
 impl Workflow {
+    /// The MCP server a tool hangs from.
+    pub(super) fn served_by(&self, at: usize) -> Option<&Node> {
+        let owners = self.parts.iter().filter(|p| p.node == at);
+        let mut owners = owners.map(|p| &self.nodes[p.of]);
+        owners.find(|node| node.kind == "mcpTrigger")
+    }
+
     pub(super) fn is_tool(&self, at: usize) -> bool {
         self.parts
             .iter()
@@ -76,7 +84,11 @@ pub(super) fn translate(wf: &Workflow, at: usize, index: &Index) -> Made {
         ..Tool::default()
     };
     if node.kind == "mcpClientTool" && node.package.contains("langchain") {
-        return match server(node) {
+        let read = match wf.served_by(at) {
+            Some(_) => Err("it offers the tools of another MCP server: give that server's address to the clients".to_owned()),
+            None => server(node),
+        };
+        return match read {
             Ok(server) => {
                 let mut review = Vec::new();
                 if server.only.is_empty() {
@@ -330,6 +342,9 @@ fn server(node: &Node) -> Result<Server, String> {
 /// The name the model reads: letters, digits, `_` and `-`.
 fn name(node: &Node) -> String {
     let given = match node.kind.as_str() {
+        // From these versions on, n8n goes by the step's own name, whatever the field says.
+        "toolCode" if node.version >= 1.2 => "",
+        "toolWorkflow" if node.version >= 2.2 => "",
         "toolCode" | "toolWorkflow" | "toolVectorStore" => node.word("name"),
         _ => node.word("toolName"),
     };
@@ -559,8 +574,18 @@ pub(super) fn offered(wf: &Workflow, at: usize, index: &Index, js: &mut Js) -> S
 }
 
 /// Makes the last handler of a tool say what the model reads: its items, without their history.
-pub(super) fn says(made: &mut Made) {
+/// A client of an MCP server reads one text.
+pub(super) fn says(made: &mut Made, text: bool) {
     if made.tool.is_none() {
+        return;
+    }
+    if let Some(code) = made.codes_mut().into_iter().last().filter(|_| text) {
+        code.option("text", "true");
+        code.others.retain(|(name, _)| *name != "said");
+        code.others.push(("said", "string"));
+        if code.make != "tool" {
+            code.option("says", "true");
+        }
         return;
     }
     let last = made.codes_mut().into_iter().last();
@@ -625,7 +650,7 @@ impl Flow<'_> {
                 .insert(step, json!(format!("${{request.body.nodes.{name}}}")));
             given.insert("nodes", json!({ "type": "object" }));
         }
-        let whole = reads_item(&self.made[at]);
+        let whole = reads_item(&self.made[at]) && self.wf.served_by(at).is_none();
         let items = if whole {
             given.insert("items", json!({ "type": "array" }));
             "${request.body.items}".to_owned()
@@ -641,8 +666,20 @@ impl Flow<'_> {
         for (name, kind) in given {
             input["properties"][name] = kind;
         }
-        let result = Some(json!(format!("${{{slug}.said}}")));
-        self.write(&slug, &tool.about, None, space.entries, result);
+        let said = json!(format!("${{{slug}.said}}"));
+        if let Some(server) = self.wf.served_by(at) {
+            if let Some(all) = input.as_object_mut() {
+                all.remove("additionalProperties"); // n8n's server lets a client send more
+            }
+            let trigger = json!({ "mcp": {
+                "tool": tool.name, "description": tool.about, "body": input,
+                "server": server_name(self.wf, server)
+            } });
+            let result = Some(json!({ "$http": { "rawText": said } }));
+            self.write(&slug, &tool.about, Some(trigger), space.entries, result);
+            return;
+        }
+        self.write(&slug, &tool.about, None, space.entries, Some(said));
         if let Some(file) = self.out.workflows.get_mut(&slug) {
             file["input"] = input;
         }

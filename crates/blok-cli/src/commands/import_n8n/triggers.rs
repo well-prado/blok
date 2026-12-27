@@ -35,6 +35,8 @@ pub(super) struct Start {
     pub code: Code,
     pub inputs: Value,
     pub answer: Answer,
+    /// An MCP server, by its name in blok.json `mcp.servers`: its tools are the workflows.
+    pub server: Option<(String, Value)>,
     pub extra: Vec<Extra>,
     /// Ready Nodes it needs, and the connections: provider and name.
     pub nodes: Vec<String>,
@@ -64,6 +66,7 @@ pub(super) fn start(trigger: Option<Value>, body: &str, inputs: Value) -> Start 
         code,
         inputs,
         answer: Answer::None,
+        server: None,
         extra: Vec::new(),
         nodes: Vec::new(),
         connections: Vec::new(),
@@ -78,12 +81,13 @@ impl Start {
         for extra in &mut self.extra {
             extra.contract["id"] = json!(format!("{group}/{}@1", extra.slug));
         }
-        let Some(trigger) = &mut self.trigger else {
-            return;
-        };
-        let node = trigger.pointer_mut("/http/auth/verify/node");
-        if let Some(Value::String(node)) = node {
-            *node = node.replace("GROUP/", &format!("{group}/"));
+        let route = self.trigger.as_mut();
+        let route = route.and_then(|t| t.pointer_mut("/http/auth/verify/node"));
+        let server = self.server.as_mut();
+        let server = server.and_then(|(_, s)| s.pointer_mut("/auth/verify/node"));
+        for node in [route, server].into_iter().flatten() {
+            let named = node.as_str().unwrap_or("");
+            *node = json!(named.replace("GROUP/", &format!("{group}/")));
         }
     }
 }
@@ -109,6 +113,7 @@ pub(super) fn translate(wf: &Workflow, at: usize, reads_headers: bool) -> Start 
         "formTrigger" => super::forms::trigger(wf, node),
         "chatTrigger" | "manualChatTrigger" => chat(wf),
         "telegramTrigger" => telegram(wf, node),
+        "mcpTrigger" => mcp(wf, node),
         "errorTrigger" => failed(wf),
         _ => stream(wf, node).unwrap_or_else(|why| other(node, why)),
     }
@@ -174,8 +179,41 @@ fn webhook(wf: &Workflow, node: &Node, reads_headers: bool) -> Start {
         );
     }
     made.answer = webhook_answer(node, &mut made.review);
-    webhook_auth(node, &mut made);
+    let auth = auth(node, &mut made);
+    if let (Some(auth), Some(trigger)) = (auth, &mut made.trigger) {
+        trigger["http"]["auth"] = auth;
+    }
     made
+}
+
+/// A server of the app, whose tools are the workflows of what hangs from it (see `tools.rs`).
+fn mcp(wf: &Workflow, node: &Node) -> Start {
+    let given = node.word("path").trim_matches('/');
+    let path = if given.is_empty() || given.starts_with('=') {
+        format!("{}/{}", wf.slug, node.slug)
+    } else {
+        given.to_owned()
+    };
+    let mut made = start(None, "({})", json!({}));
+    let mut server = json!({ "path": format!("/mcp/{path}"), "title": node.name });
+    if node.version < 2.0 {
+        made.review.push(format!(
+            "n8n answered at /mcp/{path}/sse: BLOK speaks the newer Streamable HTTP, so give the clients /mcp/{path}"
+        ));
+    }
+    match auth(node, &mut made) {
+        Some(auth) => server["auth"] = auth,
+        None => made.review.push(format!(
+            "anyone who knows the address may use its tools, as in n8n: write an `auth` in blok.json mcp.servers, by the name {}",
+            server_name(wf, node)
+        )),
+    }
+    made.server = Some((server_name(wf, node), server));
+    made
+}
+
+pub(super) fn server_name(wf: &Workflow, node: &Node) -> String {
+    format!("{}-{}", wf.slug, node.slug)
 }
 
 fn webhook_answer(node: &Node, review: &mut Vec<String>) -> Answer {
@@ -248,20 +286,18 @@ export default async function execute(input, ctx) {
 "#;
 
 /// The node that checks the caller's key, and its connection.
-fn webhook_auth(node: &Node, made: &mut Start) {
+fn auth(node: &Node, made: &mut Start) -> Option<Value> {
     let kind = node.word("authentication");
     let (header, expected, about) = match kind {
-        "" | "none" => return,
+        "" | "none" => return None,
         "jwtAuth" => {
-            if let Some(trigger) = &mut made.trigger {
-                trigger["http"]["auth"] = json!({ "mode": "required" });
-            }
             made.review.push(
                 "its callers sign in with a JWT: set BLOK_JWT_SECRET (or BLOK_JWT_JWKS_URL) to the key n8n used"
                     .to_owned(),
             );
-            return;
+            return Some(json!({ "mode": "required" }));
         }
+        "bearerAuth" => ("", "key.value", "a Bearer token"),
         "basicAuth" => (
             "authorization",
             "key.user && `Basic ${Buffer.from(`${key.user}:${key.password}`).toString(\"base64\")}`",
@@ -274,29 +310,30 @@ fn webhook_auth(node: &Node, made: &mut Start) {
     let connection = slug(label, "webhook-key");
     if header == "x-api-key" {
         made.review.push(format!(
-            "write in the trigger's auth.header the header n8n looked at: the file does not say it, so \"{header}\" was written"
+            "write in its auth.header the header n8n looked at: the file does not say it, so \"{header}\" was written"
         ));
     }
     let contract = json!({
         "id": "ID",
-        "description": "Checks the credential a caller of the webhook sends.",
+        "description": "Checks the credential a caller sends.",
         "input": { "type": "object", "properties": { "credential": { "type": "string" } }, "required": ["credential"] },
         "output": { "type": "object", "properties": { "subject": { "type": "string" } }, "required": ["subject"], "additionalProperties": false },
         "errors": ["invalid_key"],
         "effects": [],
         "connections": { "key": { "provider": "custom" } },
-        "reuse": { "checked": ["crypto/hmac-verify@1"], "why": format!("The n8n webhook took {about}, kept in a connection.") }
+        "reuse": { "checked": ["crypto/hmac-verify@1"], "why": format!("What n8n listened to took {about}, kept in a connection.") }
     });
     made.extra.push(Extra {
         slug: own.clone(),
         contract,
         handler: KEY.replace("EXPECTED", expected),
     });
-    if let Some(trigger) = &mut made.trigger {
-        trigger["http"]["auth"] = json!({
-            "mode": "required", "header": header,
-            "verify": { "node": format!("GROUP/{own}@1"), "connect": { "key": connection } }
-        });
+    let mut auth = json!({
+        "mode": "required",
+        "verify": { "node": format!("GROUP/{own}@1"), "connect": { "key": connection } }
+    });
+    if !header.is_empty() {
+        auth["header"] = json!(header);
     }
     let kind = if kind == "basicAuth" {
         "basic"
@@ -304,6 +341,7 @@ fn webhook_auth(node: &Node, made: &mut Start) {
         "custom"
     };
     made.connections.push((kind.to_owned(), connection));
+    Some(auth)
 }
 
 fn chat(wf: &Workflow) -> Start {

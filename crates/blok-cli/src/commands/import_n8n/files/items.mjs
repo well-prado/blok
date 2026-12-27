@@ -187,7 +187,9 @@ export function items(options, work) {
 }
 
 /** What the model reads of a tool's items. */
-const said = (options, outputs) => (options.says ? { said: outputs.flatMap(([, list]) => list.map((item) => item.json)) } : {});
+const said = (options, outputs) => (options.says ? { said: spoken(options, outputs.flatMap(([, list]) => list.map((item) => item.json))) } : {});
+/** A client of an MCP server reads one text. */
+const spoken = (options, value) => (!options.text || typeof value === "string" ? value : JSON.stringify(value ?? null));
 
 /** The item that says why another failed; an output of its own for errors gets its fields too. */
 export const refusal = (options, item, error) => ({ json: { ...(options.asked || outputsOf(options).includes("error") ? item.json : {}), error }, from: item.from });
@@ -801,7 +803,7 @@ export const tool = (options, body) => async (input, ctx) => {
   const run = { options, input, ctx, inputs: [list], list, at: 0, state: {} };
   const query = options.whole ? input.ai : input.ai?.input;
   try {
-    return { said: plain(await zones.run(options.zone, () => body(Object.assign(scope(run, 0), { query })))) };
+    return { said: spoken(options, plain(await zones.run(options.zone, () => body(Object.assign(scope(run, 0), { query }))))) };
   } catch (error) {
     throw known(error, "expression_failed");
   }
@@ -1019,7 +1021,7 @@ export const ending = (options, list, heard) => {
   const outputs = outputsOf(options);
   const items = list.length || !options.always ? list : [{ json: {} }];
   const all = outputs.map((name, at) => [name, stamp(options.name, at === 0 ? items : [], at)]);
-  return { ...Object.fromEntries(all), ...(options.says ? { said: plain(heard ?? list.map((item) => item.json)) } : {}) };
+  return { ...Object.fromEntries(all), ...(options.says ? { said: spoken(options, plain(heard ?? list.map((item) => item.json))) } : {}) };
 };
 export const results = (options, read) => async (input) => {
   const { items: sent = [], kept = [], parents = [], failed = [] } = input.sent ?? {};
@@ -1050,8 +1052,9 @@ export const results = (options, read) => async (input) => {
     const several = Array.isArray(made) ? made : [made];
     for (const [n, one] of several.entries()) {
       const whole = isObject(one) && (isObject(one.json) || one.binary || (Array.isArray(one.json) && Object.keys(one).length === 1));
-      const item = one?.to !== undefined ? { json: one.json, ...(one.binary ? { binary: one.binary } : {}) } : whole ? one : { json: isObject(one) ? one : { data: one } };
-      add(at, outputs[one?.to ?? 0], item, one?.from ?? parents[options.together && several.length === parents.length ? n : at]);
+      const to = whole && Number.isInteger(one.to) ? one.to : undefined; // the branch a reader chose
+      const item = to !== undefined ? { json: one.json, ...(one.binary ? { binary: one.binary } : {}) } : whole ? one : { json: isObject(one) ? one : { data: one } };
+      add(at, outputs[to ?? 0], item, one?.from ?? parents[options.together && several.length === parents.length ? n : at]);
     }
   }
   if (options.otherwise && !rows.length && sent.length) add(0, outputs[0], { json: options.otherwise }, parents[0]);
