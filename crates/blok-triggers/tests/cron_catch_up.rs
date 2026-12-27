@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::too_many_lines)]
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -322,4 +322,81 @@ async fn a_paused_cron_fires_nothing_and_does_not_catch_up() {
     assert!(started.tick(at(3, 13)).await.unwrap().is_empty());
     assert_eq!(up.tick(at(4, 2)).await.unwrap().len(), 1);
     assert_eq!(ticks.lock().unwrap().len(), 2);
+}
+
+/// Loses its worker on its first `lost` calls, and records the attempt of each.
+struct Cut {
+    contract: NodeContract,
+    lost: u32,
+    calls: AtomicU32,
+    attempts: Arc<Mutex<Vec<u32>>>,
+}
+
+#[async_trait]
+impl NodeHandler for Cut {
+    fn contract(&self) -> &NodeContract {
+        &self.contract
+    }
+
+    async fn run(&self, _input: Value, ctx: &NodeContext) -> Result<Value, BlokError> {
+        self.attempts.lock().unwrap().push(ctx.attempt);
+        if self.calls.fetch_add(1, Ordering::SeqCst) < self.lost {
+            let mut err = BlokError::unexpected("the worker was stopped", "ops/look@1");
+            "worker_lost".clone_into(&mut err.code);
+            err.retryable = true;
+            return Err(err);
+        }
+        Ok(json!({}))
+    }
+}
+
+/// BLOK-603: a tick that only reads and loses its worker (a platform stops every process of a
+/// container at once) runs once more at once; lost twice it fails; one with an effect is a durable
+/// run, which its claim retries and the tick never repeats.
+#[tokio::test]
+async fn a_tick_that_only_reads_runs_again_when_its_worker_is_lost() {
+    let tick = async |lost: u32, effect: &str| {
+        let attempts = Arc::new(Mutex::new(Vec::new()));
+        let open = || JsonSchema::object(BTreeMap::new(), vec![]);
+        let mut contract = NodeContract::new("ops/look@1", open(), open());
+        contract.effects.push(effect.to_owned());
+        let wf: Workflow = serde_json::from_value(json!({
+            "name": "look",
+            "trigger": { "cron": { "schedule": "0 2 * * *" } },
+            "steps": [{ "name": "look", "node": "ops/look@1", "inputs": {} }]
+        }))
+        .unwrap();
+        let store = Arc::new(MemoryStore::new());
+        let (engine, _) = EngineBuilder::new()
+            .clock(Arc::new(FixedClock::new(at(1, 2))))
+            .journal(Arc::clone(&store) as Arc<dyn blok_engine::RunJournal>)
+            .node(Arc::new(Cut {
+                contract,
+                lost,
+                calls: AtomicU32::new(0),
+                attempts: Arc::clone(&attempts),
+            }))
+            .workflow("workflows/look@1", wf)
+            .build()
+            .unwrap();
+        let job = CronJob::parse("workflows/look@1", "0 2 * * *", None, None, 60_000).unwrap();
+        let cron = CronScheduler::new(
+            Arc::new(engine),
+            store,
+            Arc::new(FixedClock::new(at(1, 1))),
+            "a",
+            vec![job],
+        );
+        let mut out = cron.tick(at(1, 2)).await.unwrap();
+        let Some(CronTickOutcome::Executed { result, .. }) = out.pop() else {
+            panic!("the tick did not run");
+        };
+        let seen = attempts.lock().unwrap().clone();
+        (result.err().map(|err| err.code), seen)
+    };
+    assert_eq!(tick(1, "db.read").await, (None, vec![1, 2]));
+    let lost = Some("worker_lost".to_owned());
+    assert_eq!(tick(2, "db.read").await, (lost, vec![1, 2]));
+    let retrying = Some(blok_engine::CODE_RUN_RETRYING.to_owned());
+    assert_eq!(tick(1, "network").await, (retrying, vec![1]));
 }

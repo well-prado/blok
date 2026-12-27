@@ -5,7 +5,7 @@
 #![allow(unsafe_code, clippy::needless_pass_by_value)]
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use blok_domain::BlokError;
@@ -34,60 +34,58 @@ fn shared_runtime() -> PyResult<&'static tokio::runtime::Runtime> {
         .ok_or_else(|| PyRuntimeError::new_err("Tokio runtime initialization failed."))
 }
 
-/// How long Python's exit waits for the nodes that still run.
-const LAST_NODES: Duration = Duration::from_secs(10);
+/// Python handlers under way. One that went past its `timeoutMs` still runs after its call answered.
+static HANDLERS: Handlers = Handlers {
+    running: Mutex::new(0),
+    ended: Condvar::new(),
+};
 
-/// The Python nodes that run now, and whether Python is closing. A node past its `timeoutMs` keeps
-/// running after its call answered; a thread that comes back to an interpreter that is being torn
-/// down is ended in the middle of Rust, and the process aborts (BLOK-601).
-static NODES: Mutex<Nodes> = Mutex::new(Nodes {
-    running: 0,
-    closing: false,
-});
-static NODE_ENDED: Condvar = Condvar::new();
-
-struct Nodes {
-    running: usize,
-    closing: bool,
+struct Handlers {
+    running: Mutex<usize>,
+    ended: Condvar,
 }
 
-fn nodes() -> MutexGuard<'static, Nodes> {
-    NODES.lock().unwrap_or_else(PoisonError::into_inner)
-}
+/// One handler under way, until it is dropped.
+struct Running;
 
-/// Held while a node is in Python.
-struct InPython;
-
-impl InPython {
-    /// `None` once Python is closing.
-    fn enter() -> Option<Self> {
-        let mut nodes = nodes();
-        if nodes.closing {
-            return None;
-        }
-        nodes.running += 1;
-        Some(Self)
+impl Running {
+    fn begin() -> Self {
+        *HANDLERS
+            .running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) += 1;
+        Self
     }
 }
 
-impl Drop for InPython {
+impl Drop for Running {
     fn drop(&mut self) {
-        nodes().running -= 1;
-        NODE_ENDED.notify_all();
+        *HANDLERS
+            .running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) -= 1;
+        HANDLERS.ended.notify_all();
     }
 }
 
-/// Runs at Python's exit, before anything is torn down: starts no other node and waits for the
-/// ones that run.
+/// Runs at the interpreter's exit: waits for the handlers under way, as Python does for its own
+/// threads. One that came back to a closed interpreter would abort the process. Ctrl-C ends it.
 #[pyfunction]
-fn finish_nodes(py: Python<'_>) {
-    py.detach(|| {
-        let mut nodes = nodes();
-        nodes.closing = true;
-        let _ended = NODE_ENDED
-            .wait_timeout_while(nodes, LAST_NODES, |nodes| nodes.running > 0)
+fn wait_for_handlers(py: Python<'_>) -> PyResult<()> {
+    let over = || {
+        let running = HANDLERS
+            .running
+            .lock()
             .unwrap_or_else(PoisonError::into_inner);
-    });
+        let wait = HANDLERS
+            .ended
+            .wait_timeout_while(running, Duration::from_millis(100), |n| *n > 0);
+        *wait.unwrap_or_else(PoisonError::into_inner).0 == 0
+    };
+    while !py.detach(over) {
+        py.check_signals()?;
+    }
+    Ok(())
 }
 
 /// Mutable kernel builder exposed to Python as `blok_pyo3.BlokKernelBuilder()`.
@@ -144,10 +142,10 @@ impl BlokKernelBuilder {
                         let ctx_json = serde_json::to_string(&call_ctx)
                             .map_err(|e| BlokError::unexpected(e.to_string(), &call_ctx.node_id))?;
                         let node_id = call_ctx.node_id.clone();
+                        // Counted before it starts, and until it has left the interpreter.
+                        let running = Running::begin();
                         tokio::task::spawn_blocking(move || {
-                            let Some(_running) = InPython::enter() else {
-                                return Err(BlokError::unexpected("Python is closing.", &node_id));
-                            };
+                            let _running = running;
                             Python::attach(|py| {
                                 let res =
                                     callable.call1(py, (input_json, ctx_json)).map_err(|e| {
@@ -323,8 +321,10 @@ fn blok_pyo3(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<BlokKernelBuilder>()?;
     m.add_class::<BlokKernel>()?;
     m.add_function(wrap_pyfunction!(next_schedule_run, m)?)?;
-    let at_exit = m.py().import("atexit")?;
-    at_exit.call_method1("register", (wrap_pyfunction!(finish_nodes, m)?,))?;
+    let at_exit = wrap_pyfunction!(wait_for_handlers, m)?;
+    m.py()
+        .import("atexit")?
+        .call_method1("register", (at_exit,))?;
     Ok(())
 }
 

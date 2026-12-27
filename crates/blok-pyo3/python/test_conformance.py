@@ -280,40 +280,41 @@ def test_python_snake_case_and_adapter() -> None:
     assert ans == {"status": 201, "body": {"totalCents": 7700}}
 
 
-LATE_NODE = """
-import json, time, blok_pyo3
+LATE_HANDLER = """
+import json, time
+import blok_pyo3
+
+def late(_input, _ctx):
+    time.sleep(0.3)
+    print("the handler ended", flush=True)
+    return "{}"
+
+empty = {"type": "object", "properties": {}, "additionalProperties": False}
 b = blok_pyo3.BlokKernelBuilder()
-empty = {"type": "object", "additionalProperties": False}
-b.register_python_node(
-    json.dumps({"id": "py/late@1", "timeoutMs": 20, "input": empty, "output": empty}),
-    lambda _input, _ctx: (time.sleep(0.001 * MS), "{}")[1],
-)
+b.register_python_node(json.dumps({"id": "t/late@1", "input": empty, "output": empty, "timeoutMs": 40}), late)
+b.register_workflow("workflows/late@1", json.dumps({"name": "late", "version": "1.0.0", "steps": [{"name": "late", "node": "t/late@1", "inputs": {}}]}))
 try:
-    b.build().call("py/late@1", "{}", "{}")
-except RuntimeError as exc:
-    assert json.loads(str(exc))["code"] == "timeout", exc
+    b.build().call("workflows/late@1", "{}")
+except RuntimeError as err:
+    print(json.loads(str(err))["code"], flush=True)
 """
 
 
-def test_a_process_ends_well_while_a_late_node_runs() -> None:
-    """A node past its `timeoutMs` comes back to Python while the process closes (BLOK-601)."""
-    late = [
-        subprocess.Popen([sys.executable, "-c", LATE_NODE.replace("MS", str(ms))], stderr=subprocess.PIPE)
-        for ms in range(22, 54, 2)
-    ]
-    for process in late:
-        _, said = process.communicate(timeout=60)
-        assert process.returncode == 0, said.decode()
+def test_exit_waits_for_a_late_handler() -> None:
+    """A handler past its timeout still runs when the program ends: the exit waits for it (it aborted the process)."""
+    ran = subprocess.run([sys.executable, "-c", LATE_HANDLER], capture_output=True, text=True, timeout=30)
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout.split("\n") == ["timeout", "the handler ended", ""], ran.stdout
 
 
 def main() -> None:
-    test_a_process_ends_well_while_a_late_node_runs()
     total = 0
     for fname in ["call.json", "workflow.json", "request.json", "http.json"]:
         total += run_case_file(fname)
     sched_cases, sched_runs = run_schedule_file()
     total += sched_cases
     test_python_snake_case_and_adapter()
+    test_exit_waits_for_a_late_handler()
     print(f"CONFORMANCE_PASS [Python {sys.version.split()[0]}]: {total} cases (+{sched_runs} schedule ticks + snake_case/FastAPI adapter) PASSED 100%!")
 
 

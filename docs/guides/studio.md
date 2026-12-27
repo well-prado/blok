@@ -219,6 +219,10 @@ blokctl studio serve --tickets https://cloud.example.com --host 0.0.0.0 --port 4
   its release: 75 MB for 400 workflows. The other half is for what is opened and read: what does not fit waits up to 10 seconds, and then answers
   `studio_busy`. Give it 1 GB and `MIMALLOC_PURGE_DELAY=0`, which gives freed memory back to the system at
   once: 20 heavy projects read together then peak at 760 to 820 MB, and without it at up to 1 GB. With 512 MB they can still end it.
+- **A repository costs the others little.** Its copy stays on disk, so a project that edits counts as 8 MB more. It takes up to 64 MB of workflows
+  and nodes, 16 MB of it workflows with their tests and drawings (`git_too_large`). A file over 2 MB, or a JSON file that would take over 16 MB once
+  read (about 3,000 steps), opens nowhere and is never erased or moved (`file_too_large`). When the workflows that wait are too large to check
+  together, Publish says so and asks for a pull request. Only JSON drafts are checked: one in TypeScript or Rust is for `blokctl check`.
 - A run sealed under a journal key the panel does not have shows without its values.
 - **Panels** count the runs in the project's database, so they work with the app asleep and need nothing turned on. They go back as far as every
   run is kept (7 days, or less with blok.json `"retention"`), and say so when the period is longer. A number of your own (`ctx.metrics`) is asked

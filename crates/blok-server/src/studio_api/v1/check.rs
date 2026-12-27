@@ -10,6 +10,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use blok_domain::{BlokError, ErrorCategory, Problem, Workflow};
 use blok_engine::Engine;
+use blok_engine::releases::once_read;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -87,6 +88,9 @@ fn check(state: &StudioState, ask: &Ask) -> Value {
     json!({ "ok": ok, "workflow": id, "problems": problems })
 }
 
+/// What the changed workflows may take once read, together: 500 of 20 steps.
+const TOGETHER_MOST: usize = 48 * 1024 * 1024;
+
 /// The problems of all of `files` together, each with what it would hold, or nothing when it goes:
 /// one of them may call another that the app does not have yet. `queries` are the names of those
 /// that changed with them.
@@ -98,6 +102,12 @@ pub(super) fn problems(
     let Some(shelf) = state.shelf.clone() else {
         return Vec::new();
     };
+    let texts = files.iter().filter_map(|(_, text)| text.as_deref());
+    if texts.map(once_read).sum::<usize>() > TOGETHER_MOST {
+        let hint = "Publish by pull request, where the repository's own tests check them.";
+        let why = "The workflows that changed are too large to check together.";
+        return vec![Problem::new("too-many-changes", hint, why.to_owned())];
+    }
     let engine = match with_queries(&state, &saved_queries(&state)) {
         Ok(engine) => engine,
         Err(problems) => return problems,

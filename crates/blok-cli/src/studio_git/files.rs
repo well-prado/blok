@@ -10,6 +10,7 @@ use blok_server::studio_api::files::{Action, Change, ProjectFiles, QueryText, Wr
 use blok_server::studio_api::shelf::{Draft, Facts, Offers, Shelf};
 use serde_json::Value;
 
+use super::copy::{fits, too_large};
 use super::{Act, Git, refuse};
 use crate::commands::migrate::checksum;
 use crate::commands::studio_files::instance_of;
@@ -29,19 +30,29 @@ impl GitFiles {
     }
 
     /// Only for what waits in the database.
-    fn aside(&self) -> Act<'_> {
+    fn aside<'a>(&'a self, on: &'a str) -> Act<'a> {
         Act {
             who: &self.who,
             commit: None,
+            on,
         }
     }
 
-    fn commit(&self, message: String) -> Act<'_> {
+    fn commit<'a>(&'a self, on: &'a str, message: String) -> Act<'a> {
         Act {
             who: &self.who,
             commit: Some(message),
+            on,
         }
     }
+}
+
+/// Refuses a text that would take the memory of others once read.
+fn small(file: &str, text: &str) -> Result<(), BlokError> {
+    if fits(file, text) {
+        return Ok(());
+    }
+    Err(too_large(file))
 }
 
 fn wait<T>(work: impl Future<Output = T>) -> T {
@@ -92,16 +103,23 @@ impl ProjectFiles for GitFiles {
     }
 
     fn open(&self, file: &str) -> Result<Value, BlokError> {
-        wait(self.git.read(|copy| copy.files.open(file)))
+        wait(self.git.read(|copy| {
+            copy.reads(file)?;
+            copy.files.open(file)
+        }))
     }
 
     fn save(&self, file: &str, written: &Written) -> Result<Value, BlokError> {
+        small(file, &written.text)?;
+        for (name, query) in &written.queries {
+            small(&format!("queries/{name}.sql"), &query.text)?;
+        }
         let verb = if written.base.is_some() {
             "Edit"
         } else {
             "Add"
         };
-        let act = self.commit(format!("{verb} {file}"));
+        let act = self.commit(file, format!("{verb} {file}"));
         wait(self.git.act(act, |files| files.save(file, written)))
     }
 
@@ -110,7 +128,7 @@ impl ProjectFiles for GitFiles {
     }
 
     fn add_case(&self, file: &str, case: &Value) -> Result<Value, BlokError> {
-        let act = self.commit(format!("Add a test case of {file}"));
+        let act = self.commit(file, format!("Add a test case of {file}"));
         wait(self.git.act(act, |files| files.add_case(file, case)))
     }
 
@@ -119,22 +137,23 @@ impl ProjectFiles for GitFiles {
     }
 
     fn keep_draft(&self, file: &str, written: &Written) -> Result<Value, BlokError> {
+        small(file, &written.text)?;
         let work = |files: &_| ProjectFiles::keep_draft(files, file, written);
-        wait(self.git.act(self.aside(), work))
+        wait(self.git.act(self.aside(file), work))
     }
 
     fn drop_draft(&self, file: &str, draft: &str) -> Result<Value, BlokError> {
         let work = |files: &_| ProjectFiles::drop_draft(files, file, draft);
-        wait(self.git.act(self.aside(), work))
+        wait(self.git.act(self.aside(file), work))
     }
 
     fn change(&self, change: &Change) -> Result<Value, BlokError> {
         let (file, to) = (&change.file, change.to.as_deref().unwrap_or_default());
         let act = match change.action {
-            Action::Move => self.commit(format!("Move {file} to {to}")),
-            Action::Delete => self.commit(format!("Delete {file}")),
+            Action::Move => self.commit(file, format!("Move {file} to {to}")),
+            Action::Delete => self.commit(file, format!("Delete {file}")),
             // The draft of a new one.
-            Action::Copy => self.aside(),
+            Action::Copy => self.aside(file),
         };
         let work = |files: &crate::commands::studio_files::Files| {
             let mut answer = files.change(change)?;
@@ -156,7 +175,7 @@ impl ProjectFiles for GitFiles {
     /// Goes in the next commit: a block that is dragged is not one of its own.
     fn set_layout(&self, file: &str, layout: &Value) -> Result<Value, BlokError> {
         let work = |files: &_| ProjectFiles::set_layout(files, file, layout);
-        wait(self.git.act(self.aside(), work))
+        wait(self.git.act(self.aside(file), work))
     }
 }
 
@@ -178,6 +197,12 @@ impl Shelf for GitShelf {
     }
 
     fn draft(&self, file: &str, text: &str, nodes: &[String]) -> Result<Draft, BlokError> {
+        // Reading code nested deeply enough ends the process, and here it is only looked at.
+        if Path::new(file).extension().is_none_or(|end| end != "json") {
+            let why = format!("{file} is not a JSON workflow. Check it with `blokctl check`.");
+            return Err(refuse("not_editable", ErrorCategory::Validation, why));
+        }
+        small(file, text)?;
         let read = |copy: &super::copy::Copy| draft_in(copy.path(), file, text, nodes);
         wait(self.0.read(read))
     }
