@@ -79,6 +79,7 @@ impl Known {
             started_by: Some(self.by.to_owned()),
             subject: self.subject.clone(),
             tags: self.tags.clone(),
+            ..RunFacts::default()
         }
     }
 

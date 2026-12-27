@@ -192,6 +192,37 @@ pub(crate) fn write(
         .collect())
 }
 
+/// Crons that fire more often than once a minute and whose every run is journaled (BLOK-557): each
+/// tick keeps a run, its steps and its spans until retention removes them.
+pub(crate) fn busy_crons(loaded: &LoadedProject) -> Vec<(String, String)> {
+    let native: Vec<_> = blok_engine::system_contracts();
+    let mut contracts = loaded.contracts.clone();
+    contracts.extend(native.iter().map(|c| (c.id.clone(), c.clone())));
+    let native = native.into_iter().map(|c| c.id).collect();
+    let often = |(id, wf): &(String, blok_domain::Workflow)| {
+        let cron = wf.trigger.as_ref()?.cron.as_ref()?;
+        let gap = min_interval(&cron.schedule, cron.timezone.as_deref().unwrap_or("UTC"))?;
+        (gap < 60).then(|| (id.clone(), gap))
+    };
+    let mut found: Vec<_> = loaded.workflows.iter().filter_map(often).collect();
+    if found.is_empty() {
+        return Vec::new();
+    }
+    let journaled = blok_engine::journaled(&loaded.workflows, &contracts, &native);
+    found.retain(|(id, _)| journaled.contains(id));
+    let line = |(id, gap): (String, i64)| {
+        let runs = 86_400 / gap.max(1);
+        let line = format!(
+            "{id} fires every {gap} s and each run is kept with its steps, up to {runs} a day, \
+             because it changes more than one commit on the project database. Find the work in one \
+             commit (one step, or one `transaction` block that queues a job with queue/enqueue@1), \
+             or start it when there is some, with a `channel` trigger."
+        );
+        (id, line)
+    };
+    found.into_iter().map(line).collect()
+}
+
 /// Collects every node the entries name; true when one of them is a `wait`.
 fn walk(entries: &[Entry], nodes: &mut BTreeSet<String>) -> bool {
     let mut waits = false;

@@ -38,6 +38,9 @@ pub struct RunFacts {
     pub subject: Option<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub tags: BTreeMap<String, String>,
+    /// A cron or a channel started it and it changed nothing, so its history is kept once a minute.
+    #[serde(skip)]
+    pub idle: bool,
 }
 
 /// The tags a run of `workflow` starts with. One whose template reads nothing, a list or an object is left
