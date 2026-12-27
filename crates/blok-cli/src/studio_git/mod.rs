@@ -37,6 +37,11 @@ const DRAWINGS_KEPT: &str = "studio-drawings";
 const FRESH: Duration = Duration::from_secs(15);
 /// How often a save that found somebody else's commit is made again.
 const TRIES: usize = 4;
+/// About what a project with a repository keeps in memory while it is open, in bytes: the names of
+/// its files, what waits to be published and the connections to GitHub.
+pub(crate) const TAKES: u64 = 8 * 1024 * 1024;
+/// The text of the drafts of a project, or of its drawings, that wait in the database.
+const KEPT_MOST: usize = 16 * 1024 * 1024;
 
 fn refuse(code: &str, category: ErrorCategory, why: String) -> BlokError {
     BlokError::new(code, why, NODE, category)
@@ -212,6 +217,8 @@ struct Act<'a> {
     who: &'a str,
     /// What the commit says; `None` for what only waits in the database.
     commit: Option<String>,
+    /// The file or folder it is about.
+    on: &'a str,
 }
 
 impl Git {
@@ -299,7 +306,8 @@ impl Git {
             Value::Array(list) => list,
             _ => Vec::new(),
         };
-        let (files, commits) = (list("files"), list("commits"));
+        let files = list("files").iter().map(file_shown).collect();
+        let commits = list("commits").iter().map(commit_shown).collect();
         let closed = self.pulls("closed").await?;
         let merged = closed.iter().any(|pull| {
             pull["head"]["sha"] == studio.commit.as_str() && !pull["merged_at"].is_null()
@@ -355,11 +363,22 @@ impl Git {
 
     async fn kept(&self, namespace: &str) -> Result<BTreeMap<String, String>, BlokError> {
         let all = self.kept.list(namespace).await?.into_iter();
+        let mut left = KEPT_MOST;
         let text = |record: MetadataRecord| {
             let text = record.value["text"].as_str().map(str::to_owned);
             Some((record.key, text?))
         };
-        Ok(all.filter_map(text).collect())
+        let mut kept = BTreeMap::new();
+        for (file, text) in all.filter_map(text) {
+            let Some(rest) = left.checked_sub(text.len()) else {
+                let why = "The drafts of this project are over 16 MB. Drop some of them from the app's database.";
+                let category = ErrorCategory::Validation;
+                return Err(refuse("drafts_too_large", category, why.to_owned()));
+            };
+            left = rest;
+            kept.insert(file, text);
+        }
+        Ok(kept)
     }
 
     /// Writes what changed between the two in the database.
@@ -430,6 +449,7 @@ impl Git {
             stand = self.stand(state, true).await?;
         }
         let (copy, kept) = self.copy(state, &stand).await?;
+        copy.reads(act.on)?;
         let mut answer = work(&copy.files)?;
         let changed = copy.changed()?;
         let more = changed.keys().any(|file| !file.starts_with(LAYOUT));
@@ -444,7 +464,7 @@ impl Git {
             state.forget();
             if let Some((at, copy)) = &mut state.copy {
                 *at = commit;
-                copy.is_committed(changed);
+                copy.is_committed(changed)?;
             }
         }
         if let Some((_, copy)) = &state.copy {
@@ -541,6 +561,29 @@ impl Git {
     }
 }
 
+/// What is shown of a changed file: GitHub sends its lines too.
+fn file_shown(file: &Value) -> Value {
+    json!({
+        "filename": file["filename"], "previous_filename": file["previous_filename"],
+        "status": file["status"], "additions": file["additions"], "deletions": file["deletions"],
+    })
+}
+
+/// What is shown of a commit.
+fn commit_shown(commit: &Value) -> Value {
+    let (sha, commit) = (&commit["sha"], &commit["commit"]);
+    let message = commit["message"].as_str().unwrap_or_default();
+    let title: String = message
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .take(200)
+        .collect();
+    let author = json!({ "name": commit["author"]["name"], "date": commit["author"]["date"] });
+    json!({ "sha": sha, "commit": { "message": title, "author": author } })
+}
+
 struct FromPanel(Arc<GitToken>);
 
 #[async_trait::async_trait]
@@ -561,10 +604,10 @@ fn lay(copy: &Copy, kept: &Kept) -> Result<(), BlokError> {
         copy.set(&format!("{DRAFTS}/{file}"), Some(text))?;
     }
     for file in drawings(copy)?.keys() {
-        copy.set(file, copy.committed(file).map(String::as_str))?;
+        copy.set(file, copy.committed(file)?.as_deref())?;
     }
     for (file, text) in &kept.drawings {
-        if copy::is_ours(file) && is_drawn(copy, file) {
+        if copy::is_ours(file) && copy::fits(file, text) && is_drawn(copy, file) {
             copy.set(file, Some(text))?;
         }
     }

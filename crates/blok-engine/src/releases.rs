@@ -420,7 +420,8 @@ fn too_large() -> BlokError {
 }
 
 /// About the memory the JSON `text` takes: an object has a map of its own.
-fn once_read(text: &str) -> usize {
+#[must_use]
+pub fn once_read(text: &str) -> usize {
     let extra = |byte: u8| match byte {
         b'{' => 600,
         b',' | b'[' => 32,
