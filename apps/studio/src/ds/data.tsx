@@ -115,6 +115,8 @@ export function KeyValue({ label, children }: { label: ReactNode; children?: Rea
 export interface CodeLine {
 	text: string;
 	active?: boolean;
+	/** The line with the error. */
+	wrong?: boolean;
 	change?: "+" | "-";
 }
 
@@ -129,7 +131,7 @@ export function Code({ lines, first = 1 }: { lines: CodeLine[]; first?: number }
 						// biome-ignore lint/suspicious/noArrayIndexKey: a line is its number
 						key={index}
 						data-line={first + index}
-						className={cx("ln", line.active && "on", line.change === "+" && "add", line.change === "-" && "del")}
+						className={cx("ln", line.active && "on", line.wrong && "bad", line.change === "+" && "add", line.change === "-" && "del")}
 					>
 						<span className="ln-no">{line.change ?? first + index}</span>
 						<span style={{ color: "var(--t2)" }}>{key}</span>

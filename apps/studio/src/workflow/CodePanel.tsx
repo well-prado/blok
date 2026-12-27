@@ -8,10 +8,10 @@ import { Code, Skeleton } from "@/ds";
 export const CODE_WIDTH = 424;
 
 /** The workflow's file. A block and its lines light up together. */
-export function CodePanel({ workflow, definition, blocks, lit, draft, onPick, onHover }: { workflow: WorkflowInfo; definition: Definition; blocks: Block[]; lit: Block | undefined; draft?: string; onPick: (id: string) => void; onHover: (id: string | null) => void }) {
+export function CodePanel({ workflow, definition, blocks, lit, draft, wrong, onPick, onHover }: { workflow: WorkflowInfo; definition: Definition; blocks: Block[]; lit: Block | undefined; draft?: string; /** The line with an error: the blocks of what runs are not in this text. */ wrong?: number; onPick: (id: string) => void; onHover: (id: string | null) => void }) {
 	const file = workflow.file;
 	const read = useQuery({
-		queryKey: ["file", file, workflow.hash],
+		queryKey: ["file", file, workflow.hash, wrong],
 		queryFn: () => v1<{ text: string }>(`/files/${idPath(file ?? "")}`),
 		enabled: !!file && draft === undefined,
 		retry: false,
@@ -20,8 +20,8 @@ export function CodePanel({ workflow, definition, blocks, lit, draft, onPick, on
 	const known = draft ?? read.data?.text;
 	// An app that does not hand out its files still says what it loaded, on lines of its own.
 	const text = known ?? (read.isError || !file ? JSON.stringify(definition, null, 2) : undefined);
-	const lines = known === undefined ? undefined : lit?.lines;
-	const rows = useMemo(() => (text ?? "").replace(/\n$/, "").split("\n").map((line, index) => ({ text: line.replaceAll("\t", "  "), active: !!lines && index + 1 >= lines.first && index + 1 <= lines.last })), [text, lines]);
+	const lines = known === undefined ? undefined : wrong ? { first: wrong, last: wrong } : lit?.lines;
+	const rows = useMemo(() => (text ?? "").replace(/\n$/, "").split("\n").map((line, index) => ({ text: line.replaceAll("\t", "  "), active: !!lines && index + 1 >= lines.first && index + 1 <= lines.last, wrong: index + 1 === wrong })), [text, lines, wrong]);
 
 	const first = lines?.first;
 	useEffect(() => {
@@ -36,7 +36,7 @@ export function CodePanel({ workflow, definition, blocks, lit, draft, onPick, on
 	/** The smallest block that holds a line. */
 	const at = (target: EventTarget) => {
 		const number = target instanceof Element ? Number(target.closest<HTMLElement>("[data-line]")?.dataset.line) : 0;
-		if (!number || known === undefined) return undefined;
+		if (!number || wrong || known === undefined) return undefined;
 		const holding = blocks.filter((block) => block.lines && block.lines.first <= number && number <= block.lines.last);
 		return holding.sort((a, b) => size(a) - size(b))[0];
 	};

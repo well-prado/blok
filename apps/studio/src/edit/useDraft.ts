@@ -54,7 +54,8 @@ export interface DraftWork {
 	dirty: boolean;
 	isNew: boolean;
 	error: unknown;
-	broken: boolean;
+	/** The text of a file that is no JSON. */
+	broken: string | null;
 	problems: Problem[];
 	/** Whether the problems are of what is on the page now. */
 	checked: boolean;
@@ -72,6 +73,20 @@ export interface DraftWork {
 	text: () => string;
 	/** The text of each query written with it, for a check or a try. */
 	texts: () => Record<string, string>;
+}
+
+/** The line where a text stops being JSON, when the browser says it. */
+export function wrongLine(text: string): number | undefined {
+	try {
+		JSON.parse(text);
+	} catch (error) {
+		const why = String(error);
+		const line = /line (\d+)/.exec(why)?.[1];
+		if (line) return Number(line);
+		const at = /position (\d+)/.exec(why)?.[1] ?? (/end of/i.test(why) ? text.trimEnd().length : undefined);
+		if (at !== undefined) return text.slice(0, Number(at)).split("\n").length;
+	}
+	return undefined;
 }
 
 const textsOf = (queries: QueryEdits) => Object.fromEntries(Object.entries(queries).map(([name, one]) => [name, one.text]));
@@ -267,7 +282,7 @@ export function useDraft(file: string | undefined, on: boolean): DraftWork {
 		dirty,
 		isNew: !!base && base.text === null,
 		error: open.error,
-		broken: !!base && !history,
+		broken: base && !history ? (base.text ?? "") : null,
 		problems: problems.list,
 		checked: problems.of === (history?.now ?? null),
 		conflict,

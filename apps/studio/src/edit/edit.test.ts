@@ -9,7 +9,7 @@ import { requestOf } from "./data";
 import { diff, linesOf } from "./lines";
 import { blank, drafted, freeId, idFor, slug } from "./names";
 import { runOn } from "./runOn";
-import { readText, textOf } from "./useDraft";
+import { readText, textOf, wrongLine } from "./useDraft";
 import { parsed, pathsIn, ruleOf, ruleText } from "./values";
 import { besideOf } from "./DataInput";
 import { linesOfWords, mended, paramsFor, paramsOf, starter, usesOf, withQuery } from "./sql";
@@ -129,6 +129,12 @@ describe("files", () => {
 });
 
 describe("the text", () => {
+	it("says the line where it stops being JSON", () => {
+		expect(wrongLine('{\n  "a": 1,\n  oops\n}')).toBe(3);
+		expect(wrongLine('{\n  "a": 1\n')).toBe(2);
+		expect(wrongLine("{}")).toBeUndefined();
+	});
+
 	it("knows the lines of each block", () => {
 		const definition = flow(step("a"), step("b"));
 		const at = linesOf(definition).get("/steps/1");

@@ -16,6 +16,7 @@ import { useFilm } from "@/runs/useFilm";
 import { Header, Page, Trouble } from "@/shell/Page";
 import { useSay } from "@/shell/Toasts";
 import { CODE_WIDTH, CodePanel } from "@/workflow/CodePanel";
+import type { Wrong } from "@/workflow/WorkflowPage";
 import type { WorkflowSearch } from "@/workflow/WorkflowPage";
 import { PICKER, Picker } from "./Picker";
 import { START_BLOCK, StartBlock, startOf } from "./StartBlock";
@@ -30,7 +31,7 @@ import { QUERY_BLOCK, QueryBlock } from "./QueryBlock";
 import { queryOf } from "./sql";
 import { runOn } from "./runOn";
 import { TryPanel, type With } from "./TryPanel";
-import { useDraft } from "./useDraft";
+import { useDraft, wrongLine } from "./useDraft";
 import { fixOf, say as inWords } from "./words";
 
 /** What the choice of a block is for. */
@@ -45,12 +46,14 @@ export interface EditPageProps {
 	file: string;
 	/** The last run that ended, for the values the blocks show. */
 	last: RunDetail | null;
+	/** What runs meanwhile, when the file cannot be read. */
+	served?: (wrong: Wrong) => ReactNode;
 	tabs: ReactNode;
 	search: WorkflowSearch;
 	change: (next: Partial<WorkflowSearch>, replace?: boolean) => void;
 }
 
-export function EditPage({ id, file, last, tabs, search, change }: EditPageProps) {
+export function EditPage({ id, file, last, tabs, search, change, served }: EditPageProps) {
 	const work = useDraft(file, true);
 	const { definition } = work;
 	const { folders, name } = split(id);
@@ -281,7 +284,8 @@ export function EditPage({ id, file, last, tabs, search, change }: EditPageProps
 			</Page>
 		);
 	}
-	if (work.broken) {
+	if (work.broken !== null) {
+		if (served) return served({ text: work.broken, line: wrongLine(work.broken) });
 		return (
 			<Page label={name}>
 				{header}
