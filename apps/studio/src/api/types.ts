@@ -11,7 +11,7 @@ export interface About {
 	who?: { name: string; keyId: string | null; expiresAtMs: number | null; expiresInMs?: number | null } | null;
 	/** The panel this Studio is inside of: it gives the ticket that signs in, and the next one. */
 	ticketsFrom?: string | null;
-	can?: Partial<Record<"see" | "operate" | "edit" | "seeValues" | "keys" | "test" | "try", boolean>>;
+	can?: Partial<Record<"see" | "operate" | "edit" | "build" | "publish" | "seeValues" | "keys" | "test" | "try", boolean>>;
 	keeps?: { history: boolean; stepOutputs: string; stepValues: string };
 }
 
@@ -136,6 +136,8 @@ export interface WorkflowInfo {
 	paused?: { by: string | null; reason: string | null; sinceMs: number };
 	/** Nobody saved it yet: it is only a draft of the Studio. */
 	draft?: boolean;
+	/** What was saved of it in the repository and is not deployed yet. */
+	waits?: "new" | "changed" | "gone";
 	/** Its blocks as letters; an older app does not say it. */
 	shape?: string;
 }

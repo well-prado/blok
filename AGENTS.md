@@ -169,4 +169,8 @@ each run block by block. On a server (`serve --studio`) it asks for a key of
 line in `crates/blok-server/src/studio_api/access/routes.rs`, and a new route
 without one is refused to everybody. Studio writes a workflow's own file and only
 under `dev`; the change reaches production through Git, never from the screen
-(docs/guides/studio-workflows.md).
+(docs/guides/studio-workflows.md). `blokctl
+studio serve` edits a published app's workflows in its repository
+(`crates/blok-cli/src/studio_git`): blok.json `"studio": { "git": {
+"repository": "owner/name", "branch"?, "folder"?, "publish"? } }` with a token in
+the connection `studio-git`, or what a panel gives with its ticket.

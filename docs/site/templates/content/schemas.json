@@ -1615,6 +1615,51 @@
             "off"
           ]
         },
+        "studio": {
+          "additionalProperties": false,
+          "description": "The Studio of the published app.",
+          "properties": {
+            "git": {
+              "additionalProperties": false,
+              "description": "Where blokctl studio serve writes the workflows somebody edits (docs/guides/studio.md): never in the app, but on the branch blok-studio/<branch> of the project's repository on GitHub, published from there. Without it that Studio only shows them.",
+              "properties": {
+                "api": {
+                  "description": "GitHub Enterprise's API: https://git.example.com/api/v3.",
+                  "type": "string"
+                },
+                "branch": {
+                  "description": "The branch that is deployed: main when absent.",
+                  "type": "string"
+                },
+                "connection": {
+                  "description": "The connection whose token writes there, with the repository's contents and pull requests: studio-git when absent.",
+                  "type": "string"
+                },
+                "folder": {
+                  "description": "The project's folder in the repository (services/api); its top when absent.",
+                  "type": "string"
+                },
+                "publish": {
+                  "description": "pull_request: only by a pull request. merge: joined at once, unless the person asks for a pull request. Absent: a pull request, unless the person asks to join it at once. A protected branch always takes a pull request.",
+                  "enum": [
+                    "pull_request",
+                    "merge"
+                  ]
+                },
+                "repository": {
+                  "description": "owner/name on GitHub.",
+                  "pattern": "^[^/\\s]+/[^/\\s]+$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "repository"
+              ],
+              "type": "object"
+            }
+          },
+          "type": "object"
+        },
         "verify": {
           "description": "What blokctl check does with the workflow verifier's findings (ADR 0041): warn (the default), strict (fails the check) or off.",
           "enum": [

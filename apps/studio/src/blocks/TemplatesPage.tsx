@@ -94,7 +94,7 @@ export function TemplatesPage({ words }: { words: string }) {
 				) : found.length ? (
 					<div className="models">
 						{found.map((recipe) => (
-							<button key={recipe.name} type="button" className="gp model hit" title={recipe.description} disabled={!can.edit || !!recipe.has} onClick={() => setPicked(recipe)}>
+							<button key={recipe.name} type="button" className="gp model hit" title={recipe.description} disabled={!can.build || !!recipe.has} onClick={() => setPicked(recipe)}>
 								<span className="model-uses">
 									{(usesOf(recipe).length ? usesOf(recipe) : ["db/"]).slice(0, 4).map((use) => (
 										<Tile key={use} icon={iconOf(`${use.replace("@blok/", "")}/`)} />

@@ -65,11 +65,11 @@ impl Shop {
     async fn new(more: Value) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let project = json!({ "name": "shop", "version": "1.0.0", "runtimes": {} });
-        let (pay, ship) = (workflow("pay", "paid"), workflow("ship", "shipped"));
+        let (pay, sent) = (workflow("pay", "paid"), workflow("ship", "shipped"));
         let files = [
             ("services/shop/blok.json", project.to_string()),
             ("services/shop/workflows/v1/pay/pay.json", pay.clone()),
-            ("services/shop/workflows/v1/ship/ship.json", ship.clone()),
+            ("services/shop/workflows/v1/ship/ship.json", sent.clone()),
             ("README.md", "The shop.\n".to_owned()),
         ];
         let files: Vec<(&str, &str)> = files.iter().map(|(f, t)| (*f, t.as_str())).collect();
@@ -85,7 +85,7 @@ impl Shop {
         }
         write(dir.path(), "blok.json", &deployed.to_string());
         write(dir.path(), PAY, &pay);
-        write(dir.path(), SHIP, &ship);
+        write(dir.path(), SHIP, &sent);
         let shop = Self { dir, github };
         shop.connect(TOKEN);
         let db = SqlStore::connect(&shop.dsn()).await.unwrap();
@@ -278,8 +278,8 @@ async fn two_people_never_erase_each_other() {
     let also = bia.get(&format!("/files/{SHIP}")).await["hash"].clone();
 
     // At the same time, in two processes, each a file of their own.
-    let (pay, ship) = (workflow("pay", "from Ana"), workflow("ship", "from Bia"));
-    let both = tokio::join!(ana.put(PAY, &pay, &seen), bia.put(SHIP, &ship, &also));
+    let (pay, sent) = (workflow("pay", "from Ana"), workflow("ship", "from Bia"));
+    let both = tokio::join!(ana.put(PAY, &pay, &seen), bia.put(SHIP, &sent, &also));
     assert_eq!((both.0.0, both.1.0), (200, 200), "{both:?}");
     assert!(shop.branch(PAY).unwrap().contains("from Ana"));
     assert!(shop.branch(SHIP).unwrap().contains("from Bia"));
@@ -428,12 +428,12 @@ async fn what_was_deployed_since_is_joined_and_a_discard_goes_back_to_it() {
     let shop = Shop::new(json!({})).await;
     let studio = shop.studio("Ana").await;
     studio.save(PAY, &workflow("pay", "one")).await;
-    let ship = workflow("ship", "by hand");
-    shop.github.edit("main", &[(&in_repository(SHIP), &ship)]);
+    let sent = workflow("ship", "by hand");
+    shop.github.edit("main", &[(&in_repository(SHIP), &sent)]);
     // Over the newest, without a word.
     let (status, said) = studio.save(PAY, &workflow("pay", "two")).await;
     assert_eq!(status, 200, "{said}");
-    assert_eq!(shop.branch(SHIP).unwrap(), ship);
+    assert_eq!(shop.branch(SHIP).unwrap(), sent);
     assert_eq!(names(&studio.get("/publish").await), [PAY]);
 
     // The same place, changed on both sides: said, and never settled by itself.

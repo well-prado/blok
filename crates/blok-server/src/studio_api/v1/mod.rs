@@ -90,6 +90,8 @@ fn can(state: &StudioState, caller: Option<&Caller>) -> Value {
         "operate": operate && state.journal.is_some(),
         "seeValues": values,
         "edit": edit && state.files.is_some(),
+        // The rest of the project: its blocks, settings, panels and what is brought into it.
+        "build": edit && here,
         "test": edit && values && state.tests.is_some(),
         "try": edit && values && tries,
         "publish": edit && state.publisher.is_some(),
