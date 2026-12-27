@@ -1,0 +1,32 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "pedidos/importar-produtos",
+  "description": "Writes each product of the sheet.",
+  "trigger": {
+    "queue": {
+      "name": "importar",
+      "deadLetter": true
+    }
+  },
+  "steps": [
+    {
+      "name": "gravar",
+      "node": "db/write@1",
+      "each": "${request.body.itens}",
+      "inputs": {
+        "query": "produtos/gravar",
+        "params": {
+          "sku": "${item.sku}",
+          "preco": "${item.preco}"
+        }
+      }
+    },
+    {
+      "name": "avisar",
+      "node": "workflows/avisos/equipe@1",
+      "inputs": {
+        "texto": "Produtos no ar"
+      }
+    }
+  ]
+}

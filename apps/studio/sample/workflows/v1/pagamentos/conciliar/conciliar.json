@@ -1,0 +1,34 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "pagamentos/conciliar",
+  "description": "Checks the balance every minute.",
+  "trigger": {
+    "cron": {
+      "schedule": "* * * * *"
+    }
+  },
+  "steps": [
+    {
+      "name": "abertos",
+      "node": "db/query@1",
+      "inputs": {
+        "query": "pedidos/abertos",
+        "params": {}
+      }
+    },
+    {
+      "fail": "sem_pedidos",
+      "message": "Nenhum pedido",
+      "if": "${abertos.rows.0.id} == null"
+    },
+    {
+      "name": "conta",
+      "node": "money/format@1",
+      "inputs": {
+        "amount": 24890,
+        "currency": "BRL",
+        "locale": "pt-BR"
+      }
+    }
+  ]
+}

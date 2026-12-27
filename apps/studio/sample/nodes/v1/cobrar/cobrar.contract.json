@@ -1,0 +1,57 @@
+{
+  "id": "pix/cobrar@1",
+  "description": "Makes a Pix charge.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "pedido": {
+        "type": "integer"
+      },
+      "total": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "pedido",
+      "total"
+    ]
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "valor": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "valor"
+    ],
+    "additionalProperties": false
+  },
+  "effects": [
+    "payment"
+  ],
+  "errors": [
+    "recusado",
+    "indisponivel"
+  ],
+  "retryable": [
+    "indisponivel"
+  ],
+  "properties": [
+    {
+      "name": "has an id",
+      "holds": "len(output.id) > 0"
+    }
+  ],
+  "reuse": {
+    "checked": [
+      "http/request@1"
+    ],
+    "why": "Plays an outside service for the Studio's sample app, with no network."
+  }
+}
