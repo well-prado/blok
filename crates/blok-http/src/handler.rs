@@ -1329,6 +1329,9 @@ pub(crate) fn error_to_answer(
         .get(&err.code)
         .copied()
         .or_else(|| default_http_status(&err.code));
+    if err.is_account_trouble() {
+        return account_answer(binding, err, mapped.unwrap_or(503), options);
+    }
     if let Some(status) = mapped {
         let mut answer = HttpAnswer::json(
             status,
@@ -1367,6 +1370,33 @@ pub(crate) fn error_to_answer(
             }),
         )
     }
+}
+
+/// A connected account that gives no token: whoever runs the app reads which one and the command
+/// that connects it in the log, and the caller only that it is not their mistake (BLOK-499).
+fn account_answer(
+    binding: &HttpBinding,
+    err: &BlokError,
+    status: u16,
+    options: &AnswerOptions,
+) -> HttpAnswer {
+    options.log.error(&format!(
+        "{} failed with \"{}\": {}",
+        binding.workflow_id, err.code, err.message
+    ));
+    let message = if err.code == "account_unavailable" {
+        "An outside service this needs is not answering. Try again in a moment."
+    } else {
+        "An account this needs is not connected. Whoever runs this app has to connect it."
+    };
+    let mut answer = HttpAnswer::json(status, json!({ "error": err.code, "message": message }));
+    if let Some(ms) = err.retry_after_ms() {
+        let seconds = ms.div_ceil(1_000).max(1);
+        answer
+            .headers
+            .push(("retry-after".to_owned(), seconds.to_string()));
+    }
+    answer
 }
 
 /// The request with the query string its route's schema accepted (values typed as it declares,
@@ -2101,6 +2131,48 @@ mod tests {
             vec![("retry-after".to_owned(), "1".to_owned())]
         );
         assert_eq!(ans.body["error"], CODE_WORKER_LOST);
+    }
+
+    #[test]
+    fn an_account_that_gives_no_token_is_503_and_tells_the_caller_no_command() {
+        let failed = |code: &str| {
+            let message = "Account \"mail\" is not connected. Run: blokctl connection connect mail";
+            BlokError::new(
+                code,
+                message,
+                "cli.connections",
+                ErrorCategory::Configuration,
+            )
+        };
+        for code in blok_domain::ACCOUNT_CODES {
+            let ans = error_to_answer(&binding(), &failed(code), &AnswerOptions::default());
+            assert_eq!((ans.status, &ans.body["error"]), (503, &json!(code)));
+            let text = ans.body.to_string();
+            assert!(
+                !text.contains("blokctl") && !text.contains("mail"),
+                "{text}"
+            );
+        }
+        let mut mapped = binding();
+        mapped
+            .status
+            .insert("account_not_connected".to_owned(), 409);
+        let ans = error_to_answer(
+            &mapped,
+            &failed("account_not_connected"),
+            &AnswerOptions::default(),
+        );
+        assert_eq!(ans.status, 409);
+        let own = BlokError::business("account_refused", "Your bank refused it.", "bank/open@1");
+        mapped.status.insert("account_refused".to_owned(), 422);
+        let ans = error_to_answer(&mapped, &own, &AnswerOptions::default());
+        assert_eq!(
+            (ans.status, &ans.body["message"]),
+            (422, &json!("Your bank refused it."))
+        );
+        let away = failed("account_unavailable").with_retry_after_ms(4_200);
+        let ans = error_to_answer(&binding(), &away, &AnswerOptions::default());
+        assert_eq!(ans.headers, [("retry-after".to_owned(), "5".to_owned())]);
     }
 
     #[test]

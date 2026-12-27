@@ -16,6 +16,13 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **Files and keys of n8n's HTTP Request come over too (BLOK-495).** `blokctl import n8n` translates a file downloaded, sent as the body or in a form,
   a key that goes in the address and Custom Auth, with `http/request@1`. A form field given twice is sent twice.
 
+### Fixed
+
+- **A route whose account nobody connected says so (BLOK-499).** It answered 500 "The server could not complete the request.", like a defect of the
+  app. `account_not_connected`, `account_needs_reconnect`, `account_refused` and `account_unavailable` now answer 503 with a sentence for the
+  caller, or the status the trigger's `errors` gives them. The account's name and the command that connects it stay in the log. A step's
+  `catch` may name these codes.
+
 ## [3.0.0-beta.42] — 2026-12-26
 
 Workflows brought from n8n, runs found by what they are about, what AI costs with a limit on it, and a Studio API that searches every node and places each problem.

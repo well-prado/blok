@@ -103,7 +103,7 @@ fn setup(code: &str, message: String) -> BlokError {
     BlokError::new(
         code,
         message,
-        "cli.connections",
+        blok_domain::CONNECTIONS_NODE,
         ErrorCategory::Configuration,
     )
     .with_retryable(false)
@@ -138,7 +138,7 @@ fn not_renewed(name: &str, trouble: &Trouble, wait_ms: i64) -> BlokError {
     BlokError::new(
         "account_unavailable",
         message,
-        "cli.connections",
+        blok_domain::CONNECTIONS_NODE,
         ErrorCategory::Dependency,
     )
     .with_retryable(true)
