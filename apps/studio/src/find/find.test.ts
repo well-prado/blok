@@ -20,6 +20,9 @@ describe("the search box", () => {
 		expect(rowsOf("conectar", undefined, [], []).map((row) => row.text)).not.toContain("Conectar um serviço");
 		expect(rowsOf("conectar", undefined, [], ["connection.new"]).map((row) => row.text)).toContain("Conectar um serviço");
 	});
+	it("says the folder of a workflow, for the names that repeat", () => {
+		expect(rowsOf("pagar", found, [pay], []).find((row) => row.text === "pagar")?.note).toBe("pedidos");
+	});
 	it("opens a block where it is in its workflow", () => {
 		expect(rowsOf("pix", found, [pay], []).find((row) => row.text === "pix")?.link).toEqual({
 			to: "/w/$",

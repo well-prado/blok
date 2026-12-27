@@ -35,8 +35,11 @@ export function ago(at: number, now = Date.now()): string {
 	if (ms < MINUTE) return `${Math.floor(ms / SECOND)} s`;
 	if (ms < HOUR) return `${Math.floor(ms / MINUTE)} min`;
 	if (ms < DAY_MS) return `${Math.floor(ms / HOUR)} h`;
-	return DAY.format(at).replace(" de ", " ").replace(".", "");
+	return day(at);
 }
+
+/** `23 dez`. */
+export const day = (at: number) => DAY.format(at).replace(" de ", " ").replace(".", "");
 
 export const moment = (at: number) => CLOCK.format(at);
 
@@ -47,8 +50,12 @@ export function left(ms: number): string {
 	return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
+/** What the app puts in the place of a value it hides. */
+export const REDACTED = "[REDACTED]";
+
 /** A value in one line. */
 export function brief(value: unknown): string {
+	if (value === REDACTED) return "escondido";
 	if (typeof value === "string") return value;
 	if (typeof value === "number") return NUMBER.format(value);
 	if (value == null) return "vazio";

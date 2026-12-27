@@ -1,6 +1,7 @@
 //! `SqlStore` connection management, schema bootstrap, and DRY SQL helpers.
 
 use std::borrow::Cow;
+use std::fmt::Write as _;
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Once, OnceLock};
@@ -95,20 +96,41 @@ pub(crate) fn host_pool_size(max: u32, workers: u32) -> u32 {
     (max / 2).max(workers.min(max)).max(1)
 }
 
+/// A process that shows many projects has few connections to each, and what is behind a table is its
+/// owner's doing: no statement keeps one for longer.
+const LOOKS_FOR: &str = "SET statement_timeout = '15s'";
+/// About what the answers of one of its statements take once read, in bytes. The driver counts it
+/// as they arrive, and puts [`TOO_LARGE_VALUE`] in place of a value over 1 MB.
+const LOOKS_AT: usize = 48 * 1024 * 1024;
+/// The error of a statement that answered more.
+pub const ANSWER_TOO_LARGE: &str = "answer_too_large";
+
 /// [`pool_options`] of the project database, where this process announces the work it commits
 /// itself (BLOK-298) instead of the triggers.
-fn project_pool_options(max_connections: u32) -> AnyPoolOptions {
-    pool_options(max_connections).after_connect(|conn, _| {
-        Box::pin(async move { sqlx::query(HOST_SENDS).execute(conn).await.map(drop) })
+fn project_pool_options(max_connections: u32, looks: bool) -> AnyPoolOptions {
+    pool_options(max_connections).after_connect(move |conn, _| {
+        Box::pin(async move {
+            if looks {
+                sqlx::query(LOOKS_FOR).execute(&mut *conn).await?;
+            }
+            sqlx::query(HOST_SENDS).execute(conn).await.map(drop)
+        })
     })
 }
 
 /// A lazy Postgres pool whose every transaction is read-only unless a statement turns that off:
 /// a guard against a `db.read` node writing by mistake, at no extra round trip per statement.
-fn read_only_pool(database_url: &str, max_connections: u32) -> Result<AnyPool, BlokError> {
+fn read_only_pool(
+    database_url: &str,
+    max_connections: u32,
+    looks: bool,
+) -> Result<AnyPool, BlokError> {
     pool_options(max_connections)
-        .after_connect(|conn, _| {
+        .after_connect(move |conn, _| {
             Box::pin(async move {
+                if looks {
+                    sqlx::query(LOOKS_FOR).execute(&mut *conn).await?;
+                }
                 sqlx::query("SET default_transaction_read_only = on")
                     .execute(conn)
                     .await
@@ -239,7 +261,12 @@ impl SqlStore {
     /// schema, which is of the BLOK that app runs: `studio_app_too_old` when it is older than what
     /// Studio reads. `host_max` connections at most, and as many again for its queries.
     pub async fn connect_to_look(database_url: &str, host_max: u32) -> Result<Self, BlokError> {
-        let store = Self::open(database_url, host_max, Some(host_max)).await?;
+        let mut url = database_url.to_owned();
+        if url.starts_with("postgres") {
+            url.push(if url.contains('?') { '&' } else { '?' });
+            let _ = write!(url, "answer-max={LOOKS_AT}");
+        }
+        let store = Self::open_as(&url, host_max, Some(host_max), true).await?;
         if store.applied().await?.contains(&STUDIO_READS_FROM) {
             return Ok(store);
         }
@@ -352,11 +379,20 @@ impl SqlStore {
         max_connections: u32,
         host_max: Option<u32>,
     ) -> Result<Self, BlokError> {
+        Self::open_as(database_url, max_connections, host_max, false).await
+    }
+
+    async fn open_as(
+        database_url: &str,
+        max_connections: u32,
+        host_max: Option<u32>,
+        looks: bool,
+    ) -> Result<Self, BlokError> {
         ensure_drivers();
         let is_postgres = database_url.starts_with("postgres");
         let (db, app, read_pool) = if is_postgres {
             let options = match host_max {
-                Some(max) => project_pool_options(max),
+                Some(max) => project_pool_options(max, looks),
                 None => pool_options(max_connections),
             };
             let pool = options
@@ -365,13 +401,13 @@ impl SqlStore {
                 .map_err(|err| map_sql_err("connect", &err))?;
             let app = match host_max {
                 Some(_) => Some(Db::Pool(
-                    project_pool_options(max_connections)
+                    project_pool_options(max_connections, looks)
                         .connect_lazy(database_url)
                         .map_err(|err| map_sql_err("connect", &err))?,
                 )),
                 None => None,
             };
-            let read_pool = read_only_pool(database_url, max_connections)?;
+            let read_pool = read_only_pool(database_url, max_connections, looks)?;
             (Db::Pool(pool), app, Some(read_pool))
         } else {
             let conn = open_sqlite(database_url).await?;
@@ -684,6 +720,11 @@ pub(crate) fn u32_from_i64(val: i64) -> u32 {
 }
 
 pub(crate) fn map_sql_err(op: &str, err: &sqlx::Error) -> BlokError {
+    if matches!(err, sqlx::Error::Protocol(why) if why.starts_with("answer too large")) {
+        let message = "The database answered more than can be shown at once.";
+        let category = ErrorCategory::Conflict;
+        return BlokError::new(ANSWER_TOO_LARGE, message, "store.sql", category);
+    }
     BlokError::new(
         "store_sql_error",
         format!("SQL store operation \"{op}\" failed: {err}"),

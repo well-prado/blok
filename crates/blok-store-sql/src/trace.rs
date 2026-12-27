@@ -14,7 +14,7 @@ use async_trait::async_trait;
 use blok_domain::{BlokError, Span};
 use blok_engine::{
     DeletedRuns, ExternalSpan, PathStep, RunFacts, RunPage, RunRow, RunSearch, RunState,
-    TraceQuery, TraceRun, TraceSpan, TraceStore, is_try,
+    TOO_LARGE_VALUE, TraceQuery, TraceRun, TraceSpan, TraceStore, is_try,
 };
 use sqlx::AssertSqlSafe;
 use sqlx::{AnyConnection, Connection, Row};
@@ -830,8 +830,9 @@ impl TraceStore for SqlStore {
         .map_err(|e| map_sql_err("trace.get_spans", &e))?;
 
         rows.iter()
-            .map(|row| {
-                let (mut saved, values) = span_of(row)?;
+            .filter_map(|row| span_of(row).transpose())
+            .map(|found| {
+                let (mut saved, values) = found?;
                 // Sealed under a key this process lacks, or written by another BLOK: not kept.
                 saved.values = values
                     .and_then(|text| {
@@ -879,24 +880,38 @@ impl TraceStore for SqlStore {
     }
 }
 
-fn stored(row: &sqlx::any::AnyRow) -> Result<StoredSpan, BlokError> {
+fn stored(row: &sqlx::any::AnyRow) -> Result<Option<StoredSpan>, BlokError> {
     let json: String = row
         .try_get("span_json")
         .map_err(|e| map_sql_err("trace.get_spans.json", &e))?;
-    serde_json::from_str(&json).map_err(|e| map_json_err("trace.get_spans", &e))
+    if is_too_large(&json) {
+        return Ok(None);
+    }
+    let read = serde_json::from_str(&json).map_err(|e| map_json_err("trace.get_spans", &e))?;
+    Ok(Some(read))
 }
 
-/// A stored span, and the text of its values as they are kept, sealed when the journal is.
-pub(crate) fn span_of(row: &sqlx::any::AnyRow) -> Result<(TraceSpan, Option<String>), BlokError> {
+/// Whether the connection of a process that looks left this value out for its size.
+pub(crate) fn is_too_large(json: &str) -> bool {
+    json.trim_matches('"') == TOO_LARGE_VALUE
+}
+
+/// A stored span, and the text of its values as they are kept, sealed when the journal is;
+/// `None` for one too large to look at.
+pub(crate) fn span_of(
+    row: &sqlx::any::AnyRow,
+) -> Result<Option<(TraceSpan, Option<String>)>, BlokError> {
     let col = |e: sqlx::Error| map_sql_err("trace.get_spans.row", &e);
-    let StoredSpan { span, values } = stored(row)?;
+    let Some(StoredSpan { span, values }) = stored(row)? else {
+        return Ok(None);
+    };
     let saved = TraceSpan {
         run_id: row.try_get("run_id").map_err(col)?,
         span,
         values: None,
         recorded_at_ms: from_i64(row.try_get("recorded_at_ms").map_err(col)?),
     };
-    Ok((saved, values))
+    Ok(Some((saved, values)))
 }
 
 pub(crate) fn trace_run(r: &sqlx::any::AnyRow) -> Result<TraceRun, BlokError> {

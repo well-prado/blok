@@ -20,6 +20,7 @@ use serde_json::json;
 
 pub use alerts::{AlertLoop, AlertLoopParts};
 pub use logs::LogBackend;
+pub(crate) use logs::line_row;
 pub use metrics::MetricStore;
 
 /// The tenant every series and line of one app's process belongs to: the stores are built for

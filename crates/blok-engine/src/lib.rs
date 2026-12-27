@@ -51,6 +51,7 @@ pub mod streams_source;
 pub mod streams_tier;
 pub mod studio_access;
 pub mod studio_asks;
+pub mod table_look;
 pub mod telling;
 pub mod templates;
 pub mod testkit;
@@ -98,8 +99,8 @@ pub use ports::{
     run_key_busy, run_never_ended,
 };
 pub use redact::{
-    DEFAULT_REDACT_KEYS, REDACTED, Redactor, SEALED_VALUE, input_lost_secrets, is_sensitive_header,
-    redact_run_input,
+    DEFAULT_REDACT_KEYS, REDACTED, Redactor, SEALED_VALUE, TOO_LARGE_VALUE, input_lost_secrets,
+    is_sensitive_header, redact_run_input,
 };
 pub use rest::{Rest, rest};
 pub use revocation::{REVOKED_CHANNEL, revoked_id_key, revoked_token_key};
