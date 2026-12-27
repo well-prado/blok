@@ -245,6 +245,36 @@ Only `blokctl dev` writes, and only for who has its key: each start makes a new 
 - **A delete is refused with `in_use`** while others call it, unless you send `"force": true`. The files go to `.blok/studio/trash/`.
 - Only JSON workflows are written. Check a draft with `POST /check` before you save it: `dev` keeps the last app that loaded.
 
+## The versions of a workflow
+
+Under `blokctl dev` they are the commits that changed its file. Under `serve` they are releases: when a server starts with another project than the
+last one, it writes it in the app's database.
+
+| Route | What it answers |
+|---|---|
+| `GET /history?workflow=<id>` | Its `versions`, the newest first: `version` (a number), `atMs`, `by`, `message` and `commit`. `source` is `git` or `releases`. |
+| `GET /history/version?workflow=<id>&version=3` | The `text` and the `definition` it had. |
+| `GET /history/compare?workflow=<id>&from=3&to=5` | What changed, block by block. Without `to`, up to what is there now. |
+| `POST /history/restore` | `{ "workflow", "version" }`: that version as a draft, under `blokctl dev`. Nothing runs it until you save it. |
+| `GET /releases`, `GET /releases/<number>` | Each release with how many workflows, nodes and files changed, and what one had. `?before=<number>` for older ones. |
+| `GET /releases/compare?from=3&to=5` | What changed in the whole project: each workflow's blocks, each node's contract and whether its `code` changed, each file. |
+
+```json
+{ "changes": [
+  { "change": "changed", "block": "paid", "at": "/steps/1",
+    "fields": [{ "field": "wait.timeout", "before": "15m", "after": "30m" }] },
+  { "change": "added", "block": "receipt", "at": "/steps/2" },
+  { "change": "removed", "block": "coupon", "at": "/steps/1" }
+] }
+```
+
+- **A block that only changed place is `moved`**, not removed and added. A renamed one is another block.
+- **A workflow deleted since** is asked for by its file under `dev`: `workflow=workflows/v1/orders/create/create.json`.
+- **Rust and TypeScript.** A release has them drawn, with no compiler. Git has only their text, so `changes` is `null` and `before` and `after` are there.
+- **No secret is kept**: a release has the workflows, the contracts and the hashes of the other files, never `.env`, a connection or a variable's value.
+- **Who published it.** `serve` reads the commit of the folder, or what `blokctl cloud deploy` put in the upload. A CI that builds an image without `.git`
+  sets `BLOK_RELEASE_COMMIT`, `BLOK_RELEASE_BY` and `BLOK_RELEASE_MESSAGE`.
+
 ## Trying a workflow out
 
 `POST /try` runs a workflow while somebody still writes it, under `blokctl dev`, with the key of [writing a workflow](#writing-a-workflow). The

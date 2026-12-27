@@ -186,3 +186,18 @@ together has to know the engine's step keys, and shows a waiting run as a failed
   unclaimed instead of failing it.
 - **A resumed cron starts from now.** Its mark moves before the pause ends, so no replica finds an old tick to make up for.
 - **Nothing may read a step that is off, not even with `!= null`.** A run would go on with a null nobody meant.
+
+## Addendum: versions (BLOK-449)
+
+- **Git is the history where the project is, and the database where it runs.** A workflow reaches production through Git, so a second history under
+  `dev` would only disagree with it. A published app has no Git, so `serve` writes what it found: workflows as they were loaded, with text and lines,
+  contracts, and hashes of the other files. The routes are the same and `source` says which one answered.
+- **A release is what differs from the one before it.** Items are rows by kind, id and release, and a body is kept once by its hash (host migration
+  36). The first release of BLOK Cloud's panel (364 workflows, 428 nodes) takes 1.6 MB; one that changes a workflow takes some 4 KB. So none is deleted.
+- **The project makes the release, not the deploy.** A restart, or the same project published again, writes nothing. Going back to an old one does, as
+  a release of its own. During a rolling deploy, an old replica that restarts does the same.
+- **The app never waits for it.** It is written after the server answers. If it fails, the log says so and the next start tries again. Replicas that start
+  together race for the number, and the ones that lose find the release already there.
+- **A diff speaks of blocks.** Steps are matched by name, others by what they say, and the fewest blocks that explain a new order are `moved`.
+- **Restoring makes a draft.** The old version goes over the file as it is, for a person to check and save. A server restores nothing (`read_only`).
+- **An author is a name**, never an e-mail address.

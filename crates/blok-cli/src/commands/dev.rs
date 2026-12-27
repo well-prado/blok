@@ -414,6 +414,12 @@ impl ServerParts {
         }
         if let Some(files) = &self.files {
             builder = builder.files(Arc::clone(files) as _);
+            if let Some(git) = super::studio_history::GitHistory::open(self.project_dir.clone()) {
+                builder = builder.history(Arc::new(git));
+            }
+        } else if self.surface.enable_studio && !self.surface.is_memory {
+            let sql = Arc::clone(&self.stores.sql) as Arc<dyn SqlGateway>;
+            builder = builder.releases(Arc::new(blok_engine::releases::Releases::new(sql)));
         }
         if let Some(tests) = &self.tests {
             builder = builder.tests(Arc::clone(tests) as _);
@@ -647,6 +653,7 @@ pub async fn cmd_serve(
     let trace = Arc::clone(&parts.stores.trace);
     let bundle = serving_generation(&parts).await?;
     let connections = bundle.generation.connections.clone();
+    keep_release(&parts, &project, opts, &bundle.generation);
     let mut app = ServeApp::from(bundle);
     let readiness = parts.obs.readiness();
     app.router = Observability::mount(app.router, readiness.clone());
@@ -689,6 +696,20 @@ pub async fn cmd_serve(
         reporter.report_idle(&store).await;
     }
     out
+}
+
+/// Writes this project into its history, when it is not what ran before.
+fn keep_release(
+    parts: &ServerParts,
+    project: &BlokProjectConfig,
+    opts: &ServeOptions,
+    generation: &Generation,
+) {
+    if !opts.memory {
+        let sql = Arc::clone(&parts.stores.sql) as Arc<dyn SqlGateway>;
+        super::releases::Project::of(&parts.project_dir, project, generation)
+            .record(sql, chrono::Utc::now().timestamp_millis());
+    }
 }
 
 /// Deletes what the project no longer keeps, beside the workers.

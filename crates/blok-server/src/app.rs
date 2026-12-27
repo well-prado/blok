@@ -181,6 +181,8 @@ pub struct BlokServerBuilder {
     workflow_sources: Arc<crate::studio_api::WorkflowSources>,
     shelf: Option<Arc<dyn crate::studio_api::shelf::Shelf>>,
     files: Option<Arc<dyn crate::studio_api::files::ProjectFiles>>,
+    history: Option<Arc<dyn crate::studio_api::history::History>>,
+    releases: Option<Arc<blok_engine::releases::Releases>>,
     tests: Option<Arc<dyn crate::studio_api::tests::ProjectTests>>,
     public_dir: Option<PathBuf>,
     cors_origins: Vec<String>,
@@ -235,6 +237,8 @@ impl BlokServerBuilder {
             workflow_sources: Arc::default(),
             shelf: None,
             files: None,
+            history: None,
+            releases: None,
             tests: None,
             public_dir: None,
             cors_origins: Vec::new(),
@@ -314,6 +318,21 @@ impl BlokServerBuilder {
     #[must_use]
     pub fn shelf(mut self, nodes: Arc<dyn crate::studio_api::shelf::Shelf>) -> Self {
         self.shelf = Some(nodes);
+        self
+    }
+
+    /// The versions of the workflows, where the project's folder is.
+    #[must_use]
+    pub fn history(mut self, history: Arc<dyn crate::studio_api::history::History>) -> Self {
+        self.history = Some(history);
+        self
+    }
+
+    /// The releases of a published project, which are its workflows' versions too.
+    #[must_use]
+    pub fn releases(mut self, releases: Arc<blok_engine::releases::Releases>) -> Self {
+        self.history = Some(Arc::clone(&releases) as _);
+        self.releases = Some(releases);
         self
     }
 
@@ -847,6 +866,8 @@ impl BlokServerBuilder {
             workflow_sources: self.workflow_sources,
             shelf: self.shelf,
             files: self.files,
+            history: self.history,
+            releases: self.releases,
             tests: self.tests,
             clock: self.clock,
             trace_store: self.trace_store,

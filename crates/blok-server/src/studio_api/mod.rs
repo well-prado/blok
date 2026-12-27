@@ -4,6 +4,7 @@ pub mod catalog;
 pub mod dashboards;
 pub mod edge;
 pub mod files;
+pub mod history;
 pub mod metadata;
 pub mod observability;
 pub mod queues;
@@ -86,6 +87,10 @@ pub struct StudioState {
     pub shelf: Option<Arc<dyn shelf::Shelf>>,
     /// The project's workflow files, where they may be edited (`blokctl dev`).
     pub files: Option<Arc<dyn files::ProjectFiles>>,
+    /// The versions of each workflow: Git's, or the published releases'.
+    pub history: Option<Arc<dyn history::History>>,
+    /// The project at each release `serve` wrote (BLOK-449).
+    pub releases: Option<Arc<blok_engine::releases::Releases>>,
     /// The project's tests, under `blokctl dev` only (BLOK-445).
     pub tests: Option<Arc<dyn tests::ProjectTests>>,
     pub clock: Arc<dyn Clock>,
