@@ -2268,7 +2268,6 @@ fn positive(text: &str) -> Result<f64, String> {
         .ok_or_else(|| "must be more than 0".to_owned())
 }
 
-/// `blokctl test` and `blokctl run`: call the project's nodes and workflows locally.
 async fn dispatch_rerun(dir: &Path, command: Command) -> Result<String, BlokError> {
     let Command::Rerun {
         run,
@@ -2292,6 +2291,7 @@ async fn dispatch_rerun(dir: &Path, command: Command) -> Result<String, BlokErro
     commands::rerun::cmd_rerun(dir, again, db.as_deref(), json).await
 }
 
+/// `blokctl test` and `blokctl run`: call the project's nodes and workflows locally.
 async fn dispatch_test(dir: &Path, command: Command) -> Result<String, BlokError> {
     match command {
         Command::Test {

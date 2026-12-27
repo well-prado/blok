@@ -549,3 +549,35 @@ async fn an_action_that_cannot_be_recorded_is_not_done() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn the_search_offers_what_the_key_opens_and_no_data() {
+    let app = App::new().await;
+    let options = CallOptions {
+        run_id: Some("run_card".to_owned()),
+        ..CallOptions::default()
+    };
+    let request = json!({ "body": { "card": "4242-card" }, "headers": {} });
+    let run = app
+        .engine
+        .call_with_options("workflows/pay@1", request, options);
+    run.await.unwrap();
+    let offers = |found: &Value| {
+        let hits = found["actions"]["hits"].as_array().unwrap().iter();
+        hits.map(|hit| hit["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let (_, sees) = app.key("Ana", &[See], None).await;
+    let (_, operates) = app.key("Bia", &[See, Operate], None).await;
+    let (status, found) = app.get("/__blok/api/v1/search?q=run_card", &sees).await;
+    assert_eq!(status, 200);
+    assert_eq!(found["runs"]["total"], 1, "{found}");
+    assert!(!found.to_string().contains("4242-card"), "{found}");
+    let (_, found) = app.get("/__blok/api/v1/search", &sees).await;
+    assert!(offers(&found).is_empty(), "{found}");
+    let (_, found) = app.get("/__blok/api/v1/search", &operates).await;
+    let offered = offers(&found);
+    assert!(offered.contains(&"runs.failed".to_owned()), "{found}");
+    assert!(!offered.contains(&"workflow.new".to_owned()), "{found}");
+    app.done().await;
+}

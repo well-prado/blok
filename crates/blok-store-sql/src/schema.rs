@@ -494,7 +494,7 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
         ],
         postgres: &[],
     },
-    // 37 is BLOK-440's.
+    // There is no 37.
     Migration {
         version: 38,
         name: "studio_access",
