@@ -4,16 +4,17 @@ import { v1 } from "@/api/client";
 import { Button, Empty, Mono, Panel, Select, Skeleton, Status, Table } from "@/ds";
 import { useNow } from "@/lib/clock";
 import { ago, moment } from "@/lib/format";
+import { t } from "@/lib/lang";
 import { Trouble } from "@/shell/Page";
 import { useKeys } from "./KeysPage";
 import { Places } from "./Places";
 import { type Act, actOf } from "./acts";
 
 const COLUMNS = [
-	{ name: "Quando", width: "90px" },
-	{ name: "Quem", width: "minmax(110px, 0.7fr)" },
-	{ name: "O quê", width: "minmax(170px, 1fr)" },
-	{ name: "Em", width: "minmax(170px, 1.4fr)" },
+	{ name: t("Quando"), width: "90px" },
+	{ name: t("Quem"), width: "minmax(110px, 0.7fr)" },
+	{ name: t("O quê"), width: "minmax(170px, 1fr)" },
+	{ name: t("Em"), width: "minmax(170px, 1.4fr)" },
 	{ name: "", width: "130px" },
 ];
 
@@ -36,7 +37,7 @@ export function RecordPage() {
 			action={
 				keys.length > 0 && (
 					<div className="st-who">
-						<Select label="Quem" value={key} options={[{ value: "", text: "Todos" }, ...keys.map((one) => ({ value: one.id, text: one.name }))]} onChange={setKey} />
+						<Select label={t("Quem")} value={key} options={[{ value: "", text: t("Todos") }, ...keys.map((one) => ({ value: one.id, text: one.name }))]} onChange={setKey} />
 					</div>
 				)
 			}
@@ -47,12 +48,12 @@ export function RecordPage() {
 				<Skeleton width="100%" height={420} radius={20} />
 			) : acts.length === 0 ? (
 				<div className="page-mid">
-					<Empty title={key ? "Nada desta chave" : "Nada feito ainda"} />
+					<Empty title={key ? t("Nada desta chave") : t("Nada feito ainda")} />
 				</div>
 			) : (
 				<Panel>
 					<Table
-						label="Registro"
+						label={t("Registro")}
 						columns={COLUMNS}
 						minWidth={760}
 						rows={acts.map((act) => {
@@ -72,12 +73,12 @@ export function RecordPage() {
 									</span>,
 									act.status == null ? (
 										<Status key="end" look="wait">
-											sem resposta
+											{t("sem resposta")}
 										</Status>
 									) : (
 										act.status >= 400 && (
 											<Status key="end" look="fail">
-												{act.status === 401 || act.status === 403 ? "recusado" : "não deu certo"}
+												{act.status === 401 || act.status === 403 ? t("recusado") : t("não deu certo")}
 											</Status>
 										)
 									),
@@ -90,7 +91,7 @@ export function RecordPage() {
 			{list.hasNextPage && (
 				<div className="st-more">
 					<Button variant="secondary" disabled={list.isFetchingNextPage} onClick={() => list.fetchNextPage()}>
-						Mais
+						{t("Mais")}
 					</Button>
 				</div>
 			)}

@@ -1,6 +1,7 @@
 import { Link, useRouterState } from "@tanstack/react-router";
 import { useState } from "react";
 import { Icon, Mark, cx } from "@/ds";
+import { t } from "@/lib/lang";
 import { Notices } from "@/notices/Notices";
 import { useNotices } from "@/notices/api";
 import { AREAS } from "./areas";
@@ -24,7 +25,7 @@ export function Dock() {
 					</Link>
 				);
 			})}
-			<button type="button" className="b ft-news" aria-label={unread ? `Avisos, ${unread} sem ler` : "Avisos"} onClick={() => setOpen(true)}>
+			<button type="button" className="b ft-news" aria-label={unread ? t("Avisos, {unread} sem ler", { unread }) : t("Avisos|notices")} onClick={() => setOpen(true)}>
 				<Icon name="bell" size={20} />
 				{unread > 0 && <Mark color="red" size={7} />}
 			</button>

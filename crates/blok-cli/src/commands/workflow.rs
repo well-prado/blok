@@ -396,6 +396,16 @@ fn profile_report(
         problem
     });
     report.findings(false, &head, found.collect());
+    let found = crate::commands::runtime_profile::busy_crons(loaded);
+    let head = format!("\nCrons: {} warning(s) (BLOK-557).\n", found.len());
+    let found = found.into_iter().map(|(workflow, line)| {
+        let hint = "Make its change one commit.";
+        let mut problem = Problem::new("busy-cron", hint, line);
+        problem.workflow = Some(workflow);
+        problem.field = Some("trigger.cron.schedule".to_owned());
+        problem
+    });
+    report.findings(false, &head, found.collect());
     Ok(())
 }
 

@@ -5,6 +5,7 @@ import { ApiError } from "@/api/client";
 import { useAbout } from "@/api/hooks";
 import { Button, Toast, cx } from "@/ds";
 import { Doors } from "@/find/Doors";
+import { t } from "@/lib/lang";
 import { Page, Trouble } from "./Page";
 import { Dock } from "./Dock";
 import { Drawer, usePhone } from "./phone";
@@ -58,7 +59,7 @@ export function Shell() {
 						</div>
 						{phone && drawer && (
 							<div className="drawer">
-								<button type="button" className="drawer-back" aria-label="Fechar a barra" onClick={() => setDrawer(false)} />
+								<button type="button" className="drawer-back" aria-label={t("Fechar a barra")} onClick={() => setDrawer(false)} />
 								<Sidebar onClose={() => setDrawer(false)} />
 							</div>
 						)}
@@ -115,11 +116,11 @@ function Lost() {
 				color="red"
 				action={
 					<Button variant="secondary" compact icon="refresh" onClick={() => cache.refetchQueries({ type: "active" })}>
-						Tentar já
+						{t("Tentar já")}
 					</Button>
 				}
 			>
-				O app parou. Tentando em {seconds} s
+				{t("O app parou. Tentando em")} {seconds} s
 			</Toast>
 		</div>
 	);

@@ -5,6 +5,7 @@ import { type Plan, planQueries } from "@/api/plans";
 import type { NodeRow } from "@/api/types";
 import { connectorName } from "@/blocks/words";
 import { Button } from "@/ds";
+import { t } from "@/lib/lang";
 import { type Choices, PlanDialog } from "./PlanDialog";
 
 type Ask = Parameters<typeof PlanDialog>[0]["ask"];
@@ -28,8 +29,8 @@ export function BringNode({ node, title, onDone }: { node: NodeRow; title: strin
 	if (!can.build || !node.add) return null;
 	if (node.source.kind === "block") return <BringPack name={node.source.name ?? ""} onDone={onDone} />;
 	return (
-		<Bring title={`Trazer ${title}`} ask={{ do: "addNode", node: node.id }} onDone={onDone}>
-			Trazer
+		<Bring title={t("Trazer {title}", { title })} ask={{ do: "addNode", node: node.id }} onDone={onDone}>
+			{t("Trazer")}
 		</Bring>
 	);
 }
@@ -43,8 +44,8 @@ export function BringPack({ name, onDone }: { name: string; onDone?: () => void 
 	if (!can.build || !pack || pack.has) return null;
 	const title = connectorName(name);
 	return (
-		<Bring title={`Trazer ${title}`} ask={block ? { do: "addBlock", name } : { do: "addConnector", name }} choices={block && { adapters: block.adapters, with: block.with }} onDone={onDone}>
-			{`Trazer ${title}`}
+		<Bring title={t("Trazer {title}", { title })} ask={block ? { do: "addBlock", name } : { do: "addConnector", name }} choices={block && { adapters: block.adapters, with: block.with }} onDone={onDone}>
+			{t("Trazer {title}", { title })}
 		</Bring>
 	);
 }

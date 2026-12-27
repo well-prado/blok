@@ -5,6 +5,7 @@ import { useAbout } from "@/api/hooks";
 import { type LogFilter, type Series, observe, rangeOf } from "@/api/observe";
 import { type Bar, Button, Columns, Empty, Search, Skeleton } from "@/ds";
 import { count } from "@/lib/format";
+import { t } from "@/lib/lang";
 import { Header, Page } from "@/shell/Page";
 import { LogLines } from "./LogLines";
 import { BoardBar, Missing, Range } from "./parts";
@@ -48,16 +49,16 @@ export function LogsPage({ search }: { search: LogSearch }) {
 
 	return (
 		<Page label="Logs">
-			<Header title="Painéis" />
+			<Header title={t("Painéis")} />
 			<div className="page-body scr">
 				<BoardBar at="/panels/logs">
 					<Find value={search.q ?? ""} onChange={(q) => change({ ...search, q: q || undefined })} />
 					<Range value={minutes} onChange={(last) => change({ ...search, last })} />
 					<Button variant="secondary" icon={search.live ? "pause" : "play"} selected={search.live} onClick={() => change({ ...search, live: search.live ? undefined : true })}>
-						Ao vivo
+						{t("Ao vivo")}
 					</Button>
 					<Button variant="secondary" icon="filter" selected={search.bad} onClick={() => change({ ...search, bad: search.bad ? undefined : true })}>
-						Só erros
+						{t("Só erros")}
 					</Button>
 				</BoardBar>
 				{lines.isError && !lines.data ? (
@@ -69,16 +70,16 @@ export function LogsPage({ search }: { search: LogSearch }) {
 						<section className="gp runs-list" style={{ opacity: lines.isPlaceholderData ? 0.6 : 1 }}>
 							<div style={{ padding: "18px 20px 8px" }}>
 								<Columns
-									label="Linhas no tempo"
+									label={t("Linhas no tempo")}
 									bars={bars}
-									say={({ value, bad }) => `${count(value)} ${value === 1 ? "linha" : "linhas"}${bad ? `, ${count(bad)} com erro` : ""}`}
+									say={({ value, bad }) => `${count(value)} ${value === 1 ? t("linha") : t("linhas")}${bad ? t(", {count} com erro", { count: count(bad) }) : ""}`}
 								/>
 							</div>
 							<LogLines label="Logs" lines={lines.data} days={minutes > 1440} />
 						</section>
 						{lines.data.length >= limit && limit < MOST && (
 							<div style={{ display: "grid", justifyItems: "center" }}>
-								<Button onClick={() => setLimit(MOST)}>Mais</Button>
+								<Button onClick={() => setLimit(MOST)}>{t("Mais")}</Button>
 							</div>
 						)}
 					</>
@@ -86,11 +87,11 @@ export function LogsPage({ search }: { search: LogSearch }) {
 					<div className="page-mid">
 						<Empty
 							shape="bbb"
-							title={search.q ? `Nenhuma linha com “${search.q}”` : search.bad ? "Nenhum erro" : "Nenhuma linha ainda"}
+							title={search.q ? t("Nenhuma linha com “{q}”", { q: search.q }) : search.bad ? t("Nenhum erro") : t("Nenhuma linha ainda")}
 							action={
 								wider && (
 									<Button variant="secondary" onClick={() => change({ ...search, last: week ? 10_080 : 43_200 })}>
-										{week ? "Buscar em 7 dias" : "Buscar em 30 dias"}
+										{week ? t("Buscar em 7 dias") : t("Buscar em 30 dias")}
 									</Button>
 								)
 							}
@@ -113,7 +114,7 @@ function Find({ value, onChange }: { value: string; onChange: (value: string) =>
 		const due = setTimeout(() => tell.current(text.trim()), 300);
 		return () => clearTimeout(due);
 	}, [text, value]);
-	return <Search value={text} onChange={setText} placeholder="Buscar no texto" />;
+	return <Search value={text} onChange={setText} placeholder={t("Buscar no texto")} />;
 }
 
 function Loading() {

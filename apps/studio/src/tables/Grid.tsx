@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { type Column, Icon, Table } from "@/ds";
 import { useNow } from "@/lib/clock";
+import { t } from "@/lib/lang";
 import { OpenRow } from "./OpenRow";
 import { Value } from "./Value";
 import type { Lines, Look, TableColumn, TableInfo } from "./api";
@@ -55,7 +56,7 @@ export function Grid({ table, lines, look, setLook }: { table: TableInfo; lines:
 	return (
 		<div className="tb-grid">
 			<Table
-				label={`Linhas de ${table.name}`}
+				label={t("Linhas de {name}", { name: table.name })}
 				columns={columns}
 				minWidth={widths.reduce((sum, width) => sum + width + 20, 20)}
 				rows={lines.rows.map((line, index) => ({

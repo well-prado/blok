@@ -304,3 +304,39 @@ fn restored_alerts_carry_on_where_they_were() {
         "alerts of a rule gone are returned"
     );
 }
+
+/// BLOK-555: what a process that did not answer would have said is not known, so an alert may
+/// start and none ends, nor does a pending one grow old enough to fire.
+#[test]
+fn while_somebody_is_missing_alerts_start_and_none_ends() {
+    let mut ev = evaluator(&format!(
+        r#"{{ "alert": "A", "expr": "{EXPR}" }}, {{ "alert": "B", "expr": "b", "for": "1m" }},
+           {{ "alert": "C", "expr": "c" }}"#
+    ));
+    let mut engine = FakeEngine::default();
+    engine.set(EXPR, vec![sample(&[], 0.0)]);
+    engine.set("b", vec![sample(&[], 1.0)]);
+    ev.evaluate_all(&engine, 0, &[]);
+
+    engine.missing = Some("1 of 3 (x)".to_owned());
+    engine.set(EXPR, vec![]);
+    engine.set("b", vec![]);
+    engine.set("c", vec![sample(&[], 1.0)]);
+    let out = ev.evaluate_all(&engine, 10 * M, &[]);
+    let (firing, pending) = (AlertState::Firing, AlertState::Pending);
+    assert_eq!(states(&ev), [firing, pending, firing]);
+    let told = out.notifications.iter().find(|n| n.alert == "C").unwrap();
+    assert_eq!(told.annotations["missing"], "1 of 3 (x)");
+    assert!(told.text().contains("Not counted: 1 of 3 (x)."));
+
+    engine.missing = None;
+    engine.set("c", vec![]);
+    let out = ev.evaluate_all(&engine, 11 * M, &[]);
+    assert_eq!(states(&ev), [AlertState::Inactive, AlertState::Inactive]);
+    assert_eq!(out.notifications.len(), 2);
+    assert!(
+        !out.notifications
+            .iter()
+            .any(|n| n.text().contains("Not counted"))
+    );
+}

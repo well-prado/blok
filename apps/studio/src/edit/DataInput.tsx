@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import { Empty, Icon, Mark, Mono, Popover, type Place as At, Search, cx } from "@/ds";
 import { brief } from "@/lib/format";
+import { t } from "@/lib/lang";
 import { type Datum, isData, parsed, readsAny, shown } from "./values";
 
 export interface DataGroup {
@@ -64,25 +65,32 @@ export function DataInput(p: { label: string; value: unknown; type?: unknown; hi
 				<button
 					type="button"
 					className="pick"
-					aria-label={`Escolher um dado para ${p.label}`}
-					title="Escolher um dado"
+					aria-label={t("Escolher um dado para {label}", { label: p.label })}
+					title={t("Escolher um dado")}
 					onClick={(event) => {
-						const { left, right, top } = event.currentTarget.getBoundingClientRect();
-						const room = left > WIDTH + 260 ? left - WIDTH - 230 : Math.min(right + 8, innerWidth - WIDTH - 8);
-						setAt({ left: room, top: Math.max(12, Math.min(top - 60, innerHeight - 440)) });
+						const field = (event.currentTarget.parentElement ?? event.currentTarget).getBoundingClientRect();
+						setAt(besideOf(field, { w: innerWidth, h: innerHeight }));
 					}}
 				>
 					<Icon name="bolt" size={14} />
 				</button>
 			</span>
-			{!data && readsAny(value) && typing === null && !tall && <span hidden>lê dados</span>}
+			{!data && readsAny(value) && typing === null && !tall && <span hidden>{t("lê dados")}</span>}
 			{at && (
-				<Popover label="Escolher um dado" role="dialog" at={at} width={WIDTH} onClose={() => setAt(null)}>
+				<Popover label={t("Escolher um dado")} role="dialog" at={at} width={WIDTH} onClose={() => setAt(null)}>
 					<DataList groups={p.groups} chosen={data ? written : undefined} onChoose={choose} />
 				</Popover>
 			)}
 		</div>
 	);
+}
+
+/** Where the list of data opens: at the field's right, else at its left, else under it. Never over it. */
+export function besideOf(field: { left: number; right: number; top: number; bottom: number }, page: { w: number; h: number }): At {
+	const top = Math.max(12, Math.min(field.top - 60, page.h - 440));
+	if (field.right + 8 + WIDTH + 8 <= page.w) return { left: field.right + 8, top };
+	if (field.left - 8 - WIDTH >= 8) return { left: field.left - 8 - WIDTH, top };
+	return { left: Math.max(8, Math.min(field.left, page.w - WIDTH - 8)), top: field.bottom + 6 };
 }
 
 const takesText = (type: unknown) => type === undefined || type === "string" || (Array.isArray(type) && type.includes("string"));
@@ -95,8 +103,8 @@ function DataList({ groups, chosen, onChoose }: { groups: DataGroup[]; chosen?: 
 	}, [groups, words]);
 	return (
 		<>
-			<Search value={words} onChange={setWords} placeholder="Buscar dado" width="100%" autoFocus />
-			{!found.length && <Empty shape="hb" scale={0.9} title={groups.length ? "Nada com esse nome" : "Nada roda antes deste"} />}
+			<Search value={words} onChange={setWords} placeholder={t("Buscar dado")} width="100%" autoFocus />
+			{!found.length && <Empty shape="hb" scale={0.9} title={groups.length ? t("Nada com esse nome") : t("Nada roda antes deste")} />}
 			{found.map((group) => (
 				<div key={group.name}>
 					<div className="sl">

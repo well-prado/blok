@@ -1,6 +1,7 @@
+import { t } from "@/lib/lang";
 import type { Edge, Language, Setting } from "./api";
 
-const UNIT: Record<string, [one: string, more: string]> = { d: ["dia", "dias"], h: ["hora", "horas"], m: ["minuto", "minutos"], s: ["segundo", "segundos"] };
+const UNIT: Record<string, [one: string, more: string]> = { d: [t("dia"), t("dias")], h: [t("hora"), t("horas")], m: [t("minuto"), t("minutos")], s: [t("segundo"), t("segundos")] };
 
 /** `30d` as a person says it. */
 export function span(text: string): string {
@@ -11,11 +12,11 @@ export function span(text: string): string {
 
 /** A setting's value in one line. */
 export function valueOf({ key, value }: Pick<Setting, "key" | "value">): string {
-	if (key === "observability.keepValues") return { all: "de todas", failures: "das que falharam", none: "de nenhuma" }[String(value)] ?? String(value);
-	if (Array.isArray(value)) return value.length ? value.join(", ") : "nada";
-	if (value == null) return key === "retention.traces" ? "o mesmo tempo" : "sem limite";
-	if (value === "off") return "para sempre";
-	if (typeof value === "object" && value && "running" in value) return `${span(String(value.running))} rodando`;
+	if (key === "observability.keepValues") return { all: t("de todas"), failures: t("das que falharam"), none: t("de nenhuma") }[String(value)] ?? String(value);
+	if (Array.isArray(value)) return value.length ? value.join(", ") : t("nada");
+	if (value == null) return key === "retention.traces" ? t("o mesmo tempo") : t("sem limite");
+	if (value === "off") return t("para sempre");
+	if (typeof value === "object" && value && "running" in value) return t("{time} rodando", { time: span(String(value.running)) });
 	return typeof value === "string" ? span(value) : JSON.stringify(value);
 }
 
@@ -42,9 +43,9 @@ export function addressesOf(edge: Edge): Address[] {
 			const deaf = route.upstreams.length > 0 && route.upstreams.every((one) => one.reachable === false);
 			return {
 				host,
-				target: route.upstreams.map((one) => one.address).join(", ") || `pasta ${route.static ?? ""}`,
-				trouble: deaf ? "não responde" : own && edge.acme?.running === false ? "não emitiu" : bare && !own ? "sem certificado" : null,
-				certificate: file ? "arquivo seu" : own ? "renova sozinho" : "nenhum",
+				target: route.upstreams.map((one) => one.address).join(", ") || t("pasta {static}", { static: route.static ?? "" }),
+				trouble: deaf ? t("não responde") : own && edge.acme?.running === false ? t("não emitiu") : bare && !own ? t("sem certificado") : null,
+				certificate: file ? t("arquivo seu") : own ? t("renova sozinho") : t("nenhum"),
 				daysLeft: file?.daysLeft ?? null,
 				soon: file?.expiresSoon ?? false,
 			};

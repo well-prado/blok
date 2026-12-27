@@ -13,6 +13,10 @@ describe("a notice", () => {
 	it("says a connection's trouble, also when its name has a colon", () => {
 		expect(say(notice("connection", { connection: "loja:asaas" }, { id: "connection:loja:asaas:expired:17" })).text).toBe("loja:asaas venceu");
 	});
+	it("says which file did not reload, and where", () => {
+		expect(say(notice("not_reloaded", { file: "workflows/v1/a/pagar.json", line: 12 })).text).toBe("pagar.json tem um erro na linha 12");
+		expect(say(notice("not_reloaded", {})).text).toBe("O último arquivo salvo tem um erro");
+	});
 	it("keeps the words of whoever wrote an alert's rule", () => {
 		expect(say(notice("alert", { alert: "errors" }, { title: "Muitos erros" }))).toEqual({ text: "Muitos erros", color: "red", link: { to: "/panels/alerts" } });
 	});

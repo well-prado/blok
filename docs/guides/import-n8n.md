@@ -91,12 +91,17 @@ The first line says how much was translated: `92% translated: 23 of 25 nodes, 4 
 | Webhook, Chat, Telegram | An `http` trigger. The webhook keeps its path under `/webhook/`. |
 | Form | A route under `/form/` with a [page of its own](forms.md): the same questions, choices and files. The form's last page (a text, a page of HTML, an address or a file) is the route's answer. |
 | WhatsApp Trigger, Slack Trigger | A route, `/whatsapp/<workflow>` or `/slack/<workflow>`, that checks the signature, answers at once and starts the workflow as a run of its own, for the same messages as in n8n. Give Meta or Slack that address; the app runs with `--workers`. A call with a bad signature gets a 401. |
+| GitHub, Shopify, Calendly, ClickUp, Linear, Typeform, Stripe and HubSpot triggers | A route, `/<service>/<workflow>`, that checks the signature with the catalog's Node, answers at once and starts the workflow as a run of its own, for the same events as in n8n. n8n gave its address to the service by itself; here you do, once, and the report says where. |
+| Jotform, Pipedrive, Postmark and Gumroad triggers | The same, but these sign nothing: the address keeps the part nobody can guess that it had in n8n. |
 | Send and wait for a response, by Gmail, Outlook, SMTP, Telegram, Slack or WhatsApp | [`workflows/approvals/ask@1`](approvals.md), with the block and the channel's recipe added to the app. The run sleeps until the person approves, writes or fills the form, or the time ends. |
 | Schedule, Cron, Interval | A `cron` trigger, in the workflow's time zone. |
 | Error Trigger | A [`runs` trigger](failed-runs.md) for the workflows of the same import that named it for their errors, or for every one. |
-| Gmail, IMAP, RSS, Drive, Sheets, Airtable, Notion triggers | A `stream` trigger fed by the catalog's `listen` Node. |
+| Gmail, IMAP, RSS, Drive, Sheets, Airtable, Notion, Google Calendar and Outlook triggers | A `stream` trigger fed by the catalog's `listen` Node. |
 | Execute Workflow | A step that calls that workflow. When n8n did not wait for it, `run/start@1`. |
-| Edit Fields, IF, Filter, Switch, Merge, Sort, Limit, Split Out, Aggregate, Summarize, Remove Duplicates | A handler each. |
+| Edit Fields, IF, Filter, Switch, Merge, Sort, Limit, Split Out, Aggregate, Summarize, Remove Duplicates, Compare Datasets, Rename Keys, Compression (zip) | A handler each. |
+| Remove Duplicates over its past runs | The same, with what it saw in the table `n8n_seen` of the project's database. |
+| Edit Image: size, crop, format, information | The catalog's `image/*` Nodes. |
+| Respond to Webhook with a file | The route's answer is the file, with its type. |
 | Loop Over Items | An `each` over the batches, which runs the inside of the loop as a workflow of its own. |
 | A loop drawn with arrows | An `each` with `until`, which takes one turn after the other, up to 1,000. |
 | Data tables | Tables of the project's database, called `n8n_<name>`, made by two migrations: one for SQLite, one for Postgres. |
@@ -105,17 +110,17 @@ The first line says how much was translated: `92% translated: 23 of 25 nodes, 4 
 | Wait | A short one holds the step; a long one is a `wait`, which survives a restart. |
 | Markdown, XML, HTML, dates and spreadsheets | A handler for the texts and dates; `xlsx/read@1`, `xlsx/write@1` and `csv/parse@1` for the files. |
 | Code | A handler with the same JavaScript, marked for review. Of `this.helpers`, it has the files and `httpRequest`. |
-| HTTP Request | [`http/request@1`](outside-services.md), with the files it downloads or sends. A key in the address goes in the connection, as `queryAuth`. |
+| HTTP Request | [`http/request@1`](outside-services.md), with the files it downloads or sends. One signed in by OAuth takes a [connected account](connected-accounts.md). A key in the address goes in the connection, as `queryAuth`. |
 | An Agent with tools or a memory | A step that calls `workflows/agents/answer@1` of [`@blok/agent`](agents.md), with the block added to the app. Each tool is a workflow of its own, whose `input` says what the model fills (`$fromAI`): any service above, HTTP Request, a workflow, code, the calculator, Think, Wikipedia, another agent, or the tools of an MCP server. The conversation is kept in the project's database. |
 | Vector stores: Supabase, Qdrant, Pinecone, Postgres (pgvector) and Simple Vector Store | Steps that cut the texts, make their vectors (OpenAI, Gemini, Mistral, Azure OpenAI or Ollama) and write or search the store. A store given to an agent, Answer questions with a vector store, and the Question and Answer Chain become the same steps, with the model's answer at the end. The Simple Vector Store, which n8n kept in its memory, is the table `n8n_vectors` of the project's database. |
 | MCP Server Trigger | An [MCP server](mcp.md) of the app, in blok.json `mcp.servers`, at the address n8n used under `/mcp/`, with the same Bearer token or key. Each tool that hangs from it is a workflow with an `mcp` trigger. |
 | Files on disk, and S3 | The catalog's `s3/*` Nodes, on the bucket of the connection `s3`: `blokctl objects serve` is [one of your own](objects.md). |
-| Slack, Telegram, WhatsApp, Gmail, Google Sheets, Drive, Docs and Calendar, Notion, Airtable, HubSpot, GitHub, Supabase, Discord, X, LinkedIn, Todoist, Twilio, Redis, WordPress, YouTube, Reddit, Jira, ClickUp, monday.com, RSS, e-mail | The catalog's Node, between a step that prepares its input and one that reads its answer. |
+| Slack, Telegram, WhatsApp, Gmail, Google Sheets, Drive, Docs and Calendar, Notion, Airtable, HubSpot, GitHub, Supabase, Discord, X, LinkedIn, Todoist, Twilio, Redis, WordPress, YouTube, Reddit, Jira, ClickUp, monday.com, Trello, RSS, e-mail, Outlook, Teams, Excel, OneDrive, Microsoft To Do, Google Analytics, Contacts, Slides and Tasks, Shopify, WooCommerce, QuickBooks, MongoDB, Baserow, Nextcloud, Spotify, SSH, Hunter, Jina AI, Firecrawl, APITemplate.io, Hacker News | The catalog's Node, between a step that prepares its input and one that reads its answer. |
 | OpenWeatherMap, Facebook Graph API, Perplexity, Apify | The same HTTP call, made by `http/request@1`, with the key in a connection. |
 | Text Classifier, Sentiment Analysis | The connector's chat Node with a JSON schema; each item leaves by the branch of its answer. |
 | Summarization Chain | One call with the whole text. |
 | OpenAI's images and sound: generate or analyze an image, transcribe, make speech | The catalog's Node, with the file on the item. |
-| Basic LLM Chain, Information Extractor, a plain Agent, OpenAI, Gemini, Anthropic | The connector's chat Node, with a JSON schema when the answer has a shape. |
+| Basic LLM Chain, Information Extractor, a plain Agent, OpenAI, Gemini, Anthropic, Ollama | The connector's chat Node, with a JSON schema when the answer has a shape, and the photos the question is about. An answer read as a list becomes an item for each line. |
 
 These are always in **Missing**: Python code, SQL put together while the workflow runs, other vector stores (MongoDB Atlas, Weaviate, Milvus), the pages of a form after the first, and
 files on disk read by a pattern.
@@ -130,6 +135,8 @@ files on disk read by a pattern.
 
 ## Pitfalls
 
+- **What was seen stays in n8n.** Remove Duplicates remembers from the first run here on, so that run takes everything as new.
+- **HubSpot signs the address it calls.** Set `BLOK_PUBLIC_APP_URL` to the app's public address, or each of its calls gets 401.
 - **A schedule with no time zone reads in UTC.** n8n used its server's time zone, which is not in the file. Set `timezone` in the `cron` trigger.
 - **A failed call is tried again.** BLOK repeats an error that may pass, such as a 503, and the route answers 202 while it does. n8n failed at once. Put
   `"retries": 0` on the step to keep that. Steps whose error goes on to the next step already have it.

@@ -76,6 +76,15 @@ fn default_event() -> String {
     "message".to_owned()
 }
 
+/// Longest name of an event.
+const MAX_EVENT_LEN: usize = 128;
+
+/// Why a name cannot be an event's, if so. SSE writes it on one line of its own.
+fn bad_event(name: &str) -> Option<&'static str> {
+    let bad = name.is_empty() || name.len() > MAX_EVENT_LEN || name.chars().any(char::is_control);
+    bad.then_some("An event's name has 1 to 128 bytes and no line breaks or control characters.")
+}
+
 /// Longest channel name; a room per name lives in memory, so names stay short and plain.
 const MAX_CHANNEL_LEN: usize = 128;
 /// Largest WebSocket frame read; axum's default (64 MiB) lets one client fill the memory.
@@ -375,8 +384,11 @@ async fn dispatch_text_frame(socket: &mut WebSocket, room: &Seat, text: &str) ->
             return true;
         }
         InboundWsFrame::Publish { event, payload } if room.access.write => {
-            room.publish(event, payload);
-            return true;
+            let Some(why) = bad_event(&event) else {
+                room.publish(event, payload);
+                return true;
+            };
+            json!({ "event": "error", "error": "invalid_event", "message": why })
         }
         InboundWsFrame::Publish { .. } => json!({
             "event": "error",
@@ -386,6 +398,13 @@ async fn dispatch_text_frame(socket: &mut WebSocket, room: &Seat, text: &str) ->
         InboundWsFrame::Ping => json!({ "event": "pong" }),
     };
     socket.send(Message::Text(answer.to_string())).await.is_ok()
+}
+
+/// Another replica may be older and pass on a name with a line break, on which `Event` panics.
+fn sse_event(ev: &RealtimeEvent) -> Event {
+    let data = serde_json::to_string(ev).unwrap_or_else(|_| "{}".to_owned());
+    let name = ev.event.replace(['\r', '\n'], " ");
+    Event::default().event(name).data(data)
 }
 
 async fn sse_handler(
@@ -426,10 +445,8 @@ async fn sse_handler(
                 };
                 match heard {
                     Ok(ev) => {
-                        let data = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_owned());
-                        let item = Event::default().event(ev.event).data(data);
                         return Some((
-                            Ok::<Event, Infallible>(item),
+                            Ok::<Event, Infallible>(sse_event(&ev)),
                             (rx, guard, closing, session),
                         ));
                     }
@@ -461,6 +478,10 @@ async fn publish_handler(
         Ok(_) => return forbidden("You may not publish to this channel."),
         Err(resp) => return resp,
     };
+    if let Some(why) = bad_event(&body.event) {
+        let body = json!({ "error": "invalid_event", "message": why });
+        return (StatusCode::BAD_REQUEST, Json(body)).into_response();
+    }
     let delivered = cfg
         .hub
         .publish(&channel, body.event, subject, None, body.payload);
@@ -510,4 +531,21 @@ fn initial_meta(query: &JoinQuery) -> Value {
 fn short_name(query: &JoinQuery) -> Option<String> {
     let name = query.name.as_deref()?.trim();
     (!name.is_empty()).then(|| name.chars().take(MAX_NAME_LEN).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_event_another_replica_named_with_a_line_break_does_not_stop_the_stream() {
+        let _ = sse_event(&RealtimeEvent {
+            channel: "orders".to_owned(),
+            event: "a\r\nb".to_owned(),
+            sender: "ana".to_owned(),
+            client_id: None,
+            ts_ms: 1,
+            payload: Value::Null,
+        });
+    }
 }

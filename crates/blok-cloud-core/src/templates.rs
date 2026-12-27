@@ -38,8 +38,37 @@ pub const EDGE_FILE: &str = "/run/blok-edge/edge.json";
 pub const EDGE_SOCKET: &str = "/run/blok-edge-admin/edge.sock";
 /// The systemd unit [`Template::StartEdge`] writes.
 pub const EDGE_UNIT_PATH: &str = "/etc/systemd/system/blok-edge.service";
+/// The same unit once more: it serves the ports while the first one restarts (`blok-refresh.sh`), and
+/// never starts at boot.
+pub const EDGE_NEXT_UNIT_PATH: &str = "/etc/systemd/system/blok-edge-next.service";
+/// Where [`Template::RefreshInTurn`] installs `blok-refresh.sh`.
+pub const REFRESH_PATH: &str = "/usr/local/lib/blok-refresh";
+/// Keeps needrestart, which Ubuntu runs after every update, away from BLOK's services (CLOUD-588).
+pub const NEEDRESTART_PATH: &str = "/etc/needrestart/conf.d/blok.conf";
+/// Runs [`REFRESH_PATH`]. It ends within the host's five minutes, so two hosts never restart together.
+pub const REFRESH_UNIT_TEXT: &str = "\
+[Unit]
+Description=BLOK edge and agent on the updated libraries
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/blok-refresh
+TimeoutStartSec=290
+";
+pub const REFRESH_TIMER_TEXT: &str = "\
+[Unit]
+Description=BLOK edge and agent on the updated libraries, at this host's turn
+
+[Timer]
+OnCalendar=*:0/5
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
+";
 /// The edge's unit. After a boot it waits for the agent to write [`EDGE_FILE`].
-/// It holds no capability but the one for ports 80 and 443. Keys and configuration are on tmpfs.
+/// It holds no capability but the one for ports 80 and 443. Keys and configuration are on tmpfs. The
+/// socket's folder stays when it stops: the edge that takes its place has its socket there.
 pub const EDGE_UNIT_TEXT: &str = "\
 [Unit]
 Description=BLOK edge
@@ -52,6 +81,7 @@ ExecStart=/bin/sh -c \"until [ -s /run/blok-edge/edge.json ]; do sleep 1; done; 
 User=blok-edge
 RuntimeDirectory=blok-edge-admin
 RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 NoNewPrivileges=yes
@@ -119,7 +149,10 @@ pub enum Template {
     /// Installs the pinned gVisor, checked against its SHA-512: apps that sleep run under it (ADR
     /// 0058). A host where this fails works, and its apps stay awake.
     InstallGvisor,
-    /// Makes [`EDGE_USER`], writes [`EDGE_UNIT_PATH`] and starts the edge, in the place of the Caddy
+    /// Lets the system's updates install by themselves, and has `blok-refresh.sh` restart the edge and the
+    /// agent after one, in order and one host at a time (CLOUD-588).
+    RefreshInTurn,
+    /// Makes [`EDGE_USER`], writes [`EDGE_UNIT_PATH`] and [`EDGE_NEXT_UNIT_PATH`], and starts the edge, in the place of the Caddy
     /// that hosts of BLOK before 3.0.0-beta.15 have on the same ports.
     StartEdge,
     /// Writes [`AGENT_UNIT_PATH`] (on stdin) running `blokctl agent run --control <url> --data
@@ -217,6 +250,7 @@ pub fn render(template: &Template) -> Rendered {
             url,
         } => plain(install_blokctl(version, sha256, url)),
         Template::InstallGvisor => plain(include_str!("../install-gvisor.sh").to_owned()),
+        Template::RefreshInTurn => plain(refresh_in_turn()),
         Template::StartEdge => Rendered {
             argv_script: start_edge(),
             stdin: Some(EDGE_UNIT_TEXT.to_owned()),
@@ -255,11 +289,27 @@ fn install_packages(distro: Distro) -> String {
     )
 }
 
+fn refresh_in_turn() -> String {
+    let units = "/etc/systemd/system/blok-refresh";
+    format!(
+        "set -eu\numask 022\ninstall -d -m 0755 /etc/needrestart/conf.d\n\
+         printf '%s' {} > {NEEDRESTART_PATH}\n\
+         printf '%s' {} > {REFRESH_PATH}.tmp\nchmod 0755 {REFRESH_PATH}.tmp\nmv {REFRESH_PATH}.tmp {REFRESH_PATH}\n\
+         printf '%s' {} > {units}.service\nprintf '%s' {} > {units}.timer\n\
+         systemctl daemon-reload\nsystemctl enable --now blok-refresh.timer\n",
+        quote(include_str!("../needrestart.conf")),
+        quote(include_str!("../blok-refresh.sh")),
+        quote(REFRESH_UNIT_TEXT),
+        quote(REFRESH_TIMER_TEXT),
+    )
+}
+
 fn start_edge() -> String {
     format!(
         "set -eu\numask 022\n\
          id {EDGE_USER} >/dev/null 2>&1 || useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin {EDGE_USER}\n\
-         cat > {EDGE_UNIT_PATH}.tmp\nmv {EDGE_UNIT_PATH}.tmp {EDGE_UNIT_PATH}\nsystemctl daemon-reload\n\
+         cat > {EDGE_UNIT_PATH}.tmp\nmv {EDGE_UNIT_PATH}.tmp {EDGE_UNIT_PATH}\n\
+         cp {EDGE_UNIT_PATH} {EDGE_NEXT_UNIT_PATH}\nsystemctl daemon-reload\n\
          if [ -e /etc/caddy/Caddyfile ]; then systemctl disable --now caddy.service || true; fi\n\
          systemctl enable --now blok-edge.service\n"
     )
@@ -429,6 +479,18 @@ mod tests {
         assert!(unit.contains(&format!("\nRuntimeDirectory={folder}\n")));
         assert!(!EDGE_FILE.starts_with(&format!("/run/{folder}/")));
         assert!(r.argv_script.contains("disable --now caddy.service"));
+    }
+
+    #[test]
+    fn an_update_restarts_the_edge_and_the_agent_in_turn() {
+        let script = render(&Template::RefreshInTurn).argv_script;
+        assert!(script.contains("$nrconf{override_rc}{qr(^blok-)} = 0;"));
+        assert!(script.contains(&format!("mv {REFRESH_PATH}.tmp {REFRESH_PATH}\n")));
+        assert!(script.contains("systemctl enable --now blok-refresh.timer"));
+        assert!(REFRESH_UNIT_TEXT.contains(&format!("ExecStart={REFRESH_PATH}\n")));
+        let edge = render(&Template::StartEdge).argv_script;
+        assert!(edge.contains(&format!("cp {EDGE_UNIT_PATH} {EDGE_NEXT_UNIT_PATH}\n")));
+        assert!(EDGE_UNIT_TEXT.contains("RuntimeDirectoryPreserve=yes\n"));
     }
 
     #[test]

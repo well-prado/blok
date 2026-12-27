@@ -25,6 +25,8 @@ pub(super) struct Node {
     pub on_error: OnError,
     /// The credentials it uses: the n8n type and the name its author gave.
     pub credentials: Vec<(String, String)>,
+    /// What n8n put in the address of its webhook.
+    pub hook: String,
     /// It is not in the original.
     pub added: bool,
 }
@@ -219,7 +221,8 @@ fn node(value: &Value, taken: &mut BTreeSet<String>) -> Node {
     let mut named = slug(&name, "step");
     // The steps a service or a loop needs around its own take these endings.
     if [
-        "-in", "-call", "-batches", "-each", "-again", "-answer", "-key",
+        "-in", "-call", "-batches", "-each", "-again", "-answer", "-key", "-first", "-upload",
+        "-post",
     ]
     .iter()
     .any(|end| named.ends_with(end))
@@ -244,6 +247,7 @@ fn node(value: &Value, taken: &mut BTreeSet<String>) -> Node {
             .then(|| value["maxTries"].as_u64().unwrap_or(3).clamp(1, 10) - 1),
         on_error,
         credentials: credentials(&value["credentials"]),
+        hook: slug(value["webhookId"].as_str().unwrap_or(""), ""),
         added: false,
     }
 }

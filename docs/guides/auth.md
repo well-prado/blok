@@ -47,7 +47,7 @@ creates the account the first time it sees an e-mail.
 ```json file=workflows/v1/auth/signup/signup.json
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "AuthSignup",
+  "name": "auth/signup",
   "description": "Creates an account with e-mail and password and signs it in.",
   "version": "1.0.0",
   "trigger": {

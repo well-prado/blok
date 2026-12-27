@@ -106,6 +106,29 @@ pub const JSON_MOST: u32 = 65_536;
 /// The values of a page's columns, then the names, in their order.
 pub type TableRow = Vec<Option<String>>;
 
+/// What the database does not take in a statement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SqlWrong {
+    /// It names a column there is not.
+    Column,
+    /// It names a table there is not.
+    Table,
+    Syntax,
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SqlRefused {
+    pub kind: SqlWrong,
+    /// The word of the statement it is about.
+    pub name: Option<String>,
+    /// Where that word starts, in characters.
+    pub at: Option<usize>,
+    /// In the database's own words.
+    pub message: String,
+}
+
 #[async_trait]
 pub trait TableLook: Send + Sync {
     /// Every table of the project database, BLOK's own included.
@@ -122,4 +145,7 @@ pub trait TableLook: Send + Sync {
         most: u64,
         within: Duration,
     ) -> Result<u64, BlokError>;
+
+    /// What the database would refuse in `sql`, with its parameters as `$1`. Nothing runs.
+    async fn refuses(&self, sql: &str) -> Result<Option<SqlRefused>, BlokError>;
 }

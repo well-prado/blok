@@ -21,7 +21,7 @@ mod guide;
 mod pull;
 pub(crate) mod runs;
 mod server;
-mod tools;
+pub(crate) mod tools;
 
 use crate::draft::{self, Draft, Proposed, digest, refused};
 

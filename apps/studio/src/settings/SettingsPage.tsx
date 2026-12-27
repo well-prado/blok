@@ -2,9 +2,11 @@ import { useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useState } from "react";
 import { useAbout, useCan } from "@/api/hooks";
 import type { Applied } from "@/api/plans";
+import { KeyRow } from "@/ask/KeyRow";
 import { Button, Dialog, Input, KeyValue, Mono, Panel, Select, Skeleton, Status, Switch, Tabs } from "@/ds";
 import { useDoor } from "@/find/Doors";
 import { count } from "@/lib/format";
+import { chooseLang, chosenLang, type LangChoice, t } from "@/lib/lang";
 import { type ThemeChoice, useMotion, useTheme } from "@/lib/looks";
 import { Trouble } from "@/shell/Page";
 import { useSay } from "@/shell/Toasts";
@@ -19,16 +21,16 @@ export interface SettingsSearch {
 }
 
 const RUNS = [
-	{ key: "retention.age", text: "Guardar execuções por" },
-	{ key: "observability.keepValues", text: "Guardar os dados dos blocos" },
-	{ key: "defaults.timeout", text: "Tempo limite" },
+	{ key: "retention.age", text: t("Guardar execuções por") },
+	{ key: "observability.keepValues", text: t("Guardar os dados dos blocos") },
+	{ key: "defaults.timeout", text: t("Tempo limite") },
 ];
 const SECRETS = [
-	{ key: "redact", text: "Esconder dos registros" },
-	{ key: "neverStore", text: "Nunca guardar" },
-	{ key: "env", text: "Variáveis que os workflows leem" },
+	{ key: "redact", text: t("Esconder dos registros") },
+	{ key: "neverStore", text: t("Nunca guardar") },
+	{ key: "env", text: t("Variáveis que os workflows leem") },
 ];
-const BASE = { sqlite: "SQLite", postgres: "Postgres", memory: "Só na memória" };
+const BASE = { sqlite: "SQLite", postgres: "Postgres", memory: t("Só na memória") };
 
 export function SettingsPage({ search }: { search: SettingsSearch }) {
 	const told = useSettings();
@@ -45,16 +47,16 @@ export function SettingsPage({ search }: { search: SettingsSearch }) {
 	const changed = ({ id, restart }: Applied, setting: Setting) => {
 		setChanging(null);
 		say({
-			text: restart?.length ? "Vale quando o app reiniciar" : setting.counts === "published" ? "Vale no app publicado" : "Guardado",
+			text: restart?.length ? t("Vale quando o app reiniciar") : setting.counts === "published" ? t("Vale no app publicado") : t("Guardado"),
 			color: restart?.length ? "amber" : "green",
 			action: (
 				<Button
 					compact
 					variant="secondary"
 					icon="undo"
-					onClick={() => undo.mutate(id, { onSuccess: () => say({ text: "Voltou como estava" }), onError: (error) => say({ text: error.message, color: "red" }) })}
+					onClick={() => undo.mutate(id, { onSuccess: () => say({ text: t("Voltou como estava") }), onError: (error) => say({ text: error.message, color: "red" }) })}
 				>
-					Desfazer
+					{t("Desfazer")}
 				</Button>
 			),
 		});
@@ -69,8 +71,8 @@ export function SettingsPage({ search }: { search: SettingsSearch }) {
 						{valueOf(setting)}
 					</span>
 					{setting.editable && can.build && (
-						<Button compact variant="secondary" label={`Mudar ${text.toLowerCase()}`} onClick={() => setChanging({ setting, text })}>
-							Mudar
+						<Button compact variant="secondary" label={t("Mudar {text}", { text: text.toLowerCase() })} onClick={() => setChanging({ setting, text })}>
+							{t("Mudar")}
 						</Button>
 					)}
 				</span>
@@ -89,21 +91,21 @@ export function SettingsPage({ search }: { search: SettingsSearch }) {
 					<Panel title="App">
 						<App all={all} upgrade={can.build ? () => upgrade(true) : undefined} />
 					</Panel>
-					<Panel title="Execuções">
+					<Panel title={t("Execuções")}>
 						{RUNS.map(row)}
-						<KeyValue label="Diário cifrado">
-							<Status look={all.journalSealed ? "ok" : "off"}>{all.journalSealed ? "Sim" : "Não"}</Status>
+						<KeyValue label={t("Diário cifrado")}>
+							<Status look={all.journalSealed ? "ok" : "off"}>{all.journalSealed ? t("Sim") : t("Não")}</Status>
 						</KeyValue>
 					</Panel>
-					<Panel title="Segredos">{SECRETS.map(row)}</Panel>
+					<Panel title={t("Segredos")}>{SECRETS.map(row)}</Panel>
 				</>
 			)}
-			<Studio />
+			<Studio edits={!!can.build} />
 			{can.build && !!all && (
 				<Panel>
-					<KeyValue label="Apagar todas as execuções">
+					<KeyValue label={t("Apagar todas as execuções")}>
 						<Button compact variant="danger" icon="trash" onClick={() => setDeleting(true)}>
-							Apagar
+							{t("Apagar")}
 						</Button>
 					</KeyValue>
 				</Panel>
@@ -118,25 +120,25 @@ export function SettingsPage({ search }: { search: SettingsSearch }) {
 function App({ all, upgrade }: { all: Settings; upgrade?: () => void }) {
 	return (
 		<>
-			<KeyValue label="Nome">
+			<KeyValue label={t("Nome")}>
 				<Mono>{all.app.name}</Mono>
 			</KeyValue>
 			<KeyValue label="BLOK">
 				<Mono>{all.blok.project ?? all.blok.running}</Mono>
 				{all.blok.newest && upgrade && (
 					<Button compact variant="secondary" icon="up" onClick={upgrade}>
-						{`Atualizar para ${all.blok.newest}`}
+						{t("Atualizar para {newest}", { newest: all.blok.newest })}
 					</Button>
 				)}
 			</KeyValue>
-			<KeyValue label="Banco">
+			<KeyValue label={t("Banco")}>
 				<Status look={all.database === "memory" ? "off" : "ok"}>{BASE[all.database]}</Status>
 			</KeyValue>
-			<KeyValue label="Filas e agenda">
-				<Status look={all.workers ? "ok" : "off"}>{all.workers ? "Rodam aqui" : "Não rodam aqui"}</Status>
+			<KeyValue label={t("Filas e agenda")}>
+				<Status look={all.workers ? "ok" : "off"}>{all.workers ? t("Rodam aqui") : t("Não rodam aqui")}</Status>
 			</KeyValue>
 			{all.restart.length > 0 && (
-				<KeyValue label="Espera o app reiniciar">
+				<KeyValue label={t("Espera o app reiniciar")}>
 					<Mono color="atxt">{all.restart.join(", ")}</Mono>
 				</KeyValue>
 			)}
@@ -145,29 +147,39 @@ function App({ all, upgrade }: { all: Settings; upgrade?: () => void }) {
 }
 
 const THEMES: { value: ThemeChoice; text: string }[] = [
-	{ value: "dark", text: "Escuro" },
-	{ value: "light", text: "Claro" },
-	{ value: "system", text: "Do sistema" },
+	{ value: "dark", text: t("Escuro") },
+	{ value: "light", text: t("Claro") },
+	{ value: "system", text: t("Do sistema") },
 ];
 
-/** What this browser alone remembers. */
-function Studio() {
+const LANGS: { value: LangChoice; text: string }[] = [
+	{ value: "browser", text: t("Do navegador") },
+	{ value: "en", text: "English" },
+	{ value: "pt", text: "Português" },
+];
+
+/** What this browser remembers, and the AI account of who writes here. */
+function Studio({ edits }: { edits: boolean }) {
 	const [, setTheme, theme] = useTheme();
 	const [motion, setMotion] = useMotion();
 	const door = useDoor();
 	return (
 		<Panel title="Studio">
-			<KeyValue label="Tema">
-				<Tabs compact label="Tema" items={THEMES} value={theme} onChange={setTheme} />
+			<KeyValue label={t("Tema")}>
+				<Tabs compact label={t("Tema")} items={THEMES} value={theme} onChange={setTheme} />
 			</KeyValue>
-			<KeyValue label="Animações">
-				<Switch label="Animações" checked={motion} onChange={setMotion} />
+			<KeyValue label={t("Idioma")}>
+				<Tabs compact label={t("Idioma")} items={LANGS} value={chosenLang()} onChange={chooseLang} />
 			</KeyValue>
-			<KeyValue label="Atalhos">
+			<KeyValue label={t("Animações")}>
+				<Switch label={t("Animações")} checked={motion} onChange={setMotion} />
+			</KeyValue>
+			<KeyValue label={t("Atalhos")}>
 				<Button compact variant="secondary" onClick={() => door("keys")}>
-					Ver
+					{t("Ver")}
 				</Button>
 			</KeyValue>
+			{edits && <KeyRow />}
 		</Panel>
 	);
 }
@@ -192,9 +204,9 @@ function Change({ setting, text, onClose, onDone }: { setting: Setting; text: st
 			onSubmit={() => !set.isPending && draft !== now && save()}
 			actions={
 				<>
-					<Button onClick={onClose}>Cancelar</Button>
+					<Button onClick={onClose}>{t("Cancelar")}</Button>
 					<Button submit variant="primary" disabled={draft === now || set.isPending}>
-						Guardar
+						{t("Guardar")}
 					</Button>
 				</>
 			}
@@ -203,11 +215,11 @@ function Change({ setting, text, onClose, onDone }: { setting: Setting; text: st
 				{options ? (
 					<Select label={text} value={draft} options={options.map((one) => ({ value: one, text: valueOf({ key, value: one }) }))} onChange={setDraft} />
 				) : (
-					<Input label={list ? "Nomes" : "Tempo"} multiline={list} value={draft} onChange={setDraft} placeholder={list ? "cpf, telefone" : "10m"} />
+					<Input label={list ? t("Nomes") : t("Tempo")} multiline={list} value={draft} onChange={setDraft} placeholder={list ? t("cpf, telefone") : "10m"} />
 				)}
 				{set.error && (
 					<p role="alert" className="err">
-						{set.error.code === "invalid_settings" ? "O BLOK não aceita este valor" : set.error.message}
+						{set.error.code === "invalid_settings" ? t("O BLOK não aceita este valor") : set.error.message}
 					</p>
 				)}
 			</div>
@@ -216,7 +228,7 @@ function Change({ setting, text, onClose, onDone }: { setting: Setting; text: st
 }
 
 /** The word a person writes, so that a click alone never deletes everything. */
-const WORD = "apagar";
+const WORD = t("apagar");
 
 function DeleteAll({ onClose }: { onClose: () => void }) {
 	const [at] = useState(Date.now);
@@ -229,11 +241,11 @@ function DeleteAll({ onClose }: { onClose: () => void }) {
 		remove.mutate(undefined, {
 			onSuccess: ({ deleted, kept }) => {
 				const left = Object.values(kept).reduce((sum, one) => sum + one, 0);
-				say({ text: `${plural(deleted, "execução apagada", "execuções apagadas")}${left ? `, ${plural(left, "ficou", "ficaram")}` : ""}`, color: left ? "amber" : "green" });
+				say({ text: `${plural(deleted, t("execução apagada"), t("execuções apagadas"))}${left ? t(", {count}", { count: plural(left, t("ficou"), t("ficaram")) }) : ""}`, color: left ? "amber" : "green" });
 				onClose();
 			},
 		});
-	const title = isError ? "Apagar execuções" : !data ? "Contando" : data.wouldDelete ? `Apagar ${plural(data.wouldDelete, "execução", "execuções")}?` : "Nada para apagar";
+	const title = isError ? t("Apagar execuções") : !data ? t("Contando") : data.wouldDelete ? t("Apagar {count}?", { count: plural(data.wouldDelete, t("execução"), t("execuções")) }) : t("Nada para apagar");
 	return (
 		<Dialog
 			title={title}
@@ -241,18 +253,18 @@ function DeleteAll({ onClose }: { onClose: () => void }) {
 			onSubmit={() => ready && send()}
 			actions={
 				<>
-					<Button onClick={onClose}>Cancelar</Button>
+					<Button onClick={onClose}>{t("Cancelar")}</Button>
 					<Button submit variant="danger" disabled={!ready}>
-						Apagar
+						{t("Apagar")}
 					</Button>
 				</>
 			}
 		>
 			<div className="st-form">
 				<p className="st-note">
-					Não dá para desfazer.{data?.open ? ` ${plural(data.open, "em andamento fica", "em andamento ficam")}.` : ""}
+					{t("Não dá para desfazer.")}{data?.open ? ` ${plural(data.open, t("em andamento fica"), t("em andamento ficam"))}.` : ""}
 				</p>
-				<Input label={`Escreva ${WORD}`} value={word} onChange={setWord} />
+				<Input label={t("Escreva {WORD}", { WORD })} value={word} onChange={setWord} />
 				{remove.error && (
 					<p role="alert" className="err">
 						{remove.error.message}

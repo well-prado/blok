@@ -131,18 +131,25 @@ No request waits for either store. A line written while answering a request that
   quantile over all of them, and the newest lines of any. So does `blokctl studio serve`, which is in none of them.
   When a replica does not answer in 4 seconds, the answer comes without it, and says so: `"missing": [{ "replica", "why" }]`
   beside the data, and in Studio next to the period. A replica that is gone took its folder along, unless the folder is a volume.
-- **The alert rules see the replica that evaluates them**, not the sum. For a rule on a total over several replicas keep Prometheus.
+- **The alert rules are over every replica too** (see below).
 
 ## Alerts
 
 `alerts/rules.json` ([schema](../../schemas/v1/alert-rules.schema.json)) holds PromQL rules with
 `for`, `keepFiringFor`, a `severity`, labels, annotations and `notify` targets. Under
 `blokctl serve --workers` (and `blokctl dev`) one replica at a time evaluates it, the one holding
-a 30-second lease, over **its own metrics**; another takes over when it dies. Each firing or
+a 30-second lease; another takes over when it dies. Each firing or
 resolved alert starts a durable run of `workflows/alerts/notify@1`, whose id is the
 notification's, so one delivered twice runs once. An edited rule file is taken within 5 seconds,
 and one with an error is refused, with the reason on stderr and the old rules kept. A rule file
 that does not load at boot stops the start.
+
+**A rule is over the metrics of every replica of `serve`**, asked through the app's database as Studio asks them, so
+`sum(rate(blok_workflow_runs_total[5m])) > 100` fires on what the whole app does. A rule without an aggregation gives an alert for each replica that
+trips it, with its `instance`. When a replica does not answer in 4 seconds, the rules count the others and say so: a line on stderr, the
+annotation `missing` on each alert, and "Not counted" in the text of its notification. What it would have said is not known, so meanwhile alerts start
+and none ends. One that was killed is given up after 90 seconds, one that stopped at once. While the app
+leaves an idle database alone, the replicas are not asked: the rules then see the one that evaluates them.
 
 Alerts and silences are in the project database, so a restart neither forgets a firing alert nor
 sends it again.

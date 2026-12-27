@@ -3,6 +3,7 @@ import { useState } from "react";
 import type { RunDetail } from "@/api/types";
 import { Button, Icon, Input, MenuItem, Mono } from "@/ds";
 import { ago } from "@/lib/format";
+import { t } from "@/lib/lang";
 import { tests } from "@/tests/api";
 import type { Try } from "./api";
 
@@ -21,7 +22,7 @@ export function TryPanel({ workflow, last, typed, onRun, onClose }: { workflow: 
 		try {
 			onRun({ request: { body: text.trim() ? JSON.parse(text) : undefined } });
 		} catch {
-			setError("Não é um JSON");
+			setError(t("Não é um JSON"));
 		}
 	};
 	const pick = (what: string, next?: string) => {
@@ -30,30 +31,30 @@ export function TryPanel({ workflow, last, typed, onRun, onClose }: { workflow: 
 		if (next !== undefined) setText(next);
 	};
 	return (
-		<section className="pan try" aria-label="Rodar com">
+		<section className="pan try" aria-label={t("Rodar com")}>
 			<div className="dlg-top" style={{ padding: "12px 12px 4px 16px" }}>
-				<h2 style={{ fontSize: 15 }}>Rodar com</h2>
-				<Button compact icon="x" label="Fechar" onClick={onClose} />
+				<h2 style={{ fontSize: 15 }}>{t("Rodar com")}</h2>
+				<Button compact icon="x" label={t("Fechar")} onClick={onClose} />
 			</div>
 			<div className="scr" style={{ padding: "0 8px", maxHeight: 220, overflowY: "auto" }}>
 				{last && (
 					<MenuItem icon="clock" selected={chosen === "last"} onClick={() => pick("last", JSON.stringify(body, null, 2))} right={<Mono color="t3" size={12}>{ago(last.run.startedAtMs)}</Mono>}>
-						Último pedido
+						{t("Último pedido")}
 					</MenuItem>
 				)}
 				{cases.map((one) => (
 					<MenuItem key={one} icon="check" selected={chosen === `case:${one}`} onClick={() => pick(`case:${one}`)}>
-						Teste: {one}
+						{t("Teste:")} {one}
 					</MenuItem>
 				))}
 				<MenuItem icon="file" selected={chosen === "own"} onClick={() => pick("own", "{}")}>
-					Vazio
+					{t("Vazio")}
 				</MenuItem>
 			</div>
 			{!chosen.startsWith("case:") && (
 				<div style={{ padding: "8px 16px 0" }}>
 					<Input
-						label="Corpo do pedido"
+						label={t("Corpo do pedido")}
 						multiline
 						value={text}
 						error={error}
@@ -66,7 +67,7 @@ export function TryPanel({ workflow, last, typed, onRun, onClose }: { workflow: 
 			)}
 			<div style={{ padding: "12px 16px 16px", display: "grid" }}>
 				<Button variant="primary" onClick={run}>
-					<Icon name="play" /> Rodar
+					<Icon name="play" /> {t("Rodar")}
 				</Button>
 			</div>
 		</section>

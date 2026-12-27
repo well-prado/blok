@@ -29,7 +29,7 @@ pub(super) fn address(wf: &Workflow, node: &Node, app: &str) -> String {
     }
 }
 
-fn door(method: &str, path: &str, errors: &Value) -> Value {
+pub(super) fn door(method: &str, path: &str, errors: &Value) -> Value {
     json!({ "http": { "method": method, "path": path, "errors": errors } })
 }
 
@@ -38,7 +38,7 @@ fn run(input: &str) -> Value {
         "inputs": { "workflow": "SELF", "wait": false, "input": input } })
 }
 
-const LATER: &str = "its route answers at once and the work is a run of its own, so the app needs `blokctl serve --workers`";
+pub(super) const LATER: &str = "its route answers at once and the work is a run of its own, so the app needs `blokctl serve --workers`";
 
 pub(super) fn whatsapp(wf: &Workflow, node: &Node) -> Start {
     // Every change has an item; one that only says a message was read, when it was asked for.

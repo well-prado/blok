@@ -2,7 +2,32 @@ import { keepPreviousData, queryOptions } from "@tanstack/react-query";
 import { type Ask, idPath, v1 } from "@/api/client";
 import type { RunDetail } from "@/api/types";
 
+/** Queries written with a workflow and not saved yet, by name (`pedidos/cliente` for `queries/pedidos/cliente.sql`). */
+export type QueryEdits = Record<string, { text: string; /** The hash of the file it was made from; null: it is new. */ base: string | null }>;
+
+export interface QueryInfo {
+	name: string;
+	file: string;
+	params: string[];
+	/** The tables it touches. */
+	reads: string[];
+	writes: string[];
+	/** Ids of workflows. */
+	usedBy: string[] | null;
+}
+
+/** What the database says of the text of a query, which it did not run. */
+export interface QueryProblem {
+	kind: "column" | "table" | "syntax" | "dollar" | "other";
+	name?: string | null;
+	line?: number | null;
+	table?: string | null;
+	suggestion?: string | null;
+	message: string;
+}
+
 export interface Draft {
+	queries?: QueryEdits;
 	text: string;
 	hash: string;
 	base: string | null;
@@ -98,20 +123,31 @@ export const edits = {
 			staleTime: 30_000,
 			retry: false,
 		}),
+	queries: () => queryOptions({ queryKey: ["queries"], queryFn: async () => (await v1<{ queries: QueryInfo[] }>("/queries")).queries, staleTime: 5_000 }),
+	/** What the database would refuse. A text says the same until the tables change. */
+	sql: (text: string) =>
+		queryOptions({
+			queryKey: ["queries", "check", text],
+			queryFn: async () => (await v1<{ problem: QueryProblem | null }>("/queries/check", { method: "POST", body: { text } })).problem,
+			staleTime: 30_000,
+			retry: false,
+			placeholderData: keepPreviousData,
+		}),
 	node: (id: string) => queryOptions({ queryKey: ["node", id], queryFn: () => v1<NodeDetail>(`/nodes/${idPath(id)}`), staleTime: 30_000 }),
 };
 
 const put = (path: string, body: unknown): Ask & { path: string } => ({ path, method: "PUT", body });
 const send = <T>({ path, ...ask }: Ask & { path: string }) => v1<T>(path, ask);
 
-export const keepDraft = (file: string, text: string, base: string | null, draft: string | null) => send<{ draft: Draft }>(put(`/drafts/${idPath(file)}`, { text, base: base ?? undefined, draft: draft ?? undefined }));
+export const keepDraft = (file: string, text: string, base: string | null, draft: string | null, queries: QueryEdits = {}) => send<{ draft: Draft }>(put(`/drafts/${idPath(file)}`, { text, base: base ?? undefined, draft: draft ?? undefined, queries }));
 export const dropDraft = (file: string, draft: string) => v1<unknown>(`/drafts/${idPath(file)}`, { method: "DELETE", query: { draft } });
-export const saveFile = (file: string, text: string, base: string | null, draft: string | null) => send<OpenFile>(put(`/files/${idPath(file)}`, { text, base: base ?? undefined, draft: draft ?? undefined }));
-export const checkDraft = (file: string, text: string, signal?: AbortSignal) => v1<{ ok: boolean; problems: Problem[] }>("/check", { method: "POST", body: { file, text }, signal });
+export const saveFile = (file: string, text: string, base: string | null, draft: string | null, queries: QueryEdits = {}) => send<OpenFile>(put(`/files/${idPath(file)}`, { text, base: base ?? undefined, draft: draft ?? undefined, queries }));
+export const checkDraft = (file: string, text: string, queries: Record<string, string>, signal?: AbortSignal) => v1<{ ok: boolean; problems: Problem[] }>("/check", { method: "POST", body: { file, text, queries }, signal });
 
 export interface Try {
 	file: string;
 	text: string;
+	queries?: Record<string, string>;
 	until?: string;
 	request?: { body?: unknown; query?: unknown; params?: unknown; headers?: unknown };
 	case?: string;

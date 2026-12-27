@@ -43,7 +43,7 @@ is asking instead, so one user cannot overwrite another's file:
 ```json file=workflows/v1/avatar-upload/avatar-upload.json
 {
   "$schema": "../../../.blok/project-workflow.schema.json",
-  "name": "AvatarUpload",
+  "name": "avatar-upload",
   "description": "Signs an upload URL for the caller's own avatar.",
   "version": "1.0.0",
   "trigger": {

@@ -17,6 +17,7 @@ use serde_json::Value;
 
 use crate::context::NodeContext;
 use crate::kept_values::StepValues;
+use crate::queries::NamedQuery;
 use crate::run_search::{DeletedRuns, PathStep, RunFacts, RunPage, RunRow, RunSearch, RunState};
 use crate::telling::{Measure, NodeLine};
 
@@ -25,6 +26,16 @@ use crate::telling::{Measure, NodeLine};
 pub trait NodeHandler: Send + Sync {
     fn contract(&self) -> &NodeContract;
     async fn run(&self, input: Value, ctx: &NodeContext) -> Result<Value, BlokError>;
+
+    /// This node with other named queries, when it runs them: Studio tries a query that is still
+    /// being written.
+    fn with_queries(
+        &self,
+        queries: &Arc<BTreeMap<String, NamedQuery>>,
+    ) -> Option<Arc<dyn NodeHandler>> {
+        let _ = queries;
+        None
+    }
 }
 
 /// Port for resolving managed external connection credentials (`S10`) outside `process.env`.
@@ -1483,6 +1494,23 @@ pub trait StudioMetadataStore: Send + Sync {
     async fn get(&self, namespace: &str, key: &str) -> Result<Option<MetadataRecord>, BlokError>;
     async fn list(&self, namespace: &str) -> Result<Vec<MetadataRecord>, BlokError>;
     async fn delete(&self, namespace: &str, key: &str) -> Result<bool, BlokError>;
+
+    /// Writes `record` over one that still has the value `was`; whether it did.
+    async fn replace(&self, was: &Value, record: &MetadataRecord) -> Result<bool, BlokError> {
+        let now = self.get(&record.namespace, &record.key).await?;
+        let same = now.is_some_and(|now| now.value == *was);
+        if same {
+            self.put(record).await?;
+        }
+        Ok(same)
+    }
+
+    /// [`Self::replace`] as a statement of the project database, which `expect`s to do it, when
+    /// that is where this store keeps its records.
+    fn replacing(&self, was: &Value, record: &MetadataRecord) -> Option<SqlStatement> {
+        let _ = (was, record);
+        None
+    }
 }
 
 /// The code of a `ctx.sql` list whose statement touched other than its `expect`ed rows: the whole

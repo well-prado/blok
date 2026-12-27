@@ -3,6 +3,7 @@ import type { Block, Graph } from "@/canvas/graph";
 import { type Play, lookAt } from "@/canvas/play";
 import { Button, cx } from "@/ds";
 import { duration } from "@/lib/format";
+import { t } from "@/lib/lang";
 
 interface Bar {
 	start: number;
@@ -54,9 +55,9 @@ export function Timeline({ graph, play, at, playing, children, strip, onPlay, on
 	// Two times too close to each other would be written one over the other.
 	const ticks = play.ticks.filter((tick, index, all) => tick.at / play.span < 0.95 && (index === 0 || tick.at - (all[index - 1]?.at ?? 0) > play.span * 0.07));
 	return (
-		<section className="pan tl" aria-label="Linha do tempo">
+		<section className="pan tl" aria-label={t("Linha do tempo")}>
 			<div className="tl-top">
-				<Button variant="primary" icon={playing ? "pause" : "play"} label={playing ? "Parar o filme" : "Ver de novo"} onClick={onPlay} style={{ width: 40, height: 40 }} />
+				<Button variant="primary" icon={playing ? "pause" : "play"} label={playing ? t("Parar o filme") : t("Ver de novo")} onClick={onPlay} style={{ width: 40, height: 40 }} />
 				{children}
 				{strip && <span className="tl-strip">{strip}</span>}
 			</div>
@@ -106,7 +107,7 @@ export function Timeline({ graph, play, at, playing, children, strip, onPlay, on
 						className="tl-head"
 						role="slider"
 						tabIndex={0}
-						aria-label="Momento da execução"
+						aria-label={t("Momento da execução")}
 						aria-valuemin={0}
 						aria-valuemax={100}
 						aria-valuenow={Math.round((at / (play.end || 1)) * 100)}

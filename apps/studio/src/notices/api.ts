@@ -1,7 +1,7 @@
 import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { v1 } from "@/api/client";
 
-export type NoticeKind = "run_stuck" | "connection" | "queue_dead" | "stream_failing" | "schedule_late" | "alert" | "certificate" | "release" | "blok";
+export type NoticeKind = "run_stuck" | "connection" | "queue_dead" | "stream_failing" | "schedule_late" | "alert" | "certificate" | "release" | "blok" | "not_reloaded" | "client_off";
 
 export interface Notice {
 	id: string;
@@ -11,7 +11,7 @@ export interface Notice {
 	read: boolean;
 	title: string;
 	atMs?: number;
-	to: { run?: string; workflow?: string; connection?: string; queue?: string; stream?: string; group?: string; schedule?: string; alert?: string; edge?: string; release?: number; blok?: string };
+	to: { run?: string; workflow?: string; connection?: string; queue?: string; stream?: string; group?: string; schedule?: string; alert?: string; edge?: string; release?: number; blok?: string; file?: string; line?: number; message?: string };
 }
 
 export interface Notices {

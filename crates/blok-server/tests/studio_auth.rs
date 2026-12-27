@@ -129,8 +129,9 @@ async fn operator_endpoints_need_an_operator_or_the_scrape_token() {
             .unwrap();
         assert_eq!(res.status(), expected, "{path} {token:?}");
         assert_eq!(res.headers()["x-content-type-options"], "nosniff", "{path}");
-        assert!(
-            res.headers().contains_key("strict-transport-security"),
+        assert_eq!(
+            res.headers()["strict-transport-security"],
+            "max-age=31536000",
             "{path}"
         );
     }

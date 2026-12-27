@@ -1,6 +1,6 @@
 import { keepPreviousData, queryOptions, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type Query, app, idPath, v1 } from "./client";
-import type { About, Compared, RunDetail, RunPage, WorkflowDetail, WorkflowInfo, WorkflowMap } from "./types";
+import type { About, Compared, RunDetail, RunPage, ScheduleRuns, WorkflowDetail, WorkflowInfo, WorkflowMap } from "./types";
 
 export const queries = {
 	about: () => queryOptions({ queryKey: ["about"], queryFn: () => v1<About>(""), staleTime: Number.POSITIVE_INFINITY }),
@@ -18,6 +18,8 @@ export const queries = {
 		}),
 	map: () => queryOptions({ queryKey: ["map"], queryFn: () => v1<WorkflowMap>("/map"), refetchInterval: 30_000 }),
 	run: (id: string) => queryOptions({ queryKey: ["run", id], queryFn: () => v1<RunDetail>(`/runs/${encodeURIComponent(id)}`) }),
+	scheduleRuns: (dayMs: number) =>
+		queryOptions({ queryKey: ["runs", "schedules", dayMs], queryFn: async () => (await v1<{ schedules: ScheduleRuns[] }>("/runs/schedules", { query: { dayMs } })).schedules, refetchInterval: 10_000 }),
 	runs: (filter: Query, every = 5_000) =>
 		queryOptions({
 			queryKey: ["runs", filter],
@@ -39,7 +41,7 @@ export const useAbout = () => useQuery(queries.about());
 /** What this person may do here. Before the app answers, only to look. */
 export function useCan() {
 	const about = useAbout().data;
-	return { see: true, operate: false, edit: false, keys: false, ...about?.can };
+	return { see: true, operate: false, edit: false, keys: false, ask: false, ...about?.can };
 }
 
 /** The runs a filter finds, page after page. The first page is read again while it is the only one. */

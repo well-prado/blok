@@ -284,12 +284,24 @@ fn title(contract: &NodeContract) -> String {
     first.unwrap_or_default() + letters.as_str()
 }
 
-/// The steps that call each node, by its id: the workflow and the step's JSON pointer.
+/// The steps that call each node, by its id: the workflow, the step's JSON pointer and the nodes
+/// of its undo.
 fn uses(state: &StudioState) -> BTreeMap<&str, Vec<Value>> {
     let mut calls: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
     for (id, workflow) in state.workflows.iter() {
         links::each_step(&workflow.steps, "/steps", &mut |step, at| {
-            let used = json!({ "workflow": id, "at": at, "step": step.name });
+            let mut used = json!({ "workflow": id, "at": at, "step": step.name });
+            let mut undo = BTreeSet::new();
+            links::each_step(
+                step.undo.as_deref().unwrap_or_default(),
+                "",
+                &mut |step, _| {
+                    undo.insert(step.node.as_str());
+                },
+            );
+            if !undo.is_empty() {
+                used["undo"] = json!(undo);
+            }
             calls.entry(step.node.as_str()).or_default().push(used);
         });
     }

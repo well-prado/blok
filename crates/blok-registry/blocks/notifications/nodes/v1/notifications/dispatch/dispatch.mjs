@@ -3,6 +3,8 @@
 // Its tables come from the block's migration (migrations/NNNN_blok_notifications.sql); it runs no DDL.
 import { randomUUID } from "node:crypto";
 import { lookup } from "node:dns/promises";
+import http from "node:http";
+import https from "node:https";
 import { isIP } from "node:net";
 
 // The receiver must be on the public internet: a webhook URL comes from a user, so it must not
@@ -12,7 +14,7 @@ import { isIP } from "node:net";
 // addresses are always refused. Redirects are not followed.
 async function assertPublicUrl(raw, allowPrivate = false) {
   const host = new URL(raw).hostname.replace(/^\[|\]$/g, "");
-  const found = isIP(host) ? [{ address: host }] : await lookup(host, { all: true, verbatim: true });
+  const found = isIP(host) ? [{ address: host, family: isIP(host) }] : await lookup(host, { all: true, verbatim: true });
   const flag = (v) => ["1", "true"].includes(String(v ?? "").trim());
   const open = allowPrivate || flag(process.env.BLOK_HTTP_ALLOW_PRIVATE);
   for (const { address } of found) {
@@ -23,6 +25,7 @@ async function assertPublicUrl(raw, allowPrivate = false) {
       throw err;
     }
   }
+  return found;
 }
 
 function addressKind(address) {
@@ -62,6 +65,22 @@ function embeddedIpv4(a) {
   return [h[6] >> 8, h[6] & 255, h[7] >> 8, h[7] & 255].join(".");
 }
 
+// POSTs to an address that was checked, never to one the name leads to by then: a second DNS
+// answer may differ from the first. Host and certificate stay those of the name.
+function post(url, checked, headers, body, timeoutMs) {
+  const lookup = (_host, options, done) =>
+    options.all ? done(null, checked) : done(null, checked[0].address, checked[0].family);
+  const { request } = url.toLowerCase().startsWith("https:") ? https : http;
+  return new Promise((resolve, reject) => {
+    const sent = request(url, { method: "POST", headers, agent: false, lookup, signal: AbortSignal.timeout(timeoutMs) }, (res) => {
+      res.resume();
+      resolve(res.statusCode);
+    });
+    sent.on("error", (cause) => reject(new Error(`The receiver did not answer: ${cause.message}`, { cause })));
+    sent.end(body);
+  });
+}
+
 export default async function execute(input, ctx) {
   const recipient = String(input.recipient || "").trim();
   const message = String(input.message || "");
@@ -69,15 +88,10 @@ export default async function execute(input, ctx) {
   let delivered = true;
 
   if (isWebhook) {
-    await assertPublicUrl(recipient);
-    const res = await fetch(recipient, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ recipient, message, sentAt: new Date().toISOString() }),
-      signal: AbortSignal.timeout(5000),
-      redirect: "manual",
-    });
-    delivered = res.ok;
+    const checked = await assertPublicUrl(recipient);
+    const body = JSON.stringify({ recipient, message, sentAt: new Date().toISOString() });
+    const status = await post(recipient, checked, { "content-type": "application/json" }, body, 5000);
+    delivered = status >= 200 && status < 300;
   }
 
   await ctx.sql(
