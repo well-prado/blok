@@ -90,7 +90,9 @@ of its own never let its database sleep.
 - **Such a server rests whoever else is there.** It takes no work from others, so it misses nothing by not listening, with two exceptions. Paused workflows are read again, not
   taken from what it last read. And a WebSocket, an SSE stream or a live route that opens ends the rest, so what the workers publish reaches it; while one is open there is no rest.
 - Two servers of workers still never rest: work one queues must reach the other at once.
-- Conformance: `routes_and_workers_that_stay_up_both_rest`.
+- **A notice that fails after one got through leaves the mark only when they fail for a minute (BLOK-693).** Azure cuts a stopping replica off from the workers about 20 s before
+  it ends, measured 2026-12-27; the mark left then outlived the server and kept a Neon database awake. A server none of whose notices got through still leaves it at once.
+- Conformance: `routes_and_workers_that_stay_up_both_rest`, `workers_apart_from_the_routes_rest_and_hear_of_new_work`.
 
 ## Conformance
 

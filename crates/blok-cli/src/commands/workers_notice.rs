@@ -7,12 +7,12 @@
 //! - `POST /__blok/wake` with the token as bearer: `204`, or `409` from a process without workers.
 //! - While the routes are in use one notice goes every [`AGAIN`], less than the 30 s a worker waits
 //!   before it rests.
-//! - A notice that fails is sent again every few seconds, and leaves the mark that keeps the workers
-//!   from resting next time. If the server ends before one gets through, the work it queued waits
+//! - A notice that fails is sent again every few seconds. When none got through yet, or none does for
+//!   [`LOST_AFTER`], that leaves the mark that keeps the workers from resting next time. If the server ends before one gets through, the work it queued waits
 //!   for the end of the rest, at most the workers' `BLOK_DB_REST`.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::extract::{Request, State};
@@ -28,6 +28,10 @@ const PATH: &str = "/__blok/wake";
 /// The least time between two notices that got through.
 const AGAIN: Duration = Duration::from_secs(10);
 const TRY_AGAIN: Duration = Duration::from_secs(2);
+/// How long notices fail, after one got through, before the workers may no longer count on them. A
+/// platform that stops this server may cut its way to the workers first (Azure does), about 20 s
+/// before it ends: a mark left then would keep their database awake for days (BLOK-693).
+const LOST_AFTER: Duration = Duration::from_mins(1);
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A variable's text, unless it is blank.
@@ -93,13 +97,17 @@ impl Teller {
             let mut told: Option<bool> = None;
             loop {
                 rest().next_use().await;
+                let since = Instant::now();
+                let mut warned = told == Some(false);
                 while let Err(why) = self.tell().await {
-                    if told != Some(false) {
+                    if !std::mem::replace(&mut warned, true) {
                         eprintln!(
                             "[blok] warn: the workers at {} were not told of new work: {why}; trying again every {} s",
                             self.url,
                             TRY_AGAIN.as_secs()
                         );
+                    }
+                    if lost(told, since.elapsed()) {
                         told = mark(sql.say_no_workers()).await.then_some(false).or(told);
                     }
                     tokio::time::sleep(TRY_AGAIN).await;
@@ -120,6 +128,16 @@ impl Teller {
             StatusCode::CONFLICT => Err("that process runs no workers".to_owned()),
             status => Err(format!("HTTP {status}")),
         }
+    }
+}
+
+/// Whether the workers must hear that they are not told: `told` is what the database says, and the
+/// notices have failed for `failing`.
+fn lost(told: Option<bool>, failing: Duration) -> bool {
+    match told {
+        None => true,
+        Some(true) => failing >= LOST_AFTER,
+        Some(false) => false,
     }
 }
 
@@ -173,6 +191,15 @@ async fn hear(State(ear): State<Ear>, req: Request, next: Next) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_server_cut_off_as_it_ends_leaves_no_mark() {
+        let (first, ending) = (Duration::ZERO, Duration::from_secs(30));
+        assert!(lost(None, first), "none got through yet");
+        assert!(!lost(Some(true), first) && !lost(Some(true), ending));
+        assert!(lost(Some(true), LOST_AFTER));
+        assert!(!lost(Some(false), LOST_AFTER), "it is written");
+    }
 
     async fn workers(token: &str, workers: bool) -> String {
         let app = with_ear(Router::new(), token.to_owned(), workers);

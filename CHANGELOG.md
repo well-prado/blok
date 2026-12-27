@@ -92,6 +92,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **`bench/hardening/run.sh big` runs again (BLOK-674)**: it nested 20 workflows where BLOK takes 16, and timed requests in steps of 50 ms.
 - **Routes and workers apart let their database sleep while both are up (BLOK-682).** With `BLOK_WORKERS_URL` it slept only once the server of the routes
   had stopped, because each counted the other as a second user. Any number of servers of routes may now stay up beside one of workers.
+- **A server of the routes that is being stopped no longer keeps its workers' database awake (BLOK-693).** Azure cuts its way to the workers about 20 s
+  before it ends; the notice that failed then left a mark that kept the workers from resting for up to seven days. After one notice got through, only a
+  minute of failed ones leaves it.
 - **An accent or an emoji no longer breaks an Elixir node (BLOK-653)**, nor a Ruby one on a machine with no locale (a service, a CI job, a bare container); and Java and
   Kotlin build in a folder with an accent there (BLOK-654).
 - **C# and Swift: a field the output requires and may be null is sent as null (BLOK-655).** It was left out, and the step failed with `invalid_output`.

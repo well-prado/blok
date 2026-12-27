@@ -259,8 +259,23 @@ async fn workers_apart_from_the_routes_rest_and_hear_of_new_work() {
         drop(routes);
     }
 
-    // Workers that cannot be told may not rest: the mark is back.
+    // BLOK-693: a server cut off from the workers shortly before it ends leaves no mark.
+    let routes = Replica::start_routes(&dir, &pg.url, PORTS[4], &to_workers).await;
+    queue("three", &routes.base).await;
+    charged_at(&db, "three", "first", 10).await;
     workers.kill9();
+    queue("cut-off", &routes.base).await;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !routes.log().contains("were not told") {
+        assert!(Instant::now() < deadline, "no warning:\n{}", routes.log());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    drop(routes);
+    let marks = "SELECT COUNT(*) AS n FROM blok_kv WHERE kv_key = 'blok:serves-without-workers'";
+    assert_eq!(db.count(marks, vec![]).await, 0);
+
+    // Workers no notice ever reached may not rest: the mark is back.
     let routes = Replica::start_routes(&dir, &pg.url, PORTS[4], &to_workers).await;
     let deadline = Instant::now() + Duration::from_secs(20);
     while store.rest_look(Some(&[])).await.unwrap().alone {
