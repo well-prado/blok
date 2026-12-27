@@ -210,6 +210,7 @@ What starts the workflow. A workflow without one runs only as a step of another 
 | `http.form.color` | string |  | The app's color (#0a7d4f), for the button and the focus ring. Pattern: `^#[0-9A-Fa-f]{6}$`. |
 | `http.form.done` | string or object |  | What the person sees once the workflow answered: a text, or { title, text, goTo }. {{name}} reads the answer's field (the run's runId when the workflow waits). |
 | `http.form.fields` | array of string or object |  | The fields to ask for, in order. Every property of the body when absent: the required ones as "required" lists them, then the others by name. |
+| `http.form.from` | string |  | A node that says what to ask each time the page opens or is sent, in place of the trigger's body (forms/page@1). It gets { params, query } and only reads. It returns { form: { title?, intro?, submit?, fields?, done? }, body: the schema }, or { wait: true } while the next form is not known (the page looks again by itself), { goTo: "/path" }, or { said: { title?, text? } } when there is nothing to ask. |
 | `http.form.intro` | string |  | A paragraph under the title. |
 | `http.form.lang` | `"en"` \| `"pt-BR"` |  | The language of the page's own texts (en when absent). |
 | `http.form.logo` | string |  | A picture above the title: a path of the app (/logo.svg) or an https:// address. |

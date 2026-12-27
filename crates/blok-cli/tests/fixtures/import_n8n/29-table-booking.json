@@ -1,0 +1,157 @@
+{
+  "id": "29tablebookingxx",
+  "name": "Table booking",
+  "nodes": [
+    {
+      "name": "Book a table",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.3,
+      "parameters": {
+        "formTitle": "Book a table",
+        "formDescription": "Two short pages.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Your name",
+              "requiredField": true
+            }
+          ]
+        },
+        "options": {
+          "path": "table",
+          "buttonLabel": "Next"
+        }
+      },
+      "webhookId": "29-hook-0",
+      "id": "00000000-0000-4000-8000-000000000000",
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "name": "Which evening",
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 2.3,
+      "parameters": {
+        "formFields": {
+          "values": [
+            {
+              "fieldType": "html",
+              "elementName": "greeting",
+              "html": "<p>Hello <b>{{ $json[\"Your name\"] }}</b></p>"
+            },
+            {
+              "fieldLabel": "={{ \"Evening for \" + $json[\"Your name\"] }}",
+              "fieldType": "dropdown",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "Friday"
+                  },
+                  {
+                    "option": "Saturday"
+                  }
+                ]
+              },
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "How many people",
+              "fieldType": "number"
+            },
+            {
+              "fieldType": "hiddenField",
+              "fieldName": "room",
+              "fieldValue": "garden"
+            }
+          ]
+        },
+        "options": {
+          "formTitle": "Which evening?",
+          "buttonLabel": "Book"
+        }
+      },
+      "webhookId": "29-hook-1",
+      "id": "00000000-0000-4000-8000-000000000001",
+      "position": [
+        200,
+        0
+      ]
+    },
+    {
+      "name": "Tell the kitchen",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:18888/messages",
+        "options": {},
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { to: \"kitchen\", name: $(\"Book a table\").item.json[\"Your name\"], page: $json } }}"
+      },
+      "id": "00000000-0000-4000-8000-000000000002",
+      "position": [
+        400,
+        0
+      ]
+    },
+    {
+      "name": "Booked",
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 2.3,
+      "parameters": {
+        "operation": "completion",
+        "completionTitle": "Booked",
+        "completionMessage": "=See you, {{ $(\"Book a table\").item.json[\"Your name\"] }}.",
+        "options": {}
+      },
+      "webhookId": "29-hook-3",
+      "id": "00000000-0000-4000-8000-000000000003",
+      "position": [
+        600,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Book a table": {
+      "main": [
+        [
+          {
+            "node": "Which evening",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Which evening": {
+      "main": [
+        [
+          {
+            "node": "Tell the kitchen",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tell the kitchen": {
+      "main": [
+        [
+          {
+            "node": "Booked",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": true
+}

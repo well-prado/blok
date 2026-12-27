@@ -28,6 +28,9 @@ mod lists;
 mod made;
 mod messages;
 mod own;
+mod pages;
+mod paging;
+mod python;
 mod report;
 mod rounds;
 mod service;
@@ -49,7 +52,9 @@ const ITEMS_FILE: &str = include_str!("files/items.mjs");
 const SERVICES_FILE: &str = include_str!("files/services.mjs");
 const TEXTS_FILE: &str = include_str!("files/texts.mjs");
 const VECTORS_FILE: &str = include_str!("files/vectors.mjs");
+const PAGES_FILE: &str = include_str!("files/pages.mjs");
 const LISTS_FILE: &str = include_str!("files/lists.mjs");
+const PYTHON_FILE: &str = include_str!("files/python.py");
 const DATES_FILE: &str = include_str!("files/dates.mjs");
 
 fn fail(code: &str, message: String) -> BlokError {
@@ -95,6 +100,7 @@ fn listen_to_failures(all: &mut [Workflow]) {
 pub fn cmd_import_n8n(project_dir: &Path, ask: &ImportN8n<'_>) -> Result<String, BlokError> {
     BlokProjectConfig::load(project_dir)?;
     let mut all = read_all(ask.files)?;
+    called::take_out(&mut all);
     distinct_groups(&mut all);
     listen_to_failures(&mut all);
     tables::name_them(&mut all);
@@ -127,6 +133,7 @@ pub fn cmd_import_n8n(project_dir: &Path, ask: &ImportN8n<'_>) -> Result<String,
     tables::write(&files, project_dir, &tables)?;
     vectors::migrate(&files, project_dir, &done)?;
     lists::migrate(&files, project_dir, &done)?;
+    pages::write(&files, project_dir, &done)?;
     let mut added = add_nodes(project_dir, &done, catalog);
     added.extend(add_channels(project_dir, &done, ask.from));
     added.extend(add_agent(project_dir, provider));
@@ -210,6 +217,7 @@ fn translate(wf: Workflow, index: &called::Index) -> Translated {
             let mut start = triggers::translate(&wf, at, headers);
             named(&mut start.code, &wf, &wf.nodes[at]);
             start.fit(&wf.slug);
+            pages::who_waits(&wf, &made, at, &mut start);
             (at, start)
         })
         .collect();
@@ -295,6 +303,11 @@ fn of_kind(wf: &Workflow, node: &Node, index: &called::Index) -> Result<Made, St
     if ask::is_question(node) {
         return ask::translate(node);
     }
+    match (node.kind.as_str(), node.word("resume")) {
+        ("wait", "form") => return pages::page(wf, node),
+        ("wait", "webhook") => return pages::hook(node),
+        _ => {}
+    }
     if let Some(made) = lists::translate(node) {
         return made;
     }
@@ -308,7 +321,7 @@ fn of_kind(wf: &Workflow, node: &Node, index: &called::Index) -> Result<Made, St
         return made;
     }
     match node.kind.as_str() {
-        "form" => forms::translate(node),
+        "form" => forms::translate(wf, node),
         "httpRequest" => http::translate(node),
         "dataTable" => tables::translate(node),
         "executeWorkflow" => called::translate(wf, node, index),
@@ -321,8 +334,9 @@ fn of_kind(wf: &Workflow, node: &Node, index: &called::Index) -> Result<Made, St
 fn finished(wf: &Workflow, at: usize, made: Result<Made, String>) -> Made {
     let node = &wf.nodes[at];
     let mut made = made.unwrap_or_else(Made::missing);
+    let before = wf.before(at);
     for code in made.codes_mut() {
-        code.js.find_steps(|name| wf.find(name).is_some());
+        code.js.find_steps(|name| wf.find(name).is_some(), &before);
     }
     let filled = |c: &&Code| c.js.scope.contains("$fromAI");
     if made.tool.is_none() && made.codes().iter().any(filled) {
@@ -435,7 +449,7 @@ fn named(code: &mut Code, wf: &Workflow, node: &Node) {
             options.push(("input", js::literal(&wf.nodes[link.from].name)));
         }
     }
-    if code.outputs != ["items"] && !matches!(code.make, "prepare" | "onward" | "start") {
+    if code.outputs != ["items"] && !matches!(code.make, "prepare" | "onward" | "start" | "asked") {
         options.push((
             "outputs",
             json!(code.outputs).to_string().replace("\",\"", "\", \""),
@@ -730,9 +744,18 @@ impl Translated {
                 Shape::Step(code) | Shape::Wait(code) => {
                     all.insert(slug.clone(), (**code).clone());
                 }
+                Shape::Page { ask, hear } => {
+                    all.insert(format!("{slug}-in"), (**ask).clone());
+                    all.insert(slug.clone(), (**hear).clone());
+                }
                 Shape::Service {
-                    prepare, results, ..
+                    prepare,
+                    call,
+                    results,
                 } => {
+                    if let Some(pages) = &call.pages {
+                        all.insert(format!("{slug}-paging"), (**pages).clone());
+                    }
                     all.insert(format!("{slug}-in"), (**prepare).clone());
                     all.insert(slug.clone(), (**results).clone());
                 }
@@ -935,6 +958,13 @@ const PARTS: &[Part] = &[
         used: Code::uses_vectors,
         on_lib: true,
     },
+    Part {
+        name: "pages",
+        body: PAGES_FILE,
+        about: "What a run asks in the middle of its work: a page of a form, or a call it waits for.",
+        used: Code::uses_pages,
+        on_lib: true,
+    },
 ];
 
 impl<'a> Files<'a> {
@@ -968,7 +998,8 @@ impl<'a> Files<'a> {
             let folder = format!("nodes/v1/{group}/{name}/{name}");
             let contract = code.contract(&format!("{group}/{name}@1"));
             self.json(&format!("{folder}.contract.json"), &contract)?;
-            self.write(&format!("{folder}.mjs"), &code.handler())?;
+            let ending = if code.python.is_some() { "py" } else { "mjs" };
+            self.write(&format!("{folder}.{ending}"), &code.handler())?;
         }
         for at in &one.out.placed {
             if let Some(query) = &one.made[*at].query {
@@ -1010,6 +1041,9 @@ impl<'a> Files<'a> {
             }
             self.module(one.name, &format!("{}.mjs", one.name), one.body, &about)?;
         }
+        if uses(|code| code.python.is_some()) {
+            self.python(done)?;
+        }
         if uses(|code| code.js.uses_dates) {
             self.module(
                 "dates",
@@ -1024,6 +1058,46 @@ impl<'a> Files<'a> {
             add_packages(self.dir, &json!({ "dependencies": { "luxon": "^3.7.2" } }))?;
         }
         Ok(())
+    }
+
+    /// The file the steps in Python share, and the packages their code imports.
+    fn python(&self, done: &[Translated]) -> Result<(), BlokError> {
+        self.module(
+            "python",
+            "python.py",
+            PYTHON_FILE,
+            &json!({
+                "id": "n8n/python@1",
+                "description": "Lists of items, for the steps brought from n8n whose code is Python."
+            }),
+        )?;
+        let before = std::fs::read_to_string(self.dir.join("requirements.txt")).unwrap_or_default();
+        let mut all = before.clone();
+        for code in done.iter().flat_map(|one| one.handlers().into_values()) {
+            for package in code
+                .python
+                .iter()
+                .flat_map(|own| own.packages().into_values())
+            {
+                let is_it = |line: &str| {
+                    let rest = line.trim().strip_prefix(package);
+                    rest.is_some_and(|rest| {
+                        !rest.starts_with(|c: char| c.is_alphanumeric() || c == '-')
+                    })
+                };
+                if !all.lines().any(is_it) {
+                    if !all.is_empty() && !all.ends_with('\n') {
+                        all.push('\n');
+                    }
+                    all.push_str(package);
+                    all.push('\n');
+                }
+            }
+        }
+        if all == before {
+            return Ok(());
+        }
+        self.write("requirements.txt", &all)
     }
 
     fn module(&self, name: &str, file: &str, body: &str, about: &Value) -> Result<(), BlokError> {
@@ -1045,6 +1119,10 @@ fn error_codes(dir: &Path, done: &[Translated]) -> BTreeSet<String> {
         .flat_map(|code| code.errors())
         .map(str::to_owned)
         .collect();
+    let handlers = done.iter().flat_map(|one| one.handlers().into_values());
+    if handlers.into_iter().any(|code| code.wants_address()) {
+        codes.insert("random_unavailable".to_owned());
+    }
     let ready = blok_engine::system_contracts();
     let mut called: BTreeSet<String> = done.iter().flat_map(Translated::called).collect();
     if called.contains(ask::ASK) {
@@ -1118,6 +1196,10 @@ fn configure(
         .enabled
         .entry("runtime.nodejs".to_owned())
         .or_default();
+    if dir.join("nodes/v1/n8n/python").exists() {
+        let runtimes = &mut config.runtimes.enabled;
+        runtimes.entry("runtime.python3".to_owned()).or_default();
+    }
     for name in reports.iter().flat_map(|r| &r.env) {
         if !config.env.contains(name) && !name.starts_with("BLOK_PUBLIC_") {
             config.env.push(name.clone());

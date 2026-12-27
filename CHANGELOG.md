@@ -29,6 +29,21 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - The copies of the repositories in a Studio of many projects (`studio serve --tickets`) no longer fill the disk: the one used longest ago goes,
   and comes back when somebody works in its project. `BLOK_STUDIO_DISK_MB` says how much disk there is, 2048 when unset (BLOK-640).
 - A Studio that was killed no longer leaves its copies of repositories behind: the next one to start removes them (BLOK-640).
+- **A form whose questions are only known when it opens (BLOK-664).** `"form": { "title", "from": "survey/page@1" }` names a node that says the fields and
+  their schema each time, or that the page waits, goes elsewhere or says a text (docs/guides/forms.md, ADR 0080).
+- **Forms of n8n with more than one page come over (BLOK-539)**, and so does a Wait for a call or a form: the run sleeps between them, at an address nobody can
+  guess, and the last page keeps its words, its address or its file.
+- **Code steps of n8n in Python come over (BLOK-677)** as Python handlers with the same code.
+- **An HTTP Request of n8n that follows the pages of the answer comes over (BLOK-683)**, by a parameter, a header, a field of the body or the address of the
+  next page, until an empty answer, an expression or a status, with its limit and its pause.
+- **More of n8n comes over (BLOK-684)**: a workflow written inside the step or the tool that calls it, a signature whose secret comes with the item, the hash of
+  a file, and code that names a step by a value it works out.
+
+### Fixed
+
+- **An HTTP Request of n8n with pages lost all but the first one (BLOK-683)**, and the report did not say so: import again a workflow that has one.
+- **A Python handler may import a file beside it and a shared module (BLOK-676)**: `from .rates import RATE`, `from ..lib import money`. `blokctl check` took
+  them, but the run failed with "attempted relative import with no known parent package".
 
 ## [3.0.0-beta.44] — 2026-12-27
 

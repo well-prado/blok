@@ -67,11 +67,14 @@ pub(super) fn trigger(wf: &Workflow, node: &Node) -> Start {
         );
     }
     made.answer = Answer::Http(ending(node));
+    if super::pages::goes_on(wf, node) {
+        super::pages::behind_a_door(node, &mut made);
+    }
     made
 }
 
 /// What the page says once the form was sent and no step had a last page of its own.
-fn ending(node: &Node) -> String {
+pub(super) fn ending(node: &Node) -> String {
     let own = node.param("options.respondWithOptions.values");
     let said = [
         own["formSubmittedText"].as_str(),
@@ -87,6 +90,15 @@ fn ending(node: &Node) -> String {
         },
     };
     format!("{{ form: {form} }}")
+}
+
+/// What a Wait says once its form was sent: a text, over n8n's own words.
+pub(super) fn closing_words(node: &Node) -> String {
+    let own = node.param("options.respondWithOptions.values.formSubmittedText");
+    let said = own.as_str().filter(|text| !text.is_empty());
+    said.map_or("{}".to_owned(), |text| {
+        format!("{{ text: {} }}", literal(text))
+    })
 }
 
 /// An address as n8n opens it: one without a scheme is of the web.
@@ -301,7 +313,7 @@ fn types_of(end: &str) -> Option<&'static [&'static str]> {
 }
 
 /// A text of n8n's page without its tags: BLOK's page shows a text as it is.
-fn plain(html: &str) -> String {
+pub(super) fn plain(html: &str) -> String {
     let mut out = String::new();
     let mut tag = false;
     for c in html.trim_start_matches('=').chars() {
@@ -316,10 +328,10 @@ fn plain(html: &str) -> String {
     lines.collect::<Vec<_>>().join(" ")
 }
 
-/// The Form node: its last page is the route's answer.
-pub(super) fn translate(node: &Node) -> Result<Made, String> {
+/// The Form node: its last page is the route's answer, and the ones before it wait for theirs.
+pub(super) fn translate(wf: &Workflow, node: &Node) -> Result<Made, String> {
     if node.word("operation") != "completion" {
-        return Err("a second page of the form: a `wait` with an `event`, and a route of its own whose form sends the answers with run/signal@1 (docs/guides/forms.md, More than one step)".to_owned());
+        return super::pages::page(wf, node);
     }
     let mut js = Js::default();
     let body = match node.word("respondWith") {

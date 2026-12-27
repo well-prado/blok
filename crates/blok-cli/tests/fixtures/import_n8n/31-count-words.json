@@ -1,0 +1,108 @@
+{
+  "id": "31countwordsxxxx",
+  "name": "Count words",
+  "nodes": [
+    {
+      "name": "A text",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "count-words",
+        "responseMode": "lastNode",
+        "responseData": "allEntries",
+        "options": {}
+      },
+      "webhookId": "count-words",
+      "id": "00000000-0000-4000-8000-000000000000",
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "name": "Lines",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "parameters": {
+        "fieldToSplitOut": "body.lines",
+        "options": {
+          "destinationFieldName": "line"
+        }
+      },
+      "id": "00000000-0000-4000-8000-000000000001",
+      "position": [
+        200,
+        0
+      ]
+    },
+    {
+      "name": "Count",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "language": "pythonNative",
+        "mode": "runOnceForEachItem",
+        "pythonCode": "# The words of one line.\nwords = _item[\"json\"][\"line\"].lower().split()\nif not words:\n    return None\nreturn {\"json\": {\"words\": len(words), \"longest\": max(words, key=len)}}"
+      },
+      "id": "00000000-0000-4000-8000-000000000002",
+      "position": [
+        400,
+        0
+      ]
+    },
+    {
+      "name": "Sum up",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "language": "pythonNative",
+        "pythonCode": "total = 0\nfor item in _items:\n    total += item[\"json\"][\"words\"]\nreturn [{\"total\": total, \"average\": total / len(_items)}, {\"longest\": [i[\"json\"][\"longest\"] for i in _items]}]"
+      },
+      "id": "00000000-0000-4000-8000-000000000003",
+      "position": [
+        600,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "A text": {
+      "main": [
+        [
+          {
+            "node": "Lines",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lines": {
+      "main": [
+        [
+          {
+            "node": "Count",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Count": {
+      "main": [
+        [
+          {
+            "node": "Sum up",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": true
+}

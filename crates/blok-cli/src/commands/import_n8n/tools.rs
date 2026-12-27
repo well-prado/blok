@@ -255,7 +255,7 @@ fn shape(example: &Value) -> Value {
 /// A tool that runs a workflow, as the node that calls one.
 fn called(node: &Node) -> Result<(Node, Option<Value>), String> {
     if node.word("source") == "parameter" {
-        return Err("the workflow it runs is written inside it: export it as a workflow of its own and give the two to one import".to_owned());
+        return Err("the workflow written inside it could not be read".to_owned());
     }
     let from_model = |name: &str| json!(format!("={{{{ $fromAI('{name}') }}}}"));
     let mut fields = Map::new();
@@ -533,7 +533,7 @@ pub(super) fn offered(wf: &Workflow, at: usize, index: &Index, js: &mut Js) -> S
     let node = &wf.nodes[at];
     let mut made = translate(wf, at, index);
     for code in made.codes_mut() {
-        code.js.find_steps(|name| wf.find(name).is_some());
+        code.js.find_steps(|name| wf.find(name).is_some(), &[]);
     }
     let workflow = |name: &str| literal(&format!("workflows/{}/{name}@1", wf.slug));
     let tool = made.tool.clone().unwrap_or_default();

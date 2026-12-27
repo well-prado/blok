@@ -25,7 +25,7 @@ pub(super) fn translate(node: &Node) -> Option<Translated> {
             "concatenateItems" => list(node, "aggregate"),
             other => list(node, other),
         },
-        "code" | "function" | "functionItem" => code(node),
+        "code" | "function" | "functionItem" => Ok(code(node)),
         "wait" => wait(node),
         "stopAndError" => Ok(stop(node)),
         "respondToWebhook" => respond(node),
@@ -649,13 +649,10 @@ fn aggregate(node: &Node, js: &mut Js) -> String {
 
 // ------------------------------------------------------------------ Code, Wait, Stop
 
-fn code(node: &Node) -> Translated {
+fn code(node: &Node) -> Made {
     let python = node.word("language").starts_with("python");
     if python {
-        return Err(
-            "its code is Python: write it in a handler with `blokctl new node .. --runtime python3`"
-                .to_owned(),
-        );
+        return super::python::translate(node);
     }
     let mut js = Js::default();
     let old = node.kind != "code";
@@ -677,19 +674,13 @@ fn code(node: &Node) -> Translated {
     let mut made = step(code, &["items"]);
     made.review
         .push("a person's own code: read it once".to_owned());
-    Ok(made)
+    made
 }
 
 const SHORT_WAIT_MS: f64 = 65_000.0;
 
 fn wait(node: &Node) -> Translated {
     let resume = node.word("resume");
-    if resume == "webhook" || resume == "form" {
-        return Err(
-            "it waits for an answer from outside: a `wait` with an `event`, or the block @blok/approvals when a person answers"
-                .to_owned(),
-        );
-    }
     let mut js = Js::default();
     if resume == "specificTime" {
         let body = js.value(node.param("dateTime"));
@@ -859,23 +850,24 @@ fn crypto(node: &Node) -> Translated {
         "" => "data",
         name => name,
     };
+    let or = |path: &str, otherwise: &str| match node.word(path) {
+        "" => literal(otherwise),
+        word => literal(word),
+    };
+    let how = format!("{}, {}", or("type", "MD5"), or("encoding", "hex"));
+    let secret = node.word("secret").to_owned();
     let value = match node.word("action") {
-        "" | "hash" if !node.is_on("binaryData") => {
-            js.helpers.extend(["digest", "written"].map(str::to_owned));
-            let kind = match node.word("type") {
-                "" => "MD5",
-                kind => kind,
-            };
-            let encoding = match node.word("encoding") {
-                "" => "hex",
-                encoding => encoding,
-            };
-            let given = js.value(node.param("value"));
-            format!(
-                "digest(written({given}), {}, {})",
-                literal(kind),
-                literal(encoding)
-            )
+        "" | "hash" => {
+            js.helpers.insert("digest".to_owned());
+            let given = digested(node, &mut js);
+            format!("digest({given}, {how})")
+        }
+        // A secret that comes with the item: the customer's, read from a table.
+        "hmac" if secret.starts_with('=') && node.version < 2.0 => {
+            js.helpers.insert("signed".to_owned());
+            let given = digested(node, &mut js);
+            let secret = js.value(node.param("secret"));
+            format!("signed({given}, {secret}, {how})")
         }
         "generate" if matches!(node.word("encodingType"), "" | "uuid") => {
             "crypto.randomUUID()".to_owned()
@@ -892,6 +884,25 @@ fn crypto(node: &Node) -> Translated {
         format!("{{ json: {{ {}: {value} }} }}", key(name)),
         js,
     ))
+}
+
+/// What a hash is made of: a text, or the file the item carries.
+fn digested(node: &Node, js: &mut Js) -> String {
+    if node.is_on("binaryData") {
+        js.helpers.insert("file".to_owned());
+        js.scope.insert("$binary".to_owned());
+        let name = match node.word("binaryPropertyName") {
+            "" => "data",
+            name => name,
+        };
+        return format!(
+            "Buffer.from(file($binary, {}).data, \"base64\")",
+            literal(name)
+        );
+    }
+    js.helpers.insert("written".to_owned());
+    let given = js.value(node.param("value"));
+    format!("written({given})")
 }
 
 pub(super) fn to_file(node: &Node) -> Translated {

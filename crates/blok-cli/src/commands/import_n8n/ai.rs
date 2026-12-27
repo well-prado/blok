@@ -191,6 +191,7 @@ pub(super) fn asked(
         connect: vec![(model.handle.to_owned(), model.handle.to_owned())],
         retries: node.retries,
         catches: false,
+        ..Call::default()
     };
     Made {
         became: model.node.to_owned(),

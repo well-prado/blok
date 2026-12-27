@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde_json::{Value, json};
 
-use super::flow::{Flow, Loop, Space};
+use super::flow::{ADDRESS_IN, Flow, Loop, Space};
 use super::js::{Js, literal};
 use super::made::{Arg, Code};
 
@@ -102,6 +102,7 @@ impl Flow<'_> {
         if body.is_some_and(|b| b.contains("${request.body.run}")) {
             inputs["run"] = json!("${item}");
         }
+        self.pass_address(&file, &mut inputs, space);
         let mut nodes = serde_json::Map::new();
         for need in needs {
             if let Some(value) = self.named(need, space) {
@@ -205,7 +206,7 @@ impl Flow<'_> {
             .map(|(way, key)| (*way, format!("${{{take}.in.{key}}}")));
         let mut space = Space {
             in_loop: true,
-            in_turn: true,
+            address: ADDRESS_IN,
             given: given.collect(),
             ..Space::default()
         };

@@ -89,9 +89,37 @@ async fn service(State(calls): State<Calls>, method: Method, uri: Uri, body: Byt
     (StatusCode::from_u16(status).unwrap(), axum::Json(answer)).into_response()
 }
 
+/// The services that answer in pages: by number, with the last one seen, and with the next one.
+fn page(path: &str, query: &str, body: &Value) -> Option<(u16, Value)> {
+    let number = query.rsplit('=').next().and_then(|n| n.parse::<u64>().ok());
+    let number = number.unwrap_or_default();
+    Some(match path {
+        "/stock/north" if number > 2 => (200, json!([])),
+        "/stock/north" => {
+            let boxes = number * 10;
+            let first = json!({ "kind": format!("k{number}"), "boxes": boxes });
+            let second = json!({ "kind": format!("m{number}"), "boxes": 1 });
+            (200, json!([first, second]))
+        }
+        "/news" => {
+            let last = (number < 2).then_some(number + 1);
+            let news = format!("news {}", number + 1);
+            (200, json!({ "news": [news], "last": last }))
+        }
+        "/moves" => match body["from"].as_u64().unwrap_or_default() + 1 {
+            3 => (404, json!({ "message": "no more moves" })),
+            next => (200, json!({ "move": next, "next": next })),
+        },
+        _ => return None,
+    })
+}
+
 fn answer(path: &str, query: &str, body: &Value, nth: usize) -> (u16, Value) {
     if let Some(order) = path.strip_prefix("/shop/orders/") {
         return (200, json!({ "order": order, "where": "on its way" }));
+    }
+    if let Some(answer) = page(path, query, body) {
+        return answer;
     }
     match path {
         "/crm/leads" => (201, json!({ "id": 77, "email": body["email"] })),
@@ -261,7 +289,9 @@ fn workflows(into: &Path, base: &str, all: bool) -> Vec<String> {
             continue;
         };
         // Each of these has a test of its own.
-        let apart = ["18-", "19-", "20-", "21-", "24-", "27-", "28-"];
+        let apart = [
+            "18-", "19-", "20-", "21-", "24-", "27-", "28-", "29-", "30-",
+        ];
         let apart = apart.iter().any(|own| name.starts_with(own));
         if !apart && (all || !OUTSIDE.contains(&name)) {
             let text = std::fs::read_to_string(file.path()).unwrap();
@@ -330,7 +360,8 @@ async fn common_workflows_answer_and_call_as_they_did_in_n8n() {
     let names = workflows(&given, &base, catalog.is_some());
     assert!(names.len() >= 10, "{names:?}");
 
-    let app = imported(&given, &base, catalog.as_deref(), names.len());
+    // `33` has a workflow written inside it.
+    let app = imported(&given, &base, catalog.as_deref(), names.len() + 1);
     let dev = Dev::start(&app, &[]).await;
     let text = std::fs::read_to_string(fixtures().join("expected/answers.json")).unwrap();
     let expected: Vec<Value> = serde_json::from_str(&text).unwrap();
@@ -759,6 +790,98 @@ async fn a_library_finds_its_texts_by_their_meaning() {
         .await;
     let answer = json!([{ "response": format!("{told} | {question}") }]);
     assert_eq!((status, &body), (200, &answer), "{}", dev.said());
+}
+
+/// The page a person gets, once the run has one for them.
+async fn page_of(url: &str) -> String {
+    for _ in 0..100 {
+        let res = client().get(url).send().await.unwrap();
+        let waits = res.headers().contains_key("refresh");
+        let (status, page) = (res.status(), res.text().await.unwrap());
+        assert!(status.is_success(), "{status}: {page}");
+        if !waits {
+            return page;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("no page came at {url}");
+}
+
+/// A form of two pages is one run that waits between them, at an address nobody can guess, and its
+/// last page has the words of the workflow (BLOK-539).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_form_goes_on_to_its_next_page() {
+    let (base, calls) = fake().await;
+    let app = alone("29-table-booking", &base);
+    ok(&app, &["check"]);
+    let dev = Dev::start(&app, &["--workers"]).await;
+    let sent = client().post(format!("{}/form/table", dev.base));
+    let sent = sent
+        .header("accept", "text/html")
+        .form(&[("your_name", "Ana")]);
+    let next = sent.send().await.unwrap().url().clone();
+    let (_, address) = next.path().split_once("/form-waiting/").unwrap();
+    assert_eq!(address.len(), 36, "{next}");
+    let page = page_of(next.as_str()).await;
+    for part in ["<h1>Which evening?</h1>", "Evening for Ana", "Saturday"] {
+        assert!(page.contains(part), "{part}: {page}");
+    }
+    assert!(calls.lock().unwrap().is_empty());
+
+    // An answer the page does not take comes back beside its field, and the run waits on.
+    let wrong = client().post(next.as_str()).header("accept", "text/html");
+    let wrong = wrong.form(&[("field_1", "Monday")]).send().await.unwrap();
+    assert_eq!(wrong.status(), 422);
+    let answers = [("field_1", "Friday"), ("field_2", "4")];
+    fill(next.as_str(), &answers).await;
+    let mut told = told(&calls, 1).await;
+    let page = told[0]["page"].as_object_mut().unwrap();
+    assert!(page.remove("submittedAt").is_some());
+    let want = json!([{ "to": "kitchen", "name": "Ana", "page": {
+        "greeting": "<p>Hello <b>Ana</b></p>", "Evening for Ana": "Friday", "How many people": 4,
+        "room": "garden", "formMode": "production" } }]);
+    assert_eq!(Value::Array(told), want, "{}", dev.said());
+    let last = page_of(next.as_str()).await;
+    assert!(
+        last.contains("Booked") && last.contains("See you, Ana."),
+        "{last}"
+    );
+}
+
+/// A run gives the address that goes on with it to another service, and waits for its call: only
+/// the first one counts (BLOK-539).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_waits_for_a_call_from_outside() {
+    let (base, calls) = fake().await;
+    let app = alone("30-kitchen-answer", &base);
+    ok(&app, &["check"]);
+    let dev = Dev::start(&app, &["--workers"]).await;
+    dev.post("kitchen-answer", &json!({ "wish": "No nuts" }))
+        .await;
+    let asked = told(&calls, 1).await;
+    let address = asked[0]["answer"].as_str().unwrap().to_owned();
+    assert!(address.contains("/webhook-waiting/"), "{address}");
+    calls.lock().unwrap().clear();
+
+    let call = async || {
+        let sent = client()
+            .post(&address)
+            .json(&json!({ "answer": "of course" }));
+        let res = sent.send().await.unwrap();
+        (res.status().as_u16(), res.json::<Value>().await.unwrap())
+    };
+    let get = client().get(&address).send().await.unwrap();
+    assert_eq!(get.status(), 404, "it waits for a POST");
+    let started = (200, json!({ "message": "Workflow was started" }));
+    assert_eq!(call().await, started, "{}", dev.said());
+    let mut told = told(&calls, 1).await;
+    // Like a webhook's item, it leaves out n8n's own `webhookUrl` and `executionMode`.
+    let got = told[0]["got"].as_array_mut().unwrap();
+    got.sort_by_key(ToString::to_string);
+    let want = json!([{ "to": "guest", "text": "No nuts: of course",
+        "got": ["body", "headers", "params", "query"] }]);
+    assert_eq!(Value::Array(told), want);
+    assert_eq!(call().await.0, 409);
 }
 
 /// A new app with one of the workflows, brought with no catalog.

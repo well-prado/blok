@@ -40,7 +40,11 @@ pub(super) fn translate(node: &Node) -> Result<Made, String> {
     if in_address(credential(node)) {
         fields.push(("queryAuth", "[\"key\"]".to_owned()));
     }
-    options(node, &mut review)?;
+    options(node, &mut review);
+    let pages = super::paging::translate(node, &mut review)?;
+    if pages.is_some() {
+        super::paging::make_room(node, &mut fields);
+    }
     let names = fields.iter().map(|(name, _)| (*name).to_owned()).collect();
     let parts: Vec<String> = fields
         .iter()
@@ -51,19 +55,23 @@ pub(super) fn translate(node: &Node) -> Result<Made, String> {
         js.scope.extend(["$json", "$binary"].map(str::to_owned));
         "{ from: { json: $json, binary: $binary } }"
     });
-    let body = given(&wrap("{ ", &parts, " }"), keep);
+    let mut request = wrap("{ ", &parts, " }");
+    if pages.is_some() {
+        request = super::paging::asked(node, &request, &mut js);
+    }
+    let body = given(&request, keep);
     let prepare = Code::new("prepare", vec![Arg::Scoped(body)], js);
     let call = Call {
         node: "http/request@1".to_owned(),
         fields: names,
         connect,
         retries: node.retries,
-        catches: node.is_on("options.response.response.neverError"),
+        // Between pages, an error always stops n8n.
+        catches: pages.is_none() && node.is_on("options.response.response.neverError"),
+        pages,
+        ..Call::default()
     };
-    let mut after = answer(node);
-    if call.catches {
-        after.option("never", "true");
-    }
+    let after = answer(node, &call);
     Ok(Made {
         became: "http/request@1".to_owned(),
         review,
@@ -72,7 +80,7 @@ pub(super) fn translate(node: &Node) -> Result<Made, String> {
 }
 
 /// The items made from the answer.
-fn answer(node: &Node) -> Code {
+fn answer(node: &Node, call: &Call) -> Code {
     let whole =
         node.is_on("options.response.response.fullResponse") || node.is_on("options.fullResponse");
     let mut js = Js::default();
@@ -94,10 +102,24 @@ fn answer(node: &Node) -> Code {
             name => name,
         };
         format!("({{ {}: written(out.body) }})", key(name))
+    } else if call.pages.is_some() {
+        // The page after the last one, when a service answers it with an empty text or object.
+        js.helpers.insert("isEmpty".to_owned());
+        "isEmpty(out.body) ? [] : out.body".to_owned()
     } else {
         "out.body ?? {}".to_owned()
     };
-    results(body, js)
+    if call.pages.is_some() {
+        return results(
+            format!("out.answers.flatMap(({{ answer: out }}) => ({body}))"),
+            js,
+        );
+    }
+    let mut after = results(body, js);
+    if call.catches {
+        after.option("never", "true");
+    }
+    after
 }
 
 fn format_of(node: &Node) -> &str {
@@ -178,7 +200,7 @@ fn pairs(node: &Node, js: &mut Js, place: &Place) -> Option<String> {
     None
 }
 
-fn name_of(pair: &Value, js: &mut Js) -> String {
+pub(super) fn name_of(pair: &Value, js: &mut Js) -> String {
     let name = pair["name"].as_str().unwrap_or_default();
     if name.starts_with('=') {
         format!("[{}]", js.value(&pair["name"]))
@@ -259,7 +281,8 @@ const MULTIPART: &str = "multipart-form-data";
 fn body_kind(node: &Node) -> &str {
     ["contentType", "bodyContentType", "options.bodyContentType"]
         .into_iter()
-        .map(|path| node.word(path))
+        // An expression with nothing to work out: `=json`.
+        .map(|path| node.word(path).trim_start_matches('='))
         .find(|kind| !kind.is_empty())
         .unwrap_or_default()
 }
@@ -392,11 +415,7 @@ fn connection(node: &Node, review: &mut Vec<String>) -> Result<Vec<(String, Stri
     Ok(vec![("auth".to_owned(), slug)])
 }
 
-fn options(node: &Node, review: &mut Vec<String>) -> Result<(), String> {
-    let pages = node.word("options.pagination.pagination.paginationMode");
-    if !matches!(pages, "" | "off") {
-        return Err("it follows the pages of the answer by itself".to_owned());
-    }
+fn options(node: &Node, review: &mut Vec<String>) {
     if !node.param("options.batching").is_null() {
         review.push("the pause between groups of calls was left out".to_owned());
     }
@@ -405,5 +424,4 @@ fn options(node: &Node, review: &mut Vec<String>) -> Result<(), String> {
             review.push(format!("not carried over: {path}"));
         }
     }
-    Ok(())
 }

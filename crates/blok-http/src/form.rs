@@ -5,11 +5,15 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use blok_domain::http_form::{Ask, FORM_KEY, FormDone, FormDonePage, HttpForm, Question};
+use blok_domain::http_form::{
+    Ask, AskedForm, FORM_KEY, FormDone, FormDonePage, HttpForm, Question,
+};
+use blok_domain::response::is_local_path;
 use blok_domain::schema::SchemaType;
-use blok_domain::{HttpTrigger, JsonSchema, MAX_BODY_BYTES};
+use blok_domain::{BlokError, HttpTrigger, JsonSchema, MAX_BODY_BYTES};
+use blok_engine::Engine;
 use ring::rand::{SecureRandom, SystemRandom};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::form_page::{Page, Texts, message_page};
 use crate::handler::{HeaderValue, HttpAnswer, HttpRequest};
@@ -42,12 +46,101 @@ impl FormBinding {
             return Ok(None);
         };
         let empty = JsonSchema::any();
-        let questions = form.questions(http.body.as_ref().unwrap_or(&empty));
+        let questions = match form.from {
+            // Its node says them each time.
+            Some(_) => Ok(Vec::new()),
+            None => form.questions(http.body.as_ref().unwrap_or(&empty)),
+        };
         Ok(Some(Self {
             form: (**form).clone(),
             questions: questions.map_err(|problems| problems.join(" "))?,
             max_body: http.max_body_bytes.unwrap_or(MAX_BODY_BYTES),
         }))
+    }
+
+    /// What the page asks now, by the node of `form.from`; `None` for a form that is always the
+    /// same. Not a form, or one that cannot be asked, is what the page says instead.
+    pub(crate) async fn ask_now(
+        &self,
+        engine: &Engine,
+        request: &HttpRequest,
+    ) -> Option<Result<(Self, JsonSchema), Instead>> {
+        let node = self.form.from.as_ref()?;
+        let input = json!({ "params": request.params, "query": request.query });
+        let output = match engine.call_guard(node, input).await {
+            Ok(output) => output,
+            Err(err) => return Some(Err(Instead::Failed(err))),
+        };
+        Some(self.now(output).map_err(|why| {
+            let log = engine.logger();
+            why.unwrap_or_else(|why| {
+                log.error(&format!("form.from {node} gave no form: {why}"));
+                Instead::Broken
+            })
+        }))
+    }
+
+    /// The form in a node's answer; the error is what to show, or what is wrong with the answer.
+    fn now(&self, output: Value) -> Result<(Self, JsonSchema), Result<Instead, String>> {
+        let said: AskedForm = serde_json::from_value(output).map_err(|e| Err(e.to_string()))?;
+        if let Some(to) = said.go_to {
+            return Err(if is_local_path(&to) {
+                Ok(Instead::GoTo(to))
+            } else {
+                Err(format!("goTo is \"{to}\", which is not a path of the app"))
+            });
+        }
+        if let Some(page) = said.said {
+            return Err(Ok(Instead::Said(page)));
+        }
+        if said.wait {
+            return Err(Ok(Instead::Wait));
+        }
+        let Some(body) = said.body else {
+            return Err(Err("it has no body, wait, goTo or said".to_owned()));
+        };
+        let form = self.form.with(said.form.unwrap_or_default());
+        let form = form.map_err(Err)?;
+        let questions = form.questions(&body);
+        let questions = questions.map_err(|problems| Err(problems.join(" ")))?;
+        let max_body = self.max_body;
+        Ok((
+            Self {
+                form,
+                questions,
+                max_body,
+            },
+            body,
+        ))
+    }
+
+    /// The page for a moment with nothing to fill.
+    pub(crate) fn instead(&self, what: Instead, request: &HttpRequest) -> HttpAnswer {
+        let texts = Texts::of(&self.form);
+        let page = |status, title: &str, text: &str| {
+            let ans = HttpAnswer::json(status, Value::Null);
+            message_page(&self.form, ans, title, text)
+        };
+        match what {
+            Instead::Wait => waiting(request, texts, page),
+            Instead::GoTo(to) => {
+                let mut ans = HttpAnswer::json(303, Value::Null);
+                ans.headers.push(("location".to_owned(), to));
+                ans.raw_body = Some(Vec::new());
+                ans
+            }
+            Instead::Said(said) => page(
+                200,
+                said.title.as_deref().unwrap_or(texts.done_title),
+                said.text.as_deref().unwrap_or(texts.done_text),
+            ),
+            Instead::Failed(err) => page(404, texts.problem, &err.message),
+            Instead::Broken => page(
+                500,
+                texts.problem,
+                texts.refusal(500, &Value::Null).as_str(),
+            ),
+        }
     }
 
     /// The most a file of `question` may weigh: what its schema says, and what the body takes.
@@ -62,6 +155,49 @@ impl FormBinding {
     pub(crate) const fn captcha(&self) -> bool {
         self.form.captcha.is_some()
     }
+}
+
+/// What a page shows when its node has no form for it.
+#[derive(Debug)]
+pub(crate) enum Instead {
+    Wait,
+    GoTo(String),
+    Said(FormDonePage),
+    /// An error the node says to the person.
+    Failed(BlokError),
+    /// An answer nobody can draw: the log says why.
+    Broken,
+}
+
+/// How many times a waiting page looks again by itself, some ten minutes in all; the query's own
+/// name for the count.
+const WAITS: u32 = 150;
+const WAIT_KEY: &str = "_look";
+
+/// The page that opens again in a moment, more slowly the longer it waits, and not without end.
+fn waiting(
+    request: &HttpRequest,
+    texts: &Texts,
+    page: impl Fn(u16, &str, &str) -> HttpAnswer,
+) -> HttpAnswer {
+    let query = request.query.as_object();
+    let own = |(name, _): &(&String, &Value)| *name != WAIT_KEY;
+    let looks = query.and_then(|q| q.get(WAIT_KEY)?.as_str()?.parse().ok());
+    let looks = looks.unwrap_or(0_u32);
+    if looks >= WAITS {
+        return page(200, texts.working, texts.reload);
+    }
+    let mut ans = page(200, texts.working, texts.soon);
+    let after = 1 + looks / 20;
+    let kept = query.into_iter().flatten().filter(own);
+    let kept = kept.filter_map(|(name, value)| {
+        let value = value.as_str()?;
+        Some(format!("&{}={}", in_a_path(name), in_a_path(value)))
+    });
+    let kept: String = kept.collect();
+    let refresh = format!("{after}; url=?{WAIT_KEY}={}{kept}", looks + 1);
+    ans.headers.push(("refresh".to_owned(), refresh));
+    ans
 }
 
 /// What a route with a form and no `idempotency` keeps: a form sent twice counts once.

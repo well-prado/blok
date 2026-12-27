@@ -369,3 +369,77 @@ async fn sign_in_captcha_and_steps_hold_behind_a_form() {
     let lost = server.filled("/apply/run_nobody/papers", "link=x").await;
     assert_eq!(lost.0, 404);
 }
+
+/// What each page of the survey asks, by the last part of its address.
+const PAGES: &str = r#"export default async ({ params }) => ({
+  color: { form: { title: "Which color?", fields: [{ name: "pick", label: "Yours" }], done: { goTo: "/survey/end" } },
+    body: { type: "object", additionalProperties: false, required: ["pick"],
+      properties: { pick: { type: "string", enum: ["red", "blue"] } } } },
+  soon: { wait: true }, old: { goTo: "/survey/color" }, end: { said: { title: "All done" } }, broken: { goTo: "//evil.example" },
+}[params.page] ?? (() => { throw Object.assign(new Error("There is no such page."), { code: "not_found" }); })());
+"#;
+
+fn survey(dir: &Path) {
+    let input = json!({ "type": "object", "required": ["params"],
+        "properties": { "params": { "type": "object" }, "query": { "type": "object" } } });
+    let contract = json!({ "id": "survey/page@1", "description": "What a page of the survey asks.",
+        "input": input, "errors": ["not_found"], "effects": [],
+        "output": { "type": "object", "additionalProperties": false, "properties": {
+            "form": { "type": "object" }, "body": { "type": "object" }, "wait": { "type": "boolean" },
+            "goTo": { "type": "string" }, "said": { "type": "object" } } } });
+    let node = "nodes/v1/survey/page/page";
+    put(dir, &format!("{node}.contract.json"), &contract.to_string());
+    put(dir, &format!("{node}.mjs"), PAGES);
+    let wf = json!({ "name": "survey/take", "description": "Takes a page of the survey.",
+        "trigger": { "http": { "method": "POST", "path": "/survey/:page", "auth": { "mode": "public" },
+            "form": { "title": "Survey", "from": "survey/page@1" } } },
+        "steps": [{ "name": "said", "node": "data/map@1", "inputs": { "pick": "${request.body.pick}" } }],
+        "result": { "pick": "${said.pick}" } });
+    let path = "workflows/v1/survey/take/take.json";
+    put(dir, path, &wf.to_string());
+}
+
+/// The questions come from a node each time (`form.from`, BLOK-664).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_says_what_a_page_asks() {
+    let dir = project("http://127.0.0.1:9/");
+    survey(&dir);
+    let server = Server::start(&dir).await;
+    let (status, html) = server.open("/survey/color").await;
+    assert_eq!(status, 200);
+    assert!(html.contains("<h1>Which color?</h1>") && html.contains("value=\"blue\""));
+    // What is sent is checked by the same questions, whoever sends it.
+    let (status, html) = server.filled("/survey/color", "pick=green").await;
+    assert_eq!(status, 422);
+    assert!(html.contains("Choose one of the options."), "{html}");
+    let post = |page: &str, body: Value| {
+        let post = server.client.post(format!("{}/survey/{page}", server.base));
+        post.json(&body).send()
+    };
+    let refused = post("color", json!({ "pick": "green" })).await.unwrap();
+    assert_eq!(refused.status().as_u16(), 422);
+    let sent = server.send("/survey/color", "pick=red").await;
+    assert_eq!(sent.status().as_u16(), 303);
+    assert_eq!(sent.headers()["location"], "/survey/end");
+
+    let (status, html) = server.open("/survey/end").await;
+    assert!(status == 200 && html.contains("<h1>All done</h1>") && !html.contains("<form"));
+    // Nothing is asked there, so nothing sent there runs the workflow.
+    let (status, html) = server.filled("/survey/end", "pick=red").await;
+    assert!(status == 200 && html.contains("<h1>All done</h1>"));
+    let none = post("end", json!({ "pick": "red" })).await.unwrap();
+    assert_eq!(none.status().as_u16(), 409);
+
+    // A page that is not there yet opens again by itself, and gives up in the end.
+    let get = |path: &str| server.client.get(format!("{}{path}", server.base)).send();
+    let soon = get("/survey/soon?who=a%20b").await.unwrap();
+    assert_eq!(soon.headers()["refresh"], "1; url=?_look=1&who=a%20b");
+    let last = get("/survey/soon?_look=150").await.unwrap();
+    assert!(!last.headers().contains_key("refresh"));
+    let old = get("/survey/old").await.unwrap();
+    assert_eq!(old.headers()["location"], "/survey/color");
+    let (status, html) = server.open("/survey/nowhere").await;
+    assert!(status == 404 && html.contains("There is no such page."));
+    let (status, html) = server.open("/survey/broken").await;
+    assert!(status == 500 && !html.contains("evil"), "{html}");
+}
