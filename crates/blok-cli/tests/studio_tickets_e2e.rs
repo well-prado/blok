@@ -1397,3 +1397,84 @@ async fn a_very_large_project_opens() {
     eprintln!("1,000 workflows shown with {} MB", peak(&cloud));
     cloud.done().await;
 }
+
+/// Reading code nested deeply enough ends the process, with everybody's projects (BLOK-621).
+async fn code_is_not_read(cloud: &Cloud, check: &str, cookie: &str) {
+    let (open, close) = ("(".repeat(200_000), ")".repeat(200_000));
+    for file in ["workflows/v1/a/a.rs", "workflows/v1/a/a.ts"] {
+        let ask = json!({ "file": file, "text": format!("fn a() {{ {open}1{close} }}") });
+        let (status, said) = cloud.ask(Method::POST, check, cookie, &ask).await;
+        let why = said["problems"][0]["message"].as_str().unwrap_or_default();
+        assert_eq!(status, 200, "{said}");
+        assert!(why.contains("is not a JSON workflow"), "{why}");
+    }
+}
+
+/// BLOK-612: what the repository of a project holds costs the others little, however much it is and
+/// however it is written.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repository_costs_the_studio_little() {
+    const PROJECTS: usize = 10;
+    let mut cloud = Cloud::on(None).await;
+    cloud.studio = studio_with(&cloud.panel, SECRET, &cloud.dir, "1024").await;
+    let [shop, _] = &cloud.apps;
+    let file = "workflows/v1/pay-p_shop/pay-p_shop.json";
+    let dense_file = "workflows/v1/dense/dense.json";
+    let read = |file: &str| std::fs::read_to_string(shop.dir.join(file)).unwrap();
+    let pay = read(file);
+    // 46 MB of handlers, 11 MB of tests, and a workflow of 1.8 MB that takes a hundred times that.
+    let line = "export const word = 'a line of code that somebody wrote';\n".repeat(32_000);
+    let long = "a".repeat(1_800_000);
+    let test = |n: usize| json!({ "cases": [], "why": format!("{n}{long}") }).to_string();
+    let dense = format!("{{\"steps\":[{}{{}}]}}", "{\"a\":0},".repeat(170_000));
+    let mut files = vec![
+        ("blok.json".to_owned(), read("blok.json")),
+        (file.to_owned(), pay.clone()),
+        (dense_file.to_owned(), dense.clone()),
+    ];
+    files.extend((0..25).map(|n| (format!("nodes/v1/n{n}/n{n}.mjs"), format!("//{n}\n{line}"))));
+    files.extend((0..6).map(|n| (format!("workflows/v1/t{n}/t{n}.test.json"), test(n))));
+    let files: Vec<(&str, &str)> = files.iter().map(|(f, t)| (&**f, &**t)).collect();
+    let github = GitHub::with(&files).await;
+
+    // Projects of somebody else each, with a copy of its own.
+    let enter = async |n: usize| {
+        let ticket = cloud.ticket(shop, &["see", "seeValues", "edit"], |gives| {
+            gives["project"]["id"] = json!(format!("p_{n}"));
+            gives["who"]["id"] = json!(format!("usr_{n}"));
+            gives["git"] = json!({ "repository": "ana/shop", "branch": "main",
+                "publish": "merge", "api": github.base, "token": TOKEN });
+        });
+        let (status, said, cookie) = cloud.enter(&format!("p_{n}"), &ticket).await;
+        assert_eq!(status, 204, "{said}");
+        cookie
+    };
+    let open = futures::future::join_all((0..PROJECTS).map(&enter)).await;
+    let api = |n: usize| format!("/p_{n}/__blok/api/v1");
+    let before = peak(&cloud);
+    for (n, cookie) in open.iter().enumerate() {
+        let (status, said) = cloud.get(&format!("{}/files/{file}", api(n)), cookie).await;
+        assert_eq!(status, 200, "{said}");
+    }
+    let took = peak(&cloud) - before;
+    eprintln!("{PROJECTS} repositories read with {took} MB more");
+    assert!(took < 80, "it took {took} MB");
+
+    // What somebody writes is as dense as they like.
+    let ana = &open[0];
+    let check = format!("{}/check", api(0));
+    let ask = json!({ "file": dense_file, "text": dense });
+    let (status, said) = cloud.ask(Method::POST, &check, ana, &ask).await;
+    assert_eq!((status, &said["ok"]), (200, &json!(false)), "{said}");
+    let path = format!("{}/files/workflows/v1/more/more.json", api(0));
+    let (status, said) = cloud
+        .ask(Method::PUT, &path, ana, &json!({ "text": dense }))
+        .await;
+    let too_large = json!("file_too_large");
+    assert_eq!((status, &said["error"]), (422, &too_large), "{said}");
+    let took = peak(&cloud) - before;
+    eprintln!("dense texts refused with {took} MB more");
+    assert!(took < 80, "it took {took} MB");
+    code_is_not_read(&cloud, &check, ana).await;
+    cloud.done().await;
+}

@@ -36,7 +36,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   ends the live views (BLOK-568); one person has at most 20 sessions and a project 200 (BLOK-569); a statement stops after 15 s
   (BLOK-570); a giant value or answer is never held in memory (BLOK-598), and what is open and read shares what the container has, 1 GB
   advised (BLOK-599); waking an app follows no redirect (BLOK-571); a database error no longer repeats the driver's words (BLOK-572).
-  The panel ends what somebody has open the moment they leave a team, with `POST /revoke` (BLOK-596).
+  The copy of a project's repository stays on disk and what is read of it has a limit (BLOK-612), and a draft in code is not read there, since one
+  nested deeply enough ended the service (BLOK-621). The panel ends what somebody has open the moment they leave a team, with `POST /revoke` (BLOK-596).
 - **Studio, any server: `GET /__blok/api/logs/count` no longer tells what log lines say to a key without `seeValues` (BLOK-567).** `by=email`
   answered the e-mails. Without that permission it counts by `level`, `app`, `replica`, `source` and `environment` alone, and refuses `q` and `sum`.
 - **The Studio inside a panel also shows the app's connections, panels and log lines (BLOK-558).** Panels are counted from the runs in the
@@ -83,6 +84,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   an address in `JAVA_TOOL_OPTIONS` for the version of Java.
 - **Two MCP servers of one app may each have a tool with the same name (BLOK-597).** `blokctl check` refused it, though each server lists only its own.
 - **What n8n's Extract from File gives (BLOK-542):** the file's content alone, unless the step keeps the item it came with.
+- **A cron that only reads no longer loses its turn when a deploy stops its worker (BLOK-603).** A platform may stop every process of a container at
+  once. The tick then ended as `worker_lost`, was logged as a failure and nothing ran it again. It now runs once more, on a fresh worker. A cron
+  with effects is a durable run, which was already handed to the next replica.
+- **A Python program that hosts the kernel (`blok_pyo3`) no longer aborts as it ends (BLOK-613).** A step past its `timeoutMs` still runs after its
+  call answered, and one that came back while Python closed took the process down with exit code 134. The exit now waits for it, as Python does
+  for its own threads; Ctrl-C ends the wait.
 
 ## [3.0.0-beta.43] — 2026-12-27
 

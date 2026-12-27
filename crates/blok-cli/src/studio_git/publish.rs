@@ -187,16 +187,25 @@ impl Git {
     }
 
     /// The workflows among the changed files, as they would be deployed.
-    fn workflows(&self, gap: &Gap, copy: &Copy) -> Vec<(String, Option<String>)> {
-        let of = |path: &Value| {
+    fn workflows<'a>(
+        &self,
+        gap: &'a Gap,
+        copy: &Copy,
+    ) -> Result<Vec<(String, Option<String>)>, BlokError> {
+        let of = |path: &'a Value| {
             let file = self.at.in_project(path.as_str()?)?;
             let path = std::path::Path::new(file);
             let json = path.extension().is_some_and(|end| end == "json");
             let workflow = file.starts_with("workflows/") && json && !is_workflow_test_file(path);
-            workflow.then(|| (file.to_owned(), copy.committed(file).cloned()))
+            workflow.then_some(file)
         };
-        let names = |file: &Value| [of(&file["filename"]), of(&file["previous_filename"])];
-        gap.files.iter().flat_map(names).flatten().collect()
+        let names = |file: &'a Value| [of(&file["filename"]), of(&file["previous_filename"])];
+        let files = gap.files.iter().flat_map(names).flatten();
+        let whole = |file: &str| {
+            copy.reads(file)?;
+            Ok((file.to_owned(), copy.committed(file)?))
+        };
+        files.map(whole).collect()
     }
 
     async fn ask_to_join(
@@ -310,7 +319,7 @@ impl Publisher for Git {
         let (copy, _) = self.copy(&mut state, &stand).await?;
         Ok(Waiting {
             answer,
-            workflows: self.workflows(gap, copy),
+            workflows: self.workflows(gap, copy)?,
         })
     }
 
