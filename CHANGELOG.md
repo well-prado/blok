@@ -27,6 +27,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **An installer for Windows (BLOK-703).** `irm https://raw.githubusercontent.com/well-prado/blok/main/install.ps1 | iex` checks the SHA-256, installs
+  `blokctl` and adds it to the PATH. Each release is now installed on Linux, macOS (Apple Silicon and Intel) and Windows, and follows the start of the guide there.
 - Asking for a workflow in words opens from three more places in Studio: the **+** of the sidebar, the search (Ctrl K) and the choice of a block, which
   puts the place of the block in the words (BLOK-635).
 - **`ctx.kv` in every language (BLOK-681).** Ruby, PHP, Elixir, Go, Rust, Swift, Java, Kotlin, C# and Dart handlers use the host's key-value store as

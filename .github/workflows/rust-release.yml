@@ -225,3 +225,13 @@ jobs:
     uses: ./.github/workflows/docker-image.yml
     with:
       tag: ${{ github.ref_name }}
+
+  try-the-release:
+    name: Install what was published
+    needs: publish-github-release
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/install.yml
+    with:
+      tag: ${{ github.ref_name }}

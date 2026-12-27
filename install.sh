@@ -41,7 +41,7 @@ target() {
       ldd --version 2>&1 | grep -qi musl && fail "no blokctl binary for musl Linux (Alpine) yet; use a glibc image such as debian:12-slim"
       echo "$arch-unknown-linux-gnu"
       ;;
-    *) fail "no install script for $(uname -s); on Windows, download blokctl-x86_64-pc-windows-msvc.exe from https://github.com/$REPO/releases" ;;
+    *) fail "no blokctl binary for $(uname -s); on Windows, run in PowerShell: irm https://raw.githubusercontent.com/$REPO/main/install.ps1 | iex" ;;
   esac
 }
 

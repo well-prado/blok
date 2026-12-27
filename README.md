@@ -41,7 +41,13 @@ It installs `blokctl` in `~/.local/bin`. Set `BLOK_INSTALL_DIR` to pick another 
 brew install well-prado/tap/blokctl
 ```
 
-On Windows, download `blokctl-x86_64-pc-windows-msvc.exe` from the [releases](https://github.com/well-prado/blok/releases). To build from source, run `cargo build --release -p blok-cli --bin blokctl`.
+On Windows, in PowerShell, this does the same and adds the folder to your PATH:
+
+```powershell
+irm https://raw.githubusercontent.com/well-prado/blok/main/install.ps1 | iex
+```
+
+To build from source, run `cargo build --release -p blok-cli --bin blokctl`.
 
 `blokctl` itself needs nothing else. Each language you write nodes in needs its own toolchain on the machine (`node`, `bun`, `python3`, `cargo`, ...), except under `blokctl dev --vm` ([below](#first-run-after-clone)). `blokctl runtime list` shows which ones are ready.
 
