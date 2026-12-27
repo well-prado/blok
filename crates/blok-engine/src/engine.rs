@@ -1720,8 +1720,8 @@ impl Engine {
 
     /// Whether the run needs no journal because its one change is one commit on the project
     /// database, and its caller waits for the answer: a crash before the commit left nothing, and
-    /// the caller sees that its request failed (ADR 0059), or makes up for it (`made_up`). A run held by a key, retried by its
-    /// caller or resumed is journaled as ever.
+    /// the caller sees that its request failed (ADR 0059) or makes up for it (`made_up`). A run
+    /// held by a key, retried by its caller or resumed is journaled as ever.
     fn commits_once(&self, options: &CallOptions) -> bool {
         (options.caller_waits || options.made_up.is_some())
             && options.trial.is_none()

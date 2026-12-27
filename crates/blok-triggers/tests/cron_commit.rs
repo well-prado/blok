@@ -1,7 +1,7 @@
 //! BLOK-557: a cron whose only change is one commit keeps no journaled run per tick. Its mark
 //! moves in that commit, so a crash before it leaves the tick due and a crash after it never
 //! writes twice. Every scenario runs on SQLite, and on Postgres when `BLOK_TEST_POSTGRES_URL` is set.
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -12,8 +12,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use blok_domain::{BlokError, ErrorCategory, JsonSchema, NodeContract, Workflow};
 use blok_engine::{
-    Clock, ConcurrencyLeaseStore, Engine, EngineBuilder, FixedClock, NodeContext, NodeHandler,
-    RunJournal, SqlGateway, SqlStatement, StudioMetadataStore, SystemClock, TraceQuery, TraceStore,
+    BlockJournal, CODE_WRITE_OUTCOME_UNKNOWN, Clock, ConcurrencyLeaseStore, Engine, EngineBuilder,
+    Fence, FixedClock, NodeContext, NodeHandler, RunJournal, SqlGateway, SqlResult, SqlStatement,
+    SqlTransaction, StudioMetadataStore, SystemClock, TraceQuery, TraceStore, lost_answer,
 };
 use blok_store_sql::SqlStore;
 use blok_triggers::{CronJob, CronScheduler, CronTickOutcome};
@@ -28,6 +29,51 @@ const SECOND: u64 = 1_000;
 struct Faults {
     hang: Arc<AtomicBool>,
     lose: Arc<AtomicBool>,
+    /// The database stores a commit and its answer never comes.
+    mute: Arc<AtomicBool>,
+}
+
+/// The app's database, with [`Faults::mute`].
+struct Muted(Arc<SqlStore>, Arc<AtomicBool>);
+struct MutedTx(Arc<dyn SqlTransaction>, Arc<AtomicBool>);
+
+#[async_trait]
+impl SqlGateway for Muted {
+    fn store_addr(&self) -> *const () {
+        self.0.store_addr()
+    }
+    async fn run(&self, statements: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError> {
+        SqlGateway::run(&*self.0, statements).await
+    }
+    async fn read(&self, statements: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError> {
+        self.0.read(statements).await
+    }
+    async fn begin(&self) -> Result<Arc<dyn SqlTransaction>, BlokError> {
+        let tx = self.0.begin().await?;
+        Ok(Arc::new(MutedTx(tx, Arc::clone(&self.1))))
+    }
+}
+
+#[async_trait]
+impl SqlTransaction for MutedTx {
+    async fn run(
+        &self,
+        statements: &[SqlStatement],
+        read_only: bool,
+    ) -> Result<Vec<SqlResult>, BlokError> {
+        self.0.run(statements, read_only).await
+    }
+    async fn commit(&self, journal: Option<(&Fence, &BlockJournal)>) -> Result<(), BlokError> {
+        self.0.commit(journal).await?;
+        if self.1.swap(false, Ordering::SeqCst) {
+            let gone = BlokError::new("store_sql_error", "eof", "db", ErrorCategory::Dependency);
+            return Err(lost_answer(gone.with_retryable(true)));
+        }
+        Ok(())
+    }
+    async fn rollback(&self) -> Result<(), BlokError> {
+        self.0.rollback().await
+    }
 }
 
 struct Write {
@@ -114,7 +160,10 @@ impl App {
         contract.effects = vec!["db".to_owned()];
         let (engine, _) = EngineBuilder::new()
             .journal(Arc::clone(&self.store) as Arc<dyn RunJournal>)
-            .sql(Arc::clone(&self.store) as Arc<dyn SqlGateway>)
+            .sql(Arc::new(Muted(
+                Arc::clone(&self.store),
+                Arc::clone(&self.faults.mute),
+            )))
             .trace_store(Arc::clone(&self.store) as Arc<dyn TraceStore>)
             .node(Arc::new(Write {
                 contract,
@@ -248,7 +297,11 @@ async fn a_tick_another_replica_took_writes_nothing(app: &App) {
     let out = a.tick(late).await.unwrap();
     assert_eq!(ran(&out), 0, "{out:?}");
     assert_eq!((app.count().await, app.mark().await), (1, 1));
-    assert_eq!(ran(&a.tick(late).await.unwrap()), 1, "and it reads it again");
+    assert_eq!(
+        ran(&a.tick(late).await.unwrap()),
+        1,
+        "and it reads it again"
+    );
     assert_eq!((app.count().await, app.mark().await), (2, 62));
 }
 
@@ -259,6 +312,39 @@ async fn a_passing_error_goes_on_as_one_durable_run(app: &App) {
     assert_eq!((app.count().await, app.mark().await), (1, 1));
     assert_eq!(app.journaled().await, 1);
     assert!(up.tick(START + SECOND).await.unwrap().is_empty());
+}
+
+/// The commit landed and nobody heard: the mark says so, and the tick is not run again.
+async fn a_commit_with_no_answer_is_told_by_the_mark(app: &App) {
+    app.faults.mute.store(true, Ordering::SeqCst);
+    let up = app.replica("a", 1);
+    let out = up.tick(START + SECOND).await.unwrap();
+    let [CronTickOutcome::Executed { result, .. }] = out.as_slice() else {
+        panic!("{out:?}");
+    };
+    let code = &result.as_ref().unwrap_err().code;
+    assert_eq!(code, CODE_WRITE_OUTCOME_UNKNOWN);
+    assert!(up.tick(START + SECOND + 500).await.unwrap().is_empty());
+    assert_eq!((app.count().await, app.mark().await), (1, 1));
+}
+
+/// A tick whose run fails for good is over: the next one is the next second's.
+async fn a_tick_that_fails_is_not_tried_again(app: &App) {
+    let (hide, back) = ("RENAME TO away_", "RENAME TO ");
+    let table = &app.table;
+    let gone = format!("ALTER TABLE {table} {hide}{table}");
+    let here = format!("ALTER TABLE away_{table} {back}{table}");
+    let up = app.replica("a", 1);
+    SqlGateway::run(&*app.store, &[stmt(&gone)]).await.unwrap();
+    let out = up.tick(START + SECOND).await.unwrap();
+    assert!(matches!(
+        &out[..],
+        [CronTickOutcome::Executed { result: Err(_), .. }]
+    ));
+    SqlGateway::run(&*app.store, &[stmt(&here)]).await.unwrap();
+    assert!(up.tick(START + SECOND + 500).await.unwrap().is_empty());
+    assert_eq!((app.count().await, app.mark().await), (0, 1));
+    assert_eq!(app.traces().await, 1, "a failed tick is kept");
 }
 
 async fn two_commits_are_journaled_and_fire_once(app: &App) {
@@ -284,6 +370,8 @@ where
     a_tick_cut_before_its_commit_runs_again(&app("cut").await).await;
     a_tick_another_replica_took_writes_nothing(&app("taken").await).await;
     a_passing_error_goes_on_as_one_durable_run(&app("passing").await).await;
+    a_commit_with_no_answer_is_told_by_the_mark(&app("mute").await).await;
+    a_tick_that_fails_is_not_tried_again(&app("fails").await).await;
     two_commits_are_journaled_and_fire_once(&app("twice").await).await;
 }
 

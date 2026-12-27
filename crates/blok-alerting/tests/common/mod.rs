@@ -10,6 +10,7 @@ use blok_domain::BlokError;
 #[derive(Debug, Default)]
 pub struct FakeEngine {
     answers: Mutex<BTreeMap<String, Result<Vec<Sample>, String>>>,
+    pub missing: Option<String>,
 }
 
 impl FakeEngine {
@@ -29,6 +30,10 @@ impl FakeEngine {
 }
 
 impl QueryEngine for FakeEngine {
+    fn missing(&self) -> Option<&str> {
+        self.missing.as_deref()
+    }
+
     fn instant(&self, expr: &str, _at_ms: i64) -> Result<Vec<Sample>, BlokError> {
         match self.answers.lock().unwrap().get(expr) {
             Some(Ok(samples)) => Ok(samples.clone()),

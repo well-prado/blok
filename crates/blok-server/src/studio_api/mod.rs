@@ -7,6 +7,7 @@ pub mod dashboards;
 pub mod edge;
 pub mod files;
 pub mod fleet;
+pub mod fleet_rules;
 pub mod gate;
 pub mod history;
 pub mod metadata;

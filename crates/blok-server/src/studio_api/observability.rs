@@ -24,6 +24,7 @@ use crate::otlp_ingest::Taken;
 use crate::studio_api::StudioState;
 use crate::studio_api::access::Caller;
 use crate::studio_api::fleet::{Fleet, Heard, Keeps, one_count, one_search, unavailable};
+use crate::studio_api::fleet_rules::parts_of;
 use crate::studio_api::gate::PanelLines;
 use crate::studio_api::run_numbers::{NoCount, RunNumbers};
 
@@ -307,7 +308,7 @@ fn away() -> Response {
 }
 
 /// The path and query that ask `path` with `params`.
-fn uri(path: &str, params: &[(&str, String)]) -> String {
+pub(super) fn uri(path: &str, params: &[(&str, String)]) -> String {
     let query = reqwest::Url::parse_with_params("http://app/", params);
     let query = query.ok().and_then(|url| url.query().map(str::to_owned));
     format!("/__blok/api/{path}?{}", query.unwrap_or_default())
@@ -352,6 +353,12 @@ async fn part(State(state): State<StudioState>, Query(params): Query<Params>) ->
         },
         _ => return bad_data("a part needs its time"),
     };
+    if let Some(queries) = params.get("queries") {
+        let Ok(queries) = serde_json::from_str::<Vec<String>>(queries) else {
+            return bad_data("queries is not a list of texts");
+        };
+        return blocking(move || parts_of(own.as_ref(), &queries, when)).await;
+    }
     let query = params.get("query").cloned().unwrap_or_default();
     blocking(move || own.part(&query, when)).await
 }

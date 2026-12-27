@@ -452,6 +452,34 @@ mod tests {
         assert!(warnings[0].1.contains("/whole"));
     }
 
+    /// BLOK-557: only a cron that both fires often and stores every run is named.
+    #[test]
+    fn a_cron_under_a_minute_is_warned_about_when_each_run_is_kept() {
+        let write =
+            |name: &str| json!({ "name": name, "node": "db/write@1", "inputs": { "query": "q" } });
+        let cron = |schedule: &str, steps: serde_json::Value| {
+            let trigger = json!({ "cron": { "schedule": schedule } });
+            wf(&json!({ "name": "Sweep", "trigger": trigger, "steps": steps }))
+        };
+        let two = json!([write("a"), write("b")]);
+        let block = json!([{ "transaction": "both", "steps": two }]);
+        let workflows = [
+            ("one", cron("* * * * * *", json!([write("a")]))),
+            ("block", cron("*/5 * * * * *", block)),
+            ("two", cron("*/5 * * * * *", two.clone())),
+            ("minute", cron("* * * * *", two)),
+        ];
+        let id = |(name, wf): (&str, _)| (format!("workflows/{name}@1"), wf);
+        let loaded = LoadedProject {
+            workflows: workflows.into_iter().map(id).collect(),
+            ..LoadedProject::default()
+        };
+        let found = super::busy_crons(&loaded);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].0, "workflows/two@1");
+        assert!(found[0].1.contains("every 5 s") && found[0].1.contains("17280 a day"));
+    }
+
     #[test]
     fn an_ai_node_that_stays_home_does_not_hold_the_route() {
         let contract = |id: &str, more: serde_json::Value| -> blok_domain::NodeContract {
