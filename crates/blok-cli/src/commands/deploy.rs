@@ -285,6 +285,7 @@ impl Render<'_> {
     }
 }
 
+// "set it" after `:?` is what GitGuardian takes for a password (BLOK-549).
 const COMPOSE: &str = r"# The app and its Postgres on one machine: docker compose up -d --build
 # The values come from .env, which Git and the image never get:
 #   echo POSTGRES_PASSWORD=$(openssl rand -hex 24) >> .env
@@ -296,8 +297,8 @@ services:
     restart: unless-stopped
     stop_grace_period: 40s
     environment:
-      DATABASE_URL: postgres://blok:${POSTGRES_PASSWORD:?set it in .env}@db:5432/blok
-      BLOK_JWT_SECRET: ${BLOK_JWT_SECRET:?set it in .env}
+      DATABASE_URL: postgres://blok:${POSTGRES_PASSWORD:?is not in .env}@db:5432/blok
+      BLOK_JWT_SECRET: ${BLOK_JWT_SECRET:?is not in .env}
       BLOK_CONNECTIONS_JSON:
       BLOK_JOURNAL_KEY:
     depends_on:
@@ -312,7 +313,7 @@ services:
     environment:
       POSTGRES_USER: blok
       POSTGRES_DB: blok
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?is not in .env}
     healthcheck:
       test: [CMD-SHELL, pg_isready -U blok -d blok]
       interval: 2s
