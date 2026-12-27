@@ -11,6 +11,25 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **An installer for Windows (BLOK-703).** `irm https://raw.githubusercontent.com/well-prado/blok/main/install.ps1 | iex` checks the SHA-256, installs
+  `blokctl` and adds it to the PATH. Each release is now installed on Linux, macOS (Apple Silicon and Intel) and Windows, and follows the start of the guide there.
+- **About 140 more operations of services, SQL Server and older ways of writing an expression come over from n8n (BLOK-685)**: Salesforce, Pipedrive, Zendesk, Stripe,
+  SendGrid, Brevo, NocoDB, Asana, Linear, GitLab, Mattermost, Dropbox, Box, Elasticsearch, FTP servers that speak SFTP and others; `$item(0).$node["Step"]` and
+  `$jmespath`; a batch with every item; and a schedule whose hour is written as an expression.
+
+### Fixed
+
+- `blokctl node search`, `blokctl catalog search` and the search of Studio put a word that starts with what you typed before one that only has it inside:
+  "place" finds `open-meteo/search-place@1` first, not `google-docs/replace-text@1`. `node search` prints the 20 best and says how many more there are (BLOK-698).
+- The name of a block has the label "Block name" in Studio, so that it no longer reads like a field `name` of its node (BLOK-702).
+- The first page of an app made with `blokctl new --blueprint saas` or `internal-tool` leads to its resources, to sign in and to create an account (BLOK-699).
+- The sign-in and sign-up pages of those apps pass `tsc`. In an app you already have, add `"query": { "type": "object", "properties": { "returnTo": { "type":
+  "string" } } }` to the `http` trigger of `auth/page-login` and `auth/page-signup` (BLOK-701).
+- An app that wakes before its network does finds its Postgres within half a second of the network opening. `serve` opened one connection and
+  the system asked again ever more rarely, so up to 8 s went by for nothing. It now says in the log when the database took over 1 s to answer (BLOK-695).
+
 ## [3.0.0-beta.45] — 2026-12-27
 
 A node works the same in all 13 languages, a failed run says why, much more of n8n comes over, and signing in closes three doors.
@@ -37,8 +56,6 @@ A node works the same in all 13 languages, a failed run says why, much more of n
 
 ### Added
 
-- **An installer for Windows (BLOK-703).** `irm https://raw.githubusercontent.com/well-prado/blok/main/install.ps1 | iex` checks the SHA-256, installs
-  `blokctl` and adds it to the PATH. Each release is now installed on Linux, macOS (Apple Silicon and Intel) and Windows, and follows the start of the guide there.
 - Asking for a workflow in words opens from three more places in Studio: the **+** of the sidebar, the search (Ctrl K) and the choice of a block, which
   puts the place of the block in the words (BLOK-635).
 - **`ctx.kv` in every language (BLOK-681).** Ruby, PHP, Elixir, Go, Rust, Swift, Java, Kotlin, C# and Dart handlers use the host's key-value store as
@@ -56,9 +73,6 @@ A node works the same in all 13 languages, a failed run says why, much more of n
   next page, until an empty answer, an expression or a status, with its limit and its pause.
 - **More of n8n comes over (BLOK-684)**: a workflow written inside the step or the tool that calls it, a signature whose secret comes with the item, the hash of
   a file, and code that names a step by a value it works out.
-- **About 140 more operations of services, SQL Server and older ways of writing an expression come over from n8n (BLOK-685)**: Salesforce, Pipedrive, Zendesk, Stripe,
-  SendGrid, Brevo, NocoDB, Asana, Linear, GitLab, Mattermost, Dropbox, Box, Elasticsearch, FTP servers that speak SFTP and others; `$item(0).$node["Step"]` and
-  `$jmespath`; a batch with every item; and a schedule whose hour is written as an expression.
 
 ### Changed
 
@@ -71,12 +85,6 @@ A node works the same in all 13 languages, a failed run says why, much more of n
 
 ### Fixed
 
-- `blokctl node search`, `blokctl catalog search` and the search of Studio put a word that starts with what you typed before one that only has it inside:
-  "place" finds `open-meteo/search-place@1` first, not `google-docs/replace-text@1`. `node search` prints the 20 best and says how many more there are (BLOK-698).
-- The name of a block has the label "Block name" in Studio, so that it no longer reads like a field `name` of its node (BLOK-702).
-- The first page of an app made with `blokctl new --blueprint saas` or `internal-tool` leads to its resources, to sign in and to create an account (BLOK-699).
-- The sign-in and sign-up pages of those apps pass `tsc`. In an app you already have, add `"query": { "type": "object", "properties": { "returnTo": { "type":
-  "string" } } }` to the `http` trigger of `auth/page-login` and `auth/page-signup` (BLOK-701).
 - **An image without Bun or Node.js no longer builds as if all was well (BLOK-680).** When `bun.sh` or `deb.nodesource.com` did not answer, the
   Dockerfile of `deploy init` went on, and the app failed only at start with `missing_host_runtime` (or ran on Debian's older Node.js). The build
   now tries the download again, then stops and names the site. The same goes for `blokctl dev --vm`.
@@ -92,8 +100,6 @@ A node works the same in all 13 languages, a failed run says why, much more of n
   redirect: a `status` of 301, 302, 303, 307 or 308 with a `location` in `headers`.
 - **Studio shows which field a background run missed (BLOK-643).** A durable run at `/__blok/api/v1/runs/:id` has `message`, the error's own words;
   before, its code and workflow came first and the field was cut off the screen.
-- An app that wakes before its network does finds its Postgres within half a second of the network opening. `serve` opened one connection and
-  the system asked again ever more rarely, so up to 8 s went by for nothing. It now says in the log when the database took over 1 s to answer (BLOK-695).
 - The copies of the repositories in a Studio of many projects (`studio serve --tickets`) no longer fill the disk: the one used longest ago goes,
   and comes back when somebody works in its project. `BLOK_STUDIO_DISK_MB` says how much disk there is, 2048 when unset (BLOK-640).
 - A Studio that was killed no longer leaves its copies of repositories behind: the next one to start removes them (BLOK-640).
