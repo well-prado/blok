@@ -112,6 +112,10 @@ pub(crate) async fn check_project(
     prove_report(project_dir, &loaded, &mut report);
     observability_report(project_dir, &mut report);
     crate::commands::family::family_report(project_dir, &loaded, &mut report);
+    if let Err(err) = crate::commands::migrate::checked(project_dir) {
+        let hint = "Fix the file in migrations/: `dev` and `serve` stop on it.";
+        report.errors("bad-migration", hint, vec![err.message]);
+    }
     migration_report(project_dir, &mut report).await;
     function_report(project_dir, &mut report);
     profile_report(project_dir, &loaded, &mut report)?;
@@ -136,6 +140,11 @@ fn project_problems(project_dir: &Path, loaded: &LoadedProject, report: &mut Rep
     report.errors("undeclared-effect", hint, found);
     let found = crate::commands::workflow_test::test_file_problems(project_dir, loaded);
     report.errors("bad-test", "Fix the workflow's test file.", found);
+    if let Ok(project) = BlokProjectConfig::load(project_dir) {
+        let found = crate::bun_only::problems(project_dir, &project, loaded);
+        let hint = "Add \"runtime.bun\": {} to blok.json runtimes.enabled.";
+        report.errors("needs-bun", hint, found);
+    }
 }
 
 fn warnings(code: &'static str, hint: &str, lines: Vec<String>) -> Vec<Problem> {

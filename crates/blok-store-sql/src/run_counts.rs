@@ -3,7 +3,8 @@
 //! - `blok_run_durations`: every run, by how long it took (BLOK-406). Above the trace budget the
 //!   runs with a row in `blok_trace_runs` are mostly the slow and failed ones, so a percentile
 //!   taken from those rows comes out too high; one taken from these counts is right within the
-//!   width of a bucket.
+//!   width of a bucket. A column of [`INSIDE`] counts a part of the runs of the next column that
+//!   is not one, so what reads the older columns alone still sees every run.
 //! - `blok_counters`, under [`LEFT_OUT_KEY`]: the runs that left no row, so a count of runs adds
 //!   `total` to the rows of `blok_trace_runs` (CLOUD-270).
 //!
@@ -34,6 +35,9 @@ pub(crate) const COUNTS_EVERY: Duration = Duration::from_secs(5);
 const TAKES_TURNS_FOR: Duration = Duration::from_secs(5);
 
 const BUCKETS: usize = DURATION_BOUNDS_MS.len() + 1;
+/// The bounds added after the table (BLOK-526): their runs count in the wider column too. NULL in a
+/// row begun by an older BLOK, which cannot tell them apart.
+const INSIDE: [f64; 5] = [350.0, 750.0, 1_500.0, 2_000.0, 3_500.0];
 /// Rows per statement, well under the parameters a statement may have.
 const ROWS_PER_STATEMENT: usize = 200;
 
@@ -160,7 +164,7 @@ async fn add_durations(
     let mut query = sqlx::query(AssertSqlSafe(sql)).persistent(false);
     for (window, workflow, count) in rows {
         query = query.bind(to_i64(*window)).bind(*workflow);
-        for runs in count.took {
+        for runs in by_column(count.took) {
             query = query.bind(to_i64(runs));
         }
     }
@@ -186,6 +190,20 @@ async fn add_left_out(
             .bind(to_i64(window + KEPT_MS));
     }
     query.execute(conn).await.map(|_| ())
+}
+
+/// What each column gets: a wider column also has the runs of the ones inside it.
+fn by_column(took: [u64; BUCKETS]) -> [u64; BUCKETS] {
+    let mut columns = took;
+    let mut inside = 0;
+    for (bound, runs) in DURATION_BOUNDS_MS.iter().zip(&mut columns) {
+        if INSIDE.contains(bound) {
+            inside += *runs;
+        } else {
+            *runs += std::mem::take(&mut inside);
+        }
+    }
+    columns
 }
 
 /// The columns of `blok_run_durations`: `ms_2_5` for the bound 2.5, `ms_over` above them all.

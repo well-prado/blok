@@ -1363,11 +1363,13 @@ pub struct TraceSpan {
 }
 
 /// Upper bounds of the duration buckets, in milliseconds: fine below 100 ms for p99 of fast
-/// steps, wide enough above for a PSP call that hangs for 30 s. `/metrics` and the table
-/// `blok_run_durations` use the same ones.
-pub const DURATION_BOUNDS_MS: [f64; 14] = [
-    1.0, 2.5, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1_000.0, 2_500.0, 5_000.0, 10_000.0,
-    30_000.0,
+/// steps, wide enough above for a PSP call that hangs for 30 s. From 250 ms to 5 s, where a limit
+/// on the p95 usually sits, no bound is more than half above the one before it: a percentile is
+/// spread evenly inside its bucket, and a wide one put it far too high (BLOK-526). `/metrics` and
+/// the table `blok_run_durations` use the same ones.
+pub const DURATION_BOUNDS_MS: [f64; 19] = [
+    1.0, 2.5, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 350.0, 500.0, 750.0, 1_000.0, 1_500.0, 2_000.0,
+    2_500.0, 3_500.0, 5_000.0, 10_000.0, 30_000.0,
 ];
 
 /// The bucket `ms` falls in: the first whose bound it does not pass, or the one after them all.

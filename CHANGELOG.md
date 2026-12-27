@@ -25,6 +25,10 @@ The new Studio, which opens with one command and writes, tries and tests workflo
 - Studio is at `/__blok/studio`; `/__blok` still leads there, and its files moved from `/__blok/assets` to `/__blok/studio/assets`. Only a proxy
   rule that names the old path needs a change.
 - A script that changes a connection through the Studio API of `blokctl dev` now sends the Studio's key (`x-blok-studio-key`). `serve` is as it was.
+### Upgrade
+
+- `blokctl check` now fails on migrations `dev` and `serve` stop on (two with one number, a name without one, a file with no SQL), and on a node that imports
+  from `bun` in an app that runs JavaScript on Node.js. Each says what to change.
 
 ### Added
 
@@ -74,6 +78,8 @@ The new Studio, which opens with one command and writes, tries and tests workflo
 - **Studio's API has the queues, streams and schedules of the app (BLOK-439).** `GET /__blok/api/v1/streams` with each group's lag and failure,
   its records, and `POST .../groups/<group>/move`, which says how many records run again before it moves anything; `/schedules` with the next times
   of each cron, one that is late and the last run; `/dead-letters` of every queue. `blokctl stream reset` says those numbers too.
+- **The licenses of Studio's libraries (BLOK-524).** Building Studio writes `licenses.txt`, each library in its screens with its license and notice, and a
+  release has it as `studio-licenses.txt`. A library under a license we do not accept stops both.
 - **How good is an AI step, and did the change help? (BLOK-425)** `blokctl eval <workflow>` asks a workflow the cases of its `<name>.eval.json` (or a CSV),
   scores each answer (the same value, a close text, the right fields, the tools called, or a node or judge of yours), and shows the average, the
   cost and what changed since the last round, which it keeps in `evals/`. It says what a round should cost before it spends, sends nothing
@@ -148,6 +154,14 @@ The new Studio, which opens with one command and writes, tries and tests workflo
   app. `account_not_connected`, `account_needs_reconnect`, `account_refused` and `account_unavailable` now answer 503 with a sentence for the
   caller, or the status the trigger's `errors` gives them. The account's name and the command that connects it stay in the log. A step's
   `catch` may name these codes.
+- **A p95 between 250 ms and 5 s is no longer up to 50% too high (BLOK-526).** Runs were counted in ranges as wide as 1 to 2.5 s, and a percentile is spread
+  evenly inside its range: a p95 of 1.5 s read as 2.35 s. `/metrics` has five more bounds (350 and 750 ms, 1.5, 2 and 3.5 s), and so has the table
+  `blok_run_durations` (host migration 39, five columns that are parts of the ones there, so a query you have goes on working).
+- **A catalog node in TypeScript runs on Node.js (BLOK-529).** Its `import "../lib/client"`, with no extension, failed there with `ERR_MODULE_NOT_FOUND`
+  at the first call. The Node.js worker now finds the file as Bun does, and `blokctl node add` turns `runtime.bun` on for a node that imports from `bun`.
+- **`blokctl check` reports two migrations with one number (BLOK-538),** and what else in `migrations/` stops `dev` and `serve`.
+- **`blokctl dev` keeps the trace of every run while another process writes the same SQLite file (BLOK-533).** Runs lost their number and tags with "trace flush
+  failed: ... database is locked". The write now waits its turn, and is tried again when the wait is over.
 
 ## [3.0.0-beta.42] — 2026-12-26
 

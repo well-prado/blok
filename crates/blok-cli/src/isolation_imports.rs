@@ -212,6 +212,28 @@ fn js_imports(text: &Text) -> Vec<Import> {
         .collect()
 }
 
+/// The packages a JavaScript file imports with a statement, so whenever it loads. An `import(..)`
+/// or `require(..)` call may sit behind a test of the runtime and is not one.
+pub(crate) fn js_loads(src: &str) -> Vec<String> {
+    let text = Text {
+        kept: strip_comments(src, Comments::C, true),
+        masked: strip_comments(src, Comments::C, false),
+    };
+    let called = |all: &str| {
+        all.trim_end_matches(['"', '\'', '`'])
+            .trim_end()
+            .ends_with('(')
+    };
+    JS_SPEC
+        .captures_iter(&text.masked)
+        .filter_map(|cap| {
+            let (all, spec) = (cap.get(0)?, cap.get(1)?);
+            let before = text.masked.get(all.start()..spec.start())?;
+            (!called(before)).then(|| text.spec(&spec).to_owned())
+        })
+        .collect()
+}
+
 fn classify_js(spec: &str) -> ImportKind {
     if spec.starts_with("./") || spec.starts_with("../") || spec == "." || spec == ".." {
         return ImportKind::Relative(spec.to_owned());
@@ -417,6 +439,14 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn js_loads_leaves_out_what_a_call_imports() {
+        let src = "import { a } from \"bun\";\nimport 'bun:ffi';\n\
+                   const db = Bun ? await import(\"bun:sqlite\") : require( 'x' );\n\
+                   // import \"nope\";\nexport * from `y`;";
+        assert_eq!(js_loads(src), ["bun", "bun:ffi", "y"]);
     }
 
     #[test]
