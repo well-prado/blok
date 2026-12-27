@@ -1,0 +1,75 @@
+{
+  "id": "agents/settle@1",
+  "description": "Closes one turn: the tools it asked for were run and another turn follows, or this is the answer. Used by the workflows of @blok/agent ({{ADAPTER}} adapter).",
+  "input": {
+    "type": "object",
+    "properties": {
+      "answer": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 100
+      },
+      "turn": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "calls": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "text": {
+        "type": "string"
+      },
+      "judged": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "maxItems": 10,
+        "description": "What each guard's run answered."
+      }
+    },
+    "required": [
+      "answer",
+      "turn",
+      "calls",
+      "text",
+      "judged"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "done": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "done"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [],
+  "effects": [
+    "db"
+  ],
+  "uses": {
+    "modules": [
+      "agents/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "db/write@1"
+    ],
+    "why": "Applies what the guards said to the answer and to what the model will remember, with the end of the answer in one transaction."
+  },
+  "properties": [
+    {
+      "name": "an answer without tools ends it",
+      "when": "input.calls == 0",
+      "holds": "output.done"
+    }
+  ]
+}

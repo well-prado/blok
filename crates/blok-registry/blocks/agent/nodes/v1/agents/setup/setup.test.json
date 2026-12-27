@@ -1,0 +1,149 @@
+{
+  "node": "agents/setup@1",
+  "now": "2026-03-01T12:00:00Z",
+  "cases": [
+    {
+      "name": "a question with no tools",
+      "input": {
+        "agent": "support",
+        "text": "Where is my order?"
+      },
+      "expect": {
+        "output": {
+          "tools": [],
+          "needed": [],
+          "sources": [],
+          "guards": []
+        }
+      }
+    },
+    {
+      "name": "tools, a list of tools and guards",
+      "input": {
+        "agent": "support",
+        "text": "Where is my order?",
+        "owner": "rui",
+        "tools": [
+          {
+            "workflow": "workflows/orders/find@1"
+          },
+          {
+            "workflow": "workflows/orders/refund@1",
+            "use": "ask"
+          },
+          {
+            "workflow": "workflows/a/b@1",
+            "use": "never"
+          },
+          {
+            "from": "workflows/mcp/list@1",
+            "call": "workflows/mcp/call@1"
+          }
+        ],
+        "approval": {
+          "approvers": [
+            {
+              "id": "ana",
+              "email": "ana@example.com"
+            }
+          ]
+        },
+        "guards": {
+          "input": [
+            "workflows/orders/guard@1"
+          ]
+        }
+      },
+      "expect": {
+        "output": {
+          "tools": [
+            "workflows/orders/find@1",
+            "workflows/orders/refund@1"
+          ],
+          "needed": [
+            "workflows/mcp/call@1",
+            "workflows/approvals/ask@1",
+            "workflows/orders/guard@1"
+          ],
+          "sources": [
+            {
+              "workflow": "workflows/mcp/list@1",
+              "input": {}
+            }
+          ],
+          "guards": [
+            {
+              "workflow": "workflows/orders/guard@1",
+              "input": {
+                "stage": "input",
+                "text": "Where is my order?",
+                "tool": null,
+                "agent": "support",
+                "conversation": null,
+                "owner": "rui"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "a tool to ask about needs somebody to ask",
+      "input": {
+        "agent": "support",
+        "text": "Where is my order?",
+        "tools": [
+          {
+            "workflow": "workflows/orders/refund@1",
+            "use": "ask"
+          }
+        ]
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    },
+    {
+      "name": "a tool is a workflow or a list, not both",
+      "input": {
+        "agent": "support",
+        "text": "Where is my order?",
+        "tools": [
+          {
+            "workflow": "workflows/orders/find@1",
+            "from": "workflows/mcp/list@1",
+            "call": "workflows/mcp/call@1"
+          }
+        ]
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    },
+    {
+      "name": "a list of tools says who runs them",
+      "input": {
+        "agent": "support",
+        "text": "Where is my order?",
+        "tools": [
+          {
+            "from": "workflows/mcp/list@1"
+          }
+        ]
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    },
+    {
+      "name": "nothing was said",
+      "input": {
+        "agent": "support",
+        "text": "  "
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    }
+  ]
+}

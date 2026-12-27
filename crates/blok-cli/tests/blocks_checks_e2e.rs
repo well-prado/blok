@@ -102,6 +102,31 @@ async fn the_other_blocks_pass_their_own_checks() {
     test_everywhere(&dir).await;
 }
 
+/// The agent's model is a catalog node: a scripted one stands in for it.
+#[tokio::test]
+async fn the_agent_passes_its_own_checks() {
+    let root = fresh_root("agent");
+    cli(&root, &["init", "app", "--runtimes", "runtime.nodejs"]).await;
+    let dir = root.join("app");
+    let model = dir.join("nodes/v1/openai/chat");
+    std::fs::create_dir_all(&model).unwrap();
+    for (name, text) in [
+        ("chat.mjs", include_str!("agent_model/chat.mjs")),
+        (
+            "chat.contract.json",
+            include_str!("agent_model/chat.contract.json"),
+        ),
+        ("chat.test.json", include_str!("agent_model/chat.test.json")),
+    ] {
+        std::fs::write(model.join(name), text).unwrap();
+    }
+    cli(&dir, &["add", "block", "@blok/agent", "--db", "openai"]).await;
+    let said = cli(&dir, &["check"]).await;
+    assert!(!said.contains("Verify:"), "{said}");
+    cli(&dir, &["doctor", "--workflows"]).await;
+    test_everywhere(&dir).await;
+}
+
 #[tokio::test]
 async fn the_blocks_that_keep_nothing_pass_their_own_checks() {
     let dir = app_with("memory", &IN_MEMORY).await;

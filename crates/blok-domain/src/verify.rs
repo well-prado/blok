@@ -779,6 +779,7 @@ mod tests {
 
     fn run(raw: Value) -> Vec<Finding> {
         let workflow: Workflow = serde_json::from_value(raw).unwrap_or_else(|_| Workflow {
+            input: None,
             schema: None,
             name: "broken".to_owned(),
             description: None,
@@ -1004,6 +1005,7 @@ mod tests {
 
     fn unreachable_workflow() -> Workflow {
         Workflow {
+            input: None,
             schema: None,
             name: "x".to_owned(),
             description: None,
