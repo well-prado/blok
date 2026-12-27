@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::ops::{ControlFlow, Deref, DerefMut};
 use std::str::FromStr;
 
+use crate::connection::answer::Answers;
 use crate::connection::tls::MaybeUpgradeTls;
 use crate::error::Error;
 use crate::message::{
@@ -37,6 +38,9 @@ pub struct PgStream {
     pub(crate) parameter_statuses: BTreeMap<String, String>,
 
     pub(crate) server_version_num: Option<u32>,
+
+    // BLOK patch
+    answers: Option<Answers>,
 }
 
 impl PgStream {
@@ -62,6 +66,7 @@ impl PgStream {
             notifications: None,
             parameter_statuses: BTreeMap::default(),
             server_version_num: None,
+            answers: options.answer_max.map(Answers::new),
         })
     }
 
@@ -87,8 +92,17 @@ impl PgStream {
     pub(crate) async fn recv_unchecked(&mut self) -> Result<ReceivedMessage, Error> {
         // NOTE: to not break everything, this should be cancel-safe;
         // DO NOT modify `buf` unless a full message has been read
-        self.inner
+        // BLOK patch: `answers` first, and what it says of the message after.
+        let answers = &mut self.answers;
+        let message = self
+            .inner
             .try_read(|buf| {
+                if let Some(answers) = answers.as_mut() {
+                    if let Some(step) = answers.next(buf)? {
+                        return Ok(step);
+                    }
+                }
+
                 // all packets in postgres start with a 5-byte header
                 // this header contains the message type and the total length of the message
                 let Some(mut header) = buf.get(..5) else {
@@ -123,7 +137,11 @@ impl PgStream {
 
                 Ok(ControlFlow::Break(ReceivedMessage { format, contents }))
             })
-            .await
+            .await?;
+        if let Some(answers) = &mut self.answers {
+            answers.count(&message)?;
+        }
+        Ok(message)
     }
 
     // Get the next message from the server

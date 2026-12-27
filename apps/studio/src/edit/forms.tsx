@@ -262,6 +262,11 @@ function StartForm(p: FormProps) {
 	const { onTry: _, ...rest } = p;
 	const set = (name: string, value: unknown) => p.onChange(write(p.definition, "", ["trigger", kind, name], value), `start ${name}`);
 	const text = (name: string, title: string, placeholder?: string) => <Input key={name} label={title} value={String(trigger[name] ?? "")} placeholder={placeholder} onChange={(value) => set(name, value || undefined)} />;
+	const guarded = kind === "http" || kind === "mcp";
+	const rules = useQuery({ ...edits.rules(), enabled: guarded }).data ?? [];
+	const auth = record(trigger.auth);
+	/** A rule that checks somebody needs to know who it is. */
+	const follow = (name: string) => set("auth", { ...auth, mode: rules.find((rule) => rule.name === name)?.open ? (auth.mode ?? "public") : "required", access: name });
 	const answers = kind === "http" || kind === "mcp" || !kind;
 	return (
 		<Form {...rest}>
@@ -271,18 +276,19 @@ function StartForm(p: FormProps) {
 					{text("path", "Caminho", "/pedidos")}
 				</>
 			)}
-			{(kind === "http" || kind === "mcp") && (
+			{guarded && (
 				<Select
 					label="Quem pode chamar"
-					value={String(record(trigger.auth).mode ?? "public")}
+					value={String(auth.mode ?? "public")}
 					options={[
 						{ value: "public", text: "Qualquer um" },
 						{ value: "optional", text: "Qualquer um, e sei quem entrou" },
 						{ value: "required", text: "Só quem entrou" },
 					]}
-					onChange={(mode) => set("auth", { ...record(trigger.auth), mode })}
+					onChange={(mode) => set("auth", { ...auth, mode })}
 				/>
 			)}
+			{guarded && rules.length > 0 && <Select label="Regra de acesso" value={String(auth.access ?? "")} options={rules.map(({ name }) => ({ value: name, text: name }))} onChange={follow} />}
 			{kind === "cron" && text("schedule", "Quando", "0 9 * * *")}
 			{(kind === "queue" || kind === "stream") && text("name", kind === "queue" ? "Fila" : "Stream")}
 			{kind === "stream" && text("group", "Grupo")}
@@ -313,8 +319,8 @@ export function BlockForm(p: FormProps) {
 }
 
 /** How many fields a form shows, to give it room on the canvas. */
-export function rowsOf(definition: Definition, at: string, node?: Schema): number {
-	if (at.startsWith("start:")) return "http" in definition.trigger ? 5 : 3;
+export function rowsOf(definition: Definition, at: string, node?: Schema, rules = 0): number {
+	if (at.startsWith("start:")) return ("http" in definition.trigger ? 5 : 3) + (rules ? 1 : 0);
 	const entry = entryAt(definition, entryOf(at));
 	if (at.endsWith("/if")) return 3;
 	switch (kindOf(entry)) {

@@ -16,6 +16,8 @@ const NODE: &str = "studio/git@1";
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// A project's repository larger than this, zipped, is not read.
 const ZIP_MOST: u64 = 256 * 1024 * 1024;
+/// Nothing asked of GitHub but that is so large, unless somebody made it so.
+const ANSWER_MOST: usize = 16 * 1024 * 1024;
 
 pub(super) struct GitHub {
     client: reqwest::Client,
@@ -138,10 +140,17 @@ impl GitHub {
         query: &[(&str, &str)],
         body: Option<&Value>,
     ) -> Result<Said, BlokError> {
-        let answer = self.send(method, self.url(path, query)?, body).await?;
+        let mut answer = self.send(method, self.url(path, query)?, body).await?;
         self.opened(&answer)?;
         let status = answer.status();
-        let body = answer.bytes().await.map_err(|e| away(&e))?;
+        let mut body = Vec::new();
+        while let Some(chunk) = answer.chunk().await.map_err(|e| away(&e))? {
+            if body.len() + chunk.len() > ANSWER_MOST {
+                let why = "GitHub's answer is over 16 MB.".to_owned();
+                return Err(refuse("git_too_large", ErrorCategory::Validation, why));
+            }
+            body.extend_from_slice(&chunk);
+        }
         let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
         Ok(Said { status, body })
     }

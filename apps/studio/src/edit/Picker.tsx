@@ -4,7 +4,10 @@ import { idPath, v1 } from "@/api/client";
 import { queries } from "@/api/hooks";
 import type { Definition } from "@/api/types";
 import { iconOf } from "@/canvas/graph";
+import { namedHere, nodeName } from "@/blocks/names";
 import { Button, Empty, Icon, type IconName, Search, Skeleton, Tile, cx } from "@/ds";
+import { plain } from "@/find/rows";
+import { title } from "@/lib/format";
 import { family, split } from "@/lib/names";
 import { useSay } from "@/shell/Toasts";
 import { type NodeDetail, type NodeInfo, type Schema, edits } from "./api";
@@ -34,7 +37,9 @@ const FLOW: Choice[] = [
 /** The first ones, before a person writes a word. */
 const FIRST = ["db/query@1", "db/write@1", "http/request@1", "queue/enqueue@1", "render/template@1", "data/map@1"];
 
-const NAMES: Record<string, string> = { "db/query@1": "Ler do banco", "db/write@1": "Gravar no banco", "http/request@1": "Pedido HTTP", "queue/enqueue@1": "Pôr na fila", "render/template@1": "Modelo de texto", "data/map@1": "Montar dados" };
+/** Clearer here than the names of the blocks' page, where the family stands beside each. */
+const FIRST_NAMES: Record<string, string> = { "db/query@1": "Ler do banco", "db/write@1": "Gravar no banco", "http/request@1": "Pedido HTTP" };
+const nameOf = (id: string, own = id) => FIRST_NAMES[id] ?? title(nodeName({ id, title: own }));
 
 /** The fields a node cannot do without, empty: the check then says which are missing. */
 function firstInputs(input: Schema | undefined): Written {
@@ -58,7 +63,7 @@ function choiceOf(node: NodeInfo): Choice {
 	return {
 		id: node.id,
 		icon: iconOf(node.id),
-		title: NAMES[node.id] ?? node.title,
+		title: nameOf(node.id, node.title),
 		sub: node.add ? "fora do projeto" : missing ? `falta ${missing.provider}` : node.family,
 		words: "",
 		lacks: node.add ? "add" : missing?.provider,
@@ -80,19 +85,22 @@ export function Picker({ definition, own, only, onChoose, onClose }: { definitio
 		const low = asked.toLowerCase();
 		const nodes = found.data?.nodes ?? [];
 		const flow = only === "step" ? [] : FLOW.filter((one) => !low || one.words.includes(low) || one.title.toLowerCase().includes(low));
-		const named = Object.entries(NAMES).filter(([, name]) => low && name.toLowerCase().includes(low));
+		const said = plain(asked).split(/\s+/);
+		const has = (name: string) => low !== "" && said.every((word) => plain(name).includes(word));
+		const named = [...new Set([...Object.keys(FIRST_NAMES).filter((id) => has(nameOf(id))), ...namedHere(has)])];
 		const calls = (low ? (workflows ?? []) : [])
 			.filter((one) => one.id !== own && one.id.toLowerCase().includes(low))
 			.slice(0, 6)
 			.map((one): Choice => ({ id: one.id, icon: "flow", title: split(one.id).name, sub: `workflow de ${family(one.id)}`, words: "", make: (d) => stepOf(d, one.id) }));
 		const listed = nodes.map(choiceOf);
-		const extra = named.filter(([id]) => !nodes.some((node) => node.id === id)).map(([id, name]): Choice => ({ id, icon: iconOf(id), title: name, sub: family(id), words: "", make: (d) => stepOf(d, id) }));
+		const extra = named.filter((id) => !nodes.some((node) => node.id === id)).map((id): Choice => ({ id, icon: iconOf(id), title: nameOf(id), sub: family(id), words: "", make: (d) => stepOf(d, id) }));
 		if (!low) {
-			// The project's own first: they are why the project is.
-			const mine = listed.filter((one) => nodes.find((node) => node.id === one.id)?.source.kind === "project");
-			const first = FIRST.map((id): Choice => ({ id, icon: iconOf(id), title: NAMES[id] ?? id, sub: family(id), words: "", make: (d) => stepOf(d, id) }));
+			// An app has hundreds of its own: the ones any workflow starts with come before them.
+			const own = listed.filter((one) => nodes.find((node) => node.id === one.id)?.source.kind === "project");
+			const mine = [...own.filter((one) => !one.lacks), ...own.filter((one) => one.lacks)];
+			const first = FIRST.map((id): Choice => ({ id, icon: iconOf(id), title: nameOf(id), sub: family(id), words: "", make: (d) => stepOf(d, id) }));
 			const rest = listed.filter((one) => !mine.includes(one) && !FIRST.includes(one.id) && !one.add);
-			return [...mine, ...first, ...flow, ...rest];
+			return [...first, ...flow, ...mine, ...rest];
 		}
 		return [...flow, ...extra, ...listed.filter((one) => !one.add), ...calls, ...listed.filter((one) => one.add)];
 	}, [asked, found.data, workflows, own, only]);

@@ -7,6 +7,7 @@ import asyncio
 import base64
 import json
 import pathlib
+import subprocess
 import sys
 import time
 from datetime import datetime, timezone
@@ -279,6 +280,33 @@ def test_python_snake_case_and_adapter() -> None:
     assert ans == {"status": 201, "body": {"totalCents": 7700}}
 
 
+LATE_HANDLER = """
+import json, time
+import blok_pyo3
+
+def late(_input, _ctx):
+    time.sleep(0.3)
+    print("the handler ended", flush=True)
+    return "{}"
+
+empty = {"type": "object", "properties": {}, "additionalProperties": False}
+b = blok_pyo3.BlokKernelBuilder()
+b.register_python_node(json.dumps({"id": "t/late@1", "input": empty, "output": empty, "timeoutMs": 40}), late)
+b.register_workflow("workflows/late@1", json.dumps({"name": "late", "version": "1.0.0", "steps": [{"name": "late", "node": "t/late@1", "inputs": {}}]}))
+try:
+    b.build().call("workflows/late@1", "{}")
+except RuntimeError as err:
+    print(json.loads(str(err))["code"], flush=True)
+"""
+
+
+def test_exit_waits_for_a_late_handler() -> None:
+    """A handler past its timeout still runs when the program ends: the exit waits for it (it aborted the process)."""
+    ran = subprocess.run([sys.executable, "-c", LATE_HANDLER], capture_output=True, text=True, timeout=30)
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout.split("\n") == ["timeout", "the handler ended", ""], ran.stdout
+
+
 def main() -> None:
     total = 0
     for fname in ["call.json", "workflow.json", "request.json", "http.json"]:
@@ -286,6 +314,7 @@ def main() -> None:
     sched_cases, sched_runs = run_schedule_file()
     total += sched_cases
     test_python_snake_case_and_adapter()
+    test_exit_waits_for_a_late_handler()
     print(f"CONFORMANCE_PASS [Python {sys.version.split()[0]}]: {total} cases (+{sched_runs} schedule ticks + snake_case/FastAPI adapter) PASSED 100%!")
 
 
