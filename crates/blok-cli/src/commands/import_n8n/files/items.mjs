@@ -706,7 +706,7 @@ const makers = {
 /** Convert to File: every item in one file, or a file for each. */
 export const toFile = (options, how, make) =>
   items(options, (run) => {
-    const name = (s, end) => written(make(s).name) || `file.${end}`;
+    const name = (s, end) => written(make(s).name) || `File.${end}`;
     if (makers[how.kind] && !how.each) {
       const [body, type, end] = makers[how.kind](run.list);
       return [{ json: {}, binary: { [how.as]: binary(Buffer.from(body).toString("base64"), type, name(scope(run, 0), end)) }, from: run.list[0].from }];
@@ -875,12 +875,30 @@ export const file = (binary, name = "data") => {
 };
 /** A file for an item to carry. */
 export const binary = (data, mimeType, fileName) => ({
-  data, mimeType: mimeType || "application/octet-stream", ...(fileName ? { fileName, fileExtension: fileName.split(".").at(-1) } : {}),
+  data, mimeType: mimeType || "application/octet-stream", ...(fileName ? { fileName } : {}), ...(fileName?.includes(".") ? { fileExtension: fileName.split(".").at(-1) } : {}),
 });
+/** A file an item carries, as `http/request@1` sends it. */
+export const upload = (all, name) => {
+  const { data, mimeType, fileName } = file(all, name || "data");
+  return { contentBase64: data, contentType: mimeType, ...(fileName ? { filename: fileName } : {}) };
+};
+/** The item of a file `http/request@1` downloaded: the one that asked for it, with the file beside its others. */
+export const downloaded = ({ body, headers, status }, { from, sent }, name, all) => ({
+  json: all ? { headers, statusCode: status, statusMessage: STATUS_CODES[status] ?? "" } : from.json,
+  binary: { ...from.binary, [name]: binary(body.contentBase64, body.contentType, body.filename ?? lastPart(sent.url)) },
+});
+const lastPart = (url) => {
+  const last = new URL(url).pathname.split("/").at(-1);
+  try {
+    return decodeURIComponent(last);
+  } catch {
+    return last;
+  }
+};
 export const list = names;
 export { get, isEmpty, parsed as json, put, typed };
 
-/** The body of a form, as one of the two kinds a browser sends. */
+/** The body of a form without files. */
 export const form = {
   urlencoded: (fields) => {
     const pairs = (v, under) => (v !== null && typeof v === "object"
@@ -888,7 +906,6 @@ export const form = {
       : [`${encodeURIComponent(under)}=${encodeURIComponent(written(v))}`]);
     return Object.entries(fields).flatMap(([k, v]) => pairs(v, k)).join("&");
   },
-  multipart: (fields, mark) => `${Object.entries(fields).map(([k, v]) => `--${mark}\r\nContent-Disposition: form-data; name="${k}"\r\n\r\n${written(v)}\r\n`).join("")}--${mark}--\r\n`,
 };
 
 // ---------------------------------------------------------------- answers
