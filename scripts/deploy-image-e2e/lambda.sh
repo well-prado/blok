@@ -31,6 +31,23 @@ cd app
 "$BLOKCTL" new workflow count --method POST --path /count --node "e2e/count@1" >/dev/null
 "$BLOKCTL" deploy init --target aws-lambda
 
+# Amazon's public registry answers a machine without an account with HTTP 429 when many ask from the
+# same address (BLOK-665): the adapter's image is kept in CACHE, and asked for again after a wait.
+CACHE="${BLOK_IMAGE_CACHE:-$HOME/.cache/blok/images}"
+ADAPTER=$(sed -n 's/^COPY --from=\(public.ecr.aws[^ ]*\) .*/\1/p' Dockerfile.lambda)
+[ -n "$ADAPTER" ] || fail "Dockerfile.lambda takes no adapter from public.ecr.aws"
+KEPT="$CACHE/$(tr '/:' '__' <<<"$ADAPTER").tar"
+if [ -s "$KEPT" ]; then
+  docker load -q -i "$KEPT" >/dev/null
+else
+  for wait in 15 30 60 90 120 0; do
+    if docker pull -q "$ADAPTER" >/dev/null; then break; fi
+    [ "$wait" -gt 0 ] || fail "public.ecr.aws did not give $ADAPTER"
+    sleep "$wait"
+  done
+  mkdir -p "$CACHE" && docker save -o "$KEPT.part" "$ADAPTER" && mv "$KEPT.part" "$KEPT"
+fi
+
 mkdir "$WORK/base" && cp "$BLOKCTL" "$WORK/base/blokctl"
 printf 'FROM scratch\nCOPY blokctl /usr/local/bin/blokctl\n' >"$WORK/base/Dockerfile"
 docker build -q -t "$TAG-blokctl" "$WORK/base" >/dev/null
