@@ -937,7 +937,7 @@ fn from_file(node: &Node) -> Option<Translated> {
         keeps => keeps,
     };
     for code in made.codes_mut() {
-        code.option("keeps", &literal(keeps));
+        code.option("keeps", literal(keeps));
     }
     Some(Ok(made))
 }
