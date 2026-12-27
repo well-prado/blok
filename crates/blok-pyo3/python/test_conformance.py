@@ -7,6 +7,7 @@ import asyncio
 import base64
 import json
 import pathlib
+import subprocess
 import sys
 import time
 from datetime import datetime, timezone
@@ -279,7 +280,34 @@ def test_python_snake_case_and_adapter() -> None:
     assert ans == {"status": 201, "body": {"totalCents": 7700}}
 
 
+LATE_NODE = """
+import json, time, blok_pyo3
+b = blok_pyo3.BlokKernelBuilder()
+empty = {"type": "object", "additionalProperties": False}
+b.register_python_node(
+    json.dumps({"id": "py/late@1", "timeoutMs": 20, "input": empty, "output": empty}),
+    lambda _input, _ctx: (time.sleep(0.001 * MS), "{}")[1],
+)
+try:
+    b.build().call("py/late@1", "{}", "{}")
+except RuntimeError as exc:
+    assert json.loads(str(exc))["code"] == "timeout", exc
+"""
+
+
+def test_a_process_ends_well_while_a_late_node_runs() -> None:
+    """A node past its `timeoutMs` comes back to Python while the process closes (BLOK-601)."""
+    late = [
+        subprocess.Popen([sys.executable, "-c", LATE_NODE.replace("MS", str(ms))], stderr=subprocess.PIPE)
+        for ms in range(22, 54, 2)
+    ]
+    for process in late:
+        _, said = process.communicate(timeout=60)
+        assert process.returncode == 0, said.decode()
+
+
 def main() -> None:
+    test_a_process_ends_well_while_a_late_node_runs()
     total = 0
     for fname in ["call.json", "workflow.json", "request.json", "http.json"]:
         total += run_case_file(fname)

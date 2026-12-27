@@ -37,6 +37,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   ones with a run to draw, and a node's page none.
 - In Studio, what the check finds is said in Portuguese under its block, with the whole message one press away (BLOK-592), and the list of data no
   longer covers the field it fills, nor spells out `[REDACTED]` letter by letter (BLOK-594).
+- A Python process that uses the kernel no longer aborts at its exit when a node past its `timeoutMs` still runs: the exit waits for it, up to 10
+  seconds (BLOK-601).
 - The commands that read a catalog delete the clone they made in the temporary folder, 70 MB each (BLOK-595).
 
 ## [3.0.0-beta.43] — 2026-12-27
