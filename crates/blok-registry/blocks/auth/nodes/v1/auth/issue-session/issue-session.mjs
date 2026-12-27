@@ -4,8 +4,10 @@
 // auth/verify-credentials@1. It never decides whether the caller may sign in; the step before it
 // does. A user it makes has no password (password_hash "!", which no password verifies). A user
 // with a confirmed TOTP still gives `totpCode`: the second factor holds on every sign-in path.
+// An `email` is one the workflow verified: the first time, for a user who signed up with a password,
+// what was opened before (password, sessions, API keys, passkeys) ends (claimEmail).
 import {
-  NO_PASSWORD, createUser, fail, normalizeEmail, nowSeconds, requireSecondFactor, scopeOf, signIn, userByEmail, userById,
+  NO_PASSWORD, claimEmail, createUser, fail, normalizeEmail, nowSeconds, requireSecondFactor, scopeOf, signIn, userByEmail, userById,
 } from "../lib/lib.mjs";
 
 async function findOrCreate(input, ctx) {
@@ -27,5 +29,6 @@ export default async function execute(input, ctx) {
   const user = await findOrCreate(input, ctx);
   const now = nowSeconds(ctx);
   await requireSecondFactor(ctx, user.id, input.totpCode, now);
+  if (input.email != null) await claimEmail(ctx, user, now);
   return signIn(ctx, user, now);
 }

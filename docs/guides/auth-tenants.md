@@ -203,7 +203,7 @@ Then pass `"tenantId": "${access.rows.0.tenantId}"` and the plain e-mail in your
   subdomains (`shop-a.example.com`, `shop-b.example.com`), not on each shop's own domain.
 - **An OpenID Connect sign-in ends on the site it started on.** The `oidc` connection has one `redirectUri`, so
   give each tenant a named provider of its own (`shopa.issuer`, `shopa.clientId`, `shopa.redirectUri`, ...) and
-  link to `/auth/oidc/start?provider=shopa`. A sign-in that comes back to another tenant's site is refused.
+  link to `/auth/oidc/start?provider=shopa`. A sign-in that comes back to another tenant's site, or to another browser, is refused.
 - **Never take `tenantId` from the body or the query.** Anyone can write another shop's name there.
 
 ## Reference

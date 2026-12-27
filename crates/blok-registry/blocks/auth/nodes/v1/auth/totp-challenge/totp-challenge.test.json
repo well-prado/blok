@@ -103,7 +103,8 @@
           "confirmedNow": false
         }
       }
-    }
+    },
+    {"name": "an account claimed minutes ago turns no second factor on", "setup": [{"sql": "INSERT INTO blok_auth_totp (user_id, secret, created_at) VALUES ('usr_eva', 'JBSWY3DPEHPK3PXP', 1)"}, {"sql": "INSERT INTO blok_auth_unproven_emails (user_id, created_at, claimed_at) VALUES ('usr_eva', 1, 1767225599)"}], "input": {"userId": "usr_eva", "code": "260025"}, "expect": {"error": "invalid_totp", "sql": [{"sql": "SELECT confirmed_at FROM blok_auth_totp WHERE user_id = 'usr_eva'", "rows": [{"confirmed_at": null}]}]}}
   ],
   "now": "2026-01-01T00:00:00Z",
   "generate": {

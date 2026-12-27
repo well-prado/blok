@@ -547,9 +547,20 @@ async fn fake_provider() -> (String, Shared, tokio::task::JoinHandle<()>) {
 }
 
 async fn get_route(app: &axum::Router, uri: &str) -> (u16, Option<String>, Value) {
+    get_route_as(app, uri, "").await
+}
+
+/// The provider's answer, in the browser that started the sign-in.
+async fn oidc_callback(app: &axum::Router, state: &str) -> (u16, Option<String>, Value) {
+    let uri = format!("/auth/oidc/callback?code=code-1&state={state}");
+    get_route_as(app, &uri, &format!("blok_oidc_state={state}")).await
+}
+
+async fn get_route_as(app: &axum::Router, uri: &str, cookie: &str) -> (u16, Option<String>, Value) {
     use tower::ServiceExt as _;
     let request = axum::http::Request::builder()
         .uri(uri)
+        .header("cookie", cookie)
         .body(axum::body::Body::empty())
         .unwrap();
     let res = app.clone().oneshot(request).await.unwrap();
@@ -613,8 +624,7 @@ async fn auth_signs_in_with_an_openid_provider() {
         p.challenge = query_param(&url, "code_challenge");
         p.nonce = "another-sign-in".to_owned();
     }
-    let callback = format!("/auth/oidc/callback?code=code-1&state={state}");
-    let (status, _, refused) = get_route(&app, &callback).await;
+    let (status, _, refused) = oidc_callback(&app, &state).await;
     assert_eq!(status, 401, "a token minted with another nonce: {refused}");
 
     let (_, location, _) = get_route(&app, "/auth/oidc/start?returnTo=/app").await;
@@ -625,8 +635,14 @@ async fn auth_signs_in_with_an_openid_provider() {
         p.challenge = query_param(&url, "code_challenge");
         p.nonce = query_param(&url, "nonce");
     }
+    // The link of somebody else's sign-in, opened in a browser that started none, or another one.
     let callback = format!("/auth/oidc/callback?code=code-1&state={state}");
-    let (status, _, session) = get_route(&app, &callback).await;
+    for cookie in ["", "blok_oidc_state=another"] {
+        let (status, _, refused) = get_route_as(&app, &callback, cookie).await;
+        assert_eq!(status, 400, "{cookie}: {refused}");
+    }
+    assert_eq!(provider.lock().unwrap().tokens, 1, "no trade for them");
+    let (status, _, session) = oidc_callback(&app, &state).await;
     assert_eq!(status, 200, "{session}");
     assert_eq!(session["created"], true, "{session}");
     assert_eq!(session["returnTo"], "/app");
@@ -634,7 +650,7 @@ async fn auth_signs_in_with_an_openid_provider() {
     assert_eq!(session["token"], format!("dev:{user}"));
     assert_eq!(provider.lock().unwrap().tokens, 2);
 
-    let (status, _, again) = get_route(&app, &callback).await;
+    let (status, _, again) = oidc_callback(&app, &state).await;
     assert_eq!(status, 400, "the state is spent: {again}");
     assert_eq!(provider.lock().unwrap().tokens, 2, "no second trade");
 }
@@ -915,8 +931,7 @@ async fn oidc_sign_in(app: &axum::Router, provider: &Shared, start: &str) -> (St
         p.nonce = query_param(&url, "nonce");
     }
     let state = query_param(&url, "state");
-    let callback = format!("/auth/oidc/callback?code=code-1&state={state}");
-    let (status, _, answer) = get_route(app, &callback).await;
+    let (status, _, answer) = oidc_callback(app, &state).await;
     (url, status, answer)
 }
 
