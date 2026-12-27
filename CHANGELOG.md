@@ -11,6 +11,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- `blokctl cloud domains` and its help no longer say that a domain of your own needs the Always-on plan: any plan takes one, and a visit to it
+  wakes an app that sleeps (CLOUD-586).
+
 ## [3.0.0-beta.43] — 2026-12-27
 
 The new Studio, which opens with one command and writes, tries and tests workflows, AI agents as a step, `blokctl eval` for AI answers, and more of n8n brought over.

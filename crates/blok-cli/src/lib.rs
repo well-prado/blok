@@ -1036,9 +1036,10 @@ pub enum CloudAction {
         argv: Vec<String>,
     },
     /// The project's own domains, like `vercel domains`: `add` prints the DNS records to create
-    /// (CNAME, or A for an apex such as example.com, and a TXT), the panel checks them every few
-    /// minutes and issues the HTTPS certificate by itself. An apex needs Always-on; a subdomain works
-    /// on Hibernate too where the panel's edge serves customer domains. Needs `blokctl cloud login`.
+    /// (a CNAME and a TXT), the panel checks them every few minutes and issues the HTTPS certificate
+    /// by itself. Any plan takes one, and a visit to it wakes an app that sleeps; for an apex
+    /// (example.com) add its `www` name and redirect the apex to it at the DNS provider. Needs
+    /// `blokctl cloud login`.
     Domains {
         #[command(subcommand)]
         action: Option<DomainsAction>,

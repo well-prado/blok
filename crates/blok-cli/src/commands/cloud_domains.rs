@@ -1,11 +1,10 @@
 //! `blokctl cloud domains`: a project's own domains on BLOK Cloud, like `vercel domains`.
 //!
 //! The panel does the work (`/v1/projects/:id/domains`): `add` answers the DNS records to create
-//! (a CNAME to the app, or an A record to the environment's IP for an apex such as
-//! `example.com`, and a TXT `asuid.<host>` that proves the domain is yours), the panel then checks
-//! them by itself every few minutes, issues a free managed certificate and binds it. `verify`
-//! checks at once (`--wait` follows it until the domain is live). Custom domains need the
-//! Always-on plan and a public service.
+//! (a CNAME to the app and a TXT that proves the domain is yours; an older panel may answer an A
+//! record for an apex such as `example.com`), the panel then checks them by itself every few
+//! minutes, issues a free certificate and serves it. `verify` checks at once (`--wait` follows it
+//! until the domain is live). The plan does not matter; the service has to be public.
 
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
@@ -25,14 +24,9 @@ pub async fn cmd_domains_list(app: &str) -> Result<String, BlokError> {
     let list = domains(&mut api, &id).await?;
     let items = list["domains"].as_array().cloned().unwrap_or_default();
     if items.is_empty() {
-        let mut out = format!("{app} has no custom domains.\n");
-        if list["plan"].as_str() != Some("always_on") {
-            out.push_str(
-                "An apex (example.com) needs the Always-on plan (`blokctl cloud deploy --tier always-on`); a subdomain (app.example.com) works on Hibernate too where the panel's edge serves customer domains.\n",
-            );
-        }
-        out.push_str("Add one: blokctl cloud domains add <host>\n");
-        return Ok(out);
+        return Ok(format!(
+            "{app} has no custom domains.\nAdd one, on any plan: blokctl cloud domains add www.example.com\n"
+        ));
     }
     let mut out = String::new();
     for d in &items {
