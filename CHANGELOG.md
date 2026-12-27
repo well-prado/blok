@@ -54,6 +54,9 @@ A node works the same in all 13 languages, a failed run says why, much more of n
   next page, until an empty answer, an expression or a status, with its limit and its pause.
 - **More of n8n comes over (BLOK-684)**: a workflow written inside the step or the tool that calls it, a signature whose secret comes with the item, the hash of
   a file, and code that names a step by a value it works out.
+- **About 140 more operations of services, SQL Server and older ways of writing an expression come over from n8n (BLOK-685)**: Salesforce, Pipedrive, Zendesk, Stripe,
+  SendGrid, Brevo, NocoDB, Asana, Linear, GitLab, Mattermost, Dropbox, Box, Elasticsearch, FTP servers that speak SFTP and others; `$item(0).$node["Step"]` and
+  `$jmespath`; a batch with every item; and a schedule whose hour is written as an expression.
 
 ### Changed
 

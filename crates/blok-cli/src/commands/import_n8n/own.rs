@@ -494,11 +494,16 @@ fn clash(node: &Node, how: &mut Vec<(&'static str, String)>) {
 
 // ------------------------------------------------------------------ lists
 
+/// How an expression counts the items that arrive.
+const EVERYTHING: &[&str] = &["$input.all().length", "$items().length", "items.length"];
+
 fn batches(node: &Node) -> Made {
     let mut js = Js::default();
     let size = match node.param("batchSize") {
         Value::Null if node.version < 3.0 => "10".to_owned(),
         Value::Null => "1".to_owned(),
+        // `{{ $input.all().length }}` and the like: one batch with everything.
+        Value::String(s) if EVERYTHING.iter().any(|all| s.contains(all)) => "Infinity".to_owned(),
         Value::String(s) if s.starts_with('=') => js.value(node.param("batchSize")),
         other => number(other).unwrap_or(1).max(1).to_string(),
     };

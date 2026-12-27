@@ -56,6 +56,7 @@ const PAGES_FILE: &str = include_str!("files/pages.mjs");
 const LISTS_FILE: &str = include_str!("files/lists.mjs");
 const PYTHON_FILE: &str = include_str!("files/python.py");
 const DATES_FILE: &str = include_str!("files/dates.mjs");
+const JMESPATH_FILE: &str = include_str!("files/jmespath.mjs");
 
 fn fail(code: &str, message: String) -> BlokError {
     BlokError::new(code, message, "cli.import", ErrorCategory::Configuration)
@@ -577,10 +578,7 @@ fn line(one: &Translated, at: usize) -> Line {
                 became = format!("{became}: {}", made.became);
             }
             (status, notes) = state(&made.missing, &made.review);
-        } else if !owners
-            .iter()
-            .any(|o| one.out.placed.contains(o) || !one.wf.owners(*o).is_empty())
-        {
+        } else if one.holders(at).is_empty() {
             status = Status::NotUsed;
         } else if !one.holders(at).iter().all(carried) {
             status = Status::Missing;
@@ -772,7 +770,8 @@ impl Translated {
         all
     }
 
-    /// The steps a part hangs from, through other parts.
+    /// The steps in use that a part hangs from, through other parts. A chat trigger with a memory
+    /// is none of them: n8n reads it to draw the conversation again, which is the page's work.
     fn holders(&self, part: usize) -> Vec<usize> {
         let mut seen = BTreeSet::new();
         let mut open = self.wf.owners(part);
@@ -782,7 +781,7 @@ impl Translated {
                 continue;
             }
             let above = self.wf.owners(at);
-            if self.out.placed.contains(&at) || above.is_empty() {
+            if self.out.placed.contains(&at) {
                 out.push(at);
             } else {
                 open.extend(above);
@@ -1044,19 +1043,39 @@ impl<'a> Files<'a> {
         if uses(|code| code.python.is_some()) {
             self.python(done)?;
         }
-        if uses(|code| code.js.uses_dates) {
-            self.module(
-                "dates",
-                "dates.mjs",
-                DATES_FILE,
-                &json!({
-                    "id": "n8n/dates@1",
-                    "description": "Dates on Luxon, for the steps brought from n8n that read one.",
-                    "uses": { "modules": ["n8n/lib@1"], "packages": { "luxon": "^3.7.2" } }
-                }),
+        if uses(|code| code.js.searches()) {
+            self.on_npm(
+                "jmespath",
+                JMESPATH_FILE,
+                "JMESPath queries, for the steps brought from n8n that search with one.",
+                &json!({ "jmespath": "^0.16.0" }),
             )?;
-            add_packages(self.dir, &json!({ "dependencies": { "luxon": "^3.7.2" } }))?;
         }
+        if uses(|code| code.js.uses_dates) {
+            self.on_npm(
+                "dates",
+                DATES_FILE,
+                "Dates on Luxon, for the steps brought from n8n that read one.",
+                &json!({ "luxon": "^3.7.2" }),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// A shared file that stands on a package of npm.
+    fn on_npm(&self, name: &str, body: &str, about: &str, on: &Value) -> Result<(), BlokError> {
+        let file = format!("{name}.mjs");
+        self.module(
+            name,
+            &file,
+            body,
+            &json!({
+                "id": format!("n8n/{name}@1"),
+                "description": about,
+                "uses": { "modules": ["n8n/lib@1"], "packages": on }
+            }),
+        )?;
+        add_packages(self.dir, &json!({ "dependencies": on }))?;
         Ok(())
     }
 

@@ -492,7 +492,9 @@ fn step(every: u64) -> String {
 fn interval(rule: &Value, review: &mut Vec<String>) -> Option<String> {
     let n = |name: &str, or: u64| match &rule[name] {
         Value::Null => Some(or),
-        given => given.as_u64().or_else(|| given.as_str()?.parse().ok()),
+        given => given
+            .as_u64()
+            .or_else(|| constant(given.as_str()?)?.parse().ok()),
     };
     let (minute, hour) = (n("triggerAtMinute", 0)?, n("triggerAtHour", 0)?);
     let uneven = |every: u64, of: u64| every > 1 && !of.is_multiple_of(every);
@@ -549,8 +551,19 @@ fn interval(rule: &Value, review: &mut Vec<String>) -> Option<String> {
     })
 }
 
-fn cron_text(text: &str) -> Option<String> {
+/// `={{ 12 }}` says no more than `12`: the text of an expression that reads nothing.
+fn constant(text: &str) -> Option<&str> {
     let text = text.trim_start_matches('=').trim();
+    let Some(inside) = text.strip_prefix("{{") else {
+        return Some(text);
+    };
+    let inside = inside.strip_suffix("}}")?.trim();
+    let bare = inside.trim_matches(['"', '\'', '`']);
+    Some(bare).filter(|text| !text.contains(['$', '(', '"', '\'', '`']))
+}
+
+fn cron_text(text: &str) -> Option<String> {
+    let text = constant(text)?;
     let fields = text.split_whitespace().count();
     (text.starts_with('@') || fields == 5 || fields == 6).then(|| text.to_owned())
 }
@@ -734,6 +747,16 @@ mod tests {
             of(json!({ "field": "cronExpression", "expression": "=0 7 * * 1-5" })),
             "0 7 * * 1-5"
         );
+        assert_eq!(
+            of(json!({ "triggerAtHour": "={{ 7 }}", "triggerAtMinute": "=15" })),
+            "15 7 * * *"
+        );
+        assert_eq!(
+            of(json!({ "field": "cronExpression", "expression": "={{ '0 6 * * *' }}" })),
+            "0 6 * * *"
+        );
+        let read = json!({ "field": "cronExpression", "expression": "={{ $json.when }}" });
+        assert_eq!(of(read), "");
         assert_eq!(notes, Vec::<String>::new());
         assert_eq!(
             interval(

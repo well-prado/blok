@@ -16,6 +16,9 @@ const SCOPE: &[&str] = &[
     "$",
     "$node",
     "$items",
+    "$item",
+    "$jmespath",
+    "$jmesPath",
     "items",
     "item",
     "$itemIndex",
@@ -148,6 +151,11 @@ pub(super) struct Js {
 }
 
 impl Js {
+    /// Whether it searches with `$jmespath`.
+    pub(super) fn searches(&self) -> bool {
+        self.scope.contains("$jmespath") || self.scope.contains("$jmesPath")
+    }
+
     /// The JavaScript of a parameter.
     pub(super) fn value(&mut self, value: &Value) -> String {
         match value {
@@ -575,7 +583,7 @@ mod tests {
         assert!(js.steps.contains("Web") && js.env.contains("KEY") && js.uses_dates);
         assert!(js.pending.is_empty());
         assert!(
-            !self::js("={{ $jmespath($json, 'a') }}")
+            !self::js("={{ $evaluateExpression('1') }}")
                 .1
                 .pending
                 .is_empty()

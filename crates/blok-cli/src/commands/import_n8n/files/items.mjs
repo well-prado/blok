@@ -21,6 +21,8 @@ const isEmpty = (v) =>
 
 /** Set by dates.mjs, which only the steps that read a date import. */
 export const dates = { DateTime: null };
+/** What ../jmespath/jmespath.mjs gives to the steps that search with it. */
+export const searches = { search: null };
 /** The workflow's time zone, for a date whose text names none. */
 export const zones = new AsyncLocalStorage();
 const isDate = (v) => v instanceof Date || Boolean(dates.DateTime?.isDateTime(v));
@@ -121,6 +123,7 @@ export function scope(run, at) {
     },
     $: named,
     $node: byName,
+    $item: (which) => scope(run, Number(which)),
     $items: (name) => (name === undefined ? list : named(name).all()),
     items: list,
     item: list[at],
@@ -134,6 +137,8 @@ export function scope(run, at) {
       ...(whole ? { items: [{ ...list[at], from: list[at]?.from ?? {} }] } : {}),
       ...(Object.keys(steps).length ? { nodes: Object.fromEntries(Object.entries(steps).map(([name, slug]) => [slug, input.nodes?.[name] ?? null])) } : {}),
     }),
+    $jmespath: (value, query) => searches.search(value, query),
+    $jmesPath: (value, query) => searches.search(value, query),
     $itemIndex: at,
     $position: at,
     $runIndex: input.run ?? 0,
@@ -959,7 +964,8 @@ export const moment = (now, zone = "UTC") => {
 
 /** Loop Over Items: the items in batches, one run of the loop's own workflow for each. */
 export const batches = (options, size, onlyFirst) => async (input) => {
-  const all = onList.chunk(flat(input.items), Math.max(1, size));
+  const list = flat(input.items);
+  const all = onList.chunk(list, Math.max(1, Math.min(size, list.length)));
   const parts = onlyFirst ? all.slice(0, 1) : all;
   return { batches: parts.map((part, run) => ({ run, items: stamp(options.name, part) })) };
 };

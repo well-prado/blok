@@ -43,3 +43,5 @@ call. Each has a test of its own: the page's item, the call's and the answers ar
 
 `32` reads every page of three services: by a number until a page is empty, by the address of the next page, and with a field of the body until a status.
 `33` signs each order with the customer's secret and calls a workflow written inside it.
+
+`34` puts every item in one batch and reads the first item of a step before the loop; `35` searches with JMESPath, by a library of npm.

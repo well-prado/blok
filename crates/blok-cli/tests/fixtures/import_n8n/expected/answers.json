@@ -1056,5 +1056,72 @@
    }
   ],
   "calls": []
+ },
+ {
+  "workflow": "34-shoe-labels",
+  "body": {
+   "shoes": [
+    {
+     "name": "Sandal",
+     "price": 90
+    },
+    {
+     "name": "Boot",
+     "price": 250.5
+    },
+    {
+     "name": "Clog",
+     "price": 70
+    }
+   ]
+  },
+  "status": 200,
+  "answer": [
+   {
+    "label": "Sandal: R$ 90",
+    "first": "Sandal"
+   },
+   {
+    "label": "Boot: R$ 250.5",
+    "first": "Sandal"
+   },
+   {
+    "label": "Clog: R$ 70",
+    "first": "Sandal"
+   }
+  ],
+  "calls": []
+ },
+ {
+  "workflow": "35-shoe-sizes",
+  "body": {
+   "name": "Sandal",
+   "sizes": [
+    {
+     "size": 36,
+     "stock": 2
+    },
+    {
+     "size": 37,
+     "stock": 0
+    },
+    {
+     "size": 38,
+     "stock": 5
+    }
+   ]
+  },
+  "status": 200,
+  "answer": [
+   {
+    "sizes": [
+     36,
+     38
+    ],
+    "most": 38,
+    "missing": true
+   }
+  ],
+  "calls": []
  }
 ]
