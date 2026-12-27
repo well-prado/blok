@@ -16,6 +16,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **A cron that only reads no longer loses its turn when a deploy stops its worker (BLOK-603).** A platform may stop every process of a container at
   once. The tick then ended as `worker_lost`, was logged as a failure and nothing ran it again. It now runs once more, on a fresh worker. A cron
   with effects is a durable run, which was already handed to the next replica.
+- **A Python program that hosts the kernel (`blok_pyo3`) no longer aborts as it ends (BLOK-613).** A step past its `timeoutMs` still runs after its
+  call answered, and one that came back while Python closed took the process down with exit code 134. The exit now waits for it, as Python does
+  for its own threads; Ctrl-C ends the wait.
 
 ## [3.0.0-beta.43] — 2026-12-27
 
