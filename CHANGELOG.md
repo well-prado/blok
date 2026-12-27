@@ -23,6 +23,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **More of n8n comes over (BLOK-684)**: a workflow written inside the step or the tool that calls it, a signature whose secret comes with the item, the hash of
   a file, and code that names a step by a value it works out.
 
+- **About 140 more operations of services, SQL Server and older ways of writing an expression come over from n8n (BLOK-685)**: Salesforce, Pipedrive, Zendesk, Stripe,
+  SendGrid, Brevo, NocoDB, Asana, Linear, GitLab, Mattermost, Dropbox, Box, Elasticsearch, FTP servers that speak SFTP and others; `$item(0).$node["Step"]` and
+  `$jmespath`; a batch with every item; and a schedule whose hour is written as an expression.
+
 ### Fixed
 
 - **An HTTP Request of n8n with pages lost all but the first one (BLOK-683)**, and the report did not say so: import again a workflow that has one.

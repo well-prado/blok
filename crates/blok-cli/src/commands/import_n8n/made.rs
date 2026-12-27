@@ -134,6 +134,17 @@ pub(super) const SERVICES: &[&str] = &[
     "quoted",
     "ran",
     "resized",
+    "record",
+    "soql",
+    "customs",
+    "contacts",
+    "deal",
+    "integer",
+    "pairs",
+    "sender",
+    "dataUrl",
+    "spokenIn",
+    "beneath",
 ];
 
 /// The functions of files/vectors.mjs.
@@ -456,6 +467,9 @@ impl Code {
             let of = |h: &&String| all.contains(&h.as_str());
             self.js.helpers.iter().filter(of).cloned().collect()
         };
+        if self.js.searches() {
+            out.push_str("import \"../../n8n/jmespath/jmespath.mjs\";\n");
+        }
         if self.js.helpers.contains("require") {
             out.push_str("import { createRequire } from \"node:module\";\n");
         }
@@ -521,6 +535,9 @@ impl Code {
         }
         if self.js.uses_dates {
             modules.push("n8n/dates@1");
+        }
+        if self.js.searches() {
+            modules.push("n8n/jmespath@1");
         }
         match self.home() {
             Some("vectors") => modules.push("n8n/vectors@1"),

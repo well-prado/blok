@@ -118,6 +118,15 @@ impl Reader {
     }
 }
 
+/// `$node`, or the `$node` of one item: `$item(0).$node`.
+fn names_steps(object: &Expression<'_>) -> bool {
+    match object {
+        Expression::Identifier(name) => name.name == "$node",
+        Expression::StaticMemberExpression(member) => member.property.name == "$node",
+        _ => false,
+    }
+}
+
 impl<'a> Visit<'a> for Reader {
     fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
         self.script.reads.insert(it.name.to_string());
@@ -137,11 +146,11 @@ impl<'a> Visit<'a> for Reader {
     }
 
     fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
+        if names_steps(&it.object) {
+            self.script.steps.insert(it.property.name.to_string());
+        }
         if let Expression::Identifier(object) = &it.object {
             let field = it.property.name.to_string();
-            if object.name == "$node" {
-                self.script.steps.insert(field.clone());
-            }
             self.script.fields.insert((object.name.to_string(), field));
         }
         self.script.texts.insert(it.property.name.to_string());
@@ -152,10 +161,10 @@ impl<'a> Visit<'a> for Reader {
         &mut self,
         it: &oxc_ast::ast::ComputedMemberExpression<'a>,
     ) {
+        if names_steps(&it.object) {
+            self.step(Some(&it.expression));
+        }
         if let Expression::Identifier(object) = &it.object {
-            if object.name == "$node" {
-                self.step(Some(&it.expression));
-            }
             if let Expression::StringLiteral(field) = &it.expression {
                 let pair = (object.name.to_string(), field.value.to_string());
                 self.script.fields.insert(pair);
@@ -184,6 +193,14 @@ mod tests {
         assert_eq!(outside, ["$", "$json", "list"]);
         assert!(s.fields.contains(&("$json".to_owned(), "a".to_owned())));
         assert!(s.methods.iter().any(|m| m.name == "trim"));
+    }
+
+    #[test]
+    fn the_steps_of_one_item_are_found() {
+        let s = expression("$item(\"0\").$node[\"Web hook\"].json.a + $item(1).$node.Set.json.b")
+            .unwrap();
+        assert!(s.steps.contains("Web hook") && s.steps.contains("Set"));
+        assert!(!s.any_step);
     }
 
     #[test]

@@ -18,7 +18,7 @@ export const cells = (columns, item) => {
 /** `{ fieldValues: [{ fieldId, fieldValue }] }` as an object, or the item itself. */
 export const fields = (p, item) =>
   p.dataToSend === "autoMapInputData" ? without(item, list(p.inputsToIgnore))
-    : Object.fromEntries((p.fieldsUi?.fieldValues ?? []).map((f) => [f.fieldId, f.fieldValue]));
+    : Object.fromEntries((p.fieldsUi?.fieldValues ?? []).map((f) => [f.fieldId ?? f.fieldName, f.fieldValue]));
 export const without = (o, names) => Object.fromEntries(Object.entries(o).filter(([k]) => !names.includes(k)));
 
 /** Supabase's conditions as the filters its Nodes take. */
@@ -606,4 +606,71 @@ export const resized = (p, image) => {
   }
   if (way === "onlyIfSmaller" && (now.width >= width || now.height >= height)) return exact(now.width, now.height);
   return { width, height, fit: way === "minimumArea" ? "outside" : "inside", withoutEnlargement: false };
+};
+
+// Salesforce, whose fields are its own names: `firstName` is FirstName there.
+const SALESFORCE = { owner: "OwnerId", lastname: "LastName", firstname: "FirstName", acconuntId: "AccountId" };
+/** A record's fields, with those of the customer's own (`custom` when all of them are). */
+export const record = ({ customFieldsUi, ...given }, custom = false) => {
+  const named = (k) => (custom ? k : (SALESFORCE[k] ?? k[0].toUpperCase() + k.slice(1)));
+  const own = (customFieldsUi?.customFieldsValues ?? []).map((f) => [f.fieldId, f.value]);
+  return Object.fromEntries([...Object.entries(given).map(([k, v]) => [named(k), v]), ...own].filter(([, v]) => v !== undefined));
+};
+const inSoql = (v) => {
+  if (typeof v === "number" || typeof v === "boolean" || v === null) return String(v);
+  // Dates, numbers and true or false go bare.
+  if (/^(-?\d+(\.\d+)?|true|false|null|\d{4}-\d\d-\d\d(T[\d:.]+(Z|[+-]\d\d:?\d\d))?)$/.test(written(v))) return written(v);
+  return `'${written(v).replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`;
+};
+/** The query of a list of records: its fields, conditions and limit. */
+export const soql = (object, p) => {
+  const names = list(p.options?.fields);
+  for (const name of names) if (!/^[A-Za-z][\w.]*$/.test(name)) throw Object.assign(new Error(`"${name}" is not the name of a field.`), { code: "expression_failed" });
+  const signs = { equal: "=" };
+  const where = (p.options?.conditionsUi?.conditionValues ?? []).map((c) => `${c.field} ${signs[c.operation] ?? c.operation ?? "="} ${inSoql(c.value)}`);
+  const fields = names.length ? names : object === "Task" ? ["Id", "Subject", "Status"] : object === "Case" ? ["Id", "CaseNumber", "Status"] : ["Id", "Name"];
+  return `SELECT ${fields.join(", ")} FROM ${object}${where.length ? ` WHERE ${where.join(" AND ")}` : ""}${p.returnAll ? "" : ` LIMIT ${Number(p.limit ?? 50)}`}`;
+};
+
+// Pipedrive.
+/** The fields of the customer's own, by their keys. */
+export const customs = (ui) => (ui?.property?.length ? Object.fromEntries(ui.property.map((one) => [one.name, one.value])) : undefined);
+export const contacts = (given) => given && list(given).map((value, at) => ({ value, primary: at === 0 }));
+export const deal = (d) => ({
+  id: d.dealId, title: d.title, status: d.status, value: d.value, currency: d.currency, person_id: d.personId, org_id: d.orgId,
+  pipeline_id: d.pipelineId, stage_id: d.stageId, user_id: d.ownerId, add_time: d.addTime, update_time: d.updateTime, ...d.customFields,
+});
+
+/** A number that may not be there: an id of another record. */
+export const integer = (v) => (v === undefined || v === null || v === "" ? undefined : Number(v));
+/** `[{ name, value }]` as an object. */
+export const pairs = (given) => Object.fromEntries((given ?? []).map((one) => [one.name, written(one.value)]));
+/** Who an e-mail comes from, by name. */
+export const sender = (email, name) => (name ? `${name} <${written(email)}>` : written(email));
+/** A file as an address that holds it. */
+export const dataUrl = (f) => `data:${f.mimeType ?? "application/octet-stream"};base64,${f.data}`;
+
+/** What a TwiML that only speaks says, and how. */
+export const spokenIn = (twiml) => {
+  const text = written(twiml);
+  const said = [...text.matchAll(/<Say([^>]*)>([\s\S]*?)<\/Say>/g)];
+  const other = text.replace(/<\?[\s\S]*?\?>|<\/?Response>|<Say[^>]*>[\s\S]*?<\/Say>/g, "").trim();
+  if (said.length !== 1 || other) throw Object.assign(new Error("This call does more than say one text: keep its TwiML at an address and give it as twimlUrl."), { code: "expression_failed" });
+  const [, how, what] = said[0];
+  const plain = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+  const told = (name) => how.match(new RegExp(`${name}="([^"]*)"`))?.[1];
+  return { say: what.trim().replace(/&(amp|lt|gt|quot|apos);/g, (_, c) => plain[c]), voice: told("voice"), language: told("language") };
+};
+
+const column = (n) => (n < 26 ? "" : column(Math.floor(n / 26) - 1)) + String.fromCharCode(65 + (n % 26));
+/** The rows to write under a sheet's last one, in the order of its first. */
+export const beneath = ({ values = [[]], rowIndex = 0, columnIndex = 0 }, { at, row }) => {
+  const names = values[0].map(written);
+  const empty = names.every((name) => !name);
+  const rows = Array.isArray(row) ? row : [names.map((name) => row[name] ?? null)];
+  if (empty && !Array.isArray(row)) throw Object.assign(new Error("The sheet has no names in its first row."), { code: "expression_failed" });
+  const first = rowIndex + (empty ? 0 : values.length) + 1;
+  const wide = Math.max(...rows.map((r) => r.length));
+  const range = `${column(columnIndex)}${first}:${column(columnIndex + wide - 1)}${first + rows.length - 1}`;
+  return { method: "PATCH", url: `${at}/range(address='${range}')`, body: { values: rows } };
 };
