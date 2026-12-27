@@ -14,8 +14,7 @@ use blok_server::BlokServerBuilder;
 use blok_server::studio_api::apart::Apart;
 use blok_server::studio_api::fleet::Fleet;
 use blok_server::studio_api::gate::{
-    Gate, GitToken, Grant, GrantedGit, NOT_PUBLISHED, OpensProjects, Panel, PanelLine,
-    ProjectStudio, Room,
+    Gate, GitToken, Grant, NOT_PUBLISHED, OpensProjects, Panel, PanelLine, ProjectStudio, Room,
 };
 use blok_server::studio_api::observability::Backends;
 use blok_server::studio_api::run_numbers::RunNumbers;
@@ -28,7 +27,7 @@ use super::obs::backend::line_row;
 use super::studio_published::Published;
 use crate::connection_store::looked::LookedAt;
 use crate::project::ConnectionStoreKind;
-use crate::studio_git::{self, Git, GitFiles, GitShelf};
+use crate::studio_git::{self, Disk, Git, GitFiles, GitShelf};
 
 /// What this service and the panel both know.
 const SECRET: &str = "BLOK_STUDIO_TICKETS_SECRET";
@@ -58,12 +57,25 @@ fn memory() -> Option<u64> {
     told.or_else(|| kept.next())
 }
 
+/// The disk this process has, in MB, where it is not what BLOK Cloud gives it.
+const DISK: &str = "BLOK_STUDIO_DISK_MB";
+const DISK_MB: u64 = 2048;
+
+/// The disk this process has, in bytes. No container says how much that is.
+fn disk() -> u64 {
+    let told = std::env::var(DISK).ok();
+    let told = told.and_then(|mb| mb.trim().parse::<u64>().ok());
+    told.unwrap_or(DISK_MB).saturating_mul(1024 * 1024)
+}
+
 /// Opens each project with what its ticket gave.
 struct Projects {
     panel: String,
     /// The panel is on this machine: a SQLite file is then a database too.
     trying: bool,
     room: Arc<Room>,
+    /// For the copies of the repositories.
+    disk: Arc<Disk>,
 }
 
 impl Projects {
@@ -102,6 +114,7 @@ pub(super) async fn serve(
     let room = Arc::new(Room::new(memory()));
     let opener = Arc::new(Projects {
         room: Arc::clone(&room),
+        disk: Arc::new(Disk::new(Some(disk()))),
         trying: panel.is_here(),
         panel: from.clone(),
     });
@@ -183,24 +196,32 @@ fn connections(
     Some(LookedAt::new(config, given, &published.lock, sql))
 }
 
-/// Lets who may edit write the project's repository, when it has one, with the newest token in what
-/// comes back.
-fn edits(
-    server: BlokServerBuilder,
-    git: Option<&GrantedGit>,
-    kept: Arc<dyn StudioMetadataStore>,
-) -> Result<(BlokServerBuilder, Option<Arc<GitToken>>), BlokError> {
-    let Some(git) = git else {
-        return Ok((server, None));
-    };
-    let token = Arc::new(GitToken::default());
-    token.set(&git.token);
-    let git = Arc::new(Git::granted(git, Arc::clone(&token), kept)?);
-    let server = server
-        .files(Arc::new(GitFiles::new(Arc::clone(&git))))
-        .shelf(Arc::new(GitShelf(Arc::clone(&git))))
-        .publisher(git);
-    Ok((server, Some(token)))
+impl Projects {
+    /// Lets who may edit write the project's repository, when it has one, with the newest token in what
+    /// comes back.
+    fn edits(
+        &self,
+        server: BlokServerBuilder,
+        grant: &Grant,
+        kept: Arc<dyn StudioMetadataStore>,
+    ) -> Result<(BlokServerBuilder, Option<Arc<GitToken>>), BlokError> {
+        let Some(git) = &grant.git else {
+            return Ok((server, None));
+        };
+        let token = Arc::new(GitToken::default());
+        token.set(&git.token);
+        let git = Arc::new(Git::granted(
+            git,
+            Arc::clone(&token),
+            kept,
+            Arc::clone(&self.disk),
+        )?);
+        let server = server
+            .files(Arc::new(GitFiles::new(Arc::clone(&git))))
+            .shelf(Arc::new(GitShelf(Arc::clone(&git))))
+            .publisher(git);
+        Ok((server, Some(token)))
+    }
 }
 
 #[async_trait::async_trait]
@@ -262,7 +283,7 @@ impl OpensProjects for Projects {
         if let Some(connections) = connections {
             server = server.connections(Arc::new(connections));
         }
-        let (server, token) = edits(server, grant.git.as_ref(), Arc::clone(&store) as _)?;
+        let (server, token) = self.edits(server, grant, Arc::clone(&store) as _)?;
         let server = server.build_studio_behind(&self.panel, apart)?;
         Ok(ProjectStudio {
             server,

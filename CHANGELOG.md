@@ -29,6 +29,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   redirect: a `status` of 301, 302, 303, 307 or 308 with a `location` in `headers`.
 - **Studio shows which field a background run missed (BLOK-643).** A durable run at `/__blok/api/v1/runs/:id` has `message`, the error's own words;
   before, its code and workflow came first and the field was cut off the screen.
+- The copies of the repositories in a Studio of many projects (`studio serve --tickets`) no longer fill the disk: the one used longest ago goes,
+  and comes back when somebody works in its project. `BLOK_STUDIO_DISK_MB` says how much disk there is, 2048 when unset (BLOK-640).
+- A Studio that was killed no longer leaves its copies of repositories behind: the next one to start removes them (BLOK-640).
 
 ## [3.0.0-beta.44] — 2026-12-27
 
