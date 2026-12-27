@@ -1849,9 +1849,20 @@ async fn serve_replicas_share_block_rows_through_the_project_database() {
         login_src.replace(r#""allowSignup": false"#, r#""allowSignup": true"#),
     )
     .unwrap();
-    // Postgres when the environment provides one, else one SQLite file both replicas open.
-    let dsn = std::env::var("BLOK_TEST_POSTGRES_URL")
-        .unwrap_or_else(|_| format!("sqlite://{}?mode=rwc", dir.join("shared.sqlite").display()));
+    // A database of its own when the environment provides a Postgres, else one SQLite file both
+    // replicas open.
+    let own = match std::env::var("BLOK_TEST_POSTGRES_URL") {
+        Ok(admin) => {
+            let name = format!("blok_replicas_{}", std::process::id());
+            let own = blok_store_sql::ScratchDatabase::create(&admin, &name).await;
+            Some(own.unwrap())
+        }
+        Err(_) => None,
+    };
+    let dsn = own.as_ref().map_or_else(
+        || format!("sqlite://{}?mode=rwc", dir.join("shared.sqlite").display()),
+        |own| own.url().to_owned(),
+    );
     let secret = "replica-test-secret-0123456789abcdef";
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1912,6 +1923,9 @@ async fn serve_replicas_share_block_rows_through_the_project_database() {
     assert!(!dir.join(".blok/blocks.sqlite").exists());
     drop((a, c));
     let _ = std::fs::remove_dir_all(&dir);
+    if let Some(own) = own {
+        own.drop_database().await.unwrap();
+    }
 }
 
 const CHARGE_CONTRACT: &str = r#"{

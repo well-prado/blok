@@ -87,6 +87,7 @@ kill %1
 |---|---|
 | `path` | Its key in the run, the same on every retry: `charge`, `pay:charge` inside a called workflow, `fan[1]` of an `each`, `c3:yes` inside the fourth entry. |
 | `kind` | `step`, `wait` or `undo`. |
+| `at` | Its place in the workflow's own definition (`/steps/3/conditions/1/steps/0`), as `at` of a block in `/workflows/:id`. Two branches may hold steps of one `path`: only the one that ran is not `not_run`. The steps of an undo have none, and a called workflow's are places in that workflow. |
 | `state` | `succeeded`, `failed`, `running`, `waiting`, `interrupted` (it started and the run ended with no word of it) or `not_run`. |
 | `startedAtMs`, `durationMs`, `attempts`, `error` | When it first started, how long it took, how often it started and its error code. A wait has no duration until it ends. |
 | `caught` | Its `catch` took the error and the run went on. |

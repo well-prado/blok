@@ -383,6 +383,7 @@ async fn assert_paths<S: RunJournal + TraceStore>(store: &S) {
             error: error.map(str::to_owned),
             path: Some(path.to_owned()),
             within: within.map(str::to_owned),
+            branch: None,
         },
         recorded_at_ms: run.at,
     };

@@ -237,3 +237,16 @@ together has to know the engine's step keys, and shows a waiting run as a failed
 - **Two versions stop the plan.** Markers never reach the project: `apply` refuses until each file is one text again.
 - **A draft carries what `blokctl` keeps to join versions** (`.blok/blocks-base`, `.blok/managed-base`). Without it, a block added from Studio or by an
   agent (ADR 0076) had nothing to join its next release with, and every edited file of it was a conflict.
+
+## Addendum: the proof that a screen shows what the engine did (BLOK-441)
+
+- **The witness is not BLOK.** `examples/every-form` has a bank whose handlers write each charge and refund in a table of their own. The charges the
+  Studio shows in all its runs must be exactly the rows of that table.
+- **The journal is read with plain SQL**, by queries that the test adds to the app, so a mistake of the store that both the engine and the API share
+  does not hide. Status, error, output, tries, undos, who cancelled and why are compared for every run of the app, in every state a run can have.
+- **Where the terminal says the same thing, it is asked too**: queues, dead letters and streams.
+- **It runs on SQLite and on Postgres in CI**, while a cron, retries and a background worker go on: what is compared must hold in one look.
+- **Each screen of the design names its tests** in `crates/blok-cli/tests/fixtures/studio_screens.json`, or the issue that brings what it lacks. A test
+  fails when a named test is gone.
+- **A span says which branch was taken.** A step's key names its `conditions` block and not the branch, so two branches with a step of one name looked as
+  if both ran. Changing the key would break the replay of open runs; `branch` in the span does not. A branch that holds only waits leaves no span: there both still show.
