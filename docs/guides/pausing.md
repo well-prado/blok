@@ -69,6 +69,7 @@ A pause holds on the replica you asked at once, and on the others within 2 secon
 | `stream` | The group stays at its offset. | Goes on from there. |
 | `channel` | Does not run. | Runs at the next notice, or after its `every`, and finds what the database holds. |
 | `runs` | Failures of meanwhile are not told. | Hears of the next ones. |
+| `release` | Not run for the versions published meanwhile. | Runs for the version in force at the next start of the app. |
 
 - **Open runs end.** One that waits, retries or undoes its steps goes on. To end one, [stop it](stopping-runs.md).
 - **Only the trigger is paused.** A workflow that calls this one as a step, or starts it with `run/start@1`, still does.
