@@ -122,9 +122,14 @@ jobs:
       - name: Install it from npm's packages and open Studio
         shell: bash
         run: |
-          platform=$(case "${{ matrix.target }}" in
-            aarch64-apple-darwin) echo darwin-arm64 ;; x86_64-unknown-linux-gnu) echo linux-x64 ;;
-            aarch64-unknown-linux-gnu) echo linux-arm64 ;; x86_64-pc-windows-msvc) echo win32-x64 ;; esac)
+          # No `case` inside `$( )`: the bash 3.2 of a macOS runner does not parse it.
+          platform=""
+          case "${{ matrix.target }}" in
+            aarch64-apple-darwin) platform=darwin-arm64 ;;
+            x86_64-unknown-linux-gnu) platform=linux-x64 ;;
+            aarch64-unknown-linux-gnu) platform=linux-arm64 ;;
+            x86_64-pc-windows-msvc) platform=win32-x64 ;;
+          esac
           [ -n "$platform" ] || exit 0
           node npm/pack.mjs --version "$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)" --binaries dist --out packages --only "$platform"
           sh npm/try.sh packages "$platform"
