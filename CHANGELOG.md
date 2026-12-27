@@ -109,6 +109,16 @@ Studio edits a published app through Git, shows and queries its tables, and draf
   in the history once a minute, a tick's lease lasts a minute instead of a day, and `blokctl check` warns (`busy-cron`) about a cron under a
   minute that still stores every run. ADR 0059 has the rules.
 
+### Changed
+
+- **`blokctl new workflow` writes a route that already works (BLOK-625).** It reads the node's contract and fills the step's inputs from the request, the
+  trigger's `body` or `query` schema, a status for each error, the connections the node needs and the description. With
+  `--node open-meteo/search-place@1` the check used to list 10 problems; now it passes and the route answers. For a built-in node that acts, such as
+  `http/request@1` or `db/query@1`, it writes only the errors and says which inputs are left: an address or a query never comes from the caller.
+- The first commands say what comes next (BLOK-630): `init` ends with `cd my-app && blokctl dev`, `node add` says when a connection is optional, and
+  the help of each command no longer speaks in internal codes.
+- `blokctl run nightly` suggests `blokctl run workflows/nightly@1` (BLOK-629).
+
 ### Fixed
 
 - **The Studio inside a panel says when an app wrote no release yet (BLOK-637)**, instead of "Nenhum workflow ainda": the ticket is answered with
@@ -150,6 +160,15 @@ Studio edits a published app through Git, shows and queries its tables, and draf
 - **`POST /__blok/api/v1/connections/<name>/test` takes only the inputs its connector asks for (BLOK-615).** Others could turn the connector's harmless
   read into another call.
 - Waking a database that slept no longer writes "LISTEN lost its connection (attempted to acquire a connection on a closed pool)" (BLOK-604).
+- **`blokctl new workflow` wrote over a workflow with the same name (BLOK-624).** It now refuses, whether that one is in JSON, TypeScript or Rust.
+- **A new project's `.gitignore` left `.env` out (BLOK-627)**, where the `compose.yaml` of `blokctl deploy init` keeps the database's password. `init`
+  now lists `.env`, `node_modules/` and `.blok/mail-outbox/`, and `deploy init --target compose` adds `.env` to a project that lacks it.
+- `blokctl doctor --reuse` no longer sends a node that does arithmetic to `data/map@1`, which cannot (BLOK-628).
+
+### Documentation
+
+- [Getting started](docs/getting-started.md) and the README's first node work as written, and CI runs the page (BLOK-626). The guides' workflows pass
+  `blokctl doctor --workflows` in their names (BLOK-631), and the queues guide shows how to run a cron now.
 
 ## [3.0.0-beta.43] — 2026-12-27
 

@@ -47,10 +47,17 @@ The sign-up route only queues the job and answers at once. The job id
 ```json file=workflows/v1/signup/signup.json
 {
   "$schema": "../../../.blok/project-workflow.schema.json",
-  "name": "Signup",
+  "name": "signup",
   "description": "Accepts a sign-up and queues its welcome e-mail.",
   "version": "1.0.0",
-  "trigger": { "http": { "method": "POST", "path": "/signup", "status": 202 } },
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/signup",
+      "status": 202,
+      "body": { "type": "object", "properties": { "email": { "type": "string" } }, "required": ["email"], "additionalProperties": false }
+    }
+  },
   "steps": [
     {
       "name": "queued",
@@ -73,7 +80,7 @@ welcome; a real app would also send the e-mail with `@blok/mail` (see the
 ```json file=workflows/v1/send-welcome/send-welcome.json
 {
   "$schema": "../../../.blok/project-workflow.schema.json",
-  "name": "SendWelcome",
+  "name": "send-welcome",
   "description": "Runs one job of the welcome queue.",
   "version": "1.0.0",
   "trigger": { "queue": { "name": "welcome", "concurrency": 2 } },
@@ -92,7 +99,7 @@ A route to see the result, and a nightly cron:
 ```json file=workflows/v1/welcomes/welcomes.json
 {
   "$schema": "../../../.blok/project-workflow.schema.json",
-  "name": "Welcomes",
+  "name": "welcomes",
   "description": "Lists the welcomes sent.",
   "version": "1.0.0",
   "trigger": { "http": { "method": "GET", "path": "/welcomes" } },
@@ -104,7 +111,7 @@ A route to see the result, and a nightly cron:
 ```json file=workflows/v1/nightly/nightly.json
 {
   "$schema": "../../../.blok/project-workflow.schema.json",
-  "name": "Nightly",
+  "name": "nightly",
   "description": "Counts the welcomes every night at 03:00, São Paulo time.",
   "version": "1.0.0",
   "trigger": { "cron": { "schedule": "0 3 * * *", "timezone": "America/Sao_Paulo" } },
@@ -130,6 +137,12 @@ for i in $(seq 1 40); do
   sleep 0.5
 done
 test "$WELCOMES" = '[{"email":"ana@example.com"}]'
+```
+
+You do not wait until 03:00 to try the cron. Run its workflow by its id, once, now:
+
+```bash guide-test
+blokctl run workflows/nightly@1 | grep ana@example.com
 ```
 
 ## Queueing from outside: `@blok/queue`

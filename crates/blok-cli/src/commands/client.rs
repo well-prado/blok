@@ -207,7 +207,7 @@ pub fn cmd_add_spa(project_dir: &Path, force: bool) -> Result<String, BlokError>
         }
         std::fs::write(&path, text).map_err(|e| cli_io("write client file", &e))?;
     }
-    ignore_build_output(project_dir)?;
+    keep_from_git(project_dir, &IGNORED)?;
     set_error_page(project_dir)?;
     // The home page's props type (`BlokPages["Home"]`), before the first `blokctl dev`.
     if let Ok(loaded) = crate::project::load_project_units(project_dir) {
@@ -237,11 +237,12 @@ fn set_error_page(project_dir: &Path) -> Result<(), BlokError> {
     project.save(project_dir)
 }
 
-fn ignore_build_output(project_dir: &Path) -> Result<(), BlokError> {
+/// Adds to the project's `.gitignore` those of `lines` it does not have.
+pub(crate) fn keep_from_git(project_dir: &Path, lines: &[&str]) -> Result<(), BlokError> {
     let path = project_dir.join(".gitignore");
     let mut text = std::fs::read_to_string(&path).unwrap_or_default();
-    for line in IGNORED {
-        if !text.lines().any(|l| l.trim() == line) {
+    for line in lines {
+        if !text.lines().any(|l| l.trim() == *line) {
             if !text.is_empty() && !text.ends_with('\n') {
                 text.push('\n');
             }

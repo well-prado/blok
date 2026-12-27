@@ -5,7 +5,8 @@
 //! The steps of one guide run in order in one `bash -euo pipefail` script, in a fresh temporary
 //! directory, with the freshly built `blokctl` first on `PATH`; a step that exits non-zero fails
 //! the guide. `127.0.0.1:3000`, `localhost:3000` and `--port 3000` become a free port, so guides
-//! run side by side. A block with `requires=<tool>` (a language toolchain) runs only when that
+//! run side by side. A block marked `guide-server` is one command that keeps running: the test puts it
+//! in the background on the guide's port and waits for its `/health`. A block with `requires=<tool>` (a language toolchain) runs only when that
 //! tool is on `PATH`, and is skipped in the main CI job (`CI` set without `BLOK_POLYGLOT_E2E=1`);
 //! the polyglot job sets `BLOK_POLYGLOT_REQUIRE=all`, which turns a missing tool into a failure.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -182,8 +183,9 @@ fn guide_script(name: &str, markdown: &str, port: u16) -> Result<(String, usize)
     let mut steps = 0;
     for block in fenced_blocks(markdown) {
         let file = attr(&block.info, "file");
-        let shell = block.info.split_whitespace().any(|w| w == "guide-test");
-        if file.is_none() && !shell {
+        let says = |mark: &str| block.info.split_whitespace().any(|w| w == mark);
+        let server = says("guide-server");
+        if file.is_none() && !server && !says("guide-test") {
             continue;
         }
         steps += 1;
@@ -210,6 +212,13 @@ fn guide_script(name: &str, markdown: &str, port: u16) -> Result<(String, usize)
                 )
                 .unwrap();
             }
+            None if server => writeln!(
+                script,
+                "{} --port {port} > .guide-server.log 2>&1 &\n\
+                 curl -s -o /dev/null --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:{port}/health",
+                body.trim()
+            )
+            .unwrap(),
             None => script.push_str(&body),
         }
     }
@@ -217,8 +226,7 @@ fn guide_script(name: &str, markdown: &str, port: u16) -> Result<(String, usize)
 }
 
 fn run_guide(name: &str) {
-    let path = guides_dir().join(format!("{name}.md"));
-    let markdown = std::fs::read_to_string(&path).unwrap();
+    let markdown = std::fs::read_to_string(guides_dir().join(format!("{name}.md"))).unwrap();
     let port = free_port();
     let (script, steps) = guide_script(name, &markdown, port).unwrap_or_else(|e| panic!("{e}"));
     assert!(steps > 0, "{name}.md has no `guide-test` or `file=` block");
@@ -227,7 +235,8 @@ fn run_guide(name: &str) {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("blok-guide-{name}-{nanos}"));
+    let stem = name.trim_start_matches("../");
+    let dir = std::env::temp_dir().join(format!("blok-guide-{stem}-{nanos}"));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join(".guide.sh"), &script).unwrap();
     let log_path = dir.join(".guide.log");
@@ -324,6 +333,8 @@ fn a_file_block_and_a_shell_step_become_one_script() {
     assert!(script.contains("curl 127.0.0.1:4567 && blokctl dev --port 4567"));
     assert!(!script.contains("not run"));
     assert!(script.contains("echo '--- t.md:11'"));
+    let (script, _) = guide_script("t", "```bash guide-server\nblokctl dev\n```\n", 4567).unwrap();
+    assert!(script.contains("blokctl dev --port 4567 > .guide-server.log 2>&1 &\ncurl"));
 }
 
 macro_rules! guide_tests {
@@ -391,6 +402,38 @@ guide_tests! {
     guide_agents => "agents",
     guide_import_n8n => "import-n8n",
     guide_studio_dashboards => "studio-dashboards",
+}
+
+/// The first page a new developer follows, beside the guides' folder.
+#[test]
+fn guide_getting_started() {
+    run_guide("../getting-started");
+}
+
+/// The guides teach the file names `blokctl doctor --workflows` asks for (rule 2 of the modular
+/// projects guide): a workflow's `name` is its folder.
+#[test]
+fn the_workflows_of_the_guides_are_named_by_their_path() {
+    for guide in GUIDES.iter().chain(HOST_GUIDES) {
+        let markdown = std::fs::read_to_string(guides_dir().join(format!("{guide}.md"))).unwrap();
+        for block in fenced_blocks(&markdown) {
+            let Some(path) = attr(&block.info, "file") else {
+                continue;
+            };
+            // A project of services keeps its workflows under services/<name>/.
+            let Some(rest) = path.strip_prefix("workflows/v1/") else {
+                continue;
+            };
+            let Ok(file) = serde_json::from_str::<serde_json::Value>(&block.body) else {
+                continue;
+            };
+            if file.get("trigger").is_none() && file.get("steps").is_none() {
+                continue;
+            }
+            let folder = rest.rsplit_once('/').map_or(rest, |(folder, _)| folder);
+            assert_eq!(file["name"], folder, "{guide}.md:{}: {path}", block.line);
+        }
+    }
 }
 
 #[test]

@@ -491,7 +491,7 @@ fn finish(
     }
     let loaded = load_project_units(project_dir)?;
     let _ = write_dynamic_workflow_schema(project_dir, &loaded.contracts);
-    explain_connections(offer.entry, out);
+    explain_connections(offer.entry, &loaded.contracts, out);
     Ok(())
 }
 
