@@ -25,6 +25,8 @@ To act (stop, run again), open `/__blok/studio/#key=<key>` with the key of `samp
 | `src/workflow`, `src/runs`, `src/map` | One folder for each area. `src/routes.tsx` lists the addresses. |
 | `src/connections` | What the app signs in to other services with: `api` (routes), `words` (states, labels and icons of a service), the page and its dialogs. A field's value never comes back, so a form only says which ones stay. |
 | `src/queues` | Queues and their dead letters, streams and the day of the clocks (`day`). One place of the sidebar, three addresses. |
+| `src/find`, `src/notices` | The search (Ctrl K) and the bell. An area adds what it can do to `DOINGS` in `find/rows.ts`, and the link of its notices to `notices/words.ts`. |
+| `src/settings` | Settings, addresses, languages, the upgrade, and on a server the keys and the record (`acts` puts words to each route of it: a new route that acts needs its line). |
 | `src/lib` | Words for times, names and triggers. `dashboard/` and `grafanaImport.ts` wait for the dashboard screens (BLOK-515); the chart helpers of the old Studio are in this folder's Git history. |
 
 A new area: its folder, its routes in `src/routes.tsx`, and its line in `src/shell/areas.ts`. It is in the sidebar only when it works.
