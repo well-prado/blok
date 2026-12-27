@@ -5,9 +5,10 @@ import { queries } from "@/api/hooks";
 import type { Definition } from "@/api/types";
 import { iconOf } from "@/canvas/graph";
 import { namedHere, nodeName } from "@/blocks/names";
-import { Button, Empty, Icon, type IconName, Search, Skeleton, Tile, cx } from "@/ds";
+import { Button, Empty, Icon, type IconName, Keys, Search, Skeleton, Tile, cx } from "@/ds";
 import { plain } from "@/find/rows";
 import { title } from "@/lib/format";
+import { MOD } from "@/find/Shortcuts";
 import { t } from "@/lib/lang";
 import { family, split } from "@/lib/names";
 import { useSay } from "@/shell/Toasts";
@@ -82,7 +83,7 @@ function choiceOf(node: NodeInfo): Choice {
 }
 
 /** Where a block is chosen: it opens on the canvas, in the place the block will have. */
-export function Picker({ definition, own, only, onChoose, onClose }: { definition: Definition; own?: string; only?: "step"; onChoose: (made: Made) => void; onClose: () => void }) {
+export function Picker({ definition, own, only, onChoose, onAsk, onClose }: { definition: Definition; own?: string; only?: "step"; onChoose: (made: Made) => void; onAsk?: (words: string) => void; onClose: () => void }) {
 	const [words, setWords] = useState("");
 	const asked = useDeferredValue(words.trim());
 	const found = useQuery(edits.nodes(asked));
@@ -131,6 +132,7 @@ export function Picker({ definition, own, only, onChoose, onClose }: { definitio
 				<Search
 					value={words}
 					onChange={setWords}
+					placeholder={onAsk && t("Buscar ou pedir")}
 					width="100%"
 					autoFocus
 					onKeyDown={(event) => {
@@ -138,8 +140,12 @@ export function Picker({ definition, own, only, onChoose, onClose }: { definitio
 							event.stopPropagation();
 							onClose();
 						}
+						if (event.key !== "Enter") return;
+						if (onAsk && (event.metaKey || event.ctrlKey)) return onAsk(words.trim());
+						if (asked !== words.trim() || found.isPlaceholderData) return;
 						const [first] = choices;
-						if (event.key === "Enter" && first && asked === words.trim() && !found.isPlaceholderData) choose(first);
+						if (first) choose(first);
+						else if (onAsk && !found.isPending) onAsk(asked);
 					}}
 				/>
 				<Button icon="x" label={t("Fechar")} onClick={onClose} />
@@ -166,6 +172,15 @@ export function Picker({ definition, own, only, onChoose, onClose }: { definitio
 				<span style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 13, color: "var(--t3)" }}>
 					<Icon name="refresh" size={14} /> {t("Lendo o catálogo")}
 				</span>
+			)}
+			{onAsk && words.trim() && (
+				<button type="button" className="it picker-ask" onClick={() => onAsk(words.trim())}>
+					<Icon name="pen" />
+					<span className="cut" style={{ flex: 1 }}>
+						{t("Pedir em palavras: “{words}”", { words: words.trim() })}
+					</span>
+					<Keys keys={[MOD, "↵"]} />
+				</button>
 			)}
 		</section>
 	);

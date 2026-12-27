@@ -11,6 +11,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- Asking for a workflow in words opens from three more places in Studio: the **+** of the sidebar, the search (Ctrl K) and the choice of a block, which
+  puts the place of the block in the words (BLOK-635).
+
 ### Changed
 
 - **A block brought into a route in Studio answers for its own errors (BLOK-633).** Each error of its contract gets a status in the trigger, as

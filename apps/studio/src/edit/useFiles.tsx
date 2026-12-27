@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useState } from "react";
 import { ApiError } from "@/api/client";
@@ -32,13 +32,46 @@ export interface Files {
 const dirOf = (folder: string) => `workflows/v1/${folder}`;
 
 /** Every folder on the way to a workflow, with the ones made here that hold nothing yet. */
-function foldersOf(all: WorkflowInfo[], made: string[]): string[] {
+export function foldersOf(all: WorkflowInfo[], made: string[]): string[] {
 	const found = new Set(made);
 	for (const { id } of all) {
 		const { folders } = split(id);
 		folders.forEach((_, index) => found.add(folders.slice(0, index + 1).join("/")));
 	}
 	return [...found].sort((a, b) => a.localeCompare(b));
+}
+
+/** Reads again what a change of the files changes. */
+function readAgain(cache: QueryClient) {
+	cache.invalidateQueries({ queryKey: ["edit"] });
+	cache.invalidateQueries({ queryKey: ["publish"] });
+	// `blokctl dev` reads the project again a moment after a file changed.
+	for (const wait of [0, 700, 2000]) setTimeout(() => ["workflows", "workflow", "map"].forEach((key) => cache.invalidateQueries({ queryKey: [key] })), wait);
+}
+
+function useFail() {
+	const say = useSay();
+	return (error: unknown) => {
+		const code = error instanceof ApiError ? error.code : "";
+		say({ text: code === "file_exists" || code === "already_exists" ? t("Já existe um com esse nome") : error instanceof Error ? error.message : t("Não deu certo"), color: "red" });
+	};
+}
+
+/** Makes a workflow, a draft until somebody saves it. */
+export function useNew(onDone: (id: string) => void) {
+	const cache = useQueryClient();
+	const fail = useFail();
+	return useMutation({
+		mutationFn: async (id: string) => {
+			await keepDraft(fileOf(id), textOf(blank(id)), null, null);
+			await cache.invalidateQueries({ queryKey: ["edit", "drafts"] });
+		},
+		onSuccess: (_, id) => {
+			onDone(id);
+			readAgain(cache);
+		},
+		onError: fail,
+	});
 }
 
 /** Creating, moving, copying and deleting workflows, which are files of the project. */
@@ -53,16 +86,11 @@ export function useFiles(all: WorkflowInfo[], chosen: string | undefined): Files
 	const taken = new Set(all.map((one) => one.id));
 	const open = (id: string) => go({ to: "/w/$", params: { _splat: id }, search: {} });
 
-	const refresh = () => {
-		cache.invalidateQueries({ queryKey: ["edit"] });
-		cache.invalidateQueries({ queryKey: ["publish"] });
-		// `blokctl dev` reads the project again a moment after a file changed.
-		for (const wait of [0, 700, 2000]) setTimeout(() => ["workflows", "workflow", "map"].forEach((key) => cache.invalidateQueries({ queryKey: [key] })), wait);
-	};
-	const fail = (error: unknown) => {
-		const code = error instanceof ApiError ? error.code : "";
-		say({ text: code === "file_exists" || code === "already_exists" ? t("Já existe um com esse nome") : error instanceof Error ? error.message : t("Não deu certo"), color: "red" });
-	};
+	const fail = useFail();
+	const making = useNew((id) => {
+		setAsking(null);
+		open(id);
+	});
 	/** Who had the old name follows the new one: favourites, and the page that is open. */
 	const follow = (from: string, to: string) => {
 		if (stars.includes(from)) setStars(stars.map((one) => (one === from ? to : one)));
@@ -73,7 +101,7 @@ export function useFiles(all: WorkflowInfo[], chosen: string | undefined): Files
 		mutationFn: async (run: () => Promise<void>) => run(),
 		onSuccess: () => {
 			setAsking(null);
-			refresh();
+			readAgain(cache);
 		},
 		onError: fail,
 	});
@@ -116,12 +144,6 @@ export function useFiles(all: WorkflowInfo[], chosen: string | undefined): Files
 			else open(to);
 			say({ text: action === "move" ? t("Agora é {name}", { name: nameOf(to) }) : t("Duplicado") });
 		});
-	const create = (id: string) =>
-		work.mutate(async () => {
-			await keepDraft(fileOf(id), textOf(blank(id)), null, null);
-			await cache.invalidateQueries({ queryKey: ["edit", "drafts"] });
-			open(id);
-		});
 	const remove = (workflow: WorkflowInfo) =>
 		work.mutate(async () => {
 			if (!workflow.draft) await changeFiles({ action: "delete", file: workflow.file ?? fileOf(workflow.id), force: true });
@@ -152,10 +174,10 @@ export function useFiles(all: WorkflowInfo[], chosen: string | undefined): Files
 		});
 
 	const close = () => setAsking(null);
-	const busy = work.isPending;
+	const busy = work.isPending || making.isPending;
 	const shared = { busy, onClose: close };
 	let dialog: ReactNode = null;
-	if (asking?.what === "new") dialog = <NewDialog {...shared} folder={asking.folder} folders={folders} taken={taken} onDone={create} />;
+	if (asking?.what === "new") dialog = <NewDialog {...shared} folder={asking.folder} folders={folders} taken={taken} onDone={making.mutate} />;
 	if (asking?.what === "folder") {
 		dialog = (
 			<NameDialog
@@ -229,14 +251,14 @@ const Actions = ({ busy, text, disabled, onClose }: Shared & { text: string; dis
 	</>
 );
 
-function NewDialog({ folder, folders, taken, onDone, ...shared }: Shared & { folder: string; folders: string[]; taken: Set<string>; onDone: (id: string) => void }) {
+export function NewDialog({ title: heading, action, folder, folders, taken, onDone, ...shared }: Shared & { title?: string; action?: string; folder: string; folders: string[]; taken: Set<string>; onDone: (id: string) => void }) {
 	const [name, setName] = useState("");
 	const [where, setWhere] = useState(folder);
 	const [tried, setTried] = useState(false);
 	const id = idFor(where, name);
 	const error = !slug(name) ? t("Escreva um nome") : taken.has(id) ? t("Já existe um com esse nome") : undefined;
 	return (
-		<Dialog title={t("Novo workflow")} onClose={shared.onClose} onSubmit={() => (error ? setTried(true) : onDone(id))} actions={<Actions {...shared} text={t("Criar")} />}>
+		<Dialog title={heading ?? t("Novo workflow")} onClose={shared.onClose} onSubmit={() => (error ? setTried(true) : onDone(id))} actions={<Actions {...shared} text={action ?? t("Criar")} />}>
 			<div style={{ display: "grid", gap: 14 }}>
 				<Input label={t("Nome")} value={name} onChange={setName} placeholder={t("pagar-com-pix")} error={tried || taken.has(id) ? error : undefined} autoFocus />
 				{folders.length > 0 && (
