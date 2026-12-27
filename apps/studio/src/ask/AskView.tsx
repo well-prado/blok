@@ -13,6 +13,7 @@ import { t } from "@/lib/lang";
 import { PlanDialog } from "@/plans/PlanDialog";
 import { Page } from "@/shell/Page";
 import { type Needs, type Proposal, askFor } from "./api";
+import type { Asking } from "./door";
 import { compare, settle, signsOf } from "./compare";
 import { isOfTheAccount, why } from "./words";
 
@@ -30,9 +31,15 @@ interface Answer {
  * Asking for a workflow in words. What comes is drawn over the workflow, and stays only here until the person takes it:
  * then it is one change of the draft, which they may undo, and which still has to be saved.
  */
-export function AskView(p: { id: string; name: string; file: string; definition: Definition; header: ReactNode; onTake: (next: Definition) => void; onClose: () => void }) {
+export function AskView(p: { id: string; name: string; file: string; definition: Definition; asking: Asking; header: ReactNode; onTake: (next: Definition) => void; onClose: () => void }) {
 	const { id, definition } = p;
-	const [words, setWords] = useState("");
+	const [words, setWords] = useState(p.asking.words ?? "");
+	// Asked for again from the search: the new words take the place of the ones in the field.
+	const [given, setGiven] = useState(p.asking);
+	if (given !== p.asking) {
+		setGiven(p.asking);
+		if (p.asking.words) setWords(p.asking.words);
+	}
 	const [answer, setAnswer] = useState<Answer | null>(null);
 	const [bringing, setBringing] = useState(false);
 	const [openId, setOpenId] = useState<string | null>(null);
@@ -41,6 +48,8 @@ export function AskView(p: { id: string; name: string; file: string; definition:
 	const field = useRef<HTMLInputElement>(null);
 	const go = useNavigate();
 	useEffect(() => () => stop.current?.abort(), []);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: each time it is asked for, the field is where to write
+	useEffect(() => field.current?.focus(), [p.asking]);
 
 	const drawn = answer?.proposal?.definition ?? definition;
 	const asking = useMutation<Proposal | Needs, ApiError, { words: string; after?: number }>({

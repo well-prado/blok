@@ -1,10 +1,11 @@
 import { useMutation, useQueries, useQuery } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
+import { useLocation, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError } from "@/api/client";
 import { useCan } from "@/api/hooks";
 import type { RunDetail } from "@/api/types";
 import { AskView } from "@/ask/AskView";
+import { type Asking, type Picking, wordsAt } from "@/ask/door";
 import { Canvas, type CanvasHandle, type Insets, type Sign, type Tools } from "@/canvas/Canvas";
 import { entriesOf, infoOf } from "@/canvas/entries";
 import { type Block, buildGraph } from "@/canvas/graph";
@@ -39,9 +40,6 @@ import { TryPanel, type Typed, type With } from "./TryPanel";
 import { useDraft, wrongLine } from "./useDraft";
 import { fixOf, say as inWords } from "./words";
 
-/** What the choice of a block is for. */
-type Picking = { place: Place } | { swap: string } | { undoOf: string };
-
 const COPIED = "blok-studio:copied";
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 const CTRL = MAC ? "⌘" : "Ctrl";
@@ -69,7 +67,8 @@ export function EditPage({ id, file, last, tabs, search, change, served }: EditP
 	const [dialog, setDialog] = useState<"save" | "blocked" | null>(null);
 	const can = useCan();
 	const [running, setRunning] = useState(!!search.try);
-	const [inWordsOpen, setInWordsOpen] = useState(false);
+	const askingNow = useLocation({ select: (location) => location.state.asking });
+	const inWordsOpen = can.ask ? askingNow : undefined;
 	const [hovered, setHovered] = useState<string | null>(null);
 	const [zoom, setZoom] = useState(100);
 	const [seen, setSeen] = useState<number | null>(null);
@@ -313,11 +312,12 @@ export function EditPage({ id, file, last, tabs, search, change, served }: EditP
 	}
 	if (!definition || !graph) return <Page label={name}>{header}</Page>;
 	const askInWords = can.ask
-		? () => {
-				open(null);
-				setInWordsOpen(true);
+		? (asking: Asking) => {
+				setPicking(null);
+				go({ to: "/w/$", params: { _splat: id }, search: { ...search, block: undefined }, state: { asking }, replace: true });
 			}
 		: undefined;
+	const askHere = askInWords && (() => askInWords({}));
 	if (inWordsOpen) {
 		return (
 			<AskView
@@ -326,11 +326,9 @@ export function EditPage({ id, file, last, tabs, search, change, served }: EditP
 				file={file}
 				definition={definition}
 				header={<Header path={folders.map(title)} title={name} />}
-				onClose={() => setInWordsOpen(false)}
-				onTake={(next) => {
-					put({ definition: next, at: null }, false);
-					setInWordsOpen(false);
-				}}
+				asking={inWordsOpen}
+				onClose={() => open(null)}
+				onTake={(next) => put({ definition: next, at: null }, false)}
 			/>
 		);
 	}
@@ -339,7 +337,7 @@ export function EditPage({ id, file, last, tabs, search, change, served }: EditP
 			<Page label={name}>
 				{header}
 				<StartChoice
-					onAsk={askInWords}
+					onAsk={askHere}
 					name={id.replace(/^workflows\//, "").split("@")[0] ?? name}
 					onChoose={(trigger, more) => {
 						work.change({ ...definition, ...more, trigger });
@@ -365,7 +363,7 @@ export function EditPage({ id, file, last, tabs, search, change, served }: EditP
 				const kept = entry.node && old.node ? { ...old, name: nameAfter(definition, old, entry), node: entry.node, inputs: { ...(entry.inputs as Written), ...sameFields(old.inputs, entry.inputs) } } : entry;
 				put(answering({ definition: edit(definition, (one) => Object.assign(clear(entryAt(one, picking.swap)), kept)), at: picking.swap }));
 			};
-			return { facts: [], form: { ...PICKER, body: <Picker definition={definition} own={id} only={picking && "undoOf" in picking ? "step" : undefined} onChoose={choose} onClose={() => setPicking(null)} /> } };
+			return { facts: [], form: { ...PICKER, body: <Picker definition={definition} own={id} only={picking && "undoOf" in picking ? "step" : undefined} onChoose={choose} onAsk={askInWords && picking ? (words) => askInWords({ words: wordsAt(definition, picking, words) }) : undefined} onClose={() => setPicking(null)} /> } };
 		}
 		if (block.kind === "step" && queryOf(entryAt(definition, entryOf(block.id))) !== undefined) {
 			const body = (
@@ -501,8 +499,8 @@ export function EditPage({ id, file, last, tabs, search, change, served }: EditP
 					<Button icon="code" selected={code} onClick={() => change({ code: code ? undefined : true }, true)}>
 						{t("Código")}
 					</Button>
-					{askInWords && (
-						<Button icon="pen" onClick={askInWords}>
+					{askHere && (
+						<Button icon="pen" onClick={askHere}>
 							{t("Pedir")}
 						</Button>
 					)}

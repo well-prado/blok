@@ -31,7 +31,9 @@ Workflows written in Rust or TypeScript are shown and not edited.
 ## Ask for it in words
 
 Put the key of your own AI account in **Settings**, under **AI for asking in words**: Claude, or any service with OpenAI's API, one on your computer
-included. Then **Ask** is next to **Code**, and **Ask in words** is on a new workflow. Without a key neither is there.
+included. Then **Ask** is next to **Code**, and **Ask in words** is on a new workflow, in the **+** of the sidebar, in the search (Ctrl K) and where a
+block is chosen. In those last two, type what you want and press Ctrl Enter: the words go to the field, with the place of the block, and
+nothing is sent until you press **Ask**. From the search it is about the workflow you have open, or a new one. Without a key none of them is there.
 
 Write what you want and press **Ask**. New blocks come dashed, a changed one says what changes, and a line says which ones leave. Write again
 to correct it, **Accept** to keep it in your draft, or **Discard**. Nothing is saved until you press **Save**, and undo takes it back.

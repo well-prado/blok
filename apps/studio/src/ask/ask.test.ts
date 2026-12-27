@@ -3,6 +3,7 @@ import type { Definition } from "@/api/types";
 import { entriesOf, infoOf } from "@/canvas/entries";
 import { buildGraph } from "@/canvas/graph";
 import { compare, settle, signsOf } from "./compare";
+import { wordsAt } from "./door";
 import { why, wrongAccount } from "./words";
 
 const old = {
@@ -70,4 +71,21 @@ test("an error says what to do, and the model's own words stay", () => {
 	expect(why({ code: "ai_key_refused", message: "bad key" })).toBe("A IA não aceitou a chave");
 	expect(why({ code: "nothing_proposed", message: "Isto não é um workflow." })).toBe("Isto não é um workflow.");
 	expect(wrongAccount("The key has a space or a sign no key has.")).toBe("A chave não pode ter espaço");
+});
+
+describe("asking where a block was being chosen", () => {
+	const two = { ...old, steps: [...old.steps, { conditions: [{ if: "", steps: [{ name: "inside", node: "data/map@1" }] }] }] } as Definition;
+	const say = (picking: Parameters<typeof wordsAt>[1]) => wordsAt(two, picking, "avise");
+	test("the words say the place, which the AI does not see", () => {
+		expect(say({ place: { list: "/steps", index: 1 } })).toBe("Depois de seen: avise");
+		expect(say({ place: { list: "/steps", index: 0 } })).toBe("Antes de seen: avise");
+		expect(say({ place: { list: "/steps/0/+beside", index: 1 } })).toBe("Junto com seen: avise");
+		expect(say({ place: { list: "/steps/1/conditions/0/steps", index: 1 } })).toBe("Depois de inside: avise");
+		expect(say({ swap: "/steps/0" })).toBe("No lugar de seen: avise");
+		expect(say({ undoOf: "/steps/0" })).toBe("Para desfazer seen: avise");
+	});
+	test("a place nothing names is left out", () => {
+		expect(say({ place: { list: "/steps", index: 2 } })).toBe("avise");
+		expect(say({ swap: "/steps/1" })).toBe("avise");
+	});
 });
