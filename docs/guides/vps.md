@@ -279,6 +279,37 @@ curl -s --retry 30 --retry-all-errors --retry-delay 1 http://127.0.0.1:8080/read
 systemctl is-active blok-shop blok-backup.timer
 ```
 
+## 9. Studio, if you want it
+
+[Studio](studio-workflows.md) shows what the app is doing, in the browser. It is off until `serve` gets `--studio`:
+
+```bash guide-test
+sed -i 's/serve --workers/serve --workers --studio/' deploy/blok-shop.service
+sudo install -m 644 deploy/blok-shop.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl restart blok-shop
+curl -s --retry 30 --retry-all-errors --retry-delay 1 http://127.0.0.1:8080/ready
+```
+
+Make a key for each person. It is shown once:
+
+```bash guide-test
+sudo -u shop blokctl studio keys add --name Ana --cwd /srv/shop/app \
+  --db 'postgres:///shop?host=/var/run/postgresql&user=shop' > ana.txt
+KEY=$(head -1 ana.txt) && rm ana.txt
+curl -fsS http://127.0.0.1:8080/__blok/api/v1 -H "authorization: Bearer $KEY" | jq -e '.who.name == "Ana"'
+test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/__blok/api/v1/runs)" = 401
+```
+
+With the [edge](#https), open `https://shop.example.com/__blok/studio/` and sign in with the key. Without it, or to try it first, go through SSH from
+your computer and open `http://127.0.0.1:8080/__blok/studio/`:
+
+```bash
+ssh -L 8080:127.0.0.1:8080 you@your-server
+```
+
+What each key may do, and how to cancel one: [Studio on a server](studio.md#on-a-server).
+
 ## Mistakes to avoid
 
 - **A backup only on the server.** Copy each dump to another provider or account.

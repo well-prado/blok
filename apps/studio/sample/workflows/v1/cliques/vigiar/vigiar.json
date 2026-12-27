@@ -1,0 +1,22 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "cliques/vigiar",
+  "description": "Looks for clicks of robots.",
+  "trigger": {
+    "stream": {
+      "name": "cliques",
+      "group": "vigiar",
+      "partitions": 2,
+      "from": "earliest"
+    }
+  },
+  "steps": [
+    {
+      "name": "pontuar",
+      "node": "antifraude/clique@1",
+      "inputs": {
+        "produto": "${request.body.produto}"
+      }
+    }
+  ]
+}

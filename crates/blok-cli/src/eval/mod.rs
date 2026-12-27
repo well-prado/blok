@@ -159,6 +159,7 @@ impl Subject<'_> {
             project: &self.project,
             workers: &workers,
             database,
+            live: crate::commands::live_report::Live::default(),
             secrets,
         };
         let lent = NodeTestFile {
@@ -178,7 +179,8 @@ impl Subject<'_> {
     async fn own_connections(&self) -> Result<Arc<dyn SecretStore>, BlokError> {
         let (dsn, _) = crate::commands::dev::resolve_db_dsn(self.dir, None)?;
         let kept: Arc<dyn SqlGateway> = Arc::new(SqlStore::connect(&dsn).await?);
-        let found = project_connections(self.dir, &self.project, None, Some(kept), true).await?;
+        let found =
+            project_connections(self.dir, &self.project, None, Some(kept), true, false).await?;
         Ok(Arc::clone(&found.store) as Arc<dyn SecretStore>)
     }
 

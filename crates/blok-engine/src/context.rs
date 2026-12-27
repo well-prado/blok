@@ -176,6 +176,8 @@ pub struct CallOptions {
     /// The step path of the sub-workflow call this call runs inside (ADR 0035); its spans carry
     /// it as `within`, so a trace nests them under that call. None at the run's top level.
     pub within: Option<String>,
+    /// The branches taken to get to this call (`Span::branch`), set by the engine.
+    pub branch: Option<Arc<str>>,
     /// Set by the engine on a sub-workflow call: where its finished steps' undos go, for the
     /// calling step to take on (ADR 0035).
     pub sub_undos: Option<crate::engine::SubUndos>,
@@ -209,6 +211,8 @@ pub struct CallOptions {
     /// Set by the engine when the workflow has a `timeout` (BLOK-421): the next step past it fails
     /// with `run_timeout`. Undo steps do not carry it.
     pub ends: Option<Box<crate::engine::RunEnds>>,
+    /// Set by `Engine::try_out`: the run is somebody trying the workflow out (BLOK-444).
+    pub trial: Option<Arc<crate::engine::Trial>>,
 }
 
 #[cfg(test)]

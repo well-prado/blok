@@ -1,0 +1,28 @@
+{
+  "node": "asaas/get-charge@1",
+  "connections": {
+    "asaas": {
+      "apiKey": "$aact_fake",
+      "webhookToken": "fake-webhook-tok",
+      "apiBase": "http://127.0.0.1:9/v3"
+    }
+  },
+  "cases": [
+    {
+      "name": "neither an id nor an externalReference: invalid_input",
+      "input": {},
+      "expect": {
+        "error": "invalid_input"
+      }
+    },
+    {
+      "name": "Asaas is down: upstream_unavailable",
+      "input": {
+        "id": "pay_000000000001"
+      },
+      "expect": {
+        "error": "upstream_unavailable"
+      }
+    }
+  ]
+}

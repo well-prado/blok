@@ -1,3 +1,4 @@
+import { type Place, beside } from "@/edit/change";
 import type { Block, Graph, Item, Sequence } from "./graph";
 
 export interface Box {
@@ -18,11 +19,15 @@ export interface Wire {
 	x?: number;
 	y?: number;
 	label?: string;
+	/** Where a block dropped on this wire goes, by the block it leaves. */
+	place?: Place;
 }
 
 export interface Layout {
 	boxes: Map<string, Box>;
 	wires: Wire[];
+	/** What nothing comes after yet. */
+	ends: Omit<Wire, "to">[];
 }
 
 export const GAP = 46;
@@ -110,7 +115,7 @@ export function layout(graph: Graph, size: Size): Layout {
 		if (item.type === "block") {
 			put(item.block, x, y);
 			join(ends, item.block.id);
-			return item.block.kind === "fail" ? [] : [{ from: item.block.id, way: "flow" }];
+			return item.block.kind === "fail" ? [] : [{ from: item.block.id, way: "flow", place: beside(item.block.id, "after") }];
 		}
 		if (!item.block) {
 			let top = y - extent.up;
@@ -129,15 +134,16 @@ export function layout(graph: Graph, size: Size): Layout {
 		const out: End[] = [];
 		let bottom = y + Math.max(own.down, measureAll(lanes[0]?.items ?? []).down);
 		lanes.forEach((lane, index) => {
+			const place = lane.list === undefined ? beside(block.id, "after") : { list: lane.list, index: 0 };
 			if (index === 0) {
-				out.push(...placeAll(lane.items, inside, y, [{ from: block.id, way: "flow", label: lane.label }]));
+				out.push(...placeAll(lane.items, inside, y, [{ from: block.id, way: "flow", label: lane.label, place }]));
 				return;
 			}
 			const high = measureAll(lane.items);
 			const middle = bottom + LANE_GAP + high.up;
 			bottom = middle + high.down;
-			if (lane.items.length) out.push(...placeAll(lane.items, inside, middle, [{ from: block.id, way: "drop", label: lane.label }]));
-			else out.push({ from: block.id, way: "along", x: x + extent.w, y: middle, label: lane.label });
+			if (lane.items.length) out.push(...placeAll(lane.items, inside, middle, [{ from: block.id, way: "drop", label: lane.label, place }]));
+			else out.push({ from: block.id, way: "along", x: x + extent.w, y: middle, label: lane.label, place });
 		});
 		return out;
 	};
@@ -152,10 +158,9 @@ export function layout(graph: Graph, size: Size): Layout {
 		put(block, 0, top + one.up);
 		top += one.up + one.down + 20;
 		wide = Math.max(wide, one.w);
-		return { from: block.id, way: "flow" };
+		return { from: block.id, way: "flow", place: { list: "/steps", index: 0 } };
 	});
-	placeAll(graph.items, wide + GAP, 0, ends);
-	return { boxes, wires };
+	return { boxes, wires, ends: placeAll(graph.items, wide + GAP, 0, ends) };
 }
 
 /** Everything the blocks take, for the camera. */

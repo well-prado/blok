@@ -20,8 +20,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use blok_domain::{BlokError, CODE_LEASE_LOST, StreamStart, StreamTrigger};
 use blok_engine::streams::{
-    Append, Holder, StreamRecord, append, claim, commit, join_group, record_failure, record_start,
-    register, release,
+    Append, Held, Holder, StreamRecord, append, claim, commit, join_group, record_failure,
+    record_start, register, release,
 };
 use blok_engine::streams_tier::{SegmentTier, fetch_spanning};
 use blok_engine::{
@@ -157,18 +157,29 @@ impl StreamWorker {
             group: &self.trigger.group,
             partition,
             owner: &self.worker_id,
+            replays: 0,
         }
+    }
+
+    /// Takes (or renews) the partition for this worker; None when another holds it, or the
+    /// workflow is paused.
+    async fn take(&self, h: &Holder<'_>, now: u64) -> Result<Option<Held>, BlokError> {
+        if self.engine.is_paused(&self.workflow_id).await {
+            return Ok(None);
+        }
+        claim(self.db.as_ref(), h, self.lease_ms, now).await
     }
 
     /// Takes (or renews) the partition and runs its records in order, until it is caught up, a
     /// record fails, or the partition is lost.
     pub async fn poll(&self, partition: u32) -> Result<PartitionPoll, BlokError> {
-        let h = self.holder(partition);
+        let mut h = self.holder(partition);
         let now = self.clock.now_ms();
-        let Some(held) = claim(self.db.as_ref(), &h, self.lease_ms, now).await? else {
+        let Some(held) = self.take(&h, now).await? else {
             self.settled(partition, None);
             return Ok(PartitionPoll::NotHeld);
         };
+        h.replays = held.replays;
         let records = fetch_spanning(
             self.db.as_ref(),
             self.tier.as_deref(),
@@ -180,6 +191,9 @@ impl StreamWorker {
         let mut renewed = now;
         let mut delivered = 0;
         for record in records {
+            if delivered > 0 && self.engine.is_paused(&self.workflow_id).await {
+                break;
+            }
             let now = self.clock.now_ms();
             if now.saturating_sub(renewed) >= self.lease_ms / 3 {
                 if claim(self.db.as_ref(), &h, self.lease_ms, now)
@@ -406,9 +420,14 @@ impl StreamWorker {
     }
 }
 
-/// The run of the record at `offset`.
+/// The run of the record at `offset`: the same one each time it is tried, and a new one after the
+/// group was moved back.
 pub fn run_id(h: &Holder<'_>, offset: u64) -> String {
-    format!("stream:{}:{}:{}:{offset}", h.stream, h.group, h.partition)
+    let id = format!("stream:{}:{}:{}:{offset}", h.stream, h.group, h.partition);
+    match h.replays {
+        0 => id,
+        n => format!("{id}:replay-{n}"),
+    }
 }
 
 /// How long to wait before a record that failed `attempts` times runs again:

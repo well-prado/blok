@@ -3,18 +3,25 @@ import "@fontsource-variable/geist-mono";
 import "./ds/tokens.css";
 import "./ds/components.css";
 import "./ds/extra.css";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MutationCache, QueryCache, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { ApiError, takeKey } from "./api/client";
-import { applyTheme } from "./lib/stored";
+import { applyLooks } from "./lib/looks";
 import { router } from "./routes";
 
 takeKey(location, history, sessionStorage);
-applyTheme();
+applyLooks();
 
-const cache = new QueryClient({
+/** A key cancelled or past its end: the app is asked once who is in, and the shell shows the sign-in. */
+const out = (error: unknown) => {
+	if (error instanceof ApiError && error.status === 401) cache.invalidateQueries({ queryKey: ["about"] });
+};
+
+const cache: QueryClient = new QueryClient({
+	queryCache: new QueryCache({ onError: out }),
+	mutationCache: new MutationCache({ onError: out }),
 	defaultOptions: {
 		queries: {
 			staleTime: 1_000,

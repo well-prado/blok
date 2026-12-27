@@ -19,22 +19,24 @@ export interface Folder {
 }
 
 /** The workflows as the folders they live in, by name. */
-export function tree(workflows: WorkflowInfo[]): Folder {
+export function tree(workflows: WorkflowInfo[], empty: string[] = []): Folder {
 	const root: Folder = { path: "", name: "", folders: [], workflows: [], total: 0 };
-	for (const workflow of workflows) {
+	const place = (names: string[], holds: number) => {
 		let at = root;
-		at.total++;
-		for (const name of split(workflow.id).folders) {
+		at.total += holds;
+		for (const name of names) {
 			let next = at.folders.find((folder) => folder.name === name);
 			if (!next) {
 				next = { path: at.path ? `${at.path}/${name}` : name, name, folders: [], workflows: [], total: 0 };
 				at.folders.push(next);
 			}
-			next.total++;
+			next.total += holds;
 			at = next;
 		}
-		at.workflows.push(workflow);
-	}
+		return at;
+	};
+	for (const workflow of workflows) place(split(workflow.id).folders, 1).workflows.push(workflow);
+	for (const path of empty) place(path.split("/"), 0);
 	const sort = (folder: Folder) => {
 		folder.folders.sort((a, b) => a.name.localeCompare(b.name));
 		folder.workflows.sort((a, b) => a.id.localeCompare(b.id));

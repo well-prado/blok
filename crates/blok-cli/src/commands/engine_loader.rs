@@ -14,7 +14,8 @@ use blok_domain::{
 use blok_engine::{
     CallOptions, Clock, Engine, EngineBuilder, HostBinaryProbe, KeepValues, Logger,
     MemorySecretStore, NodeContext, NodeHandler, RUN_LEASE_MS, RunJournal, RuntimeManager,
-    RuntimePlugin, SecretStore, SpanSink, SqlGateway, SystemClock, TraceStore, connection_key,
+    RuntimePlugin, SecretStore, SpanSink, SqlGateway, StudioMetadataStore, SystemClock, TraceStore,
+    connection_key,
 };
 use blok_registry::{BlokLockfile, PackageKind, safe_rel_path, verify_sri};
 use blok_runtime_grpc::GrpcSidecarPlugin;
@@ -27,6 +28,7 @@ use blok_triggers::{
 use serde_json::{Value, json};
 
 use crate::commands::dev_vm::DevVm;
+use crate::connection_store::env_file::EnvFile;
 use crate::connection_store::{self, Connections};
 use crate::project::{
     BlokProjectConfig, ConnectionSecretsFile, WorkflowReader, cli_io, connection_field,
@@ -109,6 +111,7 @@ pub(crate) async fn build_project_engine(
     trace_store: Option<Arc<dyn TraceStore>>,
     sql: Option<Arc<dyn SqlGateway>>,
     kv: Option<Arc<dyn blok_engine::KvStore>>,
+    pauses: Option<Arc<dyn StudioMetadataStore>>,
     span_sink: Option<Arc<dyn SpanSink>>,
     logger: Option<Arc<dyn Logger>>,
     workers: &SharedWorkers,
@@ -135,6 +138,9 @@ pub(crate) async fn build_project_engine(
     }
     if let Some(store) = kv {
         builder = builder.kv(store);
+    }
+    if let Some(store) = pauses {
+        builder = builder.pauses(store);
     }
     if let Some(sink) = span_sink {
         builder = builder.span_sink(sink);
@@ -612,7 +618,8 @@ pub(crate) async fn engine_on(
         blok_store_sql::KV_CACHE_ENTRIES,
     ));
     let sql = Arc::clone(&database) as Arc<dyn SqlGateway>;
-    let connections = project_connections(project_dir, project, None, Some(sql), db.is_none());
+    let connections =
+        project_connections(project_dir, project, None, Some(sql), db.is_none(), false);
     let connections = connections.await?;
     build_project_engine(
         project_dir,
@@ -621,6 +628,7 @@ pub(crate) async fn engine_on(
         journaled.then(|| Arc::clone(&database) as Arc<dyn TraceStore>),
         Some(database as Arc<dyn SqlGateway>),
         Some(kv as Arc<dyn blok_engine::KvStore>),
+        None,
         None,
         None,
         &SharedWorkers::default(),
@@ -716,20 +724,25 @@ pub(crate) fn checked_request(wf: &Workflow, mut request: Value) -> Result<Value
 
 /// The project's connections, read from the store blok.json chose. `jwt_secret` is the server's
 /// token secret, bound as the `jwt` connection when the project binds none; `dev` says that `sql`
-/// is the folder's own dev database, whose key may be the folder's key file.
+/// is the folder's own dev database, whose key may be the folder's key file; `edited`, that the
+/// project's connections file may change while the app runs.
 pub(crate) async fn project_connections(
     project_dir: &Path,
     project: &BlokProjectConfig,
     jwt_secret: Option<&str>,
     sql: Option<Arc<dyn SqlGateway>>,
     dev: bool,
+    edited: bool,
 ) -> Result<Arc<Connections>, BlokError> {
+    let env_store = load_secret_store(project_dir, jwt_secret)?;
+    let file = edited.then(|| EnvFile::new(project_dir, jwt_secret, env_store.clone()));
     let sources = connection_store::Sources {
         project_dir,
         config: &project.connections,
-        env_store: load_secret_store(project_dir, jwt_secret)?,
+        env_store,
         sql,
         dev,
+        file: file.map(Arc::new),
     };
     connection_store::build(sources).await.map(Arc::new)
 }
@@ -750,13 +763,19 @@ pub(crate) fn load_secret_store(
     for (alias, conn) in secrets_file.connections {
         store.insert(alias, conn.fields);
     }
+    merge_connection_env(&mut store)?;
+    Ok(store)
+}
+
+/// Adds the connections the environment sets (`BLOK_CONNECTIONS_JSON`, then `BLOK_CONN_*`).
+pub(crate) fn merge_connection_env(store: &mut MemorySecretStore) -> Result<(), BlokError> {
     if let Ok(raw_json) = std::env::var("BLOK_CONNECTIONS_JSON")
         && !raw_json.trim().is_empty()
     {
-        merge_connections_from_json(&mut store, &raw_json)?;
+        merge_connections_from_json(store, &raw_json)?;
     }
-    merge_connections_from_env(&mut store, std::env::vars());
-    Ok(store)
+    merge_connections_from_env(store, std::env::vars());
+    Ok(())
 }
 
 /// Refuses an app whose sign-in steps (`auth/*`) sign sessions this server then refuses
@@ -1142,6 +1161,7 @@ mod tests {
         let assembled = build_project_engine(
             &dir,
             &project,
+            None,
             None,
             None,
             None,

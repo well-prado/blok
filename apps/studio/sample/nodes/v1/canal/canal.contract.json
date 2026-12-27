@@ -1,0 +1,53 @@
+{
+  "id": "avisos/canal@1",
+  "description": "Sends a message to a channel.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "canal": {
+        "type": "string"
+      },
+      "texto": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "canal",
+      "texto"
+    ]
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "canal": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "canal"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "unauthorized",
+    "not_found",
+    "rate_limited"
+  ],
+  "retryable": [
+    "rate_limited"
+  ],
+  "effects": [
+    "slack.send"
+  ],
+  "connections": {
+    "slack": {
+      "provider": "slack"
+    }
+  },
+  "reuse": {
+    "checked": [
+      "http/request@1"
+    ],
+    "why": "Plays an outside service for the Studio's sample app, with no network."
+  }
+}

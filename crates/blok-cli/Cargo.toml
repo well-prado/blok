@@ -65,6 +65,10 @@ blok-objects = { workspace = true, features = ["server"] }
 hyper.workspace = true
 hyper-util.workspace = true
 
+# Studio's screens, packed by build.rs (BLOK-433).
+[build-dependencies]
+flate2.workspace = true
+
 [dev-dependencies]
 # What a control plane sends a host (CLOUD-263): the sleep tests write one.
 blok-cloud-core.workspace = true

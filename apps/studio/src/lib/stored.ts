@@ -2,7 +2,7 @@ import { useCallback, useSyncExternalStore } from "react";
 
 const heard = new Set<() => void>();
 
-function read<T>(key: string, start: T): T {
+export function read<T>(key: string, start: T): T {
 	try {
 		const text = localStorage.getItem(key);
 		return text == null ? start : (JSON.parse(text) as T);
@@ -35,10 +35,4 @@ export function useStored<T extends string | boolean | string[]>(name: string, s
 		[key],
 	);
 	return [JSON.parse(text) as T, set];
-}
-
-export type Theme = "dark" | "light";
-
-export function applyTheme() {
-	document.documentElement.dataset.theme = read<Theme>("blok-studio:theme", "dark");
 }

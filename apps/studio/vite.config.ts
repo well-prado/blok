@@ -14,6 +14,8 @@ export default defineConfig({
 		proxy: {
 			// Everything of BLOK's but the Studio itself, which Vite serves here.
 			"^/__blok/(?!studio/)": { target: process.env.BLOK_URL ?? "http://127.0.0.1:3000", timeout: 0 },
+			// Where a service sends the person back to after signing in.
+			"/.well-known/blok/": process.env.BLOK_URL ?? "http://127.0.0.1:3000",
 		},
 	},
 	// Fonts stay files: the page may load them only from its own address.

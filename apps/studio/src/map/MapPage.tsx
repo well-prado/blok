@@ -5,10 +5,13 @@ import { queries } from "@/api/hooks";
 import { type Known, useKnown } from "@/api/known";
 import type { RunRow, WorkflowInfo } from "@/api/types";
 import { drawRun, isOpen, shapeOf } from "@/canvas/silhouette";
-import { Button, Empty, type Fill, Mark, type Shape, Silhouette, Skeleton, cx, silhouetteWidth } from "@/ds";
+import { Button, Empty, type Fill, Mark, Panel, type Shape, Silhouette, Skeleton, cx, silhouetteWidth } from "@/ds";
+import { title } from "@/lib/format";
+import { split } from "@/lib/names";
 import { lookOf } from "@/lib/triggers";
 import { newsOf } from "@/shell/news";
 import { Header, Page, Trouble } from "@/shell/Page";
+import { usePhone } from "@/shell/phone";
 import { arrange, ties } from "./arrange";
 
 const SCALE = 1.6;
@@ -57,6 +60,7 @@ export function MapPage() {
 	const map = useQuery(queries.map());
 	const stuck = useQuery(queries.runs({ status: "stuck", limit: 100, include: "path" }, 15_000)).data?.runs;
 	const runs = useQuery(queries.runs({ limit: 100, include: "path" }, 3_000)).data?.runs;
+	const phone = usePhone();
 	const workflows = map.data?.workflows;
 	const known = useKnown(useMemo(() => workflows?.map((one) => one.id) ?? [], [workflows]));
 	const ready = !!workflows?.every((one) => one.shape || known.get(one.id)?.entries);
@@ -80,7 +84,7 @@ export function MapPage() {
 				</>
 			) : workflows.length ? (
 				<>
-					<Board workflows={workflows} links={map.data?.links ?? []} known={known} runs={runs ?? NONE} stuck={stuck ?? NONE} />
+					{phone ? <Groups workflows={workflows} known={known} runs={runs ?? NONE} stuck={stuck ?? NONE} /> : <Board workflows={workflows} links={map.data?.links ?? []} known={known} runs={runs ?? NONE} stuck={stuck ?? NONE} />}
 					<Header title="Mapa" />
 				</>
 			) : (
@@ -197,6 +201,37 @@ function Board({ workflows, links, known, runs, stuck }: { workflows: WorkflowIn
 				</div>
 			)}
 		</>
+	);
+}
+
+/** The map of a phone: a list for each folder. */
+function Groups({ workflows, known, runs, stuck }: { workflows: WorkflowInfo[]; known: Map<string, Known>; runs: RunRow[]; stuck: RunRow[] }) {
+	const [since] = useState(() => Date.now());
+	const drawn = drawAll(workflows, known, runs, stuck, since);
+	const groups = new Map<string, WorkflowInfo[]>();
+	for (const one of workflows) {
+		const folder = split(one.id).folders.map(title).join(" / ");
+		groups.set(folder, [...(groups.get(folder) ?? []), one]);
+	}
+	return (
+		<div className="page-body scr">
+			{[...groups].map(([folder, list]) => (
+				<Panel key={folder} title={folder || "Sem pasta"}>
+					{list.map((one) => {
+						const { name } = split(one.id);
+						const look = drawn.get(one.id);
+						return (
+							<Link key={one.id} to="/w/$" params={{ _splat: one.id }} className="tr phone-row">
+								<span className="cut" style={{ color: look?.news && "var(--rtxt)" }}>
+									{name}
+								</span>
+								{look && <Silhouette shape={look.shape} fills={look.fills} scale={Math.min(0.62, 190 / silhouetteWidth(look.shape))} label={look.news ? `${name}, ${look.news}` : name} />}
+							</Link>
+						);
+					})}
+				</Panel>
+			))}
+		</div>
 	);
 }
 

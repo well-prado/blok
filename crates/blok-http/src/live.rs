@@ -298,6 +298,7 @@ impl LiveStream {
         options: &AnswerOptions,
         last: bool,
     ) -> Result<Value, BlokError> {
+        engine.refuse_paused(&binding.workflow_id).await?;
         self.looks += 1;
         self.looked_at = Instant::now();
         let mut input = payload(binding, &self.request, options);
