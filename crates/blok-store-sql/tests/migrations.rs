@@ -172,6 +172,7 @@ async fn sqlite_records_each_host_migration_once() {
         { "scope": "host", "version": 33, "name": "ai_usage" },
         { "scope": "host", "version": 34, "name": "stream_replays" },
         { "scope": "host", "version": 35, "name": "connection_refusals" },
+        { "scope": "host", "version": 36, "name": "releases" },
         { "scope": "host", "version": 38, "name": "studio_access" },
         { "scope": "host", "version": 39, "name": "studio_asks" }
     ]);

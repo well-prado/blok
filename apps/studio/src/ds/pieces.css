@@ -1,0 +1,26 @@
+.cap-grid { display: grid; gap: 16px 22px; padding: 0 6px; }
+.cap-box { position: relative; display: block; width: 100%; height: 64px; text-align: left; border-radius: 13px; }
+.cap-in { position: absolute; inset: 0; box-sizing: border-box; border-radius: 13px; padding: 12px; display: flex; align-items: center; gap: 10px; }
+.cap-words { min-width: 0; flex: 1; font-size: 14px; line-height: 18px; font-weight: 500; }
+.cap-words > .cut { display: block; }
+.cap-words > .m { font-size: 11.5px; font-weight: 400; color: var(--t3); }
+.cap-port { position: absolute; left: -5px; top: 27px; width: 10px; height: 10px; transform: rotate(45deg); border-radius: 2.5px; }
+
+.pieces { display: flex; flex-wrap: wrap; gap: 5px; min-height: 62px; box-sizing: content-box; align-content: flex-start; padding: 10px; border-radius: 13px; background: var(--well); }
+.pieces > span { width: 18px; height: 26px; border-radius: 5px; flex: none; }
+
+.progress { position: relative; display: block; height: 14px; border-radius: 5px; background: var(--card2); overflow: hidden; }
+.progress > span { position: absolute; left: 0; top: 0; height: 14px; border-radius: 5px; transition: width .3s; }
+
+.day { position: relative; display: block; height: 24px; }
+.day-wire { position: absolute; left: 0; right: 0; top: 11px; height: 2px; background: var(--wire); }
+.day-band { position: absolute; top: 8px; height: 8px; border-radius: 4px; }
+.day-mark { position: absolute; top: 4px; width: 16px; height: 16px; margin-left: -8px; box-sizing: border-box; border-radius: 50%; border: 4px solid; background: var(--gp); }
+a.day-mark:hover { background: var(--card2); }
+
+/* The name of something with a page of its own. */
+.quiet-link { color: var(--t2); border-radius: 4px; }
+.quiet-link:hover { color: var(--t1); text-decoration: underline; text-underline-offset: 3px; }
+
+/* A button of the row that is picked stands out from it. */
+.tr.on .b.so { background: var(--mb); }

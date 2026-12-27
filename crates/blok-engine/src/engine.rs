@@ -1563,6 +1563,7 @@ impl Engine {
         // A sub-workflow step's path is the prefix its steps' keys carry (ADR 0035).
         let path = parent.as_ref().and(options.step_key_prefix.clone());
         let within = options.within.clone();
+        let branch = options.branch.as_deref().map(str::to_owned);
         if path.is_some() {
             options.within.clone_from(&path);
         }
@@ -1594,6 +1595,7 @@ impl Engine {
             error: outcome.as_ref().err().map(|e| e.code.clone()),
             path,
             within,
+            branch,
         });
         keep_ended(kept, outcome.as_ref());
         outcome
@@ -2432,7 +2434,7 @@ impl Engine {
                 match entry {
                     Entry::Conditions { conditions } => {
                         let nested = child_prefix_options(options, &format!("c{idx}"));
-                        self.run_conditions(wf_id, conditions, scope, undos, &nested)
+                        self.run_conditions(wf_id, conditions, scope, undos, nested)
                             .await?;
                     }
                     Entry::Parallel { parallel } => {
@@ -2593,19 +2595,23 @@ impl Engine {
         branches: &[Branch],
         scope: &mut Scope,
         undos: &mut Vec<UndoRecord>,
-        options: &CallOptions,
+        mut options: CallOptions,
     ) -> Result<(), BlokError> {
-        for branch in branches {
-            match branch {
+        for (idx, branch) in branches.iter().enumerate() {
+            let steps = match branch {
                 Branch::If { condition, steps } => {
-                    if eval_condition(condition, scope, wf_id)? {
-                        return self.run_entries(wf_id, steps, scope, undos, options).await;
+                    if !eval_condition(condition, scope, wf_id)? {
+                        continue;
                     }
+                    steps
                 }
-                Branch::Else { steps } => {
-                    return self.run_entries(wf_id, steps, scope, undos, options).await;
-                }
-            }
+                Branch::Else { steps } => steps,
+            };
+            options.branch = Some(match &options.branch {
+                Some(outer) => format!("{outer}.{idx}").into(),
+                None => idx.to_string().into(),
+            });
+            return self.run_entries(wf_id, steps, scope, undos, &options).await;
         }
         Ok(())
     }
@@ -3024,6 +3030,7 @@ impl Engine {
             attempt: parent_options.attempt,
             output: step.output.clone(),
             within: parent_options.within.clone(),
+            branch: parent_options.branch.clone(),
             sub_undos: is_subworkflow.then(|| sink.clone()),
             depth: parent_options.depth,
             now_ms: parent_options.now_ms,

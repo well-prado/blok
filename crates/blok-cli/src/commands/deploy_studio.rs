@@ -379,7 +379,7 @@ mod tests {
     use crate::project::BlokProjectConfig;
 
     fn rendered(target: &str, studio: bool) -> Result<Vec<(String, String)>, BlokError> {
-        let project = json!({ "name": "shop", "runtimes": { "enabled": ["runtime.nodejs"] } });
+        let project = json!({ "name": "shop", "runtimes": { "enabled": {} } });
         let project: BlokProjectConfig = serde_json::from_value(project).unwrap();
         let settings = DeploySettings {
             target: target.to_owned(),

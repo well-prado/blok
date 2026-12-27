@@ -157,6 +157,29 @@ pub(crate) const RULES: &[Rule] = &[
     get("/__blok/api/v1/tests/runs/:id", DATA),
     act("DELETE", "/__blok/api/v1/tests/runs/:id", RUN_CODE),
     get("/__blok/api/v1/tests/runs/:id/live", DATA),
+    get("/__blok/api/v1/history", SEE),
+    get("/__blok/api/v1/history/version", SEE),
+    get("/__blok/api/v1/history/compare", SEE),
+    act("POST", "/__blok/api/v1/history/restore", EDIT),
+    get("/__blok/api/v1/releases", SEE),
+    get("/__blok/api/v1/releases/compare", SEE),
+    get("/__blok/api/v1/releases/:number", SEE),
+    get("/__blok/api/v1/search", Need::SeeWithoutData),
+    get("/__blok/api/v1/notices", Need::SeeWithoutData),
+    // It marks what the caller itself has read, and nothing of the app.
+    ask("/__blok/api/v1/notices/read", SEE),
+    get("/__blok/api/v1/plans", SEE),
+    act("POST", "/__blok/api/v1/plans", EDIT),
+    get("/__blok/api/v1/plans/:id", SEE),
+    act("DELETE", "/__blok/api/v1/plans/:id", EDIT),
+    get("/__blok/api/v1/plans/:id/files/*file", SEE),
+    act("PUT", "/__blok/api/v1/plans/:id/files/*file", EDIT),
+    act("POST", "/__blok/api/v1/plans/:id/apply", EDIT),
+    act("POST", "/__blok/api/v1/plans/:id/undo", EDIT),
+    get("/__blok/api/v1/source/*file", SEE),
+    get("/__blok/api/v1/settings", SEE),
+    get("/__blok/api/v1/catalog", SEE),
+    get("/__blok/api/v1/languages", SEE),
     // The routes before v1.
     get("/__blok/health", SEE),
     get("/__blok/workflows", SEE),
@@ -325,6 +348,8 @@ mod tests {
             ("POST", "/__blok/api/v1/session"),
             ("DELETE", "/__blok/api/v1/session"),
             ("POST", "/__blok/api/v1/check"),
+            // The caller's own read marks, which change nothing for anybody else.
+            ("POST", "/__blok/api/v1/notices/read"),
         ];
         assert_eq!(quiet, known);
     }

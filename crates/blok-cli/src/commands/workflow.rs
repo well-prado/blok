@@ -110,6 +110,7 @@ pub(crate) async fn check_project(
     isolation_report(project_dir, &loaded, &mut report)?;
     verify_report(project_dir, &loaded, &mut report);
     prove_report(project_dir, &loaded, &mut report);
+    observability_report(project_dir, &mut report);
     crate::commands::family::family_report(project_dir, &loaded, &mut report);
     migration_report(project_dir, &mut report).await;
     function_report(project_dir, &mut report);
@@ -416,6 +417,15 @@ fn function_report(project_dir: &Path, report: &mut Report) {
     }
     let (head, found) = crate::commands::sql_function_lint::report(project_dir);
     let found = warnings("slow-function", "Write it in LANGUAGE plpgsql.", found);
+    report.findings(false, &head, found);
+}
+
+/// Dashboards and alert rules nothing could draw or evaluate (BLOK-450).
+fn observability_report(project_dir: &Path, report: &mut Report) {
+    let found = crate::commands::observability_files::all(project_dir);
+    let head = format!("\nDashboards and alerts: {} warning(s).\n", found.len());
+    let hint = "Correct the file; its \"$schema\" says what it takes.";
+    let found = warnings("observability-file", hint, found);
     report.findings(false, &head, found);
 }
 

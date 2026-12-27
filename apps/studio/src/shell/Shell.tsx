@@ -1,10 +1,13 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { Outlet } from "@tanstack/react-router";
+import { Outlet, useRouterState } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { ApiError } from "@/api/client";
 import { useAbout } from "@/api/hooks";
-import { Button, Toast } from "@/ds";
+import { Button, Toast, cx } from "@/ds";
+import { Doors } from "@/find/Doors";
 import { Page, Trouble } from "./Page";
+import { Dock } from "./Dock";
+import { Drawer, usePhone } from "./phone";
 import { Sidebar } from "./Sidebar";
 import { SignIn } from "./SignIn";
 import { Toasts } from "./Toasts";
@@ -12,6 +15,21 @@ import { Toasts } from "./Toasts";
 export function Shell() {
 	const about = useAbout();
 	const { data, error, refetch } = about;
+	const phone = usePhone();
+	const [drawer, setDrawer] = useState(false);
+	const path = useRouterState({ select: (state) => state.location.href });
+	// Going somewhere closes the drawer.
+	const [drawerAt, setDrawerAt] = useState(path);
+	if (drawerAt !== path) {
+		setDrawerAt(path);
+		setDrawer(false);
+	}
+	useEffect(() => {
+		if (!drawer) return;
+		const close = (event: KeyboardEvent) => event.key === "Escape" && setDrawer(false);
+		addEventListener("keydown", close);
+		return () => removeEventListener("keydown", close);
+	}, [drawer]);
 	useEffect(() => {
 		if (data?.app) document.title = `${data.app} · Studio`;
 	}, [data?.app]);
@@ -25,13 +43,24 @@ export function Shell() {
 	}
 	return (
 		<Toasts>
-			<div className="app sh">
-				<Sidebar />
-				<div className="sh-page">
-					<Outlet />
-					<Lost />
-				</div>
-			</div>
+			<Doors>
+				<Drawer value={() => setDrawer(true)}>
+					<div className={cx("app sh", phone && "phone")}>
+						{!phone && <Sidebar />}
+						<div className="sh-page" inert={phone && drawer}>
+							<Outlet />
+							<Lost />
+							{phone && <Dock />}
+						</div>
+						{phone && drawer && (
+							<div className="drawer">
+								<button type="button" className="drawer-back" aria-label="Fechar a barra" onClick={() => setDrawer(false)} />
+								<Sidebar onClose={() => setDrawer(false)} />
+							</div>
+						)}
+					</div>
+				</Drawer>
+			</Doors>
 		</Toasts>
 	);
 }

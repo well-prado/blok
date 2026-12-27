@@ -22,6 +22,7 @@ mod plan;
 pub mod ports;
 pub mod queries;
 pub mod redact;
+pub mod releases;
 mod request_parts;
 mod response;
 pub mod rest;

@@ -280,6 +280,10 @@ pub(crate) struct ServerParts {
     files: Option<Arc<super::studio_files::Files>>,
     /// The tests Studio runs, where it may edit.
     tests: Option<Arc<super::studio_tests::Tests>>,
+    app_name: String,
+    settings: Arc<super::studio_settings::Settings>,
+    /// What Studio brings into the project, where it may edit (BLOK-446).
+    plans: Option<Arc<super::studio_plans::Plans>>,
     /// The edge `serve` runs in front of the app (`blok.json` `"edge"`), for Studio's panel.
     edge: Option<Arc<super::edge::Edge>>,
     /// BLOK evaluates `alerts/rules.json` over the metrics the app keeps (CLOUD-16).
@@ -350,7 +354,17 @@ impl ServerParts {
         let files = edits.then(|| super::studio_files::Files::start(project_dir));
         let files = files.transpose()?.map(Arc::new);
         let tests = edits.then(|| Arc::new(super::studio_tests::Tests::new(project_dir)));
+        let database = match () {
+            () if surface.is_memory => "memory",
+            () if stores.sql.is_postgres() => "postgres",
+            () => "sqlite",
+        };
+        let settings = super::studio_settings::Settings::new(project_dir, database, edits);
+        let plans = edits.then(|| Arc::new(super::studio_plans::Plans::new(project_dir)));
         Ok(Self {
+            app_name: project.name.clone(),
+            settings: Arc::new(settings),
+            plans,
             shelf: Arc::new(shelf),
             files,
             tests,
@@ -430,7 +444,8 @@ impl ServerParts {
             .realtime_hub(Arc::clone(&self.realtime_hub));
         builder = builder
             .logger(Arc::clone(&self.obs.logger))
-            .log_refusals(self.obs.log_refusals);
+            .log_refusals(self.obs.log_refusals)
+            .app_name(&self.app_name);
         if let Some(reg) = &self.obs.metrics {
             builder = builder.metrics_registry(Arc::clone(reg));
         }
@@ -450,6 +465,12 @@ impl ServerParts {
         }
         if let Some(files) = &self.files {
             builder = builder.files(Arc::clone(files) as _);
+            if let Some(git) = super::studio_history::GitHistory::open(self.project_dir.clone()) {
+                builder = builder.history(Arc::new(git));
+            }
+        } else if self.surface.enable_studio && !self.surface.is_memory {
+            let sql = Arc::clone(&self.stores.sql) as Arc<dyn SqlGateway>;
+            builder = builder.releases(Arc::new(blok_engine::releases::Releases::new(sql)));
         }
         if let Some(tests) = &self.tests {
             builder = builder.tests(Arc::clone(tests) as _);
@@ -458,6 +479,10 @@ impl ServerParts {
             let sql = &self.stores.sql;
             builder = builder.studio_asks(Arc::clone(sql) as _, Arc::clone(sql) as _);
         }
+        if let Some(plans) = &self.plans {
+            builder = builder.plans(Arc::clone(plans) as _);
+        }
+        builder = builder.settings(Arc::clone(&self.settings) as _);
         configure_web_options(builder, &self.project_dir)
     }
 }
@@ -602,6 +627,7 @@ pub async fn cmd_dev(
         stores,
         surface,
     )?;
+    parts.settings.runs_workers(opts.workers);
     // The OTLP-wrapped store, so a shutdown flush also sends what the exporter holds.
     let trace = Arc::clone(&parts.stores.trace);
     let readiness = parts.obs.readiness();
@@ -699,6 +725,7 @@ pub async fn cmd_serve(
     let bundle = serving_generation(&parts).await?;
     let connections = bundle.generation.connections.clone();
     let desk = bundle.server.ask_desk().cloned();
+    keep_release(&parts, &project, opts, &bundle.generation);
     let mut app = ServeApp::from(bundle);
     let readiness = parts.obs.readiness();
     app.router = Observability::mount(app.router, readiness.clone());
@@ -747,6 +774,20 @@ pub async fn cmd_serve(
     out
 }
 
+/// Writes this project into its history, when it is not what ran before.
+fn keep_release(
+    parts: &ServerParts,
+    project: &BlokProjectConfig,
+    opts: &ServeOptions,
+    generation: &Generation,
+) {
+    if !opts.memory {
+        let sql = Arc::clone(&parts.stores.sql) as Arc<dyn SqlGateway>;
+        super::releases::Project::of(&parts.project_dir, project, generation)
+            .record(sql, chrono::Utc::now().timestamp_millis());
+    }
+}
+
 /// Deletes what the project no longer keeps, beside the workers.
 fn retention_task(
     parts: &ServerParts,
@@ -792,6 +833,7 @@ fn serve_parts(
         stores,
         surface,
     )?;
+    parts.settings.runs_workers(opts.enable_workers);
     parts.edge = edge.as_ref().map(|e| Arc::clone(&e.edge));
     Ok((parts, edge.map(stop_edge_on_signal)))
 }

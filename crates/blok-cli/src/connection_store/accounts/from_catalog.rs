@@ -59,6 +59,43 @@ pub(crate) fn provider_of(connector: &Value) -> Option<&str> {
     connections.values().next()?.get("provider")?.as_str()
 }
 
+/// The fields the client connection of an account of `connector` holds, each with whether it may
+/// be left out: the OAuth client's own, and what the provider's addresses read from it
+/// (`{field}`, `{field:default}`). `None` when nobody signs in to the connector.
+pub(crate) fn client_fields(connector: &Value) -> Option<Vec<(String, bool)>> {
+    let auth = connector.get("auth")?;
+    if auth["type"] != "oauth2" {
+        return None;
+    }
+    let mut fields = vec![
+        ("clientId".to_owned(), false),
+        ("clientSecret".to_owned(), false),
+    ];
+    for address in ["authorizeUrl", "tokenUrl"] {
+        let parts = auth[address]
+            .as_str()
+            .unwrap_or_default()
+            .split('{')
+            .skip(1);
+        for part in parts.filter_map(|part| part.split_once('}').map(|(inside, _)| inside)) {
+            let (name, optional) = match part.split_once(':') {
+                Some((name, _)) => (name, true),
+                None => (part, false),
+            };
+            if !fields.iter().any(|(known, _)| known == name) {
+                fields.push((name.to_owned(), optional));
+            }
+        }
+    }
+    Some(fields)
+}
+
+/// The name of the client connection when nobody chose one.
+pub(crate) fn client_name(connector: &Value) -> String {
+    let own = connector["name"].as_str().unwrap_or_default();
+    format!("{}-app", provider_of(connector).unwrap_or(own))
+}
+
 /// The account `connector` describes, on the OAuth client `client`, for the Nodes `uses` tells.
 pub(crate) fn account(
     connector: &Value,
@@ -172,6 +209,23 @@ mod tests {
         let sheets = google("sheets", &json!({ "sheets/read@1": ["sheets"] }));
         let both = join(read, account(&sheets, "google-app", &|_| true).unwrap()).unwrap();
         assert_eq!(both.scopes, ["email", "mail.read", "sheets"]);
+    }
+
+    #[test]
+    fn the_client_connection_holds_what_the_addresses_read() {
+        let mut shop = google("shop", &json!({}));
+        shop["auth"]["authorizeUrl"] = json!("https://{shop}.example/{tenant:common}/auth");
+        shop["auth"]["tokenUrl"] = json!("https://{shop}.example/token");
+        let fields = client_fields(&shop).unwrap();
+        let fields: Vec<_> = fields
+            .iter()
+            .map(|(name, may)| (name.as_str(), *may))
+            .collect();
+        let own = [("clientId", false), ("clientSecret", false)];
+        assert_eq!(fields[..2], own);
+        assert_eq!(fields[2..], [("shop", false), ("tenant", true)]);
+        assert_eq!(client_name(&shop), "google-app");
+        assert_eq!(client_fields(&json!({ "auth": { "type": "key" } })), None);
     }
 
     #[test]

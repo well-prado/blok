@@ -466,7 +466,35 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
             )"],
         postgres: &[],
     },
-    // 36 and 37 are BLOK-449's and BLOK-440's.
+    // BLOK-449: what the project was at each release, as what changed since the one before.
+    Migration {
+        version: 36,
+        name: "releases",
+        statements: &[
+            "CREATE TABLE IF NOT EXISTS blok_releases (
+                number BIGINT PRIMARY KEY,
+                hash TEXT NOT NULL,
+                at_ms BIGINT NOT NULL,
+                about TEXT NOT NULL
+            )",
+            "CREATE TABLE IF NOT EXISTS blok_release_items (
+                kind TEXT NOT NULL,
+                id TEXT NOT NULL,
+                number BIGINT NOT NULL,
+                change TEXT NOT NULL,
+                hash TEXT NOT NULL,
+                about TEXT NOT NULL,
+                PRIMARY KEY (kind, id, number)
+            )",
+            "CREATE INDEX IF NOT EXISTS blok_release_items_number ON blok_release_items (number)",
+            "CREATE TABLE IF NOT EXISTS blok_release_parts (
+                hash TEXT PRIMARY KEY,
+                body TEXT NOT NULL
+            )",
+        ],
+        postgres: &[],
+    },
+    // There is no 37.
     Migration {
         version: 38,
         name: "studio_access",

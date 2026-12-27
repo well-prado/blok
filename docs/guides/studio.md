@@ -34,6 +34,8 @@ kill %1 && wait %1
 | Studio beside a `dev` you start yourself | `blokctl dev --open`. |
 | A project of [services](../architecture/adr-0038-services-and-distributed-traces.md) | Run it at the root: every service starts and the first one's Studio opens. |
 
+What to do there once it is open: [Working on a workflow in Studio](studio-workflows.md).
+
 ## Who can open it
 
 Only this computer. The app listens on `127.0.0.1`, answers no other site open in your browser, and asks for a key before it changes a file, a

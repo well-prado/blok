@@ -191,7 +191,12 @@ pub struct BlokServerBuilder {
     workflow_sources: Arc<crate::studio_api::WorkflowSources>,
     shelf: Option<Arc<dyn crate::studio_api::shelf::Shelf>>,
     files: Option<Arc<dyn crate::studio_api::files::ProjectFiles>>,
+    history: Option<Arc<dyn crate::studio_api::history::History>>,
+    releases: Option<Arc<blok_engine::releases::Releases>>,
     tests: Option<Arc<dyn crate::studio_api::tests::ProjectTests>>,
+    plans: Option<Arc<dyn crate::studio_api::plans::ProjectPlans>>,
+    app_name: Option<String>,
+    settings: Option<Arc<dyn crate::studio_api::settings::ProjectSettings>>,
     public_dir: Option<PathBuf>,
     cors_origins: Vec<String>,
     env: BTreeMap<String, String>,
@@ -248,7 +253,12 @@ impl BlokServerBuilder {
             workflow_sources: Arc::default(),
             shelf: None,
             files: None,
+            history: None,
+            releases: None,
             tests: None,
+            plans: None,
+            app_name: None,
+            settings: None,
             public_dir: None,
             cors_origins: Vec::new(),
             env: BTreeMap::new(),
@@ -348,10 +358,49 @@ impl BlokServerBuilder {
         self
     }
 
+    /// The versions of the workflows, where the project's folder is.
+    #[must_use]
+    pub fn history(mut self, history: Arc<dyn crate::studio_api::history::History>) -> Self {
+        self.history = Some(history);
+        self
+    }
+
+    /// The releases of a published project, which are its workflows' versions too.
+    #[must_use]
+    pub fn releases(mut self, releases: Arc<blok_engine::releases::Releases>) -> Self {
+        self.history = Some(Arc::clone(&releases) as _);
+        self.releases = Some(releases);
+        self
+    }
+
     /// The project's workflow files, for Studio to edit.
     #[must_use]
     pub fn files(mut self, files: Arc<dyn crate::studio_api::files::ProjectFiles>) -> Self {
         self.files = Some(files);
+        self
+    }
+
+    /// What the project is set to, for Studio.
+    #[must_use]
+    pub fn settings(
+        mut self,
+        settings: Arc<dyn crate::studio_api::settings::ProjectSettings>,
+    ) -> Self {
+        self.settings = Some(settings);
+        self
+    }
+
+    /// What Studio calls the app.
+    #[must_use]
+    pub fn app_name(mut self, name: impl Into<String>) -> Self {
+        self.app_name = Some(name.into());
+        self
+    }
+
+    /// What Studio brings into the project.
+    #[must_use]
+    pub fn plans(mut self, plans: Arc<dyn crate::studio_api::plans::ProjectPlans>) -> Self {
+        self.plans = Some(plans);
         self
     }
 
@@ -920,7 +969,12 @@ impl BlokServerBuilder {
             workflow_sources: self.workflow_sources,
             shelf: self.shelf,
             files: self.files,
+            history: self.history,
+            releases: self.releases,
             tests: self.tests,
+            plans: self.plans,
+            app: self.app_name,
+            settings: self.settings,
             clock: self.clock,
             trace_store: self.trace_store,
             metadata_store: self.metadata_store,

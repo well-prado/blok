@@ -44,6 +44,18 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   same on every replica (host migration 35). `POST .../<name>/test` proves a key with the read its connector declares, `PUT` also writes the project's
   file under `blokctl dev`, where the next step uses it with no restart, and `DELETE` names who uses a connection before taking it away. No answer
   holds a value.
+- **Studio's API draws more without asking twice (BLOK-489, BLOK-520).** `/map` ties a workflow to the one whose `runs` trigger hears of its failures,
+  each workflow has a `shape`, `/api/v1` says the `app`'s name, a wait that ended says when it began and how long it took, and `include=path` says
+  which steps are waits.
+- **Studio's API brings new things into the project (BLOK-446).** `POST /__blok/api/v1/plans` makes a node, or adds one of the catalog, a connector, a
+  recipe or a block, and answers with each file it would change and what `blokctl check` says. `apply` writes them all or none, and `undo` puts them
+  back. It runs the terminal's own commands in a copy of the project. `/catalog` and `/languages` say what there is, and how to install a language.
+- **Studio's API searches everything and says what needs a look (BLOK-440).** `GET /__blok/api/v1/search` finds workflows, blocks, nodes, runs,
+  connections and actions at once. `GET /notices` lists stuck runs, refused connections, dead letters, late schedules, certificates near their end, new
+  releases and a newer BLOK, each gone with its problem and read by each person apart.
+- **Studio's API has the versions of the project (BLOK-449).** `GET /__blok/api/v1/history` lists the versions of a workflow with who made each, says
+  block by block what changed between two, and brings one back as a draft. They come from Git under `blokctl dev`. `serve` writes each published
+  project as a release in its database (host migration 36), with nothing secret in it, and `/releases` compares the whole project.
 - **A workflow can be paused (BLOK-448).** `PUT /__blok/api/v1/pauses/<workflow>` and its trigger starts nothing, on every replica and after a
   restart, until `DELETE` resumes it: a route answers 503 `workflow_paused`, a cron does not fire, a queue and a stream keep what comes, and open
   runs end. Each pause says who made it, when and why. See [Pausing a workflow](docs/guides/pausing.md).
@@ -63,6 +75,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **Studio's API has the queues, streams and schedules of the app (BLOK-439).** `GET /__blok/api/v1/streams` with each group's lag and failure,
   its records, and `POST .../groups/<group>/move`, which says how many records run again before it moves anything; `/schedules` with the next times
   of each cron, one that is late and the last run; `/dead-letters` of every queue. `blokctl stream reset` says those numbers too.
+- **How good is an AI step, and did the change help? (BLOK-425)** `blokctl eval <workflow>` asks a workflow the cases of its `<name>.eval.json` (or a CSV),
+  scores each answer (the same value, a close text, the right fields, the tools called, or a node or judge of yours), and shows the average, the
+  cost and what changed since the last round, which it keeps in `evals/`. It says what a round should cost before it spends, sends nothing
+  outside, and fails a build with `--min` and `--max-drop`. `--add-run <run id>` makes a case of a run the app kept. See the guide
+  [Is the AI step any good?](docs/guides/evaluating-ai.md) and ADR 0081.
 - **Files and keys of n8n's HTTP Request come over too (BLOK-495).** `blokctl import n8n` translates a file downloaded, sent as the body or in a form,
   a key that goes in the address and Custom Auth, with `http/request@1`. A form field given twice is sent twice.
 - **An AI agent as a step of a workflow (BLOK-419, ADR 0079).** `blokctl add block @blok/agent --db openai` (or one of eleven other providers). Its step
@@ -73,6 +90,13 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **Studio's run says what the engine did, proven in every state (BLOK-441).** A step that failed within a millisecond showed as running while its run waited to
+  try again, and an undo as fast as that as still going (BLOK-527). A step that starts another workflow showed twice, and as running while that one
+  waits (BLOK-528). Of two branches with a step of the same name, both showed as run (BLOK-525); each step now has `at`, its place in the workflow.
+- **A block an agent added in a draft can be upgraded (BLOK-450).** `blokctl mcp apply` left behind the copy its next upgrade joins your edits with, so
+  every file you had edited became a conflict.
+- **A run shows the undo of a step on that step, inside a block too (BLOK-519).** For a step in a decision, a transaction or a parallel, Studio's API
+  had it on a loose line with the short name of the step.
 - **A stream's group moved back runs its records again (BLOK-496).** After `blokctl stream reset --earliest`, a workflow that writes or sends
   something passed the records by without doing it: each one found its old run, already finished. They are new runs now. Host migration 34.
 - **A scheduled workflow may read the time it was due (BLOK-504).** The host hands it `${request.params.scheduledAtMs}` and

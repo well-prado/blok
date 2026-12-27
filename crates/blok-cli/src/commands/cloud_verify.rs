@@ -161,8 +161,9 @@ fn count_workflows(root: &Path, dir: &Path, v: &mut Verdict) {
     for entry in entries {
         let name = entry.file_name().to_string_lossy().into_owned();
         let path = entry.path();
-        // `<wf>.test.json` beside a workflow is its test (`blokctl test`), never a workflow.
-        if name.starts_with('.') || name == "node_modules" || name.ends_with(".test.json") {
+        // A workflow's `<wf>.test.json` and `<wf>.eval.json` are never workflows.
+        let of_test = crate::project::is_workflow_test_file(&path);
+        if name.starts_with('.') || name == "node_modules" || of_test {
             continue;
         }
         if path.is_dir() {

@@ -1,0 +1,32 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "orders/sweep",
+  "description": "Looks for new orders when somebody says there are.",
+  "version": "1.0.0",
+  "trigger": {
+    "channel": {
+      "on": [
+        "orders"
+      ],
+      "every": "1h"
+    }
+  },
+  "steps": [
+    {
+      "name": "id",
+      "node": "id/uuid@1"
+    },
+    {
+      "name": "heard",
+      "node": "db/write@1",
+      "inputs": {
+        "query": "heard/add",
+        "params": {
+          "id": "${id.id}",
+          "who": "orders/sweep",
+          "what": "orders"
+        }
+      }
+    }
+  ]
+}

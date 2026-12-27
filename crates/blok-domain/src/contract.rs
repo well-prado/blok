@@ -452,6 +452,10 @@ pub struct Span {
     /// under that call even when the same workflow is called twice. None at the run's top level.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub within: Option<String>,
+    /// Which branch of each `conditions` block around the step was taken, outermost first: `1`,
+    /// `0.2`. Two branches may name a step alike, and `path` says the block, not the branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
 }
 
 #[cfg(test)]

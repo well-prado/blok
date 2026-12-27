@@ -57,6 +57,28 @@ POST   /__blok/api/v1/tests/cases                                see seeValues e
 GET    /__blok/api/v1/tests/runs/:id                             see seeValues
 DELETE /__blok/api/v1/tests/runs/:id                             see seeValues edit
 GET    /__blok/api/v1/tests/runs/:id/live                        see seeValues
+GET    /__blok/api/v1/history                                    see
+GET    /__blok/api/v1/history/version                            see
+GET    /__blok/api/v1/history/compare                            see
+POST   /__blok/api/v1/history/restore                            see edit
+GET    /__blok/api/v1/releases                                   see
+GET    /__blok/api/v1/releases/compare                           see
+GET    /__blok/api/v1/releases/:number                           see
+GET    /__blok/api/v1/search                                     see
+GET    /__blok/api/v1/notices                                    see
+POST   /__blok/api/v1/notices/read                               see
+GET    /__blok/api/v1/plans                                      see
+POST   /__blok/api/v1/plans                                      see edit
+GET    /__blok/api/v1/plans/:id                                  see
+DELETE /__blok/api/v1/plans/:id                                  see edit
+GET    /__blok/api/v1/plans/:id/files/*file                      see
+PUT    /__blok/api/v1/plans/:id/files/*file                      see edit
+POST   /__blok/api/v1/plans/:id/apply                            see edit
+POST   /__blok/api/v1/plans/:id/undo                             see edit
+GET    /__blok/api/v1/source/*file                               see
+GET    /__blok/api/v1/settings                                   see
+GET    /__blok/api/v1/catalog                                    see
+GET    /__blok/api/v1/languages                                  see
 GET    /__blok/health                                            see
 GET    /__blok/workflows                                         see
 GET    /__blok/workflows/:name                                   see

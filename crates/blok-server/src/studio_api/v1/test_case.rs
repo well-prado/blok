@@ -28,6 +28,8 @@ pub(super) struct Ask {
     name: String,
     /// The run whose request it is; the last real one when absent.
     run: Option<String>,
+    /// Or a request written for the case, as `POST /try` takes it: `{ body, query, params, headers }`.
+    request: Option<Value>,
     /// What the case expects, as a test file writes it; the status that run had when absent.
     expect: Option<Value>,
     /// Who is signed in; who called that run when absent.
@@ -55,20 +57,20 @@ pub(super) async fn add(
     let workflow = workflow(&state, &ask.workflow)?;
     let file = file_of(&state, &ask.workflow)?;
     let http = route(workflow)?;
-    let run = match ask.run {
-        Some(run) => run,
-        None => tries::last_run(&state, &ask.workflow)
-            .await?
-            .ok_or_else(tries::no_request)?,
-    };
-    let call = tries::of_run(&state, &run).await?;
+    let written = ask.request.is_some();
+    let (call, run) = call_of(&state, &ask.workflow, ask.request, ask.run).await?;
     let auth = ask.auth.or(call.auth.map(|auth| auth.subject));
     let signs_in = http.auth.as_ref().map(|auth| auth.mode);
     if signs_in == Some(AuthMode::Required) && auth.is_none() {
         let why = "Who was signed in was not kept. Say who the case signs in as, in \"auth\".";
         return Err(refuse("needs_auth", ErrorCategory::Validation, why).into());
     }
-    let mut input = state.engine.input_to_share(&ask.workflow, &call.request);
+    // What a person wrote for a test is as they want it; what a run was sent may hold a secret.
+    let mut input = if written {
+        call.request
+    } else {
+        state.engine.input_to_share(&ask.workflow, &call.request)
+    };
     let mut hidden = placeholders(&input);
     for (place, value) in ask.fill {
         let Some(at) = hidden.iter().position(|known| *known == place) else {
@@ -85,9 +87,10 @@ pub(super) async fn add(
     if let Some(auth) = auth {
         request.insert("auth".to_owned(), json!(auth));
     }
-    let expect = match ask.expect {
-        Some(expect) => expect,
-        None => status_of(&state, workflow, http, &run).await?,
+    let expect = match (ask.expect, &run) {
+        (Some(expect), _) => expect,
+        (None, Some(run)) => status_of(&state, workflow, http, run).await?,
+        (None, None) => json!({}),
     };
     let case = json!({ "name": name, "request": request, "expect": expect });
     let files = files(&state)?;
@@ -102,6 +105,30 @@ pub(super) async fn add(
     answer["run"] = json!(run);
     answer["hidden"] = json!(hidden);
     Ok((StatusCode::CREATED, Json(answer)).into_response())
+}
+
+/// The request the case is of, and the run it came from: the one written, or a run's.
+async fn call_of(
+    state: &StudioState,
+    workflow: &str,
+    request: Option<Value>,
+    run: Option<String>,
+) -> Result<(tries::Call, Option<String>), Refused> {
+    let run = match (request, run) {
+        (Some(request), None) if request.is_object() => {
+            let auth = None;
+            return Ok((tries::Call { request, auth }, None));
+        }
+        (Some(_), _) => {
+            let why = "Send either \"run\" or \"request\", and a request as { body, query, params, headers }.";
+            return Err(refuse("invalid_request", ErrorCategory::Validation, why).into());
+        }
+        (None, Some(run)) => run,
+        (None, None) => tries::last_run(state, workflow)
+            .await?
+            .ok_or_else(tries::no_request)?,
+    };
+    Ok((tries::of_run(state, &run).await?, Some(run)))
 }
 
 /// The route a case can call.

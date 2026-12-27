@@ -187,6 +187,70 @@ together has to know the engine's step keys, and shows a waiting run as a failed
 - **A resumed cron starts from now.** Its mark moves before the pause ends, so no replica finds an old tick to make up for.
 - **Nothing may read a step that is off, not even with `!= null`.** A run would go on with a null nobody meant.
 
+## Addendum: versions (BLOK-449)
+
+- **Git is the history where the project is, and the database where it runs.** A workflow reaches production through Git, so a second history under
+  `dev` would only disagree with it. A published app has no Git, so `serve` writes what it found: workflows as they were loaded, with text and lines,
+  contracts, and hashes of the other files. The routes are the same and `source` says which one answered.
+- **A release is what differs from the one before it.** Items are rows by kind, id and release, and a body is kept once by its hash (host migration
+  36). The first release of BLOK Cloud's panel (364 workflows, 428 nodes) takes 1.6 MB; one that changes a workflow takes some 4 KB. So none is deleted.
+- **The project makes the release, not the deploy.** A restart, or the same project published again, writes nothing. Going back to an old one does, as
+  a release of its own. During a rolling deploy, an old replica that restarts does the same.
+- **The app never waits for it.** It is written after the server answers. If it fails, the log says so and the next start tries again. Replicas that start
+  together race for the number, and the ones that lose find the release already there.
+- **A diff speaks of blocks.** Steps are matched by name, others by what they say, and the fewest blocks that explain a new order are `moved`.
+- **Restoring makes a draft.** The old version goes over the file as it is, for a person to check and save. A server restores nothing (`read_only`).
+- **An author is a name**, never an e-mail address.
+
+## Addendum: search and notices (BLOK-440)
+
+- **A notice is worked out, not stored.** It comes from the tables that already know (runs, dead letters, refusals, streams), so nothing has to close
+  it and it cannot outlive its problem. Only the read marks are kept, one record a person and notice, and a mark goes 30 days after its notice.
+- **The id is the occurrence**, such as the newest stuck run or the newest dead letter. One more is unread again; the same one never is.
+- **It is not alerting.** Telling somebody who is not looking is what a `runs` trigger and `alerts/rules.json` do. A firing alert shows here too.
+- **Only `blokctl dev` asks GitHub for the newest BLOK**, twice a day at most and only while Studio is open. A published app calls nobody.
+- **The search reads what is loaded.** Workflows, blocks and nodes are in memory; runs go through the index of tags and ids, never through what they did.
+- **An action is an id.** Studio knows what each one opens and says it in the person's language; the server says which ones are allowed.
+
+## Addendum: bringing something new (BLOK-446)
+
+- **Studio runs the terminal's command, in a copy.** `blokctl` is started again inside `.blok/studio/plans/<id>/`, with none of the app's environment.
+  A second way of adding a package would be a second place to forget a check of integrity or provenance.
+- **The plan is the difference between the copy and the project**, the drafts of ADR 0076 with another folder. So it is right for any command, and
+  what a person sees is what is written: applying writes those bytes, and runs nothing again.
+- **All or none, both ways.** Applying and undoing refuse when any of the files is not as the plan left it, and name it.
+- **An undo is about files.** The dev database ran the migration already; the answer says so, and `blokctl db reset` is the way back.
+- **A person may write code, an agent may not without `--allow-code`.** The rules of which files exist for Studio are the same for both.
+- **A server has none of it** (`read_only`): a new node reaches production through Git.
+- **None of these routes answers what a customer sent.** They read files of the project.
+
+## Addendum: settings, dashboards, alerts and upgrades (BLOK-450)
+
+- **They are plans too.** A dashboard, a rule, a setting and a new BLOK are files of the project, so they are seen first, written all or none and undone
+  like the rest. There is no second way of writing one.
+- **A file that cannot be read is refused as it is saved**, and `blokctl check` warns about one that came another way. It is a warning because neither
+  a dashboard nor a rule stops an app.
+- **A setting says when it counts.** What the process was given in its environment wins over the file, so Studio shows it and does not change it. `dev`
+  now watches `blok.json`: what the workflows run under counts at once, and what is read once at the start is named in `restart`.
+- **The upgrade is the new release's own.** Its `blokctl` runs in the copy, since the new blocks and guides are compiled into it, and takes the old one's
+  place only when a person applies.
+- **Two versions stop the plan.** Markers never reach the project: `apply` refuses until each file is one text again.
+- **A draft carries what `blokctl` keeps to join versions** (`.blok/blocks-base`, `.blok/managed-base`). Without it, a block added from Studio or by an
+  agent (ADR 0076) had nothing to join its next release with, and every edited file of it was a conflict.
+
+## Addendum: the proof that a screen shows what the engine did (BLOK-441)
+
+- **The witness is not BLOK.** `examples/every-form` has a bank whose handlers write each charge and refund in a table of their own. The charges the
+  Studio shows in all its runs must be exactly the rows of that table.
+- **The journal is read with plain SQL**, by queries that the test adds to the app, so a mistake of the store that both the engine and the API share
+  does not hide. Status, error, output, tries, undos, who cancelled and why are compared for every run of the app, in every state a run can have.
+- **Where the terminal says the same thing, it is asked too**: queues, dead letters and streams.
+- **It runs on SQLite and on Postgres in CI**, while a cron, retries and a background worker go on: what is compared must hold in one look.
+- **Each screen of the design names its tests** in `crates/blok-cli/tests/fixtures/studio_screens.json`, or the issue that brings what it lacks. A test
+  fails when a named test is gone.
+- **A span says which branch was taken.** A step's key names its `conditions` block and not the branch, so two branches with a step of one name looked as
+  if both ran. Changing the key would break the replay of open runs; `branch` in the span does not. A branch that holds only waits leaves no span: there both still show.
+
 ## Addendum: how Studio is opened (BLOK-433, BLOK-459)
 
 - **Its pages come inside `blokctl`.** `crates/blok-cli/build.rs` packs `apps/studio/dist`, each file in gzip, which is also how most browsers

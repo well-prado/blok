@@ -1,0 +1,50 @@
+//! How well a thing answers the words somebody typed.
+
+/// The words of a query, in lower case.
+pub(super) fn words(q: Option<&str>) -> Vec<String> {
+    let q = q.unwrap_or_default().to_lowercase();
+    q.split_whitespace().map(str::to_owned).collect()
+}
+
+/// `None` unless every word is in one of `fields`; a word counts what the best field that has it
+/// is worth.
+pub(super) fn score(words: &[String], fields: &[(usize, &str)]) -> Option<usize> {
+    let fields: Vec<_> = fields.iter().map(|(n, f)| (*n, f.to_lowercase())).collect();
+    words.iter().try_fold(0, |total, word| {
+        let has = fields.iter().filter(|(_, field)| field.contains(word));
+        Some(total + has.map(|(worth, _)| worth).max()?)
+    })
+}
+
+/// What answers best first, equals in the order they came: a page of `most`, and how many there
+/// are.
+pub(super) fn best<T>(mut hits: Vec<(usize, T)>, most: usize) -> (Vec<T>, usize) {
+    hits.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    let total = hits.len();
+    (
+        hits.into_iter().take(most).map(|(_, hit)| hit).collect(),
+        total,
+    )
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_word_must_be_found_and_the_name_counts_most() {
+        let of = |q| {
+            score(
+                &words(Some(q)),
+                &[(3, "orders/Create"), (1, "Makes an order")],
+            )
+        };
+        assert_eq!(of("ORDER"), Some(3));
+        assert_eq!(of("order makes"), Some(4));
+        assert_eq!(of("order pay"), None);
+        assert_eq!(of(" "), Some(0));
+        let (page, total) = best(vec![(1, "a"), (3, "b"), (3, "c")], 2);
+        assert_eq!((page, total), (vec!["b", "c"], 3));
+    }
+}

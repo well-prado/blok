@@ -279,7 +279,7 @@ curl -s --retry 30 --retry-all-errors --retry-delay 1 http://127.0.0.1:8080/read
 systemctl is-active blok-shop blok-backup.timer
 ```
 
-## 9. Studio, when you want it
+## 9. Studio, if you want it
 
 `blokctl deploy init --target systemd --studio` writes the unit of [Studio](studio.md#studio-in-a-process-of-its-own) beside the app's. It is a
 process of its own that you start and stop, and it answers only on this machine:
@@ -301,6 +301,8 @@ The `sed` is there because this guide's `blok.json` is named `app`. From your co
 
 To give it an address, `studio.shop.example.com`, install `deploy/systemd/edge.json` as `/etc/blok/edge.json` and start `blok-edge.service`: one
 [edge](edge.md) for the app and for Studio, with a certificate each. Take `"edge"` out of `blok.json` first, since two edges cannot share the ports.
+
+What each key may do, and how to cancel one: [Studio on a server](studio.md#on-a-server).
 
 ## Mistakes to avoid
 

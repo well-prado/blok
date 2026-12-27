@@ -87,8 +87,9 @@ kill %1
 |---|---|
 | `path` | Its key in the run, the same on every retry: `charge`, `pay:charge` inside a called workflow, `fan[1]` of an `each`, `c3:yes` inside the fourth entry. |
 | `kind` | `step`, `wait` or `undo`. |
+| `at` | Its place in the workflow's own definition (`/steps/3/conditions/1/steps/0`), as `at` of a block in `/workflows/:id`. Two branches may hold steps of one `path`: only the one that ran is not `not_run`. The steps of an undo have none, and a called workflow's are places in that workflow. |
 | `state` | `succeeded`, `failed`, `running`, `waiting`, `interrupted` (it started and the run ended with no word of it) or `not_run`. |
-| `startedAtMs`, `durationMs`, `attempts`, `error` | When it first started, how long it took, how often it started and its error code. |
+| `startedAtMs`, `durationMs`, `attempts`, `error` | When it first started, how long it took, how often it started and its error code. A wait has no duration until it ends. |
 | `caught` | Its `catch` took the error and the run went on. |
 | `undo` | `running`, `done` or `failed`, once its undo started. |
 | `event`, `untilMs` | What a wait waits for, and when it is due. |
@@ -124,10 +125,13 @@ scope, like all of `/__blok`.
 
 | Field | What it is |
 |---|---|
-| `workflow` | Its id, name, `triggers`, and its `file`, `language` (`json`, `rust`, `typescript`), `hash` and `editable`: Studio writes JSON files only. |
+| `workflow` | Its id, name, `triggers`, `shape`, and its `file`, `language` (`json`, `rust`, `typescript`), `hash` and `editable`: Studio writes JSON files only. |
 | `definition` | The workflow as BLOK loaded it. |
 | `entries` | Its blocks, one inside the other. |
 | `links` | What ties it to the other workflows, as in the map below. |
+
+`shape` is the blocks in order, one letter each, for a small drawing in a list: `b` a step, `s` a step with `each`, `w` a wait, `t` a transaction,
+`p` a parallel, `f` a `fail`, and `d` a decision, followed by its first branch.
 
 A block has:
 
@@ -154,6 +158,7 @@ channel) and `to`.
 | `stream` | `stream/append@1` or `stream/append-batch@1` and the other's `stream` trigger. |
 | `channel` | `realtime/publish@1` and the other's `channel` trigger, or a `live` route. `run:${order.id}` reaches a route on `run:${request.params.id}`. |
 | `lines`, `frames`, `refused` | What an `http` trigger hands to its `run`. |
+| `runs` | The other's `runs` trigger is told when a run of this one goes wrong. |
 
 `"to": null` means that no workflow here takes it: an outside worker does, or the name is misspelled. With `"why": "dynamic"` the name is only known
 when the step runs. The links come from the workflows as written: a job that a node's own code queues is not among them.
@@ -245,6 +250,105 @@ Only `blokctl dev` writes, and only for who has its key: each start makes a new 
 - **A delete is refused with `in_use`** while others call it, unless you send `"force": true`. The files go to `.blok/studio/trash/`.
 - Only JSON workflows are written. Check a draft with `POST /check` before you save it: `dev` keeps the last app that loaded.
 
+## Bringing something new into the project
+
+A new node, one of the catalog, a connector, a recipe, a block: each is a **plan** first. The terminal's own command runs in a copy of the project,
+so what the terminal refuses is refused here with the same code and words. Only `blokctl dev` makes plans, and `POST` and `DELETE` need its key.
+
+| Route | What it does |
+|---|---|
+| `GET /catalog` | The `blocks` (with `adapters` and the parts of `with`), `connectors` and `recipes` there are. `has` is the version the project has. |
+| `GET /languages` | Each language a node may be written in, whether it is `ready` here, and `installInstruction` for what is missing. |
+| `POST /plans` | Makes a plan. Nothing in the project changes. |
+| `GET /plans`, `GET /plans/<id>` | The last 20, and one with its `files`, what the command `said` and what `blokctl check` says of the result (`check`). |
+| `GET /plans/<id>/files/<file>` | One file of it: `before`, `after` and the `diff`. |
+| `PUT /plans/<id>/files/<file>` | Writes `{ "text" }` in one of its files before you apply it, and checks the plan again. |
+| `POST /plans/<id>/apply` | Writes all its files, or none. |
+| `POST /plans/<id>/undo` | Puts all of them back as they were, or none. |
+| `DELETE /plans/<id>` | Forgets it. An applied one stays in the project and cannot be undone any more. |
+| `GET /source/<file>` | The `text` and `hash` of a file of the project, to edit it. One that holds secrets does not exist here. |
+
+```json
+{ "do": "newNode", "node": "loyalty/points@1", "runtime": "nodejs" }
+{ "do": "addNode", "node": "text/slugify@1" }
+{ "do": "addConnector", "name": "slack" }
+{ "do": "addAccount", "name": "mail", "connector": "gmail" }
+{ "do": "addRecipe", "name": "crud-api" }
+{ "do": "addBlock", "name": "@blok/auth", "adapter": "sql", "with": ["magic-link"] }
+{ "do": "settings", "set": { "retention.age": "60d", "defaults.timeout": null } }
+{ "do": "upgrade" }
+{ "do": "write", "files": { "nodes/v1/points/points.mjs": { "text": "...", "base": "<the hash you opened>" } } }
+```
+
+- **`write` is for a node's contract, code and test**, queries, templates, schemas, `dashboards/<name>.json`, `alerts/rules.json` and migrations that
+  are new. A dashboard or a rule that could not be read is refused with `invalid_file`. `null` in place of a file deletes it.
+  `blok.json`, `blok.lock` and secrets are refused with `not_writable` or `invalid_input`.
+- **`409 changed`**: a file changed since the plan, or since you opened it. `files` (or `file`) names it, and nothing was written.
+- **`addAccount`** writes a [connected account](connected-accounts.md) in `blok.json`, as `blokctl connection connect --no-sign-in` does. A connector of
+  `GET /catalog` that people sign in to has `account`: the `client` connection to fill in first and its `fields`. After the plan is applied,
+  `POST /connections/<name>/connect` answers where to sign in, with no new start of the app.
+- **`from`** on a file says which connector or node it came from, as it was published. Without it, somebody wrote or changed it.
+- **`resetDatabase`** after an undo: a migration of the plan ran already in the dev database. `blokctl db reset` makes it again without the table.
+- **`installPackages`**: the plan changed `package.json`, so run the install of your package manager.
+- **`restart`** after an apply or an undo: the parts of `blok.json` the process read only as it started (`observability`, `edge`, `connections`,
+  `realtime`), or `blok` for a new release. Start `blokctl dev` again. The rest counts at once.
+- **`access`** goes in a recipe or a block when the project has access rules, as `--access` does in the terminal.
+
+## Moving to a newer BLOK
+
+`{ "do": "upgrade" }` fetches the newest `blokctl` (or `"to": "3.1.0"`), checks its SHA-256 and runs its `upgrade` in the copy. The plan has `release`,
+what to know first in `said`, and each file.
+
+- **Your edits and the release's are joined line by line.** Where both changed the same lines, the file has `"conflict": true`, and
+  `GET /plans/<id>/files/<file>` answers `conflict` with the two versions, `mine` and `theirs`, the rest joined in both. Send the text you want with
+  `PUT`. Until then `apply` answers `409 unresolved` and writes nothing.
+- **`proposed`** lists files you moved or deleted that the release changed. Its version goes to `.blok/upgrade/`, as in the terminal.
+- **Applying also puts the new `blokctl` in the place of the old one** (`"blokctl": { "installed": true }`). When it cannot, `why` says so, and
+  `blokctl upgrade` in the terminal does it.
+
+## What the project is set to
+
+`GET /__blok/api/v1/settings` answers under `dev` and `serve`. Only `dev` changes one, with `{ "do": "settings" }`.
+
+| Field | What it is |
+|---|---|
+| `settings` | Each with `key`, `value`, `from` (`blok.json`, `default` or the variable that sets it), `editable` and `counts`. |
+| `counts` | When a new value counts: `now`, `published` (only an app that is published does it, such as deleting old runs) or `restart`. |
+| `restart` | What changed in `blok.json` since the process started that waits for a new start. |
+| `blok` | The release `running`, the one the `project` is on, and the `newest`, when it is known and newer. |
+| `database`, `workers`, `journalSealed` | `sqlite`, `postgres` or `memory`; whether queues, crons and retries run here; whether the journal is sealed. |
+| `alwaysHidden` | The names hidden from logs and Studio, before the ones in `redact`. |
+
+## The versions of a workflow
+
+Under `blokctl dev` they are the commits that changed its file. Under `serve` they are releases: when a server starts with another project than the
+last one, it writes it in the app's database.
+
+| Route | What it answers |
+|---|---|
+| `GET /history?workflow=<id>` | Its `versions`, the newest first: `version` (a number), `atMs`, `by`, `message` and `commit`. `source` is `git` or `releases`. |
+| `GET /history/version?workflow=<id>&version=3` | The `text` and the `definition` it had. |
+| `GET /history/compare?workflow=<id>&from=3&to=5` | What changed, block by block. Without `to`, up to what is there now. |
+| `POST /history/restore` | `{ "workflow", "version" }`: that version as a draft, under `blokctl dev`. Nothing runs it until you save it. |
+| `GET /releases`, `GET /releases/<number>` | Each release with how many workflows, nodes and files changed, and what one had. `?before=<number>` for older ones. |
+| `GET /releases/compare?from=3&to=5` | What changed in the whole project: each workflow's blocks, each node's contract and whether its `code` changed, each file. |
+
+```json
+{ "changes": [
+  { "change": "changed", "block": "paid", "at": "/steps/1",
+    "fields": [{ "field": "wait.timeout", "before": "15m", "after": "30m" }] },
+  { "change": "added", "block": "receipt", "at": "/steps/2" },
+  { "change": "removed", "block": "coupon", "at": "/steps/1" }
+] }
+```
+
+- **A block that only changed place is `moved`**, not removed and added. A renamed one is another block.
+- **A workflow deleted since** is asked for by its file under `dev`: `workflow=workflows/v1/orders/create/create.json`.
+- **Rust and TypeScript.** A release has them drawn, with no compiler. Git has only their text, so `changes` is `null` and `before` and `after` are there.
+- **No secret is kept**: a release has the workflows, the contracts and the hashes of the other files, never `.env`, a connection or a variable's value.
+- **Who published it.** `serve` reads the commit of the folder, or what `blokctl cloud deploy` put in the upload. A CI that builds an image without `.git`
+  sets `BLOK_RELEASE_COMMIT`, `BLOK_RELEASE_BY` and `BLOK_RELEASE_MESSAGE`.
+
 ## Trying a workflow out
 
 `POST /try` runs a workflow while somebody still writes it, under `blokctl dev`, with the key of [writing a workflow](#writing-a-workflow). The
@@ -306,12 +410,16 @@ results are the same, and a test that hangs takes nothing of the app with it. St
 | `faults` | `blokctl test --faults` | `workflow`, and its request: `request`, `case` or `run`, as `POST /try` takes them (without one, the last real run's, else an empty one); `auth`, a subject |
 | `proofs` | `blokctl prove` | `only` |
 
+A `fault` event's `outcome` says its `fault` in one word (`crashBefore`, `crashAfter`, `stepTwice`, `loseLease`, `fail`, `cancel`, `undoTwice`), the
+`step` it met by its key in the run, and its `problems`: none when the run kept every promise.
+
 The events are the lines `--live` prints in the terminal: `start` (with the `total`), `file`, then one `case`, `fault` or `proof` for each result, and
 `end`, with `ok` and the `report` that `--json` prints, or the `code` and `message` of what kept the tests from running.
 
 **A case from a request.** `{ "workflow": "workflows/shop/order@1", "name": "a vip orders" }` takes the last real run, or the one in `run`, and adds the
 case to `<name>.test.json`, which it makes when there is none. It expects the status that run answered, when the run says it; send `expect`, as a test
-file writes it, to hold it to more. The file goes to Git, so it gets no secret: what the project hides reads `[REDACTED]`, and only the headers and
+file writes it, to hold it to more. A `request` in place of `run` (`{ "body", "query", "params", "headers" }`, as `POST /try` takes it) is one
+written for the test, and goes to the file as it is. The file goes to Git, so it gets no secret: what the project hides reads `[REDACTED]`, and only the headers and
 cookies the workflow reads by name are written. The answer lists the hidden places in `hidden`; give made-up values in
 `"fill": { "/body/password": "made up" }` when the route needs one. What is not a secret by its name is written as it was sent, names and e-mails
 included. Refusals: `case_exists`, `no_request`, `needs_auth` (say who in `auth`), `case_not_supported`, `no_route`, `test_file_broken`.
@@ -350,6 +458,48 @@ A connection says:
 - **Where it is written.** With `"connections": { "store": "db" }`, in the app's database, as a new version. Under `blokctl dev` without it, in
   `.blok/connections.secret.json`, and the next step uses it with no restart. What the environment sets (`BLOK_CONN_*`) is changed there (`conflict`).
 - Under `dev`, what changes something needs the key of [writing a workflow](#writing-a-workflow).
+
+## Finding anything
+
+`GET /__blok/api/v1/search?q=checkout` looks in one go through what the app has. Each kind answers its best `hits` and how many there are (`total`):
+
+| Kind | Found by |
+|---|---|
+| `workflows` | Name, what starts it (`/checkout`, a queue), description. |
+| `blocks` | The name or the node of a step, with the `workflow` and `at`, its place there. |
+| `nodes` | What the app has and what comes with BLOK. The catalog is in [`GET /nodes`](#the-nodes-a-workflow-can-use). |
+| `runs` | Id, number (`#4821`) or the value of a tag. |
+| `connections` | Name or provider. |
+| `actions` | What can be done from anywhere, as `workflow.new` or `runs.stuck`. Only what this server lets you do; with no `q`, all of it. |
+
+Every word must be found. `?in=workflows,runs` looks only there, and `limit` (8, at most 50) is for each kind. One that could not be read is named in
+`failed`, and the others still answer.
+
+## What needs a look
+
+`GET /__blok/api/v1/notices` lists what is wrong or new at this moment, the worst first, with `unread` for a badge:
+
+```json
+{ "id": "run_stuck:run_81", "kind": "run_stuck", "level": "problem", "count": 2, "read": false,
+  "title": "A run of workflows/orders/pay@1 is stuck: an undo failed.",
+  "to": { "run": "run_81", "workflow": "workflows/orders/pay@1" } }
+```
+
+| `kind` | When | `to` |
+|---|---|---|
+| `run_stuck` | An undo failed. One notice a workflow. | `run`, `workflow` |
+| `connection` | One that a workflow uses is missing, refused, expired or about to. | `connection` |
+| `queue_dead` | A queue has dead letters. | `queue` |
+| `stream_failing` | A record keeps failing, and the ones after it wait. | `stream`, `group`, `partition` |
+| `schedule_late` | A time passed and no worker started it. | `schedule`, `workflow` |
+| `alert` | An alert fires, unless it is silenced. | `alert`, `fingerprint` |
+| `certificate` | One of the edge expires soon. | `edge` |
+| `release` | Another version of the project was published, for a week. | `release` |
+| `blok` | Under `blokctl dev`: a newer BLOK is out. | `blok` |
+
+- **Nobody closes a notice.** It is gone when its problem is, and the same trouble coming back later is a new one, unread.
+- **Reading is per person.** `POST /notices/read` marks all of them, or `{ "ids": [..] }`; with `"read": false` they are unread again.
+- **`failed` names what could not be looked at.** With something there, an empty list does not mean that all is well.
 
 ## Pausing a workflow
 

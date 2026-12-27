@@ -9,20 +9,25 @@ mod connection_test;
 pub mod connections;
 pub(super) mod files;
 mod graph;
+mod history;
 mod keys;
 mod links;
 mod live;
 mod nodes;
+mod notices;
 mod pauses;
+mod plans;
 mod queues;
 mod run;
 mod runs;
 mod schedules;
+mod search;
 mod steps;
 pub mod streams;
 mod test_case;
 mod tests;
 mod tries;
+mod words;
 
 use axum::extract::State;
 use axum::routing::{get, post};
@@ -49,11 +54,15 @@ pub fn router() -> Router<StudioState> {
         .route("/__blok/api/v1/runs/:id", get(run::get_run))
         .merge(connections::router())
         .merge(files::router())
+        .merge(history::router())
+        .merge(notices::router())
         .merge(keys::router())
         .merge(pauses::router())
+        .merge(plans::router())
         .merge(queues::router())
         .merge(streams::router())
         .merge(tests::router())
+        .route("/__blok/api/v1/search", get(search::find))
         .route("/__blok/api/v1/schedules", get(schedules::list))
         .route("/__blok/api/v1/workflows", get(graph::list))
         .route("/__blok/api/v1/workflows/*id", get(graph::get_workflow))
@@ -66,6 +75,24 @@ pub fn router() -> Router<StudioState> {
         .route("/__blok/api/v1/ai/usage", get(ai::usage))
 }
 
+/// What a caller may do here: what its key opens, of what this process has. In `dev` nobody signs
+/// in, and everything it has is open.
+fn can(state: &StudioState, caller: Option<&Caller>) -> Value {
+    let may = |permission| caller.is_none_or(|c| c.may(permission));
+    let (operate, edit) = (may(Permission::Operate), may(Permission::Edit));
+    let values = may(Permission::SeeValues);
+    let tries = state.files.is_some() && state.trace_store.is_some();
+    json!({
+        "see": may(Permission::See),
+        "operate": operate && state.journal.is_some(),
+        "seeValues": values,
+        "edit": edit && state.files.is_some(),
+        "test": edit && values && state.tests.is_some(),
+        "try": edit && values && tries,
+        "keys": caller.is_some_and(Caller::keeps_keys),
+    })
+}
+
 /// Which BLOK answers and what a caller may do here, so Studio turns the rest off with a reason
 /// instead of failing at the click. Before a sign-in it says only that there is one.
 async fn about(State(state): State<StudioState>, caller: Option<Extension<Caller>>) -> Json<Value> {
@@ -73,16 +100,16 @@ async fn about(State(state): State<StudioState>, caller: Option<Extension<Caller
     if state.require_auth && caller.is_none() {
         return sign_in_first();
     }
-    let may = |permission| caller.as_ref().is_none_or(|c| c.may(permission));
-    let (operate, edit) = (may(Permission::Operate), may(Permission::Edit));
-    let values = may(Permission::SeeValues);
-    let tries = state.files.is_some() && state.trace_store.is_some();
     // `blokctl` finds the `dev` of a folder by it.
     let instance = state.files.as_ref().map(|files| files.instance());
     let key = caller.as_ref().and_then(|c| c.key.as_ref());
+    let mut can = can(&state, caller.as_ref());
+    let operate = can["operate"] == true;
     let off = why_nobody_operates(&state).await;
+    can["operate"] = json!(operate && off.is_none());
     Json(json!({
         "api": 1,
+        "app": state.app,
         "blok": env!("CARGO_PKG_VERSION"),
         "instance": instance,
         "signIn": state.require_auth,
@@ -92,15 +119,7 @@ async fn about(State(state): State<StudioState>, caller: Option<Extension<Caller
             "keyId": key.map(|key| &key.id),
             "expiresAtMs": key.and_then(|key| key.expires_at_ms),
         })),
-        "can": {
-            "see": may(Permission::See),
-            "operate": operate && state.journal.is_some() && off.is_none(),
-            "seeValues": values,
-            "edit": edit && state.files.is_some(),
-            "test": edit && values && state.tests.is_some(),
-            "try": edit && values && tries,
-            "keys": caller.as_ref().is_some_and(Caller::keeps_keys),
-        },
+        "can": can,
         // Why something a key allows is off here.
         "reasons": { "operate": off.filter(|_| operate) },
         "keeps": {

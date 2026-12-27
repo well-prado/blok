@@ -1,0 +1,155 @@
+import { useQuery } from "@tanstack/react-query";
+import { useDeferredValue, useMemo, useState } from "react";
+import { idPath, v1 } from "@/api/client";
+import { queries } from "@/api/hooks";
+import type { Definition } from "@/api/types";
+import { iconOf } from "@/canvas/graph";
+import { Button, Empty, Icon, type IconName, Search, Skeleton, Tile, cx } from "@/ds";
+import { family, split } from "@/lib/names";
+import { useSay } from "@/shell/Toasts";
+import { type NodeDetail, type NodeInfo, type Schema, edits } from "./api";
+import { type Written, freeName } from "./change";
+
+export const PICKER = { w: 520, h: 500 };
+
+interface Choice {
+	id: string;
+	icon: IconName;
+	title: string;
+	sub: string;
+	words: string;
+	/** Why it cannot go in as it is. */
+	lacks?: string;
+	add?: string;
+	make: (definition: Definition) => Written | Promise<Written>;
+}
+
+/** What BLOK itself does, without a node. */
+const FLOW: Choice[] = [
+	{ id: "+if", icon: "branch", title: "Regra", sub: "se, senão", words: "regra se senão if condição decisão", make: () => ({ conditions: [{ if: "", steps: [] }] }) },
+	{ id: "+wait", icon: "clock", title: "Espera", sub: "evento ou tempo", words: "espera esperar evento tempo wait aguardar", make: (d) => ({ name: freeName(d, "espera"), wait: { event: "resposta", timeout: "1d" } }) },
+	{ id: "+fail", icon: "x", title: "Parar com erro", sub: "erro", words: "parar erro falhar fail recusar", make: () => ({ fail: "recusado", message: "Não deu para seguir" }) },
+];
+
+/** The first ones, before a person writes a word. */
+const FIRST = ["db/query@1", "db/write@1", "http/request@1", "queue/enqueue@1", "render/template@1", "data/map@1"];
+
+const NAMES: Record<string, string> = { "db/query@1": "Ler do banco", "db/write@1": "Gravar no banco", "http/request@1": "Pedido HTTP", "queue/enqueue@1": "Pôr na fila", "render/template@1": "Modelo de texto", "data/map@1": "Montar dados" };
+
+/** The fields a node cannot do without, empty: the check then says which are missing. */
+function firstInputs(input: Schema | undefined): Written {
+	const fields = (input?.required ?? []).flatMap((name) => {
+		const one = input?.properties?.[name];
+		const value = one?.default ?? one?.enum?.[0];
+		// A field nobody filled is missing, and the check says so: an empty text would pass for one.
+		return value === undefined ? [] : [[name, value]];
+	});
+	return Object.fromEntries(fields);
+}
+
+export async function stepOf(definition: Definition, node: string): Promise<Written> {
+	const known = node.startsWith("workflows/") ? undefined : await v1<NodeDetail>(`/nodes/${idPath(node)}`).catch(() => undefined);
+	const last = node.split("/").pop()?.split("@")[0] ?? node;
+	return { name: freeName(definition, last), node, inputs: firstInputs(known?.contract.input) };
+}
+
+function choiceOf(node: NodeInfo): Choice {
+	const missing = node.connections.find((one) => !one.connected);
+	return {
+		id: node.id,
+		icon: iconOf(node.id),
+		title: NAMES[node.id] ?? node.title,
+		sub: node.add ? "fora do projeto" : missing ? `falta ${missing.provider}` : node.family,
+		words: "",
+		lacks: node.add ? "add" : missing?.provider,
+		add: node.add,
+		make: (definition) => stepOf(definition, node.id),
+	};
+}
+
+/** Where a block is chosen: it opens on the canvas, in the place the block will have. */
+export function Picker({ definition, own, only, onChoose, onClose }: { definition: Definition; own?: string; only?: "step"; onChoose: (entry: Written) => void; onClose: () => void }) {
+	const [words, setWords] = useState("");
+	const asked = useDeferredValue(words.trim());
+	const found = useQuery(edits.nodes(asked));
+	const workflows = useQuery(queries.workflows()).data;
+	const [busy, setBusy] = useState<string | null>(null);
+	const say = useSay();
+
+	const choices = useMemo(() => {
+		const low = asked.toLowerCase();
+		const nodes = found.data?.nodes ?? [];
+		const flow = only === "step" ? [] : FLOW.filter((one) => !low || one.words.includes(low) || one.title.toLowerCase().includes(low));
+		const named = Object.entries(NAMES).filter(([, name]) => low && name.toLowerCase().includes(low));
+		const calls = (low ? (workflows ?? []) : [])
+			.filter((one) => one.id !== own && one.id.toLowerCase().includes(low))
+			.slice(0, 6)
+			.map((one): Choice => ({ id: one.id, icon: "flow", title: split(one.id).name, sub: `workflow de ${family(one.id)}`, words: "", make: (d) => stepOf(d, one.id) }));
+		const listed = nodes.map(choiceOf);
+		const extra = named.filter(([id]) => !nodes.some((node) => node.id === id)).map(([id, name]): Choice => ({ id, icon: iconOf(id), title: name, sub: family(id), words: "", make: (d) => stepOf(d, id) }));
+		if (!low) {
+			// The project's own first: they are why the project is.
+			const mine = listed.filter((one) => nodes.find((node) => node.id === one.id)?.source.kind === "project");
+			const first = FIRST.map((id): Choice => ({ id, icon: iconOf(id), title: NAMES[id] ?? id, sub: family(id), words: "", make: (d) => stepOf(d, id) }));
+			const rest = listed.filter((one) => !mine.includes(one) && !FIRST.includes(one.id) && !one.add);
+			return [...mine, ...first, ...flow, ...rest];
+		}
+		return [...flow, ...extra, ...listed.filter((one) => !one.add), ...calls, ...listed.filter((one) => one.add)];
+	}, [asked, found.data, workflows, own, only]);
+
+	const choose = async (choice: Choice) => {
+		if (choice.add) {
+			navigator.clipboard.writeText(choice.add).then(
+				() => say({ text: "Comando para trazer o bloco copiado" }),
+				() => say({ text: choice.add }),
+			);
+			return;
+		}
+		setBusy(choice.id);
+		onChoose(await choice.make(definition));
+	};
+	return (
+		<section className="pan picker" aria-label="Escolher um bloco">
+			<div style={{ display: "flex", gap: 8 }}>
+				<Search
+					value={words}
+					onChange={setWords}
+					width="100%"
+					autoFocus
+					onKeyDown={(event) => {
+						if (event.key === "Escape") {
+							event.stopPropagation();
+							onClose();
+						}
+						const [first] = choices;
+						if (event.key === "Enter" && first && asked === words.trim() && !found.isPlaceholderData) choose(first);
+					}}
+				/>
+				<Button icon="x" label="Fechar" onClick={onClose} />
+			</div>
+			<div className="picker-list scr" data-scroll>
+				{found.isPending && !choices.length && [0, 1, 2, 3].map((index) => <Skeleton key={index} width="100%" height={60} radius={12} />)}
+				{choices.map((choice) => (
+					<button key={choice.id} type="button" className={cx("bk choice", choice.lacks && "far")} disabled={busy !== null} title={choice.id.startsWith("+") ? undefined : choice.id} onClick={() => choose(choice)}>
+						<span className={cx("pt", !choice.lacks && "lit")} />
+						<Tile icon={choice.icon} />
+						<span style={{ minWidth: 0 }}>
+							<span className="cut" style={{ display: "block", fontSize: 15, lineHeight: "20px", fontWeight: 500 }}>
+								{choice.title}
+							</span>
+							<span className="m node-ref cut" style={{ display: "block" }}>
+								{choice.sub}
+							</span>
+						</span>
+					</button>
+				))}
+			</div>
+			{!found.isPending && !choices.length && <Empty shape="hb" scale={0.9} title="Nenhum bloco com esse nome" />}
+			{found.data?.catalog === "loading" && asked && (
+				<span style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 13, color: "var(--t3)" }}>
+					<Icon name="refresh" size={14} /> Lendo o catálogo
+				</span>
+			)}
+		</section>
+	);
+}

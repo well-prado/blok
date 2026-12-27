@@ -6,13 +6,16 @@ pub mod catalog;
 pub mod dashboards;
 pub mod edge;
 pub mod files;
+pub mod history;
 pub mod metadata;
 pub mod observability;
+pub mod plans;
 pub mod queues;
 mod run_filter;
 pub mod runs;
 pub mod runtimes;
 pub mod screens;
+pub mod settings;
 pub mod shelf;
 pub mod static_ui;
 pub mod tests;
@@ -71,6 +74,8 @@ pub type WorkflowSources = BTreeMap<String, WorkflowSource>;
 /// Dependencies injected into the modular Studio API router (all segregated ISP ports are optional).
 #[derive(Clone)]
 pub struct StudioState {
+    /// The app's name (`blok.json` `"name"`).
+    pub app: Option<String>,
     pub engine: Arc<Engine>,
     pub workflows: Arc<Vec<(String, Workflow)>>,
     /// What the workflows were checked into, to check an edit of one without the others.
@@ -88,8 +93,16 @@ pub struct StudioState {
     pub shelf: Option<Arc<dyn shelf::Shelf>>,
     /// The project's workflow files, where they may be edited (`blokctl dev`).
     pub files: Option<Arc<dyn files::ProjectFiles>>,
+    /// The versions of each workflow: Git's, or the published releases'.
+    pub history: Option<Arc<dyn history::History>>,
+    /// The project at each release `serve` wrote (BLOK-449).
+    pub releases: Option<Arc<blok_engine::releases::Releases>>,
     /// The project's tests, under `blokctl dev` only (BLOK-445).
     pub tests: Option<Arc<dyn tests::ProjectTests>>,
+    /// Bringing nodes, blocks and files into the project, under `blokctl dev` only (BLOK-446).
+    pub plans: Option<Arc<dyn plans::ProjectPlans>>,
+    /// What the project is set to (BLOK-450).
+    pub settings: Option<Arc<dyn settings::ProjectSettings>>,
     pub clock: Arc<dyn Clock>,
     pub trace_store: Option<Arc<dyn TraceStore>>,
     pub metadata_store: Option<Arc<dyn StudioMetadataStore>>,

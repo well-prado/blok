@@ -686,7 +686,7 @@ pub async fn cmd_run(
 /// What `blokctl run <workflow> --input` hands a workflow as its request (BLOK-203): an object
 /// whose keys are all request parts (`body`, `query`, `params`, `headers`, `cookies`) as it is,
 /// anything else as `request.body`, the way an HTTP call would send it.
-fn workflow_request(input: Value) -> Value {
+pub(crate) fn workflow_request(input: Value) -> Value {
     const PARTS: [&str; 5] = ["body", "query", "params", "headers", "cookies"];
     match &input {
         Value::Object(map)
@@ -700,7 +700,7 @@ fn workflow_request(input: Value) -> Value {
 
 /// The request as its http route would hand it to the run (BLOK-194): the query string and the
 /// body typed and checked by the trigger's `query` and `body` schemas, their defaults filled in.
-fn checked_request(wf: &Workflow, mut request: Value) -> Result<Value, BlokError> {
+pub(crate) fn checked_request(wf: &Workflow, mut request: Value) -> Result<Value, BlokError> {
     let Some(http) = wf.trigger.as_ref().and_then(|t| t.http.as_ref()) else {
         return Ok(request);
     };

@@ -19,6 +19,8 @@ mod capabilities;
 pub mod commands;
 pub mod connection_store;
 mod contract_refs;
+mod draft;
+mod eval;
 mod inside;
 pub mod isolation;
 mod isolation_imports;
@@ -281,6 +283,48 @@ pub enum Command {
         /// Run `--faults` as this signed-in subject (`${auth.subject}`), as `dev:<subject>` would.
         #[arg(long, requires = "faults", value_name = "SUBJECT")]
         auth: Option<String>,
+    },
+    /// Ask a workflow every case of its `<name>.eval.json`, score the answers and compare them with
+    /// the last round kept in `evals/` (BLOK-425).
+    Eval {
+        /// The workflow (`workflows/ai/classify@1`, or `ai/classify`).
+        workflow: String,
+        /// Only the cases with this in their name; the round is not kept.
+        #[arg(long)]
+        only: Option<String>,
+        /// Do not ask before spending.
+        #[arg(long)]
+        yes: bool,
+        /// Start no more cases once this much was spent (in the currency of blok.json `ai.prices`);
+        /// agrees to spend up to there.
+        #[arg(long, value_name = "MONEY", value_parser = positive)]
+        max_cost: Option<f64>,
+        /// Fail when a metric averages less than this (0 to 1).
+        #[arg(long, value_name = "SCORE", value_parser = share)]
+        min: Option<f64>,
+        /// Fail when a metric fell more than this since the round before (0 to 1).
+        #[arg(long, value_name = "SCORE", value_parser = share)]
+        max_drop: Option<f64>,
+        /// The round to compare with, by its file's name in `evals/`; the newest when absent.
+        #[arg(long, value_name = "ROUND")]
+        against: Option<String>,
+        /// Do not keep the round.
+        #[arg(long)]
+        no_save: bool,
+        /// How many cases are asked at once.
+        #[arg(long, default_value_t = 4)]
+        parallel: usize,
+        #[arg(long)]
+        json: bool,
+        /// A Postgres server for the round's throwaway database, as for `blokctl test`.
+        #[arg(long)]
+        db: Option<String>,
+        /// Do not run: add this run of the app to the cases.
+        #[arg(long, value_name = "RUN_ID", conflicts_with_all = ["only", "yes", "max_cost", "min", "max_drop", "against"])]
+        add_run: Option<String>,
+        /// The app that kept the run of `--add-run` (`BLOK_STUDIO_TOKEN` signs in to a served one).
+        #[arg(long, default_value = "http://127.0.0.1:3000", requires = "add_run")]
+        app: String,
     },
     /// Check every proved node (contract "proof", ADR 0043): run its prover on its spec in a fresh
     /// folder, accept only theorems resting on the prover's own axioms, check its properties on
@@ -1438,6 +1482,10 @@ pub enum ConnectionAction {
         /// Print the sign-in address without opening the browser.
         #[arg(long)]
         no_open: bool,
+        /// Only write the account in blok.json (`--connector`); somebody signs in later, here or
+        /// in Studio.
+        #[arg(long, requires = "connectors")]
+        no_sign_in: bool,
     },
     /// Disconnects an account: its tokens are wiped, its audit stays.
     Disconnect {
@@ -1617,6 +1665,7 @@ pub async fn execute_cli(
         Command::Test { .. }
         | Command::Run { .. }
         | Command::Rerun { .. }
+        | Command::Eval { .. }
         | Command::Prove { .. } => Box::pin(dispatch_run(dir, cli.command, probe)).await,
         Command::Dev { .. } | Command::Serve { .. } | Command::Studio { .. } => {
             // Boxed: the largest future of all, which every other command would carry on its stack.
@@ -2211,7 +2260,59 @@ fn test_database(flag: Option<String>) -> Option<String> {
         .filter(|url| !url.trim().is_empty())
 }
 
-/// `blokctl test` and `blokctl run`: call the project's nodes and workflows locally.
+async fn dispatch_eval(dir: &Path, command: Command) -> Result<String, BlokError> {
+    let Command::Eval {
+        workflow,
+        only,
+        yes,
+        max_cost,
+        min,
+        max_drop,
+        against,
+        no_save,
+        parallel,
+        json,
+        db,
+        add_run,
+        app,
+    } = command
+    else {
+        return Err(BlokError::unexpected("not eval", "cli"));
+    };
+    if let Some(run) = add_run {
+        return eval::cmd_eval_add_run(dir, &workflow, &run, &app).await;
+    }
+    let database = test_database(db);
+    let ask = eval::EvalAsk {
+        workflow: &workflow,
+        only,
+        yes,
+        max_cost,
+        min,
+        max_drop,
+        against,
+        no_save,
+        parallel,
+        json,
+        database: database.as_deref(),
+    };
+    eval::cmd_eval(dir, &ask).await
+}
+
+fn share(text: &str) -> Result<f64, String> {
+    let score: f64 = text.parse().map_err(|_| "is not a number".to_owned())?;
+    let fits = (0.0..=1.0).contains(&score);
+    fits.then_some(score)
+        .ok_or_else(|| "goes from 0 to 1".to_owned())
+}
+
+fn positive(text: &str) -> Result<f64, String> {
+    let money: f64 = text.parse().map_err(|_| "is not a number".to_owned())?;
+    let fits = money.is_finite() && money > 0.0;
+    fits.then_some(money)
+        .ok_or_else(|| "must be more than 0".to_owned())
+}
+
 async fn dispatch_rerun(dir: &Path, command: Command) -> Result<String, BlokError> {
     let Command::Rerun {
         run,
@@ -2235,6 +2336,7 @@ async fn dispatch_rerun(dir: &Path, command: Command) -> Result<String, BlokErro
     commands::rerun::cmd_rerun(dir, again, db.as_deref(), json).await
 }
 
+/// `blokctl test` and `blokctl run`: call the project's nodes and workflows locally.
 async fn dispatch_test(dir: &Path, command: Command) -> Result<String, BlokError> {
     match command {
         Command::Test {
@@ -2300,6 +2402,7 @@ async fn dispatch_run(
 ) -> Result<String, BlokError> {
     match command {
         command @ Command::Rerun { .. } => dispatch_rerun(dir, command).await,
+        command @ Command::Eval { .. } => dispatch_eval(dir, command).await,
         command @ Command::Test { .. } => dispatch_test(dir, command).await,
         Command::Run {
             id,
@@ -2478,6 +2581,7 @@ async fn dispatch_account(dir: &Path, action: ConnectionAction) -> Result<String
             db,
             by,
             no_open,
+            no_sign_in,
         } => {
             let options = cmd::ConnectOptions {
                 connectors,
@@ -2489,6 +2593,7 @@ async fn dispatch_account(dir: &Path, action: ConnectionAction) -> Result<String
                 db,
                 by,
                 no_open,
+                no_sign_in,
             };
             cmd::cmd_connect(dir, &name, &options).await
         }

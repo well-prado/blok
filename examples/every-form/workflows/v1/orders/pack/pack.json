@@ -1,0 +1,48 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "orders/pack",
+  "description": "Packs an order, or refuses the job when it is told to.",
+  "version": "1.0.0",
+  "trigger": {
+    "queue": {
+      "name": "pack",
+      "deadLetter": true,
+      "maxAttempts": 1
+    }
+  },
+  "steps": [
+    {
+      "name": "fee",
+      "node": "bank/charge@1",
+      "inputs": {
+        "order": "${request.body.id}:pack",
+        "how": "${request.body.bank}"
+      },
+      "undo": [
+        {
+          "name": "feeBack",
+          "node": "bank/refund@1",
+          "inputs": {
+            "order": "${request.body.id}:pack"
+          }
+        }
+      ]
+    },
+    {
+      "name": "id",
+      "node": "id/uuid@1"
+    },
+    {
+      "name": "heard",
+      "node": "db/write@1",
+      "inputs": {
+        "query": "heard/add",
+        "params": {
+          "id": "${id.id}",
+          "who": "orders/pack",
+          "what": "${request.body.id}"
+        }
+      }
+    }
+  ]
+}

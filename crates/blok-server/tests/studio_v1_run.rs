@@ -234,6 +234,11 @@ async fn a_durable_run_shows_what_ran_what_did_not_and_every_output() {
     assert_eq!(left["startedAtMs"], Value::Null);
 }
 
+/// When a step ended, by when it began and how long it took.
+fn ended(step: &Value) -> Option<f64> {
+    Some(step["startedAtMs"].as_f64()? + step["durationMs"].as_f64()?)
+}
+
 #[tokio::test]
 async fn a_waiting_run_is_not_a_failed_one_and_the_signal_is_its_waits_output() {
     let sub = "workflows/ask@1";
@@ -294,7 +299,9 @@ async fn a_waiting_run_is_not_a_failed_one_and_the_signal_is_its_waits_output() 
             "after succeeded",
         ]
     );
-    let payload = &step(&answer, "ask:answer")["output"]["value"]["payload"];
+    let heard = step(&answer, "ask:answer");
+    assert_eq!(ended(heard), heard["output"]["value"]["at"].as_f64());
+    let payload = &heard["output"]["value"]["payload"];
     assert_eq!(payload, &json!({ "text": "oi" }));
     // One start each: the replay after the signal read them back and did not run them again.
     assert_eq!(step(&answer, "before")["attempts"], 1);
@@ -334,6 +341,66 @@ async fn a_failed_run_names_the_step_its_undos_and_the_steps_it_never_reached() 
     assert_eq!(step(&answer, "soft")["caught"], true);
     assert_eq!(step(&answer, "ship")["error"], "refused");
     assert_eq!(step(&answer, "undo:pay:refund")["kind"], "undo");
+}
+
+/// The engine names an undo by its step alone; a block around the step must not hide it (BLOK-519).
+#[tokio::test]
+async fn a_step_inside_a_block_says_its_own_undo() {
+    let undone = |name: &str, undo: &str| {
+        let mut step = act(name, &json!(name));
+        step["undo"] = json!([act(&format!("back_{name}"), &json!(undo))]);
+        step
+    };
+    let mut fan = undone("fan", "back");
+    fan["each"] = json!("${list.v}");
+    let sub = "workflows/sub@1";
+    let bench = bench(&[
+        (
+            ROOT,
+            json!([
+                { "conditions": [
+                    { "if": "${request.body.pix} == true", "steps": [undone("pay", "back")] },
+                    { "else": [undone("pay", "boom")] }
+                ] },
+                { "transaction": "both", "steps": [undone("keep", "back")] },
+                { "conditions": [{ "if": "${request.body.pix} != true", "steps": [{ "name": "call", "node": sub, "inputs": {} }] }] },
+                say("list", &json!([1, 2])),
+                fan,
+                act("ship", &json!("boom"))
+            ]),
+        ),
+        (
+            sub,
+            json!([{ "conditions": [{ "if": "${request.body.pix} != true", "steps": [undone("pay", "back")] }] }, say("done", &json!(1))]),
+        ),
+    ]);
+    bench.run("blocks").await.unwrap_err();
+    let answer = bench.view("blocks").await;
+    let steps = answer["steps"].as_array().unwrap();
+    let of = |step: &Value| {
+        let text = |key: &str| step[key].as_str().unwrap_or("-").to_owned();
+        format!("{} {} {}", text("path"), text("state"), text("undo"))
+    };
+    let shown: Vec<String> = steps
+        .iter()
+        .filter(|s| s["kind"] == "step")
+        .map(of)
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            "c0:pay not_run -",
+            "c0:pay succeeded failed",
+            "t1:keep succeeded done",
+            "c2:call succeeded -",
+            "c2:call:c0:pay succeeded done",
+            "c2:call:done succeeded -",
+            "list succeeded -",
+            "fan[0] succeeded done",
+            "fan[1] succeeded done",
+            "ship failed -",
+        ]
+    );
 }
 
 #[tokio::test]
@@ -415,6 +482,38 @@ async fn steps_inside_blocks_are_found_under_the_engines_own_keys() {
     {
         assert!(states[at].ends_with(state), "{states:?}");
     }
+}
+
+/// BLOK-525: two branches may name a step alike, and the journal knows them by one key.
+#[tokio::test]
+async fn a_branch_not_taken_did_not_run_though_its_steps_share_their_names() {
+    let is = |turn: u32| format!("${{request.body.turn}} == {turn}");
+    let inner = |v: &str| {
+        json!({ "conditions": [
+            { "if": is(9), "steps": [act("pay", &json!("no"))] },
+            { "else": [act("pay", &json!(v))] }
+        ] })
+    };
+    let outer = json!({ "conditions": [
+        { "if": is(0), "steps": [inner("first")] },
+        { "if": is(1), "steps": [inner("second")] },
+        { "else": [act("only", &json!("last"))] }
+    ] });
+    let bench = bench(&[(ROOT, json!([outer]))]);
+    let request = json!({ "body": { "turn": 1 } });
+    bench.run_with("r1", request).await.unwrap();
+    assert_eq!(*bench.notes.lock().unwrap(), ["second"]);
+    let answer = bench.view("r1").await;
+    let steps = answer["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 5, "{answer}");
+    let ran: Vec<&Value> = steps.iter().filter(|s| s["state"] != "not_run").collect();
+    assert_eq!(ran.len(), 1, "{answer}");
+    let at = "/steps/0/conditions/1/steps/0/conditions/1/else/0";
+    assert_eq!(
+        (&ran[0]["at"], &ran[0]["path"]),
+        (&json!(at), &json!("c0:c0:pay"))
+    );
+    assert_eq!(ran[0]["output"]["value"]["v"], "second");
 }
 
 #[tokio::test]

@@ -11,6 +11,7 @@ mod channel_trigger;
 pub mod checker;
 pub mod contract;
 pub mod cron;
+pub mod diff;
 pub mod error;
 pub mod expr;
 pub mod family;

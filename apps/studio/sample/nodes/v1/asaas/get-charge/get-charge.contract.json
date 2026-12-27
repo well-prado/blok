@@ -1,0 +1,157 @@
+{
+  "id": "asaas/get-charge@1",
+  "description": "Reads an Asaas charge by its id (chargeId, or id as payment/get@1 names it; GET /v3/payments/{id}) or by externalReference (the oldest charge carrying exactly it, every page read); implements payment/get@1. Only reads: the way to settle a timeout of create-charge or refund-charge. Errors are the common codes; rate_limited and upstream_unavailable are retryable.",
+  "implements": "payment/get@1",
+  "input": {
+    "type": "object",
+    "properties": {
+      "chargeId": {
+        "type": "string"
+      },
+      "id": {
+        "type": "string",
+        "description": "The same as chargeId (the payment/get@1 name); chargeId wins."
+      },
+      "externalReference": {
+        "type": "string"
+      }
+    },
+    "oneOf": [
+      {
+        "required": [
+          "chargeId"
+        ]
+      },
+      {
+        "required": [
+          "id"
+        ]
+      },
+      {
+        "required": [
+          "externalReference"
+        ]
+      }
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string",
+        "description": "The charge's id (pay_...), as the payment/* interfaces name it."
+      },
+      "chargeId": {
+        "type": "string"
+      },
+      "provider": {
+        "type": "string",
+        "enum": [
+          "asaas"
+        ]
+      },
+      "customer": {
+        "type": "string"
+      },
+      "billingType": {
+        "type": "string"
+      },
+      "status": {
+        "type": "string",
+        "description": "Asaas status: PENDING, CONFIRMED, RECEIVED, OVERDUE, REFUNDED, REFUND_REQUESTED, ..."
+      },
+      "value": {
+        "type": "number",
+        "description": "Reais, decimal (49.9 is R$ 49,90)."
+      },
+      "netValue": {
+        "type": [
+          "number",
+          "null"
+        ]
+      },
+      "dueDate": {
+        "type": "string"
+      },
+      "externalReference": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "description": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "invoiceUrl": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "bankSlipUrl": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "paid": {
+        "type": "boolean",
+        "description": "Confirmed or received (read from its dates)."
+      },
+      "deleted": {
+        "type": "boolean"
+      },
+      "refundedValue": {
+        "type": "number",
+        "description": "Reais refunded so far (its refunds not CANCELLED)."
+      }
+    },
+    "required": [
+      "id",
+      "chargeId",
+      "provider",
+      "customer",
+      "billingType",
+      "status",
+      "value",
+      "netValue",
+      "dueDate",
+      "externalReference",
+      "description",
+      "invoiceUrl",
+      "bankSlipUrl",
+      "paid",
+      "deleted",
+      "refundedValue"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "invalid_input",
+    "unauthorized",
+    "forbidden",
+    "not_found",
+    "rate_limited",
+    "upstream_unavailable"
+  ],
+  "retryable": [
+    "rate_limited",
+    "upstream_unavailable"
+  ],
+  "effects": [],
+  "idempotent": true,
+  "connections": {
+    "asaas": {
+      "provider": "asaas"
+    }
+  },
+  "uses": {
+    "modules": [
+      "asaas/lib@1"
+    ]
+  }
+}

@@ -64,6 +64,7 @@ Options every command takes:
   - [`blokctl connection destroy`](#blokctl-connection-destroy): `db` connection store: wipes the ciphertext of a version that is not active (the row and its audit stay)
   - [`blokctl connection audit`](#blokctl-connection-audit): `db` connection store: the audited writes and the read log (who resolved which version, from which run and step); `--verify` checks both hash chains and fails when one is broken
 - [`blokctl test`](#blokctl-test): Run the tests each node carries beside its contract (`<name>.test.json`), in every language
+- [`blokctl eval`](#blokctl-eval): Ask a workflow every case of its `<name>.eval.json`, score the answers and compare them with the last round kept in `evals/` (BLOK-425)
 - [`blokctl prove`](#blokctl-prove): Check every proved node (contract "proof", ADR 0043): run its prover on its spec in a fresh folder, accept only theorems resting on the prover's own axioms, check its properties on the handler, and write the receipt to blok.lock
 - [`blokctl run`](#blokctl-run): Execute a node or workflow locally after verifying host runtime readiness
 - [`blokctl dev`](#blokctl-dev): Start the local Blok 3 development server (HTTP triggers, `OpenAPI`, MCP, Studio UI, SQLite persistence)
@@ -710,6 +711,7 @@ blokctl connection connect [OPTIONS] <NAME>
 | `--db <DB>` | PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`) |
 | `--by <BY>` | Who connects it, for the audit (default `cli:$USER`) |
 | `--no-open` | Print the sign-in address without opening the browser. |
+| `--no-sign-in` | Only write the account in blok.json (`--connector`); somebody signs in later, here or in Studio. |
 
 ## blokctl connection disconnect
 
@@ -830,6 +832,30 @@ blokctl test [OPTIONS] [FILTERS]...
 | `--faults <WORKFLOW_ID>` | Run this workflow under every fault of the fault kit instead (CLOUD-37): a crash before and after each step with effects, a step or an undo delivered twice, a lost lease, the run stopped, a step failing for good; fails when a run did not end once or ran a step twice. |
 | `--input <INPUT>` | The workflow's input for `--faults` (JSON, its `request`: `{"body": {..}}`; `-` reads it from stdin) |
 | `--auth <SUBJECT>` | Run `--faults` as this signed-in subject (`${auth.subject}`), as `dev:<subject>` would. |
+
+## blokctl eval
+
+Ask a workflow every case of its `<name>.eval.json`, score the answers and compare them with the last round kept in `evals/` (BLOK-425)
+
+```text
+blokctl eval [OPTIONS] <WORKFLOW>
+```
+
+| Argument | Description |
+| --- | --- |
+| `<WORKFLOW>` | The workflow (`workflows/ai/classify@1`, or `ai/classify`) |
+| `--only <ONLY>` | Only the cases with this in their name; the round is not kept. |
+| `--yes` | Do not ask before spending. |
+| `--max-cost <MONEY>` | Start no more cases once this much was spent (in the currency of blok.json `ai.prices`); agrees to spend up to there. |
+| `--min <SCORE>` | Fail when a metric averages less than this (0 to 1) |
+| `--max-drop <SCORE>` | Fail when a metric fell more than this since the round before (0 to 1) |
+| `--against <ROUND>` | The round to compare with, by its file's name in `evals/`; the newest when absent. |
+| `--no-save` | Do not keep the round. |
+| `--parallel <PARALLEL>` | How many cases are asked at once. Default: `4`. |
+| `--json` |  |
+| `--db <DB>` | A Postgres server for the round's throwaway database, as for `blokctl test`. |
+| `--add-run <RUN_ID>` | Do not run: add this run of the app to the cases. |
+| `--app <APP>` | The app that kept the run of `--add-run` (`BLOK_STUDIO_TOKEN` signs in to a served one) Default: `http://127.0.0.1:3000`. |
 
 ## blokctl prove
 

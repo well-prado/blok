@@ -33,8 +33,8 @@ use async_trait::async_trait;
 use blok_domain::{BlokError, DB_READ, DB_TOUCH, ErrorCategory, NodeContract};
 use blok_engine::streams_source::{MessageSink, SourceFeed, SourceMessage};
 use blok_engine::{
-    CallOptions, EngineBuilder, MemorySecretStore, Pieces, RunJournal, SqlGateway, SqlStatement,
-    StreamOut,
+    CallOptions, EngineBuilder, MemorySecretStore, Pieces, RunJournal, SecretStore, SqlGateway,
+    SqlStatement, StreamOut,
 };
 use blok_store_sql::{ScratchDatabase, SqlStore};
 use serde::{Deserialize, Serialize};
@@ -339,6 +339,7 @@ pub async fn cmd_test_with(
         workers: &workers,
         database,
         live: extras.live,
+        secrets: None,
     };
     if extras.live.is_on() {
         let total = cases_ahead(
@@ -508,6 +509,7 @@ async fn run_builtin_files(scratch: &Path, filters: &[String]) -> Result<TestRep
         workers: &workers,
         database: None,
         live: Live::default(),
+        secrets: None,
     };
     let mut report = TestReport::default();
     for (name, raw) in blok_engine::system_node_tests() {
@@ -713,6 +715,8 @@ pub(crate) struct BenchSite<'a> {
     pub(crate) workers: &'a SharedWorkers,
     pub(crate) database: Option<&'a str>,
     pub(crate) live: Live,
+    /// The connections to lend in place of the file's made-up ones (`blokctl eval`).
+    pub(crate) secrets: Option<Arc<dyn SecretStore>>,
 }
 
 impl BenchSite<'_> {
@@ -831,7 +835,10 @@ impl TestBench {
             site.dir,
             site.project,
             builder,
-            Arc::new(test_secrets(file)),
+            match &site.secrets {
+                Some(own) => Arc::clone(own),
+                None => Arc::new(test_secrets(file)),
+            },
             site.workers,
             crate::commands::contained::outbound(file)?,
         )

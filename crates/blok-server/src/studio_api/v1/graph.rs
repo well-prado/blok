@@ -1,6 +1,8 @@
 //! `GET /__blok/api/v1/workflows` and `/workflows/:id`: a workflow as Studio draws it, with the
 //! file and the lines each block is written on.
 
+use std::collections::BTreeSet;
+
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -83,6 +85,7 @@ fn about(
         .map(|(kind, trigger)| json!({ "kind": kind, "of": starts(kind, trigger) }))
         .collect();
     out.insert("triggers".into(), json!(kinds));
+    out.insert("shape".into(), json!(shape(&workflow.steps)));
     if let Some(pause) = paused.iter().find(|pause| pause.workflow == id) {
         let why = json!({ "by": pause.by, "reason": pause.reason, "sinceMs": pause.since_ms });
         out.insert("paused".into(), why);
@@ -97,8 +100,56 @@ fn about(
     out
 }
 
+/// The blocks in order, one letter each, for the small drawing of a list: `b` a step, `s` a step
+/// with `each`, `w` a wait, `t` a transaction, `p` a parallel, `f` a `fail`, `d` a decision, which
+/// is followed by its first branch.
+fn shape(entries: &[Entry]) -> String {
+    let mut out = String::new();
+    for entry in entries {
+        match entry {
+            Entry::Step(step) if step.each.is_some() => out.push('s'),
+            Entry::Step(_) => out.push('b'),
+            Entry::Wait(_) => out.push('w'),
+            Entry::Fail(_) => out.push('f'),
+            Entry::Parallel { .. } => out.push('p'),
+            Entry::Transaction(_) => out.push('t'),
+            Entry::Conditions { conditions } => {
+                out.push('d');
+                if let Some(Branch::If { steps, .. } | Branch::Else { steps }) = conditions.first()
+                {
+                    out.push_str(&shape(steps));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The paths of the waits of the workflow `id`, as it is now.
+pub(super) fn waits(state: &StudioState, id: &str) -> BTreeSet<String> {
+    let workflow = state.workflows.iter().find(|(known, _)| known == id);
+    let mut found = BTreeSet::new();
+    if let Some((id, workflow)) = workflow {
+        waits_in(entries(state, id, workflow), &mut found);
+    }
+    found
+}
+
+fn waits_in(blocks: Vec<Block>, found: &mut BTreeSet<String>) {
+    for block in blocks {
+        if block.kind == "wait" {
+            found.extend(block.path);
+        }
+        waits_in(block.entries, found);
+        waits_in(block.on_error, found);
+        for branch in block.branches {
+            waits_in(branch.entries, found);
+        }
+    }
+}
+
 /// What starts the workflow, in a few words: `POST /orders`, `0 9 * * *`, `emails`.
-fn starts(kind: &str, trigger: &Value) -> Value {
+pub(super) fn starts(kind: &str, trigger: &Value) -> Value {
     let text = |key: &str| trigger[key].as_str().unwrap_or_default().to_owned();
     match kind {
         "http" => json!(format!("{} {}", text("method"), text("path"))),

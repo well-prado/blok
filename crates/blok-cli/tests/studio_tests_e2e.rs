@@ -391,6 +391,19 @@ async fn a_request_becomes_a_case_without_its_secrets() {
         "{text}"
     );
 
+    // One written for the test needs no run, and is what the person wrote.
+    let written = json!({ "workflow": ORDER, "name": "written", "auth": "vera",
+        "request": { "params": { "shop": "a" }, "headers": { "x-from": "phone" },
+            "body": { "who": "vera", "password": "made up" } },
+        "expect": { "status": 201 } });
+    let (status, made) = app.post("/cases", &written).await;
+    assert_eq!(status, 201, "{made:#}");
+    assert_eq!((&made["run"], &made["hidden"]), (&json!(null), &json!([])));
+    assert_eq!(made["case"]["request"]["body"]["password"], "made up");
+    let mut both = written.clone();
+    both["run"] = json!("run_1");
+    assert_eq!(app.post("/cases", &both).await.0, 422);
+
     let (status, twice) = app.post("/cases", &ask).await;
     assert_eq!((status, &twice["error"]), (409, &json!("case_exists")));
     let more = json!({ "workflow": ORDER, "name": "with a made-up password",
@@ -407,7 +420,7 @@ async fn a_request_becomes_a_case_without_its_secrets() {
     let events = app.follow(&id).await;
     assert_eq!(
         events.last().unwrap()["report"]["passed"],
-        2,
+        3,
         "{text}\n{events:#?}"
     );
 
@@ -430,4 +443,7 @@ async fn a_request_becomes_a_case_without_its_secrets() {
     let told = events.iter().filter(|e| e["event"] == "fault").count();
     assert_eq!(told, said["outcomes"].as_array().unwrap().len());
     assert!(told > 0, "{said:#}");
+    let first = &said["outcomes"][0];
+    assert_eq!(first["fault"], "crashBefore", "{said:#}");
+    assert!(first["step"].is_string(), "{said:#}");
 }
