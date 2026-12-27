@@ -46,6 +46,7 @@ pub async fn cmd_test_faults(
         project: &project,
         workers: &workers,
         database,
+        secrets: None,
     };
     let journal: Arc<dyn RunJournal> = Arc::new(MemoryStore::new());
     let mut kit = FaultKit::new(Arc::clone(&journal), 1_000_000);
