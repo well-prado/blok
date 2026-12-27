@@ -13,6 +13,8 @@ pub(super) const ITEMS: &[&str] = &[
     "get",
     "file",
     "fileText",
+    "upload",
+    "downloaded",
     "binary",
     "put",
     "idFromUrl",

@@ -124,7 +124,7 @@ pub(super) fn results(items: String, js: Js) -> Code {
     } else {
         items
     };
-    let names = if body.contains("input.") {
+    let names = if body.contains("input.") || body.contains("input,") {
         "(out, input)"
     } else {
         "(out)"
