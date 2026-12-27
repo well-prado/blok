@@ -19,6 +19,7 @@ mod cloud_declared;
 pub mod cloud_domains;
 pub mod cloud_hosts;
 pub mod cloud_manage;
+pub mod cloud_origin;
 pub mod cloud_pack;
 pub mod cloud_verify;
 pub(crate) mod contained;

@@ -663,7 +663,7 @@ async fn link_project(
             "blok cloud: linked to {git}: every push to it deploys (turn it off in the panel's Settings)"
         );
     } else if let Some(warning) = link["git_warning"].as_str().filter(|w| !w.is_empty()) {
-        eprintln!("blok cloud: not linked to GitHub: {warning}");
+        eprintln!("blok cloud: not linked to its repository: {warning}");
     }
     if link["adopted"] == json!(true) {
         eprintln!(
@@ -709,7 +709,11 @@ fn deploy_failure(done: &Value) -> String {
 
 /// What links (or adopts) the folder's project in the panel.
 fn link_body(project_dir: &Path, opts: &ApiDeploy<'_>) -> Value {
-    let mut body = json!({ "name": opts.app, "plan": opts.plan, "git": git_link(project_dir) });
+    let from = super::cloud_origin::checkout(project_dir);
+    let mut body = json!({ "name": opts.app, "plan": opts.plan, "git": from.git });
+    if !from.origin.is_null() {
+        body["origin"] = from.origin;
+    }
     if opts.database.is_none() {
         body["check_database"] = json!(true);
     }
@@ -1252,32 +1256,6 @@ pub fn github_repo(remote: &str) -> Option<String> {
                 .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
     };
     (parts.next().is_none() && ok(owner) && ok(name)).then(|| format!("{owner}/{name}"))
-}
-
-/// The GitHub repository, default branch and folder of a checkout, so the panel links the
-/// project to it (Vercel's Git integration): every push to that branch then deploys it.
-pub fn git_link(dir: &Path) -> Value {
-    let run = |args: &[&str]| {
-        Command::new("git")
-            .args(args)
-            .current_dir(dir)
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-    };
-    let Some(repo) = run(&["remote", "get-url", "origin"])
-        .as_deref()
-        .and_then(github_repo)
-    else {
-        return Value::Null;
-    };
-    let branch = run(&["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
-        .and_then(|b| b.strip_prefix("origin/").map(str::to_owned))
-        .filter(|b| !b.is_empty())
-        .unwrap_or_else(|| "main".to_owned());
-    let root = run(&["rev-parse", "--show-prefix"]).unwrap_or_default();
-    json!({ "repo": repo, "branch": branch, "root_dir": root.trim_end_matches('/') })
 }
 
 /// The commit and its subject, when the folder is a git checkout.

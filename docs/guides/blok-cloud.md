@@ -43,6 +43,10 @@ no flag.
 deploys. Turn it off in the project's **Settings**. In a pull request, a **preview** gives the branch an address and a database of its own; turn that on
 in Settings too.
 
+**GitLab, Bitbucket and GitHub Enterprise.** The same, on their own servers too: an admin connects the server once in the team's **Integrations**, with an
+access token, and `blokctl cloud deploy` from a checkout of it links the project. Without that connection the folder deploys all the same, and the terminal
+says which server to connect. The CLI sends only the address of `origin`, never the user, password or token written in it.
+
 ## Sleep, or stay up
 
 | `--tier` | What runs | Good for |
