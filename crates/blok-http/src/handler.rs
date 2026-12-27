@@ -785,6 +785,7 @@ pub(crate) fn reshape(shape: &ErrorBody, mut ans: HttpAnswer, asked: Asked<'_>) 
         now_ms: asked.now_ms,
     };
     let out = shape.render(ans.status, &ans.body, facts);
+    ans.raw_body = out.text().map(|text| text.as_bytes().to_vec());
     (ans.status, ans.body) = (out.status, out.body);
     let kind = out
         .content_type

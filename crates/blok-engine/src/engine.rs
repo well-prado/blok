@@ -1380,11 +1380,17 @@ impl Engine {
             lease,
             ..record
         };
-        self.run_held(held, fence).await
+        self.run_held(held, fence, FailedStep::default()).await
     }
 
     /// Replays a run this engine holds, first passing the wait it was suspended at.
-    async fn run_held(&self, mut record: RunRecord, fence: Fence) -> Result<Value, BlokError> {
+    /// `failed` learns the step whose failure ended it.
+    async fn run_held(
+        &self,
+        mut record: RunRecord,
+        fence: Fence,
+        failed: FailedStep,
+    ) -> Result<Value, BlokError> {
         if let Some(journal) = &self.journal {
             if record.plan_hash.is_none() {
                 record.plan_hash = self.adopt_plan(journal, &record).await?;
@@ -1398,7 +1404,7 @@ impl Engine {
                     .await?;
             }
         }
-        self.resume_record(record, fence).await
+        self.resume_record(record, fence, failed).await
     }
 
     /// A run stored before plans existed takes the plan loaded now, and keeps it.
@@ -1421,7 +1427,12 @@ impl Engine {
 
     /// Replays a run with the plan it started with; a run stored before plans existed uses the
     /// workflow loaded now.
-    async fn resume_record(&self, record: RunRecord, fence: Fence) -> Result<Value, BlokError> {
+    async fn resume_record(
+        &self,
+        record: RunRecord,
+        fence: Fence,
+        failed: FailedStep,
+    ) -> Result<Value, BlokError> {
         let plan = match &record.plan_hash {
             Some(hash) => Some(self.load_plan(hash).await?),
             None => None,
@@ -1442,6 +1453,7 @@ impl Engine {
             facts: Some(Arc::new(facts)),
             age,
             attempt: u32::try_from(record.lease.attempt).unwrap_or(u32::MAX),
+            failed_step: Some(failed),
             ..CallOptions::default()
         };
         self.call_with_options(&record.workflow_id, record.input, opts)
@@ -1507,7 +1519,13 @@ impl Engine {
     pub async fn run_claimed(&self, run: RunRecord) -> Result<Value, BlokError> {
         let fence = self.fence_of(&run.run_id, &run.lease)?;
         let run = self.stop_endless(run, &fence).await?;
-        self.run_held(run, fence).await
+        let ids = (run.run_id.clone(), run.workflow_id.clone());
+        let failed = FailedStep::default();
+        let outcome = self.run_held(run, fence, failed.clone()).await;
+        if let Err(err) = &outcome {
+            self.log_background((&ids.0, &ids.1), &failed, err);
+        }
+        outcome
     }
 
     /// A claimed run whose attempts keep dying without a word (BLOK-250) comes back `unwinding`,
@@ -1701,7 +1719,7 @@ impl Engine {
         mut options: CallOptions,
     ) -> Result<Value, BlokError> {
         if options.parent.is_none() {
-            options.failed_step = Some(FailedStep::default());
+            options.failed_step.get_or_insert_with(FailedStep::default);
         }
         // Boxed: what a run holds stays off the stack of the route that waits for it.
         let mut outcome = Box::pin(self.run_taken(wf, given, &mut options)).await;
@@ -1736,7 +1754,16 @@ impl Engine {
                 run.claim_on(db.as_ref()).await?;
             }
         }
-        let scope = self.workflow_scope(wf, given, options)?;
+        let scope = match self.workflow_scope(wf, given, options) {
+            Ok(scope) => scope,
+            // A run the journal holds already ends here: left open, it would be claimed and
+            // refused again until it was taken for one that never ends.
+            Err(err) => {
+                let end = self.record_run_finish(options, RunStatus::Failed, None, Some(&err));
+                end.await?;
+                return Err(err);
+            }
+        };
         if let Some(output) = self.record_run_start(wf, given, options).await? {
             return Ok(output);
         }

@@ -23,9 +23,24 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   workflow` now gives 429 to `rate_limited` on a node with no connection.
 - Studio's list of blocks says which service a catalog block is of, and no longer reports an optional connection as missing (BLOK-632).
 - "Run with" in Studio starts with the fields the route asks for and its blocks read, and asks a GET for its query and path instead of a body (BLOK-644).
+### Upgrade
+
+- For who writes tests in Rust with the fault kit: `run_with_faults` takes `&Arc<Engine>` (BLOK-652).
 
 ### Fixed
 
+- **A run that fails in the background says so in the terminal (BLOK-647).** One started by `run/start@1`, or that went on after a wait, a retry or a
+  crash, wrote nothing in the log of `dev` and `serve`. It now leaves one error line with the workflow, the code, the step, its node, the message
+  and the run's id.
+- **A background run whose request misses a field ends at once (BLOK-678).** It stayed open and was taken again until BLOK gave it up as a run that
+  never ends; it is now `failed`, with the field in its error.
+- **`blokctl test --faults` says why (BLOK-652).** Each run gets a fresh database, so a workflow whose id comes from the request no longer fails its
+  second run on a repeated row, and a run that ended failed is told with its error, not "failed with null".
+- **`blokctl check` no longer reads a shared module once per node (BLOK-639).** An app of 160 nodes imported from n8n that took 29 s takes 1 s.
+- **`errorBody` with another content type sends the text as it is (BLOK-636).** An HTML page went out in quotes, as JSON. A code may also answer a
+  redirect: a `status` of 301, 302, 303, 307 or 308 with a `location` in `headers`.
+- **Studio shows which field a background run missed (BLOK-643).** A durable run at `/__blok/api/v1/runs/:id` has `message`, the error's own words;
+  before, its code and workflow came first and the field was cut off the screen.
 - The copies of the repositories in a Studio of many projects (`studio serve --tickets`) no longer fill the disk: the one used longest ago goes,
   and comes back when somebody works in its project. `BLOK_STUDIO_DISK_MB` says how much disk there is, 2048 when unset (BLOK-640).
 - A Studio that was killed no longer leaves its copies of repositories behind: the next one to start removes them (BLOK-640).

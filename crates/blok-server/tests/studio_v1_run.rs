@@ -327,6 +327,7 @@ async fn a_failed_run_names_the_step_its_undos_and_the_steps_it_never_reached() 
 
     let answer = bench.view("r3").await;
     assert_eq!(answer["run"]["status"], "compensated");
+    assert_eq!(answer["run"]["message"], "No.");
     assert_eq!(
         states(&answer),
         [

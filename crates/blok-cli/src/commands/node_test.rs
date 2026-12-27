@@ -746,6 +746,7 @@ pub(crate) struct TestBench {
     pub(crate) shapes: BTreeMap<String, blok_domain::WorkflowShape>,
     database: Arc<SqlStore>,
     db: BenchDb,
+    polyglot: Option<Arc<blok_triggers::PolyglotWorkers>>,
 }
 
 /// What a bench adds to its engine, given the bench's database.
@@ -785,6 +786,7 @@ impl TestBench {
                 shapes: assembled.shapes,
                 database,
                 db,
+                polyglot: assembled.polyglot,
             }),
             Err(err) => {
                 drop(database);
@@ -953,6 +955,11 @@ impl TestBench {
     /// The bench's engine and database, for an HTTP bench around them.
     pub(crate) fn parts(&self) -> (Arc<blok_engine::Engine>, Arc<SqlStore>) {
         (Arc::clone(&self.engine), Arc::clone(&self.database))
+    }
+
+    /// The bench's compiled handlers, warm: the next bench on the same project keeps them.
+    pub(crate) fn polyglot(&self) -> Option<Arc<blok_triggers::PolyglotWorkers>> {
+        self.polyglot.clone()
     }
 
     /// Runs a case's or a file's setup statements on the bench's database.
