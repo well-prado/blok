@@ -43,6 +43,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **Studio's API has the queues, streams and schedules of the app (BLOK-439).** `GET /__blok/api/v1/streams` with each group's lag and failure,
   its records, and `POST .../groups/<group>/move`, which says how many records run again before it moves anything; `/schedules` with the next times
   of each cron, one that is late and the last run; `/dead-letters` of every queue. `blokctl stream reset` says those numbers too.
+- **An AI agent as a step of a workflow (BLOK-419, ADR 0079).** `blokctl add block @blok/agent --db openai` (or one of eleven other providers). Its step
+  `workflows/agents/answer@1` remembers the conversation and uses your workflows as tools, each `free`, `ask` (a person decides first, through `@blok/approvals`) or
+  `never`. Guards, a number of turns and a cost stop it, and it says why. A crash repeats no tool that ended. See the guide [An AI agent](docs/guides/agents.md).
+- **An `each` that stops (BLOK-419).** `"until": "${look.done} == true"` runs the items one at a time, and none after the one for which it holds.
+- **A workflow without a trigger declares its `input` (BLOK-419),** checked where it is called, and `workflow/describe@1` answers what workflows take.
 
 ### Fixed
 

@@ -37,6 +37,7 @@ fn workflow_properties() -> Value {
         "steps": { "$ref": "#/$defs/entries", "description": "What runs, in order: steps, conditions, parallel groups, fails, waits and transactions." },
         "result": { "description": "What the run answers (the http body, the MCP result, a sub-workflow step's output): any JSON, its strings ${} templates. An http route may answer { \"$http\": { \"status\": 204 } } for no body, or { \"$http\": { \"rawText\": \"..\", \"headers\": { \"Content-Type\": \"text/plain\" } } } for a text (rawBase64 for bytes, body for JSON). Without a result the run answers the last step's output." },
         "response": { "$ref": "#/$defs/response" },
+        "input": user_schema("What a workflow without a trigger takes as its request.body, as a JSON Schema: the step that runs it is checked against it, and an agent that has the workflow as a tool shows it to the model."),
         "timeout": super::workflow_parts::run_timeout("How long a whole run may take. Past it the run starts no more steps, undoes the finished ones, stops the runs it started and fails with run_timeout (504 on an http route). Wins over blok.json defaults.timeout. A workflow called as a step runs in its caller's time, so its own is not read there.")
     })
 }
@@ -104,6 +105,7 @@ fn step() -> Value {
             "if": string("Runs the step only when this condition holds (${a.b} == 1, &&, ||, !); otherwise it is skipped."),
             "each": string("Runs the step once for every item of this list (${request.body.items}), each reading ${item}; the output is the list of outputs."),
             "concurrency": { "type": "integer", "minimum": 0, "description": "With each: how many items run at once." },
+            "until": string("With each: a loop that stops once this holds (${turn.done} == true). It is read after each item, with ${item} and, under the step's own name, what that item answered. Items run one at a time, and the next starts only when the one before it ended, whatever it waited for."),
             "deadline": string("How long after the run reaches this step it should have finished (\"15m\", \"2h\", \"1d\"). A durable run past it records deadline_missed once (a log line and a run event), and the step's late end deadline_resolved."),
             "retries": { "type": "integer", "minimum": 0, "description": "How many times a durable run, a queue's job or a stream's record retries this step's retryable error, with a wait that grows each time. It takes the place of its node's contract retries (4 when it has none) and of the trigger's maxAttempts. 0 fails the run on the first error: an http route answers it at once instead of 202 retrying." },
             "onError": { "$ref": "#/$defs/entries", "description": "Entries that run once the step failed for good (after its last retry), before the run fails with the same error, or with the error of a fail entry among them. They read ${error.code}, ${error.message}, ${error.node}, ${error.retryAfterMs} (how long the service asked to wait, else null) and ${error.details} (what the node said besides, else null: http/request@1 gives the { status, body } it was answered)." },

@@ -1,0 +1,176 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "agents/call",
+  "description": "One tool call of an agent: checks its input, asks the guards and, when the agent says so, a person, and only then runs the tool, a workflow in a run of its own.",
+  "version": "1.0.0",
+  "steps": [
+    {
+      "name": "asked",
+      "node": "agents/allow@1",
+      "inputs": {
+        "answer": "${request.body.answer}",
+        "seq": "${request.body.seq}",
+        "id": "${request.body.id}",
+        "name": "${request.body.name}",
+        "input": "${request.body.input}"
+      }
+    },
+    {
+      "name": "fits",
+      "node": "validate/schema@1",
+      "each": "${asked.checks}",
+      "inputs": {
+        "schema": "${item.schema}",
+        "value": "${item.value}"
+      },
+      "catch": {
+        "as": "unchecked"
+      }
+    },
+    {
+      "name": "judged",
+      "node": "run/start@1",
+      "each": "${asked.guards}",
+      "inputs": {
+        "workflow": "${item.workflow}",
+        "input": "${item.input}"
+      },
+      "catch": {
+        "as": "unsure"
+      }
+    },
+    {
+      "conditions": [
+        {
+          "if": "${unchecked} == null && ${unsure} == null",
+          "steps": [
+            {
+              "name": "first",
+              "node": "agents/decide@1",
+              "inputs": {
+                "answer": "${request.body.answer}",
+                "seq": "${request.body.seq}",
+                "id": "${request.body.id}",
+                "fits": "${fits}",
+                "judged": "${judged}"
+              }
+            }
+          ]
+        },
+        {
+          "if": "${unchecked} == null",
+          "steps": [
+            {
+              "name": "first",
+              "node": "agents/decide@1",
+              "inputs": {
+                "answer": "${request.body.answer}",
+                "seq": "${request.body.seq}",
+                "id": "${request.body.id}",
+                "fits": "${fits}",
+                "judged": []
+              }
+            }
+          ]
+        },
+        {
+          "else": [
+            {
+              "name": "first",
+              "node": "agents/decide@1",
+              "inputs": {
+                "answer": "${request.body.answer}",
+                "seq": "${request.body.seq}",
+                "id": "${request.body.id}",
+                "fits": [],
+                "judged": []
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "people",
+      "node": "run/start@1",
+      "each": "${first.questions}",
+      "inputs": {
+        "workflow": "${item.workflow}",
+        "input": "${item.input}"
+      },
+      "catch": {
+        "as": "unasked"
+      }
+    },
+    {
+      "conditions": [
+        {
+          "if": "${unasked} == null",
+          "steps": [
+            {
+              "name": "allowed",
+              "node": "agents/decide@1",
+              "inputs": {
+                "answer": "${request.body.answer}",
+                "seq": "${request.body.seq}",
+                "id": "${request.body.id}",
+                "people": "${people}"
+              }
+            }
+          ]
+        },
+        {
+          "else": [
+            {
+              "name": "allowed",
+              "node": "agents/decide@1",
+              "inputs": {
+                "answer": "${request.body.answer}",
+                "seq": "${request.body.seq}",
+                "id": "${request.body.id}",
+                "people": []
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "ran",
+      "node": "run/start@1",
+      "each": "${allowed.runs}",
+      "inputs": {
+        "workflow": "${item.workflow}",
+        "input": "${item.input}"
+      },
+      "catch": {
+        "as": "broke"
+      }
+    },
+    {
+      "name": "heard",
+      "node": "agents/heard@1",
+      "if": "${broke} == null",
+      "inputs": {
+        "answer": "${request.body.answer}",
+        "seq": "${request.body.seq}",
+        "id": "${request.body.id}",
+        "ran": "${ran}"
+      }
+    },
+    {
+      "name": "told",
+      "node": "agents/heard@1",
+      "if": "${broke} != null",
+      "inputs": {
+        "answer": "${request.body.answer}",
+        "seq": "${request.body.seq}",
+        "id": "${request.body.id}",
+        "error": "${broke.message}"
+      }
+    }
+  ],
+  "result": {
+    "done": true
+  }
+}

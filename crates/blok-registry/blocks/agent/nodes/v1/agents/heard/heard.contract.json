@@ -1,0 +1,80 @@
+{
+  "id": "agents/heard@1",
+  "description": "Keeps what a tool answered, or why it failed, for the model to read. Used by the workflows of @blok/agent ({{ADAPTER}} adapter).",
+  "input": {
+    "type": "object",
+    "properties": {
+      "answer": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 100
+      },
+      "seq": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "Its place in the conversation."
+      },
+      "id": {
+        "type": "string",
+        "maxLength": 500,
+        "description": "The model's id of the call."
+      },
+      "ran": {
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "type": "object"
+        },
+        "maxItems": 1
+      },
+      "error": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "answer",
+      "seq",
+      "id"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "kept": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "kept"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [],
+  "effects": [
+    "db"
+  ],
+  "uses": {
+    "modules": [
+      "agents/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "db/write@1"
+    ],
+    "why": "Turns a workflow's result, or its failure, into the message a model reads, with the end of the call in the trail."
+  },
+  "properties": [
+    {
+      "name": "nothing ran, nothing kept",
+      "when": "input.ran == null && input.error == null",
+      "holds": "!output.kept"
+    }
+  ]
+}

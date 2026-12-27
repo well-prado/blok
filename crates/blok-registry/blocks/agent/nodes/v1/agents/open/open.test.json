@@ -1,0 +1,315 @@
+{
+  "node": "agents/open@1",
+  "now": "2026-03-01T12:00:00Z",
+  "generate": {
+    "type": "object",
+    "required": [
+      "agent",
+      "conversation"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "agent": {
+        "enum": [
+          "support",
+          "sales"
+        ]
+      },
+      "conversation": {
+        "enum": [
+          "x1",
+          "x2"
+        ]
+      }
+    }
+  },
+  "cases": [
+    {
+      "name": "a new conversation",
+      "input": {
+        "agent": "support",
+        "owner": "rui"
+      },
+      "expect": {
+        "output": {},
+        "sql": [
+          {
+            "sql": "SELECT answers, owner, agent FROM blok_agent_conversations",
+            "params": [],
+            "rows": [
+              {
+                "answers": 1,
+                "owner": "rui",
+                "agent": "support"
+              }
+            ]
+          },
+          {
+            "sql": "SELECT number, status FROM blok_agent_answers",
+            "params": [],
+            "rows": [
+              {
+                "number": 1,
+                "status": "open"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "the next answer of a conversation",
+      "setup": [
+        {
+          "sql": "DELETE FROM blok_agent_conversations",
+          "params": []
+        },
+        {
+          "sql": "DELETE FROM blok_agent_answers",
+          "params": []
+        },
+        {
+          "sql": "DELETE FROM blok_agent_messages",
+          "params": []
+        },
+        {
+          "sql": "DELETE FROM blok_agent_calls",
+          "params": []
+        },
+        {
+          "sql": "INSERT INTO blok_agent_conversations (id, agent, owner, open_answer, answers, cost_nanos, created_at, updated_at) VALUES ($1, $2, $3, $4, 1, $5, 't', 't')",
+          "params": [
+            "c1",
+            "support",
+            "rui",
+            null,
+            0
+          ]
+        },
+        {
+          "sql": "INSERT INTO blok_agent_answers (id, run_id, conversation_id, number, status, setup_json, created_at) VALUES ('a1', 'run_1', 'c1', 1, $1, $2, 't')",
+          "params": [
+            "ended",
+            "{\"agent\": \"support\", \"model\": \"small\", \"instructions\": \"Be kind.\", \"maxTurns\": 2, \"memory\": 2, \"maxTokens\": 4000, \"maxCostNanos\": null, \"approval\": {\"approvers\": [{\"id\": \"ana\", \"email\": \"ana@example.com\"}]}, \"guards\": {\"tool\": [], \"output\": []}, \"tools\": [{\"name\": \"find\", \"description\": \"Finds.\", \"use\": \"free\", \"with\": {\"customer\": \"rui\"}, \"schema\": {\"type\": \"object\"}, \"shown\": {\"type\": \"object\"}, \"workflow\": \"workflows/orders/find@1\", \"remote\": null}, {\"name\": \"refund\", \"description\": \"Refunds.\", \"use\": \"ask\", \"with\": {}, \"schema\": {\"type\": \"object\"}, \"shown\": {\"type\": \"object\"}, \"workflow\": \"workflows/orders/refund@1\", \"remote\": null}, {\"name\": \"search\", \"description\": \"\", \"use\": \"free\", \"with\": {}, \"schema\": null, \"shown\": {\"type\": \"object\"}, \"workflow\": \"workflows/mcp/call@1\", \"remote\": \"search\"}]}"
+          ]
+        }
+      ],
+      "input": {
+        "agent": "support",
+        "owner": "rui",
+        "conversation": "c1"
+      },
+      "expect": {
+        "output": {
+          "conversation": "c1"
+        },
+        "sql": [
+          {
+            "sql": "SELECT answers FROM blok_agent_conversations",
+            "params": [],
+            "rows": [
+              {
+                "answers": 2
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "one answer at a time",
+      "setup": [
+        {
+          "sql": "DELETE FROM blok_agent_conversations",
+          "params": []
+        },
+        {
+          "sql": "DELETE FROM blok_agent_answers",
+          "params": []
+        },
+        {
+          "sql": "DELETE FROM blok_agent_messages",
+          "params": []
+        },
+        {
+          "sql": "DELETE FROM blok_agent_calls",
+          "params": []
+        },
+        {
+          "sql": "INSERT INTO blok_agent_conversations (id, agent, owner, open_answer, answers, cost_nanos, created_at, updated_at) VALUES ($1, $2, $3, $4, 1, $5, 't', 't')",
+          "params": [
+            "c1",
+            "support",
+            "rui",
+            "a1",
+            0
+          ]
+        },
+        {
+          "sql": "INSERT INTO blok_agent_answers (id, run_id, conversation_id, number, status, setup_json, created_at) VALUES ('a1', 'run_1', 'c1', 1, $1, $2, 't')",
+          "params": [
+            "open",
+            "{\"agent\": \"support\", \"model\": \"small\", \"instructions\": \"Be kind.\", \"maxTurns\": 2, \"memory\": 2, \"maxTokens\": 4000, \"maxCostNanos\": null, \"approval\": {\"approvers\": [{\"id\": \"ana\", \"email\": \"ana@example.com\"}]}, \"guards\": {\"tool\": [], \"output\": []}, \"tools\": [{\"name\": \"find\", \"description\": \"Finds.\", \"use\": \"free\", \"with\": {\"customer\": \"rui\"}, \"schema\": {\"type\": \"object\"}, \"shown\": {\"type\": \"object\"}, \"workflow\": \"workflows/orders/find@1\", \"remote\": null}, {\"name\": \"refund\", \"description\": \"Refunds.\", \"use\": \"ask\", \"with\": {}, \"schema\": {\"type\": \"object\"}, \"shown\": {\"type\": \"object\"}, \"workflow\": \"workflows/orders/refund@1\", \"remote\": null}, {\"name\": \"search\", \"description\": \"\", \"use\": \"free\", \"with\": {}, \"schema\": null, \"shown\": {\"type\": \"object\"}, \"workflow\": \"workflows/mcp/call@1\", \"remote\": \"search\"}]}"
+          ]
+        }
+      ],
+      "input": {
+        "agent": "support",
+        "owner": "rui",
+        "conversation": "c1"
+      },
+      "expect": {
+        "error": "busy",
+        "sql": [
+          {
+            "sql": "SELECT open_answer, answers FROM blok_agent_conversations",
+            "params": [],
+            "rows": [
+              {
+                "open_answer": "a1",
+                "answers": 1
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "somebody else's conversation",
+      "setup": [
+        {
+          "sql": "DELETE FROM blok_agent_conversations",
+          "params": []
+        },
+        {
+          "sql": "DELETE FROM blok_agent_answers",
+          "params": []
+        },
+        {
+          "sql": "DELETE FROM blok_agent_messages",
+          "params": []
+        },
+        {
+          "sql": "DELETE FROM blok_agent_calls",
+          "params": []
+        },
+        {
+          "sql": "INSERT INTO blok_agent_conversations (id, agent, owner, open_answer, answers, cost_nanos, created_at, updated_at) VALUES ($1, $2, $3, $4, 1, $5, 't', 't')",
+          "params": [
+            "c1",
+            "support",
+            "rui",
+            null,
+            0
+          ]
+        },
+        {
+          "sql": "INSERT INTO blok_agent_answers (id, run_id, conversation_id, number, status, setup_json, created_at) VALUES ('a1', 'run_1', 'c1', 1, $1, $2, 't')",
+          "params": [
+            "ended",
+            "{\"agent\": \"support\", \"model\": \"small\", \"instructions\": \"Be kind.\", \"maxTurns\": 2, \"memory\": 2, \"maxTokens\": 4000, \"maxCostNanos\": null, \"approval\": {\"approvers\": [{\"id\": \"ana\", \"email\": \"ana@example.com\"}]}, \"guards\": {\"tool\": [], \"output\": []}, \"tools\": [{\"name\": \"find\", \"description\": \"Finds.\", \"use\": \"free\", \"with\": {\"customer\": \"rui\"}, \"schema\": {\"type\": \"object\"}, \"shown\": {\"type\": \"object\"}, \"workflow\": \"workflows/orders/find@1\", \"remote\": null}, {\"name\": \"refund\", \"description\": \"Refunds.\", \"use\": \"ask\", \"with\": {}, \"schema\": {\"type\": \"object\"}, \"shown\": {\"type\": \"object\"}, \"workflow\": \"workflows/orders/refund@1\", \"remote\": null}, {\"name\": \"search\", \"description\": \"\", \"use\": \"free\", \"with\": {}, \"schema\": null, \"shown\": {\"type\": \"object\"}, \"workflow\": \"workflows/mcp/call@1\", \"remote\": \"search\"}]}"
+          ]
+        }
+      ],
+      "input": {
+        "agent": "support",
+        "owner": "eve",
+        "conversation": "c1"
+      },
+      "expect": {
+        "error": "not_found"
+      }
+    },
+    {
+      "name": "a conversation of somebody, asked for by nobody",
+      "setup": [
+        {
+          "sql": "DELETE FROM blok_agent_conversations",
+          "params": []
+        },
+        {
+          "sql": "DELETE FROM blok_agent_answers",
+          "params": []
+        },
+        {
+          "sql": "DELETE FROM blok_agent_messages",
+          "params": []
+        },
+        {
+          "sql": "DELETE FROM blok_agent_calls",
+          "params": []
+        },
+        {
+          "sql": "INSERT INTO blok_agent_conversations (id, agent, owner, open_answer, answers, cost_nanos, created_at, updated_at) VALUES ($1, $2, $3, $4, 1, $5, 't', 't')",
+          "params": [
+            "c1",
+            "support",
+            "rui",
+            null,
+            0
+          ]
+        },
+        {
+          "sql": "INSERT INTO blok_agent_answers (id, run_id, conversation_id, number, status, setup_json, created_at) VALUES ('a1', 'run_1', 'c1', 1, $1, $2, 't')",
+          "params": [
+            "ended",
+            "{\"agent\": \"support\", \"model\": \"small\", \"instructions\": \"Be kind.\", \"maxTurns\": 2, \"memory\": 2, \"maxTokens\": 4000, \"maxCostNanos\": null, \"approval\": {\"approvers\": [{\"id\": \"ana\", \"email\": \"ana@example.com\"}]}, \"guards\": {\"tool\": [], \"output\": []}, \"tools\": [{\"name\": \"find\", \"description\": \"Finds.\", \"use\": \"free\", \"with\": {\"customer\": \"rui\"}, \"schema\": {\"type\": \"object\"}, \"shown\": {\"type\": \"object\"}, \"workflow\": \"workflows/orders/find@1\", \"remote\": null}, {\"name\": \"refund\", \"description\": \"Refunds.\", \"use\": \"ask\", \"with\": {}, \"schema\": {\"type\": \"object\"}, \"shown\": {\"type\": \"object\"}, \"workflow\": \"workflows/orders/refund@1\", \"remote\": null}, {\"name\": \"search\", \"description\": \"\", \"use\": \"free\", \"with\": {}, \"schema\": null, \"shown\": {\"type\": \"object\"}, \"workflow\": \"workflows/mcp/call@1\", \"remote\": \"search\"}]}"
+          ]
+        }
+      ],
+      "input": {
+        "agent": "support",
+        "conversation": "c1"
+      },
+      "expect": {
+        "error": "not_found"
+      }
+    },
+    {
+      "name": "another agent's conversation",
+      "setup": [
+        {
+          "sql": "DELETE FROM blok_agent_conversations",
+          "params": []
+        },
+        {
+          "sql": "DELETE FROM blok_agent_answers",
+          "params": []
+        },
+        {
+          "sql": "DELETE FROM blok_agent_messages",
+          "params": []
+        },
+        {
+          "sql": "DELETE FROM blok_agent_calls",
+          "params": []
+        },
+        {
+          "sql": "INSERT INTO blok_agent_conversations (id, agent, owner, open_answer, answers, cost_nanos, created_at, updated_at) VALUES ($1, $2, $3, $4, 1, $5, 't', 't')",
+          "params": [
+            "c1",
+            "support",
+            "rui",
+            null,
+            0
+          ]
+        },
+        {
+          "sql": "INSERT INTO blok_agent_answers (id, run_id, conversation_id, number, status, setup_json, created_at) VALUES ('a1', 'run_1', 'c1', 1, $1, $2, 't')",
+          "params": [
+            "ended",
+            "{\"agent\": \"support\", \"model\": \"small\", \"instructions\": \"Be kind.\", \"maxTurns\": 2, \"memory\": 2, \"maxTokens\": 4000, \"maxCostNanos\": null, \"approval\": {\"approvers\": [{\"id\": \"ana\", \"email\": \"ana@example.com\"}]}, \"guards\": {\"tool\": [], \"output\": []}, \"tools\": [{\"name\": \"find\", \"description\": \"Finds.\", \"use\": \"free\", \"with\": {\"customer\": \"rui\"}, \"schema\": {\"type\": \"object\"}, \"shown\": {\"type\": \"object\"}, \"workflow\": \"workflows/orders/find@1\", \"remote\": null}, {\"name\": \"refund\", \"description\": \"Refunds.\", \"use\": \"ask\", \"with\": {}, \"schema\": {\"type\": \"object\"}, \"shown\": {\"type\": \"object\"}, \"workflow\": \"workflows/orders/refund@1\", \"remote\": null}, {\"name\": \"search\", \"description\": \"\", \"use\": \"free\", \"with\": {}, \"schema\": null, \"shown\": {\"type\": \"object\"}, \"workflow\": \"workflows/mcp/call@1\", \"remote\": \"search\"}]}"
+          ]
+        }
+      ],
+      "input": {
+        "agent": "sales",
+        "owner": "rui",
+        "conversation": "c1"
+      },
+      "expect": {
+        "error": "not_found"
+      }
+    }
+  ]
+}

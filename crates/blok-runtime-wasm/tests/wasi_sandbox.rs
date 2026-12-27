@@ -211,6 +211,7 @@ async fn wasi_component_executes_logs_caches_and_runs_inside_engine() {
     ));
 
     let wf = Workflow {
+        input: None,
         schema: None,
         name: "WasiDemo".to_owned(),
         description: None,
@@ -226,6 +227,7 @@ async fn wasi_component_executes_logs_caches_and_runs_inside_engine() {
             condition: None,
             each: None,
             concurrency: None,
+            until: None,
             retries: None,
             deadline: None,
             off: false,

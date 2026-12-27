@@ -1,0 +1,172 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "agents/turn",
+  "description": "One turn of an agent: the model reads the conversation and answers, or asks for tools, which run before the next turn. The step `reply` is the model: any llm/chat@1 node fits.",
+  "version": "1.0.0",
+  "steps": [
+    {
+      "name": "begun",
+      "node": "agents/begin@1",
+      "inputs": {
+        "answer": "${request.body.answer}"
+      }
+    },
+    {
+      "conditions": [
+        {
+          "if": "${begun.stop} == null",
+          "steps": [
+            {
+              "name": "reply",
+              "node": "{{MODEL}}",
+              "connect": {
+                "{{ADAPTER}}": "{{ADAPTER}}"
+              },
+              "inputs": {
+                "model": "${begun.model}",
+                "system": "${begun.system}",
+                "messages": "${begun.messages}",
+                "tools": "${begun.tools}",
+                "maxTokens": "${begun.maxTokens}"
+              },
+              "catch": {
+                "as": "spent",
+                "codes": [
+                  "budget_exceeded"
+                ]
+              }
+            },
+            {
+              "name": "cost",
+              "node": "ai/cost@1",
+              "if": "${spent} == null",
+              "inputs": {
+                "model": "${begun.model}",
+                "usage": "${reply.usage}"
+              }
+            },
+            {
+              "conditions": [
+                {
+                  "if": "${spent} == null",
+                  "steps": [
+                    {
+                      "name": "kept",
+                      "node": "agents/keep@1",
+                      "inputs": {
+                        "answer": "${request.body.answer}",
+                        "turn": "${request.body.turn}",
+                        "reply": "${reply}",
+                        "costNanos": "${cost.costNanos}",
+                        "priced": "${cost.priced}"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "else": [
+                    {
+                      "name": "kept",
+                      "node": "agents/keep@1",
+                      "inputs": {
+                        "answer": "${request.body.answer}",
+                        "turn": "${request.body.turn}",
+                        "stop": "${spent.message}"
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "else": [
+            {
+              "name": "kept",
+              "node": "agents/keep@1",
+              "inputs": {
+                "answer": "${request.body.answer}",
+                "turn": "${request.body.turn}",
+                "stop": "${begun.stop}"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "called",
+      "node": "workflows/agents/call@1",
+      "each": "${kept.calls}",
+      "concurrency": 4,
+      "inputs": {
+        "answer": "${item.answer}",
+        "seq": "${item.seq}",
+        "id": "${item.id}",
+        "name": "${item.name}",
+        "input": "${item.input}"
+      }
+    },
+    {
+      "name": "judged",
+      "node": "run/start@1",
+      "each": "${kept.guards}",
+      "inputs": {
+        "workflow": "${item.workflow}",
+        "input": "${item.input}"
+      },
+      "catch": {
+        "as": "unsure"
+      }
+    },
+    {
+      "conditions": [
+        {
+          "if": "${unsure} == null",
+          "steps": [
+            {
+              "name": "settled",
+              "node": "agents/settle@1",
+              "inputs": {
+                "answer": "${request.body.answer}",
+                "turn": "${request.body.turn}",
+                "calls": "${kept.asked}",
+                "text": "${kept.text}",
+                "judged": "${judged}"
+              }
+            }
+          ]
+        },
+        {
+          "else": [
+            {
+              "name": "settled",
+              "node": "agents/settle@1",
+              "inputs": {
+                "answer": "${request.body.answer}",
+                "turn": "${request.body.turn}",
+                "calls": "${kept.asked}",
+                "text": "${kept.text}",
+                "judged": []
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "told",
+      "node": "realtime/publish@1",
+      "inputs": {
+        "channel": "agents:${kept.conversation}"
+      },
+      "catch": {
+        "as": "untold"
+      }
+    }
+  ],
+  "result": {
+    "done": "${settled.done}"
+  }
+}

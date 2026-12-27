@@ -1,0 +1,363 @@
+{
+  "id": "agents/start@1",
+  "description": "Keeps what the person said and the agent as it is now, and lists its turns. Used by the workflows of @blok/agent ({{ADAPTER}} adapter).",
+  "input": {
+    "type": "object",
+    "properties": {
+      "answer": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 100
+      },
+      "agent": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 100,
+        "description": "The agent's name: a conversation stays with one agent."
+      },
+      "text": {
+        "type": "string",
+        "maxLength": 100000,
+        "description": "What the person said."
+      },
+      "instructions": {
+        "type": "string",
+        "maxLength": 100000,
+        "description": "Who the agent is and how it answers."
+      },
+      "model": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200
+      },
+      "maxTurns": {
+        "type": [
+          "integer",
+          "null"
+        ],
+        "minimum": 1,
+        "maximum": 50,
+        "description": "How many times the model may answer before it must be done (10)."
+      },
+      "memory": {
+        "type": [
+          "integer",
+          "null"
+        ],
+        "minimum": 1,
+        "maximum": 100,
+        "description": "How many of the person's last messages, and all that followed them, the model reads (10)."
+      },
+      "maxTokens": {
+        "type": [
+          "integer",
+          "null"
+        ],
+        "minimum": 1,
+        "description": "The most one answer of the model may have (4000)."
+      },
+      "maxCost": {
+        "type": [
+          "number",
+          "null"
+        ],
+        "minimum": 0,
+        "description": "The most the whole conversation may cost, in the currency of blok.json ai.prices."
+      },
+      "tools": {
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "workflow": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^workflows/.+@[0-9]+$",
+              "maxLength": 200,
+              "description": "A workflow of the project: its description and the schema of its body are what the model reads."
+            },
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 64,
+              "description": "Another name for the model."
+            },
+            "description": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 4000,
+              "description": "Another description for the model."
+            },
+            "input": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "description": "Another JSON Schema of its input, instead of the workflow's own."
+            },
+            "with": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "description": "Fields the app fills itself (who the person is). The model never sees them and cannot change them."
+            },
+            "use": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "enum": [
+                "free",
+                "ask",
+                "never",
+                null
+              ],
+              "description": "free (the default) runs it, ask waits for a person of approval, never leaves it out."
+            },
+            "from": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^workflows/.+@[0-9]+$",
+              "maxLength": 200,
+              "description": "Instead of workflow: one that answers a list of tools, { tools: [{ name, description, inputSchema }] } (an MCP server's)."
+            },
+            "call": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^workflows/.+@[0-9]+$",
+              "maxLength": 200,
+              "description": "With from: the workflow that runs one of them, given { name, arguments }."
+            },
+            "only": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "string"
+              },
+              "description": "With from: only the tools by these names."
+            }
+          }
+        },
+        "maxItems": 100
+      },
+      "approval": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "approvers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              },
+              "required": [
+                "id"
+              ]
+            },
+            "minItems": 1,
+            "maxItems": 50
+          },
+          "channels": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "expiresIn": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "remindAfter": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "onExpire": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "refuse",
+              "expire",
+              "reassign",
+              null
+            ]
+          },
+          "escalateTo": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              },
+              "required": [
+                "id"
+              ]
+            }
+          }
+        },
+        "required": [
+          "approvers"
+        ],
+        "additionalProperties": false,
+        "description": "Who decides on a tool with use ask, as workflows/approvals/ask@1 takes it. Without an answer in expiresIn (a day), it is refused."
+      },
+      "guards": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "input": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string",
+              "pattern": "^workflows/.+@[0-9]+$",
+              "maxLength": 200
+            },
+            "maxItems": 10
+          },
+          "tool": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string",
+              "pattern": "^workflows/.+@[0-9]+$",
+              "maxLength": 200
+            },
+            "maxItems": 10
+          },
+          "output": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string",
+              "pattern": "^workflows/.+@[0-9]+$",
+              "maxLength": 200
+            },
+            "maxItems": 10
+          }
+        },
+        "additionalProperties": false,
+        "description": "Workflows that see what the person said (input), what a tool is given (tool) and the answer (output). Each gets { stage, text, tool, agent, conversation, owner } and answers { allowed, reason, text }."
+      },
+      "cards": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "What workflow/describe@1 says of the tools, in their order."
+      },
+      "lists": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "What each from answered, in their order."
+      },
+      "judged": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "maxItems": 10,
+        "description": "What each guard's run answered."
+      }
+    },
+    "required": [
+      "answer",
+      "agent",
+      "text",
+      "instructions",
+      "model",
+      "cards",
+      "lists",
+      "judged"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "turns": {
+        "type": "array",
+        "items": {
+          "type": "integer"
+        },
+        "description": "1, 2, .. maxTurns; empty when a guard stopped the text."
+      }
+    },
+    "required": [
+      "turns"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [],
+  "effects": [
+    "db"
+  ],
+  "uses": {
+    "modules": [
+      "agents/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "db/write@1",
+      "data/map@1"
+    ],
+    "why": "Freezes the agent's tools, which later steps trust, with the message in one transaction; a query cannot build them."
+  },
+  "properties": [
+    {
+      "name": "it never takes more turns than asked",
+      "when": "input.maxTurns != null",
+      "holds": "len(output.turns) <= input.maxTurns"
+    }
+  ]
+}

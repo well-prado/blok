@@ -48,6 +48,7 @@ pub fn in_workflows(project_dir: &Path, loaded: &LoadedProject) -> Vec<String> {
             ("body", "/trigger/http/body"),
             ("query", "/trigger/http/query"),
             ("body", "/trigger/mcp/body"),
+            ("input", "/input"),
         ] {
             if let Some(schema) = doc.pointer(at) {
                 out.extend(unchecked(path, part, schema));

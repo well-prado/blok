@@ -60,6 +60,7 @@ unchanged (rule 5 below).
 - [ADR 0076: An agent writes a draft, a person brings it in](adr-0076-an-agent-writes-a-draft.md)
 - [ADR 0077: AI usage is counted by the host](adr-0077-ai-usage-is-counted-by-the-host.md)
 - [ADR 0078: A database that may sleep](adr-0078-a-database-that-may-sleep.md)
+- [ADR 0079: An agent is a durable run, and a tool is a workflow](adr-0079-an-agent-is-a-durable-run.md)
 - [ADR 0080: A form from the body's schema](adr-0080-a-form-from-the-body-schema.md)
 - [Node isolation: `uses` and shared modules](node-isolation.md)
 - [blok-tsdb: BLOK's embedded metric store (CLOUD-10)](blok-tsdb.md)
