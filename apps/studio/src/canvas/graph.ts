@@ -1,5 +1,6 @@
 import type { EntryView, WorkflowDetail } from "@/api/types";
 import type { IconName } from "@/ds";
+import { ICONS as ICON_PATHS } from "@/ds/icons";
 import { duration } from "@/lib/format";
 import { family, stepName } from "@/lib/names";
 import { type StartLook, lookOf } from "@/lib/triggers";
@@ -88,6 +89,9 @@ const ICONS: [RegExp, IconName][] = [
 	[/time|cron/, "clock"],
 	[/file|storage|zip|html/, "file"],
 ];
+
+/** The icon a contract names, when the Studio has it. */
+export const iconFor = (node: { id: string; icon: string | null }): IconName => (node.icon && node.icon in ICON_PATHS ? (node.icon as IconName) : iconOf(node.id));
 
 export function iconOf(node: string): IconName {
 	if (node.startsWith("workflows/")) return "flow";

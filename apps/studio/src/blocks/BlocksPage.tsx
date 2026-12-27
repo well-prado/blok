@@ -1,0 +1,168 @@
+import { useQuery } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
+import { useDeferredValue, useMemo } from "react";
+import { useCan } from "@/api/hooks";
+import { type NodeKind, failing, nodeQueries } from "@/api/nodes";
+import type { NodeRow } from "@/api/types";
+import { iconFor, iconOf } from "@/canvas/graph";
+import { Button, Cap, Caps, Chip, Empty, Mono, Search, Skeleton, Tabs } from "@/ds";
+import { count } from "@/lib/format";
+import { Header, Page, Trouble } from "@/shell/Page";
+import { Command } from "@/shell/copy";
+import { nodeName } from "./names";
+import { connectorName, connectors, find } from "./words";
+
+export type Shelf = "app" | "builtin" | "catalog";
+
+export interface BlocksSearch {
+	from?: Exclude<Shelf, "app">;
+	q?: string;
+	/** The connector whose blocks are shown. */
+	of?: string;
+}
+
+const TABS: { value: Shelf; text: string }[] = [
+	{ value: "app", text: "Do app" },
+	{ value: "builtin", text: "Prontos" },
+	{ value: "catalog", text: "Catálogo" },
+];
+
+const KINDS: Record<Shelf, NodeKind[]> = { app: ["project"], builtin: ["builtin"], catalog: ["block", "catalog"] };
+
+export function readBlocksSearch(raw: Record<string, unknown>): BlocksSearch {
+	const text = (value: unknown) => (typeof value === "string" && value ? value : undefined);
+	const from = raw.from === "builtin" || raw.from === "catalog" ? raw.from : undefined;
+	return { from, q: text(raw.q), of: from === "catalog" ? text(raw.of) : undefined };
+}
+
+export function BlocksPage({ search }: { search: BlocksSearch }) {
+	const go = useNavigate();
+	const at = search.from ?? "app";
+	const shelf = useQuery(nodeQueries.shelf(KINDS[at]));
+	const change = (next: BlocksSearch) => go({ to: "/blocks", search: next, replace: true });
+	const words = search.q ?? "";
+	const waiting = shelf.isPending || (at === "catalog" && shelf.data?.catalog === "loading");
+	return (
+		<Page label="Blocos">
+			<Header title="Blocos" />
+			<div className="page-body scr">
+				<div className="bar">
+					<Tabs label="De onde" items={TABS} value={at} onChange={(value) => change({ from: value === "app" ? undefined : value, q: search.q })} />
+					{search.of && <Chip onRemove={() => change({ ...search, of: undefined })}>{connectorName(search.of)}</Chip>}
+					<span style={{ flex: 1 }} />
+					<Search value={words} onChange={(q) => change({ ...search, q: q || undefined })} placeholder="Buscar bloco" />
+				</div>
+				{shelf.isError && !shelf.data ? (
+					<Trouble error={shelf.error} retry={shelf.refetch} />
+				) : waiting ? (
+					<Loading />
+				) : at === "catalog" && shelf.data?.catalog !== "ready" && !shelf.data?.nodes.length ? (
+					<NoCatalog off={shelf.data?.catalog === "off"} retry={shelf.refetch} />
+				) : (
+					<Found at={at} nodes={shelf.data?.nodes ?? []} search={search} />
+				)}
+			</div>
+		</Page>
+	);
+}
+
+function Found({ at, nodes, search }: { at: Shelf; nodes: NodeRow[]; search: BlocksSearch }) {
+	const words = useDeferredValue(search.q ?? "");
+	const can = useCan();
+	const tests = useQuery(nodeQueries.tests(at === "app" && !!can.test)).data;
+	const broken = useMemo(() => new Set(tests?.files.filter((file) => failing(file.last)).map((file) => file.id)), [tests]);
+	const found = useMemo(() => find(search.of ? nodes.filter((node) => node.source.name === search.of) : nodes, words), [nodes, search.of, words]);
+	const groups = useMemo(() => (at === "catalog" && !search.of ? connectors(found) : []), [at, search.of, found]);
+
+	if (!found.length) {
+		return (
+			<div className="page-mid">
+				{words ? <Empty shape="bbb" title={`Nada com “${words}”`} action={at !== "catalog" && <InCatalog words={words} />} /> : <Empty shape="bbb" title="Nenhum bloco seu ainda" />}
+			</div>
+		);
+	}
+	if (groups.length) {
+		return (
+			<Caps>
+				{groups.map((one) => (
+					<Cap
+						key={one.name}
+						icon={iconOf(`${one.name}/`)}
+						name={one.title}
+						sub={one.nodes.length === 1 ? "1 bloco" : `${count(one.nodes.length)} blocos`}
+						port="port"
+						link={{ to: "/blocks", search: { from: "catalog", of: one.name, q: search.q } }}
+					/>
+				))}
+			</Caps>
+		);
+	}
+	return (
+		<Caps>
+			{found.map((node) => {
+				const bad = broken.has(node.id);
+				const mine = at === "app";
+				return (
+					<Cap
+						key={node.id}
+						icon={iconFor(node)}
+						name={nodeName(node)}
+						sub={node.id}
+						about={node.description}
+						port={bad ? "red" : node.add || (mine && !node.uses) ? "port" : "green"}
+						right={bad ? <Mono color="rtxt" size={12}>teste falha</Mono> : node.uses ? <Mono color="t3" size={12}>{count(node.uses)}</Mono> : mine ? <Mono color="t3" size={12}>sem uso</Mono> : undefined}
+						link={{ to: "/blocks/node/$", params: { _splat: node.id } }}
+					/>
+				);
+			})}
+		</Caps>
+	);
+}
+
+function InCatalog({ words }: { words: string }) {
+	const go = useNavigate();
+	return (
+		<Button variant="secondary" icon="search" onClick={() => go({ to: "/blocks", search: { from: "catalog", q: words } })}>
+			Buscar no catálogo
+		</Button>
+	);
+}
+
+function NoCatalog({ off, retry }: { off: boolean; retry: () => void }) {
+	return (
+		<div className="page-mid">
+			{off ? (
+				<Empty shape="bbb" title="O catálogo abre onde o app é escrito" action={<Command line="blokctl dev" />} />
+			) : (
+				<Empty
+					shape="bbb"
+					state="fail"
+					at={1}
+					title="O catálogo não respondeu"
+					action={
+						<Button variant="secondary" icon="refresh" onClick={retry}>
+							Tentar de novo
+						</Button>
+					}
+				/>
+			)}
+		</div>
+	);
+}
+
+function Loading() {
+	return (
+		<div className="caps" aria-busy="true">
+			{Array.from({ length: 12 }, (_, index) => (
+				// biome-ignore lint/suspicious/noArrayIndexKey: shapes with no name of their own
+				<div key={index} className="gp" style={{ height: 64, borderRadius: 13, boxSizing: "border-box", padding: 12, display: "flex", alignItems: "center", gap: 12 }}>
+					<Skeleton width={32} height={32} radius={9} />
+					<span style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+						<Skeleton width={90 + ((index * 37) % 60)} />
+						<Skeleton width={120} height={8} />
+					</span>
+				</div>
+			))}
+		</div>
+	);
+}

@@ -1,4 +1,10 @@
 import { createRootRoute, createRoute, createRouter, redirect } from "@tanstack/react-router";
+import { BlocksPage, readBlocksSearch } from "./blocks/BlocksPage";
+import { NodePage } from "./blocks/NodePage";
+import { AlertsPage } from "./boards/AlertsPage";
+import { BoardsPage } from "./boards/BoardsPage";
+import { LogsPage } from "./boards/LogsPage";
+import { readBoardSearch, readLogSearch } from "./boards/search";
 import { MapPage } from "./map/MapPage";
 import { ComparePage } from "./runs/ComparePage";
 import { RunsPage } from "./runs/RunsPage";
@@ -54,8 +60,28 @@ const workflow = createRoute({
 	},
 });
 
+const blocks = createRoute({
+	getParentRoute: () => root,
+	path: "/blocks",
+	validateSearch: readBlocksSearch,
+	component: () => <BlocksPage search={blocks.useSearch()} />,
+});
+
+const block = createRoute({
+	getParentRoute: () => root,
+	path: "/blocks/node/$",
+	component: () => {
+		const id = block.useParams()._splat ?? "";
+		return <NodePage key={id} id={id} />;
+	},
+});
+
+const panels = createRoute({ getParentRoute: () => root, path: "/panels", validateSearch: readBoardSearch, component: () => <BoardsPage search={panels.useSearch()} /> });
+const logs = createRoute({ getParentRoute: () => root, path: "/panels/logs", validateSearch: readLogSearch, component: () => <LogsPage search={logs.useSearch()} /> });
+const alerts = createRoute({ getParentRoute: () => root, path: "/panels/alerts", component: AlertsPage });
+
 export const router = createRouter({
-	routeTree: root.addChildren([home, map, runs, compare, run, trace, workflow]),
+	routeTree: root.addChildren([home, map, runs, compare, run, trace, workflow, blocks, block, panels, logs, alerts]),
 	basepath: "/__blok/studio",
 	defaultErrorComponent: Broken,
 	defaultNotFoundComponent: Nowhere,

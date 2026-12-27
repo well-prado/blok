@@ -1,18 +1,24 @@
-import { type ErrorComponentProps, useRouter } from "@tanstack/react-router";
+import { type ErrorComponentProps, Link, type LinkProps, useRouter } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { ApiError } from "@/api/client";
 import { Button, Empty, type Shape } from "@/ds";
 
-export function Header({ path, title, middle, right }: { path?: string[]; title: string; middle?: ReactNode; right?: ReactNode }) {
+/** A part of the way to the page; one with an address goes there. */
+export type Crumb = string | { text: string; link: Pick<LinkProps, "to" | "search"> };
+
+export function Header({ path, title, middle, right }: { path?: Crumb[]; title: string; middle?: ReactNode; right?: ReactNode }) {
 	return (
 		<header className="page-top">
 			<div className="page-side">
 				<h1 className="cut">
-					{path?.map((part) => (
-						<span key={part} style={{ color: "var(--t3)" }}>
-							{part} /{" "}
-						</span>
-					))}
+					{path?.map((part) => {
+						const text = typeof part === "string" ? part : part.text;
+						return (
+							<span key={text} style={{ color: "var(--t3)" }}>
+								{typeof part === "string" ? text : <Link {...part.link} className="crumb">{text}</Link>} /{" "}
+							</span>
+						);
+					})}
 					{title}
 				</h1>
 			</div>

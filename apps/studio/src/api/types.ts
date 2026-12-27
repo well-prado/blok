@@ -202,3 +202,86 @@ export interface TraceSpanRow {
 	recordedAtMs: number;
 	span: { id: string; key: string; kind: string; ms: number; ok: boolean; path?: string; parent?: string; attempts?: number };
 }
+
+/** A field's shape, as far as the screens say it in a word. */
+export interface Schema {
+	type?: string | string[];
+	format?: string;
+	enum?: unknown[];
+	const?: unknown;
+	items?: Schema;
+	anyOf?: Schema[];
+	oneOf?: Schema[];
+	properties?: Record<string, Schema>;
+	required?: string[];
+	description?: string;
+	$ref?: string;
+}
+
+export interface NodeRow {
+	id: string;
+	title: string;
+	family: string;
+	icon: string | null;
+	description: string;
+	source: { kind: "project" | "builtin" | "block" | "catalog"; name?: string; version?: string };
+	connections: { handle: string; provider: string; optional: boolean; connected: boolean | null }[];
+	effects: string[];
+	uses: number;
+	/** The command that adds it, when the app does not have it. */
+	add?: string;
+	category?: string | null;
+}
+
+export interface NodePage {
+	nodes: NodeRow[];
+	total: number;
+	catalog: "loading" | "ready" | "unreachable" | "off";
+}
+
+export interface Checked {
+	ok: boolean;
+	stale: boolean;
+	atMs?: number;
+	failed?: string[];
+}
+
+export interface NodeContract {
+	input: Schema;
+	output: Schema;
+	errors?: string[];
+	errorMeanings?: Record<string, string>;
+	retryable?: string[];
+	retries?: number;
+	timeoutMs?: number;
+	properties?: { name: string; holds: string }[];
+	proof?: { theorems: string[] };
+}
+
+export interface NodeDetail extends NodeRow {
+	contract: NodeContract;
+	/** A step that calls it wants an undo. */
+	leavesAChange: boolean;
+	usedBy: { workflow: string; at: string; step: string }[];
+	facts?: {
+		file?: string;
+		handler?: string;
+		from?: { kind: string; name?: string; version?: string };
+		tests: { file?: string; cases: string[]; last?: Checked | null } | null;
+		proved?: Checked;
+	} | null;
+}
+
+export interface TestsKnown {
+	files: { id: string; last?: Checked | null }[];
+}
+
+export interface TestRun {
+	id: string;
+	state: "running" | "passed" | "failed" | "error" | "cancelled";
+	passed: number;
+	failed: number;
+	total?: number | null;
+	/** What the terminal would print, line by line; the last one says why it could not run. */
+	events?: { event: string; message?: string }[];
+}

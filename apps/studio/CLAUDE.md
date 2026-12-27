@@ -18,12 +18,12 @@ To act (stop, run again), open `/__blok/studio/#key=<key>` with the key of `samp
 
 | Folder | What |
 |---|---|
-| `src/ds` | The Design System: tokens, classes, components. Every screen uses these; a new look goes here first. |
+| `src/ds` | The Design System: tokens, classes, components. Every screen uses these; a new look goes here first. `charts.tsx` has the charts: at most four hues (`--c1` to `--c4`, checked for colour blindness in both themes), the rest quiet. |
 | `src/api` | The client of `/__blok/api/v1` (docs/guides/studio-api.md), its types, the queries, and live news over SSE. |
 | `src/canvas` | A workflow drawn: `graph` (definition to blocks), `layout` (places and wires), `play` (a run as a film), `preview` (a value as a drawing), `silhouette` (a workflow in one line), `Canvas` and `BlockView`. |
 | `src/shell` | Sidebar, page header, errors, sign-in, toasts, "the app stopped". |
-| `src/workflow`, `src/runs`, `src/map` | One folder for each area. `src/routes.tsx` lists the addresses. |
-| `src/lib` | Words for times, names and triggers. `dashboard/` and `grafanaImport.ts` wait for the dashboard screens (BLOK-515); the chart helpers of the old Studio are in this folder's Git history. |
+| `src/workflow`, `src/runs`, `src/map`, `src/blocks`, `src/boards` | One folder for each area. `src/routes.tsx` lists the addresses. |
+| `src/lib` | Words for times, names and triggers. `dashboard/` reads a panel's file (grid, times, variables); `grafanaImport.ts` waits for the route that saves one (BLOK-450). |
 
 A new area: its folder, its routes in `src/routes.tsx`, and its line in `src/shell/areas.ts`. It is in the sidebar only when it works.
 

@@ -33,6 +33,10 @@
   --glass: rgba(24,25,27,.86);
   --start: #2bcd71;
   --start-edge: #0c6a37;
+  --c1: #1fa35a;
+  --c2: #4f8fe8;
+  --c3: #c47d1f;
+  --c4: #a86be0;
   --sh: 0 10px 24px -16px rgba(0,0,0,.55);
 }
 [data-theme="light"] {
@@ -69,6 +73,10 @@
   --glass: rgba(255,255,255,.9);
   --start: #2bcd71;
   --start-edge: #0c6a37;
+  --c1: #1a9a52;
+  --c2: #2d6fd2;
+  --c3: #c06a00;
+  --c4: #8a4fd0;
   --sh: 0 10px 22px -16px rgba(24,40,30,.2);
 }
 :root {

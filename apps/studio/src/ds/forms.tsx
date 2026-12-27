@@ -1,5 +1,6 @@
 import { type KeyboardEvent, type ReactNode, useId, useState } from "react";
 import { Icon, Mark, cx } from "./basics";
+import type { IconName } from "./icons";
 import { MenuItem, type Place, Popover, below } from "./overlays";
 
 export function Input(p: { label?: string; value: string; onChange: (value: string) => void; placeholder?: string; type?: string; mono?: boolean; error?: string; autoFocus?: boolean; multiline?: boolean }) {
@@ -75,6 +76,39 @@ export function Select(p: { label: string; value: string; options: Option[]; onC
 				</Popover>
 			)}
 		</div>
+	);
+}
+
+/** One of a few, chosen from a button of a bar. */
+export function Choice(p: { label: string; value: string; options: Option[]; icon?: IconName; onChange: (value: string) => void; width?: number }) {
+	const [at, setAt] = useState<Place | null>(null);
+	const chosen = p.options.find((option) => option.value === p.value)?.text ?? p.value;
+	return (
+		<>
+			<button type="button" className="b so choice" aria-haspopup="menu" aria-expanded={!!at} aria-label={`${p.label}: ${chosen}`} onClick={(event) => setAt(at ? null : below(event.currentTarget, p.width ?? 220, "right"))}>
+				{p.icon && <Icon name={p.icon} />}
+				<span className="cut">{chosen}</span>
+				<Icon name="down" size={14} />
+			</button>
+			{at && (
+				<Popover label={p.label} at={at} width={p.width ?? 220} onClose={() => setAt(null)}>
+					{p.options.map((option) => (
+						<MenuItem
+							key={option.value}
+							selected={option.value === p.value}
+							onClick={() => {
+								p.onChange(option.value);
+								setAt(null);
+							}}
+						>
+							<span className="cut" style={{ display: "block" }}>
+								{option.text}
+							</span>
+						</MenuItem>
+					))}
+				</Popover>
+			)}
+		</>
 	);
 }
 
