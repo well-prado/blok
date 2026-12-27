@@ -150,6 +150,8 @@ async fn join(project_dir: &Path, open: bool) -> Option<String> {
 fn client() -> Option<reqwest::Client> {
     let quick = Duration::from_secs(2);
     let client = reqwest::Client::builder().no_proxy().timeout(quick);
+    // Windows tries a closed port of its own again for 2 s; one that listens here answers at once.
+    let client = client.connect_timeout(Duration::from_millis(300));
     client.build().ok()
 }
 
