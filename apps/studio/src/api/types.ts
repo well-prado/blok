@@ -130,6 +130,8 @@ export interface WorkflowInfo {
 	hash?: string;
 	editable?: boolean;
 	paused?: { by: string | null; reason: string | null; sinceMs: number };
+	/** Nobody saved it yet: it is only a draft of the Studio. */
+	draft?: boolean;
 	/** Its blocks as letters; an older app does not say it. */
 	shape?: string;
 }

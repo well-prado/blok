@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 import { useLiveRun, useLiveWorkflow } from "@/api/live";
-import { queries } from "@/api/hooks";
+import { queries, useCan } from "@/api/hooks";
 import type { RunDetail, RunRow, WorkflowDetail } from "@/api/types";
 import { Canvas, type CanvasHandle, type Insets } from "@/canvas/Canvas";
 import { entriesOf, infoOf } from "@/canvas/entries";
@@ -11,6 +11,8 @@ import { layout } from "@/canvas/layout";
 import { playOf } from "@/canvas/play";
 import { LOOK, WORD, isOpen } from "@/canvas/silhouette";
 import type { Fact, Opened } from "@/canvas/sizes";
+import { EditPage } from "@/edit/EditPage";
+import { fileOf } from "@/edit/api";
 import { Button, Empty, Mark, Mono, Status, Tabs, cx, tone } from "@/ds";
 import { useNow } from "@/lib/clock";
 import { ago, brief, duration, moment, title } from "@/lib/format";
@@ -26,6 +28,8 @@ export interface WorkflowSearch {
 	run?: string;
 	block?: string;
 	code?: boolean;
+	/** Opened to run it. */
+	try?: boolean;
 }
 
 /** As many of its last runs as the strip shows. */
@@ -42,34 +46,41 @@ export function WorkflowPage({ id, search }: { id: string; search: WorkflowSearc
 	const run = useQuery({ ...queries.run(runId ?? ""), enabled: !!runId, placeholderData: undefined });
 	const go = useNavigate();
 	const { folders, name } = split(id);
+	const can = useCan();
 
 	const change = useCallback(
 		(next: Partial<WorkflowSearch>, replace = false) => go({ to: "/w/$", params: { _splat: id }, search: (old: WorkflowSearch) => ({ ...old, ...next }), replace }),
 		[go, id],
 	);
+	// A workflow that is not loaded may be a draft nobody saved, or a file with an error.
+	// Asking for it again is no reason to take the page away from who is editing.
+	const missing = !detail.data && detail.errorUpdateCount > 0;
+	const editable = can.edit && (detail.data ? detail.data.workflow.language === "json" : missing);
+	const tabs = (
+		<Tabs
+			label="Partes do workflow"
+			items={[
+				{ value: "canvas", text: can.edit ? "Editar" : "Canvas" },
+				{ value: "runs", text: "Execuções" },
+			]}
+			value={watching ? "runs" : "canvas"}
+			onChange={(view) => change({ view: view === "runs" ? "runs" : undefined, run: undefined, block: undefined })}
+		/>
+	);
 	const header = (
 		<Header
 			path={folders.map(title)}
 			title={name}
-			middle={
-				<Tabs
-					label="Partes do workflow"
-					items={[
-						{ value: "canvas", text: "Canvas" },
-						{ value: "runs", text: "Execuções" },
-					]}
-					value={watching ? "runs" : "canvas"}
-					onChange={(view) => change({ view: view === "runs" ? "runs" : undefined, run: undefined, block: undefined })}
-				/>
-			}
+			middle={tabs}
 			right={detail.data?.workflow.file && detail.data.workflow.language !== "json" && <Mono color="t3">{detail.data.workflow.file.split("/").pop()}</Mono>}
 		/>
 	);
 
 	// A run of a workflow that is not there any more still knows the version it ran.
 	const gone = detail.isError && watching && run.data?.workflow ? run.data.workflow : null;
-	if (detail.isPending || (watching && recent.isPending)) return <Page label={name}>{header}</Page>;
-	if (detail.isError && !gone) {
+	if ((detail.isPending && !missing) || (watching && recent.isPending)) return <Page label={name}>{header}</Page>;
+	if (editable && !watching) return <EditPage id={id} file={detail.data?.workflow.file ?? fileOf(id)} last={run.data ?? null} tabs={tabs} search={search} change={change} />;
+	if (!detail.data && !gone && !(editable && !runId)) {
 		if (watching && search.run && run.isPending) return <Page label={name}>{header}</Page>;
 		return (
 			<Page label={name}>

@@ -3,6 +3,8 @@ import { duration } from "@/lib/format";
 import { BlockView, type Face, waitFace } from "./BlockView";
 import type { Block, Graph } from "./graph";
 import { type Box, bounds, cut, drawn, layout, pointsOf } from "./layout";
+import { type Place, beside, samePlace } from "@/edit/change";
+import { Icon, cx } from "@/ds";
 import { type Play, lookAt, wireAt } from "./play";
 import { lineOf, previewOf } from "./preview";
 import { type Opened, heightOf, openSize, widthOf } from "./sizes";
@@ -32,7 +34,33 @@ export interface CanvasHandle {
 	fit: () => void;
 }
 
+export interface Sign {
+	color: "red" | "amber" | "data";
+	text?: string;
+	/** The whole message. */
+	title?: string;
+}
+
+/** What a person may do to the blocks. Without it the canvas only shows. */
+export interface Tools {
+	onPlace: (place: Place) => void;
+	onMove: (id: string, place: Place) => void;
+	onMenu: (id: string, at: { x: number; y: number }) => void;
+	signs: Map<string, Sign>;
+}
+
+interface Spot {
+	place: Place;
+	x: number;
+	y: number;
+	end?: boolean;
+}
+
+/** How far from a place a block may be let go, on the canvas. */
+const CLOSE = 110;
+
 export interface CanvasProps {
+	tools?: Tools;
 	graph: Graph;
 	/** A run on the blocks. Without `at` they show its results at rest. */
 	play: Play | null;
@@ -235,10 +263,16 @@ export function Canvas(p: CanvasProps) {
 		return () => box.removeEventListener("wheel", wheel);
 	}, [hold, zoomAt]);
 
-	const drag = useRef<{ x: number; y: number; camera: Camera; on: boolean } | null>(null);
+	const drag = useRef<{ x: number; y: number; camera: Camera; on: boolean; block?: string } | null>(null);
+	const [carried, setCarried] = useState<{ id: string; x: number; y: number } | null>(null);
+	const pointAt = (event: { clientX: number; clientY: number }, camera: Camera) => {
+		const box = root.current?.getBoundingClientRect();
+		return { x: (event.clientX - (box?.left ?? 0) - camera.x) / camera.z, y: (event.clientY - (box?.top ?? 0) - camera.y) / camera.z };
+	};
 	const press = (event: ReactPointer) => {
 		if (event.button || !live.current.camera) return;
-		drag.current = { x: event.clientX, y: event.clientY, camera: live.current.camera, on: false };
+		const block = p.tools && event.target instanceof Element ? event.target.closest<HTMLElement>("[data-block]")?.dataset.block : undefined;
+		drag.current = { x: event.clientX, y: event.clientY, camera: live.current.camera, on: false, block };
 	};
 	const pull = (event: ReactPointer) => {
 		const held = drag.current;
@@ -247,11 +281,20 @@ export function Canvas(p: CanvasProps) {
 		if (!held.on && Math.abs(dx) + Math.abs(dy) <= 4) return;
 		if (!held.on) root.current?.setPointerCapture(event.pointerId);
 		held.on = true;
+		if (held.block) {
+			setCarried({ id: held.block, ...pointAt(event, held.camera) });
+			return;
+		}
 		hold({ ...held.camera, x: held.camera.x + dx, y: held.camera.y + dy }, true);
 	};
 	const drop = (event: ReactPointer) => {
 		const held = drag.current;
 		drag.current = null;
+		if (held?.on && held.block) {
+			if (nearest) p.tools?.onMove(held.block, nearest.place);
+			setCarried(null);
+			return;
+		}
 		const onCanvas = event.target instanceof Element && !event.target.closest(".node");
 		if (held && !held.on && onCanvas && openId) p.onOpen(null);
 	};
@@ -275,6 +318,29 @@ export function Canvas(p: CanvasProps) {
 			heads.push({ x, y, color: "var(--amber)" });
 		}
 	}
+
+	const spots: Spot[] = [];
+	if (p.tools && ![...graph.blocks.values()].some((block) => block.kind === "new")) {
+		const add = (spot: Spot) => {
+			if (!spots.some((one) => samePlace(one.place, spot.place))) spots.push(spot);
+		};
+		for (const { wire, points } of wires) {
+			const last = points.at(-1);
+			if (!wire.place || !last) continue;
+			const own = wire.way === "along" ? { x: (points[0]?.[0] ?? 0) + 60, y: wire.y ?? last[1] } : middleOf(points);
+			add({ place: wire.place, ...own });
+			const { list, index } = beside(wire.to, "before");
+			// Past the branches, before what comes after all of them.
+			if (list !== wire.place.list) add({ place: { list, index }, x: last[0] - 12, y: last[1] });
+		}
+		for (const end of target.ends) {
+			const from = boxes.get(end.from);
+			if (!from || !end.place) continue;
+			if (end.way === "flow" && end.label === undefined) add({ place: end.place, x: from.x + from.w + 34, y: from.y + from.h / 2, end: true });
+			else add({ place: end.place, x: from.x + from.w / 2, y: from.y + from.h + 34, end: true });
+		}
+	}
+	const nearest = carried ? spots.map((spot) => ({ ...spot, far: Math.hypot(spot.x - carried.x, spot.y - carried.y) })).sort((a, b) => a.far - b.far).find((spot) => spot.far < CLOSE) : undefined;
 
 	const sources = open?.reads ?? [];
 	const arcs = open
@@ -303,12 +369,19 @@ export function Canvas(p: CanvasProps) {
 	return (
 		<div
 			ref={root}
-			className="canvas"
+			className={carried ? "canvas carrying" : "canvas"}
 			onPointerDown={press}
 			onPointerMove={pull}
 			onPointerUp={drop}
 			onPointerCancel={() => {
 				drag.current = null;
+				setCarried(null);
+			}}
+			onContextMenu={(event) => {
+				const id = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-block]")?.dataset.block : undefined;
+				if (!p.tools || !id) return;
+				event.preventDefault();
+				p.tools.onMenu(id, { x: event.clientX, y: event.clientY });
 			}}
 		>
 			<div ref={dots} aria-hidden="true" className="canvas-dots" />
@@ -338,8 +411,14 @@ export function Canvas(p: CanvasProps) {
 					const { look, part } = lookAt(play, block.id, at);
 					const record = play?.records.get(block.id);
 					const waits = block.kind === "wait" ? waitFace(record?.steps[0]?.untilMs, record?.startMs, now) : undefined;
+					const sign = p.tools?.signs.get(block.id);
 					return (
-						<div key={block.id} className="node" style={{ transform: `translate(${box.x}px, ${box.y}px)`, width: box.w, height: box.h, zIndex: block.id === placeId ? 5 : 1 }}>
+						<div
+							key={block.id}
+							data-block={p.tools && block.kind !== "start" && block.kind !== "new" && block.id !== placeId ? block.id : undefined}
+							className={sign ? `node sign-${sign.color}` : "node"}
+							style={{ opacity: carried?.id === block.id ? 0.4 : undefined, transform: `translate(${box.x}px, ${box.y}px)`, width: box.w, height: box.h, zIndex: block.id === placeId ? 5 : 1 }}
+						>
 							<BlockView
 								block={block}
 								preview={looks.get(block.id)?.preview ?? null}
@@ -353,13 +432,41 @@ export function Canvas(p: CanvasProps) {
 								opened={block.id === placeId ? facts : undefined}
 								inner={block.id === placeId && open && open !== block ? faceOf(open) : undefined}
 								hasNext={goesOut.has(block.id)}
+								editing={!!p.tools}
 								onToggle={toggle}
 								onFact={pressFact}
 								onHover={hover}
 							/>
+							{sign?.text && (
+								<div className="sign" title={sign.title}>
+									<span className="cut">{sign.text}</span>
+								</div>
+							)}
 						</div>
 					);
 				})}
+				{spots.map((spot) => (
+					<button
+						key={`${spot.place.list} ${spot.place.index}`}
+						type="button"
+						className={cx("spot", spot.end && "end", nearest && samePlace(nearest.place, spot.place) && "on")}
+						style={{ left: spot.x, top: spot.y }}
+						aria-label="Pôr um bloco aqui"
+						title="Pôr um bloco aqui"
+						onPointerDown={(event) => event.stopPropagation()}
+						onClick={() => p.tools?.onPlace(spot.place)}
+					>
+						<span>
+							<Icon name="plus" size={16} />
+						</span>
+					</button>
+				))}
+				{carried && (
+					<div className="carried pan" aria-hidden="true" style={{ left: carried.x, top: carried.y }}>
+						<Icon name={graph.blocks.get(carried.id)?.icon ?? "cube"} />
+						{graph.blocks.get(carried.id)?.name}
+					</div>
+				)}
 				<svg className="wires" aria-hidden="true" width={1} height={1} style={{ zIndex: 6 }}>
 					{arcs.map((arc) => (
 						<path key={arc.id} d={arc.path} stroke="var(--data)" strokeWidth={2} strokeDasharray="1 7" />
@@ -374,6 +481,11 @@ export function Canvas(p: CanvasProps) {
 			{p.children}
 		</div>
 	);
+}
+
+function middleOf(points: [x: number, y: number][]) {
+	const [x, y] = cut(points, 0, 0.5).at(-1) ?? [0, 0];
+	return { x, y };
 }
 
 /** A corner has room for one unit: `17 min`. */

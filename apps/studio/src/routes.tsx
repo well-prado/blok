@@ -47,6 +47,7 @@ const workflow = createRoute({
 		run: text(raw.run),
 		block: text(raw.block),
 		code: raw.code === true || undefined,
+		try: raw.try === true || undefined,
 	}),
 	component: () => {
 		const id = workflow.useParams()._splat ?? "";

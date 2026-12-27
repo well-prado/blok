@@ -21,6 +21,7 @@ To act (stop, run again), open `/__blok/studio/#key=<key>` with the key of `samp
 | `src/ds` | The Design System: tokens, classes, components. Every screen uses these; a new look goes here first. |
 | `src/api` | The client of `/__blok/api/v1` (docs/guides/studio-api.md), its types, the queries, and live news over SSE. |
 | `src/canvas` | A workflow drawn: `graph` (definition to blocks), `layout` (places and wires), `play` (a run as a film), `preview` (a value as a drawing), `silhouette` (a workflow in one line), `Canvas` and `BlockView`. |
+| `src/edit` | A workflow being changed. `change` (every edit is a function from a definition to a new one), `useDraft` (undo, the draft kept in the app, the check, the file changing outside), `EditPage`, the forms and pickers inside a block, and `useFiles` (create, move, copy and delete from the sidebar). Saving writes the project's file; publishing is a push to Git. |
 | `src/shell` | Sidebar, page header, errors, sign-in, toasts, "the app stopped". |
 | `src/workflow`, `src/runs`, `src/map` | One folder for each area. `src/routes.tsx` lists the addresses. |
 | `src/lib` | Words for times, names and triggers. `dashboard/` and `grafanaImport.ts` wait for the dashboard screens (BLOK-515); the chart helpers of the old Studio are in this folder's Git history. |

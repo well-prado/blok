@@ -67,7 +67,8 @@ export function Popover(p: { label: string; at: Place; width?: number; role?: "m
 		<div ref={box} className="pan app over scr" role={p.role ?? "menu"} aria-label={p.label} style={{ ...p.at, width: p.width ?? 240 }}>
 			{p.children}
 		</div>,
-		document.body,
+		// Above an open dialog there is only what is inside it.
+		document.querySelector("dialog[open]") ?? document.body,
 	);
 }
 

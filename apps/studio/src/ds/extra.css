@@ -204,5 +204,63 @@ button.field:hover { background: var(--mb); }
 @property --mb { syntax: "<color>"; inherits: true; initial-value: #3a3b40; }
 .pass g { animation: pass 1.1s ease-out both; }
 @keyframes pass { 30% { --mb: var(--green); } }
-/* The timeline keeps the foot of the page: what is said goes to the top. */
-.sh:has(.tl) ~ .toast-at, .sh-page:has(.tl) > .toast-at { bottom: auto; top: 72px; }
+/* The timeline and the problems of a draft keep the foot of the page: what is said goes to the top. */
+.sh:has(.tl) ~ .toast-at, .sh:has(.foot-mid .toast) ~ .toast-at, .sh-page:has(.tl) > .toast-at { bottom: auto; top: 72px; }
+
+/* A workflow being changed: where a block goes in, and what is wrong with one. */
+.spot { position: absolute; z-index: 4; width: 40px; height: 40px; margin: -20px 0 0 -20px; display: grid; place-items: center; }
+.spot > span { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 8px; background: var(--green); color: var(--gink); opacity: 0; transform: scale(.5); transition: opacity .12s, transform .12s; }
+.spot.end > span { opacity: 1; transform: none; background: var(--card2); color: var(--t2); }
+.spot:hover > span, .spot:focus-visible > span, .spot.on > span { opacity: 1; transform: none; background: var(--green); color: var(--gink); }
+.carrying .spot > span { opacity: 1; transform: scale(.6); background: var(--port); color: transparent; }
+.carrying .spot.on > span { transform: scale(1.15); background: var(--green); color: var(--gink); }
+.carrying { cursor: grabbing; }
+.carrying .node { pointer-events: none; }
+@media (hover: none) { .spot > span { opacity: 1; transform: none; background: var(--card2); color: var(--t2); } }
+.carried { position: absolute; z-index: 8; display: flex; align-items: center; gap: 8px; padding: 0 14px; height: 40px; margin: -20px 0 0 12px; border-radius: 11px; font-size: 14px; white-space: nowrap; pointer-events: none; rotate: -2deg; }
+.sign { position: absolute; left: 0; right: -40px; top: calc(100% + 8px); font-size: 13px; line-height: 18px; display: flex; align-items: center; gap: 7px; }
+.sign::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 2px; transform: rotate(45deg); background: currentColor; }
+.sign-red .sign { color: var(--rtxt); } .sign-amber .sign { color: var(--atxt); }
+.sign-red .bk:not(.kd) { box-shadow: inset 0 1px 0 var(--hi), 0 0 0 2px var(--red); }
+.sign-amber .bk:not(.kd) { box-shadow: inset 0 1px 0 var(--hi), 0 0 0 2px var(--amber); }
+.sign-data .bk:not(.kd) { box-shadow: inset 0 1px 0 var(--hi), 0 0 0 2px var(--data); }
+.sign-red .tray, .sign-amber .tray, .sign-data .tray { box-shadow: inset 0 0 0 2px currentColor; }
+.sign-red .tray { color: var(--red); } .sign-amber .tray { color: var(--amber); } .sign-data .tray { color: var(--data); }
+.tray .bk { color: var(--t1); }
+
+/* The form of an open block. */
+.form { display: flex; flex-direction: column; gap: 10px; }
+.form-list { display: flex; flex-direction: column; gap: 10px; overflow-y: auto; margin: 0 -4px; padding: 2px 4px; }
+.form-list > * { flex: none; }
+.form .lab, .data-in { gap: 4px; }
+.form .in { height: 32px; font-size: 14px; border-radius: 9px; padding: 0 10px; }
+.form textarea.in { height: auto; padding: 7px 10px; line-height: 20px; }
+.data-in { position: relative; display: flex; flex-direction: column; }
+.data-in .hold { position: relative; display: block; }
+.data-in .hold > .mk { position: absolute; left: 11px; top: 0; height: 32px; display: flex; align-items: center; }
+.data-in.fd .in { padding-left: 28px; }
+.data-in .pick { position: absolute; right: 2px; top: 2px; width: 28px; height: 28px; border-radius: 7px; display: grid; place-items: center; color: var(--t3); }
+.data-in .pick:hover { background: var(--mb); color: var(--t1); }
+.data-in .in { padding-right: 32px; }
+.picker { display: flex; flex-direction: column; gap: 14px; height: 100%; box-sizing: border-box; padding: 16px; }
+.picker-list { flex: 1; min-height: 0; overflow-y: auto; display: grid; grid-template-columns: 1fr 1fr; align-content: start; gap: 14px 24px; padding: 4px 6px 6px 12px; margin-right: -8px; }
+.picker { border-radius: 20px; }
+.node .choice { height: 60px; border-radius: 12px; }
+.choice { position: relative; display: flex; align-items: center; gap: 10px; min-width: 0; height: 60px; padding: 0 12px; border-radius: 12px; text-align: left; }
+.choice .pt { left: -6px; top: 24px; }
+.choice:disabled, .choice.far { opacity: .55; }
+.try { position: absolute; left: 0; bottom: 0; width: 380px; max-width: calc(100vw - 32px); border-radius: 18px; }
+.exits { display: grid; gap: 8px; margin-top: 14px; font-size: 13px; line-height: 20px; color: var(--t2); }
+.exits > span { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.try textarea { font-size: 13px; line-height: 20px; }
+.start-choice { align-content: center; gap: 40px; }
+.start-choice h2 { font-size: 24px; line-height: 32px; font-weight: 500; }
+.start-list { display: flex; flex-wrap: wrap; justify-content: center; gap: 28px 20px; max-width: 960px; padding: 0 20px; }
+.start-list button { display: flex; flex-direction: column; align-items: center; gap: 14px; width: 116px; font-size: 15px; }
+.start-hex { position: relative; display: grid; place-items: center; }
+.start-hex svg:first-child path { fill: var(--card2); transition: fill .15s; }
+.start-hex .i { position: absolute; }
+.start-list button:hover .start-hex svg:first-child path, .start-list button:focus-visible .start-hex svg:first-child path { fill: var(--start); }
+.start-list button:hover .i, .start-list button:focus-visible .i { color: var(--gink); }
+.sn-open { display: flex; align-items: center; gap: inherit; flex: 1; min-width: 0; height: 100%; text-align: left; }
+.sn-open > .nm { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

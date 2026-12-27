@@ -8,16 +8,16 @@ import { Code, Skeleton } from "@/ds";
 export const CODE_WIDTH = 424;
 
 /** The workflow's file. A block and its lines light up together. */
-export function CodePanel({ workflow, definition, blocks, lit, onPick, onHover }: { workflow: WorkflowInfo; definition: Definition; blocks: Block[]; lit: Block | undefined; onPick: (id: string) => void; onHover: (id: string | null) => void }) {
+export function CodePanel({ workflow, definition, blocks, lit, draft, onPick, onHover }: { workflow: WorkflowInfo; definition: Definition; blocks: Block[]; lit: Block | undefined; draft?: string; onPick: (id: string) => void; onHover: (id: string | null) => void }) {
 	const file = workflow.file;
 	const read = useQuery({
 		queryKey: ["file", file, workflow.hash],
 		queryFn: () => v1<{ text: string }>(`/files/${idPath(file ?? "")}`),
-		enabled: !!file,
+		enabled: !!file && draft === undefined,
 		retry: false,
 	});
 	const box = useRef<HTMLElement>(null);
-	const known = read.data?.text;
+	const known = draft ?? read.data?.text;
 	// An app that does not hand out its files still says what it loaded, on lines of its own.
 	const text = known ?? (read.isError || !file ? JSON.stringify(definition, null, 2) : undefined);
 	const lines = known === undefined ? undefined : lit?.lines;
