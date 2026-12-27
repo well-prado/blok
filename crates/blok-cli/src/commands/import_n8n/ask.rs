@@ -35,9 +35,7 @@ fn channel(node: &Node) -> Result<(&'static str, &'static str), String> {
         "slack" if node.word("select") == "user" || !node.param("user").is_null() => {
             Ok(("slack", "user"))
         }
-        "slack" => Err(format!(
-            "it asks a whole Slack channel, and {ASK} asks people: say who answers, with their Slack member id in `approvers`"
-        )),
+        "slack" => Ok(("slack", "channelId")),
         other => Err(format!(
             "it asks on {other}, where {ASK} has no channel yet: ask by email, Slack, Telegram or WhatsApp"
         )),
@@ -125,9 +123,14 @@ fn notes(channel: &str, node: &Node, review: &mut Vec<String>) {
         _ => format!("the question goes out by the catalog's recipe approvals-{channel}: its README says how the app hears the buttons. Set BLOK_PUBLIC_APP_URL to the app's address"),
     });
     if channel == "telegram" {
-        review.push(
-            "the chat must be one person's, not a group: only who was asked can answer".to_owned(),
-        );
+        review.push("in a group, anybody there may answer".to_owned());
+    }
+    let place = node.param("channelId");
+    if channel == "slack" && !place.is_null() && node.param("user").is_null() {
+        review.push("anybody in the channel may answer".to_owned());
+        if place["mode"] == "name" {
+            review.push("the channel came by its name: its buttons work only with its id (C...), which Slack shows in the channel's details".to_owned());
+        }
     }
     if node.param("options.limitWaitTime.values").is_null() {
         review.push("n8n waits for ever; here the question closes after a year".to_owned());

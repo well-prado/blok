@@ -1,7 +1,7 @@
 {
   "name": "blok-cloud",
   "displayName": "BLOK Cloud",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "See your BLOK Cloud projects, deploys, logs and runs, find why one failed, fix the code in your own folder, and publish when you ask.",
   "author": { "name": "Wellington Prado", "url": "https://github.com/well-prado" },
   "homepage": "https://cloud.tetrix.pro",

@@ -121,7 +121,7 @@
                 "null"
               ],
               "maxLength": 64,
-              "description": "Their Slack member id (U...)."
+              "description": "Their Slack member id (U...), or a channel id (C...): then anybody in the channel answers."
             },
             "telegram": {
               "type": [
@@ -182,7 +182,7 @@
                 "null"
               ],
               "maxLength": 64,
-              "description": "Their Slack member id (U...)."
+              "description": "Their Slack member id (U...), or a channel id (C...): then anybody in the channel answers."
             },
             "telegram": {
               "type": [
