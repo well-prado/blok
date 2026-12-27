@@ -11,10 +11,36 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Upgrade
+
+- Run `blokctl deploy init` again (or let `blokctl upgrade` merge the Dockerfile), so that a build whose Bun or Node.js did not download stops
+  (BLOK-680).
+- For who writes tests in Rust with the fault kit: `run_with_faults` takes `&Arc<Engine>` (BLOK-652).
+- `blokctl check` warns when two PHP files declare the same function or class, or two Elixir files the same module: the nodes of each language share one
+  worker, where the second file never loaded, or replaced the first one's code. Give each PHP file its own `namespace` (and write `\BlokError` in it), and name
+  each Elixir module after its node.
+- Every `.go`, `.java`, `.kt`, `.swift` and `.cs` file in a node's folder is now compiled with its handler. Move away one that is not part of the node;
+  tests (`_test`, `.test`, `Test`, `Tests`) are left out.
+- Ruby: a file a handler takes with `require_relative` is now the node's own, like the handler. To call its top-level methods from inside a class, put them in a
+  `module`.
+- Swift: a `switch` over the generated `BlokJSON` needs the new case `.integer(Int64)`, a whole number past 2^53.
+
 ### Added
 
 - Asking for a workflow in words opens from three more places in Studio: the **+** of the sidebar, the search (Ctrl K) and the choice of a block, which
   puts the place of the block in the words (BLOK-635).
+- **A Go, Java, Kotlin, Swift, C# or Python node may have more than one file (BLOK-656).** What is beside the handler is part of it, and so is a module
+  its contract lists in `uses.modules`. Two nodes may each have a `helper` with the same names. The
+  [languages guide](docs/guides/languages.md) also shows the database, a connection and long numbers in every language (BLOK-661).
+- **A form whose questions are only known when it opens (BLOK-664).** `"form": { "title", "from": "survey/page@1" }` names a node that says the fields and
+  their schema each time, or that the page waits, goes elsewhere or says a text (docs/guides/forms.md, ADR 0080).
+- **Forms of n8n with more than one page come over (BLOK-539)**, and so does a Wait for a call or a form: the run sleeps between them, at an address nobody can
+  guess, and the last page keeps its words, its address or its file.
+- **Code steps of n8n in Python come over (BLOK-677)** as Python handlers with the same code.
+- **An HTTP Request of n8n that follows the pages of the answer comes over (BLOK-683)**, by a parameter, a header, a field of the body or the address of the
+  next page, until an empty answer, an expression or a status, with its limit and its pause.
+- **More of n8n comes over (BLOK-684)**: a workflow written inside the step or the tool that calls it, a signature whose secret comes with the item, the hash of
+  a file, and code that names a step by a value it works out.
 
 ### Changed
 
@@ -23,11 +49,6 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   workflow` now gives 429 to `rate_limited` on a node with no connection.
 - Studio's list of blocks says which service a catalog block is of, and no longer reports an optional connection as missing (BLOK-632).
 - "Run with" in Studio starts with the fields the route asks for and its blocks read, and asks a GET for its query and path instead of a body (BLOK-644).
-### Upgrade
-
-- Run `blokctl deploy init` again (or let `blokctl upgrade` merge the Dockerfile), so that a build whose Bun or Node.js did not download stops
-  (BLOK-680).
-- For who writes tests in Rust with the fault kit: `run_with_faults` takes `&Arc<Engine>` (BLOK-652).
 
 ### Fixed
 
@@ -49,50 +70,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - The copies of the repositories in a Studio of many projects (`studio serve --tickets`) no longer fill the disk: the one used longest ago goes,
   and comes back when somebody works in its project. `BLOK_STUDIO_DISK_MB` says how much disk there is, 2048 when unset (BLOK-640).
 - A Studio that was killed no longer leaves its copies of repositories behind: the next one to start removes them (BLOK-640).
-- **A form whose questions are only known when it opens (BLOK-664).** `"form": { "title", "from": "survey/page@1" }` names a node that says the fields and
-  their schema each time, or that the page waits, goes elsewhere or says a text (docs/guides/forms.md, ADR 0080).
-- **Forms of n8n with more than one page come over (BLOK-539)**, and so does a Wait for a call or a form: the run sleeps between them, at an address nobody can
-  guess, and the last page keeps its words, its address or its file.
-- **Code steps of n8n in Python come over (BLOK-677)** as Python handlers with the same code.
-- **An HTTP Request of n8n that follows the pages of the answer comes over (BLOK-683)**, by a parameter, a header, a field of the body or the address of the
-  next page, until an empty answer, an expression or a status, with its limit and its pause.
-- **More of n8n comes over (BLOK-684)**: a workflow written inside the step or the tool that calls it, a signature whose secret comes with the item, the hash of
-  a file, and code that names a step by a value it works out.
-
-### Fixed
-
 - **An HTTP Request of n8n with pages lost all but the first one (BLOK-683)**, and the report did not say so: import again a workflow that has one.
 - **A Python handler may import a file beside it and a shared module (BLOK-676)**: `from .rates import RATE`, `from ..lib import money`. `blokctl check` took
   them, but the run failed with "attempted relative import with no known parent package".
-### Fixed
-
 - **The first request after a quiet moment no longer waits for the paused workflows (BLOK-673).** Since beta.43 a request that came more than 2 seconds
   after the last one asked the database for them first, one round trip more. A replica now hears of a pause as it is made, so it also holds on the
   others within milliseconds instead of 2 seconds.
 - **`bench/hardening/run.sh big` runs again (BLOK-674)**: it nested 20 workflows where BLOK takes 16, and timed requests in steps of 50 ms.
-### Fixed
-
 - **Routes and workers apart let their database sleep while both are up (BLOK-682).** With `BLOK_WORKERS_URL` it slept only once the server of the routes
   had stopped, because each counted the other as a second user. Any number of servers of routes may now stay up beside one of workers.
-### Upgrade
-
-- `blokctl check` warns when two PHP files declare the same function or class, or two Elixir files the same module: the nodes of each language share one
-  worker, where the second file never loaded, or replaced the first one's code. Give each PHP file its own `namespace` (and write `\BlokError` in it), and name
-  each Elixir module after its node.
-- Every `.go`, `.java`, `.kt`, `.swift` and `.cs` file in a node's folder is now compiled with its handler. Move away one that is not part of the node;
-  tests (`_test`, `.test`, `Test`, `Tests`) are left out.
-- Ruby: a file a handler takes with `require_relative` is now the node's own, like the handler. To call its top-level methods from inside a class, put them in a
-  `module`.
-- Swift: a `switch` over the generated `BlokJSON` needs the new case `.integer(Int64)`, a whole number past 2^53.
-
-### Added
-
-- **A Go, Java, Kotlin, Swift, C# or Python node may have more than one file (BLOK-656).** What is beside the handler is part of it, and so is a module
-  its contract lists in `uses.modules`. Two nodes may each have a `helper` with the same names. The
-  [languages guide](docs/guides/languages.md) also shows the database, a connection and long numbers in every language (BLOK-661).
-
-### Fixed
-
 - **An accent or an emoji no longer breaks an Elixir node (BLOK-653)**, nor a Ruby one on a machine with no locale (a service, a CI job, a bare container); and Java and
   Kotlin build in a folder with an accent there (BLOK-654).
 - **C# and Swift: a field the output requires and may be null is sent as null (BLOK-655).** It was left out, and the step failed with `invalid_output`.
@@ -107,8 +93,6 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **Own hosts of BLOK Cloud reboot when an update asks for it (CLOUD-602).** The agent says when a new kernel waits for a reboot, and does it when the
   control plane asks. `blokctl cloud hosts ls` shows which hosts wait, and `blokctl cloud hosts reboot <id>` (or `--waiting`, for all of them) reboots
   a team's hosts one at a time, each with its instances moved away first. It needs this version on the host and in the panel.
-### Fixed
-
 - `blokctl cloud domains` and its help no longer say that a domain of your own needs the Always-on plan: any plan takes one, and a visit to it
   wakes an app that sleeps (CLOUD-586). A root domain (`example.com`) works with any DNS provider, and the list says when it sends visitors to its
   `www` (CLOUD-587).
