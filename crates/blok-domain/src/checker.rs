@@ -1548,7 +1548,8 @@ impl<'a> WorkflowChecker<'a> {
             self.tell(Code::BadCatch, &at.on("catch"), line);
         }
         for code in catch.codes.iter().flatten() {
-            if !found.errors.contains(code) && !HOST_ERRORS.contains(&code.as_str()) {
+            let mut host = HOST_ERRORS.iter().chain(&crate::ACCOUNT_CODES);
+            if !found.errors.contains(code) && !host.any(|known| known == code) {
                 let line = format!(
                     "{at}: its \"catch\" names \"{code}\", which it never fails with. It fails with: {}.",
                     found.errors.join(", ")
