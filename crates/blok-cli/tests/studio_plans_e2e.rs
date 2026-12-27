@@ -48,7 +48,10 @@ fn catalog(dir: &Path) {
     write(
         dir,
         "connectors/dev/pinger/connector.json",
-        r#"{ "name": "pinger" }"#,
+        r#"{ "name": "pinger", "connections": { "pinger": { "provider": "ping" } },
+            "auth": { "type": "oauth2", "authorizeUrl": "https://{region:eu}.ping.example/auth",
+                "tokenUrl": "https://ping.example/token", "refresh": "keeps",
+                "scopes": { "*": ["who"], "pinger/ping@1": ["ping"] } } }"#,
     );
     let table = "CREATE TABLE pings (id TEXT PRIMARY KEY);\n";
     write(dir, "recipes/pings/migrations/0001_pings.sql", table);
@@ -278,6 +281,58 @@ async fn a_recipe_brings_its_connector_and_says_so_first() {
     let undone = app.turn(&plan, "undo").await;
     assert_eq!(undone["resetDatabase"], true);
     assert!(!app.has("blok.lock"), "all of it went");
+}
+
+#[tokio::test]
+async fn an_account_is_declared_and_waits_for_its_person() {
+    let app = App::start("account").await;
+    let mut account = Value::Null;
+    for _ in 0..100 {
+        account = app.get("/catalog").await["connectors"][0]["account"].clone();
+        if !account.is_null() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let fields = json!([{ "name": "clientId", "optional": false },
+        { "name": "clientSecret", "optional": false }, { "name": "region", "optional": true }]);
+    assert_eq!(
+        account,
+        json!({ "client": "ping-app", "fields": fields }),
+        "{}",
+        app.log()
+    );
+
+    let given = json!({ "fields": { "clientId": "shop", "clientSecret": "s3cret_value" } });
+    app.ok(Method::PUT, "/connections/ping-app", given).await;
+    let ask = json!({ "do": "addAccount", "name": "ours", "connector": "pinger" });
+    let plan = app.plan(ask).await;
+    assert_eq!(files(&plan), ["blok.json"]);
+    assert!(!plan.to_string().contains("s3cret_value"), "{plan:#}");
+    let done = app.turn(&plan, "apply").await;
+    assert_eq!(done["restart"], json!([]));
+
+    // The running app has it, and says where to sign in.
+    let mut state = Value::Null;
+    for _ in 0..100 {
+        let (status, one) = app.ask(Method::GET, "/connections/ours", json!({})).await;
+        state = one;
+        if status == 200 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let text = state.to_string();
+    assert!(text.contains("not_connected"), "{state:#}\n{}", app.log());
+    let begun = app
+        .ok(Method::POST, "/connections/ours/connect", json!({}))
+        .await;
+    let url = begun["url"].as_str().unwrap();
+    assert!(url.starts_with("https://eu.ping.example/auth?"), "{url}");
+    assert!(
+        url.contains("client_id=shop") && !url.contains("s3cret"),
+        "{url}"
+    );
 }
 
 #[tokio::test]

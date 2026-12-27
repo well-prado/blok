@@ -1345,6 +1345,10 @@ pub enum ConnectionAction {
         /// Print the sign-in address without opening the browser.
         #[arg(long)]
         no_open: bool,
+        /// Only write the account in blok.json (`--connector`); somebody signs in later, here or
+        /// in Studio.
+        #[arg(long, requires = "connectors")]
+        no_sign_in: bool,
     },
     /// Disconnects an account: its tokens are wiped, its audit stays.
     Disconnect {
@@ -2376,6 +2380,7 @@ async fn dispatch_account(dir: &Path, action: ConnectionAction) -> Result<String
             db,
             by,
             no_open,
+            no_sign_in,
         } => {
             let options = cmd::ConnectOptions {
                 connectors,
@@ -2387,6 +2392,7 @@ async fn dispatch_account(dir: &Path, action: ConnectionAction) -> Result<String
                 db,
                 by,
                 no_open,
+                no_sign_in,
             };
             cmd::cmd_connect(dir, &name, &options).await
         }
