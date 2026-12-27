@@ -8,16 +8,19 @@ use std::sync::Arc;
 
 use blok_domain::{BlokError, ErrorCategory, NodeContract, Workflow};
 use blok_engine::releases::{Kept, PartKind, Releases};
-use blok_engine::{Clock, EngineBuilder, SqlGateway, SystemClock};
+use blok_engine::{Clock, EngineBuilder, SqlGateway, StudioMetadataStore, SystemClock};
 use blok_server::BlokServerBuilder;
 use blok_server::studio_api::apart::Apart;
-use blok_server::studio_api::gate::{Gate, Grant, OpensProjects, Panel, ProjectStudio};
+use blok_server::studio_api::gate::{
+    Gate, GitToken, Grant, GrantedGit, OpensProjects, Panel, ProjectStudio,
+};
 use blok_server::studio_api::v1::streams::Streams;
 use blok_server::studio_api::{WorkflowSource, WorkflowSources};
 use blok_store_sql::{JournalSeal, SqlStore};
 use serde_json::Value;
 
 use super::dev::shutdown_signal;
+use crate::studio_git::{Git, GitFiles, GitShelf};
 
 /// What this service and the panel both know.
 const SECRET: &str = "BLOK_STUDIO_TICKETS_SECRET";
@@ -145,6 +148,26 @@ fn seal_of(keys: &[String]) -> Option<JournalSeal> {
     seal.ok()
 }
 
+fn first(git: &GrantedGit) -> Arc<GitToken> {
+    let token = GitToken::default();
+    token.set(&git.token);
+    Arc::new(token)
+}
+
+/// Lets who may edit write the project's repository.
+fn edits(
+    server: BlokServerBuilder,
+    git: &GrantedGit,
+    token: &Arc<GitToken>,
+    kept: Arc<dyn StudioMetadataStore>,
+) -> Result<BlokServerBuilder, BlokError> {
+    let git = Arc::new(Git::granted(git, Arc::clone(token), kept)?);
+    Ok(server
+        .files(Arc::new(GitFiles::new(Arc::clone(&git))))
+        .shelf(Arc::new(GitShelf(Arc::clone(&git))))
+        .publisher(git))
+}
+
 #[async_trait::async_trait]
 impl OpensProjects for Projects {
     async fn open(&self, grant: &Grant) -> Result<ProjectStudio, BlokError> {
@@ -188,13 +211,22 @@ impl OpensProjects for Projects {
                 tier: Arc::new(|| None),
             })
             .studio_access(Arc::clone(&store) as _)
-            .releases(Arc::clone(&releases))
-            .build_studio_behind(&self.panel, apart)?;
+            .releases(Arc::clone(&releases));
+        let mut token = None;
+        let server = match &grant.git {
+            Some(git) => {
+                let kept = Arc::clone(&store) as Arc<dyn StudioMetadataStore>;
+                edits(server, git, token.insert(first(git)), kept)?
+            }
+            None => server,
+        };
+        let server = server.build_studio_behind(&self.panel, apart)?;
         Ok(ProjectStudio {
             server,
             record: store,
             releases,
             release: published.release,
+            token,
         })
     }
 }
