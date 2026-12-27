@@ -6,7 +6,7 @@
 //! than holding them all in memory, as an OpenTelemetry batch processor does.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -22,7 +22,10 @@ use sqlx::{AnyConnection, Connection, Row};
 use crate::run_counts::{self, COUNTS_EVERY, RunCounts};
 use crate::run_labels::{self, Labelled};
 use crate::seal::{Place, opened, sealed};
-use crate::store::{SqlStore, from_i64, map_json_err, map_sql_err, to_i64};
+use crate::store::{SqlStore, from_i64, is_sqlite_busy, map_json_err, map_sql_err, to_i64};
+
+/// How long after a write the database had no room for (locked, away) the next one tries.
+const TRY_AGAIN: Duration = Duration::from_secs(1);
 
 /// How long the background writer waits for more rows, so one transaction carries many runs.
 const BATCH_WINDOW: Duration = Duration::from_millis(10);
@@ -54,6 +57,10 @@ pub(crate) struct TraceQueue {
     rows: Mutex<Vec<TraceRow>>,
     /// The text of steps' values among `rows`.
     values_queued: AtomicUsize,
+    /// Runs whose rows are written and whose numbers and tags are not yet.
+    labels: Mutex<Vec<Labelled>>,
+    /// A write of what a locked SQLite file did not take is on its way.
+    trying_again: AtomicBool,
     /// One writer at a time, so spans keep their order within a run.
     writer: tokio::sync::Mutex<()>,
     /// The last background write that failed, reported by the next `flush`.
@@ -232,19 +239,20 @@ impl SqlStore {
     }
 
     /// The background write; its failure is kept before another write may begin, for that one to
-    /// report.
+    /// report. Rows that wait for a locked file are no failure: they are tried again.
     async fn write_traces_behind(&self) {
         let _writer = self.traces.writer.lock().await;
-        if let Err(err) = self.write_rows().await {
+        if let Err(Unwritten::Lost(err)) = self.write_rows().await {
             *lock(&self.traces.failed) = Some(err);
         }
     }
 
     /// The caller holds `writer`.
-    async fn write_rows(&self) -> Result<(), BlokError> {
+    async fn write_rows(&self) -> Result<(), Unwritten> {
         let rows = std::mem::take(&mut *lock(&self.traces.rows));
-        self.traces.values_queued.store(0, Ordering::Relaxed);
-        if rows.is_empty() {
+        let values = self.traces.values_queued.swap(0, Ordering::Relaxed);
+        let mut labels = std::mem::take(&mut *lock(&self.traces.labels));
+        if rows.is_empty() && labels.is_empty() {
             return Ok(());
         }
         let dropped = self.traces.dropped.swap(0, Ordering::Relaxed);
@@ -257,38 +265,118 @@ impl SqlStore {
                 self.traces
                     .failed_total
                     .fetch_add(rows.len() as u64, Ordering::Relaxed);
-                return Err(err);
+                return Err(err.into());
             }
         };
-        let labelled = labelled(&rows);
-        let (whole, rows) = self.take_whole(rows);
+        labels.extend(labelled(&rows));
+        let (whole, mut rows) = self.take_whole(rows);
         let mut written = Ok(());
         for batch in whole.chunks(WHOLE_PER_STATEMENT) {
-            let counter = match insert_whole(&mut conn, batch).await {
-                Ok(()) => &self.traces.written_total,
-                Err(err) => {
-                    written = Err(err);
-                    &self.traces.failed_total
-                }
-            };
-            counter.fetch_add(batch.len() as u64, Ordering::Relaxed);
+            let saved = insert_whole(&mut conn, batch).await;
+            self.count_written(batch.len(), saved.is_ok());
+            written = saved.map_err(Unwritten::Lost).and(written);
         }
-        // A chunk that fails loses its own rows only.
-        for chunk in rows.chunks(ROWS_PER_TX) {
-            let counter = match self.write_traces(&mut conn, chunk).await {
-                Ok(()) => &self.traces.written_total,
-                Err(err) => {
-                    written = Err(err);
-                    &self.traces.failed_total
+        while !rows.is_empty() {
+            let chunk = rows.get(..ROWS_PER_TX).unwrap_or(&rows);
+            let size = chunk.len();
+            match self.write_traces(&mut conn, chunk).await {
+                Err(Unwritten::Locked(err)) => {
+                    self.keep_for_later(rows, values, labels);
+                    return Err(Unwritten::Locked(err));
                 }
-            };
-            counter.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+                // A chunk that fails loses its own rows only.
+                saved => {
+                    self.count_written(size, saved.is_ok());
+                    written = saved.and(written);
+                }
+            }
+            rows.drain(..size);
         }
-        for chunk in labelled.chunks(ROWS_PER_TX) {
-            let labels = run_labels::write(&mut conn, self.is_postgres, chunk).await;
-            written = written.and(labels);
+        written.and(self.write_labels(&mut conn, labels).await)
+    }
+
+    async fn write_labels(
+        &self,
+        conn: &mut AnyConnection,
+        mut labels: Vec<Labelled>,
+    ) -> Result<(), Unwritten> {
+        let mut written = Ok(());
+        while !labels.is_empty() {
+            let size = labels.len().min(ROWS_PER_TX);
+            let mut tx = match self.begin_write(conn).await {
+                Err(Unwritten::Locked(err)) => {
+                    self.keep_for_later(Vec::new(), 0, labels);
+                    return Err(Unwritten::Locked(err));
+                }
+                begun => begun?,
+            };
+            let chunk = labels.get(..size).unwrap_or_default();
+            let saved = match run_labels::write(&mut tx, chunk).await {
+                Ok(()) => tx.commit().await,
+                Err(err) => Err(err),
+            };
+            written = written.and(saved.map_err(|e| map_sql_err("trace.labels", &e).into()));
+            labels.drain(..size);
         }
         written
+    }
+
+    fn count_written(&self, rows: usize, written: bool) {
+        let counter = if written {
+            &self.traces.written_total
+        } else {
+            &self.traces.failed_total
+        };
+        counter.fetch_add(rows as u64, Ordering::Relaxed);
+    }
+
+    /// Puts what a locked file did not take back before the rows queued since, and sees that it is
+    /// tried again. The caller holds `writer`, so the spans of a run keep their order.
+    fn keep_for_later(&self, mut rows: Vec<TraceRow>, values: usize, labels: Vec<Labelled>) {
+        {
+            let mut queued = lock(&self.traces.rows);
+            rows.append(&mut queued);
+            *queued = rows;
+        }
+        self.traces
+            .values_queued
+            .fetch_add(values, Ordering::Relaxed);
+        lock(&self.traces.labels).extend(labels);
+        if !self.traces.trying_again.swap(true, Ordering::AcqRel) {
+            let store = self.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(TRY_AGAIN).await;
+                store.traces.trying_again.store(false, Ordering::Release);
+                store.write_traces_behind().await;
+            });
+        }
+    }
+
+    /// Begins a transaction of the writer. Traces are not replayed: a crash may lose the last few
+    /// ms of them, never corrupt anything, and on Postgres the batch stops holding a pooled
+    /// connection through the WAL flush. On SQLite the write lock comes up front: a transaction
+    /// that reads first and finds another process wrote since fails at once, without the wait of
+    /// `busy_timeout` (BLOK-533).
+    async fn begin_write<'c>(
+        &self,
+        conn: &'c mut AnyConnection,
+    ) -> Result<sqlx::Transaction<'c, sqlx::Any>, Unwritten> {
+        let fail = |e: sqlx::Error| map_sql_err("trace.write.begin", &e);
+        if !self.is_postgres {
+            return conn.begin_with("BEGIN IMMEDIATE").await.map_err(|e| {
+                if is_sqlite_busy(&e) {
+                    Unwritten::Locked(fail(e))
+                } else {
+                    Unwritten::Lost(fail(e))
+                }
+            });
+        }
+        let mut tx = conn.begin().await.map_err(fail)?;
+        sqlx::query("SET LOCAL synchronous_commit = off")
+            .execute(&mut *tx)
+            .await
+            .map_err(fail)?;
+        Ok(tx)
     }
 
     /// What the history keeps of a run: not who its caller was, which a sealed journal seals.
@@ -323,19 +411,10 @@ impl SqlStore {
         &self,
         conn: &mut AnyConnection,
         rows: &[TraceRow],
-    ) -> Result<(), BlokError> {
+    ) -> Result<(), Unwritten> {
         let (runs, spans) = split(rows);
-        let mut tx = conn
-            .begin()
-            .await
-            .map_err(|e| map_sql_err("trace.write.begin", &e))?;
+        let mut tx = self.begin_write(conn).await?;
         if self.is_postgres {
-            // Traces are not replayed: a crash may lose the last few ms of them, never corrupt
-            // anything, and the batch stops holding a pooled connection through the WAL flush.
-            sqlx::query("SET LOCAL synchronous_commit = off")
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| map_sql_err("trace.write.async_commit", &e))?;
             lock_runs(&mut tx, &spans).await?;
         }
         insert_runs(&mut tx, &runs).await?;
@@ -343,7 +422,30 @@ impl SqlStore {
         insert_spans(&mut tx, &spans).await?;
         tx.commit()
             .await
-            .map_err(|e| map_sql_err("trace.write.commit", &e))
+            .map_err(|e| map_sql_err("trace.write.commit", &e).into())
+    }
+}
+
+/// Why a write of traces did not happen.
+#[derive(Debug)]
+enum Unwritten {
+    /// Another process holds the SQLite file's write lock: nothing was done, and the rows wait.
+    Locked(BlokError),
+    /// The rows are gone.
+    Lost(BlokError),
+}
+
+impl From<BlokError> for Unwritten {
+    fn from(err: BlokError) -> Self {
+        Self::Lost(err)
+    }
+}
+
+impl From<Unwritten> for BlokError {
+    fn from(why: Unwritten) -> Self {
+        match why {
+            Unwritten::Locked(err) | Unwritten::Lost(err) => err,
+        }
     }
 }
 
@@ -401,7 +503,7 @@ impl WholeRun {
 async fn insert_whole(conn: &mut AnyConnection, batch: &[String]) -> Result<(), BlokError> {
     let fail = |e: sqlx::Error| map_sql_err("trace.save_whole", &e);
     let mut tx = conn.begin().await.map_err(fail)?;
-    // As in `write_traces`: a crash may lose the last few ms of traces, never corrupt anything.
+    // As in `begin_write`: a crash may lose the last few ms of traces, never corrupt anything.
     sqlx::query("SET LOCAL synchronous_commit = off")
         .execute(&mut *tx)
         .await
@@ -664,7 +766,11 @@ impl TraceStore for SqlStore {
     async fn flush(&self) -> Result<(), BlokError> {
         let _writer = self.traces.writer.lock().await;
         let counted = self.write_counts().await;
-        let written = self.write_rows().await.and(counted);
+        let written = self
+            .write_rows()
+            .await
+            .map_err(BlokError::from)
+            .and(counted);
         // Taken also when this write failed: a database that is back must not answer with it.
         let earlier = lock(&self.traces.failed).take();
         written.and(earlier.map_or(Ok(()), Err))
@@ -943,11 +1049,13 @@ fn run_gauge(row: &sqlx::any::AnyRow) -> Result<RunGauge, BlokError> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::Ordering;
+
     use blok_domain::{Span, UnitKind};
     use blok_engine::{
         DURATION_BOUNDS_MS, TraceQuery, TraceRun, TraceSpan, TraceStore, duration_bucket,
     };
-    use sqlx::Row;
+    use sqlx::{Connection, Row};
 
     use super::{COUNTS_EVERY, to_i64};
     use crate::SqlStore;
@@ -1163,8 +1271,9 @@ mod tests {
         }
     }
 
-    /// The runs of `workflow` in each bucket, over every window.
-    async fn durations(store: &SqlStore, workflow: &str) -> Vec<i64> {
+    /// The runs of `workflow` in each column, over every window: the ones from the start, then the
+    /// parts of them (BLOK-526).
+    async fn durations(store: &SqlStore, workflow: &str) -> (Vec<i64>, Vec<i64>) {
         store.flush().await.unwrap();
         let sql = "SELECT CAST(SUM(ms_1) AS BIGINT), CAST(SUM(ms_2_5) AS BIGINT),
                 CAST(SUM(ms_5) AS BIGINT), CAST(SUM(ms_10) AS BIGINT),
@@ -1173,17 +1282,22 @@ mod tests {
                 CAST(SUM(ms_500) AS BIGINT), CAST(SUM(ms_1000) AS BIGINT),
                 CAST(SUM(ms_2500) AS BIGINT), CAST(SUM(ms_5000) AS BIGINT),
                 CAST(SUM(ms_10000) AS BIGINT), CAST(SUM(ms_30000) AS BIGINT),
-                CAST(SUM(ms_over) AS BIGINT)
+                CAST(SUM(ms_over) AS BIGINT),
+                CAST(SUM(ms_350) AS BIGINT), CAST(SUM(ms_750) AS BIGINT),
+                CAST(SUM(ms_1500) AS BIGINT), CAST(SUM(ms_2000) AS BIGINT),
+                CAST(SUM(ms_3500) AS BIGINT)
             FROM blok_run_durations WHERE workflow_id = $1";
         let row = sqlx::query(sql)
             .bind(workflow)
             .fetch_one(&mut *store.conn().await.unwrap())
             .await
             .unwrap();
-        (0..=DURATION_BOUNDS_MS.len()).map(|i| row.get(i)).collect()
+        let columns = |of: std::ops::Range<usize>| of.map(|i| row.get(i)).collect();
+        (columns(0..15), columns(15..20))
     }
 
-    /// BLOK-406: each bound has its own column, and a run is in one of them only.
+    /// BLOK-406: each bound has its own column, and a run is in one of them only, but for the
+    /// parts of a wider column.
     async fn check_each_bucket(store: &SqlStore, workflow: &str) {
         for (i, bound) in DURATION_BOUNDS_MS.iter().enumerate() {
             for n in 0..=i {
@@ -1198,15 +1312,47 @@ mod tests {
         over.workflow_id = workflow.to_owned();
         over.duration_ms = 30_000.1;
         store.save_run(&over).await.unwrap();
-        let mut expected: Vec<i64> = (1..=14).collect();
-        expected.push(1);
-        assert_eq!(durations(store, workflow).await, expected);
+        // The bound at place n has n runs: 500 ms (10) also counts the 9 up to 350 ms.
+        let parts = vec![9, 11, 13, 14, 16];
+        let mut whole: Vec<i64> = (1..=8).collect();
+        whole.extend([9 + 10, 11 + 12, 13 + 14 + 15, 16 + 17, 18, 19, 1]);
+        assert_eq!(
+            durations(store, workflow).await,
+            (whole.clone(), parts.clone())
+        );
         // Nothing is counted twice, and a later write adds to the same row.
-        assert_eq!(durations(store, workflow).await, expected);
+        assert_eq!(
+            durations(store, workflow).await,
+            (whole.clone(), parts.clone())
+        );
         over.run_id.push('2');
         store.save_run(&over).await.unwrap();
-        expected[14] = 2;
-        assert_eq!(durations(store, workflow).await, expected);
+        whole[14] = 2;
+        assert_eq!(durations(store, workflow).await, (whole, parts));
+    }
+
+    #[tokio::test]
+    async fn a_row_an_older_blok_began_keeps_its_parts_unknown() {
+        let store = SqlStore::in_memory_sqlite().await.unwrap();
+        sqlx::query(
+            "INSERT INTO blok_run_durations (window_start_ms, workflow_id, ms_1, ms_2_5, ms_5,
+                ms_10, ms_25, ms_50, ms_100, ms_250, ms_500, ms_1000, ms_2500, ms_5000, ms_10000,
+                ms_30000, ms_over)
+             VALUES (0, 'workflows/read@1', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0)",
+        )
+        .execute(&mut *store.conn().await.unwrap())
+        .await
+        .unwrap();
+        let mut run = plain("new", 1_000);
+        run.duration_ms = 1_200.0;
+        store.save_whole_run(run, Vec::new()).await.unwrap();
+        store.flush().await.unwrap();
+        let row = sqlx::query("SELECT ms_2500, ms_1500 FROM blok_run_durations")
+            .fetch_one(&mut *store.conn().await.unwrap())
+            .await
+            .unwrap();
+        assert_eq!(row.get::<i64, _>(0), 8);
+        assert_eq!(row.get::<Option<i64>, _>(1), None);
     }
 
     #[tokio::test]
@@ -1252,7 +1398,7 @@ mod tests {
         let measured = duration_bucket(p95(took));
         let buckets = durations(&store, workflow).await;
         let mut seen = 0;
-        let read = buckets.iter().position(|runs| {
+        let read = buckets.0.iter().position(|runs| {
             seen += runs;
             seen >= 1_900
         });
@@ -1310,6 +1456,100 @@ mod tests {
         // Neither failure is left for the first write that works.
         rename("ALTER TABLE away RENAME TO blok_counters").await;
         assert_eq!(left_out(&store, "workflows/read@1").await[0].1, 2);
+    }
+
+    /// Another process, as the app's own tools are in development, on the same file.
+    async fn outside(url: &str) -> sqlx::AnyConnection {
+        let mut conn = sqlx::AnyConnection::connect(url).await.unwrap();
+        sqlx::query("PRAGMA busy_timeout = 5000")
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        conn
+    }
+
+    /// BLOK-533: while another process writes all the time, every run gets its row, its span and
+    /// its number.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn no_trace_is_lost_to_another_process_that_writes() {
+        const RUNS: usize = 300;
+        let dir = std::env::temp_dir().join(format!("blok-trace-locked-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let url = format!("sqlite://{}?mode=rwc", dir.join("dev.sqlite").display());
+        let store = SqlStore::connect(&url).await.unwrap();
+        let mut other = outside(&url).await;
+        sqlx::query("CREATE TABLE theirs (id INTEGER PRIMARY KEY, n INTEGER)")
+            .execute(&mut other)
+            .await
+            .unwrap();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopped = std::sync::Arc::clone(&stop);
+        let writer = tokio::spawn(async move {
+            while !stopped.load(Ordering::Relaxed) {
+                sqlx::query("INSERT INTO theirs (n) VALUES (1)")
+                    .execute(&mut other)
+                    .await
+                    .unwrap();
+            }
+        });
+        for i in 0..RUNS {
+            let id = format!("run_{i}");
+            store.save_span(&span(&id, "a")).await.unwrap();
+            store.save_run(&plain(&id, 5_000)).await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let flushed = store.flush().await;
+        stop.store(true, Ordering::Relaxed);
+        writer.await.unwrap();
+        flushed.unwrap();
+        check_all_written(&store, RUNS).await;
+        store.close().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    async fn check_all_written(store: &SqlStore, runs: usize) {
+        let runs = i64::try_from(runs).unwrap();
+        for sql in [
+            "SELECT COUNT(*) FROM blok_trace_runs",
+            "SELECT COUNT(*) FROM blok_trace_spans",
+            "SELECT COUNT(DISTINCT value) FROM blok_run_tags WHERE name = '#'",
+        ] {
+            let found: i64 = sqlx::query_scalar(sql)
+                .fetch_one(&mut *store.conn().await.unwrap())
+                .await
+                .unwrap();
+            assert_eq!(found, runs, "{sql}");
+        }
+        assert_eq!(store.trace_writer_stats().failed_total, 0);
+    }
+
+    /// A lock held past the wait of `busy_timeout`: the rows stay queued and are tried again by
+    /// themselves.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rows_wait_for_a_lock_that_outlasts_the_timeout() {
+        let dir = std::env::temp_dir().join(format!("blok-trace-waits-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let url = format!("sqlite://{}?mode=rwc", dir.join("dev.sqlite").display());
+        let store = SqlStore::connect(&url).await.unwrap();
+        sqlx::query("PRAGMA busy_timeout = 50")
+            .execute(&mut *store.conn().await.unwrap())
+            .await
+            .unwrap();
+        let mut other = outside(&url).await;
+        let held = other.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        store.save_span(&span("run_0", "a")).await.unwrap();
+        store.save_run(&plain("run_0", 5_000)).await.unwrap();
+        assert!(store.flush().await.is_err());
+        assert_eq!(store.trace_writer_stats().queued, 2);
+        held.rollback().await.unwrap();
+        let mut waited = 0;
+        while store.trace_writer_stats().queued > 0 && waited < 100 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            waited += 1;
+        }
+        let _writer = store.traces.writer.lock().await;
+        check_all_written(&store, 1).await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

@@ -139,6 +139,13 @@ const EXPIRED_KEYS: &[&str] = &[
     "DELETE FROM blok_studio_failures WHERE (caller, window_ms) IN (
         SELECT caller, window_ms FROM blok_studio_failures
         WHERE window_ms <= CAST($1 AS BIGINT) - 86400000 LIMIT $2)",
+    // An answer nobody came back for, after a day: whoever asked is gone.
+    "DELETE FROM blok_studio_asks WHERE id IN (
+        SELECT id FROM blok_studio_asks
+        WHERE at_ms <= CAST($1 AS BIGINT) - 86400000 LIMIT $2)",
+    "DELETE FROM blok_studio_apps WHERE instance IN (
+        SELECT instance FROM blok_studio_apps
+        WHERE until_ms <= CAST($1 AS BIGINT) - 86400000 LIMIT $2)",
     // Who did what in Studio: 400 days, as the use of AI by day.
     "DELETE FROM blok_studio_acts WHERE id IN (
         SELECT id FROM blok_studio_acts

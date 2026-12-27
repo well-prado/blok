@@ -23,7 +23,7 @@ curl -s http://127.0.0.1:3000/__blok/studio > page.html
 blokctl studio --no-open > again.txt
 grep -q 'already runs here' again.txt
 grep -q 'http://127.0.0.1:3000/__blok/studio#key=' again.txt
-kill %1
+kill %1 && wait %1
 ```
 
 | You want | Do this |
@@ -74,7 +74,7 @@ blokctl studio keys ls --db sqlite:.blok/prod.sqlite
 ID=$(grep -o 'key_[0-9a-f]*' ana.txt)
 blokctl studio keys rm "$ID" --db sqlite:.blok/prod.sqlite
 test "$(curl -s -o /dev/null -w '%{http_code}' -b ana.cookie http://127.0.0.1:8080/__blok/api/v1/runs)" = 401
-kill %1
+kill %1 && wait %1
 ```
 
 The key is shown once and kept only as a hash. It lasts 90 days unless you say otherwise with `--expires 30d` or `--expires never`, and a session
@@ -94,3 +94,61 @@ Every action is recorded before it is done, with who did it and how it ended, an
 it was about. Ten wrong keys from one address in 15 minutes, and that address waits for the rest of them.
 
 A token with the scope `blok:studio` still opens Studio as before, for everything but the keys. See [Observability](observability.md).
+
+## Studio in a process of its own
+
+`serve --studio` puts Studio on the address your customers use. `blokctl studio serve` starts it apart, from the same image and on the same
+database, so the app has none of its routes. Turn it on when you need it and off when you do not: the app does not notice.
+
+```bash guide-test
+blokctl serve --port 8080 --workers --db sqlite:.blok/prod.sqlite > serve.log 2>&1 &
+until curl -sf http://127.0.0.1:8080/ready; do sleep 0.2; done
+KEY=$(blokctl studio keys add --name Bia --can see,operate --db sqlite:.blok/prod.sqlite | head -1)
+
+blokctl studio serve --port 4000 --app http://127.0.0.1:8080 --db sqlite:.blok/prod.sqlite > apart.log 2>&1 &
+until curl -sf http://127.0.0.1:4000/ready; do sleep 0.2; done
+
+# The app has no Studio, and what is done in Studio is done by the app.
+test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/__blok/api/v1)" = 404
+curl -sf -X PUT http://127.0.0.1:4000/__blok/api/v1/pauses/workflows/hello@1 -H "authorization: Bearer $KEY" -d '{"reason": "lunch"}'
+curl -s -X POST http://127.0.0.1:8080/hello -H 'content-type: application/json' -d '{"name": "Ada"}' | grep workflow_paused
+curl -sf -X DELETE http://127.0.0.1:4000/__blok/api/v1/pauses/workflows/hello@1 -H "authorization: Bearer $KEY"
+kill %1 %2
+```
+
+- **It reads by itself and acts through the app.** Runs, queues and pauses come from the database, workflows and nodes from the files of the image.
+  An action waits in the database for a `serve --workers` of the app, which does it as the person who asked. Killing Studio halfway neither loses it
+  nor does it twice.
+- **With no `--workers` running, the buttons are off** and Studio says why. Give `--app` (or `BLOK_APP_URL`) the app's address when it sleeps: Studio
+  calls its `/ready` to wake it, then waits.
+- **It listens on `127.0.0.1`.** `--host 0.0.0.0` is refused until a key exists. The port is `--port`, then `PORT`, then 4000.
+- **It writes no file.** Editing is for `blokctl studio` on your computer.
+- Give it the app's `BLOK_JOURNAL_KEY`, when the app has one: without it Studio cannot read the runs nor hand over an action.
+- It shows no log lines or panels of an app that keeps its own (`obs add --backend blok`): those are on the app's disk.
+- While it is open, a Postgres that sleeps when nobody uses it (Neon) stays awake.
+
+## One Studio for many projects
+
+`blokctl studio serve --tickets <panel>` is the Studio of every project of a panel that already signs people in, such as BLOK Cloud. It has no
+project folder and no database of its own. Each project is at `/<project id>/`, inside a frame of the panel, and nobody types a key.
+
+```bash
+export BLOK_STUDIO_TICKETS_SECRET=...   # 32 characters or more, the same in the panel
+blokctl studio serve --tickets https://cloud.example.com --host 0.0.0.0 --port 4000
+```
+
+1. The page asks the window around it, and only if its origin is the panel's, with `postMessage({ type: "blok-studio:ticket" })`. The panel
+   answers `{ type: "blok-studio:ticket", ticket }`. A ticket is never in an address.
+2. The service trades it, server to server: `POST <panel>/v1/studio/redeem` with `Authorization: Bearer <the secret>` and
+   `{ "ticket", "project_id" }`. The panel answers `{ project: { id, name, url }, who: { name }, can, database_url, journal_keys, ends_at }`, or
+   403 for a ticket that was used, expired or is of another project, and 409 `no_database` or `own_database`.
+3. The browser gets a cookie of that project alone, until `ends_at`. The page brings another ticket a minute before.
+
+- **What a person may do is what the panel says**, among `see`, `seeValues` and `operate`. Editing is never given: a workflow changes through Git.
+- **Workflows and nodes come from the project's last release**, which `serve` keeps in the database, so they are what runs and not what a folder has.
+- **It changes nothing of a project's tables.** An app on a BLOK older than this feature is told to publish again.
+- Database addresses, keys and sessions stay in memory and out of the log. When the service restarts, the page asks for another ticket.
+  Run one instance: a session is known only to the one that made it.
+- Put it on the panel's own site (`studio.example.com` beside `cloud.example.com`): the cookie is `SameSite=Strict`, and a frame of another site would not send it.
+- A run sealed under a journal key the panel does not have shows without its values.
+- Connections, panels, log lines and settings are not here: they are in the app or in the panel.

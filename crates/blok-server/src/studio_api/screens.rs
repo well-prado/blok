@@ -23,11 +23,15 @@ use super::v1::files::{files, may_act};
 /// Where the screens answer.
 pub const HOME: &str = "/__blok/studio";
 
-/// Every script, style, font and picture comes with the page. Nothing may put it in a frame, but
-/// this same address. Styles may be inline: the canvas places its blocks with them.
-const POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
-    img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; \
-    base-uri 'self'; form-action 'self'; frame-ancestors 'self'";
+/// The policy of a page that only `framer` may put in a frame. Every script, style, font and picture
+/// comes with the page. Styles may be inline: the canvas places its blocks with them.
+pub(crate) fn framed_by(framer: &str) -> Result<HeaderValue, header::InvalidHeaderValue> {
+    HeaderValue::from_str(&format!(
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+         img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; \
+         base-uri 'self'; form-action 'self'; frame-ancestors {framer}"
+    ))
+}
 
 const NO_SCREENS: &str = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
     <title>BLOK Studio</title></head><body><h1>This blokctl was built without Studio's screens</h1>\
@@ -90,6 +94,35 @@ impl Screens {
     }
 }
 
+impl Screens {
+    /// The file at `path`, under the rules of `policy`.
+    pub(crate) async fn answer(
+        &self,
+        path: &str,
+        headers: &HeaderMap,
+        policy: &HeaderValue,
+    ) -> Response {
+        let rel = path.strip_prefix(HOME).unwrap_or_default();
+        let Some(rel) = sanitize_rel_path(rel.trim_start_matches('/')) else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        let gzip = takes_gzip(headers);
+        let index = Path::new("index.html");
+        if !rel.as_os_str().is_empty() {
+            if let Some(found) = self.find(&rel, gzip).await {
+                return send(&rel, found, headers, policy);
+            }
+            if rel.starts_with("assets") {
+                return StatusCode::NOT_FOUND.into_response();
+            }
+        }
+        match self.find(index, gzip).await {
+            Some(found) => send(index, found, headers, policy),
+            None => page(NO_SCREENS),
+        }
+    }
+}
+
 fn unpack(packed: &[u8]) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
     let mut gzip = flate2::read::GzDecoder::new(packed);
@@ -129,24 +162,9 @@ async fn open(State(state): State<StudioState>, UrlPath(ticket): UrlPath<String>
 /// it gets `index.html`, except under `assets/`, where a missing file is a 404. The path is taken as
 /// it was sent: no file of a build needs an encoded name.
 async fn serve(State(state): State<StudioState>, uri: Uri, headers: HeaderMap) -> Response {
-    let rel = uri.path().strip_prefix(HOME).unwrap_or_default();
-    let rel = rel.trim_start_matches('/');
-    let Some(rel) = sanitize_rel_path(rel) else {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
-    let gzip = takes_gzip(&headers);
-    let index = Path::new("index.html");
-    if !rel.as_os_str().is_empty() {
-        if let Some(found) = state.screens.find(&rel, gzip).await {
-            return send(&rel, found, &headers);
-        }
-        if rel.starts_with("assets") {
-            return StatusCode::NOT_FOUND.into_response();
-        }
-    }
-    match state.screens.find(index, gzip).await {
-        Some(found) => send(index, found, &headers),
-        None => page(NO_SCREENS),
+    match framed_by("'self'") {
+        Ok(policy) => state.screens.answer(uri.path(), &headers, &policy).await,
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 
@@ -155,13 +173,15 @@ fn page(html: &'static str) -> Response {
     (StatusCode::NOT_FOUND, kind, html).into_response()
 }
 
-fn send(file: &Path, found: Found, asked: &HeaderMap) -> Response {
+fn send(file: &Path, found: Found, asked: &HeaderMap, policy: &HeaderValue) -> Response {
     let mut headers = HeaderMap::new();
     headers.insert(header::CACHE_CONTROL, cache_control_for(file));
     headers.insert(header::VARY, HeaderValue::from_static("accept-encoding"));
     if let Ok(etag) = HeaderValue::from_str(&found.etag) {
         headers.insert(header::ETAG, etag);
     }
+    // Also with a 304, whose headers take the place of the ones the browser kept.
+    headers.insert(header::CONTENT_SECURITY_POLICY, policy.clone());
     if if_none_match(asked, &found.etag) {
         return (StatusCode::NOT_MODIFIED, headers).into_response();
     }
@@ -171,7 +191,6 @@ fn send(file: &Path, found: Found, asked: &HeaderMap) -> Response {
         headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
     }
     let fixed = [
-        (header::CONTENT_SECURITY_POLICY, POLICY),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         (header::REFERRER_POLICY, "no-referrer"),
     ];

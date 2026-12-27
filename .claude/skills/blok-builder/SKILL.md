@@ -319,6 +319,8 @@ blokctl openapi            # Confirms OpenAPI 3.1 contract matches expected rout
 blokctl run <id> --input '{}'   # Fast direct execution test of a node or workflow (`--connect handle=name` picks a node's connection)
 blokctl studio              # Opens the project's Studio in the browser, on the running dev or one it starts; a person changes, tries and tests workflows there, and it saves the same JSON files you edit: read a file again before you change it
 blokctl studio keys add --name Ana --can see,operate --db postgres://..  # A key for the Studio of a server (`serve --studio`), shown once; `see`, `seeValues`, `operate`, `edit`; `keys ls|rm <id>` (a cancelled one stops at once); every action is recorded, GET /__blok/api/v1/audit
+blokctl studio serve --db postgres://.. [--app https://app.example.com] [--port 4000] [--host 0.0.0.0]  # The Studio of a deployed app in a process of its own, from the app's image: the app keeps no Studio route; actions wait in the database for `serve --workers`, once each (docs/guides/studio.md)
+blokctl studio serve --tickets https://<panel> [--host 0.0.0.0]  # One Studio for every project of a panel (BLOK Cloud), each at /<project id>/ inside it, opened by one-time tickets and `BLOK_STUDIO_TICKETS_SECRET`; no project folder, never edits, reads each project's last release from its own database (docs/guides/studio.md)
 blokctl dev --port 3000    # Live server: HTTP + OpenAPI (/openapi.json) + MCP (/mcp) + Studio (/__blok) + SQLite (.blok/dev.sqlite)
 ```
 
@@ -339,6 +341,8 @@ When deploying to production or serverless platforms:
    blokctl deploy init --target fly          # Fly.io (auto_stop_machines = "stop", min_machines_running = 0)
    blokctl deploy init --target aws-lambda   # AWS Lambda + Lambda Web Adapter + SAM template
    blokctl deploy init --target azure        # Azure Container Apps: ARM JSON body for `az rest --method put`
+   blokctl deploy init --target compose      # Docker Compose with Postgres on one machine (`systemd`: a unit, no container)
+   blokctl deploy init --target keda --studio --domain shop.example.com  # Also Studio beside the app, off or asleep until wanted (not on aws-lambda)
    ```
    The image is multi-stage: each compiled polyglot language enabled in `blok.json` (`go`, `rust`, `swift`, `java`, `kotlin`, `csharp`, `dart`) gets a build stage with its toolchain that runs `blokctl build --lang <lang>`; the final `debian:trixie-slim` stage copies only the built workers and installs only their run-time (JRE for Java/Kotlin, the .NET runtime, Ruby, PHP CLI, Elixir, the Swift libraries; nothing for Go/Rust/Dart). Toolchain images are `ARG`s (`GO_IMAGE`, `JDK_IMAGE`, `DOTNET_VERSION`, ...) overridable with `docker build --build-arg`. A runtime reached over gRPC (`endpoint`/`port` in `blok.json`) gets nothing in the image.
 2. Run in production using `blokctl serve` (never `blokctl dev`):

@@ -11,8 +11,11 @@ the manifests of a platform that scales it down to zero when idle.
 | `cloudrun` | Google Cloud Run | `deploy/cloudrun/service.yaml` |
 | `fly` | Fly.io | `fly.toml` |
 | `aws-lambda` | AWS Lambda with the Lambda Web Adapter | `Dockerfile.lambda`, `deploy/aws-lambda/template.yaml` |
+| `azure` | Azure Container Apps | `deploy/azure/{containerapp.json,README.md}` |
+| `compose` | Docker Compose on one machine, with its Postgres | `compose.yaml` |
+| `systemd` | A machine of your own ([guide](vps.md)) | `deploy/systemd/blok-<app>.service` |
 
-Every target also writes `Dockerfile` and `.dockerignore`. BLOK Cloud, the
+Every target but `systemd` also writes `Dockerfile` and `.dockerignore`. BLOK Cloud, the
 hosted option, takes the same app with `blokctl cloud deploy`.
 
 ## What production needs
@@ -150,29 +153,51 @@ it. There are three ways, and the first needs nothing:
 | You want | Do this |
 |---|---|
 | Studio only where you write the app | Nothing. `blokctl studio` on your computer. |
-| To see and act on what runs in production | `--studio` on `serve`, as below. |
+| To see and act on what runs in production | `blokctl deploy init --studio`, as below. |
 | No Studio in production, and its numbers elsewhere | [Observability](observability.md): metrics, logs and traces for the tools you have. |
 
-To turn it on for an image made by `deploy init`, add the flag to the last line of the `Dockerfile` and ship it as before:
+`blokctl deploy init --studio` also writes what runs [Studio](studio.md#studio-in-a-process-of-its-own) in a process of its own, from the app's image. The app's own
+files stay the same, and nothing of Studio runs until you turn it on.
 
 ```bash guide-test
-sed -i.old 's/"--workers"\]/"--workers", "--studio"]/' Dockerfile && rm Dockerfile.old
-grep '"--workers", "--studio"\]' Dockerfile
+for target in keda cloudrun fly azure compose systemd; do
+  blokctl deploy init --target $target --studio --domain shop.example.com --image ghcr.io/acme/shop:1.0.0
+done
+ls deploy/keda/studio/studio.yaml deploy/cloudrun/studio.yaml fly.studio.toml deploy/azure/studio.json
+grep 'profiles: \[studio\]' compose.yaml
+blokctl edge --config deploy/systemd/edge.json --check
 ```
 
-Then make a key for each person, from any computer that reaches the app's database:
+First make a key for each person, on the app's database. Studio does not start without one:
 
 ```bash
-DATABASE_URL=postgres://... blokctl studio keys add --name Ana --can see,operate
+DATABASE_URL=postgres://... blokctl studio keys add --name Ana
 ```
 
-Ana opens `https://<your app>/__blok/studio/` and signs in with it. What each permission opens, and how to cancel a key:
+| Target | On | Idle | Address |
+|---|---|---|---|
+| `keda` | `kubectl apply -f deploy/keda/studio/` | No replica | `studio.<domain>`, through the same interceptor as the app |
+| `cloudrun` | `gcloud run services replace deploy/cloudrun/studio.yaml` | No instance | The service's own |
+| `fly` | `fly deploy -c fly.studio.toml --ha=false` | Stopped | `<app>-studio.fly.dev` |
+| `azure` | The `PUT` of the app, with `deploy/azure/studio.json` | No replica | The container app's own |
+| `compose` | `docker compose --profile studio up -d studio` | 60 MB | `127.0.0.1:4000` |
+| `systemd` | `systemctl start blok-<app>-studio` | 60 MB | `127.0.0.1:4000`, or `studio.<domain>` through [BLOK's edge](edge.md) |
+
+- Fill in what the file leaves between `<` and `>`, such as the app's address: Studio calls it to wake an app that sleeps.
+- An app that sets `BLOK_JOURNAL_KEY` gives it to Studio too.
+- On **AWS Lambda** there is nothing to run it on. Open it on your computer: `DATABASE_URL=postgres://... blokctl studio serve` in the app's folder.
+  You see the runs. Buttons stay off, since a function has no workers.
+- From another machine, reach a Studio on `127.0.0.1:4000` through SSH: `ssh -L 4000:127.0.0.1:4000 <server>`.
+
+Ana opens `https://<Studio's address>/__blok/studio/` and signs in with the key. What each permission opens, and how to cancel a key:
 [Studio on a server](studio.md#on-a-server).
 
-- **Use HTTPS**, which Cloud Run and Fly give you. On Kubernetes it is your ingress.
-- **An open Studio keeps the app awake.** It hears of runs as they happen, so close the tab when you are done with an app that scales to zero.
+- **Use HTTPS**, which Cloud Run, Fly and Azure give you. On Kubernetes it is your ingress.
+- **Close the tab when you are done.** An open Studio follows the runs as they happen, so it stays up, and so does a database that sleeps.
 - **The values of a run are not kept** under `serve` unless `keepValues` says so ([What the app keeps](studio-api.md#what-the-app-keeps)).
 - **A server's Studio does not change workflows.** They reach it [through Git](studio-workflows.md#save-it-and-take-it-to-production).
+
+`blokctl serve --studio` puts Studio in the app's own process and at its address instead. It works, and `studio serve` will replace it.
 
 ## Pitfalls
 

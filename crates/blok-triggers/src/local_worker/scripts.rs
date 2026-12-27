@@ -3,7 +3,7 @@
 pub(super) const JS_WORKER_SCRIPT: &str = r#"
 import { AsyncLocalStorage } from "node:async_hooks";
 import { writeSync } from "node:fs";
-import * as modules from "node:module";
+import * as nodeModule from "node:module";
 import readline from "node:readline";
 import { pathToFileURL } from "node:url";
 import { format, inspect } from "node:util";
@@ -17,22 +17,28 @@ const die = (err) => {
 process.on("uncaughtException", die);
 process.on("unhandledRejection", die);
 
-// Node.js finds "../lib/client" as Bun does: TypeScript leaves the extension out.
-if (!process.versions.bun) modules.registerHooks?.({
-  resolve(name, context, next) {
-    try {
-      return next(name, context);
-    } catch (err) {
-      if (err?.code !== "ERR_MODULE_NOT_FOUND" || !/^\.{1,2}\//.test(name)) throw err;
-      for (const ending of [".ts", ".mjs", ".js"]) {
-        try {
-          return next(name + ending, context);
-        } catch {}
+// A node's `import "../lib/client"` names client.ts on Bun and nothing on Node.js: try the same
+// names there (BLOK-529). Any Node.js that runs TypeScript by itself has registerHooks.
+if (!process.versions.bun && nodeModule.registerHooks) {
+  const missing = ["ERR_MODULE_NOT_FOUND", "ERR_UNSUPPORTED_DIR_IMPORT"];
+  nodeModule.registerHooks({
+    resolve(specifier, context, next) {
+      try {
+        return next(specifier, context);
+      } catch (err) {
+        if (!missing.includes(err?.code) || !/^\.\.?(\/|$)/.test(specifier)) throw err;
+        for (const end of [".ts", ".mjs", ".js", "/index.ts", "/index.mjs", "/index.js"]) {
+          try {
+            return next(specifier + end, context);
+          } catch (other) {
+            if (!missing.includes(other?.code)) throw other;
+          }
+        }
+        throw err;
       }
-      throw err;
-    }
-  },
-});
+    },
+  });
+}
 
 const protoWrite = process.stdout.write.bind(process.stdout);
 const frame = (obj) => protoWrite("\x1e" + JSON.stringify(obj) + "\n");

@@ -69,7 +69,8 @@ Options every command takes:
 - [`blokctl run`](#blokctl-run): Execute a node or workflow locally after verifying host runtime readiness
 - [`blokctl dev`](#blokctl-dev): Start the local Blok 3 development server (HTTP triggers, `OpenAPI`, MCP, Studio UI, SQLite persistence)
 - [`blokctl studio`](#blokctl-studio): Open this project's Studio in the browser: joins the `blokctl dev` that runs in the folder, or starts one on a free port, which Ctrl-C stops. `studio keys` makes the keys that open the Studio of a server
-  - [`blokctl studio keys`](#blokctl-studio-keys): The keys that open the Studio of a server (`blokctl serve --studio`), kept in the app's database
+  - [`blokctl studio serve`](#blokctl-studio-serve): Studio of a deployed app in a process of its own, from the app's image: it reads the app's database, and what somebody does in it is done by the app's `serve --workers`. It asks for a key (`studio keys add`)
+  - [`blokctl studio keys`](#blokctl-studio-keys): The keys that open the Studio of a server (`blokctl studio serve`), kept in the app's database
     - [`blokctl studio keys add`](#blokctl-studio-keys-add): Make a key. It is printed once and kept only as a hash
     - [`blokctl studio keys ls`](#blokctl-studio-keys-ls): Every key: what it may do, until when, and when it was last used
     - [`blokctl studio keys rm`](#blokctl-studio-keys-rm): Cancel a key. It stops at once, with every browser signed in with it
@@ -922,9 +923,26 @@ blokctl studio [OPTIONS]
 | `--port <PORT>` | The port to start on (default: the first free one from 3000) |
 | `--no-open` | Only print the link. |
 
+## blokctl studio serve
+
+Studio of a deployed app in a process of its own, from the app's image: it reads the app's database, and what somebody does in it is done by the app's `serve --workers`. It asks for a key (`studio keys add`)
+
+```text
+blokctl studio serve [OPTIONS]
+```
+
+| Argument | Description |
+| --- | --- |
+| `--host <HOST>` | Where to listen. Any address but this machine's own needs a key to exist. Default: `127.0.0.1`. |
+| `--port <PORT>` | Listen port (defaults to `$PORT` env var or `4000`) |
+| `--db <DB>` | The app's PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`) |
+| `--app <APP>` | The app's address (defaults to `BLOK_APP_URL` env): an action then wakes an app that sleeps when nobody visits it. |
+| `--tickets <TICKETS>` | Studio of every project of this panel (BLOK Cloud), each at `/<project id>/` with a ticket the panel gives. It needs no project folder and no database of its own; set `BLOK_STUDIO_TICKETS_SECRET` to the secret the panel knows it by. |
+| `--studio-dir <STUDIO_DIR>` | Optional path to built `apps/studio/dist` static SPA directory. |
+
 ## blokctl studio keys
 
-The keys that open the Studio of a server (`blokctl serve --studio`), kept in the app's database
+The keys that open the Studio of a server (`blokctl studio serve`), kept in the app's database
 
 ```text
 blokctl studio keys [OPTIONS] <COMMAND>
@@ -1484,10 +1502,11 @@ blokctl deploy init [OPTIONS]
 
 | Argument | Description |
 | --- | --- |
-| `--target <TARGET>` | Deployment target: `keda`, `cloudrun`, `fly`, `aws-lambda`, or `azure` (Azure Container Apps ARM body for `az rest`) Default: `keda`. |
+| `--target <TARGET>` | Deployment target: `keda`, `cloudrun`, `fly`, `aws-lambda`, `azure` (Azure Container Apps ARM body for `az rest`), `compose` (Docker Compose), or `systemd` (a machine of your own) Default: `keda`. |
 | `--image <IMAGE>` | Container image reference (e.g. `ghcr.io/org/app:latest`) |
 | `--base-image <BASE_IMAGE>` | Base `blokctl` binary image (defaults to `ghcr.io/well-prado/blokctl:<this blokctl's version>`) |
-| `--domain <DOMAIN>` | Public host domain for the KEDA HTTP Add-on's `InterceptorRoute`. |
+| `--domain <DOMAIN>` | Public host domain for the KEDA HTTP Add-on's `InterceptorRoute`, and for `--studio`. |
+| `--studio` | Also write what runs Studio beside the app, in a process of its own that sleeps or is off until you want it (`blokctl studio serve`) |
 
 ## blokctl agent
 

@@ -1,3 +1,6 @@
+import { useAbout } from "@/api/hooks";
+import { HOME } from "@/lib/here";
+import { hasPlace } from "@/shell/areas";
 import { queryOptions, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { type ApiError, idPath, v1 } from "@/api/client";
@@ -59,14 +62,15 @@ const connections = () => queryOptions({ queryKey: ["connections"], queryFn: () 
 export const useConnections = () => useQuery(connections());
 /** The connections that keep a workflow from running, for the sidebar. */
 export const useBroken = () => {
-	const all = useQuery({ ...connections(), refetchInterval: 30_000 }).data?.connections ?? [];
+	const enabled = hasPlace(useAbout().data, "/connections");
+	const all = useQuery({ ...connections(), refetchInterval: 30_000, enabled }).data?.connections ?? [];
 	return all.filter((one) => one.usedBy.length > 0 && !["ok", "failing", "expiring"].includes(one.state)).length;
 };
 
 const at = (name: string) => `/connections/${encodeURIComponent(name)}`;
 export const connectionAt = at;
 /** Where the person lands after signing in at the service. */
-export const backTo = (name: string) => `/__blok/studio/connections?open=${encodeURIComponent(name)}`;
+export const backTo = (name: string) => `${HOME}/connections?open=${encodeURIComponent(name)}`;
 
 function useChange<Given, Answer>(ask: (given: Given) => Promise<Answer>) {
 	const cache = useQueryClient();

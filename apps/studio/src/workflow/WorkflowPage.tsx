@@ -254,7 +254,7 @@ function ranFacts(block: Block, steps: RunDetail["steps"], blocks: Map<string, B
 	if (!step) return [];
 	const kept = (label: string, value: { kept: boolean; value?: unknown; why?: string; hidden?: boolean }): Fact => {
 		if (value.hidden) return { label, text: "sua chave não deixa ver" };
-		if (!value.kept) return { label, text: value.why === "too_large" ? "grande demais" : "não guardado" };
+		if (!value.kept) return { label, text: value.why === "too_large" ? "grande demais" : value.why === "sealed" ? "cifrado com outra chave" : "não guardado" };
 		return { label, text: brief(value.value), whole: value.value ?? null };
 	};
 	if (block.kind === "wait") {

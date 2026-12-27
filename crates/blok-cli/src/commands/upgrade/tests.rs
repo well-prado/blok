@@ -55,7 +55,7 @@ fn stale_project(tag: &str) -> PathBuf {
     let manifest = BlockInstallManifest::load(&dir.join("blocks/queue.block.json")).unwrap();
     let rel = manifest.files.keys().next().unwrap().clone();
     age_block_file(&dir, "queue", &rel);
-    cmd_deploy_init(&dir, "fly", None, None, None).unwrap();
+    cmd_deploy_init(&dir, "fly", None, None, None, false).unwrap();
     let tag_now = format!("blokctl:{CURRENT}");
     age_generated_file(&dir, "Dockerfile", &tag_now, "blokctl:3.0.0-beta.4");
     std::fs::write(dir.join("AGENTS.md"), "# my own guide\n").unwrap();

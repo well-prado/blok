@@ -12,7 +12,9 @@ use sqlx::any::AnyPoolOptions;
 use sqlx::pool::PoolConnection;
 use sqlx::postgres::PgConnection;
 use sqlx::{Any, AnyConnection, AnyPool, Connection};
+use sqlx_core::transaction::TransactionManager;
 
+use crate::gateway::Manager;
 use crate::kv_notes::KvNotes;
 use crate::schema::{HOST_MIGRATIONS, HOST_SCOPE, MIGRATIONS_TABLE, Migration};
 use crate::seal::JournalSeal;
@@ -38,6 +40,10 @@ const SQLITE_PRAGMAS: [&str; 3] = [
 /// sessions races in the catalog (duplicate key on `pg_type`). Held until the transaction ends.
 /// `SELECT 1 FROM`: the Any driver cannot decode the function's `void` result.
 pub(crate) const SCHEMA_LOCK: &str = "SELECT 1 FROM pg_advisory_xact_lock(4242604020420)";
+
+/// The newest host migration Studio's routes read or write: its record of actions and its requests
+/// to the app's processes.
+const STUDIO_READS_FROM: i64 = 40;
 
 fn ensure_drivers() {
     INSTALL_DRIVERS.call_once(sqlx::any::install_default_drivers);
@@ -224,6 +230,46 @@ impl SqlStore {
         let store = Self::open(database_url, max_connections, Some(host)).await?;
         store.migrate().await?;
         Ok(store)
+    }
+
+    /// Connects to the database of an app this process only shows, and changes nothing of its
+    /// schema, which is of the BLOK that app runs: `studio_app_too_old` when it is older than what
+    /// Studio reads. `host_max` connections at most, and as many again for its queries.
+    pub async fn connect_to_look(database_url: &str, host_max: u32) -> Result<Self, BlokError> {
+        let store = Self::open(database_url, host_max, Some(host_max)).await?;
+        if store.applied().await?.contains(&STUDIO_READS_FROM) {
+            return Ok(store);
+        }
+        Err(BlokError::new(
+            "studio_app_too_old",
+            "This app runs on a BLOK that keeps less than Studio shows. Publish it again on a newer one.",
+            "store",
+            ErrorCategory::Conflict,
+        ))
+    }
+
+    /// The host migrations this database has; none where BLOK never ran.
+    async fn applied(&self) -> Result<Vec<i64>, BlokError> {
+        let err = |err: sqlx::Error| map_sql_err("migrations", &err);
+        let there = if self.is_postgres {
+            "SELECT CAST(COUNT(*) AS BIGINT) FROM information_schema.tables
+             WHERE table_schema = current_schema() AND table_name = 'blok_schema_migrations'"
+        } else {
+            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'blok_schema_migrations'"
+        };
+        let mut conn = self.conn().await?;
+        let tables: i64 = sqlx::query_scalar(there)
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(err)?;
+        if tables == 0 {
+            return Ok(Vec::new());
+        }
+        sqlx::query_scalar("SELECT version FROM blok_schema_migrations WHERE scope = $1")
+            .bind(HOST_SCOPE)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(err)
     }
 
     /// Waits up to `patience` for a PostgreSQL server that is still starting (one that sleeps with
@@ -577,6 +623,19 @@ async fn open_sqlite(database_url: &str) -> Result<AnyConnection, BlokError> {
     Ok(conn)
 }
 
+/// Begins a transaction that writes after it has read. On SQLite the write lock comes up front: a
+/// read that turns into a write while another connection writes fails at once, "database is
+/// locked", without waiting `busy_timeout` (BLOK-552). Inside a transaction it is a savepoint.
+pub(crate) async fn begin_write(
+    conn: &mut sqlx::AnyConnection,
+    is_postgres: bool,
+) -> Result<sqlx::Transaction<'_, sqlx::Any>, sqlx::Error> {
+    if is_postgres || Manager::get_transaction_depth(conn) > 0 {
+        return conn.begin().await;
+    }
+    conn.begin_with("BEGIN IMMEDIATE").await
+}
+
 /// Switching a new file to WAL needs an exclusive lock, and SQLite answers "database is locked"
 /// (code 5) at once, without the busy handler, when waiting could deadlock with another
 /// connection; so a busy pragma is retried for as long as `busy_timeout` would wait.
@@ -594,7 +653,7 @@ async fn run_pragma(conn: &mut AnyConnection, pragma: &'static str) -> Result<()
     }
 }
 
-fn is_sqlite_busy(err: &sqlx::Error) -> bool {
+pub(crate) fn is_sqlite_busy(err: &sqlx::Error) -> bool {
     err.as_database_error()
         .and_then(sqlx::error::DatabaseError::code)
         .is_some_and(|code| code == "5")

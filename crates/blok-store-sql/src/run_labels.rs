@@ -7,11 +7,10 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use blok_domain::BlokError;
 use blok_engine::{TraceRun, is_try};
-use sqlx::{AnyConnection, AssertSqlSafe, Connection, Row};
+use sqlx::{AnyConnection, AssertSqlSafe, Row};
 
-use crate::store::{map_sql_err, to_i64};
+use crate::store::to_i64;
 use crate::trace::placeholders;
 
 /// The row that holds a run's number. No workflow's tag has this name.
@@ -46,22 +45,9 @@ impl Labelled {
 /// A row of `blok_run_tags`: run, name, value, and when a run nothing else is kept of started.
 pub(crate) type TagRow<'a> = (&'a str, &'a str, &'a str, u64);
 
-/// Writes the tags of the runs, and a number for each that has none.
-pub(crate) async fn write(
-    conn: &mut AnyConnection,
-    postgres: bool,
-    runs: &[Labelled],
-) -> Result<(), BlokError> {
-    let fail = |e: sqlx::Error| map_sql_err("trace.labels", &e);
-    let mut tx = conn.begin().await.map_err(fail)?;
-    if postgres {
-        // As the traces: a crash may lose the last few ms of them.
-        sqlx::query("SET LOCAL synchronous_commit = off")
-            .execute(&mut *tx)
-            .await
-            .map_err(fail)?;
-    }
-    let numbers = numbers(&mut tx, runs).await.map_err(fail)?;
+/// Writes the tags of the runs, and a number for each that has none, in the caller's transaction.
+pub(crate) async fn write(conn: &mut AnyConnection, runs: &[Labelled]) -> Result<(), sqlx::Error> {
+    let numbers = numbers(&mut *conn, runs).await?;
     let mut rows: Vec<TagRow<'_>> = Vec::new();
     let mut tagged = HashSet::new();
     for run in runs {
@@ -77,8 +63,7 @@ pub(crate) async fn write(
             row(name, value);
         }
     }
-    insert(&mut tx, &rows).await.map_err(fail)?;
-    tx.commit().await.map_err(fail)
+    insert(conn, &rows).await
 }
 
 /// The number of each run that had none, in the order they started.
@@ -190,4 +175,80 @@ async fn put(
         query.execute(&mut *conn).await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::time::Duration;
+
+    use blok_engine::{SqlGateway, SqlStatement};
+    use serde_json::json;
+    use sqlx::Connection;
+
+    use super::*;
+    use crate::SqlStore;
+    use crate::store::begin_write;
+
+    /// Holds the file's write lock for a while, as another process that writes does.
+    async fn hold(url: &str) -> tokio::task::JoinHandle<()> {
+        let mut other = AnyConnection::connect(url).await.unwrap();
+        let (held, wait) = tokio::sync::oneshot::channel();
+        let holder = tokio::spawn(async move {
+            let tx = other.begin_with("BEGIN IMMEDIATE").await.unwrap();
+            held.send(()).unwrap();
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            tx.commit().await.unwrap();
+        });
+        wait.await.unwrap();
+        holder
+    }
+
+    fn statement(sql: &str) -> SqlStatement {
+        SqlStatement {
+            sql: sql.to_owned(),
+            params: Vec::new(),
+            expect: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn on_sqlite_a_transaction_that_reads_first_waits_for_the_writer() {
+        let path = std::env::temp_dir().join(format!("blok-busy-{}.sqlite", std::process::id()));
+        let url = format!("sqlite://{}?mode=rwc", path.display());
+        let store = SqlStore::connect(&url).await.unwrap();
+        let run: TraceRun = serde_json::from_value(json!({
+            "runId": "run_1", "workflowId": "workflows/seats@1", "ok": true, "errorCode": null,
+            "durationMs": 1.0, "startedAtMs": 1
+        }))
+        .unwrap();
+
+        let holder = hold(&url).await;
+        let mut conn = store.conn().await.unwrap();
+        // Its number is asked for before it is given.
+        let mut tx = begin_write(&mut conn, false).await.unwrap();
+        let labels = write(&mut tx, &[Labelled::of(&run, false)]).await;
+        tx.commit().await.unwrap();
+        drop(conn);
+        holder.await.unwrap();
+        assert!(labels.is_ok(), "{labels:?}");
+
+        store
+            .run(&[statement("CREATE TABLE seats (id INTEGER)")])
+            .await
+            .unwrap();
+        let holder = hold(&url).await;
+        let list = [
+            statement("SELECT COUNT(*) AS n FROM seats"),
+            statement("INSERT INTO seats VALUES (7)"),
+        ];
+        let taken = store.run(&list).await;
+        holder.await.unwrap();
+        assert!(taken.is_ok(), "{taken:?}");
+
+        store.close().await;
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
 }

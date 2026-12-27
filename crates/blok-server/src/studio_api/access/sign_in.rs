@@ -135,7 +135,7 @@ fn with_cookie(session: &str, seconds: u64, plain: bool) -> Response {
 
 /// Whether the browser is on this machine (or at the end of an SSH tunnel), where Studio answers in
 /// plain HTTP and some browsers refuse a `Secure` cookie.
-fn is_this_machine(headers: &HeaderMap) -> bool {
+pub(crate) fn is_this_machine(headers: &HeaderMap) -> bool {
     let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
     let host = host.unwrap_or_default();
     let name = host.strip_prefix('[').map_or_else(

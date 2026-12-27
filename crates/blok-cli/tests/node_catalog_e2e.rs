@@ -290,7 +290,7 @@ async fn one_node_of_a_connector_comes_with_its_helpers_and_nothing_else() {
     }
     let from = catalog.to_str().unwrap();
     let app = fresh_dir("connector-app");
-    run(&app, &["init", "--runtimes", "runtime.bun"])
+    run(&app, &["init", "--runtimes", "runtime.nodejs"])
         .await
         .unwrap();
 
@@ -306,7 +306,29 @@ async fn one_node_of_a_connector_comes_with_its_helpers_and_nothing_else() {
         .unwrap();
     assert!(out.contains("(connector pinger)"), "{out}");
     assert!(app.join("nodes/v1/pinger/ping/ping.ts").exists());
-    assert!(app.join("nodes/v1/pinger/lib/client.ts").exists());
+    let helper = app.join("nodes/v1/pinger/lib/client.ts");
+    assert!(helper.exists());
+    // BLOK-529: Node.js runs it, until its code asks for Bun itself.
+    let enabled = |app: &Path| read_json(&app.join("blok.json"))["runtimes"]["enabled"].clone();
+    assert!(enabled(&app).get("runtime.bun").is_none(), "{out}");
+    run(&app, &["check"]).await.unwrap();
+    let sql =
+        "import { SQL } from \"bun\";\nexport async function call() { return String(SQL); }\n";
+    std::fs::write(&helper, sql).unwrap();
+    let err = run(&app, &["check"]).await.unwrap_err();
+    let why = "pinger/ping@1: nodes/v1/pinger/lib/client.ts imports from \"bun\"";
+    assert!(err.message.contains(why), "{err:?}");
+    std::fs::write(root.join("lib/client.ts"), sql).unwrap();
+    let other = fresh_dir("connector-app-bun");
+    run(&other, &["init", "--runtimes", "runtime.nodejs"])
+        .await
+        .unwrap();
+    let out = run(&other, &["node", "add", "pinger/ping@1", "--from", from])
+        .await
+        .unwrap();
+    assert!(out.contains("Enabled runtime.bun"), "{out}");
+    assert!(enabled(&other).get("runtime.bun").is_some(), "{out}");
+    run(&other, &["check"]).await.unwrap();
     assert!(
         !app.join("nodes/v1/pinger/status").exists(),
         "only the node asked for"
