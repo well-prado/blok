@@ -189,6 +189,12 @@ impl App {
         self.send(Method::POST, path, Some(body)).await
     }
 
+    /// Charges `order`; `more` says what the bank does and what comes after.
+    async fn pay(&self, order: &str, mut more: Value) -> (u16, Value) {
+        more["id"] = json!(order);
+        self.post("/orders/pay", more).await
+    }
+
     async fn get(&self, path: &str) -> Value {
         let (status, body) = self.send(Method::GET, path, None).await;
         assert_eq!(status, 200, "{path}: {body}\n{}", self.log());
@@ -340,44 +346,40 @@ fn same_steps(id: &str, view: &Value, proof: &Value) -> Result<(), String> {
         )?;
     }
     let events = of("events");
-    let count = |key: &str, kind: &str| {
-        let row = events
-            .iter()
-            .find(|e| e["step_key"] == key && e["kind"] == kind);
-        row.map_or(0, |e| e["n"].as_u64().unwrap())
-    };
-    for (path, step) in &steps {
-        let state = text(&step["state"]);
-        let (starts, fails) = (count(path, "started"), count(path, "failed"));
-        if state == "not_run" && (starts + fails > 0 || stored_steps.contains(path)) {
-            return Err(format!("{id}: {path} ran and is shown as not run"));
-        }
-        if starts > 0 {
-            let tries = starts - count(path, "not_run");
-            differ(
-                &format!("{id}: tries of {path}"),
-                &step["attempts"],
-                &json!(tries),
-            )?;
-        }
-        if starts > 0 && starts == fails {
-            differ(
-                &format!("{id}: state of {path}"),
-                &step["state"],
-                &json!("failed"),
-            )?;
-        }
-        let undo = [("undo_failed", "failed"), ("undo_finished", "done")];
-        let undone = undo.iter().find(|(kind, _)| count(path, kind) > 0);
-        if let Some((_, word)) = undone {
-            differ(
-                &format!("{id}: undo of {path}"),
-                &step["undo"],
-                &json!(word),
-            )?;
-        }
+    steps.iter().try_for_each(|(path, step)| {
+        let saved = stored_steps.contains(path);
+        same_step(&format!("{id}: {path}"), step, saved, &|kind| {
+            let row = events
+                .iter()
+                .find(|e| e["step_key"] == *path && e["kind"] == kind);
+            row.map_or(0, |e| e["n"].as_u64().unwrap())
+        })
+    })
+}
+
+/// One step, against how many events of each kind the journal has of it.
+fn same_step(
+    which: &str,
+    step: &Value,
+    saved: bool,
+    count: &dyn Fn(&str) -> u64,
+) -> Result<(), String> {
+    let (starts, fails) = (count("started"), count("failed"));
+    if step["state"] == "not_run" && (starts + fails > 0 || saved) {
+        return Err(format!("{which} ran and is shown as not run"));
     }
-    Ok(())
+    if starts > 0 {
+        let tries = json!(starts - count("not_run"));
+        differ(&format!("{which}: tries"), &step["attempts"], &tries)?;
+    }
+    if starts > 0 && starts == fails {
+        differ(&format!("{which}: state"), &step["state"], &json!("failed"))?;
+    }
+    let undo = [("undo_failed", "failed"), ("undo_finished", "done")];
+    match undo.iter().find(|(kind, _)| count(kind) > 0) {
+        Some((_, word)) => differ(&format!("{which}: undo"), &step["undo"], &json!(word)),
+        None => Ok(()),
+    }
 }
 
 /// The money that moved is the money the Studio shows moving: the bank's own table against the
@@ -460,50 +462,29 @@ impl App {
 
 /// Leaves one order in each state a run can be in, or in the state it goes through.
 async fn every_state(app: &App) {
-    let pay = |id: &str, more: Value| {
-        let mut body = json!({ "id": id });
-        body.as_object_mut()
-            .unwrap()
-            .extend(more.as_object().unwrap().clone());
-        app.post("/orders/pay", body)
-    };
-    let away = pay("away", json!({ "bank": "away" })).await;
-    assert_eq!(
-        (away.0, &away.1["status"]),
-        (202, &json!("retrying")),
-        "{}",
-        away.1
-    );
-    let trying = app.until_is("away", "retrying").await;
-    assert_eq!(trying["steps"][0]["error"], "away", "{trying}");
-
-    let (slow, running) = tokio::join!(pay("slow", json!({ "bank": "slow" })), async {
-        let view = app.until_is("slow", "running").await;
-        assert_eq!(view["steps"][0]["state"], "running", "{view}");
-        app.holds().await;
-    });
-    assert_eq!((slow.0, running), (200, ()));
-    assert_eq!(pay("ok", json!({})).await.0, 200);
-    assert_eq!(pay("refused", json!({ "bank": "refused" })).await.0, 402);
-    assert_eq!(pay("back", json!({ "then": "undo" })).await.0, 409);
-    let broken = json!({ "then": "undo", "brokenRefund": true });
-    assert_eq!(pay("stuck", broken.clone()).await.0, 409);
-    assert_eq!(pay("given-up", broken).await.0, 409);
-    for id in ["waits", "delivered", "stopped"] {
-        assert_eq!(pay(id, json!({ "then": "wait" })).await.0, 202);
+    while_they_work(app).await;
+    for (id, more, want) in [
+        ("ok", json!({}), 200),
+        ("refused", json!({ "bank": "refused" }), 402),
+        ("back", json!({ "then": "undo" }), 409),
+        (
+            "stuck",
+            json!({ "then": "undo", "brokenRefund": true }),
+            409,
+        ),
+        (
+            "given-up",
+            json!({ "then": "undo", "brokenRefund": true }),
+            409,
+        ),
+        ("waits", json!({ "then": "wait" }), 202),
+        ("delivered", json!({ "then": "wait" }), 202),
+        ("stopped", json!({ "then": "wait" }), 202),
+    ] {
+        let (status, said) = app.pay(id, more).await;
+        assert_eq!(status, want, "{id}: {said}");
     }
-    let id = app.paying("given-up").await;
-    let why = json!({ "reason": "Refunded by hand." });
-    let (status, said) = app
-        .post(&format!("/__blok/api/runs/{id}/abandon"), why)
-        .await;
-    assert_eq!(status, 200, "{said}");
-    let id = app.paying("delivered").await;
-    let path = format!("/__blok/api/runs/{id}/signals/delivered");
-    assert!(app.post(&path, json!({ "by": "bob" })).await.0 < 300);
-    let id = app.paying("stopped").await;
-    app.cli(&["cancel", &id, "--reason", "The customer left."]);
-
+    a_person_steps_in(app).await;
     for (order, status) in [
         ("ok", "completed"),
         ("slow", "completed"),
@@ -518,6 +499,36 @@ async fn every_state(app: &App) {
     ] {
         app.until_is(order, status).await;
     }
+}
+
+/// A run that tries again and one whose step is working, looked at meanwhile.
+async fn while_they_work(app: &App) {
+    let (status, said) = app.pay("away", json!({ "bank": "away" })).await;
+    let said = (status, &said["status"]);
+    assert_eq!(said, (202, &json!("retrying")));
+    let trying = app.until_is("away", "retrying").await;
+    assert_eq!(trying["steps"][0]["error"], "away", "{trying}");
+    let (slow, ()) = tokio::join!(app.pay("slow", json!({ "bank": "slow" })), async {
+        let view = app.until_is("slow", "running").await;
+        assert_eq!(view["steps"][0]["state"], "running", "{view}");
+        app.holds().await;
+    });
+    assert_eq!(slow.0, 200);
+}
+
+/// Gives up a stuck run, sends what a run waits for, and stops another from the terminal.
+async fn a_person_steps_in(app: &App) {
+    let id = app.paying("given-up").await;
+    let why = json!({ "reason": "Refunded by hand." });
+    let abandon = format!("/__blok/api/runs/{id}/abandon");
+    let (status, said) = app.post(&abandon, why).await;
+    assert_eq!(status, 200, "{said}");
+    let id = app.paying("delivered").await;
+    let signal = format!("/__blok/api/runs/{id}/signals/delivered");
+    let (status, said) = app.post(&signal, json!({ "by": "bob" })).await;
+    assert!(status < 300, "{said}");
+    let id = app.paying("stopped").await;
+    app.cli(&["cancel", &id, "--reason", "The customer left."]);
 }
 
 /// Starts a workflow by each kind of trigger, and one order that goes through every form.
