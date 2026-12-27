@@ -12,7 +12,7 @@ export type PlanAsk =
 
 export interface PlanFile {
 	file: string;
-	change: "added" | "changed" | "deleted";
+	change: "added" | "changed" | "removed";
 	lines: { added: number; removed: number };
 	from?: string | null;
 	conflict?: boolean;
