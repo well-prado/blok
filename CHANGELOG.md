@@ -80,6 +80,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - The copies of the repositories in a Studio of many projects (`studio serve --tickets`) no longer fill the disk: the one used longest ago goes,
   and comes back when somebody works in its project. `BLOK_STUDIO_DISK_MB` says how much disk there is, 2048 when unset (BLOK-640).
 - A Studio that was killed no longer leaves its copies of repositories behind: the next one to start removes them (BLOK-640).
+- SQLite: when a caller gave up on a run in the instant its transaction was being committed, the next transaction given up on stayed open. Every
+  step with the effect `db` then failed until a restart, and what was written meanwhile was lost. PostgreSQL was never affected (BLOK-694).
 - `blokctl cloud deploy` tells the panel what an execution mode is recommended from (routes, queues and their consumers, the shortest cron, realtime),
   so an app sent from a folder gets the same recommendation and warning as one deployed from GitHub, once the panel reads it. The warning is printed at the end of the deploy (BLOK-687).
 - `.blok/runtime-profile.json` says `realtime` for an app whose own files in `public/` open the realtime endpoints (BLOK-687).
