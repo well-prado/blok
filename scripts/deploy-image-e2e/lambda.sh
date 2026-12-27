@@ -31,11 +31,27 @@ cd app
 "$BLOKCTL" new workflow count --method POST --path /count --node "e2e/count@1" >/dev/null
 "$BLOKCTL" deploy init --target aws-lambda
 
+# The Web Adapter's image, from a copy kept between runs: AWS's registry answers 429 ("Data limit
+# exceeded") to an address that asked for much, and GitHub's runners share theirs.
+ADAPTER="$(grep -o 'public\.ecr\.aws/[^ ]*' Dockerfile.lambda)"
+KEPT="${XDG_CACHE_HOME:-$HOME/.cache}/blok/images/$(tr '/:' '__' <<<"$ADAPTER").tar"
+if [ -f "$KEPT" ]; then
+  docker load -q -i "$KEPT"
+else
+  for wait in 5 15 45 90 0; do
+    docker pull -q "$ADAPTER" && break
+    [ "$wait" -gt 0 ] || { echo "FAIL: no $ADAPTER" >&2; exit 1; }
+    sleep "$wait"
+  done
+  mkdir -p "$(dirname "$KEPT")"
+  docker save -o "$KEPT.new" "$ADAPTER" && mv "$KEPT.new" "$KEPT"
+fi
+
 mkdir "$WORK/base" && cp "$BLOKCTL" "$WORK/base/blokctl"
 printf 'FROM scratch\nCOPY blokctl /usr/local/bin/blokctl\n' >"$WORK/base/Dockerfile"
 docker build -q -t "$TAG-blokctl" "$WORK/base" >/dev/null
 docker build -q -f Dockerfile.lambda --build-arg BLOKCTL_IMAGE="$TAG-blokctl" -t "$TAG-app" . >/dev/null
-curl -fsSL "$RIE_URL" -o "$WORK/aws-lambda-rie" && chmod 755 "$WORK/aws-lambda-rie"
+curl -fsSL --retry 5 --retry-all-errors "$RIE_URL" -o "$WORK/aws-lambda-rie" && chmod 755 "$WORK/aws-lambda-rie"
 
 docker network create "$TAG" >/dev/null
 docker run -d --name "$TAG-pg" --network "$TAG" -e POSTGRES_HOST_AUTH_METHOD=trust postgres:16-alpine >/dev/null

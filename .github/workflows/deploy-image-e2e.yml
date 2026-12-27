@@ -108,6 +108,13 @@ jobs:
         run: scripts/deploy-image-e2e/run.sh
       # The image of `--target aws-lambda`, on a read-only disk and driven by API Gateway events.
       - uses: oven-sh/setup-bun@v2
+      # AWS's registry answers 429 to addresses that asked for much: its image is kept between runs.
+      - uses: actions/cache/restore@v6
+        id: lambda-adapter
+        with:
+          path: ~/.cache/blok/images
+          key: lambda-adapter-${{ hashFiles('crates/blok-cli/src/commands/deploy.rs') }}
+          restore-keys: lambda-adapter-
       - name: Run the AWS Lambda image under AWS's emulator
         run: scripts/deploy-image-e2e/lambda.sh
       - uses: actions/cache/save@v6
@@ -115,3 +122,8 @@ jobs:
         with:
           path: ~/.cache/blok/deps
           key: blok-deps-image-${{ runner.os }}-${{ github.run_id }}
+      - uses: actions/cache/save@v6
+        if: always() && steps.lambda-adapter.outputs.cache-hit != 'true'
+        with:
+          path: ~/.cache/blok/images
+          key: lambda-adapter-${{ hashFiles('crates/blok-cli/src/commands/deploy.rs') }}
