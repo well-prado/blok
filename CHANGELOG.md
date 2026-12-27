@@ -110,9 +110,6 @@ Studio edits a published app through Git, shows and queries its tables, and draf
   spans and leases. Its mark now moves in the same commit as its work, so a crash neither loses a tick nor writes one twice. A tick that changes nothing is
   in the history once a minute, a tick's lease lasts a minute instead of a day, and `blokctl check` warns (`busy-cron`) about a cron under a
   minute that still stores every run. ADR 0059 has the rules.
-
-### Changed
-
 - **`blokctl new workflow` writes a route that already works (BLOK-625).** It reads the node's contract and fills the step's inputs from the request, the
   trigger's `body` or `query` schema, a status for each error, the connections the node needs and the description. With
   `--node open-meteo/search-place@1` the check used to list 10 problems; now it passes and the route answers. For a built-in node that acts, such as
