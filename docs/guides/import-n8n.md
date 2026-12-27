@@ -102,7 +102,8 @@ The first line says how much was translated: `92% translated: 23 of 25 nodes, 4 
 | Postgres | A query in `queries/<workflow>/`, run by `db/query@1` or `db/write@1` on the connection `postgres`. Values written into the SQL become parameters. |
 | MySQL | The catalog's `mysql/query@1` and `mysql/execute@1`. |
 | Wait | A short one holds the step; a long one is a `wait`, which survives a restart. |
-| Code | A handler with the same JavaScript, marked for review. |
+| Markdown, XML, HTML, dates and spreadsheets | A handler for the texts and dates; `xlsx/read@1`, `xlsx/write@1` and `csv/parse@1` for the files. |
+| Code | A handler with the same JavaScript, marked for review. Of `this.helpers`, it has the files and `httpRequest`. |
 | HTTP Request | [`http/request@1`](outside-services.md), with the files it downloads or sends. A key in the address goes in the connection, as `queryAuth`. |
 | An Agent with tools or a memory | A step that calls `workflows/agents/answer@1` of [`@blok/agent`](agents.md), with the block added to the app. Each tool is a workflow of its own, whose `input` says what the model fills (`$fromAI`): any service above, HTTP Request, a workflow, code, the calculator, Think, Wikipedia, another agent, or the tools of an MCP server. The conversation is kept in the project's database. |
 | Vector stores: Supabase, Qdrant, Pinecone, Postgres (pgvector) and Simple Vector Store | Steps that cut the texts, make their vectors (OpenAI, Gemini, Mistral, Azure OpenAI or Ollama) and write or search the store. A store given to an agent, Answer questions with a vector store, and the Question and Answer Chain become the same steps, with the model's answer at the end. The Simple Vector Store, which n8n kept in its memory, is the table `n8n_vectors` of the project's database. |
@@ -150,4 +151,7 @@ files on disk read by a pattern.
   give the clients `/mcp/<path>`. A wrong key gets 401 here, where n8n said 403.
 - **Two questions at once in one conversation**: the second gets `busy`. n8n let them run together, each without the other's answer.
 - **Fields lose their order between steps.** JSON has none, so a CSV made from data that came in a request has its columns in alphabetical order.
+- **A spreadsheet of an unknown kind is read as `.xlsx`.** n8n's old Spreadsheet File found out the kind by itself. When yours is a CSV, call `csv/parse@1`
+  instead. A file it wrote as an old `.xls` is an `.xlsx` here.
+- **Dates before version 2 are in UTC**, as they were in n8n, whatever the workflow's time zone is.
 - **A CSV read back is cleaner here.** n8n leaves an invisible mark in the name of the first column of the files it makes; BLOK does not.

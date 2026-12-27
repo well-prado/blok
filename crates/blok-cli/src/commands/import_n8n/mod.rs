@@ -31,6 +31,7 @@ mod service;
 mod sorts;
 mod sql;
 mod tables;
+mod texts;
 mod tools;
 mod triggers;
 mod vectors;
@@ -43,6 +44,7 @@ use triggers::Start;
 
 const ITEMS_FILE: &str = include_str!("files/items.mjs");
 const SERVICES_FILE: &str = include_str!("files/services.mjs");
+const TEXTS_FILE: &str = include_str!("files/texts.mjs");
 const VECTORS_FILE: &str = include_str!("files/vectors.mjs");
 const DATES_FILE: &str = include_str!("files/dates.mjs");
 
@@ -112,6 +114,7 @@ pub fn cmd_import_n8n(project_dir: &Path, ask: &ImportN8n<'_>) -> Result<String,
         .iter()
         .map(|one| describe(one, catalog.as_ref().ok()))
         .collect();
+    add_servers(project_dir, &done)?;
     let files = Files::new(project_dir);
     for one in &done {
         files.workflow(one)?;
@@ -125,7 +128,7 @@ pub fn cmd_import_n8n(project_dir: &Path, ask: &ImportN8n<'_>) -> Result<String,
     // A block or a recipe writes in blok.json too.
     let mut config = BlokProjectConfig::load(project_dir)?;
     let codes = error_codes(project_dir, &done);
-    configure(project_dir, &mut config, &reports, codes, &done)?;
+    configure(project_dir, &mut config, &reports, codes)?;
     for report in &mut reports {
         report.notes.extend(added.clone());
         let name = format!("import-n8n/{}.md", report.group);
@@ -288,6 +291,9 @@ fn of_kind(wf: &Workflow, node: &Node, index: &called::Index) -> Result<Made, St
         return ask::translate(node);
     }
     if let Some(made) = own::translate(node) {
+        return made;
+    }
+    if let Some(made) = texts::translate(node) {
         return made;
     }
     if let Some(made) = sql::translate(node) {
@@ -793,6 +799,7 @@ const BUILT_IN: &[&str] = &[
     "run/start@1",
     "csv/parse@1",
     "xlsx/read@1",
+    "xlsx/write@1",
     "markdown/render@1",
 ];
 
@@ -952,6 +959,17 @@ impl<'a> Files<'a> {
                 }),
             )?;
         }
+        if uses(Code::uses_texts) {
+            self.module(
+                "texts",
+                "texts.mjs",
+                TEXTS_FILE,
+                &json!({
+                    "id": "n8n/texts@1",
+                    "description": "HTML as Markdown or a table, XML read and written, and n8n's dates."
+                }),
+            )?;
+        }
         if uses(Code::uses_vectors) {
             self.module(
                 "vectors",
@@ -1028,14 +1046,10 @@ fn error_codes(dir: &Path, done: &[Translated]) -> BTreeSet<String> {
     codes
 }
 
-/// The runtime and the environment names the steps need, in blok.json.
-fn configure(
-    dir: &Path,
-    config: &mut BlokProjectConfig,
-    reports: &[Report],
-    codes: BTreeSet<String>,
-    done: &[Translated],
-) -> Result<(), BlokError> {
+/// The MCP servers, in blok.json. Before any block is added: that loads the project, whose tools
+/// name them.
+fn add_servers(dir: &Path, done: &[Translated]) -> Result<(), BlokError> {
+    let mut config = BlokProjectConfig::load(dir)?;
     let before = config.clone();
     for (_, start) in done.iter().flat_map(|one| &one.starts) {
         let Some((name, server)) = &start.server else {
@@ -1053,6 +1067,20 @@ fn configure(
         }
         config.mcp.servers.insert(name.clone(), server);
     }
+    if config != before {
+        config.save(dir)?;
+    }
+    Ok(())
+}
+
+/// The runtime and the environment names the steps need, in blok.json.
+fn configure(
+    dir: &Path,
+    config: &mut BlokProjectConfig,
+    reports: &[Report],
+    codes: BTreeSet<String>,
+) -> Result<(), BlokError> {
+    let before = config.clone();
     for code in codes {
         let status = if code == "not_translated" { 501 } else { 500 };
         config.defaults.http_errors.entry(code).or_insert(status);

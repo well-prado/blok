@@ -38,6 +38,17 @@ pub(super) const ITEMS: &[&str] = &[
     "plainText",
     "sentFile",
     "calculate",
+    "sheet",
+    "sheetItems",
+];
+/// The ones of files/texts.mjs.
+const TEXTS: &[&str] = &[
+    "markdownOf",
+    "htmlTable",
+    "fromXml",
+    "toXml",
+    "oldDate",
+    "newDate",
 ];
 /// And the ones files/services.mjs gives.
 pub(super) const SERVICES: &[&str] = &[
@@ -285,6 +296,11 @@ impl Code {
         self.js.helpers.iter().any(of)
     }
 
+    pub(super) fn uses_texts(&self) -> bool {
+        let of = |h: &String| TEXTS.contains(&h.as_str());
+        self.js.helpers.iter().any(of)
+    }
+
     pub(super) fn uses_vectors(&self) -> bool {
         VECTORS.contains(&self.make)
     }
@@ -376,6 +392,14 @@ impl Code {
                 services.join(", ")
             );
         }
+        let texts = picked(TEXTS);
+        if !texts.is_empty() {
+            let _ = writeln!(
+                out,
+                "import {{ {} }} from \"../../n8n/texts/texts.mjs\";",
+                texts.join(", ")
+            );
+        }
         if self.js.uses_dates {
             let names: Vec<&str> = self.js.dates.iter().map(String::as_str).collect();
             let from = if names.is_empty() {
@@ -396,6 +420,9 @@ impl Code {
         let mut modules = vec!["n8n/lib@1"];
         if self.uses_services() {
             modules.push("n8n/services@1");
+        }
+        if self.uses_texts() {
+            modules.push("n8n/texts@1");
         }
         if self.js.uses_dates {
             modules.push("n8n/dates@1");

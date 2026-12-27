@@ -23,6 +23,7 @@ const OUTSIDE: &[&str] = &[
     "08-dates-and-texts",
     "10-feed-to-telegram",
     "12-triage-with-ai",
+    "23-delivery-dates",
 ];
 
 fn fixtures() -> PathBuf {

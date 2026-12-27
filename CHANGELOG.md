@@ -21,6 +21,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **An MCP server of n8n comes over (BLOK-561)**, at the same path and with the same token, with a workflow for each of its tools.
 - **More steps of n8n come over**: Text Classifier, Sentiment Analysis and Summarization Chain (BLOK-562), OpenAI's images and sound (BLOK-559), and ClickUp,
   Jira, monday.com, YouTube, Reddit, OpenWeatherMap, Facebook Graph API, Perplexity, Apify, Discord by webhook, WhatsApp templates and more of Notion (BLOK-560).
+- **Texts, spreadsheets and dates of n8n come over (BLOK-563)**: HTML to Markdown, XML both ways, HTML tables, Excel files written and read, the old
+  Spreadsheet File, and Date & Time in both of its versions.
+- **A Code step of n8n keeps `this.helpers` (BLOK-564)** for the files it makes and reads and for `httpRequest`.
 - **Files that n8n kept on its disk, and its S3 steps, go to a bucket (BLOK-542)**, with the catalog's `s3/*` Nodes.
 - **A question to a whole Slack channel or Telegram group (BLOK-540).** An approver's address may be the channel's id: anybody in it answers, and the trail
   keeps who pressed. It needs the recipes `approvals-slack` or `approvals-telegram` 1.1.0.

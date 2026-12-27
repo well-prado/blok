@@ -45,6 +45,9 @@ pub(super) struct Entry {
     pub items: String,
     #[serde(default)]
     pub note: Option<String>,
+    /// One call for all the items that arrived.
+    #[serde(default)]
+    pub once: bool,
 }
 
 /// The table of services, read once.
@@ -114,6 +117,10 @@ fn made(entry: &Entry, node: &Node) -> Made {
     prepare.option("zone", "undefined");
     if !entry.inputs.contains("options.zone") {
         prepare.options.clear();
+    }
+    if entry.once {
+        prepare.option("first", "true");
+        prepare.js.scope.insert("arrived".to_owned());
     }
     let mut after = Js::default();
     after.ours(&entry.items, &helpers());

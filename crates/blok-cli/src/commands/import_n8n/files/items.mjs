@@ -117,6 +117,7 @@ export function scope(run, at) {
     items: list,
     item: list[at],
     arrived: run.inputs[0],
+    $helpers: helpers(list),
     // An agent's tool: what the model filled, and what of here a tool of the agent reads.
     $fromAI: fromModel(input),
     $fromAi: fromModel(input),
@@ -750,19 +751,32 @@ const quoted = (v) => (/[",\n\r]/.test(v) ? `"${v.replaceAll('"', '""')}"` : v);
 /** An object inside a row, as columns named by the path to each value. */
 const flattened = (o, under = "") =>
   Object.assign({}, ...Object.entries(o).map(([k, v]) => (isObject(v) ? flattened(v, `${under}${k}.`) : { [under + k]: v })));
+const columnsOf = (rows) => [...new Set(rows.flatMap((r) => Object.keys(r)))];
+/** Items as the rows of a spreadsheet, with its columns in the order they came. */
+export const sheet = (items) => {
+  const rows = items.map((i) => flattened(i.json));
+  return { rows, columns: columnsOf(rows) };
+};
+/** The rows of a file as items, with no empty cells; without a header, a list by place. */
+export const sheetItems = ({ rows, columns, sheet: workbook }, { header = true, empty, texts } = {}) =>
+  rows.map((r) => {
+    const cells = columns.map((c, at) => [header ? c : at, r[c] ?? ""]).map(([k, v]) => [k, texts ? written(v) : v]);
+    if (!header && workbook) return { row: cells.map(([, v]) => (empty || v !== "" ? v : null)) };
+    const row = Object.fromEntries(cells.filter(([, v]) => empty || v !== ""));
+    return header ? row : { row };
+  });
 const makers = {
   json: (list) => [JSON.stringify(list.map((i) => i.json)), "application/json", "json"],
   csv: (all) => {
-    const list = all.map((i) => ({ json: flattened(i.json) }));
-    const columns = [...new Set(list.flatMap((i) => Object.keys(i.json)))];
-    const lines = [columns, ...list.map((i) => columns.map((c) => i.json[c]))];
+    const { rows, columns } = sheet(all);
+    const lines = [columns, ...rows.map((r) => columns.map((c) => r[c]))];
     return [lines.map((l) => l.map((v) => quoted(typeof v === "boolean" ? String(v).toUpperCase() : written(v))).join(",")).join("\n"), "text/csv", "csv"];
   },
 };
 /** Convert to File: every item in one file, or a file for each. */
 export const toFile = (options, how, make) =>
   items(options, (run) => {
-    const name = (s, end) => written(make(s).name) || `File.${end}`;
+    const name = (s, end) => written(make(s).name) || `${how.name ?? "File"}.${end}`;
     if (makers[how.kind] && !how.each) {
       const [body, type, end] = makers[how.kind](run.list);
       return [{ json: {}, binary: { [how.as]: binary(Buffer.from(body).toString("base64"), type, name(scope(run, 0), end)) }, from: run.list[0].from }];
@@ -1090,6 +1104,41 @@ export const file = (binary, name = "data") => {
 export const binary = (data, mimeType, fileName) => ({
   data, mimeType: mimeType || "application/octet-stream", ...(fileName ? { fileName } : {}), ...(fileName?.includes(".") ? { fileExtension: fileName.split(".").at(-1) } : {}),
 });
+const ENDINGS = {
+  txt: "text/plain", csv: "text/csv", html: "text/html", xml: "text/xml", md: "text/markdown", json: "application/json", pdf: "application/pdf", zip: "application/zip",
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml", mp3: "audio/mpeg", wav: "audio/wav", ogg: "audio/ogg", mp4: "video/mp4",
+};
+/** What n8n puts under `this.helpers` for a person's code: a file made, a file read, and a call. */
+const helpers = (list) => ({
+  prepareBinaryData: async (data, name, type) =>
+    binary(Buffer.from(data).toString("base64"), type || ENDINGS[name?.split(".").at(-1).toLowerCase()] || "text/plain", name),
+  getBinaryDataBuffer: async (at, name) => Buffer.from(file(list[at]?.binary, name).data, "base64"),
+  httpRequest: request,
+});
+async function request({ method = "GET", url, baseURL, qs, headers, body, json, encoding, returnFullResponse, ignoreHttpStatusErrors, timeout }) {
+  const to = new URL(url, baseURL);
+  for (const [name, value] of Object.entries(qs ?? {})) for (const one of [value].flat()) if (one !== undefined) to.searchParams.append(name, written(one));
+  const own = typeof body === "string" || body === undefined || body === null || Buffer.isBuffer(body) || body instanceof URLSearchParams || body instanceof FormData;
+  const typed = new Headers(headers);
+  if (!own && !typed.has("content-type")) typed.set("content-type", "application/json");
+  if (json && !typed.has("accept")) typed.set("accept", "application/json");
+  const form = typed.get("content-type")?.includes("x-www-form-urlencoded");
+  const sent = own ? body : form ? new URLSearchParams(body) : JSON.stringify(body);
+  const answer = await fetch(to, { method, headers: typed, body: sent ?? undefined, ...(timeout ? { signal: AbortSignal.timeout(timeout) } : {}) });
+  const bytes = Buffer.from(await answer.arrayBuffer());
+  const read = () => {
+    try {
+      return JSON.parse(bytes.toString());
+    } catch {
+      return bytes.toString();
+    }
+  };
+  const data = encoding === "arraybuffer" ? bytes : encoding === "text" ? bytes.toString() : read();
+  if (!answer.ok && !ignoreHttpStatusErrors) {
+    throw Object.assign(new Error(`Request failed with status code ${answer.status}`), { httpCode: String(answer.status), statusCode: answer.status, response: { status: answer.status, data, body: data } });
+  }
+  return returnFullResponse ? { body: data, headers: Object.fromEntries(answer.headers), statusCode: answer.status, statusMessage: answer.statusText } : data;
+}
 /** A file an item carries, as `http/request@1` sends it. */
 export const upload = (all, name) => {
   const { data, mimeType, fileName } = file(all, name || "data");

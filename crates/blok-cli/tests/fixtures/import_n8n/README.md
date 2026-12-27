@@ -1,6 +1,6 @@
 # Workflows for `import_n8n_e2e`
 
-Twenty-one workflows in n8n's export format, written for this test: none comes from n8n's
+Twenty-three workflows in n8n's export format, written for this test: none comes from n8n's
 repository, from its template library or from anybody's account, and no code of n8n is here. The
 names, texts, addresses and credentials in them are made up.
 
@@ -10,7 +10,7 @@ each call's method, address and body. Two things were taken out, because they do
 person gets: Telegram's `disable_web_page_preview`, and `+` for a space in an address, written
 `%20`.
 
-The first eleven but `08` and `10`, and `13` to `17`, need nothing from outside. `08` needs Luxon, `10` and
+The first eleven but `08` and `10`, `13` to `17` and `22`, need nothing from outside. `08` and `23` need Luxon, `10` and
 `12` the Nodes of the catalog: set `BLOK_TEST_CATALOG` to a checkout of it to run all of them.
 
 `17` starts with a form's page and waits for a person, so it has a test of its own: the steps after
@@ -24,3 +24,6 @@ the catalog's, so it needs nothing from outside; the texts and scores are the re
 
 `20` is an MCP server with three tools, and `21` lets a model sort texts by subject and by feeling. Each has a test of its own, with what the real
 n8n answered to the same calls; the model of `21` is a small one of the test's.
+
+`22` turns a letter into Markdown, a feed of XML into a spreadsheet and back, and makes a file in a person's code; `23` counts days with both versions of
+n8n's dates.
