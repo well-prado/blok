@@ -32,6 +32,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **An own host of BLOK Cloud no longer restarts every app when the system updates libc6 (CLOUD-588).** systemd starts itself again at that moment, and
+  the agent took its silence for apps that had stopped. Now it asks again.
 - **Two MCP servers of one app may each have a tool with the same name (BLOK-597).** `blokctl check` refused it, though each server lists only its own.
 - **What n8n's Extract from File gives (BLOK-542):** the file's content alone, unless the step keeps the item it came with.
 
