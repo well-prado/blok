@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use blok_domain::{BlokError, ErrorCategory};
 use blok_engine::{MetadataRecord, SecretStore, StudioMetadataStore};
+use blok_server::studio_api::gate::{GitToken, GrantedGit};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
@@ -24,7 +25,7 @@ use self::github::{GitHub, NewCommit, Tip};
 use crate::commands::studio_files::{DRAFTS, Files, LAYOUT};
 use crate::project::{StudioGit, StudioPublish};
 
-pub(crate) use self::files::GitFiles;
+pub(crate) use self::files::{GitFiles, GitShelf};
 
 const NODE: &str = "studio.git";
 const API: &str = "https://api.github.com";
@@ -51,7 +52,10 @@ struct Where {
     branch: String,
     /// The project's folder in the repository, or nothing.
     folder: String,
+    /// The connection its token is in.
     connection: String,
+    /// Where a person finds that token: `the connection "studio-git"`.
+    kept_in: String,
     api: String,
     publish: Option<StudioPublish>,
 }
@@ -85,12 +89,14 @@ impl Where {
             return Err(bad(format!("\"api\" is an https address, not \"{api}\".")));
         }
         let connection = git.connection.clone();
+        let connection = connection.unwrap_or_else(|| CONNECTION.to_owned());
         Ok(Self {
             repository: git.repository.clone(),
             branch: format!("blok-studio/{base}"),
             base,
             folder: folder.to_owned(),
-            connection: connection.unwrap_or_else(|| CONNECTION.to_owned()),
+            kept_in: format!("the connection \"{connection}\""),
+            connection,
             api,
             publish: git.publish,
         })
@@ -214,7 +220,37 @@ impl Git {
         secrets: Arc<dyn SecretStore>,
         kept: Arc<dyn StudioMetadataStore>,
     ) -> Result<Self, BlokError> {
-        let at = Arc::new(Where::read(git)?);
+        Self::at(Where::read(git)?, secrets, kept)
+    }
+
+    /// The repository a panel gave with a ticket, and its newest token (CLOUD-513).
+    pub(crate) fn granted(
+        git: &GrantedGit,
+        token: Arc<GitToken>,
+        kept: Arc<dyn StudioMetadataStore>,
+    ) -> Result<Self, BlokError> {
+        let publish = git.publish.as_deref().map(|how| match how {
+            "merge" => StudioPublish::Merge,
+            _ => StudioPublish::PullRequest,
+        });
+        let mut at = Where::read(&StudioGit {
+            repository: git.repository.clone(),
+            branch: Some(git.branch.clone()),
+            folder: git.folder.clone(),
+            publish,
+            connection: None,
+            api: git.api.clone(),
+        })?;
+        "the panel".clone_into(&mut at.kept_in);
+        Self::at(at, Arc::new(FromPanel(token)), kept)
+    }
+
+    fn at(
+        at: Where,
+        secrets: Arc<dyn SecretStore>,
+        kept: Arc<dyn StudioMetadataStore>,
+    ) -> Result<Self, BlokError> {
+        let at = Arc::new(at);
         Ok(Self {
             github: GitHub::new(Arc::clone(&at), secrets)?,
             at,
@@ -232,8 +268,8 @@ impl Git {
         let base = self.github.tip(&self.at.base).await?.ok_or_else(|| {
             let (branch, repository) = (&self.at.base, &self.at.repository);
             let why = format!(
-                "{repository} has no branch \"{branch}\", or the token of \"{}\" may not see it.",
-                self.at.connection
+                "{repository} has no branch \"{branch}\", or the token of {} may not see it.",
+                self.at.kept_in
             );
             refuse("git_not_found", ErrorCategory::Configuration, why)
         })?;
@@ -355,12 +391,12 @@ impl Git {
     /// What the files say, no older than [`FRESH`].
     async fn read<T>(
         &self,
-        look: impl FnOnce(&Files) -> Result<T, BlokError>,
+        look: impl FnOnce(&Copy) -> Result<T, BlokError>,
     ) -> Result<T, BlokError> {
         let mut state = self.state.lock().await;
         let stand = self.stand(&mut state, false).await?;
         let (copy, _) = self.copy(&mut state, &stand).await?;
-        look(&copy.files)
+        look(copy)
     }
 
     /// Does `work` on the files and commits what it changed. When somebody else's commit comes
@@ -502,6 +538,15 @@ impl Git {
         }
         self.github.done(said, "move the branch")?;
         Err(github::strange("a branch"))
+    }
+}
+
+struct FromPanel(Arc<GitToken>);
+
+#[async_trait::async_trait]
+impl SecretStore for FromPanel {
+    fn resolve_connection(&self, _name: &str) -> Option<BTreeMap<String, String>> {
+        Some(BTreeMap::from([("token".to_owned(), self.0.get())]))
     }
 }
 

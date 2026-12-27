@@ -4,6 +4,9 @@
 #![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+#[path = "support/github.rs"]
+mod github;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -17,6 +20,7 @@ use axum::{Json, Router};
 use blok_engine::studio_access::random_hex;
 use blok_engine::{SqlGateway, SqlStatement};
 use blok_store_sql::{ScratchDatabase, SqlStore};
+use github::{GitHub, TOKEN};
 use reqwest::{Client, Method, StatusCode, header};
 use serde_json::{Value, json};
 
@@ -589,6 +593,83 @@ async fn pages_are_for_the_panel_alone(cloud: &Cloud, cookie: &str) {
     ] {
         assert_eq!(ask(path).send().await.unwrap().status(), 404, "{path}");
     }
+}
+
+/// CLOUD-513: the panel gives the project's repository with the ticket.
+#[tokio::test(flavor = "multi_thread")]
+async fn who_may_edit_writes_the_repository_the_panel_gave() {
+    let cloud = Cloud::on(None).await;
+    let [shop, _] = &cloud.apps;
+    let file = "workflows/v1/pay-p_shop/pay-p_shop.json";
+    let read = |file: &str| std::fs::read_to_string(shop.dir.join(file)).unwrap();
+    let (project, pay) = (read("blok.json"), read(file));
+    let github = GitHub::with(&[("blok.json", &project), (file, &pay)]).await;
+    let with = |token: &'static str| {
+        let git = json!({ "repository": "ana/shop", "branch": "main", "publish": "merge",
+            "api": github.base, "token": token });
+        move |gives: &mut Value| gives["git"] = git.clone()
+    };
+    let api = "/p_shop/__blok/api/v1";
+    let may = ["see", "seeValues", "operate", "edit"];
+
+    // No repository: nothing to edit, whatever the panel says.
+    let cookie = cloud.somebody(shop, &may).await;
+    let (_, about) = cloud.get(api, &cookie).await;
+    assert_eq!(about["can"]["edit"], false, "{about}");
+    // Who only looks sees what waits, and saves nothing.
+    let ticket = cloud.ticket(shop, &["see"], with(TOKEN));
+    let (_, _, viewer) = cloud.enter("p_shop", &ticket).await;
+    let path = format!("{api}/files/{file}");
+    let (status, open) = cloud.get(&path, &viewer).await;
+    assert_eq!(status, 200, "{open}");
+    let mut new: Value = serde_json::from_str(&pay).unwrap();
+    new["description"] = json!("Takes a payment, and says thanks.");
+    let body = json!({ "text": new.to_string(), "base": open["hash"] });
+    let (status, _) = cloud.ask(Method::PUT, &path, &viewer, &body).await;
+    assert_eq!(status, 403);
+    assert_eq!(github.tip("blok-studio/main"), None);
+
+    // The page is open for longer than a token lasts: the next ticket brings another.
+    drop(viewer);
+    let ended = cloud.ticket(shop, &may, with("ghs_that_ended"));
+    let (_, _, ana) = cloud.enter("p_shop", &ended).await;
+    let (status, why) = cloud.ask(Method::PUT, &path, &ana, &body).await;
+    assert_eq!(
+        (status, &why["error"]),
+        (422, &json!("git_not_connected")),
+        "{why}"
+    );
+    let ticket = cloud.ticket(shop, &may, with(TOKEN));
+    let (_, _, ana) = cloud.enter("p_shop", &ticket).await;
+    let (_, about) = cloud.get(api, &ana).await;
+    let can = &about["can"];
+    assert_eq!(
+        [&can["edit"], &can["publish"], &can["try"]],
+        [true, true, false],
+        "{can}"
+    );
+    let (status, saved) = cloud.ask(Method::PUT, &path, &ana, &body).await;
+    assert_eq!(status, 200, "{saved}");
+    assert!(github.log("blok-studio/main", "%an %s")[0].starts_with("Ana Edit"));
+
+    // A draft is read by the project's own rules, though this Studio has no folder of it.
+    let mut wrong = new.clone();
+    wrong["steps"][0]["node"] = json!("nobody/here@1");
+    let ask = json!({ "file": file, "text": wrong.to_string() });
+    let (status, said) = cloud
+        .ask(Method::POST, &format!("{api}/check"), &ana, &ask)
+        .await;
+    assert_eq!((status, &said["ok"]), (200, &json!(false)), "{said}");
+    let (_, waiting) = cloud.get(&format!("{api}/publish"), &ana).await;
+    assert_eq!(waiting["problems"], json!([]), "{waiting}");
+    let body = json!({ "head": waiting["head"] });
+    let (status, done) = cloud
+        .ask(Method::POST, &format!("{api}/publish"), &ana, &body)
+        .await;
+    assert_eq!((status, &done["how"]), (200, &json!("merge")), "{done}");
+    assert!(github.text("main", file).unwrap().contains("says thanks"));
+    assert!(!cloud.log().contains(TOKEN));
+    cloud.done().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

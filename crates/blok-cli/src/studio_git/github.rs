@@ -92,8 +92,8 @@ impl GitHub {
         });
         token.filter(|t| !t.trim().is_empty()).ok_or_else(|| {
             let why = format!(
-                "The connection \"{name}\" has no token for {}. Give it one that may write the repository's contents and pull requests.",
-                self.at.repository
+                "There is no token for {} in {}. Give it one that may write the repository's contents and pull requests.",
+                self.at.repository, self.at.kept_in
             );
             refuse("git_not_connected", ErrorCategory::Configuration, why)
         })
@@ -156,8 +156,8 @@ impl GitHub {
         }
         if status == StatusCode::UNAUTHORIZED {
             let why = format!(
-                "GitHub refused the token of the connection \"{}\". It may have ended: put a new one there.",
-                self.at.connection
+                "GitHub refused the token of {}. It may have ended: put a new one there.",
+                self.at.kept_in
             );
             return Err(refuse(
                 "git_not_connected",
@@ -180,8 +180,8 @@ impl GitHub {
         let repository = &self.at.repository;
         let hint = match said.status {
             StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => format!(
-                " Check that the token of \"{}\" may write {repository}.",
-                self.at.connection
+                " Check that the token of {} may write {repository}.",
+                self.at.kept_in
             ),
             _ => String::new(),
         };

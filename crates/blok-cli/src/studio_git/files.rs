@@ -1,15 +1,18 @@
 //! The repository's files as Studio's routes ask for them. They call from a thread that may wait.
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
 
 use blok_domain::{BlokError, ErrorCategory};
 use blok_server::studio_api::files::{Action, Change, ProjectFiles, Written};
+use blok_server::studio_api::shelf::{Draft, Facts, Offers, Shelf};
 use serde_json::Value;
 
 use super::{Act, Git, refuse};
 use crate::commands::studio_files::instance_of;
+use crate::commands::studio_shelf::draft_in;
 
 pub(crate) struct GitFiles {
     git: Arc<Git>,
@@ -78,7 +81,7 @@ impl ProjectFiles for GitFiles {
     }
 
     fn open(&self, file: &str) -> Result<Value, BlokError> {
-        wait(self.git.read(|files| files.open(file)))
+        wait(self.git.read(|copy| copy.files.open(file)))
     }
 
     fn save(&self, file: &str, written: &Written) -> Result<Value, BlokError> {
@@ -92,7 +95,7 @@ impl ProjectFiles for GitFiles {
     }
 
     fn case(&self, file: &str, name: &str) -> Result<Value, BlokError> {
-        wait(self.git.read(|files| files.case(file, name)))
+        wait(self.git.read(|copy| copy.files.case(file, name)))
     }
 
     fn add_case(&self, file: &str, case: &Value) -> Result<Value, BlokError> {
@@ -101,7 +104,7 @@ impl ProjectFiles for GitFiles {
     }
 
     fn drafts(&self) -> Result<Vec<Value>, BlokError> {
-        wait(self.git.read(ProjectFiles::drafts))
+        wait(self.git.read(|copy| copy.files.drafts()))
     }
 
     fn keep_draft(&self, file: &str, written: &Written) -> Result<Value, BlokError> {
@@ -136,12 +139,35 @@ impl ProjectFiles for GitFiles {
     }
 
     fn layout(&self, file: &str) -> Result<Value, BlokError> {
-        wait(self.git.read(|files| files.layout(file)))
+        wait(self.git.read(|copy| copy.files.layout(file)))
     }
 
     /// Goes in the next commit: a block that is dragged is not one of its own.
     fn set_layout(&self, file: &str, layout: &Value) -> Result<Value, BlokError> {
         let work = |files: &_| ProjectFiles::set_layout(files, file, layout);
         wait(self.git.act(self.aside(), work))
+    }
+}
+
+/// What a Studio with no project's folder knows of the project: how it reads a workflow, by the
+/// `blok.json` of its repository.
+pub(crate) struct GitShelf(pub(crate) Arc<Git>);
+
+impl Shelf for GitShelf {
+    fn connected(&self) -> Option<BTreeSet<String>> {
+        None
+    }
+
+    fn offers(&self) -> Offers {
+        Offers::default()
+    }
+
+    fn facts(&self, _id: &str) -> Facts {
+        Facts::default()
+    }
+
+    fn draft(&self, file: &str, text: &str, nodes: &[String]) -> Result<Draft, BlokError> {
+        let read = |copy: &super::copy::Copy| draft_in(copy.path(), file, text, nodes);
+        wait(self.0.read(read))
     }
 }

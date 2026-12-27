@@ -1,5 +1,6 @@
 //! A GitHub for the tests: its REST routes that Studio uses, over a real bare repository, so the
 //! commits, the joins and the refusals are Git's own.
+#![allow(dead_code)]
 
 use std::collections::VecDeque;
 use std::io::Write;
