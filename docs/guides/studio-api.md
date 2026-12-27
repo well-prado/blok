@@ -224,6 +224,8 @@ workflows that call it are checked on the nodes, queries and templates of the ap
 | `node` | The node, when it is in a contract or a handler. |
 | `message`, `suggestion` | What is wrong, and what to do. |
 
+- **Queries that are not saved yet** go beside the workflow, by name: `"queries": { "orders/one": "SELECT .." }` for `queries/orders/one.sql`. The
+  other workflows that run a query you changed are checked too.
 - **A draft that is fine may still have a problem in the database.** The columns a query returns are only known to `blokctl check`, which applies the
   migrations on a scratch database.
 - **`at` counts the entries of the file.** The graph also counts the step an `access` rule puts first, its `fromAccessRule` block.
@@ -248,7 +250,20 @@ Only `blokctl dev` writes, and only for who has its key: each start makes a new 
 - **A move edits whoever calls the workflow**, and `blok.json`. `byHand` lists the lines of code that name it, for you to change. Runs that already
   started keep the workflow they started with, under its old name.
 - **A delete is refused with `in_use`** while others call it, unless you send `"force": true`. The files go to `.blok/studio/trash/`.
+- **The queries of a workflow are saved with it**, all or nothing: `"queries": { "orders/one": { "text": "SELECT ..", "base": null } }`, where `base`
+  is the `hash` you opened (`GET /source/queries/orders/one.sql`) and `null` makes a new file. `409 query_changed`: the file is not what you opened.
+  `422 bad_query_name`: the name leaves `queries/`. A draft takes them the same way.
 - Only JSON workflows are written. Check a draft with `POST /check` before you save it: `dev` keeps the last app that loaded.
+
+## Writing a query
+
+| Route | What it does |
+|---|---|
+| `GET /queries` | The files under `queries/`: `name`, `file`, `params`, the tables each `reads` and `writes`, and `usedBy`, the workflows that run it. |
+| `POST /queries/check` | `{ "text": "SELECT .." }`: its `params`, and the `problem` the database finds, or `null`. It runs nothing. |
+
+A `problem` has a `kind` (`table`, `column`, `syntax`, `dollar` for a `$1` in place of `:name`, or `other`), the `line`, the `name` that does not
+exist, the `table` when it can only be one, a `suggestion` when a name is close, and the database's own `message`.
 
 ## Bringing something new into the project
 
@@ -368,6 +383,7 @@ file stays as it is and the app keeps running its own version. The nodes, connec
 | `from` | `{ "run", "step" }`: start at a step, with what that run returned before it. No earlier step is called again. |
 | `pins` | `{ "<path>": <output> }`: outputs that stand for steps. For an event wait, the payload of its signal. |
 | `confirm` | The steps that may act outside the app. |
+| `queries` | Queries that are not saved yet, as `POST /check` takes them. |
 
 Steps go by their `path`, as in a run. The answer is that of `GET /runs/<id>`, on the draft (`workflowFrom: "draft"`), with:
 
