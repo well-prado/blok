@@ -382,6 +382,19 @@ impl Workflow {
         self.nodes.iter().any(read)
     }
 
+    /// Every part under a node, the parts of its parts included.
+    pub(super) fn under(&self, node: usize) -> BTreeSet<usize> {
+        let mut all = BTreeSet::new();
+        let mut open = vec![node];
+        while let Some(at) = open.pop() {
+            let of = self.parts.iter().filter(|p| p.of == at).map(|p| p.node);
+            let new: Vec<usize> = of.filter(|p| !all.contains(p)).collect();
+            all.extend(&new);
+            open.extend(new);
+        }
+        all
+    }
+
     /// The parts of a node by their role.
     pub(super) fn parts_of(&self, node: usize) -> BTreeMap<&str, Vec<usize>> {
         let mut out: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
