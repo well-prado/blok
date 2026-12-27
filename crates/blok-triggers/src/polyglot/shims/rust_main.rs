@@ -208,11 +208,77 @@ pub mod blok {
         json!([{ "sql": query, "params": params }])
     }
 
+    /// The host's key-value store (ADR 0050), for a node whose contract declares `effects: ["kv"]`
+    /// (`["kv.read"]`: `get` only): `kv().set("seen", json!({ "n": 1 }))?`. A time to live is in
+    /// milliseconds. On the handler's own thread, as `sql`.
+    pub fn kv() -> Kv {
+        Kv
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    pub struct Kv;
+
+    impl Kv {
+        /// The value of `key`, `Value::Null` when it is absent or expired.
+        pub fn get(self, key: &str) -> Result<Value, NodeError> {
+            self.op(json!({ "op": "get", "key": key }))
+        }
+
+        /// `get` past the process's cache, straight from the table.
+        pub fn get_fresh(self, key: &str) -> Result<Value, NodeError> {
+            self.op(json!({ "op": "get", "key": key, "fresh": true }))
+        }
+
+        /// Stores `value`, with no expiry.
+        pub fn set(self, key: &str, value: impl Into<Value>) -> Result<(), NodeError> {
+            self.op(json!({ "op": "set", "key": key, "value": value.into() })).map(drop)
+        }
+
+        /// Stores `value` for `ttl_ms` milliseconds.
+        pub fn set_for(self, key: &str, value: impl Into<Value>, ttl_ms: u64) -> Result<(), NodeError> {
+            self.op(json!({ "op": "set", "key": key, "value": value.into(), "ttlMs": ttl_ms })).map(drop)
+        }
+
+        /// Removes `key`, present or not.
+        pub fn delete(self, key: &str) -> Result<(), NodeError> {
+            self.op(json!({ "op": "del", "key": key })).map(drop)
+        }
+
+        /// Adds `by` to the whole number at `key` (0 when absent) and returns the new one.
+        pub fn incr(self, key: &str, by: i64) -> Result<i64, NodeError> {
+            self.number(json!({ "op": "incr", "key": key, "by": by }))
+        }
+
+        /// `incr` on a counter that expires `ttl_ms` milliseconds after it started.
+        pub fn incr_for(self, key: &str, by: i64, ttl_ms: u64) -> Result<i64, NodeError> {
+            self.number(json!({ "op": "incr", "key": key, "by": by, "ttlMs": ttl_ms }))
+        }
+
+        /// Sends `payload` to the realtime subscribers of `channel`; returns how many this replica has.
+        pub fn publish(self, channel: &str, payload: impl Into<Value>) -> Result<i64, NodeError> {
+            self.number(json!({ "op": "publish", "channel": channel, "payload": payload.into() }))
+        }
+
+        fn number(self, call: Value) -> Result<i64, NodeError> {
+            Ok(self.op(call)?.as_i64().unwrap_or_default())
+        }
+
+        fn op(self, mut call: Value) -> Result<Value, NodeError> {
+            call["call"] = json!("kv");
+            let mut reply: Value = serde_json::from_str(&ask(call, "kv_unavailable")?)?;
+            if reply["ok"] != Value::Bool(true) {
+                let code = reply["code"].as_str().unwrap_or("kv_unavailable");
+                return Err(NodeError::new(code, reply["message"].as_str().unwrap_or_default()));
+            }
+            Ok(reply["value"].take())
+        }
+    }
+
     /// Whether the run was asked to stop, or nobody waits for the answer (BLOK-463): a handler that
     /// works long asks between two parts of its work, and may end early. On the handler's own
     /// thread, as `sql`.
     pub fn stopped() -> bool {
-        let Ok(line) = ask(json!({ "call": "stopped" })) else {
+        let Ok(line) = ask(json!({ "call": "stopped" }), "sql_error") else {
             return true;
         };
         let reply: Value = serde_json::from_str(&line).unwrap_or_default();
@@ -220,13 +286,14 @@ pub mod blok {
     }
 
     fn call(statements: Value) -> Result<String, NodeError> {
-        ask(json!({ "call": "sql", "statements": statements }))
+        ask(json!({ "call": "sql", "statements": statements }), "sql_error")
     }
 
     /// Writes a call frame with this request's id and waits for the reply: this thread reads it
     /// itself when no other thread is reading, so a request alone never changes threads.
-    fn ask(mut call: Value) -> Result<String, NodeError> {
-        let fail = |message: String| NodeError::new("sql_error", message);
+    /// `failed` is the code of an answer that never came.
+    fn ask(mut call: Value, failed: &str) -> Result<String, NodeError> {
+        let fail = |message: String| NodeError::new(failed, message);
         let Some(id) = crate::REQUEST.with(std::cell::Cell::get) else {
             return Err(fail("a call to the host runs on its handler's own thread".to_owned()));
         };

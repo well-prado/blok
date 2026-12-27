@@ -239,6 +239,33 @@ and a raw text, `r'..'`, in Dart.
 `input`, `ctx` or a row is a `float64`, and an `int64` only past 2^53:
 `cents, ok := blok.Int(input["cents"])` reads both.
 
+## The key-value store, in each language
+
+A node that declares `"effects": ["kv"]` (`["kv.read"]` when it only reads) keeps
+values, counters and flags between requests, on every replica. Here it counts a
+visit in a window of one minute, and reads a value:
+
+| Language | Count, for one minute | Read |
+|---|---|---|
+| Node.js, Bun | `await ctx.kv.incr("hits", 1, { ttlMs: 60000 })` | `await ctx.kv.get("plan")` |
+| Python | `ctx["kv"].incr("hits", 1, ttl_ms=60000)` | `ctx["kv"].get("plan")` |
+| Ruby | `ctx["kv"].incr("hits", 1, ttl_ms: 60_000)` | `ctx["kv"].get("plan")` |
+| PHP | `$ctx['kv']->incr('hits', 1, ttlMs: 60000)` | `$ctx['kv']->get('plan')` |
+| Elixir | `Blok.Kv.incr(ctx, "hits", 1, ttl_ms: 60_000)` | `Blok.Kv.get(ctx, "plan")` |
+| Go | `n, err := blok.Kv(ctx).Incr("hits", 1, 60_000)` | `plan, err := blok.Kv(ctx).Get("plan")` |
+| Rust | `kv().incr_for("hits", 1, 60_000)?` | `kv().get("plan")?` |
+| Swift | `try Kv(ctx).incr("hits", 1, ttlMs: 60_000)` | `try Kv(ctx).get("plan")` |
+| Java, Kotlin | `Blok.kv(ctx).incr("hits", 1, 60_000)` | `Blok.kv(ctx).get("plan")` |
+| C# | `Blok.Kv.Incr("hits", 1, ttlMs: 60_000)` | `Blok.Kv.Get("plan")` |
+| Dart | `await Kv(ctx).incr('hits', ttlMs: 60000)` | `await Kv(ctx).get('plan')` |
+
+Each has `set` (key, value and the same optional time to live), `delete` (`del` in
+JavaScript) and `publish` (channel, payload) too. A key that is absent or expired
+reads as the language's null. A value is any JSON up to 64 KiB, and a refused call
+is a business error with the code `kv_invalid`, `kv_not_a_number`,
+`kv_unavailable` or `capability_denied` (the contract has no `kv` effect;
+`blokctl check` says so first).
+
 ## More than one file in a node
 
 Put the other files beside the handler, in the node's folder. They belong to that

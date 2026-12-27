@@ -250,6 +250,67 @@ func (m Meter) Gauge(name string, value float64, labels ...Fields) { m.give("gau
 // Time puts a time, in milliseconds, in a histogram.
 func (m Meter) Time(name string, value float64, labels ...Fields) { m.give("time", name, value, labels) }
 
+// Store is the host's key-value store as this request sees it (ADR 0050).
+type Store struct{ ctx map[string]any }
+
+// Kv is the host's key-value store, for a node whose contract declares effects ["kv"] (["kv.read"]:
+// Get only): blok.Kv(ctx).Set("seen", map[string]any{"n": 1}, 60_000). A time to live is in milliseconds.
+func Kv(ctx map[string]any) Store { return Store{ctx} }
+
+func (s Store) call(op string, fields map[string]any, ttlMs []int64) (any, error) {
+	call, ok := s.ctx["kv"].(func(map[string]any) (any, error))
+	if !ok {
+		return nil, NewError("kv_unavailable", "ctx has no kv: pass the ctx the handler received")
+	}
+	fields["op"] = op
+	if len(ttlMs) > 0 {
+		if ttlMs[0] < 1 {
+			return nil, NewError("kv_invalid", "a time to live is at least 1 ms; leave it out for no expiry")
+		}
+		fields["ttlMs"] = ttlMs[0]
+	}
+	return call(fields)
+}
+
+func (s Store) number(op string, fields map[string]any, ttlMs []int64) (int64, error) {
+	v, err := s.call(op, fields, ttlMs)
+	n, _ := Int(v)
+	return n, err
+}
+
+// Get is the value of key, nil when it is absent or expired.
+func (s Store) Get(key string) (any, error) {
+	return s.call("get", map[string]any{"key": key}, nil)
+}
+
+// GetFresh is Get past the process's cache, straight from the table.
+func (s Store) GetFresh(key string) (any, error) {
+	return s.call("get", map[string]any{"key": key, "fresh": true}, nil)
+}
+
+// Set stores value, any JSON; with ttlMs it expires that many milliseconds from now.
+func (s Store) Set(key string, value any, ttlMs ...int64) error {
+	_, err := s.call("set", map[string]any{"key": key, "value": value}, ttlMs)
+	return err
+}
+
+// Delete removes key, present or not.
+func (s Store) Delete(key string) error {
+	_, err := s.call("del", map[string]any{"key": key}, nil)
+	return err
+}
+
+// Incr adds by to the whole number at key, 0 when absent, and returns the new one; ttlMs starts
+// with the counter.
+func (s Store) Incr(key string, by int64, ttlMs ...int64) (int64, error) {
+	return s.number("incr", map[string]any{"key": key, "by": by}, ttlMs)
+}
+
+// Publish sends payload to the realtime subscribers of channel and returns how many this replica has.
+func (s Store) Publish(channel string, payload any) (int64, error) {
+	return s.number("publish", map[string]any{"channel": channel, "payload": payload}, nil)
+}
+
 // Result is one statement's answer.
 type Result struct {
 	Rows         []map[string]any

@@ -132,19 +132,16 @@ internal static class BlokWorker
     }
 
     /// Sends this thread's request's call, its id first, and waits for the host's reply to it.
-    internal static string? Call(string kind, JsonNode statements)
+    internal static string? Call(JsonObject body)
     {
         var scope = Request.Value ?? new Scope(null);
         lock (scope.Gate)
         {
-            var call = new JsonObject();
-            if (scope.Id != null) call["id"] = scope.Id;
-            call["call"] = kind;
-            call["statements"] = statements;
+            if (scope.Id != null) body.Insert(0, "id", scope.Id);
             var reply = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
             Waiting[scope.Id ?? 0] = reply;
             if (closed) reply.TrySetResult(null);
-            WriteLine(call.ToJsonString());
+            WriteLine(body.ToJsonString());
             return reply.Task.GetAwaiter().GetResult();
         }
     }
@@ -346,6 +343,57 @@ public static class Blok
         });
     }
 
+    /// The host's key-value store (ADR 0050), for a node whose contract declares `effects: ["kv"]`
+    /// (`["kv.read"]`: `Get` only): `Blok.Kv.Set("seen", new { n = 1 }, ttlMs: 60_000)`. A refused call
+    /// throws a `BlokError` with the host's code.
+    public static class Kv
+    {
+        /// The value of `key`, null when it is absent or expired. `fresh` reads the table, never the cache.
+        public static JsonNode? Get(string key, bool fresh = false) =>
+            Op("get", new JsonObject { ["key"] = key, ["fresh"] = fresh });
+
+        /// Stores `value`, any JSON; with `ttlMs` it expires that many milliseconds from now.
+        public static void Set(string key, object? value, long? ttlMs = null) =>
+            Op("set", new JsonObject { ["key"] = key, ["value"] = ValueOf(value) }, ttlMs);
+
+        /// Removes `key`, present or not.
+        public static void Delete(string key) => Op("del", new JsonObject { ["key"] = key });
+
+        /// Adds `by` to the whole number at `key` (0 when absent) and returns the new one; `ttlMs` starts
+        /// with the counter.
+        public static long Incr(string key, long by = 1, long? ttlMs = null) =>
+            Op("incr", new JsonObject { ["key"] = key, ["by"] = by }, ttlMs)?.GetValue<long>() ?? 0;
+
+        /// Sends `payload` to the realtime subscribers of `channel`; returns how many this replica has.
+        public static long Publish(string channel, object? payload = null) =>
+            Op("publish", new JsonObject { ["channel"] = channel, ["payload"] = ValueOf(payload) })?.GetValue<long>() ?? 0;
+
+        private static JsonNode? ValueOf(object? value)
+        {
+            try
+            {
+                return JsonSerializer.SerializeToNode(value);
+            }
+            catch (Exception e)
+            {
+                throw new BlokError("kv_invalid", "the value is not JSON-encodable: " + e.Message);
+            }
+        }
+
+        private static JsonNode? Op(string op, JsonObject call, long? ttlMs = null)
+        {
+            if (ttlMs < 1) throw new BlokError("kv_invalid", "a time to live is at least 1 ms; leave it out for no expiry");
+            call["call"] = "kv";
+            call["op"] = op;
+            if (ttlMs != null) call["ttlMs"] = ttlMs;
+            var line = BlokWorker.Call(call)
+                ?? throw new BlokError("kv_unavailable", "the Blok host closed the worker during Blok.Kv");
+            var reply = JsonNode.Parse(line) as JsonObject;
+            if (reply?["ok"]?.GetValue<bool>() == true) return reply["value"]?.DeepClone();
+            throw new BlokError(reply?["code"]?.GetValue<string>() ?? "kv_unavailable", reply?["message"]?.GetValue<string>() ?? "");
+        }
+    }
+
     private static JsonNode? FieldsOf(object? fields)
     {
         try
@@ -363,7 +411,7 @@ public static class Blok
 
     private static JsonArray Call(JsonArray statements)
     {
-        var line = BlokWorker.Call("sql", statements.DeepClone())
+        var line = BlokWorker.Call(new JsonObject { ["call"] = "sql", ["statements"] = statements.DeepClone() })
             ?? throw new BlokSqlException("sql_error", "the Blok host closed the worker during Blok.Sql");
         var reply = JsonNode.Parse(line) as JsonObject;
         if (reply?["ok"]?.GetValue<bool>() == true && reply["results"] is JsonArray results) return results;

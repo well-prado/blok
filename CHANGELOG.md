@@ -27,6 +27,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **`ctx.kv` in every language (BLOK-681).** Ruby, PHP, Elixir, Go, Rust, Swift, Java, Kotlin, C# and Dart handlers use the host's key-value store as
+  JavaScript and Python do: `get`, `set`, `delete`, `incr` and `publish`, in the forms of the languages guide. `blokctl check` asks for the `kv` effect in all of
+  them. A time to live or a step that is not a whole number is now refused with `kv_invalid`; it ended the worker before.
 - **The app's tables in Studio (BLOK-452).** The new Tables area lists the tables of the app with how many rows each has and the workflows that write
   and read it, then its rows: filters, order, a row open in place with its links to other tables, and on a phone. It only reads. The rows ask for a new
   permission, `seeTables`, that no existing key has: `blokctl studio keys add --name Ana --can see,seeTables`. Columns that hold a password or a token

@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
  * {@code Blok.sql(ctx, "SELECT name FROM users WHERE id = $1", id).rows()} runs one statement on the
@@ -150,6 +151,74 @@ public final class Blok {
     private static Consumer<Map<String, Object>> teller(Map<String, ?> ctx) {
         if (ctx != null && ctx.get("tell") instanceof Consumer<?> tell) return (Consumer<Map<String, Object>>) tell;
         return line -> {};
+    }
+
+    /**
+     * The host's key-value store (ADR 0050), for a node whose contract declares {@code effects: ["kv"]}
+     * ({@code ["kv.read"]}: {@code get} only): {@code Blok.kv(ctx).set("seen", Map.of("n", 1), 60_000)}. A
+     * refused call throws a {@link BlokError} with the host's code.
+     */
+    @SuppressWarnings("unchecked")
+    public static Kv kv(Map<String, ?> ctx) {
+        if (ctx != null && ctx.get("kv") instanceof Function<?, ?> call) {
+            return new Kv((Function<Map<String, Object>, Object>) call);
+        }
+        throw new BlokError("kv_unavailable", "ctx has no kv: pass the ctx the handler received");
+    }
+
+    /** A time to live is in milliseconds. */
+    public static final class Kv {
+        private final Function<Map<String, Object>, Object> call;
+
+        private Kv(Function<Map<String, Object>, Object> call) {
+            this.call = call;
+        }
+
+        /** The value of {@code key}, null when it is absent or expired. */
+        public Object get(String key) { return op("get", "key", key, "fresh", false); }
+
+        /** {@link #get} past the process's cache, straight from the table. */
+        public Object getFresh(String key) { return op("get", "key", key, "fresh", true); }
+
+        /** Stores {@code value}, any JSON, with no expiry. */
+        public void set(String key, Object value) { op("set", "key", key, "value", value); }
+
+        /** Stores {@code value} for {@code ttlMs} milliseconds. */
+        public void set(String key, Object value, long ttlMs) {
+            op("set", "key", key, "value", value, "ttlMs", checked(ttlMs));
+        }
+
+        /** Removes {@code key}, present or not. */
+        public void delete(String key) { op("del", "key", key); }
+
+        /** Adds 1 to the whole number at {@code key} (0 when absent) and returns the new one. */
+        public long incr(String key) { return incr(key, 1); }
+
+        public long incr(String key, long by) { return number(op("incr", "key", key, "by", by)); }
+
+        /** A counter that expires {@code ttlMs} milliseconds after it started. */
+        public long incr(String key, long by, long ttlMs) {
+            return number(op("incr", "key", key, "by", by, "ttlMs", checked(ttlMs)));
+        }
+
+        /** Sends {@code payload} to the realtime subscribers of {@code channel}; returns how many this replica has. */
+        public long publish(String channel, Object payload) {
+            return number(op("publish", "channel", channel, "payload", payload));
+        }
+
+        private static long checked(long ttlMs) {
+            if (ttlMs < 1) throw new BlokError("kv_invalid", "a time to live is at least 1 ms; leave it out for no expiry");
+            return ttlMs;
+        }
+
+        private static long number(Object value) { return value instanceof Number n ? n.longValue() : 0; }
+
+        private Object op(String op, Object... fields) {
+            Map<String, Object> frame = new LinkedHashMap<>();
+            frame.put("op", op);
+            for (int i = 0; i < fields.length; i += 2) frame.put(String.valueOf(fields[i]), fields[i + 1]);
+            return call.apply(frame);
+        }
     }
 
     /** Runs one statement ({@code $1, $2, ...} placeholders). */

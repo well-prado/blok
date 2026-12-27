@@ -155,16 +155,17 @@ pub(super) struct WorkerResponse {
     #[serde(default)]
     pub statements: Vec<SqlStatement>,
     /// A `kv` call's fields (ADR 0050): `op` and what it names. Plain fields, not a flattened
-    /// struct: `flatten` would buffer every response's whole output before reading it.
+    /// struct: `flatten` would buffer every response's whole output before reading it. Any JSON
+    /// where a handler chooses the value, so an odd one is refused instead of breaking the frame.
     pub op: Option<String>,
-    pub key: Option<String>,
+    pub key: Option<Value>,
     pub value: Option<Value>,
     #[serde(rename = "ttlMs")]
-    pub ttl_ms: Option<u64>,
-    pub by: Option<i64>,
+    pub ttl_ms: Option<Value>,
+    pub by: Option<Value>,
     #[serde(default)]
     pub fresh: bool,
-    pub channel: Option<String>,
+    pub channel: Option<Value>,
     pub payload: Option<Value>,
     /// A `deliver` call's messages and the cursor past them (ADR 0061).
     #[serde(default)]
@@ -190,29 +191,50 @@ pub(super) struct WorkerResponse {
 impl WorkerResponse {
     /// The `kv` call a frame asks for, or why none.
     fn kv_op(&self) -> Result<KvOp, String> {
-        let key = || self.key.clone().unwrap_or_default();
+        let key = || kv_name("key", self.key.as_ref());
+        let ttl_ms = || {
+            let whole = |ttl: &Value| {
+                ttl.as_u64()
+                    .ok_or_else(|| format!("a kv ttlMs is a whole number of ms from 1, not {ttl}"))
+            };
+            self.ttl_ms.as_ref().map(whole).transpose()
+        };
         Ok(match self.op.as_deref() {
             Some("get") => KvOp::Get {
-                key: key(),
+                key: key()?,
                 fresh: self.fresh,
             },
             Some("set") => KvOp::Set {
-                key: key(),
+                key: key()?,
                 value: self.value.clone().unwrap_or(Value::Null),
-                ttl_ms: self.ttl_ms,
+                ttl_ms: ttl_ms()?,
             },
-            Some("del") => KvOp::Del { key: key() },
+            Some("del") => KvOp::Del { key: key()? },
             Some("incr") => KvOp::Incr {
-                key: key(),
-                by: self.by.unwrap_or(1),
-                ttl_ms: self.ttl_ms,
+                key: key()?,
+                by: match &self.by {
+                    None => 1,
+                    Some(by) => by
+                        .as_i64()
+                        .ok_or_else(|| format!("kv incr adds a whole number, not {by}"))?,
+                },
+                ttl_ms: ttl_ms()?,
             },
             Some("publish") => KvOp::Publish {
-                channel: self.channel.clone().unwrap_or_default(),
+                channel: kv_name("channel", self.channel.as_ref())?,
                 payload: self.payload.clone().unwrap_or(Value::Null),
             },
             other => return Err(format!("ctx.kv has no \"{}\" call", other.unwrap_or(""))),
         })
+    }
+}
+
+/// A `kv` call's key or channel; an absent one is empty, which the store refuses.
+fn kv_name(what: &str, name: Option<&Value>) -> Result<String, String> {
+    match name {
+        None => Ok(String::new()),
+        Some(Value::String(name)) => Ok(name.clone()),
+        Some(other) => Err(format!("a kv {what} is a text, not {other}")),
     }
 }
 
