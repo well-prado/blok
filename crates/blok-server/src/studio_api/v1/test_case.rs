@@ -13,7 +13,7 @@ use blok_engine::placeholders;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::files::{Headers, Refused, files, may_act};
+use super::files::{Headers, Refused, files_as, may_act};
 use super::tests::{file_of, workflow};
 use super::{run, tries};
 use crate::studio_api::StudioState;
@@ -49,6 +49,11 @@ pub(super) async fn add(
     Json(ask): Json<Ask>,
 ) -> Result<Response, Refused> {
     may_act(&state, &headers)?;
+    let files = files_as(&state, &headers)?;
+    if ask.request.is_none() && !files.stays_here() {
+        let why = "What a customer sent this app may not go to its repository. Write the request of the case.";
+        return Err(refuse("real_data", ErrorCategory::Validation, why).into());
+    }
     let name = ask.name.trim().to_owned();
     if name.is_empty() {
         let why = "Give the case a name: what the request shows.";
@@ -93,7 +98,6 @@ pub(super) async fn add(
         (None, None) => json!({}),
     };
     let case = json!({ "name": name, "request": request, "expect": expect });
-    let files = files(&state)?;
     let written = tokio::task::spawn_blocking(move || {
         let answer = files.add_case(&file, &case)?;
         Ok::<_, BlokError>((answer, case))

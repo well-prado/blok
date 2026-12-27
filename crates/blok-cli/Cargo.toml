@@ -46,6 +46,8 @@ notify.workspace = true
 mimalloc.workspace = true
 reqwest.workspace = true
 ring.workspace = true
+tempfile = "3"
+zip.workspace = true
 base64.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -75,7 +77,7 @@ blok-cloud-core.workspace = true
 # The S3 tests (CLOUD-18): ETags, checksum trailers, folders of replicas.
 crc32fast.workspace = true
 md-5 = "0.11"
-tempfile = "3"
+
 # The edge tests (P1-7) talk TLS and HTTP to it as a client would.
 bytes.workspace = true
 http-body-util = "0.1.5"

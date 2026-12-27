@@ -1,6 +1,7 @@
 import { queryOptions, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { idPath, v1 } from "@/api/client";
+import { HERE } from "@/lib/here";
 import type { OpenFile } from "@/edit/api";
 
 export interface TestFile {
@@ -100,7 +101,7 @@ export function useTestRun(run: TestRun | undefined): { events: TestEvent[]; end
 		if (!id) return;
 		const events: TestEvent[] = [];
 		// A run that ended is told whole and closed: one way to read both.
-		const stream = new EventSource(`/__blok/api/v1/tests/runs/${id}/live`);
+		const stream = new EventSource(`${HERE}/__blok/api/v1/tests/runs/${id}/live`);
 		const hear = (event: Event) => {
 			events.push(JSON.parse((event as MessageEvent<string>).data));
 			setSeen({ id, events: [...events] });

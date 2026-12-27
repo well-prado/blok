@@ -5,7 +5,7 @@ use super::export::Node;
 use super::js::{Js, key, literal, wrap};
 use super::made::{Arg, Code, ITEMS, Made, Shape};
 
-type Translated = Result<Made, String>;
+pub(super) type Translated = Result<Made, String>;
 
 /// Translates a node this file knows; `None` for the others.
 pub(super) fn translate(node: &Node) -> Option<Translated> {
@@ -31,7 +31,7 @@ pub(super) fn translate(node: &Node) -> Option<Translated> {
         "respondToWebhook" => respond(node),
         "crypto" => crypto(node),
         "html" if matches!(node.word("operation"), "" | "generateHtmlTemplate") => Ok(html(node)),
-        "convertToFile" => to_file(node),
+        "convertToFile" if node.word("operation") != "xlsx" => to_file(node),
         "extractFromFile" => from_file(node)?,
         _ => return None,
     };
@@ -55,11 +55,11 @@ fn step(code: Code, outputs: &[&str]) -> Made {
     }
 }
 
-fn one(make: &'static str, args: Vec<Arg>, js: Js) -> Made {
+pub(super) fn one(make: &'static str, args: Vec<Arg>, js: Js) -> Made {
     step(Code::new(make, args, js), &["items"])
 }
 
-fn object(fields: &[(&str, String)]) -> String {
+pub(super) fn object(fields: &[(&str, String)]) -> String {
     let parts: Vec<String> = fields
         .iter()
         .map(|(k, v)| format!("{}: {v}", key(k)))
@@ -881,15 +881,12 @@ fn crypto(node: &Node) -> Translated {
     ))
 }
 
-fn to_file(node: &Node) -> Translated {
+pub(super) fn to_file(node: &Node) -> Translated {
     let kind = match node.word("operation") {
-        "" | "csv" => "csv",
+        "" | "csv" | "toFile" => "csv",
         "toJson" => "json",
         "toText" => "text",
         "toBinary" => "binary",
-        "xlsx" => {
-            return Err("a spreadsheet: the built-in xlsx/write@1 makes it from rows".to_owned());
-        }
         other => return Err(format!("a file of the kind \"{other}\"")),
     };
     let mut js = Js::default();
@@ -906,6 +903,9 @@ fn to_file(node: &Node) -> Translated {
         name => name,
     };
     how.push(("as", literal(name)));
+    if node.kind == "spreadsheetFile" {
+        how.push(("name", literal("spreadsheet")));
+    }
     let mut given = vec![("name", js.value(node.param("options.fileName")))];
     if kind == "binary" {
         given.push(("type", js.value(node.param("options.mimeType"))));
@@ -917,7 +917,7 @@ fn to_file(node: &Node) -> Translated {
 /// The kinds of file a handler reads by itself; the others are ready Nodes.
 fn from_file(node: &Node) -> Option<Translated> {
     let read = match node.word("operation") {
-        "text" => "fileText($binary, NAME)",
+        "text" | "xml" => "fileText($binary, NAME)",
         "fromJson" => "json(fileText($binary, NAME), \"The file\")",
         "binaryToPropery" | "binaryToProperty" => "file($binary, NAME).data",
         _ => return None,
@@ -930,5 +930,14 @@ fn from_file(node: &Node) -> Option<Translated> {
     let mut js = Js::default();
     js.ours(&source, ITEMS);
     let body = format!("{{ json: {{ {}: {source} }} }}", key(&or("destinationKey")));
-    Some(Ok(extend(body, js)))
+    let mut made = extend(body, js);
+    // The file's content alone, unless the node keeps what arrived.
+    let keeps = match node.word("options.keepSource") {
+        "" => "none",
+        keeps => keeps,
+    };
+    for code in made.codes_mut() {
+        code.option("keeps", literal(keeps));
+    }
+    Some(Ok(made))
 }

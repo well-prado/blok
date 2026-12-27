@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use blok_domain::{Workflow, check_workflows};
+use blok_domain::{NodeContract, Workflow, check_workflows};
 use serde_json::{Value, json};
 
 fn check(triggers: &[Value]) -> String {
@@ -24,11 +24,15 @@ fn check(triggers: &[Value]) -> String {
             )
         })
         .collect();
+    check_workflows(&set, &noop()).0.join(" | ")
+}
+
+fn noop() -> BTreeMap<String, NodeContract> {
     let noop = json!({ "id": "test/noop@1", "input": { "type": "object" }, "output": { "type": "object" } });
-    let noop = serde_json::from_value(noop).unwrap();
-    check_workflows(&set, &BTreeMap::from([("test/noop@1".to_owned(), noop)]))
-        .0
-        .join(" | ")
+    BTreeMap::from([(
+        "test/noop@1".to_owned(),
+        serde_json::from_value(noop).unwrap(),
+    )])
 }
 
 fn paths(paths: &[&str]) -> String {
@@ -85,6 +89,27 @@ fn a_wildcard_and_a_parameter_cannot_share_a_place() {
     );
     assert!(paths(&["/x/*name", "/x/*other"]).contains("A route belongs to one workflow"));
     assert!(paths(&["/x", "/x/"]).contains("A route belongs to one workflow"));
+}
+
+/// Each MCP server lists its own tools, so two of them may use one name (BLOK-597).
+#[test]
+fn a_tool_s_name_is_taken_in_its_own_server_only() {
+    let said = |servers: [Value; 2]| {
+        let of = |(n, server): (usize, &Value)| {
+            let tool = json!({ "tool": "search", "description": "Finds.", "server": server });
+            let wf = json!({ "name": "w", "trigger": { "mcp": tool },
+                "steps": [{ "name": "noop", "node": "test/noop@1" }] });
+            let id = format!("workflows/w{n}@1");
+            (id, serde_json::from_value(wf).unwrap())
+        };
+        let set: Vec<(String, Workflow)> = servers.iter().enumerate().map(of).collect();
+        check_workflows(&set, &noop()).0.join(" | ")
+    };
+    assert_eq!(said([json!("shop"), json!("admin")]), "");
+    assert_eq!(said([json!(null), json!("admin")]), "");
+    let twice = "belongs to one workflow of a server";
+    assert!(said([json!("shop"), json!("shop")]).contains(twice));
+    assert!(said([json!(null), json!(null)]).contains(twice));
 }
 
 #[test]

@@ -68,7 +68,7 @@ export function SettingsPage({ search }: { search: SettingsSearch }) {
 					<span className="m" title={valueOf(setting)}>
 						{valueOf(setting)}
 					</span>
-					{setting.editable && can.edit && (
+					{setting.editable && can.build && (
 						<Button compact variant="secondary" label={`Mudar ${text.toLowerCase()}`} onClick={() => setChanging({ setting, text })}>
 							Mudar
 						</Button>
@@ -87,7 +87,7 @@ export function SettingsPage({ search }: { search: SettingsSearch }) {
 			) : (
 				<>
 					<Panel title="App">
-						<App all={all} upgrade={can.edit ? () => upgrade(true) : undefined} />
+						<App all={all} upgrade={can.build ? () => upgrade(true) : undefined} />
 					</Panel>
 					<Panel title="Execuções">
 						{RUNS.map(row)}
@@ -99,7 +99,7 @@ export function SettingsPage({ search }: { search: SettingsSearch }) {
 				</>
 			)}
 			<Studio />
-			{can.edit && !!all && (
+			{can.build && !!all && (
 				<Panel>
 					<KeyValue label="Apagar todas as execuções">
 						<Button compact variant="danger" icon="trash" onClick={() => setDeleting(true)}>
@@ -110,7 +110,7 @@ export function SettingsPage({ search }: { search: SettingsSearch }) {
 			)}
 			{changing && <Change {...changing} onClose={() => setChanging(null)} onDone={(applied) => changed(applied, changing.setting)} />}
 			{deleting && <DeleteAll onClose={() => setDeleting(false)} />}
-			{search.upgrade && all && can.edit && <UpgradeDialog from={all.blok.project ?? all.blok.running} onClose={() => upgrade(false)} />}
+			{search.upgrade && all && can.build && <UpgradeDialog from={all.blok.project ?? all.blok.running} onClose={() => upgrade(false)} />}
 		</Places>
 	);
 }

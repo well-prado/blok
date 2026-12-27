@@ -13,8 +13,9 @@ use crate::studio_api::WorkflowSource;
 
 /// Read at each request, so a test run or a connection added a moment ago shows.
 pub trait Shelf: Send + Sync {
-    /// The names and providers of the connections that are set, never a value of theirs.
-    fn connected(&self) -> BTreeSet<String>;
+    /// The names and providers of the connections that are set, never a value of theirs; `None`
+    /// where only the app knows.
+    fn connected(&self) -> Option<BTreeSet<String>>;
 
     /// The nodes the project could add.
     fn offers(&self) -> Offers;
