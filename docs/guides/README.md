@@ -37,6 +37,7 @@ the others can be read in any order.
 | [Stopping a run](stopping-runs.md) | `run/cancel@1`, `blokctl cancel` and the API: a run stops, undoes its steps and ends `cancelled`. |
 | [Time limits](time-limits.md) | `timeout` on a workflow: how long a whole run may take, with or without its waits, and what happens then. |
 | [Asking a person](approvals.md) | `@blok/approvals`: a step that waits for somebody to approve, write or fill a form, with a time limit. |
+| [An AI agent](agents.md) | `@blok/agent`: an agent that remembers, uses your workflows as tools, asks a person first and stops at its limits. |
 | [Running a run again](running-again.md) | `rerun`: the same input on the fixed workflow, one run or all that failed with an error. |
 | [Finding a run](finding-runs.md) | `"tags"` on a workflow, and runs found by order, state, time or person; compare, export, delete. |
 | [Socket.IO clients](socketio.md) | `realtime.socketio`: a node lets a Socket.IO client in, others answer its events, channels reach it as events. |

@@ -513,6 +513,11 @@ pub struct Step {
     pub each: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub concurrency: Option<usize>,
+    /// On an `each`, stops before the next item once this holds: a loop (BLOK-419). It reads
+    /// `${item}` and, under the step's own name, what the item just answered; an item starts only
+    /// when the one before it ended, a wait inside it included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
     /// How many times a durable run, a queue's job or a stream's record retries this step's
     /// retryable error (BLOK-377), instead of its node's contract `retries` (else 4) or the
     /// trigger's `maxAttempts`. `0` fails the run
@@ -643,6 +648,10 @@ pub struct Workflow {
     pub version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trigger: Option<Trigger>,
+    /// What a workflow no trigger starts takes as its `request.body`: a step, `run/start@1` or an
+    /// agent that uses it as a tool gives it (BLOK-419).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<Box<JsonSchema>>,
     /// What its runs are about, by name (`{ "order": "${request.body.orderId}" }`): a run is found
     /// by them (BLOK-423).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -694,6 +703,26 @@ pub fn tool_name(id: &str, workflow: &Workflow) -> String {
     let after_slash = id.split_once('/').map_or(id, |(_, rest)| rest);
     let base = after_slash.split('@').next().unwrap_or(after_slash);
     base.replace('-', "_")
+}
+
+/// The JSON Schema of what a workflow takes as its `request.body`: the one its `mcp` or `http`
+/// trigger declares, its own `input`, else the fields its steps read (`shape`).
+pub fn tool_input(workflow: &Workflow, shape: Option<&crate::WorkflowShape>) -> Value {
+    let trigger = workflow.trigger.as_ref();
+    let of_mcp = trigger.and_then(|t| t.mcp.as_ref()?.body.as_ref());
+    let of_http = || trigger.and_then(|t| t.http.as_ref()?.body.as_ref());
+    let own = || workflow.input.as_deref();
+    let read = || shape?.request.properties.as_ref()?.get("body");
+    let mut schema = of_mcp
+        .or_else(of_http)
+        .or_else(own)
+        .or_else(read)
+        .and_then(|body| serde_json::to_value(body).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    if schema["type"].is_null() {
+        schema["type"] = serde_json::json!("object");
+    }
+    schema
 }
 
 /// Parses human duration strings (`500ms`, `30s`, `5m`, `2h`, `1d`) into milliseconds.

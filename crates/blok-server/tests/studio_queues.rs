@@ -39,6 +39,7 @@ impl NodeHandler for Noop {
 
 fn consumer() -> Workflow {
     Workflow {
+        input: None,
         schema: None,
         name: "Send email".to_owned(),
         description: None,
@@ -68,6 +69,7 @@ fn consumer() -> Workflow {
             condition: None,
             each: None,
             concurrency: None,
+            until: None,
             retries: None,
             deadline: None,
             on_error: None,

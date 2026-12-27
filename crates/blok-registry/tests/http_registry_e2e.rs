@@ -87,6 +87,10 @@ fn all_official_modular_blocks_eject_and_pass_static_checker() {
     for contract in blok_engine::system_contracts() {
         contracts.entry(contract.id.clone()).or_insert(contract);
     }
+    // The agent's model is a node of the catalog.
+    let model = include_str!("../../blok-cli/tests/agent_model/chat.contract.json");
+    let model: NodeContract = serde_json::from_str(model).unwrap();
+    contracts.insert(model.id.clone(), model);
     let (problems, shapes) = check_workflows(&workflows, &contracts);
     assert_eq!(problems.len(), 0, "checker problems: {problems:?}");
     assert_eq!(shapes.len(), workflows.len());

@@ -81,6 +81,7 @@ fn add_contract() -> NodeContract {
 async fn main() {
     // 1. Native Rust 2-step workflow
     let wf = Workflow {
+        input: None,
         schema: None,
         name: "BenchTwoStep".to_owned(),
         description: None,
@@ -131,6 +132,7 @@ async fn main() {
                 condition: None,
                 each: None,
                 concurrency: None,
+                until: None,
                 retries: None,
                 deadline: None,
                 on_error: None,
@@ -148,6 +150,7 @@ async fn main() {
                 condition: None,
                 each: None,
                 concurrency: None,
+                until: None,
                 retries: None,
                 deadline: None,
                 on_error: None,
