@@ -1,6 +1,7 @@
 //! The panel that knows who may see what (BLOK-547): it trades a ticket, server to server, for what
 //! opens one project.
 
+use std::sync::{PoisonError, RwLock};
 use std::time::Duration;
 
 use axum::http::StatusCode;
@@ -46,7 +47,73 @@ pub struct Grant {
     pub database_url: String,
     /// The app's journal key, then the ones that only open older runs.
     pub journal_keys: Vec<String>,
+    /// The project's repository, where the panel has one linked: what is edited here goes there.
+    pub git: Option<GrantedGit>,
     pub ends_at_ms: u64,
+}
+
+/// Where the project's files are, and what writes them (BLOK-458, CLOUD-513).
+#[derive(Clone, Deserialize)]
+pub struct GrantedGit {
+    /// `owner/name`.
+    pub repository: String,
+    /// The branch that is deployed.
+    pub branch: String,
+    /// The project's folder in the repository.
+    #[serde(default)]
+    pub folder: Option<String>,
+    /// `pull_request` or `merge`, as blok.json's `"studio": { "git": { "publish" } }`.
+    #[serde(default)]
+    pub publish: Option<String>,
+    #[serde(default)]
+    pub api: Option<String>,
+    /// Of this repository alone, and short: each ticket brings a new one.
+    pub token: String,
+}
+
+impl std::fmt::Debug for GrantedGit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GrantedGit")
+            .field("repository", &self.repository)
+            .field("branch", &self.branch)
+            .finish_non_exhaustive()
+    }
+}
+
+impl GrantedGit {
+    /// What makes it another project to open; the token does not.
+    pub(super) fn parts(&self) -> [&str; 5] {
+        [
+            &self.repository,
+            &self.branch,
+            self.folder.as_deref().unwrap_or_default(),
+            self.publish.as_deref().unwrap_or_default(),
+            self.api.as_deref().unwrap_or_default(),
+        ]
+    }
+}
+
+/// The newest token of a repository, for as long as somebody has its project open.
+#[derive(Default)]
+pub struct GitToken(RwLock<String>);
+
+impl GitToken {
+    pub fn set(&self, token: &str) {
+        let mut kept = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        token.clone_into(&mut kept);
+    }
+
+    #[must_use]
+    pub fn get(&self) -> String {
+        let kept = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        kept.clone()
+    }
+}
+
+impl std::fmt::Debug for GitToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GitToken")
+    }
 }
 
 impl std::fmt::Debug for Grant {
@@ -79,6 +146,8 @@ struct Traded {
     database_url: String,
     #[serde(default)]
     journal_keys: Vec<String>,
+    #[serde(default)]
+    git: Option<GrantedGit>,
     ends_at: String,
 }
 
@@ -186,8 +255,9 @@ fn granted(body: &[u8], project: &str) -> Option<Grant> {
         .can
         .iter()
         .filter_map(|name| Permission::parse(name))
-        // A workflow changes through Git, whatever the panel says.
-        .filter(|one| *one != Permission::Edit)
+        // A workflow changes through Git: with no repository there is nothing to edit, whatever
+        // the panel says.
+        .filter(|one| *one != Permission::Edit || traded.git.is_some())
         .collect();
     can.sort_unstable();
     can.dedup();
@@ -200,6 +270,7 @@ fn granted(body: &[u8], project: &str) -> Option<Grant> {
         can,
         database_url: traded.database_url,
         journal_keys: traded.journal_keys,
+        git: traded.git,
         ends_at_ms: parse_rfc3339_ms(&traded.ends_at).ok()?,
     })
 }
@@ -259,7 +330,7 @@ mod tests {
     }
 
     #[test]
-    fn a_trade_is_of_this_project_and_never_gives_editing() {
+    fn a_trade_is_of_this_project_and_gives_editing_only_with_a_repository() {
         let grant = trade(|_| {}).unwrap();
         assert_eq!(grant.can, [Permission::See, Permission::Operate]);
         assert_eq!(grant.url, None);
@@ -267,10 +338,13 @@ mod tests {
         assert!(trade(|body| body["project"]["id"] = json!("p_2")).is_none());
         assert!(trade(|body| body["can"] = json!(["operate"])).is_none());
         assert!(trade(|body| body["ends_at"] = json!("soon")).is_none());
-        let shown = format!("{grant:?}");
-        assert!(
-            !shown.contains("the-address") && !shown.contains("a-key"),
-            "{shown}"
-        );
+        let git = json!({ "repository": "ana/shop", "branch": "main", "token": "a-token" });
+        let with = trade(|body| body["git"] = git.clone()).unwrap();
+        assert!(with.can.contains(&Permission::Edit));
+        for grant in [grant, with] {
+            let shown = format!("{grant:?}");
+            let secret = ["the-address", "a-key", "a-token"];
+            assert!(!secret.iter().any(|word| shown.contains(word)), "{shown}");
+        }
     }
 }

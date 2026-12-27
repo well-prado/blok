@@ -1953,6 +1953,13 @@ pub(crate) async fn serve_generation(
     let secret = parts.surface.jwt_secret.clone();
     let mut builder = parts.finish(builder);
     if let Some(connections) = &generation.connections {
+        if let (Some(git), Some(_)) = (&project.studio.git, &parts.surface.alone) {
+            let (secrets, kept) = (&connections.store, &parts.stores.metadata);
+            let git = crate::studio_git::Git::open(git, Arc::clone(secrets), Arc::clone(kept))?;
+            let git = Arc::new(git);
+            let files = crate::studio_git::GitFiles::new(Arc::clone(&git));
+            builder = builder.files(Arc::new(files)).publisher(git);
+        }
         builder = builder.connections(Arc::clone(connections) as _);
     }
     if let Some(auth) = &parts.surface.authenticator

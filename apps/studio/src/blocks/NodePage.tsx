@@ -28,14 +28,14 @@ export function NodePage({ id }: { id: string }) {
 		<Page label="Bloco">
 			<Header path={[home]} title={node ? nodeName(node) : id} keep right={
 					node?.add ? (
-						can.edit ? (
+						can.build ? (
 							<BringNode node={node} title={nodeName(node)} />
 						) : (
 							<Command line={node.add} />
 						)
 					) : (
 						node?.source.kind === "project" &&
-						can.edit &&
+						can.build &&
 						node.facts?.handler && (
 							<Button variant="secondary" icon="edit" onClick={() => go({ to: "/blocks/edit/$", params: { _splat: id } })}>
 								Editar

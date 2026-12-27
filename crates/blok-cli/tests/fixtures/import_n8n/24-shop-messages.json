@@ -1,0 +1,106 @@
+{
+  "id": "24-shop-messages",
+  "name": "Shop messages",
+  "nodes": [
+    {
+      "id": "whatsapp",
+      "name": "WhatsApp",
+      "type": "n8n-nodes-base.whatsAppTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "updates": [
+          "messages"
+        ],
+        "options": {
+          "messageStatusUpdates": []
+        }
+      },
+      "webhookId": "whatsapp",
+      "credentials": {
+        "whatsAppTriggerApi": {
+          "id": "wa",
+          "name": "WhatsApp"
+        }
+      }
+    },
+    {
+      "id": "shop-channel",
+      "name": "Shop channel",
+      "type": "n8n-nodes-base.slackTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {
+        "trigger": [
+          "message"
+        ],
+        "channelId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "C1",
+          "cachedResultName": "shop"
+        },
+        "options": {
+          "userIds": "={{ ['UBOT'] }}"
+        }
+      },
+      "webhookId": "shop-channel",
+      "credentials": {
+        "slackApi": {
+          "id": "sl",
+          "name": "Slack"
+        }
+      }
+    },
+    {
+      "id": "tell-the-desk",
+      "name": "Tell the desk",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        200,
+        100
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:18888/messages",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { from: $json.user ?? $json.messages[0].from, text: $json.text ?? $json.messages[0].text.body } }}",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "WhatsApp": {
+      "main": [
+        [
+          {
+            "node": "Tell the desk",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Shop channel": {
+      "main": [
+        [
+          {
+            "node": "Tell the desk",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {}
+}
