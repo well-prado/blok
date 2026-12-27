@@ -242,3 +242,24 @@ async fn a_slow_question_is_stopped_and_the_app_goes_on() {
         base.done().await;
     }
 }
+
+/// A second statement would tell what it read by the error it makes, or never end (BLOK-692).
+#[tokio::test]
+async fn a_query_that_is_checked_never_runs() {
+    for base in Base::each("checked").await {
+        let run = if base.postgres {
+            "SELECT 1; SELECT 'x'::text::int"
+        } else {
+            "SELECT 1; SELECT json('{')"
+        };
+        let said = base.store.refuses(run).await.unwrap();
+        let said = said.map(|refused| refused.message).unwrap_or_default();
+        assert!(
+            !said.contains("malformed") && !said.contains("invalid input"),
+            "{said}"
+        );
+        let fine = base.store.refuses("SELECT 1").await.unwrap();
+        assert!(fine.is_none());
+        base.done().await;
+    }
+}

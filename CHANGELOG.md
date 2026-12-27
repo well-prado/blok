@@ -113,6 +113,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **A sign-in through a provider ends in the browser that started it (BLOK-689).** Somebody could send you the end of their own sign-in and leave you in
   their account. `returnTo` also refuses control characters, which a browser drops while it reads an address.
 - **A Studio key with only `edit` could pause a workflow or clear what others read** through the metadata routes (BLOK-690).
+- The check of a query being written in Studio only prepares it. On SQLite a second statement in the text ran, on a connection that cannot write, and a key
+  with only `see` could learn hidden values from its error or keep a processor busy (BLOK-692). Postgres was not affected.
 
 ## [3.0.0-beta.44] — 2026-12-27
 
