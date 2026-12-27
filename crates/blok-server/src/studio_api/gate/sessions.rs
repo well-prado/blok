@@ -109,9 +109,32 @@ pub(super) struct Revoked {
 }
 
 impl Revoked {
-    fn takes(&self, session: &Session) -> bool {
-        let of = |ids: &Vec<String>| ids.contains(&session.project_id);
-        self.person == session.person && self.project_ids.as_ref().is_none_or(of)
+    fn takes(&self, person: &str, project: &str) -> bool {
+        let of = |ids: &Vec<String>| ids.iter().any(|id| id == project);
+        self.person == person && self.project_ids.as_ref().is_none_or(of)
+    }
+}
+
+/// The last ones the panel took out, in their order: two things may happen in one millisecond.
+#[derive(Default)]
+struct TakenOut {
+    count: u64,
+    /// Its place in the order, and when.
+    last: Vec<(u64, u64, Revoked)>,
+}
+
+impl TakenOut {
+    fn push(&mut self, who: Revoked, now_ms: u64) {
+        self.last
+            .retain(|(_, at, _)| now_ms.saturating_sub(*at) < REMEMBERED_MS);
+        self.count += 1;
+        self.last.push((self.count, now_ms, who));
+    }
+
+    /// Whether the panel took out `person` of `project` after the first `seen` ones.
+    fn since(&self, seen: u64, person: &str, project: &str) -> bool {
+        let mut later = self.last.iter().filter(|(place, ..)| *place > seen);
+        later.any(|(_, _, who)| who.takes(person, project))
     }
 }
 
@@ -133,8 +156,7 @@ pub(super) struct Sessions {
     /// By the hash of the session's id with its project's.
     open: Shared<Arc<Session>>,
     projects: Shared<Seat>,
-    /// The last ones, with when.
-    revoked: Mutex<Vec<(u64, Revoked)>>,
+    revoked: Mutex<TakenOut>,
     failures: Mutex<(u64, BTreeMap<String, u32>)>,
     pub(super) room: Arc<Room>,
 }
@@ -233,12 +255,17 @@ impl Sessions {
         Ok(project)
     }
 
-    /// Opens a session kept as `kept`, of a ticket whose trade began at `asked_ms`.
+    /// How many times the panel took somebody out until now.
+    pub(super) fn taken_out(&self) -> u64 {
+        hold(&self.revoked).count
+    }
+
+    /// Opens a session kept as `kept`, of a ticket whose trade began when `seen` were taken out.
     pub(super) fn add(
         self: &Arc<Self>,
         kept: String,
         mut session: Session,
-        (asked_ms, now_ms): (u64, u64),
+        (seen, now_ms): (u64, u64),
     ) -> Result<(), NotOpened> {
         session.ends_at_ms = session.ends_at_ms.min(now_ms + LONGEST_MS);
         let lasts = Duration::from_millis(session.ends_at_ms.saturating_sub(now_ms));
@@ -248,8 +275,7 @@ impl Sessions {
         {
             let mut open = hold(&self.open);
             // Read under the lock `revoke` takes the open ones with, so a session is seen by one of them.
-            let mut revoked = hold(&self.revoked).clone().into_iter();
-            if revoked.any(|(at, one)| at >= asked_ms && one.takes(&session)) {
+            if hold(&self.revoked).since(seen, &session.person, &session.project_id) {
                 return Err(NotOpened::Revoked);
             }
             crowded.extend(oldest_over(&mut open, OF_A_PERSON, |one| {
@@ -278,12 +304,12 @@ impl Sessions {
         let mut ended = Vec::new();
         {
             let mut open = hold(&self.open);
-            let theirs = open.iter().filter(|(_, one)| who.takes(one));
+            let theirs = open
+                .iter()
+                .filter(|(_, one)| who.takes(&one.person, &one.project_id));
             let theirs: Vec<String> = theirs.map(|(kept, _)| kept.clone()).collect();
             ended.extend(theirs.iter().filter_map(|kept| open.remove(kept)));
-            let mut revoked = hold(&self.revoked);
-            revoked.retain(|(at, _)| now_ms.saturating_sub(*at) < REMEMBERED_MS);
-            revoked.push((now_ms, who));
+            hold(&self.revoked).push(who, now_ms);
         }
         ended.len()
     }
@@ -405,6 +431,25 @@ fn is_empty(seat: &Seat) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_ticket_asked_for_after_the_panel_took_somebody_out_opens() {
+        let mut out = TakenOut::default();
+        let before = out.count;
+        let project_ids = Some(vec!["p_shop".to_owned()]);
+        let person = "usr_1".to_owned();
+        out.push(
+            Revoked {
+                person,
+                project_ids,
+            },
+            5,
+        );
+        assert!(out.since(before, "usr_1", "p_shop"));
+        assert!(!out.since(before, "usr_1", "p_bank"));
+        assert!(!out.since(before, "usr_2", "p_shop"));
+        assert!(!out.since(out.count, "usr_1", "p_shop"), "in the same ms");
+    }
 
     #[test]
     fn the_projects_used_longest_ago_make_room() {
