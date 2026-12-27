@@ -1,8 +1,8 @@
 //! `blokctl test --faults <workflow id> [--input '{..}']` (CLOUD-37): runs one of the project's
 //! workflows under every fault the fault kit (`blok_engine::testkit`) has — a crash before and
 //! after each step with effects, a step delivered twice, a lost lease, the run stopped, a step
-//! failing for good, an undo delivered twice — on the project's real nodes, a fresh test database and a memory
-//! journal, and fails when a run did not end once, ran a step with effects twice or failed an undo.
+//! failing for good, an undo delivered twice — on the project's real nodes, a fresh test database for each run
+//! and a memory journal, and fails when a run did not end once, ran a step with effects twice or failed an undo.
 //! The workflow's own test file lends its connections and setup, as it does to `blokctl test`; a
 //! clean run that fails fails the command, with no plan run.
 
@@ -11,12 +11,15 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use blok_domain::{BlokError, Principal};
-use blok_engine::RunJournal;
-use blok_engine::testkit::{FaultKit, FaultReport, run_with_faults};
+use blok_engine::testkit::{FaultKit, FaultReport, FaultStage, run_with_faults_on};
+use blok_engine::{Engine, RunJournal};
 use blok_store_memory::MemoryStore;
 use serde_json::{Value, json};
+use tokio::sync::Mutex;
 
+use crate::commands::engine_loader::SharedWorkers;
 use crate::commands::live_report::Live;
 use crate::commands::node_test::{BenchSite, NodeTestFile, TestBench, test_workers};
 use crate::commands::node_test_http::with_fake_http;
@@ -49,15 +52,6 @@ pub async fn cmd_test_faults(project_dir: &Path, run: FaultRun<'_>) -> Result<St
     } = run;
     let input = read_input(run.input)?;
     let project = BlokProjectConfig::load(project_dir)?;
-    let workers = test_workers();
-    let site = BenchSite {
-        dir: project_dir,
-        project: &project,
-        workers: &workers,
-        database,
-        live,
-        secrets: None,
-    };
     let journal: Arc<dyn RunJournal> = Arc::new(MemoryStore::new());
     let mut kit = FaultKit::new(Arc::clone(&journal), 1_000_000);
     if live.is_on() {
@@ -74,21 +68,67 @@ pub async fn cmd_test_faults(project_dir: &Path, run: FaultRun<'_>) -> Result<St
             claims: BTreeMap::new(),
         });
     }
-    let configure = |builder: blok_engine::EngineBuilder, _: &Arc<blok_store_sql::SqlStore>| {
-        builder
-            .journal(Arc::clone(&journal))
-            .clock(kit.clock())
-            .outer_layer(kit.outer())
-            .layer(kit.ledger())
-    };
     // Lives until the last fault ran.
     let (file, _fake_http) = with_fake_http(lent_by_test_file(project_dir, workflow)?).await?;
-    let bench = TestBench::start_with(&site, &file, true, &configure).await?;
-    let (engine, _) = bench.parts();
-    let report = run_with_faults(&kit, &engine, workflow, &input, "faults").await;
-    drop(engine);
-    bench.close().await;
+    let benches = Benches {
+        dir: project_dir,
+        project: &project,
+        database,
+        live,
+        file: &file,
+        journal,
+        kit: &kit,
+        held: Mutex::new((test_workers(), None)),
+    };
+    let report = run_with_faults_on(&kit, &benches, workflow, &input, "faults").await;
+    if let (_, Some(last)) = benches.held.into_inner() {
+        last.close().await;
+    }
     told(&report?, as_json)
+}
+
+/// A bench of its own for each run, so what one wrote (an id its input gives) is not in the way of
+/// the next. They share their workers.
+struct Benches<'a> {
+    dir: &'a Path,
+    project: &'a BlokProjectConfig,
+    database: Option<&'a str>,
+    live: Live,
+    file: &'a NodeTestFile,
+    journal: Arc<dyn RunJournal>,
+    kit: &'a FaultKit,
+    held: Mutex<(SharedWorkers, Option<TestBench>)>,
+}
+
+#[async_trait]
+impl FaultStage for Benches<'_> {
+    async fn next(&self) -> Result<Arc<Engine>, BlokError> {
+        let mut held = self.held.lock().await;
+        let (workers, last) = &mut *held;
+        if let Some(last) = last.take() {
+            last.close().await;
+        }
+        let site = BenchSite {
+            dir: self.dir,
+            project: self.project,
+            workers,
+            database: self.database,
+            live: self.live,
+            secrets: None,
+        };
+        let configure = |builder: blok_engine::EngineBuilder, _: &Arc<blok_store_sql::SqlStore>| {
+            builder
+                .journal(Arc::clone(&self.journal))
+                .clock(self.kit.clock())
+                .outer_layer(self.kit.outer())
+                .layer(self.kit.ledger())
+        };
+        let bench = TestBench::start_with(&site, self.file, true, &configure).await?;
+        let (engine, _) = bench.parts();
+        workers.polyglot = bench.polyglot();
+        *last = Some(bench);
+        Ok(engine)
+    }
 }
 
 /// The report as text or JSON; an error when a fault did not end as it should.

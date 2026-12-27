@@ -13,6 +13,7 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Upgrade
 
+- For who writes tests in Rust with the fault kit: `run_with_faults` takes `&Arc<Engine>` (BLOK-652).
 - A Studio key without `seeValues` now gets 403 from `GET /__blok/api/logs/count` for `q`, `sum` or a `by` other than `level`, `app`, `replica`,
   `source` and `environment` (BLOK-567).
 - The label `instance` of the app's own series is now `host:port`: change a panel or an alert that names one (BLOK-456).
@@ -66,6 +67,18 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **A run that fails in the background says so in the terminal (BLOK-647).** One started by `run/start@1`, or that went on after a wait, a retry or a
+  crash, wrote nothing in the log of `dev` and `serve`. It now leaves one error line with the workflow, the code, the step, its node, the message
+  and the run's id.
+- **A background run whose request misses a field ends at once (BLOK-678).** It stayed open and was taken again until BLOK gave it up as a run that
+  never ends; it is now `failed`, with the field in its error.
+- **`blokctl test --faults` says why (BLOK-652).** Each run gets a fresh database, so a workflow whose id comes from the request no longer fails its
+  second run on a repeated row, and a run that ended failed is told with its error, not "failed with null".
+- **`blokctl check` no longer reads a shared module once per node (BLOK-639).** An app of 160 nodes imported from n8n that took 29 s takes 1 s.
+- **`errorBody` with another content type sends the text as it is (BLOK-636).** An HTML page went out in quotes, as JSON. A code may also answer a
+  redirect: a `status` of 301, 302, 303, 307 or 308 with a `location` in `headers`.
+- **Studio shows which field a background run missed (BLOK-643).** A durable run at `/__blok/api/v1/runs/:id` has `message`, the error's own words;
+  before, its code and workflow came first and the field was cut off the screen.
 - In Studio, choosing from a list inside the filters of the runs no longer closes the filters.
 - **A first walk through the Studio with two real apps.** Building: blocks are found by their name in Portuguese, the most used come first, and
   "e-mail" finds "email"; the start of a route asks for the app's access rule, without which it could not be saved; the body typed in "Rodar com"

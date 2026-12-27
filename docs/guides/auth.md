@@ -191,6 +191,19 @@ A program that calls your app has a key, not a session. Write a node that looks 
 - An error of the node answers another status when the route's `errorBody` says so:
   `"errorBody": { "codes": { "project_required": { "status": 400 }, "project_not_found": { "status": 404 } } }`.
   A code may answer with `"headers"` of its own there, such as `{ "x-should-retry": "false" }`.
+- A route a browser opens can answer an error with a page or send the browser on. A `body` that is a text goes out as it is when
+  its `contentType` is not JSON, and a status such as 303 goes with the header `location`, where values are percent-encoded:
+
+  ```json
+  "errorBody": {
+    "contentType": "text/html; charset=utf-8",
+    "body": "<h1>This did not work</h1>",
+    "codes": { "unauthenticated": { "status": 303, "headers": { "location": "/login?returnTo=${path}" } } }
+  }
+  ```
+
+  The text is written with no escaping, so do not put `${message}`, `${path}` or `${details}` in a page of HTML: what a visitor
+  sent may be in them.
 
 ## Tokens in development and production
 

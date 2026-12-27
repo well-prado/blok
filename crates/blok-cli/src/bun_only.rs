@@ -3,13 +3,13 @@
 //! `node add` turns `runtime.bun` on and `check` says it before a request does. A handler that asks
 //! which runtime it is on and then calls `import("bun:sqlite")` runs on both, and is left alone.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use blok_domain::{RUNTIME_BUN, RUNTIME_NODEJS};
 use blok_triggers::{LocalWorkerKind, discover_local_handler};
 
-use crate::isolation_imports::{ImportKind, Lang, imports, js_loads, language_of};
+use crate::isolation_imports::{Import, ImportKind, Lang, imports, js_loads, language_of};
 use crate::project::{BlokProjectConfig, LoadedProject};
 
 /// What an import without an extension may name, in the order Bun tries (the Node.js worker's
@@ -40,9 +40,10 @@ pub(crate) fn problems(
     if enabled.contains_key(RUNTIME_BUN) || !enabled.contains_key(RUNTIME_NODEJS) {
         return Vec::new();
     }
+    let mut files = Files::default();
     let line = |(id, contract): (&String, &PathBuf)| {
         let (kind, handler) = discover_local_handler(contract, false)?;
-        let file = (kind == LocalWorkerKind::NodeJs).then(|| reaches_bun(handler))??;
+        let file = (kind == LocalWorkerKind::NodeJs).then(|| files.reaches_bun(handler))??;
         let file = file.strip_prefix(dir).unwrap_or(&file).display();
         Some(format!(
             "{id}: {file} imports from \"bun\", and this app runs it on Node.js, which has no such module"
@@ -51,30 +52,57 @@ pub(crate) fn problems(
     loaded.contract_paths.iter().filter_map(line).collect()
 }
 
-/// The first file, from `handler` on through its relative imports, that imports from Bun.
-fn reaches_bun(handler: PathBuf) -> Option<PathBuf> {
-    let mut seen = BTreeSet::new();
-    let mut left = vec![handler];
-    while let Some(file) = left.pop() {
-        if !seen.insert(file.clone()) {
-            continue;
-        }
-        let Some(lang) = language_of(&file) else {
-            continue;
-        };
-        let Ok(src) = std::fs::read_to_string(&file) else {
-            continue;
-        };
-        if loads_bun(lang, &src) {
-            return Some(file);
-        }
-        for import in imports(lang, &src) {
-            if let ImportKind::Relative(spec) = &import.kind {
-                left.extend(file.parent().and_then(|folder| resolve(folder, spec)));
-            }
-        }
+/// The files read so far. Many nodes import one shared module, which is then read once and not once
+/// for each of them (BLOK-639).
+#[derive(Default)]
+struct Files(BTreeMap<PathBuf, Code>);
+
+/// What a file imports: whether from Bun itself, and which files of the project.
+#[derive(Default)]
+struct Code {
+    needs_bun: bool,
+    files: Vec<PathBuf>,
+}
+
+impl Files {
+    fn read(&mut self, file: &Path) -> &Code {
+        self.0
+            .entry(file.to_path_buf())
+            .or_insert_with(|| read_code(file).unwrap_or_default())
     }
-    None
+
+    /// The first file, from `handler` on through its relative imports, that imports from Bun.
+    fn reaches_bun(&mut self, handler: PathBuf) -> Option<PathBuf> {
+        let mut seen = BTreeSet::new();
+        let mut left = vec![handler];
+        while let Some(file) = left.pop() {
+            if seen.contains(&file) {
+                continue;
+            }
+            let code = self.read(&file);
+            if code.needs_bun {
+                return Some(file);
+            }
+            left.extend(code.files.iter().cloned());
+            seen.insert(file);
+        }
+        None
+    }
+}
+
+/// `None` for a file that is no code or that cannot be read.
+fn read_code(file: &Path) -> Option<Code> {
+    let lang = language_of(file)?;
+    let src = std::fs::read_to_string(file).ok()?;
+    let folder = file.parent()?;
+    let named = |import: Import| match import.kind {
+        ImportKind::Relative(spec) => resolve(folder, &spec),
+        _ => None,
+    };
+    Some(Code {
+        needs_bun: loads_bun(lang, &src),
+        files: imports(lang, &src).into_iter().filter_map(named).collect(),
+    })
 }
 
 fn resolve(folder: &Path, spec: &str) -> Option<PathBuf> {
@@ -90,7 +118,35 @@ fn resolve(folder: &Path, spec: &str) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::needs_bun;
+    #![allow(clippy::unwrap_used)]
+
+    use super::{Files, needs_bun};
+
+    /// BLOK-639: 160 nodes on one module of 60 KB took half a minute, most of it reading that
+    /// module again.
+    #[test]
+    fn a_module_many_nodes_import_is_read_once() {
+        let dir = std::env::temp_dir().join(format!("blok-bun-once-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+        write("lib.mjs", "import { db } from './db.mjs';");
+        write(
+            "db.mjs",
+            "import { lib } from './lib.mjs';\nimport { SQL } from 'bun';",
+        );
+        write("a.mjs", "import { lib } from './lib.mjs';");
+        write("b.mjs", "import { lib } from './lib.mjs';");
+        write("c.mjs", "export default () => ({});");
+        let mut files = Files::default();
+        let bun = Some(dir.join("db.mjs"));
+        assert_eq!(files.reaches_bun(dir.join("a.mjs")), bun);
+        // Changed since: a second reading would find nothing.
+        write("db.mjs", "");
+        assert_eq!(files.reaches_bun(dir.join("b.mjs")), bun);
+        assert_eq!(files.reaches_bun(dir.join("c.mjs")), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn only_code_that_imports_from_bun_needs_it() {

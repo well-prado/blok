@@ -9,7 +9,7 @@ use blok_domain::BlokError;
 use blok_domain::error::CODE_TRY_STOPPED;
 use blok_engine::{
     RunJournal, RunPlan, RunRecord, RunSearch, RunState, RunStatus, RunValues, SEALED_VALUE,
-    TOO_LARGE_VALUE, TraceQuery, TraceRun, TraceSpan, is_try, redact_run_input,
+    TOO_LARGE_VALUE, TraceQuery, TraceRun, TraceSpan, is_try, redact_run_input, run_error,
 };
 use serde_json::{Value, json};
 
@@ -151,6 +151,8 @@ async fn durable(
             // The time it took, waits included; an open run has none yet.
             "durationMs": (!open).then(|| run.updated_at_ms.saturating_sub(run.created_at_ms)),
             "error": run.error,
+            // The error's own words, without the code and the node before them.
+            "message": run.error.as_deref().map(|error| run_error(Some(error))["message"].take()),
             "attempt": run.lease.attempt,
             "retryAtMs": retry_at,
             "waitingUntilMs": run.wakeup_at_ms.filter(|_| waiting_at.is_some()),

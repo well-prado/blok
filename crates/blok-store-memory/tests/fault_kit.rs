@@ -5,14 +5,15 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use blok_domain::{BlokError, JsonSchema, NodeContract};
-use blok_engine::testkit::{FaultKit, run_with_faults};
+use blok_engine::testkit::{FaultKit, FaultStage, run_with_faults, run_with_faults_on};
 use blok_engine::{
-    CallOptions, Clock, EngineBuilder, Fence, FixedClock, NodeContext, NodeHandler, RunEvent,
-    RunJournal, RunLease, RunRecord, RunStatus, UndoEntry,
+    CallOptions, Clock, Engine, EngineBuilder, Fence, FixedClock, NodeContext, NodeHandler,
+    RunEvent, RunJournal, RunLease, RunRecord, RunStatus, UndoEntry,
 };
 use blok_store_memory::MemoryStore;
 use serde_json::{Value, json};
@@ -39,7 +40,7 @@ fn effect(id: &str) -> Arc<dyn NodeHandler> {
     Arc::new(Effect(contract))
 }
 
-fn saga(journal: Arc<dyn RunJournal>, kit: &FaultKit) -> blok_engine::Engine {
+fn saga(journal: Arc<dyn RunJournal>, kit: &FaultKit) -> Arc<Engine> {
     let step = |name: &str| {
         json!({ "name": name, "node": format!("saga/{name}@1"),
             "undo": [{ "name": format!("undo-{name}"), "node": format!("saga/undo-{name}@1") }] })
@@ -50,7 +51,7 @@ fn saga(journal: Arc<dyn RunJournal>, kit: &FaultKit) -> blok_engine::Engine {
             .node(effect(&format!("saga/{name}@1")))
             .node(effect(&format!("saga/undo-{name}@1")));
     }
-    builder
+    let (engine, _) = builder
         .workflow(
             "workflows/saga@1",
             serde_json::from_value(json!({ "name": "Saga", "result": "${ship}", "steps": [
@@ -63,8 +64,8 @@ fn saga(journal: Arc<dyn RunJournal>, kit: &FaultKit) -> blok_engine::Engine {
         .clock(kit.clock())
         .journal(journal)
         .build()
-        .unwrap()
-        .0
+        .unwrap();
+    Arc::new(engine)
 }
 
 #[tokio::test]
@@ -147,7 +148,7 @@ async fn a_workflow_that_starts_another_is_proven_with_it() {
         (true, true, "waiting"),
     ] {
         let prefix = format!("run-{wait}-{child_waits}");
-        let engine = engine(wait, child_waits);
+        let engine = Arc::new(engine(wait, child_waits));
         let report = run_with_faults(&kit, &engine, "workflows/parent@1", &json!({}), &prefix)
             .await
             .unwrap();
@@ -325,4 +326,71 @@ async fn a_run_that_kills_every_process_undoes_what_it_did_and_ends() {
     // A step with no effects runs again while undoing, and dies again: the run is left to a person.
     let (deaths, run) = deaths_until_the_end(false).await;
     assert_eq!((deaths, run.status), (13, RunStatus::Stuck));
+}
+
+/// Writes a row once: the next run on the same database finds it there.
+struct Once(NodeContract, AtomicBool);
+
+#[async_trait]
+impl NodeHandler for Once {
+    fn contract(&self) -> &NodeContract {
+        &self.0
+    }
+    async fn run(&self, _input: Value, _ctx: &NodeContext) -> Result<Value, BlokError> {
+        if self.1.swap(true, Ordering::SeqCst) {
+            return Err(BlokError::business(
+                "taken",
+                "It is there already.",
+                "saga/once@1",
+            ));
+        }
+        Ok(json!({}))
+    }
+}
+
+/// BLOK-652: a run that failed says with which error, and a stage that gives each run an engine
+/// of its own keeps them apart.
+#[tokio::test]
+async fn a_plan_says_the_error_its_run_ended_with() {
+    struct Fresh(Arc<dyn RunJournal>, FaultKit);
+    #[async_trait]
+    impl FaultStage for Fresh {
+        async fn next(&self) -> Result<Arc<Engine>, BlokError> {
+            Ok(once(&self.0, &self.1))
+        }
+    }
+    fn once(journal: &Arc<dyn RunJournal>, kit: &FaultKit) -> Arc<Engine> {
+        let object = || JsonSchema::object(BTreeMap::new(), vec![]);
+        let mut contract = NodeContract::new("saga/once@1", object(), object());
+        contract.effects = vec!["db".to_owned()];
+        contract.errors = vec!["taken".to_owned()];
+        let steps = json!({ "name": "Once", "steps": [{ "name": "put", "node": "saga/once@1" }] });
+        let (engine, _) = EngineBuilder::new()
+            .node(Arc::new(Once(contract, AtomicBool::new(false))))
+            .workflow("workflows/once@1", serde_json::from_value(steps).unwrap())
+            .outer_layer(kit.outer())
+            .layer(kit.ledger())
+            .clock(kit.clock())
+            .journal(Arc::clone(journal))
+            .build()
+            .unwrap();
+        Arc::new(engine)
+    }
+    let journal: Arc<dyn RunJournal> = Arc::new(MemoryStore::new());
+    let kit = FaultKit::new(Arc::clone(&journal), 1_000);
+    let (id, input) = ("workflows/once@1", json!({}));
+    let report = run_with_faults(&kit, &once(&journal, &kit), id, &input, "same")
+        .await
+        .unwrap();
+    let said = &report.outcomes[0].problems;
+    assert!(
+        said[0].contains("it ended failed with the error")
+            && said[0].contains("It is there already."),
+        "{said:?}"
+    );
+    let fresh = Fresh(Arc::clone(&journal), kit.clone());
+    let report = run_with_faults_on(&kit, &fresh, id, &input, "fresh")
+        .await
+        .unwrap();
+    assert!(report.ok(), "{report:#?}");
 }

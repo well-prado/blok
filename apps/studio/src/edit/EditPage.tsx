@@ -129,7 +129,7 @@ export function EditPage({ id, file, last, tabs, search, change }: EditPageProps
 			const why = answer.stopped?.why;
 			if (why === "event") say({ text: `Parou esperando ${answer.stopped?.at.split(":").pop()}` });
 			if (why === "secret") say({ text: "Parou: um passo lê um segredo que o pedido não tem mais", color: "amber" });
-			if (answer.run.status === "failed" || answer.run.status === "compensated") say({ text: answer.run.error ?? "Falhou", color: "red" });
+			if (answer.run.status === "failed" || answer.run.status === "compensated") say({ text: answer.run.message ?? answer.run.error ?? "Falhou", color: "red" });
 		},
 		onError: (error, what) => {
 			if (error.code === "needs_confirmation") {

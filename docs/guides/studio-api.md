@@ -73,7 +73,7 @@ kill %1
 
 | Field | What it is |
 |---|---|
-| `run` | Its id, workflow, `status`, times, error, `attempt`, `retryAtMs` when it will try again, `waitingUntilMs`, `input` and `output`. |
+| `run` | Its id, workflow, `status`, times, `error`, `message` (the text of the error alone), `attempt`, `retryAtMs` when it will try again, `waitingUntilMs`, `input` and `output`. |
 | `workflow` | The workflow it executed, to draw it. |
 | `workflowFrom` | `run`: the plan the run started with. `now`: no plan was kept, so this is the workflow loaded now. |
 | `workflowIsCurrent` | Whether a new run would take the same workflow. `null` when the run kept no plan. |

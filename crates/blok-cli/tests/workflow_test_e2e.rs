@@ -256,6 +256,48 @@ async fn faults_use_the_connections_and_setup_of_the_workflow_test() {
     assert!(with.contains("0 broken"), "{with}");
 }
 
+/// BLOK-652: each run starts on a fresh database, so an id of the input is never taken.
+#[tokio::test]
+async fn faults_start_each_run_on_a_fresh_database() {
+    let root = fresh_dir("faults-fresh");
+    cli(&root, &["init", "app"]).await.unwrap();
+    let app = root.join("app");
+    let write = |path: &str, text: &str| {
+        let file = app.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    };
+    write(
+        "migrations/0001_sent.sql",
+        "CREATE TABLE sent (id TEXT PRIMARY KEY, region TEXT NOT NULL);\n",
+    );
+    write(
+        "queries/keep.sql",
+        "INSERT INTO sent (id, region) VALUES (:id, 'north');\n",
+    );
+    write(
+        "workflows/v1/keep/keep.json",
+        r#"{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "Keep",
+  "description": "Keeps one message under the id it came with.",
+  "version": "1.0.0",
+  "input": { "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"] },
+  "steps": [{ "name": "kept", "node": "db/write@1",
+    "inputs": { "query": "keep", "params": { "id": "${request.body.id}" } } }]
+}"#,
+    );
+    let args = [
+        "test",
+        "--faults",
+        "workflows/keep@1",
+        "--input",
+        r#"{"body":{"id":"m1"}}"#,
+    ];
+    let kept = cli(&app, &args).await.unwrap();
+    assert!(kept.contains("6 fault plans, 0 broken"), "{kept}");
+}
+
 /// BLOK-412: the `"http"` answers of a workflow's test file reach the nodes of its route, under
 /// `blokctl test` and under `--faults`.
 #[tokio::test]
