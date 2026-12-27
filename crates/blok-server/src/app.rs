@@ -185,6 +185,7 @@ pub struct BlokServerBuilder {
     releases: Option<Arc<blok_engine::releases::Releases>>,
     tests: Option<Arc<dyn crate::studio_api::tests::ProjectTests>>,
     plans: Option<Arc<dyn crate::studio_api::plans::ProjectPlans>>,
+    app_name: Option<String>,
     public_dir: Option<PathBuf>,
     cors_origins: Vec<String>,
     env: BTreeMap<String, String>,
@@ -242,6 +243,7 @@ impl BlokServerBuilder {
             releases: None,
             tests: None,
             plans: None,
+            app_name: None,
             public_dir: None,
             cors_origins: Vec::new(),
             env: BTreeMap::new(),
@@ -342,6 +344,13 @@ impl BlokServerBuilder {
     #[must_use]
     pub fn files(mut self, files: Arc<dyn crate::studio_api::files::ProjectFiles>) -> Self {
         self.files = Some(files);
+        self
+    }
+
+    /// What Studio calls the app.
+    #[must_use]
+    pub fn app_name(mut self, name: impl Into<String>) -> Self {
+        self.app_name = Some(name.into());
         self
     }
 
@@ -879,6 +888,7 @@ impl BlokServerBuilder {
             releases: self.releases,
             tests: self.tests,
             plans: self.plans,
+            app: self.app_name,
             clock: self.clock,
             trace_store: self.trace_store,
             metadata_store: self.metadata_store,

@@ -262,6 +262,7 @@ pub(crate) struct ServerParts {
     files: Option<Arc<super::studio_files::Files>>,
     /// The tests Studio runs, where it may edit.
     tests: Option<Arc<super::studio_tests::Tests>>,
+    app_name: String,
     /// What Studio brings into the project, where it may edit (BLOK-446).
     plans: Option<Arc<super::studio_plans::Plans>>,
     /// The edge `serve` runs in front of the app (`blok.json` `"edge"`), for Studio's panel.
@@ -334,6 +335,7 @@ impl ServerParts {
         let tests = edits.then(|| Arc::new(super::studio_tests::Tests::new(project_dir)));
         let plans = edits.then(|| Arc::new(super::studio_plans::Plans::new(project_dir)));
         Ok(Self {
+            app_name: project.name.clone(),
             plans,
             shelf: Arc::new(shelf),
             files,
@@ -394,7 +396,8 @@ impl ServerParts {
             .realtime_hub(Arc::clone(&self.realtime_hub));
         builder = builder
             .logger(Arc::clone(&self.obs.logger))
-            .log_refusals(self.obs.log_refusals);
+            .log_refusals(self.obs.log_refusals)
+            .app_name(&self.app_name);
         if let Some(reg) = &self.obs.metrics {
             builder = builder.metrics_registry(Arc::clone(reg));
         }

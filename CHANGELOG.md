@@ -24,6 +24,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   same on every replica (host migration 35). `POST .../<name>/test` proves a key with the read its connector declares, `PUT` also writes the project's
   file under `blokctl dev`, where the next step uses it with no restart, and `DELETE` names who uses a connection before taking it away. No answer
   holds a value.
+- **Studio's API draws more without asking twice (BLOK-489, BLOK-520).** `/map` ties a workflow to the one whose `runs` trigger hears of its failures,
+  each workflow has a `shape`, `/api/v1` says the `app`'s name, a wait that ended says when it began and how long it took, and `include=path` says
+  which steps are waits.
 - **Studio's API brings new things into the project (BLOK-446).** `POST /__blok/api/v1/plans` makes a node, or adds one of the catalog, a connector, a
   recipe or a block, and answers with each file it would change and what `blokctl check` says. `apply` writes them all or none, and `undo` puts them
   back. It runs the terminal's own commands in a copy of the project. `/catalog` and `/languages` say what there is, and how to install a language.
@@ -60,6 +63,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **A run shows the undo of a step on that step, inside a block too (BLOK-519).** For a step in a decision, a transaction or a parallel, Studio's API
+  had it on a loose line with the short name of the step.
 - **A stream's group moved back runs its records again (BLOK-496).** After `blokctl stream reset --earliest`, a workflow that writes or sends
   something passed the records by without doing it: each one found its old run, already finished. They are new runs now. Host migration 34.
 - **A scheduled workflow may read the time it was due (BLOK-504).** The host hands it `${request.params.scheduledAtMs}` and

@@ -72,6 +72,8 @@ pub type WorkflowSources = BTreeMap<String, WorkflowSource>;
 /// Dependencies injected into the modular Studio API router (all segregated ISP ports are optional).
 #[derive(Clone)]
 pub struct StudioState {
+    /// The app's name (`blok.json` `"name"`).
+    pub app: Option<String>,
     pub engine: Arc<Engine>,
     pub workflows: Arc<Vec<(String, Workflow)>>,
     /// What the workflows were checked into, to check an edit of one without the others.

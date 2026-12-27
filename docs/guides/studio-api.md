@@ -88,7 +88,7 @@ kill %1
 | `path` | Its key in the run, the same on every retry: `charge`, `pay:charge` inside a called workflow, `fan[1]` of an `each`, `c3:yes` inside the fourth entry. |
 | `kind` | `step`, `wait` or `undo`. |
 | `state` | `succeeded`, `failed`, `running`, `waiting`, `interrupted` (it started and the run ended with no word of it) or `not_run`. |
-| `startedAtMs`, `durationMs`, `attempts`, `error` | When it first started, how long it took, how often it started and its error code. |
+| `startedAtMs`, `durationMs`, `attempts`, `error` | When it first started, how long it took, how often it started and its error code. A wait has no duration until it ends. |
 | `caught` | Its `catch` took the error and the run went on. |
 | `undo` | `running`, `done` or `failed`, once its undo started. |
 | `event`, `untilMs` | What a wait waits for, and when it is due. |
@@ -124,10 +124,13 @@ scope, like all of `/__blok`.
 
 | Field | What it is |
 |---|---|
-| `workflow` | Its id, name, `triggers`, and its `file`, `language` (`json`, `rust`, `typescript`), `hash` and `editable`: Studio writes JSON files only. |
+| `workflow` | Its id, name, `triggers`, `shape`, and its `file`, `language` (`json`, `rust`, `typescript`), `hash` and `editable`: Studio writes JSON files only. |
 | `definition` | The workflow as BLOK loaded it. |
 | `entries` | Its blocks, one inside the other. |
 | `links` | What ties it to the other workflows, as in the map below. |
+
+`shape` is the blocks in order, one letter each, for a small drawing in a list: `b` a step, `s` a step with `each`, `w` a wait, `t` a transaction,
+`p` a parallel, `f` a `fail`, and `d` a decision, followed by its first branch.
 
 A block has:
 
@@ -154,6 +157,7 @@ channel) and `to`.
 | `stream` | `stream/append@1` or `stream/append-batch@1` and the other's `stream` trigger. |
 | `channel` | `realtime/publish@1` and the other's `channel` trigger, or a `live` route. `run:${order.id}` reaches a route on `run:${request.params.id}`. |
 | `lines`, `frames`, `refused` | What an `http` trigger hands to its `run`. |
+| `runs` | The other's `runs` trigger is told when a run of this one goes wrong. |
 
 `"to": null` means that no workflow here takes it: an outside worker does, or the name is misspelled. With `"why": "dynamic"` the name is only known
 when the step runs. The links come from the workflows as written: a job that a node's own code queues is not among them.

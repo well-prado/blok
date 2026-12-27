@@ -86,6 +86,7 @@ fn can(state: &StudioState) -> Value {
 async fn about(State(state): State<StudioState>) -> Json<Value> {
     Json(json!({
         "api": 1,
+        "app": state.app,
         "blok": env!("CARGO_PKG_VERSION"),
         "signIn": state.require_auth,
         "can": can(&state),
