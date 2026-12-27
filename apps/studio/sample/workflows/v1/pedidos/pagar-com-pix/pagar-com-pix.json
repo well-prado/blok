@@ -1,0 +1,169 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "pedidos/pagar-com-pix",
+  "description": "Takes an order, charges it by Pix and waits for the money.",
+  "tags": {
+    "cliente": "${request.body.cliente}"
+  },
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/pedidos",
+      "auth": {
+        "mode": "public"
+      },
+      "body": {
+        "type": "object",
+        "required": [
+          "cliente",
+          "total"
+        ],
+        "properties": {
+          "cliente": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          }
+        }
+      },
+      "rateLimit": {
+        "limit": 100,
+        "per": "1m"
+      },
+      "idempotency": {
+        "required": false
+      },
+      "errors": {
+        "sem_resposta": 502,
+        "recusado": 402,
+        "indisponivel": 503,
+        "sem_caixa": 502
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "cliente",
+      "node": "db/query@1",
+      "inputs": {
+        "query": "pedidos/cliente",
+        "params": {
+          "id": "${request.body.cliente}"
+        }
+      }
+    },
+    {
+      "name": "risco",
+      "node": "antifraude/pontuar@1",
+      "inputs": {
+        "cliente": "${request.body.cliente}",
+        "total": "${request.body.total}"
+      }
+    },
+    {
+      "conditions": [
+        {
+          "if": "${risco.score} < 70",
+          "steps": [
+            {
+              "transaction": "venda",
+              "steps": [
+                {
+                  "name": "pedido",
+                  "node": "db/write@1",
+                  "inputs": {
+                    "query": "pedidos/criar",
+                    "params": {
+                      "cliente": "${request.body.cliente}",
+                      "total": "${request.body.total}"
+                    }
+                  },
+                  "undo": [
+                    {
+                      "name": "cancelar",
+                      "node": "db/write@1",
+                      "inputs": {
+                        "query": "pedidos/cancelar",
+                        "params": {
+                          "id": "${pedido.rows.0.id}"
+                        }
+                      }
+                    }
+                  ]
+                },
+                {
+                  "name": "saldo",
+                  "node": "db/write@1",
+                  "inputs": {
+                    "query": "pedidos/somar",
+                    "params": {
+                      "total": "${request.body.total}"
+                    }
+                  },
+                  "undo": [
+                    {
+                      "name": "estornar",
+                      "node": "db/write@1",
+                      "inputs": {
+                        "query": "pedidos/estornar",
+                        "params": {
+                          "total": "${request.body.total}"
+                        }
+                      }
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "name": "pix",
+              "node": "pix/cobrar@1",
+              "inputs": {
+                "pedido": "${pedido.rows.0.id}",
+                "total": "${request.body.total}"
+              },
+              "undo": [
+                {
+                  "name": "devolver",
+                  "node": "pix/devolver@1",
+                  "inputs": {
+                    "id": "${pix.id}",
+                    "total": "${request.body.total}"
+                  }
+                }
+              ]
+            },
+            {
+              "name": "pago",
+              "wait": {
+                "event": "pix.recebido",
+                "timeout": "30m"
+              }
+            },
+            {
+              "name": "recibo",
+              "node": "avisos/enviar@1",
+              "inputs": {
+                "para": "${cliente.rows.0.email}",
+                "texto": "${cliente.rows.0.nome}, seu Pix chegou. O pedido ${pedido.rows.0.id} já saiu."
+              }
+            }
+          ]
+        },
+        {
+          "else": [
+            {
+              "name": "revisar",
+              "node": "avisos/enviar@1",
+              "inputs": {
+                "para": "#risco",
+                "texto": "Pedido de ${request.body.total} para revisar"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

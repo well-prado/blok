@@ -2,8 +2,10 @@
 
 Studio draws an app's dashboards without Grafana (CLOUD-12): panels on its metrics, its logs and
 its runs, from JSON files kept in the app. `blokctl obs add dashboards --backend blok` writes the
-BLOK overview, and a Grafana dashboard converts with `blokctl obs import-grafana` or Studio's
-**Import Grafana JSON** (CLOUD-13).
+BLOK overview, and a Grafana dashboard converts with `blokctl obs import-grafana` (CLOUD-13).
+
+The screens are being built again with the rest of the new Studio (BLOK-515): until they are in it,
+the files, the API and the commands below work, and nothing draws the panels.
 
 ```bash guide-test
 blokctl init shop && cd shop
@@ -72,7 +74,7 @@ What the app keeps, for how long and where: [Metrics, logs and alerts kept by th
 }
 ```
 
-Studio lists them under Dashboards, Project dashboards:
+The API lists them:
 
 ```bash guide-test
 blokctl check
@@ -171,9 +173,8 @@ which the panel shows as its error; any other `{ "status": "error", "error" }` i
 
 ## Importing a Grafana dashboard
 
-`blokctl obs import-grafana <file.json> [--out dashboards/<name>.json] [--force]` and Studio's
-**Import Grafana JSON** run the same mapping (Rust in
-`crates/blok-cli/src/commands/obs/grafana_import.rs`, TypeScript in
+`blokctl obs import-grafana <file.json> [--out dashboards/<name>.json] [--force]` and Studio run
+the same mapping (Rust in `crates/blok-cli/src/commands/obs/grafana_import.rs`, TypeScript in
 `apps/studio/src/lib/grafanaImport.ts`, both checked against
 `crates/blok-cli/tests/fixtures/grafana-import/`). The file is an export (Share → Export) or the
 API's `{ "dashboard": {...} }`; the default name is the title in kebab case.

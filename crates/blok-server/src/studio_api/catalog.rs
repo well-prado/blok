@@ -1,6 +1,6 @@
 //! Studio Catalog API (`/__blok/health`, `/__blok/workflows*`, `/__blok/nodes`, `/__blok/environments`).
 //!
-//! Matches the exact contract expected by `apps/studio/src/lib/api.ts` for lossless Blok 3 IR inspection.
+//! Matches the exact contract expected by `apps/studio` for lossless Blok 3 IR inspection.
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;

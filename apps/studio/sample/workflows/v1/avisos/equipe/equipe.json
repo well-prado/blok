@@ -1,0 +1,38 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "avisos/equipe",
+  "description": "Tells the team.",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/avisos/equipe",
+      "auth": {
+        "mode": "public"
+      },
+      "body": {
+        "type": "object",
+        "required": [
+          "texto"
+        ],
+        "properties": {
+          "texto": {
+            "type": "string"
+          }
+        }
+      },
+      "errors": {
+        "sem_caixa": 502
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "enviar",
+      "node": "avisos/enviar@1",
+      "inputs": {
+        "para": "#equipe",
+        "texto": "${request.body.texto}"
+      }
+    }
+  ]
+}
