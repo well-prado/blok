@@ -27,6 +27,8 @@ pub(super) const ITEMS: &[&str] = &[
     "ext",
     "form",
     "digest",
+    "signed",
+    "pageTurns",
     "called",
     "whole",
     "nested",
@@ -202,6 +204,10 @@ pub(super) struct Call {
     pub retries: Option<u64>,
     /// An error of the call reaches the step after it, instead of ending the run.
     pub catches: bool,
+    /// It follows the pages of the answer: the handler that says how.
+    pub pages: Option<Box<Code>>,
+    /// Inputs that are the same for every item.
+    pub same: serde_json::Map<String, Value>,
 }
 
 /// One call of a chain: every item of the step before it, and the handler that reads the answers.
@@ -289,8 +295,13 @@ impl Made {
             Shape::Step(code) | Shape::Wait(code) => vec![code],
             Shape::Page { ask, hear } => vec![ask, hear],
             Shape::Service {
-                prepare, results, ..
-            } => vec![prepare, results],
+                prepare,
+                call,
+                results,
+            } => {
+                let pages = call.pages.as_deref();
+                [&**prepare, results].into_iter().chain(pages).collect()
+            }
             Shape::Chain { prepare, links } => {
                 let first: &Code = prepare;
                 std::iter::once(first)
@@ -323,8 +334,13 @@ impl Made {
             Shape::Step(code) | Shape::Wait(code) => vec![code],
             Shape::Page { ask, hear } => vec![ask, hear],
             Shape::Service {
-                prepare, results, ..
-            } => vec![prepare, results],
+                prepare,
+                call,
+                results,
+            } => {
+                let pages = call.pages.as_deref_mut();
+                [&mut **prepare, results].into_iter().chain(pages).collect()
+            }
             Shape::Chain { prepare, links } => {
                 let first: &mut Code = prepare;
                 std::iter::once(first)
@@ -388,7 +404,7 @@ impl Code {
 
     /// Whether another handler of the same node comes after it.
     pub(super) fn goes_on(&self) -> bool {
-        matches!(self.make, "prepare" | "onward" | "asked")
+        matches!(self.make, "prepare" | "onward" | "asked" | "paged")
             || self.others.iter().any(|(name, _)| *name == "held")
     }
 
@@ -591,7 +607,7 @@ impl Code {
             errors.push("not_translated");
         }
         // An answer that says something else than what the step reads stops the run by name.
-        if matches!(self.make, "results" | "onward")
+        if matches!(self.make, "results" | "onward" | "paged")
             || self.options.iter().any(|(k, _)| *k == "never")
         {
             errors.push("call_failed");
@@ -635,7 +651,9 @@ impl Code {
         for (name, kind) in &self.others {
             all.insert((*name).to_owned(), typed(kind));
         }
-        let names: Vec<&String> = all.keys().collect();
+        // Before a page it gives the request, after it the answer.
+        let every = self.make != "paged";
+        let names: Vec<&String> = all.keys().filter(|_| every).collect();
         json!({
             "type": "object", "properties": all, "required": names,
             "additionalProperties": false

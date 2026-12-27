@@ -1,0 +1,193 @@
+{
+  "id": "sign-the-orders",
+  "name": "Sign the orders",
+  "nodes": [
+    {
+      "id": "sign-the-orders-0",
+      "name": "Asked",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "sign-the-orders",
+        "responseMode": "lastNode",
+        "responseData": "allEntries",
+        "options": {}
+      },
+      "webhookId": "sign-the-orders"
+    },
+    {
+      "id": "sign-the-orders-1",
+      "name": "Orders",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "body.orders",
+        "options": {}
+      }
+    },
+    {
+      "id": "sign-the-orders-2",
+      "name": "Weighed",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "source": "parameter",
+        "workflowJson": "{\n  \"id\": \"\",\n  \"name\": \"Weigh an order\",\n  \"nodes\": [\n    {\n      \"id\": \"-0\",\n      \"name\": \"When called\",\n      \"type\": \"n8n-nodes-base.executeWorkflowTrigger\",\n      \"typeVersion\": 1.1,\n      \"position\": [\n        0,\n        0\n      ],\n      \"parameters\": {\n        \"inputSource\": \"passthrough\"\n      }\n    },\n    {\n      \"id\": \"-1\",\n      \"name\": \"Weigh\",\n      \"type\": \"n8n-nodes-base.code\",\n      \"typeVersion\": 2,\n      \"position\": [\n        220,\n        0\n      ],\n      \"parameters\": {\n        \"jsCode\": \"return $input.all().map((item) => ({ json: { ...item.json, heavy: item.json.weight > 10 } }));\"\n      }\n    }\n  ],\n  \"connections\": {\n    \"When called\": {\n      \"main\": [\n        [\n          {\n            \"node\": \"Weigh\",\n            \"type\": \"main\",\n            \"index\": 0\n          }\n        ]\n      ]\n    }\n  },\n  \"settings\": {\n    \"executionOrder\": \"v1\"\n  },\n  \"active\": false\n}",
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {}
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "sign-the-orders-3",
+      "name": "Signed",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 1,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "action": "hmac",
+        "type": "SHA256",
+        "value": "={{ $json.id }}:{{ $json.weight }}",
+        "dataPropertyName": "signature",
+        "secret": "={{ $('Asked').first().json.body.secret }}",
+        "encoding": "hex"
+      }
+    },
+    {
+      "id": "sign-the-orders-4",
+      "name": "Paper",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "operation": "toText",
+        "sourceProperty": "signature",
+        "options": {}
+      }
+    },
+    {
+      "id": "sign-the-orders-5",
+      "name": "Seal",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 1,
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "action": "hash",
+        "type": "SHA256",
+        "binaryData": true,
+        "binaryPropertyName": "data",
+        "dataPropertyName": "seal",
+        "encoding": "hex"
+      }
+    },
+    {
+      "id": "sign-the-orders-6",
+      "name": "Answer",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const from = (word) => $(`${word}ed`).all().map((item) => item.json);\nconst [orders, signed] = ['Weigh', 'Sign'].map(from);\nreturn $input.all().map((item, at) => ({ json: { id: orders[at].id, heavy: orders[at].heavy, signature: signed[at].signature, seal: item.json.seal } }));"
+      }
+    }
+  ],
+  "connections": {
+    "Asked": {
+      "main": [
+        [
+          {
+            "node": "Orders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Orders": {
+      "main": [
+        [
+          {
+            "node": "Weighed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Weighed": {
+      "main": [
+        [
+          {
+            "node": "Signed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signed": {
+      "main": [
+        [
+          {
+            "node": "Paper",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Paper": {
+      "main": [
+        [
+          {
+            "node": "Seal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Seal": {
+      "main": [
+        [
+          {
+            "node": "Answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}

@@ -1,0 +1,244 @@
+{
+  "id": "all-the-stock",
+  "name": "All the stock",
+  "nodes": [
+    {
+      "id": "all-the-stock-0",
+      "name": "Asked",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "all-the-stock",
+        "responseMode": "lastNode",
+        "responseData": "allEntries",
+        "options": {}
+      },
+      "webhookId": "all-the-stock"
+    },
+    {
+      "id": "all-the-stock-1",
+      "name": "Shops",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "body.shops",
+        "options": {}
+      }
+    },
+    {
+      "id": "all-the-stock-2",
+      "name": "Stock",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "url": "=http://127.0.0.1:18888/stock/{{ $json['body.shops'] ?? $json.shops }}",
+        "options": {
+          "pagination": {
+            "pagination": {
+              "parameters": {
+                "parameters": [
+                  {
+                    "name": "page",
+                    "value": "={{ $pageCount + 1 }}"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "all-the-stock-3",
+      "name": "Count",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return [{ json: { boxes: $input.all().reduce((sum, item) => sum + item.json.boxes, 0), kinds: $input.all().length } }];"
+      }
+    },
+    {
+      "id": "all-the-stock-4",
+      "name": "News",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "url": "http://127.0.0.1:18888/news",
+        "options": {
+          "pagination": {
+            "pagination": {
+              "paginationMode": "responseContainsNextURL",
+              "nextURL": "=http://127.0.0.1:18888/news?after={{ $response.body.last }}",
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ $response.body.last === null }}"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "all-the-stock-5",
+      "name": "First news",
+      "type": "n8n-nodes-base.limit",
+      "typeVersion": 1,
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "all-the-stock-6",
+      "name": "Moves",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:18888/moves",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { shop: \"north\", seen: $json.news.length } }}",
+        "options": {
+          "pagination": {
+            "pagination": {
+              "parameters": {
+                "parameters": [
+                  {
+                    "type": "body",
+                    "name": "from",
+                    "value": "={{ $response.body.next }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "receiveSpecificStatusCodes",
+              "statusCodesWhenComplete": "404",
+              "limitPagesFetched": true,
+              "maxRequests": 5
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "all-the-stock-7",
+      "name": "Answer",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const { boxes, kinds } = $('Count').first().json;\nreturn [{ json: { boxes, kinds, news: $('News').all().flatMap((item) => item.json.news), moves: $input.all().map((item) => item.json) } }];"
+      }
+    }
+  ],
+  "connections": {
+    "Asked": {
+      "main": [
+        [
+          {
+            "node": "Shops",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Shops": {
+      "main": [
+        [
+          {
+            "node": "Stock",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Stock": {
+      "main": [
+        [
+          {
+            "node": "Count",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Count": {
+      "main": [
+        [
+          {
+            "node": "News",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "News": {
+      "main": [
+        [
+          {
+            "node": "First news",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "First news": {
+      "main": [
+        [
+          {
+            "node": "Moves",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Moves": {
+      "main": [
+        [
+          {
+            "node": "Answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}

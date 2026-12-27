@@ -3,7 +3,7 @@
 // each earlier step it came from, which is what `$('Step').item` follows.
 // Written by `blokctl import n8n`; it is yours to change.
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { STATUS_CODES } from "node:http";
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
@@ -153,6 +153,10 @@ export function scope(run, at) {
     $max: (...n) => Math.max(...n),
     $min: (...n) => Math.min(...n),
     numberList: (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i),
+    // Of a request that follows the pages of the answer.
+    $pageCount: run.paging?.count,
+    $request: run.paging?.request,
+    $response: run.paging?.response,
     $getWorkflowStaticData: (kind) => (run.state[kind] ??= {}),
     get $now() { return dates.DateTime.fromMillis(ctx.now ?? Date.now(), { zone }); },
     get $today() { return dates.DateTime.fromMillis(ctx.now ?? Date.now(), { zone }).startOf("day"); },
@@ -807,6 +811,9 @@ export const fileText = (all, name) => Buffer.from(file(all, name).data, "base64
 /** The digest of a text or a file. */
 export const digest = (value, kind = "MD5", encoding = "hex") => createHash(kind.toLowerCase()).update(value).digest(encoding);
 
+/** The same, signed with a secret. */
+export const signed = (value, secret, kind = "MD5", encoding = "hex") => createHmac(kind.toLowerCase(), String(secret)).update(value).digest(encoding);
+
 /** Stop and Error. */
 export const stop = (options, make) =>
   items(options, (run) => {
@@ -1018,6 +1025,58 @@ export const prepare = (options, make) => async (input, ctx) => {
   }
   return out;
 };
+/** One place for each page a request may ask for. */
+export const pageTurns = (most, otherwise = 100) => {
+  const many = Number(most ?? otherwise);
+  if (!(many >= 1)) throw fail("expression_failed", "The most pages to ask for must be 1 or more.");
+  return Array.from({ length: Math.min(Math.floor(many), 1000) }, (_, at) => at);
+};
+/** The parameters of the address stay as they are, over the ones of the same name in `query`. */
+const addressed = (request, url) => {
+  const own = new URL(url).searchParams;
+  return { ...request, url, query: Object.fromEntries(Object.entries(request.query ?? {}).filter(([name]) => !own.has(name))) };
+};
+const updated = (request, { url, query, headers, body }) => {
+  const filled = (fields) => present(fields ?? {});
+  const next = url ? addressed(request, url) : request;
+  return present({
+    ...next,
+    query: { ...next.query, ...filled(query) },
+    headers: { ...next.headers, ...filled(headers) },
+    body: isObject(next.body) || Object.keys(filled(body)).length ? { ...next.body, ...filled(body) } : next.body,
+  });
+};
+/** Nothing in it: the page after the last one. */
+const isBlank = ({ body }) => isEmpty(body);
+/**
+ * A request that follows the pages of the answer. Before each page, it makes the request, with what
+ * `change` says of it; after it, it says whether another page comes.
+ */
+export const paged = (options, change, ended) => async (input, ctx) => {
+  const list = flat(input.items).map(open);
+  const { page, request, before, answers, errors } = input;
+  const seen = { body: request.body, headers: request.headers ?? {}, method: request.method, uri: request.url, qs: request.query ?? {} };
+  const as = (answer) => answer && { body: answer.body, headers: answer.headers ?? {}, statusCode: answer.status };
+  const names = (count, answer) => scope({ options, input, ctx, inputs: [list], list, state: {}, paging: { count, request: seen, response: as(answer) ?? {} } }, 0);
+  try {
+    if (!answers) {
+      if (page > 0 && options.pause) await new Promise((resolve) => setTimeout(resolve, options.pause));
+return { requests: [plain(updated(request, await zones.run(options.zone, () => change(names(page, before?.answer)))))] };
+    }
+    const refused = errors?.[0]?.details;
+    if (errors?.length && !(options.until ?? []).includes(refused?.status)) throw fail("call_failed", told(errors[0]).message);
+    const answer = refused ? { status: refused.status, headers: {}, body: refused.body } : answers[0];
+    const same = page > 0 && JSON.stringify(before?.answer?.body) === JSON.stringify(answer.body) ? (before.same ?? 1) + 1 : 1;
+    const said = names(page + 1, answer);
+    const last = refused || (await zones.run(options.zone, () => (ended ? ended(said) : isBlank(answer)))) || (options.next && !change(said).url);
+    if (!last && same > 3) throw fail("call_failed", "The service gave the same answer 4 times: say on which page it ends.");
+    if (!last && !options.limited && page >= 999) throw fail("call_failed", "The service still had pages after 1,000 of them.");
+    return { answer: plain(answer), more: !last, same };
+  } catch (thrown) {
+    throw known(thrown, "expression_failed");
+  }
+};
+
 /** Without the fields that have no value. */
 const present = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== null && v !== ""));
 

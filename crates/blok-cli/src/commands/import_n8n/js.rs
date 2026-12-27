@@ -38,6 +38,9 @@ const SCOPE: &[&str] = &[
     "$fromAI",
     "$fromAi",
     "$fromai",
+    "$pageCount",
+    "$request",
+    "$response",
 ];
 const DATES: &[&str] = &["DateTime", "Duration", "Interval"];
 /// n8n's own methods, which a value here does not have.
@@ -307,17 +310,17 @@ impl Js {
         source.trim_end().replace("this.helpers", "$helpers")
     }
 
-    /// Code that names a step by a value gets every step whose name it has as a text.
-    pub(super) fn find_steps(&mut self, is_step: impl Fn(&str) -> bool) {
+    /// Code that names a step by a value gets every step whose name it has as a text, and when it
+    /// has none, every step before it.
+    pub(super) fn find_steps(&mut self, is_step: impl Fn(&str) -> bool, before: &[String]) {
         let Some(texts) = self.some_step.take() else {
             return;
         };
-        let before = self.steps.len();
-        self.steps.extend(texts.into_iter().filter(|t| is_step(t)));
-        if self.steps.len() == before {
-            self.pending
-                .insert("a step named by a value only known when it runs".to_owned());
+        let written: Vec<String> = texts.into_iter().filter(|t| is_step(t)).collect();
+        if written.is_empty() {
+            self.steps.extend(before.iter().cloned());
         }
+        self.steps.extend(written);
     }
 
     /// What n8n gives to code and a handler does not have.

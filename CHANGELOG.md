@@ -105,6 +105,10 @@ Studio edits a published app through Git, shows and queries its tables, and draf
 - **Forms of n8n with more than one page come over (BLOK-539)**, and so does a Wait for a call or a form: the run sleeps between them, at an address nobody can
   guess, and the last page keeps its words, its address or its file.
 - **Code steps of n8n in Python come over (BLOK-677)** as Python handlers with the same code.
+- **An HTTP Request of n8n that follows the pages of the answer comes over (BLOK-683)**, by a parameter, a header, a field of the body or the address of the
+  next page, until an empty answer, an expression or a status, with its limit and its pause.
+- **More of n8n comes over (BLOK-684)**: a workflow written inside the step or the tool that calls it, a signature whose secret comes with the item, the hash of
+  a file, and code that names a step by a value it works out.
 
 ### Changed
 
@@ -152,6 +156,7 @@ Studio edits a published app through Git, shows and queries its tables, and draf
 - In Studio, what the check finds is said in few words under its block, with the whole message one press away (BLOK-592), and the list of data no
   longer covers the field it fills, nor spells out `[REDACTED]` letter by letter (BLOK-594).
 - The commands that read a catalog delete the clone they made in the temporary folder, 70 MB each (BLOK-595).
+- **An HTTP Request of n8n with pages lost all but the first one (BLOK-683)**, and the report did not say so: import again a workflow that has one.
 - **A Python handler may import a file beside it and a shared module (BLOK-676)**: `from .rates import RATE`, `from ..lib import money`. `blokctl check` took
   them, but the run failed with "attempted relative import with no known parent package".
 - **Two MCP servers of one app may each have a tool with the same name (BLOK-597).** `blokctl check` refused it, though each server lists only its own.

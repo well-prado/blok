@@ -850,23 +850,24 @@ fn crypto(node: &Node) -> Translated {
         "" => "data",
         name => name,
     };
+    let or = |path: &str, otherwise: &str| match node.word(path) {
+        "" => literal(otherwise),
+        word => literal(word),
+    };
+    let how = format!("{}, {}", or("type", "MD5"), or("encoding", "hex"));
+    let secret = node.word("secret").to_owned();
     let value = match node.word("action") {
-        "" | "hash" if !node.is_on("binaryData") => {
-            js.helpers.extend(["digest", "written"].map(str::to_owned));
-            let kind = match node.word("type") {
-                "" => "MD5",
-                kind => kind,
-            };
-            let encoding = match node.word("encoding") {
-                "" => "hex",
-                encoding => encoding,
-            };
-            let given = js.value(node.param("value"));
-            format!(
-                "digest(written({given}), {}, {})",
-                literal(kind),
-                literal(encoding)
-            )
+        "" | "hash" => {
+            js.helpers.insert("digest".to_owned());
+            let given = digested(node, &mut js);
+            format!("digest({given}, {how})")
+        }
+        // A secret that comes with the item: the customer's, read from a table.
+        "hmac" if secret.starts_with('=') && node.version < 2.0 => {
+            js.helpers.insert("signed".to_owned());
+            let given = digested(node, &mut js);
+            let secret = js.value(node.param("secret"));
+            format!("signed({given}, {secret}, {how})")
         }
         "generate" if matches!(node.word("encodingType"), "" | "uuid") => {
             "crypto.randomUUID()".to_owned()
@@ -883,6 +884,25 @@ fn crypto(node: &Node) -> Translated {
         format!("{{ json: {{ {}: {value} }} }}", key(name)),
         js,
     ))
+}
+
+/// What a hash is made of: a text, or the file the item carries.
+fn digested(node: &Node, js: &mut Js) -> String {
+    if node.is_on("binaryData") {
+        js.helpers.insert("file".to_owned());
+        js.scope.insert("$binary".to_owned());
+        let name = match node.word("binaryPropertyName") {
+            "" => "data",
+            name => name,
+        };
+        return format!(
+            "Buffer.from(file($binary, {}).data, \"base64\")",
+            literal(name)
+        );
+    }
+    js.helpers.insert("written".to_owned());
+    let given = js.value(node.param("value"));
+    format!("written({given})")
 }
 
 pub(super) fn to_file(node: &Node) -> Translated {

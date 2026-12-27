@@ -89,9 +89,37 @@ async fn service(State(calls): State<Calls>, method: Method, uri: Uri, body: Byt
     (StatusCode::from_u16(status).unwrap(), axum::Json(answer)).into_response()
 }
 
+/// The services that answer in pages: by number, with the last one seen, and with the next one.
+fn page(path: &str, query: &str, body: &Value) -> Option<(u16, Value)> {
+    let number = query.rsplit('=').next().and_then(|n| n.parse::<u64>().ok());
+    let number = number.unwrap_or_default();
+    Some(match path {
+        "/stock/north" if number > 2 => (200, json!([])),
+        "/stock/north" => {
+            let boxes = number * 10;
+            let first = json!({ "kind": format!("k{number}"), "boxes": boxes });
+            let second = json!({ "kind": format!("m{number}"), "boxes": 1 });
+            (200, json!([first, second]))
+        }
+        "/news" => {
+            let last = (number < 2).then_some(number + 1);
+            let news = format!("news {}", number + 1);
+            (200, json!({ "news": [news], "last": last }))
+        }
+        "/moves" => match body["from"].as_u64().unwrap_or_default() + 1 {
+            3 => (404, json!({ "message": "no more moves" })),
+            next => (200, json!({ "move": next, "next": next })),
+        },
+        _ => return None,
+    })
+}
+
 fn answer(path: &str, query: &str, body: &Value, nth: usize) -> (u16, Value) {
     if let Some(order) = path.strip_prefix("/shop/orders/") {
         return (200, json!({ "order": order, "where": "on its way" }));
+    }
+    if let Some(answer) = page(path, query, body) {
+        return answer;
     }
     match path {
         "/crm/leads" => (201, json!({ "id": 77, "email": body["email"] })),
@@ -332,7 +360,8 @@ async fn common_workflows_answer_and_call_as_they_did_in_n8n() {
     let names = workflows(&given, &base, catalog.is_some());
     assert!(names.len() >= 10, "{names:?}");
 
-    let app = imported(&given, &base, catalog.as_deref(), names.len());
+    // `33` has a workflow written inside it.
+    let app = imported(&given, &base, catalog.as_deref(), names.len() + 1);
     let dev = Dev::start(&app, &[]).await;
     let text = std::fs::read_to_string(fixtures().join("expected/answers.json")).unwrap();
     let expected: Vec<Value> = serde_json::from_str(&text).unwrap();

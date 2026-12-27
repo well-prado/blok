@@ -494,6 +494,7 @@ impl<'a> Flow<'a> {
                 let name = format!("{slug}-in");
                 space.entries.push(self.step(&name, &name, &given));
                 let query = self.made[at].query.is_some();
+                let call = self.follow(&slug, call, &given);
                 self.call(&slug, &call, query, space);
             }
             Shape::Chain { prepare, links } => {
@@ -575,6 +576,7 @@ impl<'a> Flow<'a> {
                 fields.insert(field.clone(), json!(format!("${{item.{field}}}")));
             }
         }
+        fields.extend(call.same.clone());
         let mut step = json!({
             "name": name, "node": call.node,
             "each": format!("${{{before}.items}}"), "inputs": fields

@@ -1,6 +1,6 @@
 # Workflows for `import_n8n_e2e`
 
-Thirty-one workflows in n8n's export format, written for this test: none comes from n8n's
+Thirty-three workflows in n8n's export format, written for this test: none comes from n8n's
 repository, from its template library or from anybody's account, and no code of n8n is here. The
 names, texts, addresses and credentials in them are made up.
 
@@ -10,7 +10,7 @@ each call's method, address and body. Two things were taken out, because they do
 person gets: Telegram's `disable_web_page_preview`, and `+` for a space in an address, written
 `%20`.
 
-The first eleven but `08` and `10`, `13` to `17`, `22`, `25`, `26` and `31`, need nothing from outside. `08` and `23` need Luxon, `10` and
+The first eleven but `08` and `10`, `13` to `17`, `22`, `25`, `26` and `31` to `33`, need nothing from outside. `08` and `23` need Luxon, `10` and
 `12` the Nodes of the catalog: set `BLOK_TEST_CATALOG` to a checkout of it to run all of them.
 
 `17` starts with a form's page and waits for a person, so it has a test of its own: the steps after
@@ -40,3 +40,6 @@ own: what the calls become, and the items of the answer, are the real n8n's.
 call. Each has a test of its own: the page's item, the call's and the answers are the real n8n's.
 
 `31` counts words in Python, once for each item and once for all.
+
+`32` reads every page of three services: by a number until a page is empty, by the address of the next page, and with a field of the body until a status.
+`33` signs each order with the customer's secret and calls a workflow written inside it.

@@ -29,6 +29,7 @@ mod made;
 mod messages;
 mod own;
 mod pages;
+mod paging;
 mod python;
 mod report;
 mod rounds;
@@ -99,6 +100,7 @@ fn listen_to_failures(all: &mut [Workflow]) {
 pub fn cmd_import_n8n(project_dir: &Path, ask: &ImportN8n<'_>) -> Result<String, BlokError> {
     BlokProjectConfig::load(project_dir)?;
     let mut all = read_all(ask.files)?;
+    called::take_out(&mut all);
     distinct_groups(&mut all);
     listen_to_failures(&mut all);
     tables::name_them(&mut all);
@@ -332,8 +334,9 @@ fn of_kind(wf: &Workflow, node: &Node, index: &called::Index) -> Result<Made, St
 fn finished(wf: &Workflow, at: usize, made: Result<Made, String>) -> Made {
     let node = &wf.nodes[at];
     let mut made = made.unwrap_or_else(Made::missing);
+    let before = wf.before(at);
     for code in made.codes_mut() {
-        code.js.find_steps(|name| wf.find(name).is_some());
+        code.js.find_steps(|name| wf.find(name).is_some(), &before);
     }
     let filled = |c: &&Code| c.js.scope.contains("$fromAI");
     if made.tool.is_none() && made.codes().iter().any(filled) {
@@ -746,8 +749,13 @@ impl Translated {
                     all.insert(slug.clone(), (**hear).clone());
                 }
                 Shape::Service {
-                    prepare, results, ..
+                    prepare,
+                    call,
+                    results,
                 } => {
+                    if let Some(pages) = &call.pages {
+                        all.insert(format!("{slug}-paging"), (**pages).clone());
+                    }
                     all.insert(format!("{slug}-in"), (**prepare).clone());
                     all.insert(slug.clone(), (**results).clone());
                 }
