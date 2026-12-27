@@ -60,6 +60,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **The Studio inside a panel says when an app wrote no release yet (BLOK-637)**, instead of "Nenhum workflow ainda": the ticket is answered with
+  `studio_not_published`, and the page asks to publish the app again.
 - **Two MCP servers of one app may each have a tool with the same name (BLOK-597).** `blokctl check` refused it, though each server lists only its own.
 - **What n8n's Extract from File gives (BLOK-542):** the file's content alone, unless the step keeps the item it came with.
 

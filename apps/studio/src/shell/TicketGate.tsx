@@ -15,6 +15,7 @@ const WORDS: Record<string, string> = {
 	own_database: "O Studio ainda não abre um projeto com banco próprio",
 	release_too_large: "Esta publicação é grande demais para o Studio",
 	studio_app_too_old: "Publique o projeto de novo, em um BLOK mais novo",
+	studio_not_published: "O projeto ainda não mandou os workflows. Publique de novo",
 	database_unavailable: "O banco do projeto não respondeu",
 	studio_busy: "O Studio está ocupado. Tente de novo em instantes",
 	studio_full: "O Studio está cheio. Tente de novo em um minuto",

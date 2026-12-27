@@ -614,6 +614,33 @@ async fn the_studio_shows_the_last_release_and_changes_no_schema() {
     }
 }
 
+/// BLOK-637: a database a newer BLOK prepared, with an app that never wrote what it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_that_wrote_no_release_says_so() {
+    for mut cloud in Cloud::each().await {
+        cloud.apps[1].process = None;
+        let bank = &cloud.apps[1];
+        let none = ["blok_release_items", "blok_releases"].map(|table| SqlStatement {
+            sql: format!("DELETE FROM {table}"),
+            params: Vec::new(),
+            expect: None,
+        });
+        bank.db.run(&none).await.unwrap();
+        let ticket = cloud.ticket(bank, EVERYTHING, |_| {});
+        let (status, said, cookie) = cloud.enter("p_bank", &ticket).await;
+        let why = (status.as_u16(), &said["error"]);
+        assert_eq!(why, (409, &json!("studio_not_published")));
+        assert_eq!(cookie, "");
+
+        // Published again, it opens.
+        cloud.apps[1].publish("refund").await;
+        let ana = cloud.somebody(&cloud.apps[1], EVERYTHING).await;
+        let (_, flows) = cloud.get("/p_bank/__blok/api/v1/workflows", &ana).await;
+        assert!(flows.to_string().contains("refund"), "{flows}");
+        cloud.done().await;
+    }
+}
+
 async fn pages_are_for_the_panel_alone(cloud: &Cloud, cookie: &str) {
     let ask = |path: &str| Client::new().get(format!("{}{path}", cloud.studio.base));
     let page = ask("/p_shop/").send().await.unwrap();

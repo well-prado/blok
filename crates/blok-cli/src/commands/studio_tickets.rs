@@ -14,7 +14,8 @@ use blok_server::BlokServerBuilder;
 use blok_server::studio_api::apart::Apart;
 use blok_server::studio_api::fleet::Fleet;
 use blok_server::studio_api::gate::{
-    Gate, GitToken, Grant, GrantedGit, OpensProjects, Panel, PanelLine, ProjectStudio, Room,
+    Gate, GitToken, Grant, GrantedGit, NOT_PUBLISHED, OpensProjects, Panel, PanelLine,
+    ProjectStudio, Room,
 };
 use blok_server::studio_api::observability::Backends;
 use blok_server::studio_api::run_numbers::RunNumbers;
@@ -66,13 +67,15 @@ struct Projects {
 }
 
 impl Projects {
-    /// About what the project of `releases` takes while it is open.
+    /// About what the project of `releases` takes while it is open; an error where there is none.
     async fn weight(&self, releases: &Releases) -> Result<u64, BlokError> {
-        let text = match releases.newest().await? {
-            Some(number) => releases.size(number).await?,
-            None => None,
+        let Some(number) = releases.newest().await? else {
+            return Err(not_published());
         };
-        let text = text.and_then(|text| u64::try_from(text).ok());
+        let text = releases
+            .size(number)
+            .await?
+            .and_then(|text| u64::try_from(text).ok());
         let weight = EMPTY + text.unwrap_or_default().saturating_mul(EACH_BYTE);
         if self.room.projects().is_some_and(|all| weight > all) {
             let message = "The last release is more than this Studio has memory for.".to_owned();
@@ -127,6 +130,13 @@ pub(super) async fn serve(
 
 fn refused(code: &str, message: String) -> BlokError {
     BlokError::new(code, message, "studio.serve", ErrorCategory::Configuration)
+}
+
+/// The database is new enough and yet no `serve` wrote in it what the app is: an older BLOK runs the
+/// app on a database a newer one prepared, or the app is starting for the first time (BLOK-637).
+fn not_published() -> BlokError {
+    let message = "The app did not write its workflows for Studio yet. Publish it again.";
+    BlokError::new(NOT_PUBLISHED, message, "studio", ErrorCategory::Conflict)
 }
 
 /// The app's key and its older ones. A key that is none leaves the values of the runs closed, and
