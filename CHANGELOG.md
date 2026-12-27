@@ -15,6 +15,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 - **Routes and workers apart let their database sleep while both are up (BLOK-682).** With `BLOK_WORKERS_URL` it slept only once the server of the routes
   had stopped, because each counted the other as a second user. Any number of servers of routes may now stay up beside one of workers.
+- **A server of the routes that is being stopped no longer keeps its workers' database awake (BLOK-693).** Azure cuts its way to the workers about 20 s
+  before it ends; the notice that failed then left a mark that kept the workers from resting for up to seven days. After one notice got through, only a
+  minute of failed ones leaves it.
 
 ## [3.0.0-beta.44] — 2026-12-27
 
