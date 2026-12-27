@@ -223,3 +223,17 @@ together has to know the engine's step keys, and shows a waiting run as a failed
 - **A person may write code, an agent may not without `--allow-code`.** The rules of which files exist for Studio are the same for both.
 - **A server has none of it** (`read_only`): a new node reaches production through Git.
 - **None of these routes answers what a customer sent.** They read files of the project.
+
+## Addendum: settings, dashboards, alerts and upgrades (BLOK-450)
+
+- **They are plans too.** A dashboard, a rule, a setting and a new BLOK are files of the project, so they are seen first, written all or none and undone
+  like the rest. There is no second way of writing one.
+- **A file that cannot be read is refused as it is saved**, and `blokctl check` warns about one that came another way. It is a warning because neither
+  a dashboard nor a rule stops an app.
+- **A setting says when it counts.** What the process was given in its environment wins over the file, so Studio shows it and does not change it. `dev`
+  now watches `blok.json`: what the workflows run under counts at once, and what is read once at the start is named in `restart`.
+- **The upgrade is the new release's own.** Its `blokctl` runs in the copy, since the new blocks and guides are compiled into it, and takes the old one's
+  place only when a person applies.
+- **Two versions stop the plan.** Markers never reach the project: `apply` refuses until each file is one text again.
+- **A draft carries what `blokctl` keeps to join versions** (`.blok/blocks-base`, `.blok/managed-base`). Without it, a block added from Studio or by an
+  agent (ADR 0076) had nothing to join its next release with, and every edited file of it was a conflict.

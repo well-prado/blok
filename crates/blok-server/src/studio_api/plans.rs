@@ -40,6 +40,15 @@ pub enum Ask {
         #[serde(default)]
         access: Option<String>,
     },
+    /// This project on the newest BLOK, as `blokctl upgrade` does, or on the release `to`.
+    Upgrade {
+        #[serde(default)]
+        to: Option<String>,
+    },
+    /// Settings of blok.json by their `key` in `GET /settings`; `null` goes back to the default.
+    Settings {
+        set: BTreeMap<String, Value>,
+    },
     /// Files of nodes, queries, templates and the like, by their path; `null` deletes one.
     Write {
         files: BTreeMap<String, Option<Text>>,
@@ -64,6 +73,8 @@ pub trait ProjectPlans: Send + Sync {
     async fn read(&self, id: String) -> Result<Value, BlokError>;
     /// One file of a plan, before and after.
     async fn file(&self, id: String, file: String) -> Result<Value, BlokError>;
+    /// Writes `text` in one of its files before it is applied, such as one with two versions.
+    async fn edit(&self, id: String, file: String, text: String) -> Result<Value, BlokError>;
     /// Writes its files in the project, all or none.
     async fn apply(&self, id: String) -> Result<Value, BlokError>;
     async fn undo(&self, id: String) -> Result<Value, BlokError>;

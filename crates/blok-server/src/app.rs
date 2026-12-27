@@ -186,6 +186,7 @@ pub struct BlokServerBuilder {
     tests: Option<Arc<dyn crate::studio_api::tests::ProjectTests>>,
     plans: Option<Arc<dyn crate::studio_api::plans::ProjectPlans>>,
     app_name: Option<String>,
+    settings: Option<Arc<dyn crate::studio_api::settings::ProjectSettings>>,
     public_dir: Option<PathBuf>,
     cors_origins: Vec<String>,
     env: BTreeMap<String, String>,
@@ -244,6 +245,7 @@ impl BlokServerBuilder {
             tests: None,
             plans: None,
             app_name: None,
+            settings: None,
             public_dir: None,
             cors_origins: Vec::new(),
             env: BTreeMap::new(),
@@ -344,6 +346,16 @@ impl BlokServerBuilder {
     #[must_use]
     pub fn files(mut self, files: Arc<dyn crate::studio_api::files::ProjectFiles>) -> Self {
         self.files = Some(files);
+        self
+    }
+
+    /// What the project is set to, for Studio.
+    #[must_use]
+    pub fn settings(
+        mut self,
+        settings: Arc<dyn crate::studio_api::settings::ProjectSettings>,
+    ) -> Self {
+        self.settings = Some(settings);
         self
     }
 
@@ -889,6 +901,7 @@ impl BlokServerBuilder {
             tests: self.tests,
             plans: self.plans,
             app: self.app_name,
+            settings: self.settings,
             clock: self.clock,
             trace_store: self.trace_store,
             metadata_store: self.metadata_store,

@@ -15,6 +15,9 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 use crate::commands::migrate::checksum;
+use crate::commands::release_notes::CURRENT;
+use crate::commands::self_update;
+use crate::commands::{observability_files, studio_settings};
 use crate::draft::{Change, Draft, policy};
 use crate::mcp::child;
 use crate::project::cli_io;
@@ -22,6 +25,10 @@ use crate::project::cli_io;
 const NODE: &str = "studio.plans";
 const FOLDER: &str = ".blok/studio/plans";
 const PLAN: &str = "plan.json";
+/// The `blokctl` of a newer release, in the plan's folder until it takes the place of this one.
+const NEWER: &str = "blokctl.exe";
+/// Where a release leaves its version of a file the project moved or deleted.
+const PROPOSED: &str = ".blok/upgrade/";
 /// A command that clones the catalog on a slow network, or checks a large project.
 const LIMIT: Duration = Duration::from_mins(3);
 /// Plans kept; the oldest go first.
@@ -53,6 +60,9 @@ struct Plan {
     said: String,
     /// What `blokctl check` says of the project with the plan in it.
     check: Value,
+    /// The newer BLOK it brings, whose `blokctl` waits in the plan's folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    release: Option<String>,
 }
 
 fn refuse(code: &str, category: ErrorCategory, why: impl Into<String>) -> BlokError {
@@ -81,7 +91,8 @@ fn command(ask: &Ask) -> Option<Vec<String>> {
             args.extend(["add", "block", name, "--db", adapter]);
             rule = access.as_deref();
         }
-        Ask::Write { .. } => return None,
+        Ask::Upgrade { .. } => args.extend(["upgrade", "--no-self"]),
+        Ask::Write { .. } | Ask::Settings { .. } => return None,
     }
     let with = match ask {
         Ask::AddBlock { with, .. } if !with.is_empty() => Some(with.join(",")),
@@ -112,7 +123,8 @@ fn plain(ask: &Ask) -> Result<(), BlokError> {
             let more = adapter.iter().chain(with).chain(access);
             [name].into_iter().chain(more).map(String::as_str).collect()
         }
-        Ask::Write { .. } => Vec::new(),
+        Ask::Upgrade { to } => to.iter().map(String::as_str).collect(),
+        Ask::Write { .. } | Ask::Settings { .. } => Vec::new(),
     };
     let fits = |name: &&str| {
         let start = name.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '@');
@@ -147,10 +159,70 @@ fn error_of(said: &child::Said) -> BlokError {
     refuse(code, category, message).with_details(more)
 }
 
-async fn blokctl(dir: &Path, args: &[String]) -> Result<child::Said, BlokError> {
-    let exe = std::env::current_exe().map_err(|e| cli_io("find blokctl", &e))?;
+/// Runs the `blokctl` of the plan's own release, or this one, in its copy of the project.
+async fn blokctl(draft: &Draft, args: &[String]) -> Result<child::Said, BlokError> {
+    let newer = draft.dir().join(NEWER);
+    let exe = if newer.is_file() {
+        newer
+    } else {
+        std::env::current_exe().map_err(|e| cli_io("find blokctl", &e))?
+    };
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    child::blokctl(&exe, dir, &args, "", LIMIT).await
+    child::blokctl(&exe, &draft.app(), &args, "", LIMIT).await
+}
+
+/// Fetches the release an upgrade goes to, checked against its SHA-256, into the plan's folder.
+/// `None`: this `blokctl` is the one, also when nobody can say, as in the terminal.
+async fn fetch(draft: &Draft, to: Option<&str>) -> Result<Option<String>, BlokError> {
+    let client = self_update::http_client()?;
+    let release = match self_update::resolve(&client, to).await {
+        Err(_) if to.is_none() => return Ok(None),
+        found => found?,
+    };
+    let current = self_update::current();
+    if current.as_ref() == Some(&release.version) {
+        return Ok(None);
+    }
+    if current.is_some_and(|current| current > release.version) {
+        let why = format!("This is BLOK {CURRENT}, newer than {}.", release.version);
+        return Err(refuse(
+            "upgrade_would_downgrade",
+            ErrorCategory::Validation,
+            why,
+        ));
+    }
+    let binary = self_update::fetched(&client, &release).await?;
+    let path = draft.dir().join(NEWER);
+    let kept = std::fs::write(&path, binary).and_then(|()| self_update::make_executable(&path));
+    kept.map_err(|e| cli_io("keep the new blokctl", &e))?;
+    Ok(Some(release.version.to_string()))
+}
+
+/// The two texts of a file with conflicts: with the project's side of each, and the release's.
+fn sides(text: &str) -> Option<(String, String)> {
+    let (mut mine, mut theirs) = (String::new(), String::new());
+    let (mut side, mut found) = (0, false);
+    for line in text.split_inclusive('\n') {
+        match line.trim_end() {
+            "<<<<<<< yours" => (side, found) = (1, true),
+            "=======" if side == 1 => side = 2,
+            ">>>>>>> upstream" if side == 2 => side = 0,
+            _ => {
+                if side != 2 {
+                    mine.push_str(line);
+                }
+                if side != 1 {
+                    theirs.push_str(line);
+                }
+            }
+        }
+    }
+    found.then_some((mine, theirs))
+}
+
+/// Whether two versions of `change` still wait for a person to choose.
+fn open_conflict(change: &Change) -> Option<(String, String)> {
+    sides(std::str::from_utf8(change.after.as_ref()?).ok()?)
 }
 
 /// Writes the files a person wrote, each from the one they saw.
@@ -189,9 +261,24 @@ fn write(draft: &Draft, files: &BTreeMap<String, Option<Text>>) -> Result<(), Bl
             let why = format!("{path} is over 512 KiB.");
             return Err(refuse("file_too_large", ErrorCategory::Validation, why));
         }
+        if let Some(wrong) = observability_files::wrong(&path, &written.text) {
+            let why = format!("{path}: {wrong}");
+            return Err(refuse("invalid_file", ErrorCategory::Validation, why));
+        }
         crate::inside::write(&draft.app(), &path, &written.text)?;
     }
     Ok(())
+}
+
+/// Puts the plan's newer `blokctl` in the place of this one. The process goes on as it was until it
+/// starts again.
+fn install(draft: &Draft) -> Result<(), BlokError> {
+    let newer = draft.dir().join(NEWER);
+    let bytes = std::fs::read(&newer).map_err(|e| cli_io("read the new blokctl", &e))?;
+    let exe = std::env::current_exe().and_then(|exe| exe.canonicalize());
+    let exe = exe.map_err(|e| cli_io("find blokctl", &e))?;
+    self_update::replace_binary(&exe, &bytes)?;
+    std::fs::remove_file(newer).map_err(|e| cli_io("clean up", &e))
 }
 
 /// How many lines a change adds and takes away.
@@ -207,6 +294,30 @@ fn lines(change: &Change) -> Value {
 
 fn text_of(bytes: Option<&Vec<u8>>) -> Value {
     json!(bytes.and_then(|bytes| std::str::from_utf8(bytes).ok()))
+}
+
+fn in_state(plan: &Plan, wanted: State) -> Result<(), BlokError> {
+    if plan.state == wanted {
+        return Ok(());
+    }
+    let state = json!(plan.state);
+    let why = format!("This plan is {}.", state.as_str().unwrap_or_default());
+    Err(refuse("plan_state", ErrorCategory::Conflict, why))
+}
+
+/// Refused while a file has two versions: markers in the project would stop the app.
+fn all_chosen(changes: &[Change]) -> Result<(), BlokError> {
+    let open = changes.iter().filter(|c| open_conflict(c).is_some());
+    let files: Vec<&str> = open.map(|change| change.path.as_str()).collect();
+    if files.is_empty() {
+        return Ok(());
+    }
+    let why = format!(
+        "Choose between the two versions first: {}.",
+        files.join(", ")
+    );
+    let error = refuse("unresolved", ErrorCategory::Conflict, why);
+    Err(error.with_details(json!({ "files": files })))
 }
 
 impl Plans {
@@ -261,8 +372,11 @@ impl Plans {
     fn shown(draft: &Draft, plan: &Plan) -> Result<Value, BlokError> {
         let changes = draft.changes()?;
         let origins = draft.origins()?;
+        // What `blokctl` keeps for itself goes with them, and is nobody's to read.
+        let theirs = |change: &&Change| !change.path.starts_with(".blok/");
         let files: Vec<Value> = changes
             .iter()
+            .filter(theirs)
             .map(|change| {
                 let hash = change.after.as_deref().map(blok_registry::compute_digest);
                 let from = origins
@@ -272,11 +386,15 @@ impl Plans {
                     "file": change.path, "change": change.what(), "lines": lines(change),
                     // Ready-made, as it was published.
                     "from": from.map(|(name, _)| name),
+                    "conflict": open_conflict(change).is_some(),
                 })
             })
             .collect();
         let mut out = json!(plan);
         out["files"] = json!(files);
+        let proposed = changes.iter().filter(|change| change.after.is_some());
+        let proposed = proposed.filter_map(|change| change.path.strip_prefix(PROPOSED));
+        out["proposed"] = json!(proposed.collect::<Vec<_>>());
         let packages = changes.iter().any(|change| change.path == "package.json");
         out["installPackages"] = json!(packages);
         Ok(out)
@@ -285,15 +403,24 @@ impl Plans {
     async fn run(&self, draft: &Draft, ask: Ask) -> Result<(Value, String), BlokError> {
         let mut kept = json!(ask);
         let Some(args) = command(&ask) else {
-            if let Ask::Write { files } = &ask {
-                write(draft, files)?;
-                kept["files"] = json!(files.keys().collect::<Vec<_>>());
+            match &ask {
+                Ask::Write { files } => {
+                    write(draft, files)?;
+                    kept["files"] = json!(files.keys().collect::<Vec<_>>());
+                }
+                Ask::Settings { set } => studio_settings::write(&draft.app(), set)?,
+                _ => {}
             }
             return Ok((kept, String::new()));
         };
-        let said = blokctl(&draft.app(), &args).await?;
+        let said = blokctl(draft, &args).await?;
         if !said.ok {
-            return Err(error_of(&said));
+            let error = error_of(&said);
+            // What it left for a person is what the plan shows.
+            let shown = ["upgrade_conflicts", "upgrade_broke_check"];
+            if !shown.contains(&error.code.as_str()) {
+                return Err(error);
+            }
         }
         // It names files by where the copy is.
         let here = format!("{}/", draft.app().display());
@@ -302,7 +429,7 @@ impl Plans {
 
     async fn check(draft: &Draft) -> Result<Value, BlokError> {
         let args = ["check".to_owned(), "--json".to_owned()];
-        let said = blokctl(&draft.app(), &args).await?;
+        let said = blokctl(draft, &args).await?;
         let report = serde_json::from_str(&said.out);
         Ok(report.unwrap_or_else(|_| json!({ "ok": said.ok, "said": said.all() })))
     }
@@ -316,13 +443,8 @@ impl Plans {
     ) -> Result<Value, BlokError> {
         let _one = self.one.lock().await;
         let (draft, mut plan) = self.open(id)?;
-        if plan.state != from {
-            let why = format!(
-                "This plan is {}.",
-                json!(plan.state).as_str().unwrap_or_default()
-            );
-            return Err(refuse("plan_state", ErrorCategory::Conflict, why));
-        }
+        in_state(&plan, from)?;
+        let config = studio_settings::file(&self.root);
         let changes = write(&draft)?.map_err(|files| {
             let why = format!(
                 "Nothing was written: {} changed in the project since.",
@@ -342,6 +464,8 @@ impl Plans {
             .map(|c| c.path.as_str());
         let migrations: Vec<&str> = migrations.collect();
         out["resetDatabase"] = json!(!migrations.is_empty());
+        let after = studio_settings::file(&self.root);
+        out["restart"] = json!(studio_settings::needs_restart(&config, &after));
         Ok(out)
     }
 }
@@ -355,6 +479,10 @@ impl ProjectPlans for Plans {
         let id = format!("p{now}");
         let draft = Draft::start_in(&self.root, FOLDER, &id)?;
         let made = async {
+            let release = match &ask {
+                Ask::Upgrade { to } => fetch(&draft, to.as_deref()).await?,
+                _ => None,
+            };
             let (ask, said) = self.run(&draft, ask).await?;
             if draft.changes()?.is_empty() {
                 let why = "The project has all of it already.";
@@ -367,8 +495,8 @@ impl ProjectPlans for Plans {
                 ask,
                 said,
                 check: Self::check(&draft).await?,
+                release,
             };
-            draft.shrink()?;
             Self::save(&draft, &plan)?;
             Self::shown(&draft, &plan)
         };
@@ -402,22 +530,58 @@ impl ProjectPlans for Plans {
         Ok(json!({
             "file": file, "change": change.what(), "diff": change.diff(),
             "before": text_of(change.before.as_ref()), "after": text_of(change.after.as_ref()),
+            "conflict": open_conflict(change).map(|(mine, theirs)| json!({ "mine": mine, "theirs": theirs })),
         }))
+    }
+
+    async fn edit(&self, id: String, file: String, text: String) -> Result<Value, BlokError> {
+        let _one = self.one.lock().await;
+        let (draft, mut plan) = self.open(&id)?;
+        in_state(&plan, State::Waiting)?;
+        let changes = draft.changes()?;
+        let ours = |c: &&Change| c.path == file && !file.starts_with(".blok/");
+        if changes.iter().find(ours).is_none() {
+            let why = format!("This plan leaves {file} as it is.");
+            return Err(refuse("not_found", ErrorCategory::NotFound, why));
+        }
+        if text.len() > policy::MAX_FILE {
+            let why = format!("{file} is over 512 KiB.");
+            return Err(refuse("file_too_large", ErrorCategory::Validation, why));
+        }
+        crate::inside::write(&draft.app(), &file, &text)?;
+        plan.check = Self::check(&draft).await?;
+        Self::save(&draft, &plan)?;
+        Self::shown(&draft, &plan)
     }
 
     async fn apply(&self, id: String) -> Result<Value, BlokError> {
         let write = |draft: &Draft| {
-            let conflicts = draft.conflicts(&draft.changes()?)?;
+            let changes = draft.changes()?;
+            all_chosen(&changes)?;
+            let conflicts = draft.conflicts(&changes)?;
             if conflicts.is_empty() {
                 draft.apply().map(Ok)
             } else {
                 Ok(Err(conflicts))
             }
         };
-        self.turn(&id, (State::Waiting, State::Applied), write)
-            .await
+        let turned = (State::Waiting, State::Applied);
+        let mut out = self.turn(&id, turned, write).await?;
+        let (draft, plan) = self.open(&id)?;
+        draft.shrink()?;
+        if plan.release.is_some() {
+            // The project is on the new release already: without its `blokctl`, say so.
+            let installed = install(&draft);
+            out["blokctl"] = match &installed {
+                Ok(()) => json!({ "installed": true }),
+                Err(e) => json!({ "installed": false, "why": e.message }),
+            };
+            if let Some(restart) = out["restart"].as_array_mut() {
+                restart.push(json!("blok"));
+            }
+        }
+        Ok(out)
     }
-
     async fn undo(&self, id: String) -> Result<Value, BlokError> {
         self.turn(&id, (State::Applied, State::Undone), Draft::undo)
             .await

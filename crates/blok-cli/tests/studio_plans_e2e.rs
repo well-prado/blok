@@ -67,6 +67,11 @@ fn client() -> Client {
 
 impl App {
     async fn start(tag: &str) -> Self {
+        Self::start_as(tag, Path::new(BIN), "http://127.0.0.1:9/", |_| {}).await
+    }
+
+    /// Runs `exe` on a project `more` was done to; `releases` lists BLOK's.
+    async fn start_as(tag: &str, exe: &Path, releases: &str, more: fn(&Path)) -> Self {
         let dir = std::env::temp_dir().join(format!("blok-plans-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let (root, shelf) = (dir.join("app"), dir.join("catalog"));
@@ -76,14 +81,16 @@ impl App {
         write(&root, "blok.json", &config.to_string());
         write(&root, ".env", "TOKEN=sk_env_1\n");
         write(&root, ".blok/app.log", "");
+        more(&root);
         let port = std::net::TcpListener::bind("127.0.0.1:0")
             .and_then(|l| l.local_addr())
             .unwrap()
             .port();
-        let child = Command::new(BIN)
+        let child = Command::new(exe)
             .current_dir(&root)
             .args(["dev", "--port", &port.to_string()])
             .env("BLOK_CATALOG", &shelf)
+            .env("BLOK_RELEASES_URL", releases)
             .env_remove("DATABASE_URL")
             .stdout(Stdio::null())
             .stderr(std::fs::File::create(root.join(".blok/app.log")).unwrap())
@@ -334,5 +341,206 @@ async fn nothing_but_the_project_is_read_or_written() {
             .as_str()
             .unwrap();
         assert_ne!(how, "", "{language}");
+    }
+}
+
+/// A project on an old BLOK whose guide was edited where the next one changed it too.
+fn old_project(root: &Path) {
+    let config = json!({ "name": "shop", "version": "1.0.0", "blok": "3.0.0-beta.30",
+        "runtimes": { "runtime.nodejs": {} } });
+    write(root, "blok.json", &config.to_string());
+    write(root, ".blok/managed-base/CLAUDE.md", "# Guide\n");
+    write(root, "CLAUDE.md", "# Our own guide\n");
+}
+
+/// The releases list of a BLOK `v99.1.0` whose `blokctl` is this one behind a script.
+fn releases() -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write as _;
+    use std::io::{Read, Write};
+
+    let script = format!("#!/bin/sh\nexec '{BIN}' \"$@\"\n");
+    let sha = Sha256::digest(&script)
+        .iter()
+        .fold(String::new(), |mut out, b| {
+            let _ = write!(out, "{b:02x}");
+            out
+        });
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let hosts = [
+        "aarch64-apple-darwin",
+        "x86_64-apple-darwin",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-unknown-linux-gnu",
+    ];
+    let asset =
+        |name: String| json!({ "name": name, "browser_download_url": format!("{base}/{name}") });
+    let assets = hosts.iter().map(|host| format!("blokctl-{host}"));
+    let assets: Vec<Value> = assets
+        .flat_map(|name| [asset(name.clone()), asset(name + ".sha256")])
+        .collect();
+    let list = json!([{ "tag_name": "v99.1.0", "assets": assets }]).to_string();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut asked = [0; 4096];
+            let read = stream.read(&mut asked).unwrap();
+            let asked = String::from_utf8_lossy(&asked[..read]).into_owned();
+            let path = asked.split(' ').nth(1).unwrap_or_default();
+            let body = match path {
+                "/list" => &list,
+                path if path.ends_with(".sha256") => &sha,
+                _ => &script,
+            };
+            let length = body.len();
+            let head =
+                format!("HTTP/1.1 200 OK\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n");
+            stream.write_all((head + body).as_bytes()).unwrap();
+        }
+    });
+    base + "/list"
+}
+
+#[tokio::test]
+async fn an_upgrade_with_two_versions_of_a_file_waits_for_a_choice() {
+    let dir = std::env::temp_dir().join(format!("blok-plans-exe-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let exe = dir.join("blokctl");
+    std::fs::copy(BIN, &exe).unwrap();
+    let app = App::start_as("upgrade", &exe, &releases(), old_project).await;
+
+    let plan = app.plan(json!({ "do": "upgrade" })).await;
+    assert_eq!(plan["release"], "99.1.0", "{plan:#}");
+    let id = plan["id"].as_str().unwrap();
+    let conflicts: Vec<&Value> = plan["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["conflict"] == true)
+        .collect();
+    assert_eq!(conflicts.len(), 1, "{plan:#}");
+    assert_eq!(conflicts[0]["file"], "CLAUDE.md");
+    let guide = format!("/plans/{id}/files/CLAUDE.md");
+    let two = app.get(&guide).await;
+    assert_eq!(two["conflict"]["mine"], "# Our own guide\n");
+    let theirs = two["conflict"]["theirs"].as_str().unwrap();
+    assert!(theirs.contains("blokctl check"), "{theirs}");
+
+    let apply = format!("/plans/{id}/apply");
+    let (status, stopped) = app.ask(Method::POST, &apply, json!({})).await;
+    assert_eq!((status, &stopped["error"]), (409, &json!("unresolved")));
+    let kept = std::fs::read_to_string(app.root.join("CLAUDE.md")).unwrap();
+    assert_eq!(kept, "# Our own guide\n", "nothing was written");
+
+    let chosen = format!("{theirs}\nOur own rule.\n");
+    let joined = app.ok(Method::PUT, &guide, json!({ "text": chosen })).await;
+    assert_eq!(joined["check"]["ok"], true, "{joined:#}");
+    let done = app.turn(&plan, "apply").await;
+    assert_eq!(done["restart"], json!(["blok"]), "{done:#}");
+    assert_eq!(done["blokctl"]["installed"], true, "{done:#}");
+    assert_eq!(
+        std::fs::read_to_string(app.root.join("CLAUDE.md")).unwrap(),
+        chosen
+    );
+    let base = std::fs::read_to_string(app.root.join(".blok/managed-base/CLAUDE.md")).unwrap();
+    assert_eq!(base, theirs, "what the next upgrade starts from");
+    assert!(std::fs::read(&exe).unwrap().starts_with(b"#!/bin/sh"));
+    let project = std::fs::read_to_string(app.root.join("blok.json")).unwrap();
+    assert!(!project.contains("beta.30"), "{project}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_block_added_here_can_be_upgraded_later() {
+    let app = App::start("block").await;
+    let plan = app
+        .plan(json!({ "do": "addBlock", "name": "@blok/queue" }))
+        .await;
+    assert!(
+        files(&plan).iter().all(|file| !file.starts_with(".blok/")),
+        "{plan:#}"
+    );
+    app.turn(&plan, "apply").await;
+    let base = app.root.join(".blok/blocks-base/queue");
+    assert!(
+        base.is_dir(),
+        "the copy an upgrade joins a person's edits with"
+    );
+    app.turn(&plan, "undo").await;
+    assert!(!base.exists());
+}
+
+#[tokio::test]
+async fn settings_say_where_they_come_from_and_when_they_count() {
+    let app = App::start("settings").await;
+    let of = |all: &Value, key: &str| {
+        let mut found = all["settings"].as_array().unwrap().iter();
+        found.find(|one| one["key"] == key).unwrap().clone()
+    };
+    let all = app.get("/settings").await;
+    assert_eq!(
+        (&all["database"], &all["workers"]),
+        (&json!("sqlite"), &json!(false))
+    );
+    let keep = json!({ "key": "observability.keepValues", "value": "all", "from": "default", "editable": true, "counts": "now" });
+    assert_eq!(of(&all, "observability.keepValues"), keep);
+
+    let set =
+        json!({ "retention.age": "7d", "observability.keepValues": "none", "redact": ["cpf"] });
+    let plan = app.plan(json!({ "do": "settings", "set": set })).await;
+    assert_eq!(files(&plan), ["blok.json"]);
+    let done = app.turn(&plan, "apply").await;
+    assert_eq!(done["restart"], json!([]), "{done:#}");
+    let all = app.get("/settings").await;
+    assert_eq!(of(&all, "retention.age")["from"], "blok.json");
+    // The running app has it with no restart.
+    for tried in 0.. {
+        if app.get("").await["keeps"]["stepValues"] == "none" {
+            break;
+        }
+        assert!(tried < 100, "{}", app.log());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    for (set, code) in [
+        (json!({ "retention.age": "soon" }), "invalid_settings"),
+        (json!({ "name": "other" }), "unknown_setting"),
+    ] {
+        let ask = json!({ "do": "settings", "set": set });
+        let (status, body) = app.ask(Method::POST, "/plans", ask).await;
+        assert_eq!((status, &body["error"]), (422, &json!(code)), "{body}");
+    }
+}
+
+#[tokio::test]
+async fn a_dashboard_and_an_alert_are_saved_only_when_they_can_be_read() {
+    let app = App::start("dashboards").await;
+    let write = |file: &str, body: Value| {
+        let text = serde_json::to_string_pretty(&body).unwrap();
+        json!({ "do": "write", "files": { file: { "text": text } } })
+    };
+    let rule = |expr: &str| json!({ "groups": [{ "name": "orders", "rules": [{ "alert": "Failing", "expr": expr }] }] });
+    for (file, wrong, right) in [
+        (
+            "dashboards/orders.json",
+            json!({ "title": "Orders" }),
+            json!({ "title": "Orders", "panels": [] }),
+        ),
+        (
+            "alerts/rules.json",
+            rule("sum(("),
+            rule("sum(blok_workflow_runs_total) > 3"),
+        ),
+    ] {
+        let (status, body) = app.ask(Method::POST, "/plans", write(file, wrong)).await;
+        assert_eq!(
+            (status, &body["error"]),
+            (422, &json!("invalid_file")),
+            "{body}"
+        );
+        let plan = app.plan(write(file, right)).await;
+        assert_eq!(plan["check"]["problems"], json!([]), "{plan:#}");
+        app.turn(&plan, "apply").await;
+        assert!(app.has(file));
     }
 }

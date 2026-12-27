@@ -263,6 +263,7 @@ pub(crate) struct ServerParts {
     /// The tests Studio runs, where it may edit.
     tests: Option<Arc<super::studio_tests::Tests>>,
     app_name: String,
+    settings: Arc<super::studio_settings::Settings>,
     /// What Studio brings into the project, where it may edit (BLOK-446).
     plans: Option<Arc<super::studio_plans::Plans>>,
     /// The edge `serve` runs in front of the app (`blok.json` `"edge"`), for Studio's panel.
@@ -333,9 +334,16 @@ impl ServerParts {
         let files = edits.then(|| super::studio_files::Files::start(project_dir));
         let files = files.transpose()?.map(Arc::new);
         let tests = edits.then(|| Arc::new(super::studio_tests::Tests::new(project_dir)));
+        let database = match () {
+            () if surface.is_memory => "memory",
+            () if stores.sql.is_postgres() => "postgres",
+            () => "sqlite",
+        };
+        let settings = super::studio_settings::Settings::new(project_dir, database, edits);
         let plans = edits.then(|| Arc::new(super::studio_plans::Plans::new(project_dir)));
         Ok(Self {
             app_name: project.name.clone(),
+            settings: Arc::new(settings),
             plans,
             shelf: Arc::new(shelf),
             files,
@@ -434,6 +442,7 @@ impl ServerParts {
         if let Some(plans) = &self.plans {
             builder = builder.plans(Arc::clone(plans) as _);
         }
+        builder = builder.settings(Arc::clone(&self.settings) as _);
         configure_web_options(builder, &self.project_dir)
     }
 }
@@ -573,6 +582,7 @@ pub async fn cmd_dev(
         stores,
         surface,
     )?;
+    parts.settings.runs_workers(opts.workers);
     // The OTLP-wrapped store, so a shutdown flush also sends what the exporter holds.
     let trace = Arc::clone(&parts.stores.trace);
     let readiness = parts.obs.readiness();
@@ -767,6 +777,7 @@ fn serve_parts(
         stores,
         surface,
     )?;
+    parts.settings.runs_workers(opts.enable_workers);
     parts.edge = edge.as_ref().map(|e| Arc::clone(&e.edge));
     Ok((parts, edge.map(stop_edge_on_signal)))
 }

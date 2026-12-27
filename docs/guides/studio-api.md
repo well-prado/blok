@@ -261,6 +261,7 @@ so what the terminal refuses is refused here with the same code and words. Only 
 | `POST /plans` | Makes a plan. Nothing in the project changes. |
 | `GET /plans`, `GET /plans/<id>` | The last 20, and one with its `files`, what the command `said` and what `blokctl check` says of the result (`check`). |
 | `GET /plans/<id>/files/<file>` | One file of it: `before`, `after` and the `diff`. |
+| `PUT /plans/<id>/files/<file>` | Writes `{ "text" }` in one of its files before you apply it, and checks the plan again. |
 | `POST /plans/<id>/apply` | Writes all its files, or none. |
 | `POST /plans/<id>/undo` | Puts all of them back as they were, or none. |
 | `DELETE /plans/<id>` | Forgets it. An applied one stays in the project and cannot be undone any more. |
@@ -272,16 +273,46 @@ so what the terminal refuses is refused here with the same code and words. Only 
 { "do": "addConnector", "name": "slack" }
 { "do": "addRecipe", "name": "crud-api" }
 { "do": "addBlock", "name": "@blok/auth", "adapter": "sql", "with": ["magic-link"] }
+{ "do": "settings", "set": { "retention.age": "60d", "defaults.timeout": null } }
+{ "do": "upgrade" }
 { "do": "write", "files": { "nodes/v1/points/points.mjs": { "text": "...", "base": "<the hash you opened>" } } }
 ```
 
-- **`write` is for a node's contract, code and test**, queries, templates, schemas and migrations that are new. `null` in place of a file deletes it.
+- **`write` is for a node's contract, code and test**, queries, templates, schemas, `dashboards/<name>.json`, `alerts/rules.json` and migrations that
+  are new. A dashboard or a rule that could not be read is refused with `invalid_file`. `null` in place of a file deletes it.
   `blok.json`, `blok.lock` and secrets are refused with `not_writable` or `invalid_input`.
 - **`409 changed`**: a file changed since the plan, or since you opened it. `files` (or `file`) names it, and nothing was written.
 - **`from`** on a file says which connector or node it came from, as it was published. Without it, somebody wrote or changed it.
 - **`resetDatabase`** after an undo: a migration of the plan ran already in the dev database. `blokctl db reset` makes it again without the table.
 - **`installPackages`**: the plan changed `package.json`, so run the install of your package manager.
+- **`restart`** after an apply or an undo: the parts of `blok.json` the process read only as it started (`observability`, `edge`, `connections`,
+  `realtime`), or `blok` for a new release. Start `blokctl dev` again. The rest counts at once.
 - **`access`** goes in a recipe or a block when the project has access rules, as `--access` does in the terminal.
+
+## Moving to a newer BLOK
+
+`{ "do": "upgrade" }` fetches the newest `blokctl` (or `"to": "3.1.0"`), checks its SHA-256 and runs its `upgrade` in the copy. The plan has `release`,
+what to know first in `said`, and each file.
+
+- **Your edits and the release's are joined line by line.** Where both changed the same lines, the file has `"conflict": true`, and
+  `GET /plans/<id>/files/<file>` answers `conflict` with the two versions, `mine` and `theirs`, the rest joined in both. Send the text you want with
+  `PUT`. Until then `apply` answers `409 unresolved` and writes nothing.
+- **`proposed`** lists files you moved or deleted that the release changed. Its version goes to `.blok/upgrade/`, as in the terminal.
+- **Applying also puts the new `blokctl` in the place of the old one** (`"blokctl": { "installed": true }`). When it cannot, `why` says so, and
+  `blokctl upgrade` in the terminal does it.
+
+## What the project is set to
+
+`GET /__blok/api/v1/settings` answers under `dev` and `serve`. Only `dev` changes one, with `{ "do": "settings" }`.
+
+| Field | What it is |
+|---|---|
+| `settings` | Each with `key`, `value`, `from` (`blok.json`, `default` or the variable that sets it), `editable` and `counts`. |
+| `counts` | When a new value counts: `now`, `published` (only an app that is published does it, such as deleting old runs) or `restart`. |
+| `restart` | What changed in `blok.json` since the process started that waits for a new start. |
+| `blok` | The release `running`, the one the `project` is on, and the `newest`, when it is known and newer. |
+| `database`, `workers`, `journalSealed` | `sqlite`, `postgres` or `memory`; whether queues, crons and retries run here; whether the journal is sealed. |
+| `alwaysHidden` | The names hidden from logs and Studio, before the ones in `redact`. |
 
 ## The versions of a workflow
 

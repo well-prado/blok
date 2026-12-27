@@ -63,6 +63,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **A block an agent added in a draft can be upgraded (BLOK-450).** `blokctl mcp apply` left behind the copy its next upgrade joins your edits with, so
+  every file you had edited became a conflict.
 - **A run shows the undo of a step on that step, inside a block too (BLOK-519).** For a step in a decision, a transaction or a parallel, Studio's API
   had it on a loose line with the short name of the step.
 - **A stream's group moved back runs its records again (BLOK-496).** After `blokctl stream reset --earliest`, a workflow that writes or sends

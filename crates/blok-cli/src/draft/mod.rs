@@ -185,8 +185,11 @@ impl Draft {
         std::fs::write(self.dir.join("draft.json"), text).map_err(|e| cli_io("save the draft", &e))
     }
 
+    /// The files somebody may read or write here.
     pub(crate) fn files(&self) -> Result<Vec<String>, BlokError> {
-        files(&self.app(), &BTreeSet::new())
+        let mut found = files(&self.app(), &BTreeSet::new())?;
+        found.retain(|path| !policy::hidden(path));
+        Ok(found)
     }
 
     /// Whether the project had `path` when the draft was made.
@@ -243,8 +246,7 @@ impl Draft {
 
     pub(crate) fn changes(&self) -> Result<Vec<Change>, BlokError> {
         let (app, base) = (self.app(), self.dir.join("base"));
-        let paths: BTreeSet<String> = self
-            .files()?
+        let paths: BTreeSet<String> = files(&app, &BTreeSet::new())?
             .into_iter()
             .chain(files(&base, &BTreeSet::new())?)
             .collect();
@@ -276,7 +278,7 @@ impl Draft {
                 .filter(|(_, own)| hash.as_ref().is_some_and(|h| h.to_string() == *own));
             if let Some((name, _)) = origin.filter(|_| change.before.is_none()) {
                 *ready.entry(name.clone()).or_default() += 1;
-            } else if !change.path.starts_with("blocks/") {
+            } else if !change.path.starts_with("blocks/") && !carried(&change.path) {
                 out.push_str(&change.diff());
             }
         }
@@ -386,10 +388,14 @@ impl Draft {
                         .map_err(|e| cli_io("shrink the draft", &e))?;
                 }
             }
-            // What a check left there, such as `.blok/`.
-            let hidden = side.join(".blok");
-            if hidden.is_dir() {
-                std::fs::remove_dir_all(hidden).map_err(|e| cli_io("shrink the draft", &e))?;
+            // What a check left in `.blok/`.
+            let left = std::fs::read_dir(side.join(".blok"));
+            for entry in left.into_iter().flatten().flatten() {
+                let path = entry.path();
+                let rel = format!(".blok/{}", entry.file_name().to_string_lossy());
+                if path.is_dir() && !carried(&rel) {
+                    std::fs::remove_dir_all(path).map_err(|e| cli_io("shrink the draft", &e))?;
+                }
             }
         }
         Ok(())
@@ -442,6 +448,29 @@ fn copy(from: &Path, to: &Path) -> Result<(), BlokError> {
         .map_err(|e| cli_io(&format!("copy {}", from.display()), &e))
 }
 
+/// What `blokctl` keeps of the files it brought, to join the next release's with a person's edits
+/// (ADR 0033), and the hidden files it writes. They are part of a change, or a block added in a
+/// draft would lose what its next upgrade starts from; nobody reads or writes them by hand here.
+const CARRIED: [&str; 6] = [
+    ".blok/blocks-base",
+    ".blok/managed-base",
+    ".blok/upgrade",
+    ".blok/deploy.json",
+    ".dockerignore",
+    ".github",
+];
+
+/// Whether `rel` is one of them, inside one, or a folder on the way to one.
+pub(crate) fn carried(rel: &str) -> bool {
+    let within = |outer: &str, inner: &str| {
+        let rest = inner.strip_prefix(outer);
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
+    CARRIED
+        .iter()
+        .any(|own| within(own, rel) || within(rel, own))
+}
+
 /// Every file under `root` a draft may hold, but the `ignored`, by its path with `/`. A link is
 /// never followed.
 fn files(root: &Path, ignored: &BTreeSet<String>) -> Result<Vec<String>, BlokError> {
@@ -464,12 +493,13 @@ fn walk(
             continue;
         };
         let rel = rel.to_string_lossy().replace('\\', "/");
-        if ignored.contains(&rel) {
+        let own = carried(&rel);
+        if ignored.contains(&rel) && !own {
             continue;
         }
-        if kind.is_dir() && !policy::hidden(&format!("{rel}/x")) {
+        if kind.is_dir() && (own || !policy::hidden(&format!("{rel}/x"))) {
             walk(root, &path, ignored, found)?;
-        } else if kind.is_file() && !policy::hidden(&rel) {
+        } else if kind.is_file() && (own || !policy::hidden(&rel)) {
             found.push(rel);
         }
         if found.len() > MAX_FILES {

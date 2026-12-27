@@ -12,6 +12,7 @@ pub mod queues;
 mod run_filter;
 pub mod runs;
 pub mod runtimes;
+pub mod settings;
 pub mod shelf;
 pub mod static_ui;
 pub mod tests;
@@ -98,6 +99,8 @@ pub struct StudioState {
     pub tests: Option<Arc<dyn tests::ProjectTests>>,
     /// Bringing nodes, blocks and files into the project, under `blokctl dev` only (BLOK-446).
     pub plans: Option<Arc<dyn plans::ProjectPlans>>,
+    /// What the project is set to (BLOK-450).
+    pub settings: Option<Arc<dyn settings::ProjectSettings>>,
     pub clock: Arc<dyn Clock>,
     pub trace_store: Option<Arc<dyn TraceStore>>,
     pub metadata_store: Option<Arc<dyn StudioMetadataStore>>,

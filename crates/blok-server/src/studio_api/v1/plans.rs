@@ -8,6 +8,7 @@ use axum::extract::{Path, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use blok_domain::{BlokError, ErrorCategory};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::files::{Headers, Refused, Reply, may_act};
@@ -18,10 +19,11 @@ pub(super) fn router() -> Router<StudioState> {
     Router::new()
         .route("/__blok/api/v1/plans", get(list).post(make))
         .route("/__blok/api/v1/plans/:id", get(read).delete(discard))
-        .route("/__blok/api/v1/plans/:id/files/*file", get(file))
+        .route("/__blok/api/v1/plans/:id/files/*file", get(file).put(edit))
         .route("/__blok/api/v1/plans/:id/apply", post(apply))
         .route("/__blok/api/v1/plans/:id/undo", post(undo))
         .route("/__blok/api/v1/source/*file", get(source))
+        .route("/__blok/api/v1/settings", get(settings))
         .route("/__blok/api/v1/catalog", get(catalog))
         .route("/__blok/api/v1/languages", get(languages))
 }
@@ -53,6 +55,41 @@ async fn read(State(state): State<StudioState>, Path(id): Path<String>) -> Reply
 
 async fn file(State(state): State<StudioState>, Path((id, file)): Path<(String, String)>) -> Reply {
     sent(plans(&state)?.file(id, file).await)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Written {
+    text: String,
+}
+
+async fn edit(
+    State(state): State<StudioState>,
+    Path((id, file)): Path<(String, String)>,
+    headers: Headers,
+    Json(written): Json<Written>,
+) -> Reply {
+    may_act(&state, &headers)?;
+    sent(plans(&state)?.edit(id, file, written.text).await)
+}
+
+/// What the project is set to. A published app shows it and changes nothing: its settings came
+/// with it, through Git.
+async fn settings(State(state): State<StudioState>) -> Reply {
+    let Some(settings) = &state.settings else {
+        let why = "This server was not started on a project.";
+        let category = ErrorCategory::Configuration;
+        return Err(Refused(BlokError::new(
+            "no_project",
+            why,
+            "studio.settings",
+            category,
+        )));
+    };
+    let mut answer = settings.read();
+    let newest = state.shelf.as_ref().and_then(|shelf| shelf.newer_blok());
+    answer["blok"]["newest"] = json!(newest);
+    Ok(Json(answer))
 }
 
 async fn apply(
