@@ -11,6 +11,27 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **An installer for Windows (BLOK-703).** `irm https://raw.githubusercontent.com/well-prado/blok/main/install.ps1 | iex` checks the SHA-256, installs
+  `blokctl` and adds it to the PATH. Each release is now installed on Linux, macOS (Apple Silicon and Intel) and Windows, and follows the start of the guide there.
+- **About 140 more operations of services, SQL Server and older ways of writing an expression come over from n8n (BLOK-685)**: Salesforce, Pipedrive, Zendesk, Stripe,
+  SendGrid, Brevo, NocoDB, Asana, Linear, GitLab, Mattermost, Dropbox, Box, Elasticsearch, FTP servers that speak SFTP and others; `$item(0).$node["Step"]` and
+  `$jmespath`; a batch with every item; and a schedule whose hour is written as an expression.
+
+### Fixed
+
+- `blokctl node search`, `blokctl catalog search` and the search of Studio put a word that starts with what you typed before one that only has it inside:
+  "place" finds `open-meteo/search-place@1` first, not `google-docs/replace-text@1`. `node search` prints the 20 best and says how many more there are (BLOK-698).
+- The name of a block has the label "Block name" in Studio, so that it no longer reads like a field `name` of its node (BLOK-702).
+- The first page of an app made with `blokctl new --blueprint saas` or `internal-tool` leads to its resources, to sign in and to create an account (BLOK-699).
+- The sign-in and sign-up pages of those apps pass `tsc`. In an app you already have, add `"query": { "type": "object", "properties": { "returnTo": { "type":
+  "string" } } }` to the `http` trigger of `auth/page-login` and `auth/page-signup` (BLOK-701).
+- An app that wakes before its network does finds its Postgres within half a second of the network opening. `serve` opened one connection and
+  the system asked again ever more rarely, so up to 8 s went by for nothing. It now says in the log when the database took over 1 s to answer (BLOK-695).
+- **Studio no longer shows an optional connection as one to fill in (BLOK-704).** Connections, its number in the menu and the notices listed in red the
+  ones a workflow names and nobody gave, also when each node that takes them says `"optional": true`, as `jwt` and `totp-key` of `@blok/auth`.
+
 ## [3.0.0-beta.45] — 2026-12-27
 
 A node works the same in all 13 languages, a failed run says why, much more of n8n comes over, and signing in closes three doors.

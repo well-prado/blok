@@ -15,6 +15,7 @@ use super::service::service;
 enum Kind {
     Postgres,
     MySql,
+    SqlServer,
 }
 
 /// A statement with its parameters: name and JavaScript.
@@ -34,6 +35,7 @@ pub(super) fn translate(node: &Node) -> Option<Result<Made, String>> {
     let kind = match node.kind.as_str() {
         "postgres" => Kind::Postgres,
         "mySql" => Kind::MySql,
+        "microsoftSql" => Kind::SqlServer,
         _ => return None,
     };
     Some(made(node, kind))
@@ -97,15 +99,24 @@ impl Statement {
             format!("p{at}")
         };
         self.values.push((name.clone(), value));
-        format!(":{name}")
+        self.named(&name)
+    }
+
+    fn named(&self, name: &str) -> String {
+        let sign = if self.kind == Kind::SqlServer {
+            '@'
+        } else {
+            ':'
+        };
+        format!("{sign}{name}")
     }
 
     /// `$1`: the same one every time it is read.
     fn listed(&mut self, at: usize) -> String {
         self.listed = self.listed.max(at);
         let name = format!("a{at}");
-        if self.kind == Kind::Postgres && self.values.iter().any(|(n, _)| *n == name) {
-            return format!(":{name}");
+        if self.kind != Kind::MySql && self.values.iter().any(|(n, _)| *n == name) {
+            return self.named(&name);
         }
         self.give(&name, format!("list[{}]", at.saturating_sub(1)))
     }
@@ -114,6 +125,7 @@ impl Statement {
         match self.kind {
             Kind::Postgres => format!("\"{}\"", name.replace('"', "\"\"")),
             Kind::MySql => format!("`{}`", name.replace('`', "``")),
+            Kind::SqlServer => format!("[{}]", name.replace(']', "]]")),
         }
     }
 
@@ -124,6 +136,11 @@ impl Statement {
             return Err("no table was chosen".to_owned());
         }
         let schema = fixed(node.param("schema"))?;
+        if self.kind == Kind::SqlServer {
+            // `dbo.orders`, as the node takes it.
+            let parts: Vec<String> = table.split('.').map(|part| self.quoted(part)).collect();
+            return Ok(parts.join("."));
+        }
         if self.kind == Kind::MySql || matches!(schema.as_str(), "" | "public") {
             return Ok(self.quoted(&table));
         }
@@ -159,7 +176,8 @@ impl Statement {
     /// Several statements in one text: a database takes them as one block when none gives rows.
     fn together(&mut self) -> Result<(), String> {
         let statements = statements(&self.text);
-        if statements.len() < 2 {
+        // SQL Server takes a batch of them as it is.
+        if statements.len() < 2 || self.kind == Kind::SqlServer {
             return Ok(());
         }
         if self.kind == Kind::MySql || !self.values.is_empty() || statements.iter().any(|s| rows(s))
@@ -285,6 +303,17 @@ impl Statement {
 
     fn delete(&mut self, node: &Node, js: &mut Js) -> Result<(), String> {
         let table = self.table(node)?;
+        if self.kind == Kind::SqlServer {
+            let key = match node.word("deleteKey") {
+                "" => "id",
+                key => key,
+            };
+            let code = format!("$json[{}]", literal(key));
+            js.ours(&code, &[]);
+            let given = self.give(key, code);
+            self.text = format!("DELETE FROM {table}\nWHERE {} = {given}", self.quoted(key));
+            return Ok(());
+        }
         let cascade = if node.is_on("options.cascade") {
             " CASCADE"
         } else {
@@ -353,14 +382,38 @@ impl Statement {
 
     // -------------------------------------------------------- the steps
 
+    /// The call of the catalog's Node for MySQL or SQL Server, which names its parameters.
+    fn catalog(&self, call: &mut Call, reads: bool) -> String {
+        let named = self.kind == Kind::SqlServer;
+        let family = if named { "sqlserver" } else { "mysql" };
+        call.node = format!("{family}/{}@1", if reads { "query" } else { "execute" });
+        call.connect = vec![(family.to_owned(), family.to_owned())];
+        call.fields = vec!["sql".to_owned(), "params".to_owned()];
+        let of = |(name, value): &(String, String)| {
+            if named {
+                format!("{name}: {value}")
+            } else {
+                value.clone()
+            }
+        };
+        let values: Vec<String> = self.values.iter().map(of).collect();
+        let (open, close) = if named { ("{ ", " }") } else { ("[", "]") };
+        format!(
+            "{{ sql: {}, params: {} }}",
+            literal(&self.text),
+            wrap(open, &values, close)
+        )
+    }
+
     fn made(self, node: &Node, does: &str, mut js: Js) -> Made {
-        let gives_rows = rows(&self.text);
+        let gives_rows =
+            rows(&self.text) || self.kind == Kind::SqlServer && batch_gives_rows(&self.text);
         let list = (self.listed > 0).then(|| {
             js.helpers.insert("sqlValues".to_owned());
             let given = js.value(node.param("options.queryReplacement"));
             format!("  const list = sqlValues({given});\n")
         });
-        let reads = gives_rows && only_reads(&self.text);
+        let reads = rows(&self.text) && only_reads(&self.text);
         let mut call = Call {
             retries: node.retries,
             ..Call::default()
@@ -379,20 +432,7 @@ impl Statement {
             let of = |(name, value): &(String, String)| format!("{name}: {value}");
             wrap("{ ", &self.values.iter().map(of).collect::<Vec<_>>(), " }")
         } else {
-            let node = if reads {
-                "mysql/query@1"
-            } else {
-                "mysql/execute@1"
-            };
-            node.clone_into(&mut call.node);
-            call.connect = vec![("mysql".to_owned(), "mysql".to_owned())];
-            call.fields = vec!["sql".to_owned(), "params".to_owned()];
-            let values: Vec<String> = self.values.into_iter().map(|(_, value)| value).collect();
-            format!(
-                "{{ sql: {}, params: {} }}",
-                literal(&self.text),
-                wrap("[", &values, "]")
-            )
+            self.catalog(&mut call, reads)
         };
         let body = format!("{}  return {{ call: {given} }};", list.unwrap_or_default());
         let mut prepare = Code::new("prepare", vec![Arg::Block(body)], js);
@@ -596,10 +636,10 @@ fn joined(pieces: &[Piece], kind: Kind) -> String {
         .map(|piece| match (piece, kind) {
             (Piece::Text(text), _) => format!("'{text}'"),
             (Piece::Value(name), Kind::Postgres) => format!("CAST({name} AS text)"),
-            (Piece::Value(name), Kind::MySql) => name.clone(),
+            (Piece::Value(name), Kind::MySql | Kind::SqlServer) => name.clone(),
         })
         .collect();
-    if kind == Kind::MySql {
+    if kind != Kind::Postgres {
         return format!("CONCAT({})", all.join(", "));
     }
     format!("({})", all.join(" || "))
@@ -653,10 +693,23 @@ fn rows(text: &str) -> bool {
         "SELECT" | "VALUES" | "SHOW" | "EXPLAIN" | "TABLE" | "DESCRIBE"
     ) || (first == "WITH" && !all.iter().any(|w| WRITES.contains(&w.as_str())))
         || all.iter().any(|w| w == "RETURNING")
+        // SQL Server's way of saying it.
+        || all
+            .windows(2)
+            .any(|two| two[0] == "OUTPUT" && matches!(two[1].as_str(), "INSERTED" | "DELETED"))
+}
+
+/// Whether a batch for SQL Server does: one of its statements, or a procedure it calls.
+fn batch_gives_rows(text: &str) -> bool {
+    statements(text).iter().any(|one| {
+        let first = words(one).into_iter().next();
+        rows(one) || first.is_some_and(|word| matches!(word.as_str(), "EXEC" | "EXECUTE"))
+    })
 }
 
 const WRITES: &[&str] = &[
     "INSERT", "UPDATE", "DELETE", "MERGE", "TRUNCATE", "CREATE", "DROP", "ALTER", "CALL", "INTO",
+    "EXEC", "EXECUTE",
 ];
 
 /// The functions and words a reading statement has before a `(`. Any other function may write.
@@ -679,11 +732,14 @@ const PURE: &[&str] = &[
     "COALESCE",
     "CONCAT",
     "CONCAT_WS",
+    "CONVERT",
     "COUNT",
     "CURDATE",
     "CURRENT_SETTING",
     "DATE",
+    "DATEADD",
     "DATEDIFF",
+    "DATENAME",
     "DATE_FORMAT",
     "DATE_PART",
     "DATE_TRUNC",
@@ -696,11 +752,15 @@ const PURE: &[&str] = &[
     "FLOOR",
     "FORMAT",
     "FROM",
+    "GETDATE",
+    "GETUTCDATE",
     "GREATEST",
     "GROUP_CONCAT",
     "IF",
     "IFNULL",
+    "IIF",
     "IN",
+    "ISNULL",
     "JOIN",
     "JSONB_AGG",
     "JSONB_ARRAY_LENGTH",
@@ -712,6 +772,7 @@ const PURE: &[&str] = &[
     "LEAD",
     "LEAST",
     "LEFT",
+    "LEN",
     "LENGTH",
     "LOWER",
     "MAX",
@@ -740,12 +801,15 @@ const PURE: &[&str] = &[
     "SUBSTRING",
     "SUM",
     "THEN",
+    "TOP",
     "TO_CHAR",
     "TO_DATE",
     "TO_JSON",
     "TO_JSONB",
     "TO_TIMESTAMP",
     "TRIM",
+    "TRY_CAST",
+    "TRY_CONVERT",
     "UNION",
     "UNNEST",
     "UPPER",
@@ -878,8 +942,12 @@ mod tests {
     use super::*;
 
     fn read(sql: &str) -> Result<(String, Vec<String>), String> {
+        read_as(Kind::Postgres, sql)
+    }
+
+    fn read_as(kind: Kind, sql: &str) -> Result<(String, Vec<String>), String> {
         let mut out = Statement {
-            kind: Kind::Postgres,
+            kind,
             text: String::new(),
             values: Vec::new(),
             listed: 0,
@@ -900,6 +968,26 @@ mod tests {
             "SELECT * FROM t -- of \nWHERE a = :p1 AND b LIKE ('%' || CAST(:p2 AS text) || '%') AND n > :p3 AND c = :a1::int AND d = :a1 LIMIT 5"
         );
         assert_eq!(names, ["p1", "p2", "p3", "a1"]);
+    }
+
+    #[test]
+    fn sql_server_names_its_parameters_and_says_what_gives_rows() {
+        let (sql, names) = read_as(
+            Kind::SqlServer,
+            "SELECT TOP 5 * FROM t WHERE a = '{{ $json.a }}' AND b LIKE '%{{ $json.b }}%'; SELECT 1",
+        )
+        .unwrap_or_default();
+        assert_eq!(
+            sql,
+            "SELECT TOP 5 * FROM t WHERE a = @p1 AND b LIKE CONCAT('%', @p2, '%'); SELECT 1"
+        );
+        assert_eq!(names, ["p1", "p2"]);
+        assert!(rows("INSERT INTO t (a) OUTPUT INSERTED.id VALUES (1)"));
+        assert!(!rows("UPDATE t SET output = 1"));
+        assert!(only_reads("SELECT ISNULL(a, 0) FROM t"));
+        assert!(batch_gives_rows("DECLARE @a int = 1; SELECT @a"));
+        assert!(batch_gives_rows("EXEC monthly_report"));
+        assert!(!only_reads("SELECT 1; EXEC monthly_report"));
     }
 
     #[test]

@@ -315,6 +315,8 @@ impl SqlStore {
         }
         let deadline = tokio::time::Instant::now() + patience;
         loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            crate::reach::knock(database_url, left).await;
             let tried = tokio::time::timeout(REACH_TRY, PgConnection::connect(database_url)).await;
             let err = match tried {
                 Ok(Ok(conn)) => {
@@ -391,6 +393,7 @@ impl SqlStore {
         ensure_drivers();
         let is_postgres = database_url.starts_with("postgres");
         let (db, app, read_pool) = if is_postgres {
+            crate::reach::knock(database_url, crate::reach::KNOCK_FOR).await;
             let options = match host_max {
                 Some(max) => project_pool_options(max, looks),
                 None => pool_options(max_connections),

@@ -45,7 +45,7 @@ function NameField({ definition, at, onChange }: Pick<FormProps, "definition" | 
 				keep();
 			}}
 		>
-			<Input label={t("Nome")} value={text ?? String(name ?? "")} onChange={setText} />
+			<Input label={t("Nome do bloco")} value={text ?? String(name ?? "")} onChange={setText} />
 		</form>
 	);
 }

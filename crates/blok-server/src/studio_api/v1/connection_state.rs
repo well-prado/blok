@@ -17,6 +17,8 @@ pub(super) struct Use {
     pub(super) workflows: BTreeSet<String>,
     /// What the nodes that take it call its service.
     pub(super) providers: BTreeSet<String>,
+    /// Whether some node that takes it does not run without it.
+    pub(super) needed: bool,
 }
 
 /// Who uses each connection, by the name the workflows give it.
@@ -35,6 +37,7 @@ pub(super) fn uses(state: &StudioState) -> BTreeMap<String, Use> {
             of_it
                 .providers
                 .extend(needs.map(|needs| needs.provider.clone()));
+            of_it.needed |= needs.is_none_or(|needs| !needs.optional);
         });
     }
     uses
@@ -65,7 +68,8 @@ fn bound(doc: &Value, see: &mut impl FnMut(&str, Option<&str>, &str)) {
     }
 }
 
-/// The app's connections, the ones its workflows name and nobody gave included.
+/// The app's connections, with the ones its workflows need and nobody gave. One that every node
+/// that takes it can go without is not missing (BLOK-704).
 pub(super) async fn rows(
     state: &StudioState,
     panel: &dyn ConnectionsPanel,
@@ -76,7 +80,8 @@ pub(super) async fn rows(
         .iter()
         .filter_map(|row| Some(connection_key(row["name"].as_str()?)))
         .collect();
-    for name in bound.keys().filter(|n| !given.contains(&connection_key(n))) {
+    let needed = bound.iter().filter(|(_, of)| of.needed).map(|(n, _)| n);
+    for name in needed.filter(|n| !given.contains(&connection_key(n))) {
         rows.push(json!({
             "name": name, "kind": "fields", "source": null, "state": "missing",
             "stateSinceAtMs": null, "version": null, "fields": [],

@@ -7,8 +7,13 @@ curl -fsSL https://raw.githubusercontent.com/well-prado/blok/main/install.sh | s
 brew install well-prado/tap/blokctl                                                 # or Homebrew
 ```
 
-On Windows, download `blokctl-x86_64-pc-windows-msvc.exe` from the
-[releases](https://github.com/well-prado/blok/releases). `blokctl` needs nothing else; each language
+On Windows, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/well-prado/blok/main/install.ps1 | iex
+```
+
+Each checks the SHA-256 of what it downloads from the [releases](https://github.com/well-prado/blok/releases). `blokctl` needs nothing else; each language
 you write handlers in needs its toolchain (`node`, `bun`, `python3`, `go`, ...).
 `blokctl runtime list` shows which are ready.
 

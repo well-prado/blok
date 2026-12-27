@@ -1,0 +1,189 @@
+{
+  "id": "34shoelabelsxxxx",
+  "name": "Shoe labels",
+  "nodes": [
+    {
+      "name": "Shoes asked for",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "shoe-labels",
+        "responseMode": "lastNode",
+        "responseData": "allEntries",
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000000",
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "shoe-labels"
+    },
+    {
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "1",
+              "name": "currency",
+              "value": "R$",
+              "type": "string"
+            },
+            {
+              "id": "2",
+              "name": "shoes",
+              "value": "={{ $json.body.shoes }}",
+              "type": "array"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000001",
+      "position": [
+        200,
+        0
+      ]
+    },
+    {
+      "name": "Shoes",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "parameters": {
+        "fieldToSplitOut": "shoes",
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000002",
+      "position": [
+        400,
+        0
+      ]
+    },
+    {
+      "name": "All at once",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "parameters": {
+        "batchSize": "={{ $input.all().length }}",
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000003",
+      "position": [
+        600,
+        0
+      ]
+    },
+    {
+      "name": "Label",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "1",
+              "name": "label",
+              "value": "={{ $json.name }}: {{ $item(0).$node[\"Settings\"].json[\"currency\"] }} {{ $json.price }}",
+              "type": "string"
+            },
+            {
+              "id": "2",
+              "name": "first",
+              "value": "={{ $item(0).$node[\"Shoes\"].json.name }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000004",
+      "position": [
+        800,
+        0
+      ]
+    },
+    {
+      "name": "Labels",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "parameters": {},
+      "id": "00000000-0000-4000-8000-000000000005",
+      "position": [
+        1000,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Shoes asked for": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Shoes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Shoes": {
+      "main": [
+        [
+          {
+            "node": "All at once",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "All at once": {
+      "main": [
+        [
+          {
+            "node": "Labels",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Label",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Label": {
+      "main": [
+        [
+          {
+            "node": "All at once",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}

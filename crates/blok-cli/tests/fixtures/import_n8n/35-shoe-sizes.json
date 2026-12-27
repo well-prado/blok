@@ -1,0 +1,76 @@
+{
+  "id": "35shoesizesxxxxx",
+  "name": "Shoe sizes",
+  "nodes": [
+    {
+      "name": "Shoe stock",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "shoe-sizes",
+        "responseMode": "lastNode",
+        "responseData": "allEntries",
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000000",
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "shoe-sizes"
+    },
+    {
+      "name": "Sizes",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "3",
+              "name": "sizes",
+              "value": "={{ $jmespath($json.body, \"sizes[?stock > `0`].size\") }}",
+              "type": "array"
+            },
+            {
+              "id": "4",
+              "name": "most",
+              "value": "={{ $jmespath($json.body, \"max_by(sizes, &stock).size\") }}",
+              "type": "number"
+            },
+            {
+              "id": "5",
+              "name": "missing",
+              "value": "={{ $jmespath($json.body, \"maker.name\") === null }}",
+              "type": "boolean"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000001",
+      "position": [
+        200,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Shoe stock": {
+      "main": [
+        [
+          {
+            "node": "Sizes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}

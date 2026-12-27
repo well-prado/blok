@@ -50,6 +50,7 @@ const OF_ITEM: &[&str] = &[
     "$",
     "$node",
     "$items",
+    "$item",
     "items",
     "item",
     "arrived",
@@ -93,6 +94,9 @@ pub(super) fn translate(wf: &Workflow, at: usize, index: &Index) -> Made {
                 let mut review = Vec::new();
                 if server.only.is_empty() {
                     review.push("a tool the server adds later is offered too: `only` in the agent's step, with their names, keeps the ones you want".to_owned());
+                }
+                if on_events(node) {
+                    review.push("its server spoke the old SSE transport: the `url` of its connection has to be the server's Streamable HTTP address".to_owned());
                 }
                 // Without its query, which may hold a key.
                 let at = address(node).split('?').next().unwrap_or("");
@@ -307,14 +311,15 @@ fn address(node: &Node) -> &str {
     given.into_iter().find(|u| !u.is_empty()).unwrap_or("")
 }
 
-fn server(node: &Node) -> Result<Server, String> {
-    let url = address(node);
-    let transport = node.word("serverTransport");
-    if transport == "sse"
-        || (transport.is_empty() && node.param("endpointUrl").is_null() && !url.is_empty())
-    {
-        return Err("its MCP server speaks the old SSE transport: give the connection the server's Streamable HTTP address, which mcp/list-tools@1 calls".to_owned());
+/// Whether it was told to speak the first transport of MCP, which the protocol gave up.
+fn on_events(node: &Node) -> bool {
+    match node.word("serverTransport") {
+        "" => node.param("endpointUrl").is_null() && !address(node).is_empty(),
+        transport => transport == "sse",
     }
+}
+
+fn server(node: &Node) -> Result<Server, String> {
     if node.word("include") == "except" {
         return Err(
             "it offers every tool of the MCP server but some: name the ones it may use in `only`"
@@ -346,6 +351,8 @@ fn name(node: &Node) -> String {
         "toolCode" if node.version >= 1.2 => "",
         "toolWorkflow" if node.version >= 2.2 => "",
         "toolCode" | "toolWorkflow" | "toolVectorStore" => node.word("name"),
+        // The community's MCP node: there it is the tool it runs on the server.
+        "mcpClient" => "",
         _ => node.word("toolName"),
     };
     let given = if given.is_empty() || given.starts_with('=') {
