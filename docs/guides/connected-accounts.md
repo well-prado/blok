@@ -242,7 +242,9 @@ grep -E 'reports +ok' status.txt
 | `expiring`, `expired` | The service gives no way to renew it, and it ends within a week, or ended. | Connect it again. |
 
 A step that needs an account in trouble fails with `account_not_connected`, `account_needs_reconnect` or `account_refused`, which no run
-retries, or with `account_unavailable` while the service is away, which a durable run retries.
+retries, or with `account_unavailable` while the service is away, which a durable run retries. A route answers 503 with the code and a
+sentence for the caller, unless its trigger's `errors` gives the code another status. Which account it was, and the command that connects it,
+are in the app's log.
 
 A consent withdrawn in the middle of the day shows at once when your node throws `unauthorized` for a 401, as the catalog's do: BLOK
 then renews the token instead of waiting for it to end.

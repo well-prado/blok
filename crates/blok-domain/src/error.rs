@@ -115,6 +115,17 @@ pub const CODE_RUN_TIMEOUT: &str = "run_timeout";
 /// A request whose worker process died, hung or broke the protocol under it (ADR 0019). Retryable:
 /// a fresh worker takes the next attempt.
 pub const CODE_WORKER_LOST: &str = "worker_lost";
+/// What a step fails with when a connected account (blok.json `connections.accounts`) gives no
+/// token: nobody signed in, the consent ended, the provider refused, or it is away. Their messages
+/// are for whoever runs the app, not for its callers.
+pub const ACCOUNT_CODES: [&str; 4] = [
+    "account_not_connected",
+    "account_needs_reconnect",
+    "account_refused",
+    "account_unavailable",
+];
+/// What an error of the app's connections names as its node.
+pub const CONNECTIONS_NODE: &str = "cli.connections";
 /// A step whose output, as the worker's response line, is over the worker protocol's line limit
 /// (ADR 0019). Not retryable: the same input returns the same output again.
 pub const CODE_OUTPUT_TOO_LARGE: &str = "output_too_large";
@@ -261,6 +272,12 @@ impl BlokError {
         node: impl Into<String>,
     ) -> Self {
         Self::new(code, message, node, ErrorCategory::Data).with_retryable(false)
+    }
+
+    /// Whether BLOK had no token of a connected account to give, and not a node of the app whose
+    /// own error has one of these names.
+    pub fn is_account_trouble(&self) -> bool {
+        self.node == CONNECTIONS_NODE && ACCOUNT_CODES.contains(&self.code.as_str())
     }
 
     pub fn unauthenticated(node: impl Into<String>) -> Self {

@@ -508,6 +508,18 @@ async fn a_withdrawn_consent_shows(replicas: &[Server; 2], provider: &Shared) {
     assert_eq!(a.get("/mail/count").await.0, 200, "{}", a.log());
 }
 
+/// The caller hears 503 and no command; the log has the account and what connects it.
+async fn nobody_connected(a: &Server) {
+    let (status, body) = a.get("/mail/count").await;
+    assert!(
+        status == 503 && body["error"] == "account_not_connected",
+        "{status} {body}"
+    );
+    assert!(!body.to_string().contains("blokctl"), "{body}");
+    let log = a.log();
+    assert!(log.contains("blokctl connection connect mail"), "{log}");
+}
+
 async fn two_replicas(tag: &str, db: &str, dir: &Path, provider: &Shared, cache_seconds: u64) {
     let url = provider.lock().unwrap().base.clone();
     let connections = json!({
@@ -521,11 +533,7 @@ async fn two_replicas(tag: &str, db: &str, dir: &Path, provider: &Shared, cache_
     let replicas = [a, b];
     let [a, b] = &replicas;
 
-    let (status, body) = a.get("/mail/count").await;
-    assert!(
-        status >= 400 && body.to_string().contains("account_not_connected"),
-        "{body}"
-    );
+    nobody_connected(a).await;
     a.connect().await;
     let (status, body) = b.get("/mail/count").await;
     assert_eq!(
