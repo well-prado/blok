@@ -186,7 +186,7 @@ export function NoCatalog({ off, retry }: { off: boolean; retry: () => void }) {
 
 function Loading() {
 	return (
-		<div className="caps" aria-busy="true">
+		<CapGrid label="Lendo">
 			{Array.from({ length: 12 }, (_, index) => (
 				// biome-ignore lint/suspicious/noArrayIndexKey: shapes with no name of their own
 				<div key={index} className="gp" style={{ height: 64, borderRadius: 13, boxSizing: "border-box", padding: 12, display: "flex", alignItems: "center", gap: 12 }}>
@@ -197,6 +197,6 @@ function Loading() {
 					</span>
 				</div>
 			))}
-		</div>
+		</CapGrid>
 	);
 }

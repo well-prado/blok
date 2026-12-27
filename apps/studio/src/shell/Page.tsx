@@ -51,7 +51,7 @@ function PhoneHeader({ inside, title, middle, right }: { inside: boolean; title:
 					</button>
 				)}
 				<h1 className="cut">{title}</h1>
-				{right}
+				{right && <span className="phone-do">{right}</span>}
 				<Button icon="sun" label={theme === "dark" ? "Usar o tema claro" : "Usar o tema escuro"} onClick={turn} />
 			</div>
 			{middle}

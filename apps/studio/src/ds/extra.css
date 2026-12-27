@@ -306,6 +306,8 @@ button.field:hover { background: var(--mb); }
 	.log-lines .tr:not(.th) > :last-child { white-space: normal; padding: 10px 0; overflow-wrap: anywhere; }
 	.alert-lines .tr { grid-template-columns: minmax(0, 1fr) auto auto !important; }
 	.alert-lines .tr > :first-child { white-space: normal; }
+	.alert-lines .tr:has(.row-do > :nth-child(2)) { padding-block: 10px; row-gap: 6px; }
+	.alert-lines .tr:has(.row-do > :nth-child(2)) > :last-child { grid-column: 1 / -1; }
 	.alert-lines .status { display: block; position: relative; padding-left: 20px; white-space: normal; }
 	.alert-lines .status > .mark { position: absolute; left: 1px; top: 6px; }
 	.alert-lines .status > span:not(.mark) { display: block; }
@@ -430,6 +432,8 @@ button.fault-cell:hover { background: var(--mb); }
 .phone-top > div:first-child > .b { width: 44px; height: 44px; padding: 0; }
 .phone-top > div:first-child > .b:first-child { margin-left: -12px; }
 .phone-top > :nth-child(2) { margin: 0 8px 8px 0; }
+.phone-do { flex: none; display: flex; gap: 4px; }
+.phone .panel-top { flex-wrap: wrap; padding-block: 10px; }
 .phone-logo { display: flex; padding: 12px 0; }
 .phone-dock { position: absolute; z-index: 6; left: 16px; right: 16px; bottom: calc(20px + env(safe-area-inset-bottom)); display: flex; gap: 4px; padding: 6px; border-radius: 16px; }
 .phone-dock > .b { flex: 1; height: 44px; padding: 0; }
