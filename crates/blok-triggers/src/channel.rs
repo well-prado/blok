@@ -85,6 +85,10 @@ impl ChannelWorker {
         while !*shutdown.borrow() {
             if let Some(hold) = self.ask().await {
                 self.serve(hold, host.as_ref(), &mut shutdown).await;
+                // `serve` took the notice of the shutdown, and `changed` below would not say it again.
+                if *shutdown.borrow() {
+                    break;
+                }
             }
             tokio::select! {
                 () = sleep(self.ask_every()) => {},

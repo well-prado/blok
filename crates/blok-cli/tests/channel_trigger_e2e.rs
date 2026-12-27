@@ -233,8 +233,11 @@ impl Server {
         let pid = self.child.id().to_string();
         let sent = Command::new("kill").args(["-TERM", &pid]).status();
         assert!(sent.unwrap().success());
+        let since = Instant::now();
         for _ in 0..200 {
             if let Some(status) = self.child.try_wait().unwrap() {
+                // Under the 5 s between two asks for a channel's lease (BLOK-545).
+                assert!(since.elapsed() < Duration::from_secs(4), "slow to stop");
                 return status.success();
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
