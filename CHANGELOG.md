@@ -21,6 +21,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   finishes the sign-in must send it. A copy of these two workflows of your own should do the same.
 - `/__blok/api/metadata/<namespace>` answers 403 `reserved_namespace` for what BLOK keeps there itself (`blok.*`, `studio-*`, `run-deletions`; BLOK-690).
 
+### Fixed
+
+- The copies of the repositories in a Studio of many projects (`studio serve --tickets`) no longer fill the disk: the one used longest ago goes,
+  and comes back when somebody works in its project. `BLOK_STUDIO_DISK_MB` says how much disk there is, 2048 when unset (BLOK-640).
+- A Studio that was killed no longer leaves its copies of repositories behind: the next one to start removes them (BLOK-640).
+
 ### Security
 
 - **An account opened with somebody else's e-mail no longer stays in the hands of who opened it (BLOK-688).** `@blok/auth` noted no difference between an
