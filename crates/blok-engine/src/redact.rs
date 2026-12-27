@@ -20,6 +20,10 @@ use crate::forget::holds_placeholder;
 use crate::ports::Logger;
 use crate::telling::NodeLine;
 
+/// What stands for a value of the journal sealed under a key this process was not given, where it
+/// shows runs and holds none (`blokctl studio serve --tickets`).
+pub const SEALED_VALUE: &str = "[SEALED]";
+
 /// Value persisted in place of a redacted credential.
 pub const REDACTED: &str = "[REDACTED]";
 

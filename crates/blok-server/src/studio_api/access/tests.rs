@@ -54,6 +54,7 @@ impl Authenticator for Tokens {
             who: "usr_1".to_owned(),
             can: vec![],
             key: None,
+            until_ms: None,
         };
         Some(Principal {
             scopes,

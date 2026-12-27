@@ -41,6 +41,10 @@ const SQLITE_PRAGMAS: [&str; 3] = [
 /// `SELECT 1 FROM`: the Any driver cannot decode the function's `void` result.
 pub(crate) const SCHEMA_LOCK: &str = "SELECT 1 FROM pg_advisory_xact_lock(4242604020420)";
 
+/// The newest host migration Studio's routes read or write: its record of actions and its requests
+/// to the app's processes.
+const STUDIO_READS_FROM: i64 = 39;
+
 fn ensure_drivers() {
     INSTALL_DRIVERS.call_once(sqlx::any::install_default_drivers);
 }
@@ -226,6 +230,46 @@ impl SqlStore {
         let store = Self::open(database_url, max_connections, Some(host)).await?;
         store.migrate().await?;
         Ok(store)
+    }
+
+    /// Connects to the database of an app this process only shows, and changes nothing of its
+    /// schema, which is of the BLOK that app runs: `studio_app_too_old` when it is older than what
+    /// Studio reads. `host_max` connections at most, and as many again for its queries.
+    pub async fn connect_to_look(database_url: &str, host_max: u32) -> Result<Self, BlokError> {
+        let store = Self::open(database_url, host_max, Some(host_max)).await?;
+        if store.applied().await?.contains(&STUDIO_READS_FROM) {
+            return Ok(store);
+        }
+        Err(BlokError::new(
+            "studio_app_too_old",
+            "This app runs on a BLOK that keeps less than Studio shows. Publish it again on a newer one.",
+            "store",
+            ErrorCategory::Conflict,
+        ))
+    }
+
+    /// The host migrations this database has; none where BLOK never ran.
+    async fn applied(&self) -> Result<Vec<i64>, BlokError> {
+        let err = |err: sqlx::Error| map_sql_err("migrations", &err);
+        let there = if self.is_postgres {
+            "SELECT CAST(COUNT(*) AS BIGINT) FROM information_schema.tables
+             WHERE table_schema = current_schema() AND table_name = 'blok_schema_migrations'"
+        } else {
+            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'blok_schema_migrations'"
+        };
+        let mut conn = self.conn().await?;
+        let tables: i64 = sqlx::query_scalar(there)
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(err)?;
+        if tables == 0 {
+            return Ok(Vec::new());
+        }
+        sqlx::query_scalar("SELECT version FROM blok_schema_migrations WHERE scope = $1")
+            .bind(HOST_SCOPE)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(err)
     }
 
     /// Waits up to `patience` for a PostgreSQL server that is still starting (one that sleeps with

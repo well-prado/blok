@@ -308,3 +308,23 @@ A tag could read only the start of a run, but the id people search by is often m
   rest (ADR 0078) says it is there until the rest ends, instead of waking it.
 - **The request and its answer are sealed like the journal**, since a signal carries a customer's data, and go after a day.
 - **It applies the host's migrations and never the app's.** Those belong to the deploy.
+
+## Addendum: one Studio for every project of a panel (BLOK-547)
+
+- **A gate in front of the same Studio, and not a second API.** `studio_api/gate` answers `/<project id>/...`, finds the session, and gives the request
+  to the project's own `studio_router` without the id. Everything after it (the access table, what is hidden, the record, the asks) is what
+  `studio serve` has. Behind a gate the guard takes only the caller the gate gives: a key or a token of the app opens nothing there.
+- **The panel gives a ticket and not a signed token.** A ticket works once, for a minute, and is traded server to server for the database's address and
+  the journal keys, so none of them ever reaches a browser. It goes by `postMessage` and in a body, never in an address that a log keeps.
+- **A session is of one project.** It is kept as the hash of its id with the project's, and its cookie is named after the project, so the cookie of one
+  under the address or the name of another opens nothing. `__Host-` keeps an app under the same domain from planting one. It lives in memory: a
+  database for sessions would be one more place with the secrets of every customer, and what a restart costs is a ticket.
+- **What the project is comes from its last release** (BLOK-449), read with its workflows, contracts and lines. The engine made from it knows the
+  contracts and has no handlers (`EngineBuilder::only_to_show`), so nothing of a customer's code can run in a process that holds many customers.
+- **Looking never migrates.** The app may run an older BLOK than the Studio, and its next start would find a schema it does not know. The store opens
+  without migrating (`SqlStore::connect_to_look`) and refuses a database that lacks what Studio reads.
+- **A value sealed under a key nobody gave reads as not kept** (`why: "sealed"`), where an app would refuse to go on. A viewer decides nothing by it.
+- **Every project here has the same origin**, so an answer of the API carries `sandbox` and `default-src 'none'`: what a run of one customer
+  holds is never a page or a script for another. The screens may be framed by the panel alone, also when the browser kept them and gets a 304.
+- **Live views read the database every second** and end with the session. A listener for each open project would keep a connection on each.
+- **Only Postgres**, unless the panel is on this machine: otherwise the address of a file would open a file of the service.

@@ -10,6 +10,7 @@ import { Dock } from "./Dock";
 import { Drawer, usePhone } from "./phone";
 import { Sidebar } from "./Sidebar";
 import { SignIn } from "./SignIn";
+import { Ticket, useNextTicket } from "./Ticket";
 import { Toasts } from "./Toasts";
 
 export function Shell() {
@@ -33,6 +34,8 @@ export function Shell() {
 	useEffect(() => {
 		if (data?.app) document.title = `${data.app} · Studio`;
 	}, [data?.app]);
+	useNextTicket(about.data, about.dataUpdatedAt);
+	if (data?.signedIn === false && data.ticketsFrom) return <Ticket from={data.ticketsFrom} />;
 	if (data?.signIn && data.signedIn === false) return <SignIn about={data} />;
 	if (error && !data) {
 		return (

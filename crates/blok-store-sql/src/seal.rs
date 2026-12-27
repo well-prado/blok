@@ -12,9 +12,11 @@ use std::fmt;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use blok_domain::{BlokError, ErrorCategory};
+use blok_engine::SEALED_VALUE;
 use ring::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use ring::digest::{SHA256, digest};
 use ring::rand::{SecureRandom, SystemRandom};
+use serde_json::json;
 use sqlx::Row;
 
 use crate::store::{SqlStore, map_sql_err};
@@ -23,17 +25,25 @@ const PREFIX: &str = "sealed:v1:";
 /// Hex characters of a key's id, the start of its SHA-256.
 const KEY_ID: usize = 8;
 
+/// Whether an opened text is [`SEALED_VALUE`].
+pub(crate) fn is_closed(text: &str) -> bool {
+    text.trim_matches('"') == SEALED_VALUE
+}
+
 /// The keys of a sealed journal: the first seals, every one opens.
 pub struct JournalSeal {
-    current: (String, LessSafeKey),
+    /// `None` only for a process that shows runs and was given no key.
+    current: Option<(String, LessSafeKey)>,
     previous: Vec<(String, LessSafeKey)>,
     random: SystemRandom,
+    /// A value no key opens reads as [`SEALED_VALUE`] instead of failing.
+    to_look: bool,
 }
 
 impl fmt::Debug for JournalSeal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("JournalSeal")
-            .field("key", &self.current.0)
+            .field("key", &self.current.as_ref().map(|(id, _)| id))
             .finish_non_exhaustive()
     }
 }
@@ -67,18 +77,35 @@ impl JournalSeal {
         previous: impl IntoIterator<Item = &'a str>,
     ) -> Result<Self, BlokError> {
         Ok(Self {
-            current: key(current)?,
+            current: Some(key(current)?),
             previous: previous.into_iter().map(key).collect::<Result<_, _>>()?,
             random: SystemRandom::new(),
+            to_look: false,
         })
     }
 
+    /// For a process that shows runs and holds none.
+    fn to_look(given: Option<Self>) -> Self {
+        let none = Self {
+            current: None,
+            previous: Vec::new(),
+            random: SystemRandom::new(),
+            to_look: true,
+        };
+        Self {
+            to_look: true,
+            ..given.unwrap_or(none)
+        }
+    }
+
     fn seal(&self, place: &Place<'_>, plain: String) -> Result<String, BlokError> {
+        let Some((id, key)) = &self.current else {
+            return Ok(plain);
+        };
         let failed = || refused("A run could not be sealed.".to_owned());
         let mut nonce = [0_u8; NONCE_LEN];
         self.random.fill(&mut nonce).map_err(|_| failed())?;
         let mut data = plain.into_bytes();
-        let (id, key) = &self.current;
         let tag = key
             .seal_in_place_separate_tag(
                 Nonce::assume_unique_for_key(nonce),
@@ -91,7 +118,8 @@ impl JournalSeal {
     }
 
     fn find(&self, id: &str) -> Option<&LessSafeKey> {
-        std::iter::once(&self.current)
+        self.current
+            .iter()
             .chain(&self.previous)
             .find(|(known, _)| known == id)
             .map(|(_, key)| key)
@@ -113,7 +141,8 @@ impl JournalSeal {
 /// and take the rest of its batch down with it (BLOK-331).
 pub(crate) fn readable_runs(seal: Option<&JournalSeal>, run: &str) -> String {
     let ids = seal.map_or_else(String::new, |seal| {
-        std::iter::once(&seal.current)
+        seal.current
+            .iter()
             .chain(&seal.previous)
             .map(|(id, _)| format!("'{id}'"))
             .collect::<Vec<_>>()
@@ -199,6 +228,10 @@ pub(crate) fn opened(
     else {
         return Ok(stored);
     };
+    if let Some(seal) = seal.filter(|seal| seal.to_look) {
+        let closed = || json!(SEALED_VALUE).to_string();
+        return Ok(seal.open(place, id, data).unwrap_or_else(closed));
+    }
     seal.and_then(|seal| seal.open(place, id, data))
         .ok_or_else(|| {
             refused(format!(
@@ -209,6 +242,14 @@ pub(crate) fn opened(
 }
 
 impl SqlStore {
+    /// Opens with `seal` what it can, for a process that shows runs and holds none: one sealed
+    /// under a key nobody gave it reads as [`SEALED_VALUE`], and the others as they are.
+    #[must_use]
+    pub fn with_seal_to_look(mut self, seal: Option<JournalSeal>) -> Self {
+        self.seal = Some(std::sync::Arc::new(JournalSeal::to_look(seal)));
+        self
+    }
+
     /// Seals the run journal under `seal` from now on. Refuses, naming the missing keys, when a
     /// run that has not ended is sealed under a key this process was not given: it could not go
     /// on, and every replica would keep claiming it.
