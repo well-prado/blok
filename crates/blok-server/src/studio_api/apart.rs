@@ -10,7 +10,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::{MatchedPath, Request};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use blok_domain::{BlokError, Principal};
@@ -23,7 +23,8 @@ use tokio::time::Instant;
 use tower::ServiceExt;
 
 use super::access::{Again, refuse, rule};
-use super::{StudioState, studio_router};
+use super::fleet::OF_ITSELF;
+use super::{StudioState, observability, studio_router};
 
 /// The body axum takes when a route says nothing.
 const BODY_MAX: usize = 2 * 1024 * 1024;
@@ -253,7 +254,8 @@ async fn only_asks(req: Request, next: Next) -> Response {
     let matched = req.extensions().get::<MatchedPath>();
     let path = matched.map(|m| m.as_str().to_owned()).unwrap_or_default();
     let rule = rule(req.method().as_str(), &path);
-    if rule.is_some_and(|rule| rule.in_app.is_some()) {
+    let of_itself = req.method() == Method::GET && OF_ITSELF.contains(&path.as_str());
+    if of_itself || rule.is_some_and(|rule| rule.in_app.is_some()) {
         return next.run(req).await;
     }
     let message = "The app does not do this for Studio.";
@@ -286,10 +288,14 @@ impl AskDesk {
             require_auth: false,
             access: None,
             apart: None,
+            fleet: None,
             ..state
         };
+        let itself = observability::of_itself().with_state(state.clone());
         Self {
-            router: studio_router(state).route_layer(middleware::from_fn(only_asks)),
+            router: studio_router(state)
+                .merge(itself)
+                .route_layer(middleware::from_fn(only_asks)),
             asks,
             record,
             clock,

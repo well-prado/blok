@@ -9,6 +9,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use blok_domain::Workflow;
 use blok_engine::{EngineBuilder, TraceStore};
+use blok_promql::When;
 use blok_server::otlp_ingest::Taken;
 use blok_server::studio_api::observability::{
     Answer, Backends, LogCount, LogSearch, LogsBackend, MetricsBackend,
@@ -58,10 +59,10 @@ impl LogsBackend for Kept {
 }
 
 impl MetricsBackend for Kept {
-    fn query(&self, _query: &str, _at_ms: i64) -> Answer {
+    fn query(&self, _query: &str, _when: When) -> Answer {
         none()
     }
-    fn query_range(&self, _query: &str, _start: i64, _end: i64, _step: i64) -> Answer {
+    fn part(&self, _query: &str, _when: When) -> Answer {
         none()
     }
     fn ingest_otlp(&self, request: &Value) -> Result<Taken, String> {

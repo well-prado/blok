@@ -320,3 +320,16 @@ together has to know the engine's step keys, and shows a waiting run as a failed
   holds is never a page or a script for another. The screens may be framed by the panel alone, also when the browser kept them and gets a 304.
 - **Live views read the database every second** and end with the session. A listener for each open project would keep a connection on each.
 - **Only Postgres**, unless the panel is on this machine: otherwise the address of a file would open a file of the service.
+
+## Addendum: numbers and lines of several processes (BLOK-456)
+
+- **Each process is asked, and nothing is kept in one place.** Copying every series and line into the app's database would make the smallest app pay
+  for a store it already has on disk. A question is a row of `blok_studio_asks` for one process (`for_app`), as an action is a row for any, so there is
+  no address to find, no port to open and no key between processes. A row is sealed as the journal is, and goes away once it is read.
+- **A query is split where series stop depending on each other.** Each process works out the selectors and the functions of one series (`rate`,
+  `increase`) on the steps of the query and sends points; the sums, the averages, the operators between vectors and `histogram_quantile` are done over
+  all of them together. Adding up the answers of each would be right for a sum and wrong for the rest. `blok-promql` checks both ways give the same text.
+- **An answer that lacks a process says which.** One that did not take the question in 4 seconds is named and left alone for 20, so a page
+  with many panels does not wait for it in each.
+- **`instance` is the machine and the port**, as in Prometheus: two processes of one machine would otherwise be one series.
+- A process with no workers listens for questions too when it keeps something. The alert rules still see one process.

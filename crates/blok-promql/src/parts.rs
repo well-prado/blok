@@ -156,7 +156,7 @@ impl Engine {
         }
     }
 
-    fn at(&self, source: &dyn SeriesSource, expr: &Expr, when: When) -> Result<QueryResult, Error> {
+    fn at(self, source: &dyn SeriesSource, expr: &Expr, when: When) -> Result<QueryResult, Error> {
         match when {
             When::At(t) => self.instant(source, expr, t),
             When::Range {
@@ -202,11 +202,11 @@ impl Part {
             runs: runs(&series.samples, step),
         };
         let pieces = self.pieces.iter();
-        let sent = SentPart {
+        let whole = SentPart {
             step,
             pieces: pieces.map(|p| p.iter().map(send).collect()).collect(),
         };
-        serde_json::to_string(&sent).unwrap_or_default()
+        serde_json::to_string(&whole).unwrap_or_default()
     }
 
     /// The part another replica wrote with [`Self::to_json`].

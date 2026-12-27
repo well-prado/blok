@@ -126,8 +126,12 @@ No request waits for either store. A line written while answering a request that
   app serves without the store.
 - **One process owns the folder**, by a file lock. A second one (a rolling restart on the same
   volume) serves as usual, answers `503` to these queries, and takes over when the first ends.
-- **Each replica keeps its own.** With several replicas Studio shows the series and lines of the
-  replica that answered. To see all of them together keep Prometheus or a log collector.
+- **Each replica keeps its own, and Studio reads them together.** A question goes to every replica of
+  `serve` through the app's database, and the answer is the one a single store would give: a sum, an average or a
+  quantile over all of them, and the newest lines of any. So does `blokctl studio serve`, which is in none of them.
+  When a replica does not answer in 4 seconds, the answer comes without it, and says so: `"missing": [{ "replica", "why" }]`
+  beside the data, and in Studio next to the period. A replica that is gone took its folder along, unless the folder is a volume.
+- **The alert rules see the replica that evaluates them**, not the sum. For a rule on a total over several replicas keep Prometheus.
 
 ## Alerts
 

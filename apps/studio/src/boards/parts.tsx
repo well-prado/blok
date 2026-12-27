@@ -1,7 +1,8 @@
 import { useNavigate } from "@tanstack/react-router";
 import type { ReactNode } from "react";
+import { isAway, useAbsent } from "@/api/absent";
 import { isOff } from "@/api/observe";
-import { Choice, Empty, Tabs } from "@/ds";
+import { Button, Choice, Empty, Tabs } from "@/ds";
 import { Trouble } from "@/shell/Page";
 import { Command } from "@/shell/copy";
 import { RANGES } from "./search";
@@ -14,10 +15,16 @@ const PLACES = [
 
 export function BoardBar({ at, children }: { at: (typeof PLACES)[number]["value"]; children?: ReactNode }) {
 	const go = useNavigate();
+	const absent = useAbsent();
 	return (
 		<div className="bar">
 			<Tabs label="Ver" items={[...PLACES]} value={at} onChange={(to) => go({ to })} />
 			<span style={{ flex: 1 }} />
+			{absent.length > 0 && at !== "/panels/alerts" && (
+				<span role="status" title={absent.map((one) => one.replica).join("\n")} style={{ color: "var(--amber)" }}>
+					{absent.length === 1 ? "Falta 1 réplica" : `Faltam ${absent.length} réplicas`}
+				</span>
+			)}
 			{children}
 		</div>
 	);
@@ -35,6 +42,13 @@ const OFF = {
 
 /** Why there is nothing to see: the app does not keep it yet, or reading it failed. */
 export function Missing({ what, error, retry }: { what: keyof typeof OFF; error: unknown; retry: () => void }) {
+	if (isAway(error)) {
+		return (
+			<div className="page-mid">
+				<Empty title="O app não está rodando" action={<Button onClick={retry}>Tentar de novo</Button>} />
+			</div>
+		);
+	}
 	if (!isOff(error)) return <Trouble error={error} retry={retry} />;
 	return (
 		<div className="page-mid">

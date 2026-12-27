@@ -799,6 +799,7 @@ dependencies = [
  "blok-engine",
  "blok-http",
  "blok-otlp",
+ "blok-promql",
  "blok-store-memory",
  "blok-store-sql",
  "blok-triggers",

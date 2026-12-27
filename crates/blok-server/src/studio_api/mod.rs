@@ -6,6 +6,7 @@ pub mod catalog;
 pub mod dashboards;
 pub mod edge;
 pub mod files;
+pub mod fleet;
 pub mod gate;
 pub mod history;
 pub mod metadata;
@@ -122,6 +123,8 @@ pub struct StudioState {
     pub access: Option<Arc<dyn StudioAccess>>,
     /// Set when this is not the app's own process: who does what this one cannot.
     pub apart: Option<Arc<apart::Apart>>,
+    /// The app's processes, each with its own numbers and lines.
+    pub fleet: Option<Arc<fleet::Fleet>>,
     /// Set behind a [`gate::Gate`], which alone says who calls: the panel it takes tickets from.
     pub tickets_from: Option<Arc<str>>,
     /// The edge in front of the app (`blok.json` `"edge"`), for Studio's edge panel.

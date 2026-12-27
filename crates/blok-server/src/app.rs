@@ -39,6 +39,7 @@ use crate::realtime::{
     realtime_router, socketio_router,
 };
 use crate::studio_api::apart::{Apart, AskDesk};
+use crate::studio_api::fleet::Fleet;
 use crate::studio_api::screens::Screens;
 use crate::studio_api::static_ui::{page_errors, serve_public_spa};
 use crate::studio_api::v1::connections::ConnectionsPanel;
@@ -221,6 +222,7 @@ pub struct BlokServerBuilder {
     access: Option<Arc<dyn StudioAccess>>,
     asks: Option<(Arc<dyn StudioAsks>, Arc<dyn StudioAccess>)>,
     apart: Option<Arc<Apart>>,
+    fleet: Option<Arc<Fleet>>,
     tickets_from: Option<Arc<str>>,
     observability: crate::studio_api::observability::Backends,
     connections: Option<Arc<dyn ConnectionsPanel>>,
@@ -284,6 +286,7 @@ impl BlokServerBuilder {
             access: None,
             asks: None,
             apart: None,
+            fleet: None,
             tickets_from: None,
             observability: crate::studio_api::observability::Backends::default(),
             connections: None,
@@ -317,6 +320,12 @@ impl BlokServerBuilder {
     #[must_use]
     pub fn studio_asks(mut self, asks: Arc<dyn StudioAsks>, record: Arc<dyn StudioAccess>) -> Self {
         self.asks = Some((asks, record));
+        self
+    }
+
+    /// The app's processes, for the numbers and lines each of them keeps.
+    pub fn fleet(mut self, fleet: Fleet) -> Self {
+        self.fleet = Some(Arc::new(fleet));
         self
     }
 
@@ -1003,6 +1012,7 @@ impl BlokServerBuilder {
             edge: self.edge,
             access: self.access,
             apart: self.apart,
+            fleet: self.fleet,
             tickets_from: self.tickets_from,
             observability: self.observability,
             connections: self.connections,
