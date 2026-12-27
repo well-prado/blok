@@ -84,6 +84,15 @@ async fn a_saga_keeps_its_promises_under_every_fault() {
         .filter(|o| !o.problems.is_empty())
         .collect();
     assert!(broken.is_empty(), "{broken:#?}");
+    // Each says its fault and the step it met.
+    let said = |o: &blok_engine::testkit::FaultOutcome| (o.fault.clone(), o.step.clone());
+    let met: Vec<_> = report.outcomes.iter().map(said).collect();
+    assert!(met.iter().all(|(_, step)| step.is_some()), "{met:?}");
+    let first = report.outcomes[0].step.clone();
+    assert_eq!(met[1], ("crashAfter".to_owned(), first), "{met:?}");
+    assert_ne!(met[0].1, met[6].1, "{met:?}");
+    assert_eq!(met[19].0, "undoTwice", "{met:?}");
+    assert!(met[19].1.as_ref().unwrap().contains("undo"), "{met:?}");
     let statuses: Vec<&str> = report.outcomes.iter().map(|o| o.status.as_str()).collect();
     assert!(statuses.contains(&"compensated"), "{statuses:?}");
     assert!(statuses.contains(&"completed"), "{statuses:?}");

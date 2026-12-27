@@ -619,12 +619,15 @@ impl RunJournal for SqlStore {
 
     async fn list_events(&self, run_id: &str) -> Result<Vec<RunEvent>, BlokError> {
         let rows = sqlx::query(
-            "SELECT generation, step_key, kind, at_ms, detail FROM blok_run_events
-             WHERE run_id = $1
-             UNION ALL
-             SELECT generation, step_key, 'succeeded', at_ms, NULL FROM blok_run_steps
-             WHERE run_id = $1 AND at_ms IS NOT NULL
-             ORDER BY at_ms, generation",
+            "SELECT generation, step_key, kind, at_ms, detail FROM (
+                 SELECT generation, step_key, kind, at_ms, detail FROM blok_run_events
+                 WHERE run_id = $1
+                 UNION ALL
+                 SELECT generation, step_key, 'succeeded', at_ms, NULL FROM blok_run_steps
+                 WHERE run_id = $1 AND at_ms IS NOT NULL
+             ) AS events
+             ORDER BY at_ms, generation, CASE kind WHEN 'started' THEN 0 WHEN 'undo_started' THEN 2
+                 WHEN 'undo_finished' THEN 3 WHEN 'undo_failed' THEN 3 ELSE 1 END",
         )
         .bind(run_id)
         .fetch_all(&mut *self.conn().await?)

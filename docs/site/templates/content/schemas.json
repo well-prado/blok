@@ -3087,6 +3087,11 @@
               "description": "The node to call (domain/name@1), or a workflow of this project (workflows/<name>@1): its steps run in this run, keyed under this step, and its result is the step's output.",
               "type": "string"
             },
+            "off": {
+              "default": false,
+              "description": "Turns the step off: every run goes past it, as past a step its if leaves out, and what it holds is not checked. blokctl check refuses anything that still reads its output.",
+              "type": "boolean"
+            },
             "onError": {
               "$ref": "#/$defs/entries",
               "description": "Entries that run once the step failed for good (after its last retry), before the run fails with the same error, or with the error of a fail entry among them. They read ${error.code}, ${error.message}, ${error.node}, ${error.retryAfterMs} (how long the service asked to wait, else null) and ${error.details} (what the node said besides, else null: http/request@1 gives the { status, body } it was answered)."

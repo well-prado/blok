@@ -10,10 +10,11 @@ use std::sync::{Mutex, PoisonError};
 
 use blok_domain::error::{CODE_RUN_CANCELLED, CODE_WORKFLOW_SUSPENDED};
 use blok_domain::run_tags::steps_read;
-use blok_domain::{Lookup, Scope, Workflow, parse_template, render_string};
+use blok_domain::{Lookup, Problem, Scope, Workflow, parse_template, render_string};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::Redactor;
 use crate::ports::{RetryOf, RunRecord, RunStatus, TraceRun, TraceSpan};
 
 /// The most characters of a tag's value; a longer one is cut, and so is one searched for.
@@ -127,6 +128,27 @@ pub fn hidden_tag(name: &str, template: &str, hides: &dyn Fn(&str) -> bool) -> b
         })
     };
     hides(name) || reads_hidden()
+}
+
+/// The tags of `workflow` no run will ever keep, because they show what the project hides.
+#[must_use]
+pub fn hidden_tags(id: &str, workflow: &Workflow, redactor: &Redactor) -> Vec<Problem> {
+    let hides = |name: &str| redactor.hides(name);
+    let hidden = workflow
+        .tags
+        .iter()
+        .filter(|(name, template)| hidden_tag(name, template, &hides));
+    let warned = hidden.map(|(name, _)| {
+        let line = format!(
+            "{id} never keeps its tag \"{name}\": it shows a name that is redacted, and tags are stored in clear."
+        );
+        let hint = "Tag the run with something that is not a secret.";
+        let mut problem = Problem::new("hidden-tag", hint, line).warning();
+        problem.workflow = Some(id.to_owned());
+        problem.field = Some(format!("tags.{name}"));
+        problem
+    });
+    warned.collect()
 }
 
 /// A tag's value as it is kept, and as it is searched for.

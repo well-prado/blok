@@ -47,6 +47,21 @@ pub enum FaultPlan {
     UndoTwice(usize),
 }
 
+impl FaultPlan {
+    /// The fault in one word, which step it is, and whether that counts the undo steps.
+    fn parts(self) -> (&'static str, usize, bool) {
+        match self {
+            Self::CrashBefore(k) => ("crashBefore", k, false),
+            Self::CrashAfter(k) => ("crashAfter", k, false),
+            Self::StepTwice(k) => ("stepTwice", k, false),
+            Self::LoseLease(k) => ("loseLease", k, false),
+            Self::Fail(k) => ("fail", k, false),
+            Self::Cancel(k) => ("cancel", k, false),
+            Self::UndoTwice(k) => ("undoTwice", k, true),
+        }
+    }
+}
+
 impl fmt::Display for FaultPlan {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (name, at) = match self {
@@ -67,6 +82,11 @@ impl fmt::Display for FaultPlan {
 #[serde(rename_all = "camelCase")]
 pub struct FaultOutcome {
     pub plan: String,
+    /// The plan's fault in one word, for a screen to say in its own: `crashBefore`.
+    pub fault: String,
+    /// The step the fault met, by its key in the run: `pay:charge`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
     pub run_id: String,
     pub status: String,
     pub problems: Vec<String>,
@@ -122,6 +142,10 @@ struct KitState {
     undos_reached: Vec<StepId>,
     /// The runs `run/start@1` started, a run before the ones it started itself.
     children: Vec<String>,
+    /// The last step with effects of a clean run.
+    last: usize,
+    /// The step the plan is about, once reached.
+    met: Option<String>,
     fired: bool,
     /// The journal took the request to stop the run.
     stopped: bool,
@@ -150,7 +174,11 @@ pub struct FaultKit {
     clock: Arc<FixedClock>,
     journal: Arc<dyn RunJournal>,
     auth: Option<Principal>,
+    told: Option<Arc<Told>>,
 }
+
+/// Hears each plan's outcome as it comes, and how many plans there are.
+pub type Told = dyn Fn(usize, &FaultOutcome) + Send + Sync;
 
 impl fmt::Debug for FaultKit {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -166,7 +194,15 @@ impl FaultKit {
             clock: Arc::new(FixedClock::new(now_ms)),
             journal,
             auth: None,
+            told: None,
         }
+    }
+
+    /// Tells `told` each plan's outcome as it comes, with how many plans there are.
+    #[must_use]
+    pub fn told_by(mut self, told: Arc<Told>) -> Self {
+        self.told = Some(told);
+        self
     }
 
     /// Runs every plan as this caller (`${auth.*}`), as an http route's signed-in user would.
@@ -284,6 +320,12 @@ impl FaultLayer {
         } else {
             place(&mut state.reached, step)
         };
+        let is_it = plan
+            .map(FaultPlan::parts)
+            .is_some_and(|(_, k, of_undo)| k == count && of_undo == undo);
+        if is_it && state.met.is_none() {
+            state.met = Some(step_key(&call.options));
+        }
         let act = match (plan, undo) {
             (Some(FaultPlan::CrashBefore(k)), false) if k == count => Act::CrashBefore,
             (Some(FaultPlan::CrashAfter(k)), false) if k == count => Act::CrashAfter,
@@ -297,13 +339,15 @@ impl FaultLayer {
                 Act::Cancel
             }
             (Some(FaultPlan::UndoTwice(k)), true) if k == count => Act::Twice,
+            // Undos only run when the run fails: its last step does.
+            (Some(FaultPlan::UndoTwice(_)), false) if count == state.last => Act::Fail,
             _ => Act::Pass,
         };
         let fails_for_good = matches!(act, Act::Fail);
         if matches!(act, Act::Pass) || (state.fired && !fails_for_good) {
             return Act::Pass;
         }
-        state.fired = true;
+        state.fired = state.fired || undo || !matches!(plan, Some(FaultPlan::UndoTwice(_)));
         act
     }
 }
@@ -440,9 +484,12 @@ pub async fn run_with_faults(
     let undo_probe = format!("{run_prefix}-undos");
     drive(kit, engine, workflow, input, &undo_probe).await?;
     report.undos = kit.state().undos_reached.len();
-    for (n, plan) in plans(report.steps, report.undos).into_iter().enumerate() {
+    let plans = plans(report.steps, report.undos);
+    let total = plans.len();
+    for (n, plan) in plans.into_iter().enumerate() {
         let run_id = format!("{run_prefix}-{n}");
         kit.arm(Some(plan));
+        kit.state().last = report.steps;
         drive(kit, engine, workflow, input, &run_id).await?;
         let expected = match plan {
             FaultPlan::Fail(_) | FaultPlan::UndoTwice(_) => None,
@@ -450,6 +497,9 @@ pub async fn run_with_faults(
             _ => Some((base_status, base_output.clone())),
         };
         let outcome = check(kit, engine, plan, &run_id, expected).await?;
+        if let Some(told) = &kit.told {
+            told(total, &outcome);
+        }
         report.outcomes.push(outcome);
     }
     Ok(report)
@@ -614,6 +664,8 @@ async fn check(
     }
     Ok(FaultOutcome {
         plan: plan.to_string(),
+        fault: plan.parts().0.to_owned(),
+        step: kit.state().met.clone(),
         run_id: run_id.to_owned(),
         status: status.map_or("missing", RunStatus::as_str).to_owned(),
         problems,

@@ -1,0 +1,132 @@
+GET    /__blok/api/v1                                            -
+POST   /__blok/api/v1/session                                    -
+DELETE /__blok/api/v1/session                                    -
+GET    /__blok/api/v1/keys                                       all
+POST   /__blok/api/v1/keys                                       all
+DELETE /__blok/api/v1/keys/:id                                   all
+GET    /__blok/api/v1/audit                                      all
+GET    /__blok/api/v1/runs                                       see
+GET    /__blok/api/v1/runs/count                                 see
+GET    /__blok/api/v1/runs/compare                               see
+GET    /__blok/api/v1/runs/export                                see seeValues
+POST   /__blok/api/v1/runs/rerun                                 see operate
+GET    /__blok/api/v1/runs/rerun/:batch                          see
+POST   /__blok/api/v1/runs/delete                                see operate
+GET    /__blok/api/v1/runs/deletions                             see
+GET    /__blok/api/v1/runs/:id                                   see
+GET    /__blok/api/v1/live                                       see
+GET    /__blok/api/v1/workflows                                  see
+GET    /__blok/api/v1/workflows/*id                              see
+GET    /__blok/api/v1/map                                        see
+GET    /__blok/api/v1/nodes                                      see
+GET    /__blok/api/v1/nodes/*id                                  see
+GET    /__blok/api/v1/ai/usage                                   see
+GET    /__blok/api/v1/schedules                                  see
+POST   /__blok/api/v1/check                                      see
+POST   /__blok/api/v1/try                                        see seeValues edit
+GET    /__blok/api/v1/connections                                see
+GET    /__blok/api/v1/connections/:name                          see
+PUT    /__blok/api/v1/connections/:name                          see edit
+DELETE /__blok/api/v1/connections/:name                          see edit
+GET    /__blok/api/v1/connections/:name/versions                 see
+GET    /__blok/api/v1/connections/:name/reads                    see
+POST   /__blok/api/v1/connections/:name/connect                  see edit
+POST   /__blok/api/v1/connections/:name/disconnect               see edit
+POST   /__blok/api/v1/connections/:name/test                     see edit
+GET    /__blok/api/v1/files/*file                                see
+PUT    /__blok/api/v1/files/*file                                see edit
+GET    /__blok/api/v1/drafts                                     see
+PUT    /__blok/api/v1/drafts/*file                               see edit
+DELETE /__blok/api/v1/drafts/*file                               see edit
+POST   /__blok/api/v1/changes                                    see edit
+GET    /__blok/api/v1/layout/*file                               see
+PUT    /__blok/api/v1/layout/*file                               see edit
+GET    /__blok/api/v1/pauses                                     see
+PUT    /__blok/api/v1/pauses/*workflow                           see operate
+DELETE /__blok/api/v1/pauses/*workflow                           see operate
+GET    /__blok/api/v1/queues                                     see
+GET    /__blok/api/v1/queues/:queue/dead                         see
+POST   /__blok/api/v1/queues/:queue/retry                        see operate
+GET    /__blok/api/v1/dead-letters                               see
+GET    /__blok/api/v1/streams                                    see
+GET    /__blok/api/v1/streams/:stream/records                    see seeValues
+POST   /__blok/api/v1/streams/:stream/groups/:group/move         see operate
+GET    /__blok/api/v1/tests                                      see
+POST   /__blok/api/v1/tests                                      see seeValues edit
+POST   /__blok/api/v1/tests/cases                                see seeValues edit
+GET    /__blok/api/v1/tests/runs/:id                             see seeValues
+DELETE /__blok/api/v1/tests/runs/:id                             see seeValues edit
+GET    /__blok/api/v1/tests/runs/:id/live                        see seeValues
+GET    /__blok/api/v1/history                                    see
+GET    /__blok/api/v1/history/version                            see
+GET    /__blok/api/v1/history/compare                            see
+POST   /__blok/api/v1/history/restore                            see edit
+GET    /__blok/api/v1/releases                                   see
+GET    /__blok/api/v1/releases/compare                           see
+GET    /__blok/api/v1/releases/:number                           see
+GET    /__blok/api/v1/search                                     see
+GET    /__blok/api/v1/notices                                    see
+POST   /__blok/api/v1/notices/read                               see
+GET    /__blok/api/v1/plans                                      see
+POST   /__blok/api/v1/plans                                      see edit
+GET    /__blok/api/v1/plans/:id                                  see
+DELETE /__blok/api/v1/plans/:id                                  see edit
+GET    /__blok/api/v1/plans/:id/files/*file                      see
+PUT    /__blok/api/v1/plans/:id/files/*file                      see edit
+POST   /__blok/api/v1/plans/:id/apply                            see edit
+POST   /__blok/api/v1/plans/:id/undo                             see edit
+GET    /__blok/api/v1/source/*file                               see
+GET    /__blok/api/v1/settings                                   see
+GET    /__blok/api/v1/catalog                                    see
+GET    /__blok/api/v1/languages                                  see
+GET    /__blok/health                                            see
+GET    /__blok/workflows                                         see
+GET    /__blok/workflows/:name                                   see
+GET    /__blok/nodes                                             see
+GET    /__blok/environments                                      see
+GET    /__blok/runtimes                                          see
+GET    /__blok/api/runtimes                                      see
+GET    /__blok/edge                                              see
+GET    /__blok/api/edge                                          see
+GET    /__blok/metrics                                           see
+GET    /__blok/runs                                              see seeValues
+GET    /__blok/runs/:id                                          see seeValues
+GET    /__blok/runs/:id/spans                                    see seeValues
+POST   /__blok/runs/:id/replay                                   see operate
+GET    /__blok/api/runs                                          see seeValues
+GET    /__blok/api/runs/:id                                      see seeValues
+GET    /__blok/api/runs/:id/spans                                see seeValues
+POST   /__blok/api/runs/:id/resume                               see operate
+POST   /__blok/api/runs/:id/signals/:name                        see operate
+POST   /__blok/api/runs/:id/abandon                              see operate
+POST   /__blok/api/runs/:id/cancel                               see operate
+POST   /__blok/api/runs/:id/rerun                                see operate
+POST   /__blok/api/runs/rerun                                    see operate
+POST   /__blok/api/keys/:key/signals/:name                       see operate
+POST   /__blok/api/keys/:key/cancel                              see operate
+GET    /__blok/api/queues                                        see
+GET    /__blok/api/queues/:queue/dead                            see seeValues
+POST   /__blok/api/queues/:queue/retry                           see operate
+GET    /__blok/api/metrics/query                                 see
+GET    /__blok/api/metrics/query_range                           see
+GET    /__blok/api/logs/search                                   see seeValues
+GET    /__blok/api/logs/count                                    see
+GET    /__blok/api/alerts                                        see
+GET    /__blok/api/alerts/silences                               see
+POST   /__blok/api/alerts/silences                               see operate
+DELETE /__blok/api/alerts/silences/:id                           see operate
+GET    /__blok/api/dashboards                                    see
+GET    /__blok/api/dashboards/:name                              see
+GET    /__blok/api/metadata/:namespace                           see seeValues
+GET    /__blok/api/metadata/:namespace/:key                      see seeValues
+PUT    /__blok/api/metadata/:namespace/:key                      see edit
+DELETE /__blok/api/metadata/:namespace/:key                      see edit
+GET    /__blok/saved-filters                                     see
+POST   /__blok/saved-filters                                     see edit
+DELETE /__blok/saved-filters/:key                                see edit
+GET    /__blok/webhooks                                          see seeValues
+POST   /__blok/webhooks                                          see edit
+DELETE /__blok/webhooks/:key                                     see edit
+GET    /__blok/dashboards                                        see
+POST   /__blok/dashboards                                        see edit
+DELETE /__blok/dashboards/:key                                   see edit

@@ -130,9 +130,12 @@ with `BLOK_STREAM_SEGMENTS_DIR`:
 - `blokctl stream tail <stream> [--partition N] [--limit N]`.
 - `blokctl stream reset <stream> <group> --earliest | --latest | --to-offset N | --to-time T
   [--partition N]` moves the group and drops its holder; the workers read the new offset at their
-  next poll (a record in flight may still finish).
+  next poll (a record in flight may still finish). It says how many records run again and how many
+  it skips, and refuses an offset past the end. Moved back, each record runs as a new run
+  (`stream:<stream>:<group>:<partition>:<offset>:replay-<n>`), so its effects happen again
+  (BLOK-496); a retry of one is still the same run.
 
 ## Not yet
 
-Studio panel, counting the attempts of a record that kills the process (BLOK-252), tombstones (a keyed record with a null value removing the key), and
+Counting the attempts of a record that kills the process (BLOK-252), tombstones (a keyed record with a null value removing the key), and
 the TypeScript/Rust workflow helpers for the trigger.

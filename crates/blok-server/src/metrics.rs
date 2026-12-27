@@ -630,6 +630,7 @@ mod tests {
             error: None,
             path: None,
             within: None,
+            branch: None,
         }
     }
 

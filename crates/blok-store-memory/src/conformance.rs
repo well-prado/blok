@@ -337,7 +337,16 @@ async fn assert_events_are_fenced_and_kept<S: RunJournal>(store: &S, g3: &Fence)
         detail: Some("card_declined".to_owned()),
         ..event(3, "refund", RunEventKind::Failed, 70_200)
     };
-    store.append_event(&failed).await.unwrap();
+    // All in one millisecond, as a node that refuses at once: still in the order they came.
+    let quick = [
+        event(3, "refund", RunEventKind::Started, 70_200),
+        failed,
+        event(3, "refund", RunEventKind::UndoStarted, 70_200),
+        event(3, "refund", RunEventKind::UndoFinished, 70_200),
+    ];
+    for one in &quick {
+        store.append_event(one).await.unwrap();
+    }
     let events = store.list_events("run_j1").await.unwrap();
     let of = |key: &str| -> Vec<(u64, RunEventKind)> {
         events
@@ -352,8 +361,9 @@ async fn assert_events_are_fenced_and_kept<S: RunJournal>(store: &S, g3: &Fence)
     );
     assert_eq!(of("charge"), vec![(1, RunEventKind::Succeeded)]);
     assert_eq!(of("late"), vec![]);
-    let refund = events.iter().find(|e| e.step_key == "refund").unwrap();
-    assert_eq!(refund.detail.as_deref(), Some("card_declined"));
+    assert_eq!(of("refund"), quick.map(|e| (e.generation, e.kind)));
+    let refused = events.iter().find(|e| e.kind == RunEventKind::Failed);
+    assert_eq!(refused.unwrap().detail.as_deref(), Some("card_declined"));
 }
 
 /// Port 2/6: `IdempotencyStore` enforces `S9 §8` (`runtime_kind` isolation) and TTL expiry.
@@ -896,6 +906,7 @@ pub async fn assert_trace_conformance<S: TraceStore>(store: &S) {
                 error: None,
                 path: Some("charge".to_owned()),
                 within: None,
+                branch: None,
             },
             recorded_at_ms: 1_008,
         })
@@ -1022,6 +1033,7 @@ async fn assert_spans_keep_their_order_across_runs<S: TraceStore>(store: &S) {
             error: None,
             path: None,
             within: None,
+            branch: None,
         },
         recorded_at_ms: 1,
     };
@@ -1105,6 +1117,7 @@ async fn assert_whole_runs_come_back_as_saved<S: TraceStore>(store: &S) {
                 error: None,
                 path: Some(id.to_owned()),
                 within: None,
+                branch: None,
             },
             recorded_at_ms: at,
         };
@@ -1134,6 +1147,7 @@ fn kept_values() -> StepValues {
         output: None,
         message: Some("No stock.".to_owned()),
         too_large: true,
+        given: None,
     }
 }
 
@@ -1166,6 +1180,7 @@ async fn assert_a_burst_of_traces_is_kept<S: TraceStore>(store: &S) {
             error: None,
             path: None,
             within: None,
+            branch: None,
         };
         let span = TraceSpan {
             values: None,
@@ -1375,6 +1390,7 @@ where
                 until: None,
                 retries: None,
                 deadline: None,
+                off: false,
                 on_error: None,
                 catch: None,
                 undo: None,
@@ -1393,6 +1409,7 @@ where
                 until: None,
                 retries: None,
                 deadline: None,
+                off: false,
                 on_error: None,
                 catch: None,
                 undo: None,
@@ -1411,6 +1428,7 @@ where
                 until: None,
                 retries: None,
                 deadline: None,
+                off: false,
                 on_error: None,
                 catch: None,
                 undo: None,
@@ -1545,6 +1563,7 @@ where
                 until: None,
                 retries: None,
                 deadline: None,
+                off: false,
                 on_error: None,
                 catch: None,
                 undo: Some(vec![Entry::Step(Step {
@@ -1560,6 +1579,7 @@ where
                     until: None,
                     retries: None,
                     deadline: None,
+                    off: false,
                     on_error: None,
                     catch: None,
                     undo: None,
@@ -1590,6 +1610,7 @@ where
                 until: None,
                 retries: None,
                 deadline: None,
+                off: false,
                 on_error: None,
                 catch: None,
                 undo: None,
@@ -1735,6 +1756,7 @@ where
                 until: None,
                 retries: None,
                 deadline: None,
+                off: false,
                 on_error: None,
                 catch: None,
                 undo: Some(vec![Entry::Step(Step {
@@ -1750,6 +1772,7 @@ where
                     until: None,
                     retries: None,
                     deadline: None,
+                    off: false,
                     on_error: None,
                     catch: None,
                     undo: None,
@@ -1770,6 +1793,7 @@ where
                 until: None,
                 retries: None,
                 deadline: None,
+                off: false,
                 on_error: None,
                 catch: None,
                 undo: Some(vec![Entry::Step(Step {
@@ -1785,6 +1809,7 @@ where
                     until: None,
                     retries: None,
                     deadline: None,
+                    off: false,
                     on_error: None,
                     catch: None,
                     undo: None,
@@ -1816,6 +1841,7 @@ where
                 until: None,
                 retries: None,
                 deadline: None,
+                off: false,
                 on_error: None,
                 catch: None,
                 undo: None,
@@ -2016,6 +2042,7 @@ fn plain_step(name: &str, node: &str) -> Entry {
         until: None,
         retries: None,
         deadline: None,
+        off: false,
         on_error: None,
         catch: None,
         undo: None,

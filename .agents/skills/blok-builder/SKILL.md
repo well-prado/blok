@@ -302,6 +302,7 @@ blokctl check              # Static contract, reference, auth, connection, and t
 blokctl doctor             # Verifies host runtimes, blok.lock SRI integrity, and all workflows
 blokctl openapi            # Confirms OpenAPI 3.1 contract matches expected routes & errors
 blokctl run <id> --input '{}'   # Fast direct execution test of a node or workflow (`--connect handle=name` picks a node's connection)
+blokctl studio              # Opens the project's Studio in the browser, on the running dev or one it starts
 blokctl dev --port 3000    # Live server: HTTP + OpenAPI (/openapi.json) + MCP (/mcp) + Studio (/__blok) + SQLite (.blok/dev.sqlite)
 ```
 

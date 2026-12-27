@@ -440,8 +440,62 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
         ],
         postgres: &[],
     },
+    // BLOK-496: how many times a stream's group was moved back, so its records run anew.
+    Migration {
+        version: 34,
+        name: "stream_replays",
+        statements: &[
+            "ALTER TABLE blok_stream_offsets ADD COLUMN replays BIGINT NOT NULL DEFAULT 0",
+        ],
+        postgres: &[],
+    },
+    // BLOK-447: the steps whose connection a service refused, until one gets through with it.
     Migration {
         version: 35,
+        name: "connection_refusals",
+        statements: &["CREATE TABLE IF NOT EXISTS blok_connection_refusals (
+                connection TEXT NOT NULL,
+                workflow TEXT NOT NULL,
+                step TEXT NOT NULL,
+                node TEXT NOT NULL,
+                code TEXT NOT NULL,
+                run_id TEXT,
+                since_ms BIGINT NOT NULL,
+                last_ms BIGINT NOT NULL,
+                PRIMARY KEY (connection, workflow, step)
+            )"],
+        postgres: &[],
+    },
+    // BLOK-449: what the project was at each release, as what changed since the one before.
+    Migration {
+        version: 36,
+        name: "releases",
+        statements: &[
+            "CREATE TABLE IF NOT EXISTS blok_releases (
+                number BIGINT PRIMARY KEY,
+                hash TEXT NOT NULL,
+                at_ms BIGINT NOT NULL,
+                about TEXT NOT NULL
+            )",
+            "CREATE TABLE IF NOT EXISTS blok_release_items (
+                kind TEXT NOT NULL,
+                id TEXT NOT NULL,
+                number BIGINT NOT NULL,
+                change TEXT NOT NULL,
+                hash TEXT NOT NULL,
+                about TEXT NOT NULL,
+                PRIMARY KEY (kind, id, number)
+            )",
+            "CREATE INDEX IF NOT EXISTS blok_release_items_number ON blok_release_items (number)",
+            "CREATE TABLE IF NOT EXISTS blok_release_parts (
+                hash TEXT PRIMARY KEY,
+                body TEXT NOT NULL
+            )",
+        ],
+        postgres: &[],
+    },
+    Migration {
+        version: 37,
         name: "source_next_call",
         // BLOK-472 (ADR 0061): when a source that polls is called again, and the inputs that is for.
         statements: &[
@@ -450,6 +504,51 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
         ],
         postgres: &[],
     },
+    Migration {
+        version: 38,
+        name: "studio_access",
+        statements: STUDIO_ACCESS,
+        postgres: &[],
+    },
+];
+
+/// Version 38 (BLOK-454): Studio's keys and sessions, by the hash of each secret, and who did what.
+const STUDIO_ACCESS: &[&str] = &[
+    "CREATE TABLE blok_studio_keys (
+        id TEXT PRIMARY KEY,
+        secret_hash TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        can TEXT NOT NULL,
+        created_at_ms BIGINT NOT NULL,
+        created_by TEXT,
+        expires_at_ms BIGINT,
+        cancelled_at_ms BIGINT,
+        cancelled_by TEXT,
+        last_used_at_ms BIGINT
+    )",
+    "CREATE TABLE blok_studio_sessions (
+        session_hash TEXT PRIMARY KEY,
+        key_id TEXT NOT NULL,
+        created_at_ms BIGINT NOT NULL,
+        expires_at_ms BIGINT NOT NULL
+    )",
+    "CREATE INDEX blok_studio_sessions_expiry ON blok_studio_sessions (expires_at_ms)",
+    "CREATE TABLE blok_studio_failures (
+        caller TEXT NOT NULL,
+        window_ms BIGINT NOT NULL,
+        tries BIGINT NOT NULL,
+        PRIMARY KEY (caller, window_ms)
+    )",
+    "CREATE TABLE blok_studio_acts (
+        id TEXT PRIMARY KEY,
+        at_ms BIGINT NOT NULL,
+        who TEXT NOT NULL,
+        key_id TEXT,
+        action TEXT NOT NULL,
+        target TEXT NOT NULL,
+        status BIGINT
+    )",
+    "CREATE INDEX blok_studio_acts_at ON blok_studio_acts (at_ms, id)",
 ];
 
 /// Version 32 (BLOK-423, BLOK-435): who started a run, what it is about and its number among the

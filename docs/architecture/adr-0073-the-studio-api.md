@@ -31,8 +31,7 @@ together has to know the engine's step keys, and shows a waiting run as a failed
   execution remembers the values it hid (credentials of the request, `neverStore` headers, hidden keys of any step or signal) and hides them again
   wherever they show, also inside a longer text. Values are hidden before they are written, and sealed when `BLOK_JOURNAL_KEY` is set. A secret a
   step changed (encoded, cut) and returned under a plain name is not recognised: name that key in `redact`.
-- **Writing waits for its key.** Nothing in v1 writes yet. The first route that writes a file needs a key made at each start of
-  `blokctl dev`, on top of the local `Host` and `Origin` (BLOK-432), and `can.edit` says `false` until then.
+- **Writing needs a key** made at each start of `blokctl dev`, on top of the local `Host` and `Origin` (BLOK-432). See the addendum of BLOK-442.
 
 ## Consequences
 
@@ -91,6 +90,7 @@ together has to know the engine's step keys, and shows a waiting run as a failed
   database (ADR 0046) stay for `blokctl check`, which has to migrate one.
 - **`POST /check` writes nothing**, so it needs no more than reading does. Its `text` is the whole file, which gives lines, `$ref`s and Rust and
   TypeScript workflows for free.
+
 ## Addendum: runs found, and many at once (BLOK-422, BLOK-423, BLOK-435)
 
 - **The journal says a run's state; the history does not.** The history notes an execution that ended without an answer, and a run that waits is one
@@ -106,7 +106,7 @@ together has to know the engine's step keys, and shows a waiting run as a failed
   a workflow in one line. It has no gaps, and a run still in its first execution has none yet.
 - **v1 now writes, but only about runs**: run many again, and delete. Both ask for what the rest of the Studio asks for (`blok:studio` under `serve`,
   this machine's own `Origin` in `dev`). A deletion asks for a reason, is recorded before the first run goes, and leaves what something may still ask for: an
-  open run, a child its parent reads, a dead letter, an answer to an `Idempotency-Key` of the last 24 hours. `can.edit` is still `false`: nothing writes a file.
+  open run, a child its parent reads, a dead letter, an answer to an `Idempotency-Key` of the last 24 hours. Nothing here writes a file.
 - Cost, measured with `run_search_bench.rs` on a million runs, half with a journal, 50 a page with their paths (unoptimised build, 4 cores): by
   tag 1 ms on SQLite and 5 ms on Postgres, by state 8 to 40 ms, the other filters 5 to 15 ms; 95 of 100 pages of each under 100 ms. Counting all of them takes
   1.1 s and 0.2 s. The three indexes on `blok_runs` make the two bare statements that start and end a run about 14% dearer on Postgres
@@ -120,3 +120,172 @@ A tag could read only the start of a run, but the id people search by is often m
 - Never from inside a `transaction` block, which may be rolled back. It is read when the block ended.
 - `redact` counts for each name in the path, as before. The check refuses a step or a field that does not exist.
 - A run without a journal gets them in its history, with the ones of its start.
+## Addendum: writing a workflow (BLOK-442)
+
+- **The browser sends the whole workflow and BLOK writes the difference.** The file and what came are read side by side: what says the same keeps its
+  bytes (order of keys, spaces, escapes, line ends, unknown fields), what is new is written the way the file is. A list of edits (JSON Patch) would
+  need every client to describe its change, and to get it right. Saved with no change, all 2,241 workflow files of our seven repositories stay the
+  same to the byte, and 23,102 changes of one value each touched only that value. A number is the same when a browser sees it so (`1.0` and `1`).
+- **The file is the truth, and its hash is the lock.** Whoever saves says the hash of what they opened. If the file has another one now, nothing is
+  written (`file_changed`). A draft has a hash too (`draft_changed`), so two windows, or a window and an editor, never undo each other.
+- **A draft lives in `.blok/studio/drafts/`**, out of Git and of the app that runs. It stays when the file changes under it, and says `fileChanged`.
+- **A move takes the callers along.** Every text of the project's workflows and `blok.json` that is exactly the id of the workflow becomes the new
+  one, its test and drawing go with it, and paths to schemas are written again. Code is not edited: `byHand` says the lines that name it. It is
+  all done or nothing is, and `dryRun` shows the files first.
+- **A copy is a draft**, since two workflows on one route would stop the app. **What is deleted goes to `.blok/studio/trash/`**, and a workflow others
+  call is only deleted with `force`.
+- **The drawing is in `studio/layout/`**, in Git beside the project, and not in `workflows/`, where every JSON file is a workflow. It is the
+  Studio's own and BLOK reads nothing in it: the last one saved wins.
+- **The key is in `.blok/studio.secret.json`**, readable by its user only, new at each start. `blokctl` hands it to the page it opens; a page of another
+  site or another user of the machine cannot write.
+- **`serve` writes nothing** (`read_only`, `can.edit: false`): a workflow gets to production through Git.
+
+## Addendum: queues, streams and schedules (BLOK-439)
+
+- **A move is planned, then done, by the same code.** `plan_move` finds the offset in each partition and counts the records between, in the database
+  and in the segment files; `apply_move` goes to those offsets. `blokctl stream reset` uses both, so the two never disagree.
+- **Moving a group asks for what retrying a dead letter asks for**: the `blok:studio` token under `serve`.
+- **A schedule is late when the database says so.** The mark each cron leaves (`blok.cron`) is behind its last time for over a minute. The server does
+  not guess from its own flags, since the workers may be another process.
+
+## Addendum: trying a workflow out (BLOK-444)
+
+- **A try is a run the engine marks, not a bench.** It runs in the app of `blokctl dev`, on an engine with the draft in it (`Engine::with_workflows`), so
+  what a person sees is what the app would do. A bench with fake connections is what the workflow's tests are for.
+- **Its mark is its id** (`try_..`), so the history needs no new column and every reader can tell. It has no row in the journal: nothing resumes it after
+  a crash, retries it, or tells an alert. Metrics, durations and the OpenTelemetry export leave it out.
+- **The yes is by step, not a flag.** The engine walks the workflow before it starts and lists the steps that could act outside, on the way to `until`.
+  A yes to a list cannot cover a step added after it. The same rule stands before each call, so a step the walk did not foresee stops the try instead.
+- **Starting at a step gives, it does not skip.** The steps before it are laid on the draft in its own order and take what the run returned; an `if` before
+  the step is read again. A step that ran and whose output is gone (too large, not kept, failed) refuses the try: calling it again is what nobody asked for.
+- **A secret stops it late.** The history hides secrets, so a request or an output taken from it may hold `[REDACTED]`. Only a step that would be given one
+  stops, since most of a workflow never reads them.
+- **It does not go through the route.** The body and query schemas and the sign-in are checked, not the rate limit, the signature or `auth.verify`.
+
+## Addendum: running the tests (BLOK-445)
+
+- **Studio starts `blokctl` itself.** `test --live` and `prove --live` print each result as a line of JSON and the report last; the API passes those
+  lines on. A second runner inside the server would drift from the terminal's, and a node that hangs or eats the memory would take the app along.
+- **One run at a time**, in a process group of its own, so stopping it stops the workers and compilers it started. Its scratch folder goes with it.
+- **The request of `faults` goes through stdin**, never the command line, which other users of the machine can read.
+- **A case made from a request has nothing the project hides.** The test file goes to Git. Hidden values read `[REDACTED]` and the answer names them;
+  headers and cookies enter only when the workflow reads them by name.
+
+## Addendum: connections (BLOK-447)
+
+- **The engine says when a key is refused, not a probe.** The layer that gives a step its connection sees how the call ended. `unauthorized` writes a
+  row (`blok_connection_refusals`, host migration 35) with the workflow, the step and the run; a call that gets through deletes the ones from before it
+  began. A process writes the same thing at most once a minute, so a busy connection costs one small write a minute.
+- **Not every `unauthorized` is about the key.** It is left out for a call outside a run (a guard judges its caller), for providers whose connection stays
+  in the app (`jwt`, `secret`, `sql`), for a node that only touches the project database, and for a field a customer's own secret fills.
+- **A refusal is about the value it was given.** One from before the current version began is not shown, so a rotation clears it on every replica.
+- **What to fill in and how to test come with the connector**, in `blok.lock`, since an app has only the connector's nodes. The test runs on the app's
+  own node; one that may change something runs only when the connector says why that call is harmless.
+- **A message of a service may quote the key.** The test's answer has every value of the connection replaced, and a refusal keeps only its code.
+- **Removing is refused first.** The names of who uses a connection are the answer, and `force` is the yes.
+
+## Addendum: pausing (BLOK-448)
+
+- **A pause is a row in the host's metadata store**, not a field of the workflow: it is about the app now, is made in production by whoever is on
+  call, and must not wait for a deploy. Turning a step off changes what the workflow does, so that is a field, `"off"`, and goes through Git.
+- **Each process remembers the pauses for 2 seconds.** A request reads the database at most once in that time, and none while the database rests
+  (ADR 0078). If it does not answer, the last pauses read hold: an unreachable database neither pauses nor resumes anything.
+- **The trigger asks, not the engine's call.** Runs that are open, child runs and workflows called as steps must go on, and a queue must leave a job
+  unclaimed instead of failing it.
+- **A resumed cron starts from now.** Its mark moves before the pause ends, so no replica finds an old tick to make up for.
+- **Nothing may read a step that is off, not even with `!= null`.** A run would go on with a null nobody meant.
+
+## Addendum: versions (BLOK-449)
+
+- **Git is the history where the project is, and the database where it runs.** A workflow reaches production through Git, so a second history under
+  `dev` would only disagree with it. A published app has no Git, so `serve` writes what it found: workflows as they were loaded, with text and lines,
+  contracts, and hashes of the other files. The routes are the same and `source` says which one answered.
+- **A release is what differs from the one before it.** Items are rows by kind, id and release, and a body is kept once by its hash (host migration
+  36). The first release of BLOK Cloud's panel (364 workflows, 428 nodes) takes 1.6 MB; one that changes a workflow takes some 4 KB. So none is deleted.
+- **The project makes the release, not the deploy.** A restart, or the same project published again, writes nothing. Going back to an old one does, as
+  a release of its own. During a rolling deploy, an old replica that restarts does the same.
+- **The app never waits for it.** It is written after the server answers. If it fails, the log says so and the next start tries again. Replicas that start
+  together race for the number, and the ones that lose find the release already there.
+- **A diff speaks of blocks.** Steps are matched by name, others by what they say, and the fewest blocks that explain a new order are `moved`.
+- **Restoring makes a draft.** The old version goes over the file as it is, for a person to check and save. A server restores nothing (`read_only`).
+- **An author is a name**, never an e-mail address.
+
+## Addendum: search and notices (BLOK-440)
+
+- **A notice is worked out, not stored.** It comes from the tables that already know (runs, dead letters, refusals, streams), so nothing has to close
+  it and it cannot outlive its problem. Only the read marks are kept, one record a person and notice, and a mark goes 30 days after its notice.
+- **The id is the occurrence**, such as the newest stuck run or the newest dead letter. One more is unread again; the same one never is.
+- **It is not alerting.** Telling somebody who is not looking is what a `runs` trigger and `alerts/rules.json` do. A firing alert shows here too.
+- **Only `blokctl dev` asks GitHub for the newest BLOK**, twice a day at most and only while Studio is open. A published app calls nobody.
+- **The search reads what is loaded.** Workflows, blocks and nodes are in memory; runs go through the index of tags and ids, never through what they did.
+- **An action is an id.** Studio knows what each one opens and says it in the person's language; the server says which ones are allowed.
+
+## Addendum: bringing something new (BLOK-446)
+
+- **Studio runs the terminal's command, in a copy.** `blokctl` is started again inside `.blok/studio/plans/<id>/`, with none of the app's environment.
+  A second way of adding a package would be a second place to forget a check of integrity or provenance.
+- **The plan is the difference between the copy and the project**, the drafts of ADR 0076 with another folder. So it is right for any command, and
+  what a person sees is what is written: applying writes those bytes, and runs nothing again.
+- **All or none, both ways.** Applying and undoing refuse when any of the files is not as the plan left it, and name it.
+- **An undo is about files.** The dev database ran the migration already; the answer says so, and `blokctl db reset` is the way back.
+- **A person may write code, an agent may not without `--allow-code`.** The rules of which files exist for Studio are the same for both.
+- **A server has none of it** (`read_only`): a new node reaches production through Git.
+- **None of these routes answers what a customer sent.** They read files of the project.
+
+## Addendum: settings, dashboards, alerts and upgrades (BLOK-450)
+
+- **They are plans too.** A dashboard, a rule, a setting and a new BLOK are files of the project, so they are seen first, written all or none and undone
+  like the rest. There is no second way of writing one.
+- **A file that cannot be read is refused as it is saved**, and `blokctl check` warns about one that came another way. It is a warning because neither
+  a dashboard nor a rule stops an app.
+- **A setting says when it counts.** What the process was given in its environment wins over the file, so Studio shows it and does not change it. `dev`
+  now watches `blok.json`: what the workflows run under counts at once, and what is read once at the start is named in `restart`.
+- **The upgrade is the new release's own.** Its `blokctl` runs in the copy, since the new blocks and guides are compiled into it, and takes the old one's
+  place only when a person applies.
+- **Two versions stop the plan.** Markers never reach the project: `apply` refuses until each file is one text again.
+- **A draft carries what `blokctl` keeps to join versions** (`.blok/blocks-base`, `.blok/managed-base`). Without it, a block added from Studio or by an
+  agent (ADR 0076) had nothing to join its next release with, and every edited file of it was a conflict.
+
+## Addendum: the proof that a screen shows what the engine did (BLOK-441)
+
+- **The witness is not BLOK.** `examples/every-form` has a bank whose handlers write each charge and refund in a table of their own. The charges the
+  Studio shows in all its runs must be exactly the rows of that table.
+- **The journal is read with plain SQL**, by queries that the test adds to the app, so a mistake of the store that both the engine and the API share
+  does not hide. Status, error, output, tries, undos, who cancelled and why are compared for every run of the app, in every state a run can have.
+- **Where the terminal says the same thing, it is asked too**: queues, dead letters and streams.
+- **It runs on SQLite and on Postgres in CI**, while a cron, retries and a background worker go on: what is compared must hold in one look.
+- **Each screen of the design names its tests** in `crates/blok-cli/tests/fixtures/studio_screens.json`, or the issue that brings what it lacks. A test
+  fails when a named test is gone.
+- **A span says which branch was taken.** A step's key names its `conditions` block and not the branch, so two branches with a step of one name looked as
+  if both ran. Changing the key would break the replay of open runs; `branch` in the span does not. A branch that holds only waits leaves no span: there both still show.
+
+## Addendum: how Studio is opened (BLOK-433, BLOK-459)
+
+- **Its pages come inside `blokctl`.** `crates/blok-cli/build.rs` packs `apps/studio/dist`, each file in gzip, which is also how most browsers
+  take it. A build without them works, and the page says what is missing; the release sets `BLOK_STUDIO_DIST`, which makes them required.
+- **Everything of the page is under `/__blok/studio/`.** A path there that names no file is a page of the app, so a link to a run opens; a missing
+  file under `assets/` is a 404. `/__blok` redirects there. The page answers before any sign-in, since it holds nothing of the app and is what
+  asks for one, and its policy lets it load and call only its own origin.
+- **`blokctl studio` hands the key over with a ticket.** Any user of the machine can list the arguments of a process, and the browser's hold the
+  address it opens. So the address has a ticket, good once and for a minute, which answers a redirect to `/__blok/studio#key=..`; what
+  follows `#` is not sent to a server.
+- **It joins a running `dev` only after that one proves who it is.** `.blok/studio.secret.json` outlives a `dev` that was killed, and another
+  program may hold its port. `GET /api/v1` answers `instance`, a hash of the key; the command compares it before it sends the key.
+- **On npm it is a binary for each platform and a launcher.** No script runs at install and nothing is downloaded from elsewhere, so a locked-down
+  network and `--ignore-scripts` both work.
+
+## Addendum: keys, permissions and the record (BLOK-454)
+
+- **A key has permissions, not a role.** `see`, `seeValues`, `operate`, `edit`. Roles would have to be explained and would not fit the person who runs
+  things again and must not read a customer's data, which is the usual one.
+- **One table says what each route asks** (`studio_api/access/routes.rs`), and the guard reads it by the route the router matched. A route with no line
+  is refused to everybody, and a test reads the sources and fails until it has one, so a new route cannot be open by omission.
+- **Who may not see the data gets the same answer without it.** Kept values say `hidden`, error texts go and their codes stay. Routes whose whole
+  answer is data (an export, log lines, the records of a stream) are refused instead.
+- **A key is a secret of 256 random bits, kept as its SHA-256.** A slow hash protects what a person chose; nothing can guess this. Every request asks
+  the database, so a cancelled key stops at once on every replica: one read by an index, on a panel a few people use.
+- **A browser holds a session and not the key.** Its cookie is `HttpOnly` and `SameSite=Strict`, for `/__blok` alone.
+- **An action is recorded before it is done**, with its answer after. One without an answer is one nobody knows the end of, and the record says so.
+  An action that cannot be recorded is not done: otherwise a full disk would hide who did what.
+- **Tokens with the scope `blok:studio` reach what they did, and not the keys.** A token ends in minutes or hours; a key it could make would not.
+- **Signing in with a company's own provider (OIDC) comes later**, and will end in the same session with the same permissions.

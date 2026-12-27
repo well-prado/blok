@@ -190,6 +190,8 @@ pub(crate) struct ServeApp {
     pub realtime: Arc<RealtimeHub>,
     /// Whether `POST /mcp` answers.
     pub mcp_paths: Vec<String>,
+    /// Studio with its key, under `dev`.
+    pub studio: Option<super::studio::Door>,
 }
 
 impl From<BuiltServerBundle> for ServeApp {
@@ -205,6 +207,7 @@ impl From<BuiltServerBundle> for ServeApp {
             streams: bundle.streams,
             alerting: None,
             front_drained: None,
+            studio: None,
         }
     }
 }
@@ -258,6 +261,14 @@ pub(crate) struct ServerParts {
     kv: Arc<SqlKv>,
     /// Studio's catalog of blocks (BLOK-438).
     shelf: Arc<super::studio_shelf::ProjectShelf>,
+    /// The workflow files Studio may edit (BLOK-442): under `dev` only.
+    files: Option<Arc<super::studio_files::Files>>,
+    /// The tests Studio runs, where it may edit.
+    tests: Option<Arc<super::studio_tests::Tests>>,
+    app_name: String,
+    settings: Arc<super::studio_settings::Settings>,
+    /// What Studio brings into the project, where it may edit (BLOK-446).
+    plans: Option<Arc<super::studio_plans::Plans>>,
     /// The edge `serve` runs in front of the app (`blok.json` `"edge"`), for Studio's panel.
     edge: Option<Arc<super::edge::Edge>>,
     /// BLOK evaluates `alerts/rules.json` over the metrics the app keeps (CLOUD-16).
@@ -321,8 +332,25 @@ impl ServerParts {
             !surface.studio_require_auth,
             surface.jwt_secret.clone(),
         );
+        // What runs in production got there through Git, and so does its next version.
+        let edits = surface.enable_studio && !surface.studio_require_auth;
+        let files = edits.then(|| super::studio_files::Files::start(project_dir));
+        let files = files.transpose()?.map(Arc::new);
+        let tests = edits.then(|| Arc::new(super::studio_tests::Tests::new(project_dir)));
+        let database = match () {
+            () if surface.is_memory => "memory",
+            () if stores.sql.is_postgres() => "postgres",
+            () => "sqlite",
+        };
+        let settings = super::studio_settings::Settings::new(project_dir, database, edits);
+        let plans = edits.then(|| Arc::new(super::studio_plans::Plans::new(project_dir)));
         Ok(Self {
+            app_name: project.name.clone(),
+            settings: Arc::new(settings),
+            plans,
             shelf: Arc::new(shelf),
+            files,
+            tests,
             project_dir: project_dir.to_path_buf(),
             studio_dir: studio_dir.map(Path::to_path_buf),
             probe,
@@ -371,11 +399,16 @@ impl ServerParts {
             .metadata_store(Arc::clone(&self.stores.metadata))
             .journal(Arc::clone(&self.stores.journal))
             .dispatch_store(Arc::clone(&self.stores.dispatch))
+            .streams(blok_server::studio_api::v1::streams::Streams {
+                db: Arc::clone(&self.stores.sql) as Arc<dyn SqlGateway>,
+                tier: Arc::new(|| super::stream::segments().map(|t| Arc::new(t) as _)),
+            })
             .http_idempotency(Arc::clone(&self.stores.sql) as Arc<dyn blok_http::IdempotencyKeys>)
             .realtime_hub(Arc::clone(&self.realtime_hub));
         builder = builder
             .logger(Arc::clone(&self.obs.logger))
-            .log_refusals(self.obs.log_refusals);
+            .log_refusals(self.obs.log_refusals)
+            .app_name(&self.app_name);
         if let Some(reg) = &self.obs.metrics {
             builder = builder.metrics_registry(Arc::clone(reg));
         }
@@ -385,18 +418,30 @@ impl ServerParts {
         if let Some(edge) = &self.edge {
             builder = builder.edge_status(Arc::clone(edge) as _);
         }
-        if self.surface.enable_studio
-            && let Some(dir) =
-                resolve_studio_dist_dir(&self.project_dir, self.studio_dir.as_deref())
-        {
-            builder = builder.studio_dist_dir(dir);
-        }
         if self.surface.enable_studio {
             builder = builder
+                .studio_screens(super::studio::screens(self.studio_dir.as_deref()))
+                .studio_access(Arc::clone(&self.stores.sql) as _)
                 .dashboards_dir(self.project_dir.join("dashboards"))
                 .shelf(Arc::clone(&self.shelf) as _)
                 .observability(self.obs.stores().backends(self.alert_store()));
         }
+        if let Some(files) = &self.files {
+            builder = builder.files(Arc::clone(files) as _);
+            if let Some(git) = super::studio_history::GitHistory::open(self.project_dir.clone()) {
+                builder = builder.history(Arc::new(git));
+            }
+        } else if self.surface.enable_studio && !self.surface.is_memory {
+            let sql = Arc::clone(&self.stores.sql) as Arc<dyn SqlGateway>;
+            builder = builder.releases(Arc::new(blok_engine::releases::Releases::new(sql)));
+        }
+        if let Some(tests) = &self.tests {
+            builder = builder.tests(Arc::clone(tests) as _);
+        }
+        if let Some(plans) = &self.plans {
+            builder = builder.plans(Arc::clone(plans) as _);
+        }
+        builder = builder.settings(Arc::clone(&self.settings) as _);
         configure_web_options(builder, &self.project_dir)
     }
 }
@@ -470,6 +515,7 @@ pub async fn build_project_prod_server(
 
 /// Options of `blokctl dev`.
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct DevOptions {
     pub host: String,
     pub port: u16,
@@ -480,6 +526,8 @@ pub struct DevOptions {
     pub vm: bool,
     /// Queue, cron and durable-retry workers, as `serve --workers`.
     pub workers: bool,
+    /// Open Studio in the browser once the app listens.
+    pub open: bool,
 }
 
 /// The VM `dev --vm` runs workers in, and the runtimes the host itself must have.
@@ -536,9 +584,11 @@ pub async fn cmd_dev(
         stores,
         surface,
     )?;
+    parts.settings.runs_workers(opts.workers);
     // The OTLP-wrapped store, so a shutdown flush also sends what the exporter holds.
     let trace = Arc::clone(&parts.stores.trace);
     let readiness = parts.obs.readiness();
+    let files = parts.files.clone();
     let dsn = parts.stores.listen_dsn.clone();
     let (alerting, stores) = (parts.alerting(), parts.obs.stores());
     let workers = SharedWorkers {
@@ -553,6 +603,8 @@ pub async fn cmd_dev(
     };
     app.router = named_deploy(Observability::mount(app.router, readiness));
     app.alerting = alerting;
+    let open = opts.open;
+    app.studio = files.map(|files| super::studio::Door { files, open });
     // Jobs another process puts on the same Postgres wake these workers too (BLOK-368).
     let _listen = wake_listen::start(dsn.as_deref(), opts.workers);
     let client = super::client::start_dev(project_dir, opts.port);
@@ -626,6 +678,7 @@ pub async fn cmd_serve(
     let trace = Arc::clone(&parts.stores.trace);
     let bundle = serving_generation(&parts).await?;
     let connections = bundle.generation.connections.clone();
+    keep_release(&parts, &project, opts, &bundle.generation);
     let mut app = ServeApp::from(bundle);
     let readiness = parts.obs.readiness();
     app.router = Observability::mount(app.router, readiness.clone());
@@ -672,6 +725,20 @@ pub async fn cmd_serve(
     out
 }
 
+/// Writes this project into its history, when it is not what ran before.
+fn keep_release(
+    parts: &ServerParts,
+    project: &BlokProjectConfig,
+    opts: &ServeOptions,
+    generation: &Generation,
+) {
+    if !opts.memory {
+        let sql = Arc::clone(&parts.stores.sql) as Arc<dyn SqlGateway>;
+        super::releases::Project::of(&parts.project_dir, project, generation)
+            .record(sql, chrono::Utc::now().timestamp_millis());
+    }
+}
+
 /// Deletes what the project no longer keeps, beside the workers.
 fn retention_task(
     parts: &ServerParts,
@@ -690,12 +757,12 @@ fn release_task(
     project_dir: &Path,
     opts: &ServeOptions,
     app: &ServeApp,
-) -> Result<Option<super::releases::ReleaseTask>, BlokError> {
+) -> Result<Option<super::release_trigger::ReleaseTask>, BlokError> {
     if !opts.enable_workers || !background_starts() {
         return Ok(None);
     }
     let Loaded { engine, workflows } = app.loaded.borrow().clone();
-    super::releases::spawn(project_dir, &engine, &app.marks, &workflows)
+    super::release_trigger::spawn(project_dir, &engine, &app.marks, &workflows)
 }
 
 /// Leaves a Postgres nobody uses alone, until work comes or falls due.
@@ -730,6 +797,7 @@ fn serve_parts(
         stores,
         surface,
     )?;
+    parts.settings.runs_workers(opts.enable_workers);
     parts.edge = edge.as_ref().map(|e| Arc::clone(&e.edge));
     Ok((parts, edge.map(stop_edge_on_signal)))
 }
@@ -1215,6 +1283,21 @@ fn cron_jobs(workflows: &[(String, Workflow)]) -> Vec<CronJob> {
     jobs
 }
 
+fn studio_line(
+    host: &str,
+    port: u16,
+    enabled: bool,
+    door: Option<&super::studio::Door>,
+) -> Result<String, BlokError> {
+    let base = super::studio::browser_base(host, port);
+    let link = match door {
+        Some(door) => door.opened(&base)?,
+        None if enabled => base + "/__blok/studio",
+        None => return Ok(String::new()),
+    };
+    Ok(format!("\n  Studio:  {link}"))
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_http_server(
     host: &str,
@@ -1252,8 +1335,7 @@ async fn run_http_server(
         tokio::spawn(host.run(app.loaded, shutdown_rx))
     });
 
-    let studio_line = studio_enabled.then(|| format!("\n  Studio:  http://{addr}/__blok"));
-    let studio_line = studio_line.unwrap_or_default();
+    let studio_line = studio_line(host, port, studio_enabled, app.studio.as_ref())?;
     let mcp_line = app.mcp_paths.iter().fold(String::new(), |lines, path| {
         lines + "\n  MCP:     http://" + &addr + path
     });
@@ -1714,6 +1796,7 @@ pub(crate) async fn assemble_server(
         parts.surface.jwt_secret.as_deref(),
         Some(Arc::clone(&sql)),
         parts.on_dev_database(workers)?,
+        workers.mode != Some("serve"),
     )
     .await?;
     let assembled = build_project_engine(
@@ -1723,6 +1806,7 @@ pub(crate) async fn assemble_server(
         attach_stateful.then(|| Arc::clone(&parts.stores.trace)),
         Some(sql),
         Some(Arc::clone(&parts.kv) as Arc<dyn blok_engine::KvStore>),
+        Some(Arc::clone(&parts.stores.metadata)),
         parts.obs.span_sink.clone(),
         Some(Arc::clone(&parts.obs.logger)),
         workers,
@@ -1969,18 +2053,6 @@ fn configure_web_options(mut builder: BlokServerBuilder, project_dir: &Path) -> 
         }
     }
     builder
-}
-
-fn resolve_studio_dist_dir(project_dir: &Path, explicit: Option<&Path>) -> Option<PathBuf> {
-    if let Some(dir) = explicit {
-        return Some(dir.to_path_buf());
-    }
-    let candidate = project_dir.join("apps/studio/dist");
-    if candidate.join("index.html").is_file() {
-        Some(candidate)
-    } else {
-        None
-    }
 }
 
 #[cfg(test)]

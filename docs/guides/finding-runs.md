@@ -87,7 +87,7 @@ kill %1
 | `q` | By number (`#2`), run id or the value of any tag: one box for a person to type in. |
 
 `limit` is 50, up to 100. For the next page send `next` back as `after`: a run that starts meanwhile neither repeats nor hides another.
-`include=path` adds the steps each run did, for a small drawing. `GET /runs/count` takes the same filters and says how many runs there are of each state.
+`include=path` adds the steps each run did, for a small drawing: `path`, `state` and `kind` (`step` or `wait`). `GET /runs/count` takes the same filters and says how many runs there are of each state.
 
 Each run has `id`, `workflow`, `status`, `number` (its place among the runs of its workflow), `startedAtMs`, `endedAtMs`, `durationMs`,
 `error`, `errorCode`, `startedBy`, `subject`, `tags`, `key`, `parentRunId`, `retryOf` and `traceId`.

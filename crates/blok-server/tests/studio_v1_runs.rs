@@ -261,7 +261,7 @@ async fn runs_are_found_page_by_page() {
     assert_eq!(
         run["path"],
         json!([
-        { "path": "pay", "state": "succeeded" }, { "path": "answer", "state": "waiting" }])
+        { "path": "pay", "state": "succeeded", "kind": "step" }, { "path": "answer", "state": "waiting", "kind": "wait" }])
     );
     assert_eq!(
         (&run["number"], &run["startedBy"]),

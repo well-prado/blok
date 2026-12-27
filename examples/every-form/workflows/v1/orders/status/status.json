@@ -1,0 +1,46 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "orders/status",
+  "description": "Tells an agent how an order is.",
+  "version": "1.0.0",
+  "trigger": {
+    "mcp": {
+      "tool": "order_status",
+      "description": "Tells how an order is, by its id.",
+      "body": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "auth": {
+        "mode": "optional"
+      },
+      "rateLimit": {
+        "limit": 60,
+        "per": "1m"
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "found",
+      "node": "db/query@1",
+      "inputs": {
+        "query": "orders/one",
+        "params": {
+          "id": "${request.body.id}"
+        }
+      }
+    }
+  ],
+  "result": {
+    "order": "${found.rows.0}"
+  }
+}

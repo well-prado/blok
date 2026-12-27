@@ -1,0 +1,62 @@
+{
+  "id": "bank/charge@1",
+  "description": "Charges an order.",
+  "input": {
+    "type": "object",
+    "required": [
+      "order"
+    ],
+    "properties": {
+      "order": {
+        "type": "string",
+        "minLength": 1
+      },
+      "how": {
+        "type": "string",
+        "enum": [
+          "ok",
+          "slow",
+          "refused",
+          "away"
+        ]
+      }
+    },
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "required": [
+      "charge"
+    ],
+    "properties": {
+      "charge": {
+        "type": "string"
+      }
+    },
+    "additionalProperties": false
+  },
+  "effects": [
+    "payment",
+    "db"
+  ],
+  "errors": [
+    "refused",
+    "away"
+  ],
+  "retryable": [
+    "away"
+  ],
+  "properties": [
+    {
+      "name": "names the order it charged",
+      "holds": "contains(output.charge, input.order)"
+    }
+  ],
+  "reuse": {
+    "checked": [
+      "http/request@1",
+      "db/write@1"
+    ],
+    "why": "Plays a bank that answers, refuses, is away or breaks on demand, with no network."
+  }
+}

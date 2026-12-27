@@ -18,8 +18,8 @@ use blok_engine::{
     MetadataRecord, NotedFailure, OpenSteps, OverdueDeadline, PathStep, QueueStats, RunAbandon,
     RunCancel, RunCursor, RunEvent, RunEventKind, RunFailure, RunJournal, RunLease, RunPage,
     RunRecord, RunRow, RunSearch, RunState, RunStatus, RunValues, Signal, SignalTarget,
-    StudioMetadataStore, TraceQuery, TraceRun, TraceSpan, TraceStore, UndoEntry, kept_because,
-    path_of, run_backoff_ms, run_error, run_key_busy, stops,
+    StudioMetadataStore, TraceQuery, TraceRun, TraceSpan, TraceStore, UndoEntry, is_try,
+    kept_because, path_of, run_backoff_ms, run_error, run_key_busy, stops,
 };
 use serde_json::Value;
 
@@ -243,7 +243,10 @@ impl MemoryState {
 
     /// Gives a run its number among its workflow's, once.
     fn number(&mut self, run: &TraceRun) {
-        if self.numbers.contains_key(&run.run_id) || run.workflow_id.is_empty() {
+        if self.numbers.contains_key(&run.run_id)
+            || run.workflow_id.is_empty()
+            || is_try(&run.run_id)
+        {
             return;
         }
         let last = self
@@ -274,7 +277,9 @@ impl MemoryState {
             row.number = self.numbers.get(&row.id).copied();
             row
         });
-        numbered.filter(|row| row.matches(search)).collect()
+        // Somebody trying a workflow out is no run of the app.
+        let real = numbered.filter(|row| !is_try(&row.id));
+        real.filter(|row| row.matches(search)).collect()
     }
 
     /// Why a run may not be deleted now, if so.

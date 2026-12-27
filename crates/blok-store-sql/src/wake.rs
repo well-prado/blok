@@ -11,7 +11,8 @@ use crate::store::{SqlStore, from_i64, map_sql_err};
 /// queued job: when a pending one falls due (`run_after_ms`, else at once) or when a claimed
 /// one's lease runs out (its holder died, so another worker takes it then). Crons are left out:
 /// the platform computes them from the schedule. So are the jobs of a fair queue only outside
-/// workers pull (ADR 0063): their request wakes the app.
+/// workers pull (ADR 0063): their request wakes the app. So are those a paused workflow leaves
+/// waiting (`blok_engine::PAUSED_QUEUES`).
 const NEXT_WAKE_SQL: &str = "SELECT MIN(t) AS next_at FROM (
         SELECT MIN(next_at_ms) AS t FROM blok_runs
          WHERE status IN ('running', 'waiting', 'unwinding') AND next_at_ms IS NOT NULL
@@ -26,6 +27,8 @@ const NEXT_WAKE_SQL: &str = "SELECT MIN(t) AS next_at FROM (
          WHERE status <> 'completed' AND status IN ('pending', 'claimed')
            AND (grp IS NULL OR queue IN
                (SELECT queue FROM blok_queue_limits WHERE level = 0 AND in_app = 1))
+           AND (status = 'claimed' OR queue NOT IN
+               (SELECT meta_key FROM blok_studio_metadata WHERE namespace = 'blok.pauses.queues'))
      ) AS wakes";
 
 impl SqlStore {
@@ -109,5 +112,13 @@ mod tests {
         // A pending job with no delay is due since it was queued.
         job(&store, "now", "pending", 20, "NULL", "NULL").await;
         assert_eq!(store.next_wake_ms().await.unwrap(), Some(20));
+        // Nobody takes the jobs of a paused queue; one under way still ends.
+        let paused = blok_engine::PAUSED_QUEUES;
+        exec(
+            &store,
+            &format!("INSERT INTO blok_studio_metadata VALUES ('{paused}', 'q', '{{}}', 1)"),
+        )
+        .await;
+        assert_eq!(store.next_wake_ms().await.unwrap(), Some(40_000));
     }
 }

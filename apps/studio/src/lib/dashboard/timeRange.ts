@@ -40,17 +40,6 @@ export function promDuration(seconds: number): string {
 	return `${Math.round(seconds)}s`;
 }
 
-export const TIME_PRESETS = [
-	{ from: "now-5m", label: "Last 5 minutes" },
-	{ from: "now-15m", label: "Last 15 minutes" },
-	{ from: "now-1h", label: "Last 1 hour" },
-	{ from: "now-6h", label: "Last 6 hours" },
-	{ from: "now-24h", label: "Last 24 hours" },
-	{ from: "now-7d", label: "Last 7 days" },
-] as const;
-
-export const REFRESH_PRESETS = ["off", "5s", "10s", "30s", "1m", "5m"] as const;
-
 /** Milliseconds between refreshes, or false for `off`/empty/invalid. */
 export function refreshMs(refresh: string | undefined): number | false {
 	if (!refresh || refresh === "off") return false;

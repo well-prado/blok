@@ -1,0 +1,39 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "avisos/avisar-vendedores",
+  "description": "Queues a message for each seller.",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/avisos/vendedores",
+      "auth": {
+        "mode": "public"
+      },
+      "body": {
+        "type": "object",
+        "required": [
+          "avisos"
+        ],
+        "properties": {
+          "avisos": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "enfileirar",
+      "node": "queue/enqueue@1",
+      "each": "${request.body.avisos}",
+      "inputs": {
+        "queue": "vendedores",
+        "payload": "${item}"
+      }
+    }
+  ]
+}

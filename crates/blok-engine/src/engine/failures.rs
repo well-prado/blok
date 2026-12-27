@@ -109,7 +109,7 @@ impl Engine {
         let (Some(journal), None) = (&self.journal, &options.parent) else {
             return;
         };
-        if unfinished || self.answered(workflow, options, err) {
+        if unfinished || options.trial.is_some() || self.answered(workflow, options, err) {
             return;
         }
         let now = self.clock.now_ms();
@@ -279,6 +279,9 @@ impl Engine {
         }
         let mut started = 0;
         for id in self.hearing(first.kind, &first.workflow_id) {
+            if self.is_paused(id).await {
+                continue;
+            }
             let run = telling(id, first, ready.len(), now);
             started += usize::from(journal.start_child(&run).await?);
         }

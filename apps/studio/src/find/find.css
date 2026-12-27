@@ -1,0 +1,11 @@
+.finder { margin: 12vh auto auto; max-width: 620px; }
+.finder-in { border-radius: 20px; padding: 8px; background: var(--gp); }
+.finder-box { display: flex; align-items: center; gap: 12px; height: 52px; padding: 0 10px 0 14px; color: var(--t3); }
+.finder-box input { flex: 1; min-width: 0; height: 52px; border: 0; background: none; outline: none; font: inherit; font-size: 17px; color: var(--t1); }
+.finder-box input::placeholder { color: var(--t3); }
+.finder-list { max-height: min(440px, 60vh); overflow: auto; }
+.finder-list .it { min-height: 44px; scroll-margin: 8px; }
+.finder-icon { display: flex; color: var(--t2); }
+.finder-none { padding: 14px; font-size: 14px; color: var(--t3); }
+.keys-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 0 24px; }
+.keys-list > div { display: flex; align-items: center; justify-content: space-between; min-height: 44px; border-top: 1px solid var(--line); }

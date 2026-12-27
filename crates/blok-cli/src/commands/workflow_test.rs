@@ -174,14 +174,17 @@ pub(crate) async fn run_workflow_test(
                 .map_err(|problem| BlokError::invalid_input(problem, "cli.test"))
                 .and_then(|route| Ok((app_router(site.dir, &bench, false)?, route)));
             let cases = match ready {
-                Ok((router, Some(route))) => run_cases(&bench, &router, &route, file).await,
+                Ok((router, Some(route))) => {
+                    let told = |case: &CaseReport| site.tell_case(&id, &path, case);
+                    run_cases(&bench, &router, &route, file, &told).await
+                }
                 Ok((_, None)) => Vec::new(),
-                Err(err) => vec![failed(started, &err)],
+                Err(err) => site.not_started(&id, &path, failed(started, &err)),
             };
             bench.close().await;
             cases
         }
-        Err(err) => vec![failed(started, &err)],
+        Err(err) => site.not_started(&id, &path, failed(started, &err)),
     };
     FileReport {
         path,
@@ -195,19 +198,22 @@ async fn run_cases(
     router: &Router,
     route: &Route,
     file: &WorkflowTestFile,
+    told: &(dyn Fn(&CaseReport) + Sync),
 ) -> Vec<CaseReport> {
     let mut reports = Vec::new();
     for case in &file.cases {
         let started = Instant::now();
         let message = run_case(bench, router, route, case).await.err();
-        reports.push(CaseReport {
+        let report = CaseReport {
             name: case.name.clone(),
             ok: message.is_none(),
             ms: started.elapsed().as_millis(),
             message,
             seed: None,
             counterexample: None,
-        });
+        };
+        told(&report);
+        reports.push(report);
     }
     reports
 }

@@ -1,0 +1,43 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "avisos/urgente",
+  "description": "Calls whoever is on duty.",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/avisos/urgente",
+      "auth": {
+        "mode": "public"
+      },
+      "body": {
+        "type": "object",
+        "required": [
+          "texto"
+        ],
+        "properties": {
+          "texto": {
+            "type": "string"
+          }
+        }
+      },
+      "errors": {
+        "unauthorized": 502,
+        "not_found": 404,
+        "rate_limited": 503
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "avisar",
+      "node": "avisos/canal@1",
+      "connect": {
+        "slack": "plantao"
+      },
+      "inputs": {
+        "canal": "#plantao",
+        "texto": "${request.body.texto}"
+      }
+    }
+  ]
+}

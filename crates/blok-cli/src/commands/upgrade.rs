@@ -117,6 +117,14 @@ async fn upgrade_self(opts: &UpgradeOptions, out: &mut String) -> Result<SelfSte
         report_available(&client, &release, out).await;
         return Ok(SelfStep::Stop);
     }
+    if std::env::var_os("BLOKCTL_NPM").is_some() {
+        let _ = writeln!(
+            out,
+            "This blokctl came from npm, which keeps it. For {0}: `npx blokctl@{0} upgrade`.",
+            release.version
+        );
+        return Ok(SelfStep::Stop);
+    }
     let exe = self_update::install(&client, &release).await?;
     let _ = writeln!(
         out,

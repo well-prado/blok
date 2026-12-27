@@ -1,16 +1,17 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { type ApiError, v1 } from "@/api/client";
 import { queries, useCan, useRunList } from "@/api/hooks";
 import { useKnown } from "@/api/known";
 import type { RunRow } from "@/api/types";
 import { LOOK, WORD, drawRun, isOpen } from "@/canvas/silhouette";
-import { Button, Chip, type Column, Empty, Mono, type Place, Popover, Search, Select, Silhouette, Skeleton, Status, Table, Tabs, Tick, below, cx } from "@/ds";
+import { Button, Chip, type Column, Empty, Mono, type Place, Popover, Search, Select, Silhouette, Skeleton, Status, Table, Tabs, Tick, below, cx, silhouetteWidth } from "@/ds";
 import { useNow } from "@/lib/clock";
 import { ago, count, duration, moment } from "@/lib/format";
 import { split } from "@/lib/names";
 import { Header, Page, Trouble } from "@/shell/Page";
+import { usePhone } from "@/shell/phone";
 import { useSay } from "@/shell/Toasts";
 import { PERIODS, type RunsSearch, STARTERS, TIMES, type Tab, chips, starterOf, toCsv, toQuery } from "./filters";
 
@@ -44,6 +45,7 @@ export function RunsPage({ search }: { search: RunsSearch }) {
 	const [filters, setFilters] = useState<Place | null>(null);
 	const [picked, setPicked] = useState<string[]>([]);
 	const can = useCan();
+	const phone = usePhone();
 	const active = chips(search);
 	const filtered = active.length > 0 || !!search.q || !!search.tab;
 
@@ -91,7 +93,7 @@ export function RunsPage({ search }: { search: RunsSearch }) {
 							{chip.text}
 						</Chip>
 					))}
-					<span style={{ flex: 1 }} />
+					{!phone && <span style={{ flex: 1 }} />}
 					<Find value={search.q ?? ""} onChange={(q) => change({ q: q || undefined })} />
 					<Button variant="secondary" icon="filter" selected={!!filters} onClick={(event) => setFilters(filters ? null : below(event.currentTarget, 302, "right"))}>
 						Filtros
@@ -103,9 +105,30 @@ export function RunsPage({ search }: { search: RunsSearch }) {
 					<Loading />
 				) : runs.length ? (
 					<>
-						<section className="gp runs-list" style={{ opacity: list.isPlaceholderData ? 0.6 : 1 }}>
-							<Table label="Execuções" columns={COLUMNS} rows={rows} minWidth={1060} />
-						</section>
+						{phone ? (
+							<div className="run-cards" style={{ opacity: list.isPlaceholderData ? 0.6 : 1 }}>
+								{runs.map((run) => {
+									const workflow = known.get(run.workflow);
+									const { shape, fills } = drawRun(workflow?.info, workflow?.entries, run.status, run.path ?? []);
+									return (
+										<Link key={run.id} to="/w/$" params={{ _splat: run.workflow }} search={{ view: "runs", run: run.id }} className="gp hit run-card">
+											<span>
+												<Status look={LOOK[run.status]}>{WORD[run.status]}</Status>
+												<Mono color="t3">{ago(run.startedAtMs, now)}</Mono>
+											</span>
+											<span>
+												<b className="cut">{split(run.workflow).name}</b>
+												<Silhouette shape={shape} fills={fills} scale={Math.min(0.62, 190 / silhouetteWidth(shape))} label={`Caminho da nº ${run.number}`} />
+											</span>
+										</Link>
+									);
+								})}
+							</div>
+						) : (
+							<section className="gp runs-list" style={{ opacity: list.isPlaceholderData ? 0.6 : 1 }}>
+								<Table label="Execuções" columns={COLUMNS} rows={rows} minWidth={1060} />
+							</section>
+						)}
 						{list.hasNextPage && <More busy={list.isFetchingNextPage} onMore={list.fetchNextPage} />}
 					</>
 				) : (
@@ -143,7 +166,8 @@ function Find({ value, onChange }: { value: string; onChange: (value: string) =>
 		const due = setTimeout(() => tell.current(text.trim()), 300);
 		return () => clearTimeout(due);
 	}, [text, value]);
-	return <Search value={text} onChange={setText} placeholder="Nº, etiqueta ou id" />;
+	const phone = usePhone();
+	return <Search width={phone ? "calc(100% - 98px)" : undefined} value={text} onChange={setText} placeholder="Nº, etiqueta ou id" />;
 }
 
 function Filters({ at, search, onClose, onApply }: { at: Place; search: RunsSearch; onClose: () => void; onApply: (next: Partial<RunsSearch>) => void }) {

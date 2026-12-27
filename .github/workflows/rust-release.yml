@@ -42,9 +42,26 @@ jobs:
           name: sbom
           path: dist-sbom/*
 
+  # BLOK-433: one build of Studio's screens, packed into every blokctl.
+  studio:
+    name: Build Studio's screens
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/studio
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: studio-screens
+          path: apps/studio/dist
+
   build-blokctl:
     name: Build blokctl (${{ matrix.target }})
-    needs: supply-chain
+    needs: [supply-chain, studio]
     strategy:
       fail-fast: false
       matrix:
@@ -73,7 +90,13 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: studio-screens
+          path: apps/studio/dist
       - name: Build release blokctl
+        env:
+          BLOK_STUDIO_DIST: ../../apps/studio/dist
         run: cargo build --release --target ${{ matrix.target }} -p blok-cli --bin blokctl
       - name: Package archive & SHA-256 checksum
         shell: bash
@@ -88,6 +111,15 @@ jobs:
               shasum -a 256 "blokctl-${{ matrix.target }}${{ matrix.ext }}" > "blokctl-${{ matrix.target }}.sha256"
             fi
           )
+      - name: Install it from npm's packages and open Studio
+        shell: bash
+        run: |
+          platform=$(case "${{ matrix.target }}" in
+            aarch64-apple-darwin) echo darwin-arm64 ;; x86_64-unknown-linux-gnu) echo linux-x64 ;;
+            aarch64-unknown-linux-gnu) echo linux-arm64 ;; x86_64-pc-windows-msvc) echo win32-x64 ;; esac)
+          [ -n "$platform" ] || exit 0
+          node npm/pack.mjs --version "$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)" --binaries dist --out packages --only "$platform"
+          sh npm/try.sh packages "$platform"
       - uses: actions/upload-artifact@v4
         with:
           name: blokctl-${{ matrix.target }}
@@ -161,6 +193,8 @@ jobs:
         with:
           path: release-artifacts
           merge-multiple: true
+          # Studio's screens are already in the binaries.
+          pattern: "!studio-screens"
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
