@@ -18,6 +18,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   cost and what changed since the last round, which it keeps in `evals/`. It says what a round should cost before it spends, sends nothing
   outside, and fails a build with `--min` and `--max-drop`. `--add-run <run id>` makes a case of a run the app kept. See the guide
   [Is the AI step any good?](docs/guides/evaluating-ai.md) and ADR 0081.
+- **Files and keys of n8n's HTTP Request come over too (BLOK-495).** `blokctl import n8n` translates a file downloaded, sent as the body or in a form,
+  a key that goes in the address and Custom Auth, with `http/request@1`. A form field given twice is sent twice.
 - **An AI agent as a step of a workflow (BLOK-419, ADR 0079).** `blokctl add block @blok/agent --db openai` (or one of eleven other providers). Its step
   `workflows/agents/answer@1` remembers the conversation and uses your workflows as tools, each `free`, `ask` (a person decides first, through `@blok/approvals`) or
   `never`. Guards, a number of turns and a cost stop it, and it says why. A crash repeats no tool that ended. See the guide [An AI agent](docs/guides/agents.md).
