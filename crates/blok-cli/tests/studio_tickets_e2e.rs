@@ -591,6 +591,23 @@ async fn pages_are_for_the_panel_alone(cloud: &Cloud, cookie: &str) {
     }
 }
 
+/// One visitor who tries tickets is stopped, and not another behind the same network.
+async fn one_visitor_is_stopped(cloud: &Cloud) {
+    let url = format!("{}/p_shop/__blok/api/v1/session", cloud.studio.base);
+    let from = async |visitor: &str| {
+        let ask = Client::new()
+            .post(&url)
+            .header("x-forwarded-for", format!("{visitor}, 198.51.100.7"))
+            .json(&json!({ "ticket": "made-up-ticket" }));
+        ask.send().await.unwrap().status().as_u16()
+    };
+    for _ in 0..30 {
+        assert_eq!(from("203.0.113.9").await, 401);
+    }
+    assert_eq!(from("203.0.113.9").await, 429);
+    assert_eq!(from("203.0.113.10").await, 401);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn nothing_that_opens_a_project_is_told() {
     let cloud = Cloud::on(None).await;
@@ -635,6 +652,8 @@ async fn nothing_that_opens_a_project_is_told() {
     let url = format!("{}/p_shop/__blok/api/v1/session", other.base);
     let ask = Client::new().post(url).json(&json!({ "ticket": far }));
     assert_eq!(ask.send().await.unwrap().status(), 502);
+
+    one_visitor_is_stopped(&cloud).await;
 
     // Who tries tickets is stopped, and the log has none of what opened or failed to.
     let mut last = 0;

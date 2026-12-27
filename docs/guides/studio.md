@@ -91,7 +91,8 @@ Without `--can` a key has all four, and only such a key makes and cancels others
 
 Every action is recorded before it is done, with who did it and how it ended, and an action that cannot be recorded is not done.
 `GET /__blok/api/v1/audit` reads the record, which keeps 400 days. An action with no answer there is one whose server stopped halfway: look at what
-it was about. Ten wrong keys from one address in 15 minutes, and that address waits for the rest of them.
+it was about. Ten wrong keys from one address in 15 minutes, and that address waits for the rest of them. Behind a network such
+as Cloudflare each visitor counts alone, and all that come through one of its addresses together may send 200.
 
 A token with the scope `blok:studio` still opens Studio as before, for everything but the keys. See [Observability](observability.md).
 
@@ -124,7 +125,8 @@ kill %1 %2
 - **It listens on `127.0.0.1`.** `--host 0.0.0.0` is refused until a key exists. The port is `--port`, then `PORT`, then 4000.
 - **It writes no file.** Editing is for `blokctl studio` on your computer.
 - Give it the app's `BLOK_JOURNAL_KEY`, when the app has one: without it Studio cannot read the runs nor hand over an action.
-- It shows no log lines or panels of an app that keeps its own (`obs add --backend blok`): those are on the app's disk.
+- Panels and log lines of an app that keeps its own (`obs add --backend blok`) are on the disk of each replica: Studio asks all of them and names
+  one that does not answer. With no replica running there is nobody to ask.
 - While it is open, a Postgres that sleeps when nobody uses it (Neon) stays awake.
 
 ## One Studio for many projects

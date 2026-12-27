@@ -36,6 +36,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   asked, once, even when either process is killed halfway. `--app <url>` wakes an app that sleeps; with no worker the buttons are off and say why.
   It listens on `127.0.0.1` and refuses any other address until a key exists. `serve --studio` works as before and says what replaces it.
   Host migration 39.
+- **Wrong keys and tickets of one visitor no longer lock out others behind the same network (BLOK-556).** Behind Cloudflare the last address of
+  `X-Forwarded-For` is shared; Studio now counts by the visitor in front of it, with a wider limit for all who come through one address.
 - **Panels and Logs show every replica (BLOK-456).** With `--backend blok` each process of `serve` keeps its own numbers and lines; Studio now asks
   all of them and shows one answer, also from `blokctl studio serve`. A replica that does not answer is named (`missing`), never left out in silence.
   The label `instance` of the app's own series is now `host:port`.

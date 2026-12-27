@@ -103,20 +103,24 @@ impl Sessions {
     }
 
     /// How long `from` waits after too many tickets that opened nothing.
-    pub(super) fn waits(&self, from: &str, now_ms: u64) -> Option<u64> {
+    pub(super) fn waits(&self, from: &[(String, u32)], now_ms: u64) -> Option<u64> {
         let window = now_ms - now_ms % WINDOW_MS;
         let mut failures = hold(&self.failures);
         if failures.0 != window {
             *failures = (window, BTreeMap::new());
         }
-        let many = failures.1.get(from).is_some_and(|n| *n >= TRIES);
+        let is_over =
+            |from: &String, share| failures.1.get(from).is_some_and(|n| *n >= TRIES * share);
+        let many = from.iter().any(|(from, share)| is_over(from, share));
         many.then(|| window + WINDOW_MS - now_ms)
     }
 
-    pub(super) fn failed(&self, from: &str) {
+    pub(super) fn failed(&self, from: &[(String, u32)]) {
         let mut failures = hold(&self.failures);
-        if failures.1.len() < ADDRESSES_MAX || failures.1.contains_key(from) {
-            *failures.1.entry(from.to_owned()).or_default() += 1;
+        for (from, _) in from {
+            if failures.1.len() < ADDRESSES_MAX || failures.1.contains_key(from) {
+                *failures.1.entry(from.clone()).or_default() += 1;
+            }
         }
     }
 

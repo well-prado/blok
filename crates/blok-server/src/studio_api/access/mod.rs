@@ -203,7 +203,11 @@ async fn recorded(
     answer
 }
 
-async fn caller(state: &StudioState, from: &str, http: &HttpRequest) -> Result<Caller, Unknown> {
+async fn caller(
+    state: &StudioState,
+    from: &[(String, u32)],
+    http: &HttpRequest,
+) -> Result<Caller, Unknown> {
     let now = state.clock.now_ms();
     if let Some(access) = &state.access {
         if let Some(secret) = bearer(http).filter(|t| t.starts_with(STUDIO_KEY_PREFIX)) {
@@ -266,13 +270,29 @@ pub(crate) fn session_of(http: &HttpRequest) -> Option<String> {
     cookies.get(SESSION_COOKIE).cloned()
 }
 
-/// Who the wrong keys of a request count against.
-pub(crate) fn came_from(req: &Request) -> String {
+/// How many callers may share the proxy in front, for the wrong keys that count against it.
+const SHARE_A_PROXY: u32 = 20;
+
+/// Who the wrong keys of a request count against, and how many times the usual each may send. The
+/// last hop alone is not enough behind a network such as Cloudflare: it is an address of theirs that
+/// many people come through, and one of them would lock the others out. The hop before it tells
+/// them apart, but whoever reaches us without that network writes it as they like, so the last one
+/// has a limit too, a wider one.
+pub(crate) fn came_from(req: &Request) -> Vec<(String, u32)> {
     let peer = req.extensions().get::<ConnectInfo<SocketAddr>>();
     let peer = peer.map(|ConnectInfo(addr)| addr.ip());
     let lines = req.headers().get_all("x-forwarded-for").iter();
     let forwarded = blok_http::join_forwarded_for(lines.filter_map(|v| v.to_str().ok()));
-    blok_http::client_ip(peer, forwarded.as_deref()).unwrap_or_else(|| "unknown".to_owned())
+    let last = blok_http::client_ip(peer, forwarded.as_deref());
+    let last = last.unwrap_or_else(|| "unknown".to_owned());
+    let before = forwarded.as_deref().and_then(|list| list.rsplit_once(','));
+    let before = before.and_then(|(before, _)| blok_http::client_ip(None, Some(before)));
+    // A caller that reached us with no proxy wrote the whole list.
+    let is_proxied = peer.is_none_or(|peer| last != blok_http::rate_limit_key(peer));
+    match before.filter(|before| is_proxied && *before != last) {
+        Some(before) => vec![(format!("{before} {last}"), 1), (last, SHARE_A_PROXY)],
+        None => vec![(last, 1)],
+    }
 }
 
 pub(crate) fn as_http_request(req: &Request) -> HttpRequest {
