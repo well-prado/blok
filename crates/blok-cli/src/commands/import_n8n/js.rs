@@ -34,6 +34,10 @@ const SCOPE: &[&str] = &[
     "$getWorkflowStaticData",
     "$now",
     "$today",
+    "$helpers",
+    "$fromAI",
+    "$fromAi",
+    "$fromai",
 ];
 const DATES: &[&str] = &["DateTime", "Duration", "Interval"];
 /// n8n's own methods, which a value here does not have.
@@ -294,7 +298,8 @@ impl Js {
                 return "return [];".to_owned();
             }
         }
-        source.trim_end().to_owned()
+        // What n8n puts on `this` comes with the other names a step reads.
+        source.trim_end().replace("this.helpers", "$helpers")
     }
 
     /// Code that names a step by a value gets every step whose name it has as a text.
@@ -312,11 +317,21 @@ impl Js {
 
     /// What n8n gives to code and a handler does not have.
     fn outside(&mut self, source: &str, read: &Script) {
-        if source.contains("this.helpers") || read.reads.contains("$helpers") {
-            self.pending.insert(
-                "this.helpers, n8n's own calls: an http/request@1 step or fetch does the same"
-                    .to_owned(),
-            );
+        let helped = source.contains("this.helpers") || read.reads.contains("$helpers");
+        if helped {
+            self.scope.insert("$helpers".to_owned());
+            let calls = source.split("helpers.").skip(1).map(word);
+            for name in calls.filter(|name| !name.is_empty()) {
+                match name {
+                    "prepareBinaryData" | "getBinaryDataBuffer" => {}
+                    "httpRequest" => self.calls_out = true,
+                    _ => {
+                        self.pending.insert(format!(
+                            "this.helpers.{name}, a call of n8n's own: an http/request@1 step or fetch does the same"
+                        ));
+                    }
+                }
+            }
         }
         if read.reads.contains("require") && !read.declares.contains("require") {
             self.helpers.insert("require".to_owned());
@@ -340,6 +355,12 @@ impl Js {
             }
         }
     }
+}
+
+/// The name a text starts with.
+fn word(text: &str) -> &str {
+    let end = text.find(|c: char| !c.is_ascii_alphanumeric());
+    &text[..end.unwrap_or(text.len())]
 }
 
 pub(super) enum Part {
