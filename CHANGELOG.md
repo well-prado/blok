@@ -36,6 +36,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   asked, once, even when either process is killed halfway. `--app <url>` wakes an app that sleeps; with no worker the buttons are off and say why.
   It listens on `127.0.0.1` and refuses any other address until a key exists. `serve --studio` works as before and says what replaces it.
   Host migration 39.
+- **The Studio inside a panel holds up better against its own guests.** A security review of `studio serve --tickets` found no way from one project
+  into another, and six smaller holes, all closed: a new ticket ends the browser's session of somebody else or of an older role, and signing out
+  ends the live views (BLOK-568); one person has at most 20 sessions and a project 200 (BLOK-569); a release over 16 MB is refused and a statement
+  stops after 15 s (BLOK-570); waking an app follows no redirect (BLOK-571); a database error no longer repeats the driver's words (BLOK-572).
+- **Studio, any server: `GET /__blok/api/logs/count` no longer tells what log lines say to a key without `seeValues` (BLOK-567).** `by=email`
+  answered the e-mails. Without that permission it counts by `level`, `app`, `replica`, `source` and `environment` alone, and refuses `q` and `sum`.
 - **The Studio inside a panel also shows the app's connections, panels and log lines (BLOK-558).** Panels are counted from the runs in the
   project's database, so they work with the app asleep and with no metrics turned on. A release now keeps the text of `blok.json`, `blok.lock` and
   `dashboards/*.json`, so publish the app once more to see its own panels and connections. No value of a connection is opened, and the names in

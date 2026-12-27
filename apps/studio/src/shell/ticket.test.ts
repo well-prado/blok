@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { placeOf } from "@/lib/here";
 import { hasPlace } from "./areas";
-import { NoPanel, askTicket } from "./ticket";
+import { NoPanel, askTicket, enter, needsTicket } from "./ticket";
 
 const PANEL = "https://cloud.example.com";
 
@@ -53,6 +53,23 @@ describe("a ticket", () => {
 		await vi.advanceTimersByTimeAsync(31_000);
 		await asked;
 		expect(listeners.size).toBe(0);
+	});
+});
+
+describe("a page in a panel", () => {
+	it("asks for a ticket even where somebody's session is still open", async () => {
+		const open = { ticketsFrom: PANEL, signedIn: true };
+		expect(needsTicket(open)).toBe(true);
+		expect(needsTicket({ ticketsFrom: null, signedIn: true })).toBe(false);
+		const { here } = framed([{ data: ticket("mine") }]);
+		vi.stubGlobal("window", here);
+		const asked = vi.fn(async (_url: string, _ask: RequestInit) => new Response(null, { status: 204 }));
+		vi.stubGlobal("fetch", asked);
+		await enter(PANEL);
+		vi.unstubAllGlobals();
+		expect(asked.mock.calls[0]?.[1].body).toBe('{"ticket":"mine"}');
+		expect(needsTicket(open)).toBe(false);
+		expect(needsTicket({ ...open, signedIn: false })).toBe(true);
 	});
 });
 

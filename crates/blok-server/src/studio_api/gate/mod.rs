@@ -18,10 +18,11 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::{Json, Router};
 use blok_domain::BlokError;
 use blok_engine::Clock;
+use blok_engine::releases::TOO_LARGE;
 use blok_engine::studio_access::{StudioAct, random_hex};
 use futures::StreamExt as _;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
 pub use self::lines::PanelLine;
@@ -37,6 +38,7 @@ use super::screens::{HOME, Screens, framed_by};
 const API: &str = "/__blok/api/v1";
 const SESSION: &str = "/__blok/api/v1/session";
 const TICKET_BODY_MAX: usize = 4096;
+const ERROR_MAX: usize = 64 * 1024;
 /// What an answer of the API may do when a browser is made to show it as a page: nothing. Values of
 /// a run are somebody's, and every project here has the same origin.
 const ANSWER_POLICY: &str = "default-src 'none'; frame-ancestors 'none'; sandbox";
@@ -180,6 +182,13 @@ impl Gate {
         self.sessions.of(&kept, self.clock.now_ms())
     }
 
+    /// The session this browser has until now, and what it is kept as.
+    fn was(&self, project: &str, headers: &HeaderMap) -> Option<(String, Arc<Session>)> {
+        let kept = kept_as(project, headers)?;
+        let session = self.sessions.of(&kept, self.clock.now_ms())?;
+        Some((kept, session))
+    }
+
     /// The app's log lines for whoever `session` is of, where the panel keeps them.
     fn lines(&self, session: &Session, project: &str) -> Option<PanelLines> {
         Some(PanelLines {
@@ -201,7 +210,7 @@ impl Gate {
                 .insert(header::RETRY_AFTER, seconds.into());
             return answer;
         }
-        let was = self.session(project, req.headers());
+        let was = self.was(project, req.headers());
         let plain = is_this_machine(req.headers());
         let body = axum::body::to_bytes(req.into_body(), TICKET_BODY_MAX).await;
         let asked = body
@@ -220,10 +229,15 @@ impl Gate {
                 return no_grant(why, project);
             }
         };
-        self.enter(grant, was.as_deref(), plain).await
+        self.enter(grant, was, plain).await
     }
 
-    async fn enter(&self, grant: Grant, was: Option<&Session>, plain: bool) -> Response {
+    async fn enter(
+        &self,
+        grant: Grant,
+        was: Option<(String, Arc<Session>)>,
+        plain: bool,
+    ) -> Response {
         let project = match self.sessions.project(&grant).await {
             Ok(project) => project,
             Err(err) => return did_not_open(&grant.project, &err),
@@ -236,8 +250,11 @@ impl Gate {
             until_ms: Some(grant.ends_at_ms),
         };
         // A page that stays open brings a new ticket every few minutes: that is not somebody coming in.
-        let stays = was.is_some_and(|was| was.caller.who == caller.who);
-        if !stays && let Err(err) = came_in(&project.studio, &caller, now).await {
+        let same = was.as_ref().map(|(_, was)| was);
+        let same = same.filter(|was| was.person == grant.person);
+        if same.is_none()
+            && let Err(err) = came_in(&project.studio, &caller, now).await
+        {
             return did_not_open(&grant.project, &err);
         }
         let Ok(id) = random_hex() else {
@@ -247,9 +264,16 @@ impl Gate {
                 "No session could be made.",
             );
         };
+        // Somebody whose role changed is not to go on seeing what the older one let them.
+        let same = same.filter(|was| was.caller.can == caller.can);
+        let alive = same.map(|was| Arc::clone(&was.alive));
+        let stays = alive.is_some();
         let session = Session {
+            project_id: grant.project.clone(),
             project,
             caller,
+            person: grant.person,
+            alive: alive.unwrap_or_default(),
             logs: grant.logs.map(Into::into),
             ends_at_ms: grant.ends_at_ms,
         };
@@ -257,6 +281,9 @@ impl Gate {
         if !self.sessions.add(kept, session, now) {
             let message = "Too many people have the Studio open. Try again in a few minutes.";
             return refuse(StatusCode::SERVICE_UNAVAILABLE, "studio_full", message);
+        }
+        if let Some((was, _)) = was {
+            self.sessions.replaced(was, stays);
         }
         let seconds = grant.ends_at_ms.saturating_sub(now) / 1000;
         with_cookie(&grant.project, &id, seconds, plain)
@@ -324,7 +351,29 @@ async fn inside(
         Ok(answer) => answer,
         Err(never) => match never {},
     };
-    until_it_ends(answer, session, now_ms)
+    until_it_ends(without_the_store(answer).await, session, now_ms)
+}
+
+/// The answer, unless the project's database failed: what a driver says of that may name the
+/// database and its user, which are not of whoever looks.
+async fn without_the_store(answer: Response) -> Response {
+    if answer.status() != StatusCode::INTERNAL_SERVER_ERROR {
+        return answer;
+    }
+    let (parts, body) = answer.into_parts();
+    let body = axum::body::to_bytes(body, ERROR_MAX).await;
+    let body = body.unwrap_or_default();
+    let said: Value = serde_json::from_slice(&body).unwrap_or_default();
+    let code = |key: &str| said[key].as_str() == Some("store_sql_error");
+    if code("error") || code("errorType") {
+        return database_unavailable();
+    }
+    Response::from_parts(parts, Body::from(body))
+}
+
+fn database_unavailable() -> Response {
+    let message = "The project's database did not answer. Try again in a moment.";
+    refuse(StatusCode::BAD_GATEWAY, "database_unavailable", message)
 }
 
 /// A live view ends with its session, and holds the project's connections until then.
@@ -336,9 +385,11 @@ fn until_it_ends(answer: Response, session: &Arc<Session>, now_ms: u64) -> Respo
     }
     let left = Duration::from_millis(session.ends_at_ms.saturating_sub(now_ms));
     let project = Arc::clone(&session.project);
+    let mut alive = session.alive.subscribe();
     let (parts, body) = answer.into_parts();
     let ends = Box::pin(async move {
-        tokio::time::sleep(left).await;
+        // Nothing is ever sent: it changes when no session holds the other half.
+        let _ = tokio::time::timeout(left, alive.changed()).await;
         drop(project);
     });
     let body = body.into_data_stream().take_until(ends);
@@ -412,8 +463,11 @@ fn did_not_open(project: &str, err: &BlokError) -> Response {
     if err.code == "studio_app_too_old" {
         return refuse(StatusCode::CONFLICT, &err.code, &err.message);
     }
-    let message = "The project's database did not answer. Try again in a moment.";
-    refuse(StatusCode::BAD_GATEWAY, "database_unavailable", message)
+    if err.code == TOO_LARGE {
+        let message = "The last release of this project is too large for Studio to show.";
+        return refuse(StatusCode::CONFLICT, TOO_LARGE, message);
+    }
+    database_unavailable()
 }
 
 #[cfg(test)]

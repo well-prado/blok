@@ -46,6 +46,8 @@ pub struct Grant {
     /// The app's own address: what somebody does here is done there.
     pub url: Option<String>,
     pub who: String,
+    /// One person whatever they are called.
+    pub person: String,
     pub can: Vec<Permission>,
     pub database_url: String,
     /// The app's journal key, then the ones that only open older runs.
@@ -127,6 +129,8 @@ struct TradedProject {
 
 #[derive(Deserialize)]
 struct TradedWho {
+    #[serde(default)]
+    id: Option<String>,
     name: String,
 }
 
@@ -246,7 +250,11 @@ fn granted(body: &[u8], project: &str) -> Option<Grant> {
     can.sort_unstable();
     can.dedup();
     can.contains(&Permission::See).then_some(())?;
+    // Without an id, a name is one person's in one project alone.
+    let named = || format!("{project} {}", traded.who.name);
+    let person = traded.who.id.clone().unwrap_or_else(named);
     Some(Grant {
+        person,
         project: traded.project.id,
         name: traded.project.name,
         url: traded.project.url.filter(|url| !url.is_empty()),
@@ -323,6 +331,9 @@ mod tests {
     fn a_trade_is_of_this_project_and_never_gives_editing() {
         let grant = trade(|_| {}).unwrap();
         assert_eq!(grant.can, [Permission::See, Permission::Operate]);
+        assert_eq!(grant.person, "usr_1");
+        let unnamed = trade(|body| body["who"] = json!({ "name": "Ana" })).unwrap();
+        assert_eq!(unnamed.person, "p_1 Ana");
         assert_eq!(grant.url, None);
         assert_eq!(grant.ends_at_ms, 1_798_373_400_000);
         assert!(trade(|body| body["project"]["id"] = json!("p_2")).is_none());

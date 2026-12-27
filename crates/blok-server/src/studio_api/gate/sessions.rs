@@ -11,6 +11,7 @@ use blok_engine::releases::Releases;
 use blok_engine::studio_access::StudioAccess;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tokio::sync::watch;
 
 use super::lines::PanelLine;
 use super::panel::Grant;
@@ -19,6 +20,12 @@ use crate::studio_api::access::Caller;
 
 /// More than this many at once is not people looking.
 const SESSIONS_MAX: usize = 5_000;
+/// As many browsers and projects as one person has open; one more ends their oldest, so nobody
+/// fills the service for the others.
+const OF_A_PERSON: usize = 20;
+const OF_A_PROJECT: usize = 200;
+/// The requests a page already sent when it brought another ticket still carry the old cookie.
+const LET_GO: Duration = Duration::from_secs(5);
 /// Whatever the panel says, a session is short: who left the team is out when it ends.
 const LONGEST_MS: u64 = 60 * 60_000;
 /// Sign-ins an address may fail in each window, so that nobody has the panel try tickets for them.
@@ -60,8 +67,14 @@ pub(super) struct Project {
 }
 
 pub(super) struct Session {
+    pub project_id: String,
     pub project: Arc<Project>,
     pub caller: Caller,
+    /// Who this is to the panel; a name is not one person's alone.
+    pub person: String,
+    /// Its live views end once no session holds this: at a sign-out, and when somebody else comes
+    /// in on the same browser. The next session of the same person holds it too.
+    pub alive: Arc<watch::Sender<()>>,
     /// What the panel gives this person the app's log lines by.
     pub logs: Option<Arc<str>>,
     pub ends_at_ms: u64,
@@ -169,13 +182,26 @@ impl Sessions {
     pub(super) fn add(self: &Arc<Self>, kept: String, mut session: Session, now_ms: u64) -> bool {
         session.ends_at_ms = session.ends_at_ms.min(now_ms + LONGEST_MS);
         let lasts = Duration::from_millis(session.ends_at_ms.saturating_sub(now_ms));
+        // Dropped after the lock, as in `end`.
+        let mut crowded = Vec::new();
         {
             let mut open = hold(&self.open);
+            crowded.extend(oldest_over(&mut open, OF_A_PERSON, |one| {
+                one.person == session.person
+            }));
+            crowded.extend(oldest_over(&mut open, OF_A_PROJECT, |one| {
+                one.project_id == session.project_id
+            }));
             if open.len() >= SESSIONS_MAX {
                 return false;
             }
             open.insert(kept.clone(), Arc::new(session));
         }
+        self.end_in(lasts, kept);
+        true
+    }
+
+    fn end_in(self: &Arc<Self>, lasts: Duration, kept: String) {
         let sessions = Arc::downgrade(self);
         tokio::spawn(async move {
             tokio::time::sleep(lasts).await;
@@ -183,7 +209,16 @@ impl Sessions {
                 sessions.end(&kept);
             }
         });
-        true
+    }
+
+    /// Ends the session `was` of a browser that has a new one: at once when it was of somebody else
+    /// or could do other things, and otherwise as soon as nothing on its way needs it.
+    pub(super) fn replaced(self: &Arc<Self>, was: String, stays: bool) {
+        if stays {
+            self.end_in(LET_GO, was);
+        } else {
+            self.end(&was);
+        }
     }
 
     pub(super) fn of(&self, kept: &str, now_ms: u64) -> Option<Arc<Session>> {
@@ -203,6 +238,22 @@ impl Sessions {
             session.project.studio.server.realtime_hub().close();
         }
     }
+}
+
+/// Takes out the oldest sessions `of` one person or project, so that with one more there are `most`.
+fn oldest_over(
+    open: &mut BTreeMap<String, Arc<Session>>,
+    most: usize,
+    of: impl Fn(&Session) -> bool,
+) -> Vec<Arc<Session>> {
+    let theirs = open.iter().filter(|(_, one)| of(one));
+    let mut theirs: Vec<(u64, String)> = theirs
+        .map(|(kept, one)| (one.ends_at_ms, kept.clone()))
+        .collect();
+    theirs.sort_unstable();
+    let over = (theirs.len() + 1).saturating_sub(most);
+    let over = theirs.into_iter().take(over);
+    over.filter_map(|(_, kept)| open.remove(&kept)).collect()
 }
 
 /// Whether nobody holds the project of `seat`, nor is opening it.

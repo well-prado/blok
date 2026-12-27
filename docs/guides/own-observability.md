@@ -165,7 +165,7 @@ a token with the `blok:studio` scope). A server without the backend answers `404
   queries (a `matrix` with `step`, else a `vector`). `by` is a field (`level`, `app`, `environment`, `replica`, `source`, `trace_id`,
   `span_id`, `run_id`) or a label's name; `limit` is how many of its values to answer with, most lines first (20 unless told, at most
   100), and `warnings` says what was left out. A line without the value counts under an empty `metric`. `sum=durationMs` adds up that
-  label's number instead. `step` is in seconds, at most 2,000 steps; they start on whole multiples of it (UTC), and an empty one is 0.
+  label's number instead. Whoever has no `seeValues` in the Studio counts only by `level`, `app`, `environment`, `replica` and `source`, without `q` and `sum`. `step` is in seconds, at most 2,000 steps; they start on whole multiples of it (UTC), and an empty one is 0.
   Lines by hour and level over 5 million lines take 30 ms on 4 cores.
 - `GET /alerts` → `{ "alerts": [{ "rule", "status": "pending"|"firing"|"silenced"|"resolved", "labels",
   "annotations", "value", "activeAt", "silencedBy", .. }], "now" }`

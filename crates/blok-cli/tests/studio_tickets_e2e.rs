@@ -307,8 +307,19 @@ impl Cloud {
 
     /// Trades `ticket` at the address of `project`: the answer, and the browser's cookie.
     async fn enter(&self, project: &str, ticket: &str) -> (StatusCode, Value, String) {
+        self.enter_over(project, ticket, "").await
+    }
+
+    /// The same in a browser that has the cookie `was`.
+    async fn enter_over(
+        &self,
+        project: &str,
+        ticket: &str,
+        was: &str,
+    ) -> (StatusCode, Value, String) {
         let url = format!("{}/{project}/__blok/api/v1/session", self.studio.base);
         let ask = Client::new().post(url).json(&json!({ "ticket": ticket }));
+        let ask = ask.header("cookie", was);
         let answer = ask.send().await.unwrap();
         let cookie = answer.headers().get(header::SET_COOKIE);
         let cookie = cookie.map_or("", |c| c.to_str().unwrap()).to_owned();
@@ -811,6 +822,11 @@ async fn shows_the_lines(cloud: &Cloud, shop: &App, cookie: &str) {
     let viewer = with_lines(cloud, shop, &["see"], PASS).await;
     assert_eq!(cloud.get(ask, &viewer).await.0, 403, "lines hold values");
     assert_eq!(cloud.get(ask_count, &viewer).await.0, 200);
+    // BLOK-567: what lines say, one question at a time.
+    for asked in ["by=email", "sum=cents", "q=card"] {
+        let ask = format!("/p_shop/__blok/api/logs/count?{asked}");
+        assert_eq!(cloud.get(&ask, &viewer).await.0, 403, "{asked}");
+    }
     let ended = with_lines(cloud, shop, EVERYTHING, "an-ended-pass").await;
     let (status, said) = cloud.get(ask, &ended).await;
     assert_eq!(
@@ -847,6 +863,149 @@ async fn it_shows_what_the_panel_and_the_release_say_of_the_app() {
         assert_eq!(about["shows"], shows);
         let (status, said) = cloud.get("/p_shop/__blok/api/logs/search", &older).await;
         assert_eq!((status, &said["errorType"]), (404, &json!("no_backend")));
+        cloud.done().await;
+    }
+}
+
+/// A live view of `run` in the shop, as an open page has it.
+async fn watches(cloud: &Cloud, run: &str, cookie: &str) -> reqwest::Response {
+    let live = format!("{}/p_shop/__blok/api/v1/live?run={run}", cloud.studio.base);
+    let live = Client::new().get(live).header("cookie", cookie).send();
+    let live = live.await.unwrap();
+    assert_eq!(live.status(), 200);
+    live
+}
+
+async fn ends(live: reqwest::Response, why: &str) {
+    let heard = tokio::time::timeout(Duration::from_secs(8), live.text()).await;
+    assert!(heard.is_ok(), "the live view outlived {why}");
+}
+
+/// BLOK-568: the panel says who is there now, and what was open before gives way.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_is_out_sees_nothing_more() {
+    const RUNS: &str = "/p_shop/__blok/api/v1/runs";
+    const SESSION: &str = "/p_shop/__blok/api/v1/session";
+    for cloud in Cloud::each().await {
+        let [shop, _] = &cloud.apps;
+        let run = shop.run("slow").await;
+        let ana = cloud.somebody(shop, EVERYTHING).await;
+        // The same page with its next ticket: what is on its way still works, and it goes on.
+        let mut live = watches(&cloud, &run, &ana).await;
+        let again = cloud.ticket(shop, EVERYTHING, |_| {});
+        let (_, _, next) = cloud.enter_over("p_shop", &again, &ana).await;
+        assert_eq!(cloud.get(RUNS, &ana).await.0, 200);
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        assert_eq!(cloud.get(RUNS, &ana).await.0, 401);
+        assert!(live.chunk().await.unwrap().is_some());
+        // Then with a smaller role.
+        let viewer = cloud.ticket(shop, &["see"], |_| {});
+        let (_, _, viewer) = cloud.enter_over("p_shop", &viewer, &next).await;
+        assert_eq!(cloud.get(RUNS, &next).await.0, 401);
+        ends(live, "the role it was opened with").await;
+        // Somebody else on the same browser.
+        let live = watches(&cloud, &run, &viewer).await;
+        let bia = cloud.ticket(shop, &["see"], |gives| {
+            gives["who"] = json!({ "id": "usr_2", "name": "Ana" });
+        });
+        let (_, _, bia) = cloud.enter_over("p_shop", &bia, &viewer).await;
+        assert_eq!(cloud.get(RUNS, &viewer).await.0, 401);
+        ends(live, "the person it was of").await;
+        let live = watches(&cloud, &run, &bia).await;
+        let out = cloud.ask(Method::DELETE, SESSION, &bia, &Value::Null).await;
+        assert_eq!(out.0, 204);
+        ends(live, "the sign-out").await;
+        cloud.done().await;
+    }
+}
+
+/// BLOK-569: one person opens many, and only their own oldest ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_fills_the_studio_for_the_others() {
+    const RUNS: &str = "/v1/runs";
+    let cloud = Cloud::on(None).await;
+    let [shop, bank] = &cloud.apps;
+    let ticket = cloud.ticket(bank, EVERYTHING, |gives| {
+        gives["who"]["id"] = json!("usr_2");
+    });
+    let (_, _, other) = cloud.enter("p_bank", &ticket).await;
+    let mut mine = Vec::new();
+    for _ in 0..21 {
+        mine.push(cloud.somebody(shop, &["see"]).await);
+        // The oldest is the one that ends first.
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let shop_runs = format!("/p_shop/__blok/api{RUNS}");
+    assert_eq!(cloud.get(&shop_runs, &mine[0]).await.0, 401);
+    assert_eq!(cloud.get(&shop_runs, &mine[1]).await.0, 200);
+    assert_eq!(cloud.get(&shop_runs, &mine[20]).await.0, 200);
+    let bank_runs = format!("/p_bank/__blok/api{RUNS}");
+    assert_eq!(cloud.get(&bank_runs, &other).await.0, 200);
+    cloud.done().await;
+}
+
+/// BLOK-571: an app that sends the Studio to a neighbour. What the neighbour hears, in `heard`.
+async fn sends_elsewhere(heard: &Arc<Mutex<u32>>) -> String {
+    let door = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", door.local_addr().unwrap());
+    let to = format!("{base}/inside");
+    let asked = Arc::clone(heard);
+    let ready = move || {
+        *asked.lock().unwrap() += 1;
+        async move { axum::response::Redirect::temporary(&to) }
+    };
+    let inside = Arc::clone(heard);
+    let inside = move || async move { *inside.lock().unwrap() += 1000 };
+    let router = Router::new()
+        .route("/ready", axum::routing::get(ready))
+        .route("/inside", axum::routing::get(inside));
+    tokio::spawn(async move { axum::serve(door, router).await });
+    base
+}
+
+/// BLOK-570, BLOK-571, BLOK-572: what a project's owner can do to what everybody uses.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_does_not_reach_past_itself() {
+    for cloud in Cloud::each().await {
+        let [shop, bank] = &cloud.apps;
+        let run = shop.run("x").await;
+        let heard = Arc::new(Mutex::new(0));
+        let trap = sends_elsewhere(&heard).await;
+        let ticket = cloud.ticket(shop, EVERYTHING, |gives| {
+            gives["project"]["url"] = json!(trap);
+        });
+        let (_, _, cookie) = cloud.enter("p_shop", &ticket).await;
+        let cancel = format!("/p_shop/__blok/api/runs/{run}/cancel");
+        let why = json!({ "reason": "a test" });
+        cloud.ask(Method::POST, &cancel, &cookie, &why).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(*heard.lock().unwrap(), 1, "it followed the app elsewhere");
+
+        shop.one("ALTER TABLE blok_runs RENAME TO a_table_of_mine")
+            .await;
+        let (status, said) = cloud.get("/p_shop/__blok/api/v1/runs", &cookie).await;
+        assert_eq!(
+            (status, &said["error"]),
+            (502, &json!("database_unavailable"))
+        );
+        assert!(!said.to_string().contains("blok_runs"), "{said}");
+
+        // 17 MB, written by the database itself.
+        let big = if shop.scratch.is_some() {
+            "repeat('x', 17000000)"
+        } else {
+            "hex(zeroblob(8500000))"
+        };
+        shop.one(&format!("UPDATE blok_release_parts SET body = {big}"))
+            .await;
+        // Another key, so it is opened again.
+        let ticket = cloud.ticket(shop, EVERYTHING, |gives| gives["journal_keys"] = json!([]));
+        let (status, said, _) = cloud.enter("p_shop", &ticket).await;
+        assert_eq!(
+            (status, &said["error"]),
+            (StatusCode::CONFLICT, &json!("release_too_large"))
+        );
+        cloud.somebody(bank, EVERYTHING).await;
         cloud.done().await;
     }
 }

@@ -142,9 +142,10 @@ blokctl studio serve --tickets https://cloud.example.com --host 0.0.0.0 --port 4
 1. The page asks the window around it, and only if its origin is the panel's, with `postMessage({ type: "blok-studio:ticket" })`. The panel
    answers `{ type: "blok-studio:ticket", ticket }`. A ticket is never in an address.
 2. The service trades it, server to server: `POST <panel>/v1/studio/redeem` with `Authorization: Bearer <the secret>` and
-   `{ "ticket", "project_id" }`. The panel answers `{ project: { id, name, url }, who: { name }, can, database_url, journal_keys, ends_at }`, or
+   `{ "ticket", "project_id" }`. The panel answers `{ project: { id, name, url }, who: { id, name }, can, database_url, journal_keys, ends_at }`, or
    403 for a ticket that was used, expired or is of another project, and 409 `no_database` or `own_database`.
-3. The browser gets a cookie of that project alone, until `ends_at`. The page brings another ticket a minute before.
+3. The browser gets a cookie of that project alone, until `ends_at`. The page brings another ticket a minute before, and one each
+   time it opens: whoever had the browser before does not count.
 
 - **What a person may do is what the panel says**, among `see`, `seeValues` and `operate`. Editing is never given: a workflow changes through Git.
 - **Workflows and nodes come from the project's last release**, which `serve` keeps in the database, so they are what runs and not what a folder has.
@@ -152,6 +153,11 @@ blokctl studio serve --tickets https://cloud.example.com --host 0.0.0.0 --port 4
 - Database addresses, keys and sessions stay in memory and out of the log. When the service restarts, the page asks for another ticket.
   Run one instance: a session is known only to the one that made it.
 - Put it on the panel's own site (`studio.example.com` beside `cloud.example.com`): the cookie is `SameSite=Strict`, and a frame of another site would not send it.
+- **A new ticket ends the session before it** when it is of somebody else or gives other permissions, and signing out ends the live views too.
+  Whoever leaves the team keeps what is open until `ends_at` at the latest, so keep it short (BLOK Cloud: 10 minutes).
+- **One project does not take the service from the others**: a person has 20 sessions at once (`who.id` says who), a project 200, and one more
+  ends the oldest; a statement on a project's database stops after 15 seconds; a release over 16 MB is not shown (`release_too_large`). What
+  the owner of a project writes in its tables by hand is not all bounded: give the service memory of its own and let it restart.
 - A run sealed under a journal key the panel does not have shows without its values.
 - **Panels** count the runs in the project's database, so they work with the app asleep and need nothing turned on. They go back as far as every
   run is kept (7 days, or less with blok.json `"retention"`), and say so when the period is longer. A number of your own (`ctx.metrics`) is asked

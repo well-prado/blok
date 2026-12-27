@@ -13,6 +13,7 @@ use axum::routing::{delete, get};
 use axum::{Extension, Json, Router};
 use blok_alerting::{AlertStore, Matcher, Silence, alert_views, put_silence};
 use blok_domain::{BlokError, Principal};
+use blok_engine::studio_access::Permission;
 use blok_engine::studio_asks::StudioAnswer;
 use blok_promql::{Engine, Part, When};
 use serde::Deserialize;
@@ -21,6 +22,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::otlp_ingest::Taken;
 use crate::studio_api::StudioState;
+use crate::studio_api::access::Caller;
 use crate::studio_api::fleet::{Fleet, Heard, Keeps, one_count, one_search, unavailable};
 use crate::studio_api::gate::PanelLines;
 use crate::studio_api::run_numbers::{NoCount, RunNumbers};
@@ -439,10 +441,20 @@ fn log_count(params: &Params) -> Result<LogCount, String> {
     })
 }
 
+/// Whether the answer would say something of what the app wrote in its lines, and not only how many
+/// there are: a field's values are somebody's e-mail as easily as a plan's name.
+fn tells_values(count: &LogCount) -> bool {
+    const OF_BLOK: [&str; 5] = ["level", "app", "replica", "source", "environment"];
+    let by = count.by.as_deref();
+    let by = by.is_some_and(|by| !OF_BLOK.contains(&by));
+    by || count.sum.is_some() || !count.search.text.is_empty()
+}
+
 /// `GET /__blok/api/logs/count`: lines, or the sum of a number in them, by a field or label and
 /// by time step, in the shapes of the metrics queries.
 async fn count_logs(
     State(state): State<StudioState>,
+    caller: Option<Extension<Caller>>,
     kept: Option<Extension<PanelLines>>,
     Query(params): Query<Params>,
 ) -> Response {
@@ -450,6 +462,11 @@ async fn count_logs(
         Ok(count) => count,
         Err(why) => return bad_data(&why),
     };
+    let hides = caller.is_some_and(|Extension(who)| !who.may(Permission::SeeValues));
+    if hides && tells_values(&count) {
+        let message = "Counting lines by what they say needs the permission seeValues.";
+        return error(StatusCode::FORBIDDEN, "forbidden", message);
+    }
     if let Some(Extension(panel)) = kept {
         return panel.count(&count, now_ms(&state)).await;
     }
@@ -620,6 +637,22 @@ mod tests {
         assert_eq!(search.start_ms, Some(10_000));
         assert_eq!((search.end_ms, search.limit), (None, LOG_MAX));
         assert!(log_search(&params(&[("limit", "0")]), (1, 1)).is_err());
+    }
+
+    #[test]
+    fn a_count_that_tells_what_lines_say_is_known() {
+        let tells = |pairs: &[(&str, &str)]| tells_values(&log_count(&params(pairs)).unwrap());
+        for safe in ["level", "app", "replica", "source", "environment"] {
+            assert!(!tells(&[("by", safe), ("level", "error"), ("step", "60")]));
+        }
+        for asked in [
+            ("by", "email"),
+            ("by", "field.level"),
+            ("sum", "cents"),
+            ("q", "4242"),
+        ] {
+            assert!(tells(&[asked]), "{asked:?}");
+        }
     }
 
     #[test]

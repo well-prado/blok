@@ -39,7 +39,7 @@ pub struct Apart {
     clock: Arc<dyn Clock>,
     /// The app's own address, to wake one that sleeps when nobody visits it.
     app_url: Option<String>,
-    http: reqwest::Client,
+    http: Option<reqwest::Client>,
     /// Whether news of a run reach this process as they happen (on Postgres).
     pub(crate) hears: bool,
 }
@@ -88,7 +88,11 @@ impl Apart {
             asks,
             clock,
             app_url: app_url.map(|url| url.trim_end_matches('/').to_owned()),
-            http: reqwest::Client::new(),
+            // Where an app sends it to is of the app's choosing, and may be a neighbour of ours.
+            http: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .ok(),
             hears,
         }
     }
@@ -140,8 +144,8 @@ impl Apart {
 
     /// A request of any kind wakes an app that sleeps at zero, and a database it left alone.
     fn wake_the_app(&self) {
-        if let Some(url) = &self.app_url {
-            let asked = self.http.get(format!("{url}/ready"));
+        if let (Some(url), Some(http)) = (&self.app_url, &self.http) {
+            let asked = http.get(format!("{url}/ready"));
             let asked = asked.timeout(ANSWERED_WITHIN).send();
             tokio::spawn(async move {
                 if let Err(err) = asked.await {
