@@ -34,6 +34,7 @@ the others can be read in any order.
 | [Background work that starts at once](channel-triggers.md) | `channel` trigger: a workflow that runs a few milliseconds after a commit tells its channel. |
 | [What AI costs](ai-costs.md) | Tokens and cost of model calls by run, workflow and day; `ai` in blok.json: prices, and a limit by month. |
 | [Once per published version](releases.md) | `release` trigger: one run for each version, for a sync or a backfill. |
+| [Is the AI step any good?](evaluating-ai.md) | `blokctl eval`: fifty cases, a score for each, and what changed since the last round, before a new model or text goes out. |
 | [When a run fails](failed-runs.md) | `runs` trigger: one workflow hears of every run that failed, for a mail, a message or a ticket. |
 | [Stopping a run](stopping-runs.md) | `run/cancel@1`, `blokctl cancel` and the API: a run stops, undoes its steps and ends `cancelled`. |
 | [Time limits](time-limits.md) | `timeout` on a workflow: how long a whole run may take, with or without its waits, and what happens then. |

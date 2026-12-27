@@ -20,7 +20,7 @@ mod diff;
 mod draft;
 mod guide;
 mod policy;
-mod runs;
+pub(crate) mod runs;
 mod server;
 mod tools;
 
