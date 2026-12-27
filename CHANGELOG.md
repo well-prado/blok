@@ -36,6 +36,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   asked, once, even when either process is killed halfway. `--app <url>` wakes an app that sleeps; with no worker the buttons are off and say why.
   It listens on `127.0.0.1` and refuses any other address until a key exists. `serve --studio` works as before and says what replaces it.
   Host migration 39.
+- **The Studio inside a panel also shows the app's connections, panels and log lines (BLOK-558).** Panels are counted from the runs in the
+  project's database, so they work with the app asleep and with no metrics turned on. A release now keeps the text of `blok.json`, `blok.lock` and
+  `dashboards/*.json`, so publish the app once more to see its own panels and connections. No value of a connection is opened, and the names in
+  `redact` are hidden there too. The panel's part of it is in [Studio](docs/guides/studio.md).
 - **Wrong keys and tickets of one visitor no longer lock out others behind the same network (BLOK-556).** Behind Cloudflare the last address of
   `X-Forwarded-For` is shared; Studio now counts by the visitor in front of it, with a wider limit for all who come through one address.
 - **Panels and Logs show every replica (BLOK-456).** With `--backend blok` each process of `serve` keeps its own numbers and lines; Studio now asks

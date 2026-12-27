@@ -153,4 +153,14 @@ blokctl studio serve --tickets https://cloud.example.com --host 0.0.0.0 --port 4
   Run one instance: a session is known only to the one that made it.
 - Put it on the panel's own site (`studio.example.com` beside `cloud.example.com`): the cookie is `SameSite=Strict`, and a frame of another site would not send it.
 - A run sealed under a journal key the panel does not have shows without its values.
-- Connections, panels, log lines and settings are not here: they are in the app or in the panel.
+- **Panels** count the runs in the project's database, so they work with the app asleep and need nothing turned on. They go back as far as every
+  run is kept (7 days, or less with blok.json `"retention"`), and say so when the period is longer. A number of your own (`ctx.metrics`) is asked
+  of the app's replicas, with `obs add metrics --backend blok`. Your `dashboards/*.json` come from the last release.
+- **Connections** show how each one is, who uses it and, in the `db` store, its versions and reads. Nobody changes one here, and no value is
+  opened. The panel names what it puts in the app's environment, `"connections": [{ "name", "fields": ["apiKey"] }]`; without it the screen stays
+  hidden. So it does for the `cloud` store.
+- **Log lines** come from the panel, for the person who asked: `"logs": { "pass" }` beside the rest of the answer, sent back in
+  `POST /v1/studio/logs` (`{ project_id, pass, from, to, q?, levels?, run_id?, limit }`, answered `{ kept, lines: [{ at, stream, text, replica }],
+  more? }`, newest first) and `POST /v1/studio/logs/count` (with `step_seconds?` and `by?: "level"`, answered
+  `{ kept, counts: [{ at, level?, lines }] }`). Lines ask for the permission `seeValues`. Without `logs`, Studio asks the app's replicas.
+- The release that says all this is one of BLOK 3.0.0-beta.44 or later. Settings are not here: they are in the project's folder.
