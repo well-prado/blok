@@ -376,6 +376,8 @@ details.plan-note { display: block; }
 @media (hover: none) { .spot > span { opacity: 1; transform: none; background: var(--card2); color: var(--t2); } }
 .carried { position: absolute; z-index: 8; display: flex; align-items: center; gap: 8px; padding: 0 14px; height: 40px; margin: -20px 0 0 12px; border-radius: 11px; font-size: 14px; white-space: nowrap; pointer-events: none; rotate: -2deg; }
 .sign { position: absolute; left: 0; right: -40px; top: calc(100% + 8px); font-size: 13px; line-height: 18px; display: flex; align-items: center; gap: 7px; }
+/* Under what starts it, its address comes first. */
+.sign-low { top: calc(100% + 44px); }
 .sign::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 2px; transform: rotate(45deg); background: currentColor; }
 .sign-red .sign { color: var(--rtxt); } .sign-amber .sign { color: var(--atxt); }
 .sign-red .bk:not(.kd) { box-shadow: inset 0 1px 0 var(--hi), 0 0 0 2px var(--red); }

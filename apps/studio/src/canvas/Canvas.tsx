@@ -441,7 +441,7 @@ export function Canvas(p: CanvasProps) {
 								onHover={hover}
 							/>
 							{sign?.text && (
-								<div className="sign" title={sign.title}>
+								<div className={cx("sign", block.kind === "start" && "sign-low")} title={sign.title}>
 									<span className="cut">{sign.text}</span>
 								</div>
 							)}

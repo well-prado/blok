@@ -71,7 +71,7 @@ fn known(state: &StudioState, file: &str) -> Known {
         description: workflow.description.clone(),
         input: workflow.input.as_ref().map(|input| json!(input)),
     });
-    let connections = state.shelf.as_ref().map(|shelf| shelf.connected());
+    let connections = state.shelf.as_ref().and_then(|shelf| shelf.connected());
     let (of, file) = (state.clone(), file.to_owned());
     Known {
         nodes: Arc::clone(&state.contracts),

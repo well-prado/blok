@@ -63,7 +63,7 @@ export function TemplatesPage({ words }: { words: string }) {
 				) : found.length ? (
 					<div className="models">
 						{found.map((recipe) => (
-							<button key={recipe.name} type="button" className="gp model hit" title={recipe.description} disabled={!can.edit || !!recipe.has} onClick={() => setPicked(recipe)}>
+							<button key={recipe.name} type="button" className="gp model hit" title={recipe.description} disabled={!can.build || !!recipe.has} onClick={() => setPicked(recipe)}>
 								{drawnOf(recipe).length ? (
 									<span className="model-shapes">
 										{drawnOf(recipe).map(({ name, shape }) => (

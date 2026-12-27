@@ -70,7 +70,7 @@ function KeyDialog({ account, onClose }: { account: Account; onClose: () => void
 				<Input label="Chave" type="password" value={key} onChange={setKey} placeholder={isKept ? "guardada" : isClaude ? "sk-ant-…" : "sk-…"} />
 				<Input label="Modelo" value={model} onChange={setModel} placeholder={isClaude ? "claude-opus-5-6" : "nome do modelo"} />
 				<Input label="Endereço" value={address} onChange={setAddress} placeholder={isClaude ? "https://api.anthropic.com" : "https://api.openai.com/v1"} />
-				<p className="st-note">A chave fica só neste computador. Vão para a IA o seu pedido e os nomes e contratos dos blocos.</p>
+				<p className="st-note">A chave fica só neste computador. Vão para a IA o seu pedido, o desenho sem os valores e os contratos dos blocos.</p>
 				{keep.error && (
 					<p role="alert" className="err">
 						{keep.error.code === "invalid_ai_account" ? wrongAccount(keep.error.message) : keep.error.message}

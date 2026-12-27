@@ -32,12 +32,21 @@ export interface Compared {
 	gone: string[];
 }
 
+/** The status of an error comes with the block that raises it: it is no change of its own. */
+function withErrorsOf(old: Definition, now: Definition): Definition {
+	const [was, is] = [old.trigger.http, now.trigger.http];
+	if (!isRecord(was) || !isRecord(is)) return now;
+	const { errors: _, ...rest } = is;
+	return { ...now, trigger: { ...now.trigger, http: settle(was, was.errors === undefined ? rest : { ...rest, errors: was.errors }) } };
+}
+
 export function compare(old: Definition, now: Definition): Compared {
 	const isBlank = !Object.keys(old.trigger).length && !old.steps.length;
 	// What starts a workflow that had nothing is part of what comes in.
 	const all = differences(old, now).filter((one) => !(isBlank && one.at === "start:0"));
 	const adds = all.filter((one) => one.how === "new").length;
-	return { all, adds: adds && adds === all.length ? adds : null, gone: all.filter((one) => one.how === "gone").map((one) => one.name) };
+	const others = differences(old, withErrorsOf(old, now)).filter((one) => one.how !== "new" && !(isBlank && one.at === "start:0"));
+	return { all, adds: adds && !others.length ? adds : null, gone: all.filter((one) => one.how === "gone").map((one) => one.name) };
 }
 
 const short = (text: string) => (text.length > 24 ? `${text.slice(0, 23)}…` : text);
@@ -59,7 +68,7 @@ export function signsOf(graph: Graph, { all }: Compared, problems: Problem[]): M
 	for (const { at, how, from, to } of all) {
 		if (!at || how === "gone") continue;
 		if (how === "new") put(at, { color: "ghost" });
-		else put(at, { color: "data", text: from !== undefined && to !== undefined ? `${short(from)} → ${short(to)}` : "muda", title: from !== undefined ? `${from} → ${to}` : undefined });
+		else put(at, { color: "data", text: from !== undefined && to !== undefined && !/^[[{]/.test(to) ? `${short(from)} → ${short(to)}` : "muda", title: from !== undefined ? `${from} → ${to}` : undefined });
 	}
 	for (const problem of problems) {
 		if (problem.severity !== "error") continue;

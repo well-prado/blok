@@ -13,7 +13,7 @@ use blok_engine::releases::{Kept, PartKind, Releases};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::files::{Headers, Refused, Reply, files, may_act};
+use super::files::{Headers, Refused, Reply, files_as, may_act};
 use crate::studio_api::StudioState;
 use crate::studio_api::files::Written;
 use crate::studio_api::history::{History, NOW, Which};
@@ -135,7 +135,7 @@ async fn restore(
         let why = format!("The text of version {} is not kept.", asked.version);
         return Err(refuse("text_not_kept", why, ErrorCategory::Conflict));
     };
-    let files = files(&state)?;
+    let files = files_as(&state, &headers)?;
     let done = tokio::task::spawn_blocking(move || {
         // No file: the workflow was deleted since, and the draft makes it again.
         let base = match files.open(&file) {

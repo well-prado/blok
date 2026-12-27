@@ -298,7 +298,7 @@ async fn without_a_key_nobody_asks_and_the_key_is_never_told() {
     let ask = json!({ "file": FILE, "text": "{}", "words": "x" });
     let not_mine = app.call_as("wrong", Method::POST, "/ask", Some(ask)).await;
     assert_eq!(not_mine.0, 403);
-    assert!(model.heard().is_empty());
+    assert_eq!(model.heard().len(), 0);
 
     // Its provider refuses it, and says it back.
     let said = json!({ "error": { "message": format!("bad key {AI_KEY}") } });
@@ -421,7 +421,7 @@ async fn what_the_project_lacks_is_asked_for_and_words_alone_change_nothing() {
     ]);
     let (status, answer) = app.ask("add a number").await;
     assert_eq!(status, 200, "{answer}");
-    assert!(!answer["problems"].as_array().unwrap().is_empty());
+    assert_eq!(answer["problems"][0]["severity"], "error");
 
     model.will([json!({ "stop_reason": "refusal", "content": [] })]);
     assert_eq!(app.ask("x").await.1["error"], "ai_declined");

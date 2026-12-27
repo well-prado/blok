@@ -2,10 +2,12 @@
 //! `blokctl dev` made when it started, in `x-blok-studio-key`: a page of another site, or another
 //! user of the machine, cannot know it.
 
+use std::convert::Infallible;
 use std::sync::Arc;
 
-use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::extract::{FromRequestParts, Path, Query, State};
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
@@ -14,6 +16,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::studio_api::StudioState;
+use crate::studio_api::access::Caller;
 use crate::studio_api::files::{Change, ProjectFiles, Written};
 
 const KEY_HEADER: &str = "x-blok-studio-key";
@@ -46,7 +49,8 @@ impl IntoResponse for Refused {
         let status = match (err.code.as_str(), err.category) {
             ("read_only", _) => StatusCode::NOT_IMPLEMENTED,
             ("wrong_key", _) => StatusCode::FORBIDDEN,
-            ("ai_unavailable", _) => StatusCode::BAD_GATEWAY,
+            (_, ErrorCategory::Dependency) => StatusCode::BAD_GATEWAY,
+            (_, ErrorCategory::RateLimit) => StatusCode::TOO_MANY_REQUESTS,
             (_, ErrorCategory::NotFound) => StatusCode::NOT_FOUND,
             (_, ErrorCategory::Conflict) => StatusCode::CONFLICT,
             (_, ErrorCategory::Validation | ErrorCategory::Configuration) => {
@@ -71,7 +75,7 @@ fn wrong_key() -> BlokError {
 
 pub(in crate::studio_api) fn files(state: &StudioState) -> Result<Arc<dyn ProjectFiles>, Refused> {
     state.files.clone().ok_or_else(|| {
-        let why = "This app runs what was deployed. Edit the workflow where the project is, with blokctl dev, and send it here through Git.";
+        let why = "This app runs what was deployed. Edit the workflow where the project is, with blokctl dev, and send it here through Git, or give this Studio the project's repository: blok.json \"studio\": { \"git\" }.";
         let category = ErrorCategory::Configuration;
         Refused(BlokError::new("read_only", why, "studio.files", category))
     })
@@ -82,7 +86,13 @@ async fn with_files(
     state: &StudioState,
     work: impl FnOnce(&dyn ProjectFiles) -> Result<Value, BlokError> + Send + 'static,
 ) -> Reply {
-    let files = files(state)?;
+    run(files(state)?, work).await
+}
+
+async fn run(
+    files: Arc<dyn ProjectFiles>,
+    work: impl FnOnce(&dyn ProjectFiles) -> Result<Value, BlokError> + Send + 'static,
+) -> Reply {
     let done = tokio::task::spawn_blocking(move || work(files.as_ref())).await;
     let stopped = |e: tokio::task::JoinError| BlokError::unexpected(e.to_string(), "studio.files");
     done.map_err(stopped)
@@ -98,13 +108,23 @@ async fn write(
     work: impl FnOnce(&dyn ProjectFiles) -> Result<Value, BlokError> + Send + 'static,
 ) -> Reply {
     may_act(state, headers)?;
-    with_files(state, work).await
+    run(files_as(state, headers)?, work).await
+}
+
+/// The files, changed in the name of who asks.
+pub(super) fn files_as(
+    state: &StudioState,
+    headers: &Headers,
+) -> Result<Arc<dyn ProjectFiles>, Refused> {
+    let files = files(state)?;
+    let acting = headers.who.as_deref().and_then(|who| files.acting(who));
+    Ok(acting.unwrap_or(files))
 }
 
 /// Refuses who does not have the key of this `blokctl dev`.
 pub(in crate::studio_api) fn may_act(
     state: &StudioState,
-    headers: &Headers,
+    headers: &HeaderMap,
 ) -> Result<(), Refused> {
     let key = headers.get(KEY_HEADER).and_then(|key| key.to_str().ok());
     if files(state)?.allows(key.unwrap_or_default()) {
@@ -113,7 +133,32 @@ pub(in crate::studio_api) fn may_act(
     Err(Refused(wrong_key()))
 }
 
-pub(super) type Headers = axum::http::HeaderMap;
+/// The headers of a request that changes something, and who sent it where people sign in.
+pub(super) struct Headers {
+    map: HeaderMap,
+    pub(super) who: Option<String>,
+}
+
+impl std::ops::Deref for Headers {
+    type Target = HeaderMap;
+
+    fn deref(&self) -> &HeaderMap {
+        &self.map
+    }
+}
+
+#[axum::async_trait]
+impl<S: Send + Sync> FromRequestParts<S> for Headers {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Infallible> {
+        let who = parts.extensions.get::<Caller>();
+        Ok(Self {
+            map: parts.headers.clone(),
+            who: who.map(|caller| caller.who.clone()),
+        })
+    }
+}
 
 async fn open(State(state): State<StudioState>, Path(file): Path<String>) -> Reply {
     with_files(&state, move |files| files.open(&file)).await

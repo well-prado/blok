@@ -25,7 +25,7 @@ function Bring({ title, ask, choices, onDone, children }: { title: string; ask: 
 /** Brings one node, or the whole block it is a part of. */
 export function BringNode({ node, title, onDone }: { node: NodeRow; title: string; onDone?: () => void }) {
 	const can = useCan();
-	if (!can.edit || !node.add) return null;
+	if (!can.build || !node.add) return null;
 	if (node.source.kind === "block") return <BringPack name={node.source.name ?? ""} onDone={onDone} />;
 	return (
 		<Bring title={`Trazer ${title}`} ask={{ do: "addNode", node: node.id }} onDone={onDone}>
@@ -37,10 +37,10 @@ export function BringNode({ node, title, onDone }: { node: NodeRow; title: strin
 /** Brings a connector with all its nodes, or one of BLOK's own blocks. */
 export function BringPack({ name, onDone }: { name: string; onDone?: () => void }) {
 	const can = useCan();
-	const shelf = useQuery({ ...planQueries.shelf(), enabled: !!can.edit }).data;
+	const shelf = useQuery({ ...planQueries.shelf(), enabled: !!can.build }).data;
 	const block = shelf?.blocks.find((one) => one.name === name);
 	const pack = block ?? shelf?.connectors.find((one) => one.name === name);
-	if (!can.edit || !pack || pack.has) return null;
+	if (!can.build || !pack || pack.has) return null;
 	const title = connectorName(name);
 	return (
 		<Bring title={`Trazer ${title}`} ask={block ? { do: "addBlock", name } : { do: "addConnector", name }} choices={block && { adapters: block.adapters, with: block.with }} onDone={onDone}>

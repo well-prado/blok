@@ -319,6 +319,55 @@ pub struct BlokProjectConfig {
     /// written; `commands::edge::config::ProjectEdge` reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edge: Option<serde_json::Value>,
+    /// `"studio": { "git": { "repository": "owner/name" } }`: where a Studio on a server writes
+    /// (BLOK-458).
+    #[serde(default, skip_serializing_if = "ProjectStudioConfig::is_empty")]
+    pub studio: ProjectStudioConfig,
+}
+
+/// `"studio"` in blok.json.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectStudioConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git: Option<StudioGit>,
+}
+
+impl ProjectStudioConfig {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.git.is_none()
+    }
+}
+
+/// The repository `blokctl studio serve` writes the workflows of.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StudioGit {
+    /// `owner/name` on GitHub.
+    pub repository: String,
+    /// The branch that is deployed: `main` when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// The project's folder in the repository; its top when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// How "Publish" gets there: `pull_request` when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publish: Option<StudioPublish>,
+    /// The connection whose `token` writes there: `studio-git` when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<String>,
+    /// GitHub Enterprise's API, such as `https://git.example.com/api/v3`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StudioPublish {
+    PullRequest,
+    Merge,
 }
 
 /// `"connections"` in blok.json: the connection store (CLOUD-21).

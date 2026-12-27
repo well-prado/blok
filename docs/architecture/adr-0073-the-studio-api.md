@@ -329,6 +329,22 @@ A tag could read only the start of a run, but the id people search by is often m
 - **Live views read the database every second** and end with the session. A listener for each open project would keep a connection on each.
 - **Only Postgres**, unless the panel is on this machine: otherwise the address of a file would open a file of the service.
 
+## Addendum: editing a published app through Git (BLOK-458, CLOUD-513)
+
+- **The repository is the truth, and Studio is one more person who commits to it.** A published app is an image: a file changed in it would be lost at
+  the next deploy and would have no author. So `studio serve` keeps the routes of `dev` and changes only where they write (`ProjectFiles`).
+- **One branch, `blok-studio/<branch>`, for everybody.** A branch for each person would hide from one what another did, and end in joins nobody asked
+  for. The hash a person opened still guards each file.
+- **GitHub's REST API and no `git` in the image.** A save is a tree, a commit and a move of the branch that must be a fast-forward; when somebody was
+  first it is done again on theirs, four times at most. Nothing is ever forced.
+- **The page publishes what it showed.** The commit it looked at goes with the request. What cannot be loaded is not joined, and a protected branch is
+  never joined even when GitHub would let that token.
+- **Going back is one more commit** with the tree that is deployed, so a mistaken discard can be found.
+- **Drafts stay in the app's database**, since a draft may hold what its author would not commit, and a commit for each key pressed helps nobody.
+- **Nothing runs there.** Trying a workflow and running its tests need the project's code and connections; the repository's own checks do that.
+- **Many projects: the panel gives the repository with the ticket, and a short token of that repository alone.** Without it `edit` is not given. The
+  service holds the token in memory, and each new ticket replaces it for everybody who has the project open.
+
 ## Addendum: asking in words (BLOK-451)
 
 - **The person's own account pays, and nothing else is tried.** The key is typed in the settings and kept in the home folder, not in the project, where it

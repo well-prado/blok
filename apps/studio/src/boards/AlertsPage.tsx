@@ -84,7 +84,7 @@ export function AlertsPage() {
 			<Header title="Painéis" />
 			<div className="page-body scr">
 				<BoardBar at="/panels/alerts">
-					{can.edit && file && !alerts.isError && (
+					{can.build && file && !alerts.isError && (
 						<Button variant="primary" icon="plus" onClick={() => setOpen("new")}>
 							Novo alerta
 						</Button>
@@ -133,7 +133,7 @@ export function AlertsPage() {
 													</span>,
 													<span key="do" className="row-do">
 														{quiet}
-														{can.edit && line.at && <Button compact icon="edit" label={`Mudar ${titleOf(rule?.alert ?? "", rule?.annotations)}`} onClick={() => setOpen(line)} />}
+														{can.build && line.at && <Button compact icon="edit" label={`Mudar ${titleOf(rule?.alert ?? "", rule?.annotations)}`} onClick={() => setOpen(line)} />}
 													</span>,
 												]
 											: [

@@ -52,6 +52,14 @@ describe("what a proposal changes", () => {
 		expect(swapped).toMatchObject({ adds: null, gone: ["seen"] });
 	});
 
+	test("the status of a new block's error counts as part of it", () => {
+		const http = { ...(old.trigger.http as object), errors: { random_unavailable: 503 } };
+		const more = { ...old, trigger: { http }, steps: [...old.steps, { name: "number", node: "id/uuid@1" }] };
+		const compared = compare(old, came(more));
+		expect(compared.adds).toBe(1);
+		expect(signsOf(graph(more as Definition), compared, []).get("start:0")?.text).toBe("muda");
+	});
+
 	test("on an empty workflow what starts it comes with the blocks", () => {
 		const empty = { name: old.name, trigger: {}, steps: [] } as unknown as Definition;
 		expect(compare(empty, settle(empty, sorted(old) as Definition)).adds).toBe(1);

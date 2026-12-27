@@ -63,7 +63,8 @@ export function AskView(p: { id: string; name: string; file: string; definition:
 	};
 	const proposal = answer?.proposal;
 	const asked = words.trim();
-	const isAnswered = !!proposal && !answer?.needs && asked === answer?.words;
+	// A second ask that came to nothing leaves the first one: with the field empty it can still be taken.
+	const isAnswered = !!proposal && (!asked || (!answer?.needs && asked === answer?.words));
 
 	const isBlank = !Object.keys(drawn.trigger).length && !drawn.steps.length && !drawn.input;
 	const graph = useMemo(() => buildGraph({ workflow: infoOf(id, drawn), definition: drawn, entries: entriesOf(drawn) }), [id, drawn]);

@@ -26,7 +26,7 @@ export function EditNodePage({ id }: { id: string }) {
 	return (
 		<Page label="Escrever o bloco">
 			<div style={{ display: "contents" }}>
-				{ready && can.edit ? (
+				{ready && can.build ? (
 					<Workbench node={node.data} contract={contract.data as Source} code={code.data as Source} test={test.data ?? { file: (file ?? "").replace(".contract.json", ".test.json"), hash: "", text: "" }} />
 				) : (
 					<>
