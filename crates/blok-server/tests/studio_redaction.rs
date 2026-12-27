@@ -85,6 +85,7 @@ fn step(name: &str, node: &str, inputs: &[(&str, &str)]) -> Entry {
         condition: None,
         each: None,
         concurrency: None,
+        until: None,
         retries: None,
         deadline: None,
         off: false,
@@ -107,6 +108,7 @@ fn login_workflow() -> Workflow {
         },
     });
     Workflow {
+        input: None,
         schema: None,
         name: "Login".to_owned(),
         description: None,

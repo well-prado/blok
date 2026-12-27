@@ -19,7 +19,7 @@ use crate::block_handlers::{
 use crate::block_sql as sql;
 use crate::layer2::{BlockFile, BlockTemplate};
 
-/// Built-in modular block catalog (13 official blocks).
+/// Built-in modular block catalog (14 official blocks).
 pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
     vec![
         auth_block_template("3.5.0"),
@@ -35,6 +35,7 @@ pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
         flags_block_template("1.0.1"),
         privacy_block_template("1.1.1"),
         approvals_block_template("1.1.0"),
+        crate::block_agent::template("1.0.0"),
     ]
 }
 
@@ -1597,7 +1598,10 @@ mod tests {
                 );
                 let effects = contract["effects"].as_array().cloned().unwrap_or_default();
                 // A handler reaches `ctx.sql` itself or through the auth module (`openSession`, ...).
-                let via_module = adapter != "memory" && handler.contains("../lib/lib.mjs");
+                // One that never names `ctx` cannot.
+                let via_module = adapter != "memory"
+                    && handler.contains("../lib/lib.mjs")
+                    && handler.contains("ctx");
                 if handler.contains("ctx.sql(") || via_module {
                     host_sql_variants += 1;
                     assert_ne!(adapter, "memory", "{contract_path}");
@@ -1622,10 +1626,10 @@ mod tests {
         // sql + drizzle: auth 34 nodes x2 (10 of them the OpenID Connect provider's), and the other
         // 24 again x2 with tenants; sql: billing, webhooks; notifications 5 nodes;
         // sql + nats: queue x2; sql + drizzle: teams x2; ledger 5 nodes x2; audit 5 nodes x2;
-        // flags 3 nodes x2; privacy 3 nodes x2; approvals 5 nodes x2.
+        // flags 3 nodes x2; privacy 3 nodes x2; approvals 5 nodes x2; agent 9 nodes x12.
         assert_eq!(
             host_sql_variants,
-            68 + 48 + 2 + 5 + 2 + 2 + 10 + 10 + 6 + 6 + 10
+            68 + 48 + 2 + 5 + 2 + 2 + 10 + 10 + 6 + 6 + 10 + 108
         );
     }
 

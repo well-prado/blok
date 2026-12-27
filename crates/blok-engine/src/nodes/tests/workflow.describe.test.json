@@ -1,0 +1,7 @@
+{
+  "node": "workflow/describe@1",
+  "cases": [
+    { "name": "no ids, no workflows", "input": { "ids": [] }, "expect": { "output": { "workflows": [] } } },
+    { "name": "a workflow the project does not have", "input": { "ids": ["workflows/nowhere@1"] }, "expect": { "error": "not_found" } }
+  ]
+}

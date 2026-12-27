@@ -3143,6 +3143,10 @@
             "undo": {
               "$ref": "#/$defs/entries",
               "description": "Entries that undo the step's effect when a later step fails the run for good, last done first undone."
+            },
+            "until": {
+              "description": "With each: a loop that stops once this holds (${turn.done} == true). It is read after each item, with ${item} and, under the step's own name, what that item answered. Items run one at a time, and the next starts only when the one before it ended, whatever it waited for.",
+              "type": "string"
             }
           },
           "required": [
@@ -4249,6 +4253,10 @@
         "description": {
           "description": "What the workflow does: the OpenAPI description of an http route and the description of an MCP tool without its own.",
           "type": "string"
+        },
+        "input": {
+          "description": "What a workflow without a trigger takes as its request.body, as a JSON Schema: the step that runs it is checked against it, and an agent that has the workflow as a tool shows it to the model. A JSON Schema: BLOK reads type, properties, required, items, enum, additionalProperties, anyOf, oneOf, allOf, description, default, format, pattern, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems and maxItems, and a $ref to a file under the project's schemas/ folder.",
+          "type": "object"
         },
         "name": {
           "description": "The workflow's name, shown in Studio, OpenAPI and run lists.",

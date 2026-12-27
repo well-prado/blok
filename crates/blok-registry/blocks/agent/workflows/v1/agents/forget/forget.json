@@ -1,0 +1,72 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "agents/forget",
+  "description": "Deletes a conversation of the signed-in person, with its messages and the trail of its tools; 404 while the agent is answering in it, or when it is not theirs.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "DELETE",
+      "path": "/agents/conversations/:id",
+      "auth": {
+        "mode": "required"
+      },
+      "errors": {
+        "sql_expect_failed": 404
+      }
+    }
+  },
+  "steps": [
+    {
+      "transaction": "forget",
+      "steps": [
+        {
+          "name": "own",
+          "node": "db/write@1",
+          "inputs": {
+            "query": "agents/forget",
+            "params": {
+              "id": "${request.params.id}",
+              "owner": "${auth.subject}"
+            },
+            "expect": 1
+          }
+        },
+        {
+          "name": "calls",
+          "node": "db/write@1",
+          "inputs": {
+            "query": "agents/forget-calls",
+            "params": {
+              "id": "${request.params.id}"
+            }
+          }
+        },
+        {
+          "name": "messages",
+          "node": "db/write@1",
+          "inputs": {
+            "query": "agents/forget-messages",
+            "params": {
+              "id": "${request.params.id}"
+            }
+          }
+        },
+        {
+          "name": "answers",
+          "node": "db/write@1",
+          "inputs": {
+            "query": "agents/forget-answers",
+            "params": {
+              "id": "${request.params.id}"
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "result": {
+    "$http": {
+      "status": 204
+    }
+  }
+}
