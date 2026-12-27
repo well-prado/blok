@@ -16,7 +16,7 @@ the manifests of a platform that scales it down to zero when idle.
 | `systemd` | A machine of your own ([guide](vps.md)) | `deploy/systemd/blok-<app>.service` |
 
 Every target but `systemd` also writes `Dockerfile` and `.dockerignore`. BLOK Cloud, the
-hosted option, takes the same app with `blokctl cloud deploy`.
+hosted option, takes the same app with `blokctl cloud deploy` ([guide](blok-cloud.md)).
 
 ## What production needs
 
