@@ -37,7 +37,7 @@ fn shared_runtime() -> PyResult<&'static tokio::runtime::Runtime> {
 /// The Python callbacks running now.
 ///
 /// A call that times out leaves its callback running on a thread of Tokio. When Python ends
-/// meanwhile, CPython (3.11 and 3.12) ends that thread with `pthread_exit` as it asks for the GIL
+/// meanwhile, `CPython` (3.11 and 3.12) ends that thread with `pthread_exit` as it asks for the GIL
 /// again, which Rust cannot unwind: the process aborts (`FATAL: exception not rethrown`). So the
 /// end of Python waits for them, as it does for the threads of a `ThreadPoolExecutor`.
 struct Callbacks {
