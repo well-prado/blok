@@ -11,6 +11,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- The copies of the repositories in a Studio of many projects (`studio serve --tickets`) no longer fill the disk: the one used longest ago goes,
+  and comes back when somebody works in its project. `BLOK_STUDIO_DISK_MB` says how much disk there is, 2048 when unset (BLOK-640).
+- A Studio that was killed no longer leaves its copies of repositories behind: the next one to start removes them (BLOK-640).
+
 ## [3.0.0-beta.44] — 2026-12-27
 
 Studio edits a published app through Git, shows and queries its tables, and drafts a workflow from words; far more of n8n comes over; and the docs site covers every subject.
