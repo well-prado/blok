@@ -186,6 +186,10 @@ pub(crate) const RULES: &[Rule] = &[
     get("/__blok/api/v1/settings", SEE),
     get("/__blok/api/v1/catalog", SEE),
     get("/__blok/api/v1/languages", SEE),
+    get("/__blok/api/v1/publish", SEE),
+    act("POST", "/__blok/api/v1/publish", EDIT),
+    act("DELETE", "/__blok/api/v1/publish", EDIT),
+    get("/__blok/api/v1/publish/files/*file", SEE),
     // The routes before v1.
     get("/__blok/health", SEE),
     get("/__blok/workflows", SEE),

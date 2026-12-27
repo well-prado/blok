@@ -50,6 +50,8 @@ const WORDS: Record<string, string> = {
 	"PUT /plans/:id/files/*file": "Escolheu a versão",
 	"POST /plans/:id/apply": "Mudou o projeto",
 	"POST /plans/:id/undo": "Desfez a mudança",
+	"POST /publish": "Publicou",
+	"DELETE /publish": "Descartou o que esperava",
 	"POST /alerts/silences": "Silenciou um alerta",
 	"DELETE /alerts/silences/:id": "Tirou o silêncio",
 };

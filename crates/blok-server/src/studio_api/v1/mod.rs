@@ -17,6 +17,7 @@ mod nodes;
 mod notices;
 mod pauses;
 mod plans;
+mod publish;
 mod queues;
 mod run;
 mod runs;
@@ -57,6 +58,7 @@ pub fn router() -> Router<StudioState> {
         .merge(files::router())
         .merge(history::router())
         .merge(notices::router())
+        .merge(publish::router())
         .merge(keys::router())
         .merge(pauses::router())
         .merge(plans::router())
@@ -83,15 +85,19 @@ fn can(state: &StudioState, caller: Option<&Caller>) -> Value {
     let may = |permission| caller.is_none_or(|c| c.may(permission));
     let (operate, edit) = (may(Permission::Operate), may(Permission::Edit));
     let values = may(Permission::SeeValues);
-    let tries = state.files.is_some() && state.trace_store.is_some();
+    let here = state.files.as_ref().is_some_and(|f| f.stays_here());
+    let tries = here && state.trace_store.is_some();
     json!({
         "see": may(Permission::See),
         "operate": operate && state.journal.is_some(),
         "seeValues": values,
         "seeTables": may(Permission::SeeTables) && state.tables.is_some(),
         "edit": edit && state.files.is_some(),
+        // The rest of the project: its blocks, settings, panels and what is brought into it.
+        "build": edit && here,
         "test": edit && values && state.tests.is_some(),
         "try": edit && values && tries,
+        "publish": edit && state.publisher.is_some(),
         "keys": caller.is_some_and(Caller::keeps_keys),
     })
 }

@@ -11,7 +11,7 @@ use blok_engine::releases::Releases;
 use blok_engine::studio_access::StudioAccess;
 use sha2::{Digest, Sha256};
 
-use super::panel::Grant;
+use super::panel::{GitToken, Grant, GrantedGit};
 use crate::BlokServer;
 use crate::studio_api::access::Caller;
 
@@ -33,6 +33,8 @@ pub struct ProjectStudio {
     pub releases: Arc<Releases>,
     /// The release it shows; `None` before the first.
     pub release: Option<i64>,
+    /// Where the token of the project's repository is kept, when it has one.
+    pub token: Option<Arc<GitToken>>,
 }
 
 impl std::fmt::Debug for ProjectStudio {
@@ -130,7 +132,8 @@ impl Sessions {
             app,
             &grant.database_url,
         ];
-        let key = hash_of(what.into_iter().chain(keys));
+        let git = grant.git.iter().flat_map(GrantedGit::parts);
+        let key = hash_of(what.into_iter().chain(keys).chain(git));
         let seat = {
             let mut projects = hold(&self.projects);
             projects.retain(|_, seat| !is_empty(seat));
@@ -140,6 +143,9 @@ impl Sessions {
         if let Some(project) = seat.upgrade()
             && project.studio.releases.newest().await? == project.studio.release
         {
+            if let (Some(kept), Some(git)) = (&project.studio.token, &grant.git) {
+                kept.set(&git.token);
+            }
             return Ok(project);
         }
         let opened = tokio::time::timeout(OPENS_WITHIN, self.opener.open(grant)).await;
