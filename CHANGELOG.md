@@ -64,6 +64,7 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 - `blokctl node search`, `blokctl catalog search` and the search of Studio put a word that starts with what you typed before one that only has it inside:
   "place" finds `open-meteo/search-place@1` first, not `google-docs/replace-text@1`. `node search` prints the 20 best and says how many more there are (BLOK-698).
+- The name of a block has the label "Block name" in Studio, so that it no longer reads like a field `name` of its node (BLOK-702).
 - The first page of an app made with `blokctl new --blueprint saas` or `internal-tool` leads to its resources, to sign in and to create an account (BLOK-699).
 - The sign-in and sign-up pages of those apps pass `tsc`. In an app you already have, add `"query": { "type": "object", "properties": { "returnTo": { "type":
   "string" } } }` to the `http` trigger of `auth/page-login` and `auth/page-signup` (BLOK-701).

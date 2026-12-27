@@ -106,6 +106,7 @@ export const EN = {
 	"Já existe": "It already exists",
 	"Criar": "Create",
 	"Nome": "Name",
+	"Nome do bloco": "Block name",
 	"Não é JSON": "Not JSON",
 	"Termina com": "Ends with",
 	"uma resposta": "an answer",
