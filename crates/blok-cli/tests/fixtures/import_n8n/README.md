@@ -1,6 +1,6 @@
 # Workflows for `import_n8n_e2e`
 
-Twenty-three workflows in n8n's export format, written for this test: none comes from n8n's
+Twenty-four workflows in n8n's export format, written for this test: none comes from n8n's
 repository, from its template library or from anybody's account, and no code of n8n is here. The
 names, texts, addresses and credentials in them are made up.
 
@@ -27,3 +27,6 @@ n8n answered to the same calls; the model of `21` is a small one of the test's.
 
 `22` turns a letter into Markdown, a feed of XML into a spreadsheet and back, and makes a file in a person's code; `23` counts days with both versions of
 n8n's dates.
+
+`24` starts with a message on WhatsApp or in a Slack channel. Its test sends what those two send; which messages start it, and what each step reads of
+them, is what the real n8n did with the same calls.

@@ -129,6 +129,18 @@ impl<'a> Flow<'a> {
             self.wf.name, self.wf.nodes[at].name
         );
         self.write(&slug, &about, start.trigger.clone(), space.entries, result);
+        for door in &start.doors {
+            let own = json!(self.workflow_id(&slug));
+            let mut steps = door.steps.as_array().cloned().unwrap_or_default();
+            for step in &mut steps {
+                if let Some(target) = step.pointer_mut("/inputs/workflow") {
+                    *target = own.clone();
+                }
+            }
+            let name = format!("{slug}-{}", door.suffix);
+            let (trigger, result) = (door.trigger.clone(), door.result.clone());
+            self.write(&name, door.about, Some(trigger), steps, Some(result));
+        }
         for (letter, trigger) in ('b'..='z').zip(&start.also) {
             let name = format!("{slug}-again-{letter}");
             let run = json!({ "name": "run", "node": self.workflow_id(&slug), "inputs": {} });

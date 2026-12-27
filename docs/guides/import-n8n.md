@@ -90,6 +90,7 @@ The first line says how much was translated: `92% translated: 23 of 25 nodes, 4 
 |---|---|
 | Webhook, Chat, Telegram | An `http` trigger. The webhook keeps its path under `/webhook/`. |
 | Form | A route under `/form/` with a [page of its own](forms.md): the same questions, choices and files. The form's last page (a text, a page of HTML, an address or a file) is the route's answer. |
+| WhatsApp Trigger, Slack Trigger | A route, `/whatsapp/<workflow>` or `/slack/<workflow>`, that checks the signature, answers at once and starts the workflow as a run of its own, for the same messages as in n8n. Give Meta or Slack that address; the app runs with `--workers`. A call with a bad signature gets a 401. |
 | Send and wait for a response, by Gmail, Outlook, SMTP, Telegram, Slack or WhatsApp | [`workflows/approvals/ask@1`](approvals.md), with the block and the channel's recipe added to the app. The run sleeps until the person approves, writes or fills the form, or the time ends. |
 | Schedule, Cron, Interval | A `cron` trigger, in the workflow's time zone. |
 | Error Trigger | A [`runs` trigger](failed-runs.md) for the workflows of the same import that named it for their errors, or for every one. |

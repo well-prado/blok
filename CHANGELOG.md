@@ -24,6 +24,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **Texts, spreadsheets and dates of n8n come over (BLOK-563)**: HTML to Markdown, XML both ways, HTML tables, Excel files written and read, the old
   Spreadsheet File, and Date & Time in both of its versions.
 - **A Code step of n8n keeps `this.helpers` (BLOK-564)** for the files it makes and reads and for `httpRequest`.
+- **A workflow of n8n that starts with a message on WhatsApp or in Slack comes over (BLOK-565)**: a route that checks who called and answers at once, and the
+  work as a run of its own.
 - **Files that n8n kept on its disk, and its S3 steps, go to a bucket (BLOK-542)**, with the catalog's `s3/*` Nodes.
 - **A question to a whole Slack channel or Telegram group (BLOK-540).** An approver's address may be the channel's id: anybody in it answers, and the trail
   keeps who pressed. It needs the recipes `approvals-slack` or `approvals-telegram` 1.1.0.

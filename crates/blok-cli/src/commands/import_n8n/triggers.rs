@@ -1,4 +1,5 @@
 //! What starts a workflow: each trigger of the original becomes a workflow file of its own.
+use super::messages::Door;
 use serde_json::{Value, json};
 
 use super::export::{Node, Workflow, slug};
@@ -35,6 +36,8 @@ pub(super) struct Start {
     pub code: Code,
     pub inputs: Value,
     pub answer: Answer,
+    /// Routes that stand before it, in workflows of their own.
+    pub doors: Vec<Door>,
     /// An MCP server, by its name in blok.json `mcp.servers`: its tools are the workflows.
     pub server: Option<(String, Value)>,
     pub extra: Vec<Extra>,
@@ -66,6 +69,7 @@ pub(super) fn start(trigger: Option<Value>, body: &str, inputs: Value) -> Start 
         code,
         inputs,
         answer: Answer::None,
+        doors: Vec::new(),
         server: None,
         extra: Vec::new(),
         nodes: Vec::new(),
@@ -113,6 +117,8 @@ pub(super) fn translate(wf: &Workflow, at: usize, reads_headers: bool) -> Start 
         "formTrigger" => super::forms::trigger(wf, node),
         "chatTrigger" | "manualChatTrigger" => chat(wf),
         "telegramTrigger" => telegram(wf, node),
+        "whatsAppTrigger" => super::messages::whatsapp(wf, node),
+        "slackTrigger" => super::messages::slack(wf, node),
         "mcpTrigger" => mcp(wf, node),
         "errorTrigger" => failed(wf),
         _ => stream(wf, node).unwrap_or_else(|why| other(node, why)),
@@ -360,12 +366,7 @@ fn chat(wf: &Workflow) -> Start {
 }
 
 fn telegram(wf: &Workflow, node: &Node) -> Start {
-    let alike = |n: &&Node| n.kind == node.kind && !n.disabled;
-    let path = if wf.nodes.iter().filter(alike).count() > 1 {
-        format!("/telegram/{}/{}", wf.slug, node.slug)
-    } else {
-        format!("/telegram/{}", wf.slug)
-    };
+    let path = super::messages::address(wf, node, "telegram");
     let mut made = start(
         Some(route("POST", &path)),
         "(input.body ?? {})",

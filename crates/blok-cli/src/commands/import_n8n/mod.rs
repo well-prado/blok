@@ -24,6 +24,7 @@ mod forms;
 mod http;
 mod js;
 mod made;
+mod messages;
 mod own;
 mod report;
 mod rounds;

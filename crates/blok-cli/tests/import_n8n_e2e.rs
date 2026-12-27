@@ -233,6 +233,17 @@ impl Dev {
         let read = serde_json::from_str(&text);
         (status, read.unwrap_or(Value::String(text)))
     }
+
+    /// A call of Slack or of Meta, with its signature.
+    async fn signed(&self, path: &str, signature: &str, body: &Value) -> (u16, Value) {
+        let call = client()
+            .post(format!("{}{path}", self.base))
+            .header("x-hub-signature-256", signature)
+            .header("x-slack-signature", signature)
+            .header("x-slack-request-timestamp", "1");
+        let answer = call.json(body).send().await.unwrap();
+        (answer.status().as_u16(), answer.json().await.unwrap())
+    }
 }
 
 fn client() -> reqwest::Client {
@@ -248,7 +259,7 @@ fn workflows(into: &Path, base: &str, all: bool) -> Vec<String> {
             continue;
         };
         // Each of these has a test of its own.
-        let apart = ["18-", "19-", "20-", "21-"];
+        let apart = ["18-", "19-", "20-", "21-", "24-"];
         let apart = apart.iter().any(|own| name.starts_with(own));
         if !apart && (all || !OUTSIDE.contains(&name)) {
             let text = std::fs::read_to_string(file.path()).unwrap();
@@ -756,8 +767,8 @@ fn alone(name: &str, base: &str) -> PathBuf {
     std::fs::write(&file, export.replace(FAKE, base)).unwrap();
     let app = fresh_dir(name);
     ok(&app, &["init", "."]);
-    let (file, bare) = (file.to_str().unwrap(), given.to_str().unwrap());
-    let report = ok(&app, &["import", "n8n", file, "--from", bare]);
+    let (file, empty) = (file.to_str().unwrap(), given.to_str().unwrap());
+    let report = ok(&app, &["import", "n8n", file, "--from", empty]);
     assert!(report.contains("100% translated"), "{report}");
     app
 }
@@ -866,6 +877,130 @@ async fn a_model_sorts_the_items_by_branch() {
         to("other", "Duda"),
     ]);
     assert_eq!((status, &body), (200, &want), "{}", dev.said());
+}
+
+/// The three Nodes that check who called, in place of the catalog's: here `yes` is a signature.
+fn own_guards(app: &Path) {
+    let any = |names: &[&str]| -> Value {
+        let fields = names.iter().map(|n| ((*n).to_owned(), json!({})));
+        json!({ "type": "object", "properties": fields.collect::<serde_json::Map<_, _>>(),
+            "additionalProperties": false })
+    };
+    let node = |id: &str, input: &[&str], output: &[&str], code: &str| {
+        let (family, name) = id.split_once('/').unwrap();
+        let dir = app.join("nodes/v1").join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let contract = json!({
+            "id": format!("{id}@1"), "description": "For this test.", "input": any(input), "output": any(output),
+            "errors": [if id.contains("confirm") { "forbidden" } else { "invalid_signature" }], "effects": [],
+            "connections": { family.split('-').next().unwrap(): { "provider": family } }
+        });
+        let file = |end: &str| dir.join(format!("{name}.{end}"));
+        std::fs::write(file("contract.json"), contract.to_string()).unwrap();
+        let code = format!(
+            "const no = () => {{ throw Object.assign(new Error('no'), {{ code: 'invalid_signature' }}); }};\n\
+             export default async (i) => ({{ {code} }});\n"
+        );
+        std::fs::write(file("mjs"), code).unwrap();
+    };
+    let status = "status: i.signature === 'yes' ? 'valid' : no()";
+    let meta = ["signature", "body"];
+    node("whatsapp-cloud/verify-webhook", &meta, &["status"], status);
+    let answer = "$http: { status: 200, rawText: i.query['hub.challenge'] }";
+    node(
+        "whatsapp-cloud/confirm-webhook",
+        &["query"],
+        &["$http"],
+        answer,
+    );
+    let asked = ["signature", "body", "timestamp"];
+    let heard = "event: i.signature === 'yes' ? JSON.parse(i.body) : no(), challenge: JSON.parse(i.body).challenge ?? null";
+    node(
+        "slack/verify-webhook",
+        &asked,
+        &["event", "challenge"],
+        heard,
+    );
+}
+
+/// What Meta sends for some changes.
+fn changes(all: Vec<Value>) -> Value {
+    let change = |value| json!({ "value": value, "field": "messages" });
+    let all: Vec<Value> = all.into_iter().map(change).collect();
+    json!({ "object": "whatsapp_business_account", "entry": [{ "id": "1", "changes": all }] })
+}
+
+/// The bodies of the calls, once there are so many of them.
+async fn told(calls: &Calls, many: usize) -> Vec<Value> {
+    let read = || -> Vec<Value> {
+        let calls = calls.lock().unwrap();
+        calls.iter().map(|c| c["body"].clone()).collect()
+    };
+    for _ in 0..100 {
+        if read().len() >= many {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let mut told = read();
+    told.sort_by_key(ToString::to_string);
+    told
+}
+
+/// A message on `WhatsApp` or in a Slack channel starts the workflow, for the messages n8n took
+/// (BLOK-565).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_starts_the_workflow_and_the_app_is_answered_at_once() {
+    let (base, calls) = fake().await;
+    let app = alone("24-shop-messages", &base);
+    own_guards(&app);
+    let named = ["connection", "add", "whatsapp-cloud", "--name", "whatsapp"];
+    ok(&app, &[&named[..], &["--field", "appSecret=x"]].concat());
+    connect(&app, "slack", &["signingSecret=x"]);
+    ok(&app, &["check"]);
+    let dev = Dev::start(&app, &["--workers"]).await;
+    let send =
+        async |path: &str, signature: &str, body: Value| dev.signed(path, signature, &body).await;
+    let (whatsapp, slack) = ("/whatsapp/shop-messages", "/slack/shop-messages");
+    let said = |text: &str| json!({ "messages": [{ "from": "55", "type": "text", "text": { "body": text } }] });
+    let read = json!({ "statuses": [{ "id": "1", "status": "read" }] });
+    let received = (200, json!({ "received": true }));
+    let two = changes(vec![said("Oi"), said("Tudo bem?")]);
+    assert_eq!(send(whatsapp, "yes", two).await, received);
+    assert_eq!(send(whatsapp, "yes", changes(vec![read])).await, received);
+    let stranger = send(whatsapp, "no", changes(vec![said("Let me in")])).await;
+    assert_eq!(stranger.0, 401);
+    let asks = format!("{}{whatsapp}?hub.mode=subscribe&hub.challenge=77", dev.base);
+    let confirmed = client().get(asks).send().await.unwrap();
+    assert_eq!(confirmed.text().await.unwrap(), "77");
+
+    let event = |channel: &str, user: &str, text: &str| {
+        json!({ "type": "event_callback",
+            "event": { "type": "message", "channel": channel, "user": user, "text": text } })
+    };
+    let fine = (200, json!({ "challenge": null }));
+    assert_eq!(
+        send(slack, "yes", event("C2", "U1", "Elsewhere")).await,
+        fine
+    );
+    assert_eq!(
+        send(slack, "yes", event("C1", "UBOT", "Its own")).await,
+        fine
+    );
+    assert_eq!(
+        send(slack, "yes", event("C1", "U1", "Any news?")).await,
+        fine
+    );
+    assert_eq!(send(slack, "no", event("C1", "U1", "Forged")).await.0, 401);
+    let first = json!({ "type": "url_verification", "challenge": "abc" });
+    assert_eq!(
+        send(slack, "yes", first).await,
+        (200, json!({ "challenge": "abc" }))
+    );
+
+    let to = |from: &str, text: &str| json!({ "from": from, "text": text });
+    let want = [to("55", "Oi"), to("55", "Tudo bem?"), to("U1", "Any news?")];
+    assert_eq!(told(&calls, 3).await, want, "{}", dev.said());
 }
 
 /// What has no translation stays in the app as a step that stops the run, named in the report.
