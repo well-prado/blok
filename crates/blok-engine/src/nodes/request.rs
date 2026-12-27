@@ -238,7 +238,8 @@ fn credentials(input: &Value, ctx: &NodeContext) -> Result<(Pairs, Pairs), BlokE
     let named = input.get("queryAuth").and_then(Value::as_array);
     for name in named.into_iter().flatten().filter_map(Value::as_str) {
         let Some(value) = headers.remove(name) else {
-            let why = format!("queryAuth names \"{name}\", which the auth connection does not have.");
+            let why =
+                format!("queryAuth names \"{name}\", which the auth connection does not have.");
             return Err(fail(CODE_UNREACHABLE, &why, false));
         };
         query.push((name.to_owned(), value));
@@ -272,7 +273,8 @@ fn build_call(input: &Value, url: String, ctx: &NodeContext) -> Result<HttpCall,
     ) {
         headers.push((name.to_owned(), key));
     }
-    let has = |headers: &Pairs, name: &str| headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(name));
+    let has =
+        |headers: &Pairs, name: &str| headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(name));
     if let Some(parent) = &ctx.traceparent
         && !has(&headers, "traceparent")
     {
@@ -603,8 +605,10 @@ mod tests {
         assert_eq!(calls[0].max_bytes, Some(MAX_FILE_BYTES as u64));
         assert_eq!(
             out.map(|o| o["body"].clone()),
-            Ok(json!({ "contentBase64": "JVBERg==", "contentType": "application/pdf", "size": 4,
-                "filename": "a.pdf" }))
+            Ok(
+                json!({ "contentBase64": "JVBERg==", "contentType": "application/pdf", "size": 4,
+                "filename": "a.pdf" })
+            )
         );
         let mut small = get.clone();
         small["maxBytes"] = json!(9);
@@ -615,7 +619,8 @@ mod tests {
         let (out, _) = run(reply(404, "application/json", r#"{"why":"gone"}"#), get, 1).await;
         let details = out.unwrap_err().extra.unwrap().details.unwrap();
         assert_eq!(details["body"], json!({ "why": "gone" }));
-        let wrong = json!({ "method": "POST", "url": "https://x.test", "file": { "contentBase64": "%" } });
+        let wrong =
+            json!({ "method": "POST", "url": "https://x.test", "file": { "contentBase64": "%" } });
         let (out, calls) = run(reply(200, "text/plain", ""), wrong, 1).await;
         assert_eq!((out.is_err(), calls.len()), (true, 0), "nothing leaves");
     }
