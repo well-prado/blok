@@ -102,7 +102,7 @@ function NewKey({ onClose }: { onClose: () => void }) {
 	const cache = useQueryClient();
 	const say = useSay();
 	const [name, setName] = useState("");
-	// A key gives no more than it has.
+	// Who makes keys has every other permission, and gives this one only if they have it.
 	const own = useCan();
 	const [can, setCan] = useState<Permission[]>(["see"]);
 	const [expires, setExpires] = useState("90d");
@@ -157,7 +157,7 @@ function NewKey({ onClose }: { onClose: () => void }) {
 				<Input label="Nome de quem vai usar" value={name} onChange={setName} />
 				<fieldset className="st-can">
 					<legend>Pode</legend>
-					{PERMISSIONS.filter((one) => own[one.value]).map(({ value, text }) => (
+					{PERMISSIONS.filter((one) => one.value !== "seeTables" || own.seeTables).map(({ value, text }) => (
 						<label key={value}>
 							{value === "see" ? (
 								<Tick checked label={text} onChange={() => {}} />

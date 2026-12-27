@@ -26,7 +26,7 @@ const WORDS: Record<string, string> = {
 	"POST /keys/:key/signals/:name": "Respondeu",
 	"POST /keys/:key/cancel": "Parou",
 	"POST /tables/:table/rows": "Leu a tabela",
-	"POST /tables/:table/row": "Abriu uma linha de",
+	"POST /tables/:table/row": "Abriu uma linha",
 	"POST /try": "Testou um bloco",
 	"PUT /connections/:name": "Guardou a conexão",
 	"DELETE /connections/:name": "Apagou a conexão",
