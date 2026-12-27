@@ -1618,6 +1618,20 @@ pub enum McpAction {
         #[arg(long)]
         force: bool,
     },
+    /// Open a pull request with a proposed draft, with its title, description and notes, and
+    /// delete the draft. Your files and your branch stay as they are.
+    ///
+    /// It commits on top of the base branch as it is on `origin`, pushes a new branch, and opens
+    /// the pull request with GitHub's `gh`; without `gh` it prints the link that opens it.
+    Pr {
+        draft: String,
+        /// The branch it goes into: the main one of `origin` when unset.
+        #[arg(long)]
+        base: Option<String>,
+        /// The new branch: `blok/<draft>` when unset.
+        #[arg(long)]
+        branch: Option<String>,
+    },
     /// Delete a draft.
     Discard { draft: String },
     /// Answer one request, read from stdin, on a workflow of a draft (used by the server itself).

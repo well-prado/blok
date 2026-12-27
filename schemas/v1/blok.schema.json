@@ -181,6 +181,13 @@
                     "description": "The path, in one of them, of the name the person knows it by.",
                     "type": "string"
                   },
+                  "only": {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "description": "The ones to show, by a path and the value it must have: { \"product\": \"harvest\" } leaves out the accounts of another product.",
+                    "type": "object"
+                  },
                   "url": {
                     "description": "The list, asked with GET and the token as Authorization: Bearer; takes {field} as authorizeUrl does.",
                     "type": "string"

@@ -1,9 +1,10 @@
 //! `blokctl mcp` (BLOK-427): an MCP server that lets an agent with no terminal build a BLOK
 //! project. It works in drafts, copies of the project with no secret in them, and no tool brings a
-//! draft into the project, publishes it or reads a connection: a person does, with `mcp apply`.
+//! draft into the project, publishes it or reads a connection: a person does, with `mcp apply` or
+//! `mcp pr`.
 //!
 //! `server.rs` speaks the protocol, `tools.rs` runs the tools (described in `tools.json`),
-//! `draft.rs` and `policy.rs` hold what may be written, `child.rs` runs `blokctl` in a draft with
+//! `draft.rs` and `policy.rs` hold what may be written, `pull.rs` opens the pull request, `child.rs` runs `blokctl` in a draft with
 //! none of this process's environment, `answer.rs` is the request a tool sends to a workflow and
 //! `runs.rs` reads the runs of an app.
 
@@ -20,11 +21,12 @@ mod diff;
 mod draft;
 mod guide;
 mod policy;
+mod pull;
 pub(crate) mod runs;
 mod server;
 mod tools;
 
-use draft::{Draft, digest, refused};
+use draft::{Draft, Proposed, digest, refused};
 
 /// What a tool answers, or the error an agent reads.
 type Answer = Result<String, BlokError>;
@@ -44,6 +46,11 @@ pub(crate) async fn execute(
         Some(McpAction::Drafts) => drafts(project),
         Some(McpAction::Diff { draft }) => diff(&Draft::open(project, &draft)?),
         Some(McpAction::Apply { draft, force }) => apply(&Draft::open(project, &draft)?, force),
+        Some(McpAction::Pr {
+            draft,
+            base,
+            branch,
+        }) => pr(&Draft::open(project, &draft)?, project, base, branch),
         Some(McpAction::Discard { draft }) => {
             Draft::open(project, &draft)?.discard()?;
             Ok(format!("Deleted the draft {draft}.\n"))
@@ -71,7 +78,7 @@ fn drafts(project: &Path) -> Answer {
         let _ = writeln!(out, "{name}  {} file(s)  {state}", changes.len());
     }
     out.push_str(
-        "See one with `blokctl mcp diff <draft>`, bring it in with `blokctl mcp apply <draft>`.\n",
+        "See one with `blokctl mcp diff <draft>`, bring it in with `blokctl mcp apply <draft>` or open a pull request with `blokctl mcp pr <draft>`.\n",
     );
     Ok(out)
 }
@@ -106,19 +113,32 @@ fn shown(text: &str) -> String {
         })
 }
 
-fn apply(draft: &Draft, force: bool) -> Answer {
+/// What the agent proposed, when the draft still is what passed `check` and its tests.
+fn as_proposed(draft: &Draft) -> Result<Proposed, BlokError> {
     let proposed = draft.card()?.proposed;
-    let as_proposed =
-        proposed.is_some_and(|p| draft.changes().is_ok_and(|c| digest(&c) == p.digest));
-    if !as_proposed && !force {
-        return Err(refused(
-            "draft_not_proposed",
-            format!(
-                "The agent did not propose the draft {} as it is now, so its check and tests may not pass.",
-                draft.name
-            ),
-        )
-        .with_remediation("ask the agent to propose it, or add --force"));
+    proposed
+        .filter(|p| draft.changes().is_ok_and(|c| digest(&c) == p.digest))
+        .ok_or_else(|| {
+            refused(
+                "draft_not_proposed",
+                format!(
+                    "The agent did not propose the draft {} as it is now, so its check and tests may not pass.",
+                    draft.name
+                ),
+            )
+            .with_remediation("ask the agent to propose it")
+        })
+}
+
+fn pr(draft: &Draft, project: &Path, base: Option<String>, branch: Option<String>) -> Answer {
+    let proposed = as_proposed(draft)?;
+    pull::open(project, draft, &proposed, pull::Ask { base, branch })
+}
+
+fn apply(draft: &Draft, force: bool) -> Answer {
+    if !force {
+        as_proposed(draft)
+            .map_err(|e| e.with_remediation("ask the agent to propose it, or add --force"))?;
     }
     let changes = draft.apply()?;
     let mut out = String::new();

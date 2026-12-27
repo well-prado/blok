@@ -12,7 +12,7 @@ use regex::Regex;
 use serde_json::{Map, Value};
 
 use crate::access::{ACCESS_STEP, access_step};
-use crate::contract::{AuthMode, ConnectionRequirement, NodeContract, Verifier};
+use crate::contract::{AuthMode, ConnectionRequirement, NodeContract, Verifier, step_raises};
 use crate::cron::{ScheduleError, next_run, parse_schedule, parse_time_zone};
 use crate::expr::{
     Condition, ConditionExpr, ConditionOp, ConditionRhs, TemplatePart, parse_condition,
@@ -1476,11 +1476,8 @@ impl<'a> WorkflowChecker<'a> {
             if step.catch.as_ref().is_some_and(|catch| catch.takes(code)) {
                 continue;
             }
-            let raised = match found.error_inputs.get(code) {
-                Some(inputs) => inputs.iter().any(|input| step.inputs.contains_key(input)),
-                None => code != "sql_expect_failed" || step.inputs.contains_key("expect"),
-            };
-            if raised {
+            let accepted = found.input.as_ref();
+            if step_raises(code, &found.error_inputs, accepted, &step.inputs) {
                 self.fails
                     .entry(code.clone())
                     .or_insert_with(|| at.to_string());

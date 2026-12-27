@@ -56,7 +56,7 @@
         },
         "type": "array"
       },
-      "description": "A declared error the node raises only when a step gives it one of these inputs ({ \"unknown_timezone\": [\"timezone\"] }): blokctl check asks a route to map it only for a step that sets one of them.",
+      "description": "A declared error the node raises only when a step gives it one of these inputs ({ \"unknown_timezone\": [\"timezone\"] }): blokctl check asks a route to map it only for a step that sets one of them. \"onBusy=fail\" means the input with that value (its default when the step leaves it out).",
       "type": "object"
     },
     "errorMeanings": {
