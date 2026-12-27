@@ -29,6 +29,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   "string" } } }` to the `http` trigger of `auth/page-login` and `auth/page-signup` (BLOK-701).
 - An app that wakes before its network does finds its Postgres within half a second of the network opening. `serve` opened one connection and
   the system asked again ever more rarely, so up to 8 s went by for nothing. It now says in the log when the database took over 1 s to answer (BLOK-695).
+- **Studio no longer shows an optional connection as one to fill in (BLOK-704).** Connections, its number in the menu and the notices listed in red the
+  ones a workflow names and nobody gave, also when each node that takes them says `"optional": true`, as `jwt` and `totp-key` of `@blok/auth`.
 
 ## [3.0.0-beta.45] — 2026-12-27
 
@@ -85,8 +87,6 @@ A node works the same in all 13 languages, a failed run says why, much more of n
 
 ### Fixed
 
-- **Studio no longer shows an optional connection as one to fill in (BLOK-704).** Connections, its number in the menu and the notices listed in red the
-  ones a workflow names and nobody gave, also when each node that takes them says `"optional": true`, as `jwt` and `totp-key` of `@blok/auth`.
 - **An image without Bun or Node.js no longer builds as if all was well (BLOK-680).** When `bun.sh` or `deb.nodesource.com` did not answer, the
   Dockerfile of `deploy init` went on, and the app failed only at start with `missing_host_runtime` (or ran on Debian's older Node.js). The build
   now tries the download again, then stops and names the site. The same goes for `blokctl dev --vm`.
