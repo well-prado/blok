@@ -129,6 +129,8 @@ The new Studio, which opens with one command and writes, tries and tests workflo
   answers before it has the field.
 - **`blokctl run` works in an app with `@blok/approvals` (BLOK-537).** With no `--db` it refused the whole app, because `run/signal@1`, `run/start@1` and
   `run/cancel@1` act on runs kept in a database. The app loads now, and only a step that reaches one of them fails, saying what to do.
+- **A server with a `channel` trigger stops at once (BLOK-545).** SIGTERM took it up to 5 seconds longer, with nothing running and the
+  channel's lease still held, so another replica waited to take it.
 - **Studio's run says what the engine did, proven in every state (BLOK-441).** A step that failed within a millisecond showed as running while its run waited to
   try again, and an undo as fast as that as still going (BLOK-527). A step that starts another workflow showed twice, and as running while that one
   waits (BLOK-528). Of two branches with a step of the same name, both showed as run (BLOK-525); each step now has `at`, its place in the workflow.
