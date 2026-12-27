@@ -12,6 +12,7 @@ import { Sidebar } from "./Sidebar";
 import { SignIn } from "./SignIn";
 import { Ticket, useNextTicket } from "./TicketGate";
 import { Toasts } from "./Toasts";
+import { needsTicket } from "./ticket";
 
 export function Shell() {
 	const about = useAbout();
@@ -35,7 +36,7 @@ export function Shell() {
 		if (data?.app) document.title = `${data.app} · Studio`;
 	}, [data?.app]);
 	useNextTicket(about.data, about.dataUpdatedAt);
-	if (data?.signedIn === false && data.ticketsFrom) return <Ticket from={data.ticketsFrom} />;
+	if (data?.ticketsFrom && needsTicket(data)) return <Ticket from={data.ticketsFrom} />;
 	if (data?.signIn && data.signedIn === false) return <SignIn about={data} />;
 	if (error && !data) {
 		return (

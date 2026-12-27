@@ -24,6 +24,7 @@ use sqlx_core::sql_str::SqlSafeStr;
 pub use self::stream::PgStream;
 
 #[cfg(feature = "offline")]
+mod answer; // BLOK patch
 mod describe;
 mod establish;
 mod executor;

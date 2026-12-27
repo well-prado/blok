@@ -3,7 +3,7 @@ import { useEffect, useRef } from "react";
 import { ApiError } from "@/api/client";
 import type { About } from "@/api/types";
 import { Button, Logo } from "@/ds";
-import { enter } from "./ticket";
+import { enter, hasEntered } from "./ticket";
 
 /** Before the session ends, by this much, the page brings another ticket. */
 const EARLY = 60_000;
@@ -13,8 +13,11 @@ const WORDS: Record<string, string> = {
 	invalid_ticket: "O painel não abriu este projeto",
 	no_database: "Este projeto ainda não foi publicado",
 	own_database: "O Studio ainda não abre um projeto com banco próprio",
+	release_too_large: "Esta publicação é grande demais para o Studio",
 	studio_app_too_old: "Publique o projeto de novo, em um BLOK mais novo",
 	database_unavailable: "O banco do projeto não respondeu",
+	studio_busy: "O Studio está ocupado. Tente de novo em instantes",
+	studio_full: "O Studio está cheio. Tente de novo em um minuto",
 	rate_limited: "Muitas tentativas. Espere um pouco",
 };
 
@@ -50,7 +53,7 @@ export function Ticket({ from }: { from: string }) {
 /** Keeps the session open while the page is: a new ticket before the end, and again if the panel misses one. */
 export function useNextTicket(about: About | undefined, readAt: number) {
 	const cache = useQueryClient();
-	const from = about?.signedIn ? about.ticketsFrom : null;
+	const from = about?.signedIn && hasEntered() ? about.ticketsFrom : null;
 	const left = about?.who?.expiresInMs;
 	useEffect(() => {
 		if (!from || left == null) return;

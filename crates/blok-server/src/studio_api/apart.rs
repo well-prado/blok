@@ -10,7 +10,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::{MatchedPath, Request};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use blok_domain::{BlokError, Principal};
@@ -23,7 +23,8 @@ use tokio::time::Instant;
 use tower::ServiceExt;
 
 use super::access::{Again, refuse, rule};
-use super::{StudioState, studio_router};
+use super::fleet::OF_ITSELF;
+use super::{StudioState, observability, studio_router};
 
 /// The body axum takes when a route says nothing.
 const BODY_MAX: usize = 2 * 1024 * 1024;
@@ -38,7 +39,7 @@ pub struct Apart {
     clock: Arc<dyn Clock>,
     /// The app's own address, to wake one that sleeps when nobody visits it.
     app_url: Option<String>,
-    http: reqwest::Client,
+    http: Option<reqwest::Client>,
     /// Whether news of a run reach this process as they happen (on Postgres).
     pub(crate) hears: bool,
 }
@@ -87,7 +88,11 @@ impl Apart {
             asks,
             clock,
             app_url: app_url.map(|url| url.trim_end_matches('/').to_owned()),
-            http: reqwest::Client::new(),
+            // Where an app sends it to is of the app's choosing, and may be a neighbour of ours.
+            http: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .ok(),
             hears,
         }
     }
@@ -139,8 +144,8 @@ impl Apart {
 
     /// A request of any kind wakes an app that sleeps at zero, and a database it left alone.
     fn wake_the_app(&self) {
-        if let Some(url) = &self.app_url {
-            let asked = self.http.get(format!("{url}/ready"));
+        if let (Some(url), Some(http)) = (&self.app_url, &self.http) {
+            let asked = http.get(format!("{url}/ready"));
             let asked = asked.timeout(ANSWERED_WITHIN).send();
             tokio::spawn(async move {
                 if let Err(err) = asked.await {
@@ -253,7 +258,8 @@ async fn only_asks(req: Request, next: Next) -> Response {
     let matched = req.extensions().get::<MatchedPath>();
     let path = matched.map(|m| m.as_str().to_owned()).unwrap_or_default();
     let rule = rule(req.method().as_str(), &path);
-    if rule.is_some_and(|rule| rule.in_app.is_some()) {
+    let of_itself = req.method() == Method::GET && OF_ITSELF.contains(&path.as_str());
+    if of_itself || rule.is_some_and(|rule| rule.in_app.is_some()) {
         return next.run(req).await;
     }
     let message = "The app does not do this for Studio.";
@@ -286,10 +292,14 @@ impl AskDesk {
             require_auth: false,
             access: None,
             apart: None,
+            fleet: None,
             ..state
         };
+        let itself = observability::of_itself().with_state(state.clone());
         Self {
-            router: studio_router(state).route_layer(middleware::from_fn(only_asks)),
+            router: studio_router(state)
+                .merge(itself)
+                .route_layer(middleware::from_fn(only_asks)),
             asks,
             record,
             clock,

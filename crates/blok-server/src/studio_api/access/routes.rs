@@ -313,6 +313,8 @@ mod tests {
         let mut routes = BTreeSet::new();
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/studio_api");
         read(&src, &mut routes);
+        // What a process answers about itself through the database is on no port.
+        routes.retain(|(_, path)| path != "/__blok/api/metrics/part");
         let rules: BTreeSet<_> = RULES
             .iter()
             .map(|rule| (rule.method.to_owned(), rule.path.to_owned()))

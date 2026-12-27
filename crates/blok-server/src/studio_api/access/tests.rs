@@ -186,6 +186,43 @@ async fn read(answer: Response<Body>) -> (u16, Value) {
     )
 }
 
+#[tokio::test]
+async fn wrong_keys_of_one_visitor_lock_nobody_else_behind_the_same_network() {
+    for app in App::each().await {
+        let (_, good) = app.key("Ana", &[Permission::See], None).await;
+        let edge = "198.51.100.7";
+        let through = |who: &str| format!("{who}, {edge}");
+        for _ in 0..10 {
+            let answer = app
+                .sign_in("blok_studio_wrong", &through("203.0.113.9"))
+                .await;
+            assert_eq!(answer.status(), 401);
+        }
+        let status = async |from: &str| app.sign_in(&good, from).await.status().as_u16();
+        assert_eq!(status(&through("203.0.113.9")).await, 429);
+        assert_eq!(status(&through("203.0.113.10")).await, 204);
+        // A made-up visitor for each try does not go on for ever.
+        for n in 0..190 {
+            let made_up = through(&format!("10.1.0.{n}"));
+            app.sign_in("blok_studio_wrong", &made_up).await;
+        }
+        assert_eq!(status(&through("203.0.113.10")).await, 429);
+        assert_eq!(status("203.0.113.10, 198.51.100.8").await, 204);
+        app.done().await;
+    }
+}
+
+#[test]
+fn who_reaches_us_with_no_proxy_is_its_own_address() {
+    let mut req = Request::get("/").header("x-forwarded-for", "10.0.0.1, 10.0.0.2");
+    let peer: std::net::SocketAddr = "203.0.113.5:4000".parse().unwrap();
+    req.extensions_mut()
+        .unwrap()
+        .insert(axum::extract::ConnectInfo(peer));
+    let from = super::came_from(&req.body(Body::empty()).unwrap());
+    assert_eq!(from, [("203.0.113.5".to_owned(), 1)]);
+}
+
 /// What each route asks, written here a second time and by hand: a permission that changes in
 /// `routes.rs` has to change here too. `-` answers to anybody, `all` to a key that manages keys.
 const TABLE: &str = include_str!("table.txt");
