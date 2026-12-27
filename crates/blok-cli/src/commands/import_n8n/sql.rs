@@ -382,6 +382,29 @@ impl Statement {
 
     // -------------------------------------------------------- the steps
 
+    /// The call of the catalog's Node for MySQL or SQL Server, which names its parameters.
+    fn catalog(&self, call: &mut Call, reads: bool) -> String {
+        let named = self.kind == Kind::SqlServer;
+        let family = if named { "sqlserver" } else { "mysql" };
+        call.node = format!("{family}/{}@1", if reads { "query" } else { "execute" });
+        call.connect = vec![(family.to_owned(), family.to_owned())];
+        call.fields = vec!["sql".to_owned(), "params".to_owned()];
+        let of = |(name, value): &(String, String)| {
+            if named {
+                format!("{name}: {value}")
+            } else {
+                value.clone()
+            }
+        };
+        let values: Vec<String> = self.values.iter().map(of).collect();
+        let (open, close) = if named { ("{ ", " }") } else { ("[", "]") };
+        format!(
+            "{{ sql: {}, params: {} }}",
+            literal(&self.text),
+            wrap(open, &values, close)
+        )
+    }
+
     fn made(self, node: &Node, does: &str, mut js: Js) -> Made {
         let gives_rows =
             rows(&self.text) || self.kind == Kind::SqlServer && batch_gives_rows(&self.text);
@@ -409,29 +432,7 @@ impl Statement {
             let of = |(name, value): &(String, String)| format!("{name}: {value}");
             wrap("{ ", &self.values.iter().map(of).collect::<Vec<_>>(), " }")
         } else {
-            let family = if self.kind == Kind::MySql {
-                "mysql"
-            } else {
-                "sqlserver"
-            };
-            call.node = format!("{family}/{}@1", if reads { "query" } else { "execute" });
-            call.connect = vec![(family.to_owned(), family.to_owned())];
-            call.fields = vec!["sql".to_owned(), "params".to_owned()];
-            let named = self.kind == Kind::SqlServer;
-            let values: Vec<String> = self
-                .values
-                .into_iter()
-                .map(|(name, value)| match named {
-                    true => format!("{name}: {value}"),
-                    false => value,
-                })
-                .collect();
-            let (open, close) = if named { ("{ ", " }") } else { ("[", "]") };
-            format!(
-                "{{ sql: {}, params: {} }}",
-                literal(&self.text),
-                wrap(open, &values, close)
-            )
+            self.catalog(&mut call, reads)
         };
         let body = format!("{}  return {{ call: {given} }};", list.unwrap_or_default());
         let mut prepare = Code::new("prepare", vec![Arg::Block(body)], js);

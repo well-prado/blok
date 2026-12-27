@@ -151,7 +151,7 @@ pub(super) struct Js {
 }
 
 impl Js {
-    /// Whether it searches with a JMESPath query.
+    /// Whether it searches with `$jmespath`.
     pub(super) fn searches(&self) -> bool {
         self.scope.contains("$jmespath") || self.scope.contains("$jmesPath")
     }

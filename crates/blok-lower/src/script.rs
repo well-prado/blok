@@ -164,11 +164,11 @@ impl<'a> Visit<'a> for Reader {
         if names_steps(&it.object) {
             self.step(Some(&it.expression));
         }
-        if let Expression::Identifier(object) = &it.object {
-            if let Expression::StringLiteral(field) = &it.expression {
-                let pair = (object.name.to_string(), field.value.to_string());
-                self.script.fields.insert(pair);
-            }
+        if let Expression::Identifier(object) = &it.object
+            && let Expression::StringLiteral(field) = &it.expression
+        {
+            let pair = (object.name.to_string(), field.value.to_string());
+            self.script.fields.insert(pair);
         }
         walk::walk_computed_member_expression(self, it);
     }
