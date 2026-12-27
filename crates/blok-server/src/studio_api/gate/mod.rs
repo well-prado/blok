@@ -5,6 +5,7 @@
 
 mod lines;
 mod panel;
+mod room;
 mod sessions;
 
 use std::net::SocketAddr;
@@ -23,12 +24,14 @@ use blok_engine::studio_access::{StudioAct, random_hex};
 use futures::StreamExt as _;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::sync::OwnedSemaphorePermit;
 use tower::ServiceExt as _;
 
 pub use self::lines::PanelLine;
 pub(crate) use self::lines::PanelLines;
 use self::panel::NoGrant;
 pub use self::panel::{Grant, Panel};
+pub use self::room::Room;
 use self::sessions::{NotOpened, Revoked, Session, Sessions, hash_of};
 pub use self::sessions::{OpensProjects, ProjectStudio};
 use super::access::sign_in::is_this_machine;
@@ -66,13 +69,13 @@ impl std::fmt::Debug for Gate {
 }
 
 impl Gate {
-    /// `memory`: what the open projects may take together, in bytes.
+    /// `room`: the memory of the process, which `opener` shares.
     pub fn new(
         panel: Panel,
         screens: Screens,
         opener: Arc<dyn OpensProjects>,
         clock: Arc<dyn Clock>,
-        memory: Option<u64>,
+        room: Arc<Room>,
     ) -> Result<Arc<Self>, BlokError> {
         let policy = framed_by(panel.origin())
             .map_err(|_| BlokError::unexpected("The panel's address is no header.", "studio"))?;
@@ -81,7 +84,7 @@ impl Gate {
             screens,
             policy,
             clock,
-            sessions: Arc::new(Sessions::new(opener, memory)),
+            sessions: Arc::new(Sessions::new(opener, room)),
         }))
     }
 
@@ -149,10 +152,7 @@ async fn route(gate: &Arc<Gate>, req: Request) -> Response {
         };
     }
     match gate.session(project, req.headers()) {
-        Some(session) => {
-            let lines = gate.lines(&session, project);
-            inside(&session, lines, rest, req, gate.clock.now_ms()).await
-        }
+        Some(session) => in_turn(gate, &session, rest, req).await,
         None if rest == API && req.method() == Method::GET => {
             let panel = gate.panel.origin();
             let first =
@@ -164,6 +164,26 @@ async fn route(gate: &Arc<Gate>, req: Request) -> Response {
             refuse(StatusCode::UNAUTHORIZED, "unauthenticated", message)
         }
     }
+}
+
+/// The answer of a project's own Studio, once there is room for it.
+async fn in_turn(gate: &Gate, session: &Arc<Session>, rest: &str, req: Request) -> Response {
+    let lines = gate.lines(session, &session.project_id);
+    // A live view stays, and reads a little at a time.
+    if rest == LIVE {
+        return inside(session, lines, rest, req, gate.clock.now_ms()).await;
+    }
+    let reads = req.method() == Method::GET;
+    let reads = reads.then_some(&session.project.reads);
+    let Some(turn) = gate.sessions.room.turn(&session.person, reads).await else {
+        let message = "The Studio is busy. Try again in a moment.";
+        return refuse(StatusCode::SERVICE_UNAVAILABLE, "studio_busy", message);
+    };
+    let answer = inside(session, lines, rest, req, gate.clock.now_ms()).await;
+    if is_live(&answer) {
+        return answer;
+    }
+    until_it_is_sent(answer, turn.slot)
 }
 
 /// The project of an address, and what comes after it.
@@ -371,13 +391,6 @@ async fn inside(
         inner.extensions_mut().insert(peer);
     }
     inner.extensions_mut().insert(session.caller.clone());
-    // An action may wait for the app, and a live view stays.
-    let reads = inner.method() == Method::GET && rest != LIVE;
-    let _read = if reads {
-        session.project.reads.acquire().await.ok()
-    } else {
-        None
-    };
     let router = session.project.router.clone();
     let answer = match router.oneshot(inner).await {
         Ok(answer) => answer,
@@ -414,11 +427,23 @@ fn database_unavailable() -> Response {
     refuse(StatusCode::BAD_GATEWAY, "database_unavailable", message)
 }
 
+fn is_live(answer: &Response) -> bool {
+    let kind = answer.headers().get(header::CONTENT_TYPE);
+    kind.is_some_and(|kind| kind.as_bytes().starts_with(b"text/event-stream"))
+}
+
+/// The answer, holding the person's `slot` until the browser has it all.
+fn until_it_is_sent(answer: Response, slot: OwnedSemaphorePermit) -> Response {
+    let (parts, body) = answer.into_parts();
+    let body = body.into_data_stream().inspect(move |_| {
+        let _ = &slot;
+    });
+    Response::from_parts(parts, Body::from_stream(body))
+}
+
 /// A live view ends with its session, and holds the project's connections until then.
 fn until_it_ends(answer: Response, session: &Arc<Session>, now_ms: u64) -> Response {
-    let kind = answer.headers().get(header::CONTENT_TYPE);
-    let live = kind.is_some_and(|kind| kind.as_bytes().starts_with(b"text/event-stream"));
-    if !live {
+    if !is_live(&answer) {
         return answer;
     }
     let left = Duration::from_millis(session.ends_at_ms.saturating_sub(now_ms));
@@ -461,15 +486,9 @@ fn with_cookie(project: &str, id: &str, seconds: u64, plain: bool) -> Response {
     (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response()
 }
 
-fn release_too_large() -> Response {
-    let message = "The last release of this project is too large for Studio to show.";
-    refuse(StatusCode::CONFLICT, TOO_LARGE, message)
-}
-
 fn not_opened(why: NotOpened, project: &str) -> Response {
     match why {
         NotOpened::Revoked => no_grant(NoGrant::Ticket, project),
-        NotOpened::TooLarge => release_too_large(),
         NotOpened::Full => {
             let message = "Too many people have the Studio open. Try again in a few minutes.";
             refuse(StatusCode::SERVICE_UNAVAILABLE, "studio_full", message)
@@ -518,7 +537,8 @@ fn did_not_open(project: &str, err: &BlokError) -> Response {
         return refuse(StatusCode::CONFLICT, &err.code, &err.message);
     }
     if [TOO_LARGE, TOO_MUCH].contains(&err.code.as_str()) {
-        return release_too_large();
+        let message = "The last release of this project is too large for Studio to show.";
+        return refuse(StatusCode::CONFLICT, TOO_LARGE, message);
     }
     database_unavailable()
 }

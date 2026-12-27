@@ -7,13 +7,15 @@ use std::path::Path;
 use std::sync::Arc;
 
 use blok_domain::{BlokError, ErrorCategory, parse_rfc3339_ms};
-use blok_engine::releases::Releases;
+use blok_engine::releases::{Releases, TOO_LARGE};
 use blok_engine::{Clock, EngineBuilder, SqlGateway, SystemClock};
 use blok_logs::parse_ndjson_line;
 use blok_server::BlokServerBuilder;
 use blok_server::studio_api::apart::Apart;
 use blok_server::studio_api::fleet::Fleet;
-use blok_server::studio_api::gate::{Gate, Grant, OpensProjects, Panel, PanelLine, ProjectStudio};
+use blok_server::studio_api::gate::{
+    Gate, Grant, OpensProjects, Panel, PanelLine, ProjectStudio, Room,
+};
 use blok_server::studio_api::observability::Backends;
 use blok_server::studio_api::run_numbers::RunNumbers;
 use blok_server::studio_api::v1::streams::Streams;
@@ -38,18 +40,8 @@ const EACH_BYTE: u64 = 45;
 /// The memory this process has, in MB, where its container does not say.
 const MEMORY: &str = "BLOK_STUDIO_MEMORY_MB";
 
-async fn weight(releases: &Releases, release: Option<i64>) -> Result<u64, BlokError> {
-    let text = match release {
-        Some(number) => releases.size(number).await?,
-        None => None,
-    };
-    let text = text.and_then(|text| u64::try_from(text).ok());
-    Ok(EMPTY + text.unwrap_or_default().saturating_mul(EACH_BYTE))
-}
-
-/// What the open projects may take together: half of the memory there is. The rest is for what is
-/// read of them.
-fn for_projects() -> Option<u64> {
+/// The memory this process has, in bytes.
+fn memory() -> Option<u64> {
     let told = std::env::var(MEMORY).ok();
     let told = told.and_then(|mb| mb.trim().parse::<u64>().ok());
     let told = told.map(|mb| mb.saturating_mul(1024 * 1024));
@@ -61,7 +53,7 @@ fn for_projects() -> Option<u64> {
         let text = std::fs::read_to_string(file).ok()?;
         text.trim().parse::<u64>().ok()
     });
-    told.or_else(|| kept.next()).map(|bytes| bytes / 2)
+    told.or_else(|| kept.next())
 }
 
 /// Opens each project with what its ticket gave.
@@ -69,6 +61,24 @@ struct Projects {
     panel: String,
     /// The panel is on this machine: a SQLite file is then a database too.
     trying: bool,
+    room: Arc<Room>,
+}
+
+impl Projects {
+    /// About what the project of `releases` takes while it is open.
+    async fn weight(&self, releases: &Releases) -> Result<u64, BlokError> {
+        let text = match releases.newest().await? {
+            Some(number) => releases.size(number).await?,
+            None => None,
+        };
+        let text = text.and_then(|text| u64::try_from(text).ok());
+        let weight = EMPTY + text.unwrap_or_default().saturating_mul(EACH_BYTE);
+        if self.room.projects().is_some_and(|all| weight > all) {
+            let message = "The last release is more than this Studio has memory for.".to_owned();
+            return Err(refused(TOO_LARGE, message));
+        }
+        Ok(weight)
+    }
 }
 
 /// `blokctl studio serve --tickets <panel>`, listening at `address`.
@@ -84,18 +94,14 @@ pub(super) async fn serve(
     }
     let panel = Panel::new(panel, secret.trim())?;
     let from = panel.origin().to_owned();
+    let room = Arc::new(Room::new(memory()));
     let opener = Arc::new(Projects {
+        room: Arc::clone(&room),
         trying: panel.is_here(),
         panel: from.clone(),
     });
     let screens = super::studio::screens(studio_dir);
-    let gate = Gate::new(
-        panel,
-        screens,
-        opener,
-        Arc::new(SystemClock),
-        for_projects(),
-    )?;
+    let gate = Gate::new(panel, screens, opener, Arc::new(SystemClock), room)?;
     let listener = tokio::net::TcpListener::bind(address).await;
     let listener = listener.map_err(|e| {
         let message = format!("Failed to bind {address}: {e}");
@@ -179,8 +185,9 @@ impl OpensProjects for Projects {
         let store = Arc::new(store.with_seal_to_look(seal_of(&grant.journal_keys)));
         let sql = Arc::clone(&store) as Arc<dyn SqlGateway>;
         let releases = Arc::new(Releases::new(Arc::clone(&sql)));
+        let weight = self.weight(&releases).await?;
+        let _work = self.room.work(weight).await;
         let published = Published::read(&releases).await?;
-        let weight = weight(&releases, published.release).await?;
         let mut engine = EngineBuilder::new()
             .only_to_show(published.contracts.clone())
             .redact_keys(published.hidden())

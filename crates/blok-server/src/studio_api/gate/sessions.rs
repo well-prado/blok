@@ -17,6 +17,7 @@ use tokio::sync::{Semaphore, watch};
 
 use super::lines::PanelLine;
 use super::panel::Grant;
+use super::room::Room;
 use crate::BlokServer;
 use crate::studio_api::access::Caller;
 
@@ -26,11 +27,11 @@ const SESSIONS_MAX: usize = 5_000;
 /// fills the service for the others.
 const OF_A_PERSON: usize = 20;
 const OF_A_PROJECT: usize = 200;
-/// The requests a page already sent when it brought another ticket still carry the old cookie.
 /// Requests of one project that read its database at once; the next ones wait.
 const READS: usize = 2;
 /// A project somebody used this recently is not closed to make room for another.
 const IN_USE_MS: u64 = 60_000;
+/// The requests a page already sent when it brought another ticket still carry the old cookie.
 const LET_GO: Duration = Duration::from_secs(5);
 /// Whatever the panel says, a session is short: who left the team is out when it ends.
 const LONGEST_MS: u64 = 60 * 60_000;
@@ -117,8 +118,6 @@ impl Revoked {
 pub(super) enum NotOpened {
     /// No room for one more person, or for the project.
     Full,
-    /// The project alone is more than there is room for.
-    TooLarge,
     /// The panel took the person out while their ticket was being traded.
     Revoked,
 }
@@ -135,8 +134,7 @@ pub(super) struct Sessions {
     /// The last ones, with when.
     revoked: Mutex<Vec<(u64, Revoked)>>,
     failures: Mutex<(u64, BTreeMap<String, u32>)>,
-    /// The memory the open projects may take together, in bytes.
-    memory: Option<u64>,
+    pub(super) room: Arc<Room>,
 }
 
 /// Nothing here is left half written by a panic.
@@ -159,14 +157,14 @@ pub(super) fn hash_of<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
 }
 
 impl Sessions {
-    pub(super) fn new(opener: Arc<dyn OpensProjects>, memory: Option<u64>) -> Self {
+    pub(super) fn new(opener: Arc<dyn OpensProjects>, room: Arc<Room>) -> Self {
         Self {
             opener,
             open: Shared::default(),
             projects: Shared::default(),
             revoked: Mutex::default(),
             failures: Mutex::default(),
-            memory,
+            room,
         }
     }
 
@@ -254,13 +252,8 @@ impl Sessions {
             crowded.extend(oldest_over(&mut open, OF_A_PROJECT, |one| {
                 one.project_id == session.project_id
             }));
-            if self
-                .memory
-                .is_some_and(|all| session.project.studio.weight > all)
-            {
-                return Err(NotOpened::TooLarge);
-            }
-            let Some(closed) = make_room(&mut open, &session.project, self.memory, now_ms) else {
+            let memory = self.room.projects();
+            let Some(closed) = make_room(&mut open, &session.project, memory, now_ms) else {
                 return Err(NotOpened::Full);
             };
             crowded.extend(closed);

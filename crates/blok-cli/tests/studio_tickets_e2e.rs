@@ -1215,3 +1215,50 @@ async fn a_project_that_does_not_fit_waits_for_its_turn() {
     assert_eq!(cloud.enter("p_bank", &ticket()).await.0, 204);
     cloud.done().await;
 }
+
+/// BLOK-599: many projects with the heaviest run Studio shows, read all at once, stay under the 1 GB
+/// the container of the service has.
+#[tokio::test(flavor = "multi_thread")]
+async fn heavy_projects_together_fit_in_the_memory() {
+    const PROJECTS: usize = 6;
+    let Ok(postgres) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let cloud = Cloud::on(Some(&postgres)).await;
+    let [shop, _] = &cloud.apps;
+    let run = shop.run("x").await;
+    let numbers = |n: u32| format!("'{{\"x\":[0' || repeat(',0', {n}) || ']}}'");
+    // As much as one answer may bring, and a bit less than that.
+    shop.one(&format!(
+        "INSERT INTO blok_run_steps (run_id, step_key, output_json, generation, at_ms)
+         SELECT run_id, 'more_' || n, {}, 1, 0
+         FROM blok_runs, generate_series(1, 2) n WHERE run_id = '{run}'",
+        numbers(450_000)
+    ))
+    .await;
+    // Projects of the same database, each of somebody else.
+    let enter = async |n: usize| {
+        let ticket = cloud.ticket(shop, EVERYTHING, |gives| {
+            gives["project"]["id"] = json!(format!("p_{n}"));
+            gives["who"]["id"] = json!(format!("usr_{n}"));
+        });
+        let (status, said, cookie) = cloud.enter(&format!("p_{n}"), &ticket).await;
+        (status.as_u16(), said, cookie)
+    };
+    let open = futures::future::join_all((0..PROJECTS).map(&enter)).await;
+    let ask = async |n: usize| {
+        let path = format!("/p_{}/__blok/api/v1/runs/{run}", n % PROJECTS);
+        cloud.get(&path, &open[n % PROJECTS].2).await.0
+    };
+    assert!(open.iter().all(|one| one.0 == 204), "{open:?}");
+    let answers = futures::future::join_all((0..PROJECTS * 6).map(&ask)).await;
+    assert!(answers.contains(&200), "{answers:?}");
+    assert!(
+        answers.iter().all(|s| [200, 503].contains(s)),
+        "{answers:?}"
+    );
+    let most = peak(&cloud);
+    eprintln!("{PROJECTS} heavy projects read with {most} MB");
+    assert!(most < 900, "it took {most} MB: {answers:?}");
+    cloud.done().await;
+}
