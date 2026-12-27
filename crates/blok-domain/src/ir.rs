@@ -485,6 +485,10 @@ pub struct Catch {
     /// The error codes taken so; any other one still fails the run. All of them when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codes: Option<Vec<String>>,
+    /// With `each`, takes each item's failure and goes on with the others: the step's output has a
+    /// null where an item failed, and the name is the list of their errors, with their `index`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub items: bool,
 }
 
 impl Catch {

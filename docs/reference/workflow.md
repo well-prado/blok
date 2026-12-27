@@ -126,6 +126,7 @@ A step: one call of a node, or of a workflow of the project.
 | `catch` | object |  | Takes the step's failure as data, once it failed for good (after its last retry and its onError), and goes on with the run instead of failing it (a provider that refused a message). The step then reads as one its if skipped. |
 | `catch.as` | string | yes | The name the error has for the steps after it: ${refused.code}, ${refused.message}, ${refused.node}, ${refused.retryAfterMs} and ${refused.details}. It is null when the step succeeded, so the step's own output is read under "if": "${refused} == null". |
 | `catch.codes` | array of string |  | The error codes taken so; any other one fails the run. Every error of the step when absent. |
+| `catch.items` | boolean |  | With each: takes the failure of each item and goes on with the others. The step's output keeps the items' order, with null where one failed, and the name is the list of their errors (${refused.0.index}, .code, .message, .node, .retryAfterMs, .details), empty when every item worked. onError then runs only when the step fails the run. |
 | `concurrency` | integer |  | With each: how many items run at once. |
 | `connect` | map of string |  | The node's connection handle to the name of a managed connection (blokctl connection add), when the two differ. |
 | `deadline` | string |  | How long after the run reaches this step it should have finished ("15m", "2h", "1d"). A durable run past it records deadline_missed once (a log line and a run event), and the step's late end deadline_resolved. |
@@ -148,7 +149,7 @@ A step: one call of a node, or of a workflow of the project.
 | `stream.id` | string |  | The event's id. |
 | `stream.if` | string |  | Sends only the pieces this holds for (${chunk.text} != null). |
 | `undo` | [entries](#entries) |  | Entries that undo the step's effect when a later step fails the run for good, last done first undone. |
-| `until` | string |  | With each: a loop that stops once this holds (${turn.done} == true). It is read after each item, with ${item} and, under the step's own name, what that item answered. Items run one at a time, and the next starts only when the one before it ended, whatever it waited for. |
+| `until` | string |  | With each: a loop that stops once this holds (${turn.done} == true). It is read after each item, with ${item} and, under the step's own name, what that item answered. The step's inputs read under that name what the item before answered, null for the first (a page's cursor). Items run one at a time, and the next starts only when the one before it ended, whatever it waited for. |
 
 ## `transaction`
 

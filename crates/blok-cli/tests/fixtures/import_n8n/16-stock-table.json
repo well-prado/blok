@@ -1,0 +1,294 @@
+{
+  "id": "16stocktablexxxx",
+  "name": "Stock table",
+  "nodes": [
+    {
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "stock-table",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "webhookId": "stock-table",
+      "id": "00000000-0000-4000-8000-000000000000",
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "name": "The table",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "parameters": {
+        "resource": "table",
+        "operation": "create",
+        "tableName": "stock",
+        "columns": {
+          "column": [
+            {
+              "name": "product",
+              "type": "string"
+            },
+            {
+              "name": "left",
+              "type": "number"
+            },
+            {
+              "name": "sold_out",
+              "type": "boolean"
+            }
+          ]
+        },
+        "options": {
+          "createIfNotExists": true
+        }
+      },
+      "id": "00000000-0000-4000-8000-000000000001",
+      "position": [
+        200,
+        0
+      ]
+    },
+    {
+      "name": "Lines",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "jsCode": "return $('Webhook').first().json.body.lines.map((json) => ({ json }));"
+      },
+      "id": "00000000-0000-4000-8000-000000000002",
+      "position": [
+        400,
+        0
+      ]
+    },
+    {
+      "name": "Keep",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "parameters": {
+        "resource": "row",
+        "operation": "upsert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "stock"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "product",
+              "condition": "eq",
+              "keyValue": "={{ $json.product }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "product": "={{ $json.product }}",
+            "left": "={{ $json.left }}",
+            "sold_out": "={{ $json.left === 0 }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "product",
+              "displayName": "product",
+              "type": "string",
+              "display": true,
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "left",
+              "displayName": "left",
+              "type": "number",
+              "display": true,
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "sold_out",
+              "displayName": "sold_out",
+              "type": "boolean",
+              "display": true,
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000003",
+      "position": [
+        600,
+        0
+      ]
+    },
+    {
+      "name": "Low",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "stock"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "left",
+              "condition": "lt",
+              "keyValue": 5
+            }
+          ]
+        },
+        "returnAll": true,
+        "options": {}
+      },
+      "executeOnce": true,
+      "id": "00000000-0000-4000-8000-000000000004",
+      "position": [
+        800,
+        0
+      ]
+    },
+    {
+      "name": "Said",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "0",
+              "name": "product",
+              "value": "={{ $json.product }}",
+              "type": "string"
+            },
+            {
+              "id": "1",
+              "name": "left",
+              "value": "={{ $json.left }}",
+              "type": "number"
+            },
+            {
+              "id": "2",
+              "name": "out",
+              "value": "={{ $json.sold_out }}",
+              "type": "boolean"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000005",
+      "position": [
+        1000,
+        0
+      ]
+    },
+    {
+      "name": "One list",
+      "type": "n8n-nodes-base.aggregate",
+      "typeVersion": 1,
+      "parameters": {
+        "aggregate": "aggregateAllItemData",
+        "destinationFieldName": "low",
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000006",
+      "position": [
+        1200,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "The table",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "The table": {
+      "main": [
+        [
+          {
+            "node": "Lines",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lines": {
+      "main": [
+        [
+          {
+            "node": "Keep",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keep": {
+      "main": [
+        [
+          {
+            "node": "Low",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Low": {
+      "main": [
+        [
+          {
+            "node": "Said",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Said": {
+      "main": [
+        [
+          {
+            "node": "One list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": true
+}

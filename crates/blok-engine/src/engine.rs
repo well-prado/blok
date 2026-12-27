@@ -367,7 +367,7 @@ impl EngineBuilder {
             ai: Arc::clone(&self.ai),
             cards: Arc::clone(&self.cards),
         };
-        for node in crate::nodes::handlers(&deps) {
+        for node in crate::nodes::all_handlers(&deps) {
             let id = node.contract().id.clone();
             if let std::collections::btree_map::Entry::Vacant(free) = self.nodes.entry(id) {
                 self.native.insert(free.key().clone());
@@ -2679,7 +2679,7 @@ impl Engine {
         let caught = step
             .catch
             .as_ref()
-            .filter(|catch| catch.takes(&err.code) && options.unwinding.is_none());
+            .filter(|c| !c.items && c.takes(&err.code) && options.unwinding.is_none());
         if let Some(failed) = &options.failed_step {
             failed.set(undo_key(options, &step.name));
         }
@@ -2768,7 +2768,7 @@ impl Engine {
             return Ok(());
         }
         self.known_step(wf_id, step, options)?;
-        if let Some(catch) = &step.catch
+        if let Some(catch) = step.catch.as_ref().filter(|catch| !catch.items)
             && let Some(error) = self.caught_before(step, options).await?
         {
             return self
@@ -2784,11 +2784,12 @@ impl Engine {
         } else {
             self.invoke_step_once(wf_id, step, None, scope, options, &sink)
                 .await
+                .map(|output| (output, Vec::new()))
         };
         undos.extend(sink.take());
 
-        let output = match exec_res {
-            Ok(out) => out,
+        let (output, refused) = match exec_res {
+            Ok(ended) => ended,
             Err(err) => {
                 return self
                     .step_failed(wf_id, step, err, scope, undos, options)
@@ -2812,9 +2813,7 @@ impl Engine {
             }
         }
         scope.set(&step.name, output);
-        if let Some(catch) = &step.catch {
-            scope.skip(&catch.name);
-        }
+        say_refused(step, refused, scope);
         if let Some(undo_steps) = &step.undo {
             undos.push(UndoRecord {
                 step_name: step.name.clone(),
@@ -2862,6 +2861,7 @@ impl Engine {
         Ok(())
     }
 
+    /// The outputs of a step's items, and the errors its `catch` took item by item.
     async fn run_step_each(
         &self,
         wf_id: &str,
@@ -2870,20 +2870,18 @@ impl Engine {
         scope: &Scope,
         options: &CallOptions,
         sink: &SubUndos,
-    ) -> Result<Value, BlokError> {
+    ) -> Result<(Value, Vec<Value>), BlokError> {
         let Lookup::Present(Value::Array(list)) = render_string(each_expr, scope, wf_id)? else {
             return Err(BlokError::workflow_each(
                 format!("\"{each_expr}\" is not a list."),
                 wf_id,
             ));
         };
-        if list.is_empty() {
-            return Ok(Value::Array(Vec::new()));
-        }
         if let Some(until) = &step.until {
             return self
                 .run_step_until(wf_id, step, (list, until), scope, options, sink)
-                .await;
+                .await
+                .map(|output| (output, Vec::new()));
         }
 
         let limit = step.concurrency.unwrap_or(1).max(1);
@@ -2902,40 +2900,87 @@ impl Engine {
                 if fail_flag.load(Ordering::SeqCst) {
                     return Ok(None);
                 }
-                match self
-                    .invoke_step_once(wf_id, step, Some(idx), &inside, options, sink)
-                    .await
-                {
-                    Ok(val) => Ok(Some(val)),
-                    Err(err) => {
-                        // A suspended item lets its siblings start; a failed one stops them.
-                        if err.code != CODE_WORKFLOW_SUSPENDED {
-                            fail_flag.store(true, Ordering::SeqCst);
-                        }
-                        Err(err)
-                    }
+                let done = self
+                    .run_item(wf_id, step, idx, &inside, options, sink)
+                    .await;
+                if done.as_ref().is_err_and(|(_, stops)| *stops) {
+                    fail_flag.store(true, Ordering::SeqCst);
                 }
+                done.map(Some).map_err(|(err, _)| err)
             }
         });
 
         let outcomes = join_all(tasks).await;
-        let mut results = Vec::with_capacity(outcomes.len());
+        let (mut results, mut refused) = (Vec::with_capacity(outcomes.len()), Vec::new());
         let mut error = None;
         for outcome in outcomes {
             match outcome {
-                Ok(Some(val)) => results.push(val),
+                Ok(Some(ItemEnd::Done(val))) => results.push(val),
+                Ok(Some(ItemEnd::Refused(why))) => {
+                    results.push(Value::Null);
+                    refused.push(why);
+                }
                 Ok(None) => {}
                 Err(err) => error = Some(reported(error, err)),
             }
         }
         match error {
             Some(err) => Err(err),
-            None => Ok(Value::Array(results)),
+            None => Ok((Value::Array(results), refused)),
         }
     }
 
+    /// One item of an `each` step. Its error says whether the items not started yet stay so: a
+    /// suspended item lets them start, and so does one a `catch` with `items` waits to try again.
+    async fn run_item(
+        &self,
+        wf_id: &str,
+        step: &Step,
+        idx: usize,
+        inside: &Scope,
+        options: &CallOptions,
+        sink: &SubUndos,
+    ) -> Result<ItemEnd, (BlokError, bool)> {
+        let ends_all = |err| (err, true);
+        let of_items = step.catch.as_ref().filter(|catch| catch.items);
+        let key = format!("{}[{idx}]~caught", undo_key(options, &step.name));
+        let journal = self.journal.as_ref().zip(options.fence.as_ref());
+        if let (Some(_), Some((journal, fence))) = (of_items, journal)
+            && let Some(error) = journal.done_step(fence, &key).await.map_err(ends_all)?
+        {
+            return Ok(ItemEnd::Refused(error));
+        }
+        let ran = self
+            .invoke_step_once(wf_id, step, Some(idx), inside, options, sink)
+            .await;
+        let err = match ran {
+            Ok(output) => return Ok(ItemEnd::Done(output)),
+            Err(err) => err,
+        };
+        let suspended = err.code == CODE_WORKFLOW_SUSPENDED;
+        let ends = err.stops_run() || err.cancels_run() || err.times_run_out();
+        if of_items.is_none() || ends || options.unwinding.is_some() {
+            return Err((err, !suspended));
+        }
+        let err = out_of_step_retries(step, options, err);
+        if self.will_retry(options, &err).await.map_err(ends_all)? {
+            return Err((err, false));
+        }
+        if !of_items.is_some_and(|catch| catch.takes(&err.code)) {
+            return Err((err, true));
+        }
+        let mut error = error_as_scope_value(&err);
+        error["index"] = json!(idx);
+        if let Some((journal, fence)) = journal {
+            let saved = journal.save_step(fence, &key, &error).await;
+            saved.map_err(ends_all)?;
+        }
+        Ok(ItemEnd::Refused(error))
+    }
+
     /// A loop: one item after the other, until the condition holds after one of them. An item that
-    /// suspends the run stops here, so the next never starts before it ended.
+    /// suspends the run stops here, so the next never starts before it ended. An item reads what the
+    /// one before it answered under the step's own name, null for the first.
     async fn run_step_until(
         &self,
         wf_id: &str,
@@ -2949,6 +2994,7 @@ impl Engine {
         for (idx, item) in list.into_iter().enumerate() {
             let mut inside = scope.child();
             inside.set("item", item);
+            inside.set(&step.name, results.last().cloned().unwrap_or_default());
             let output = self
                 .invoke_step_once(wf_id, step, Some(idx), &inside, options, sink)
                 .await?;
@@ -3405,6 +3451,23 @@ fn undo_key(options: &CallOptions, step_name: &str) -> String {
         Some(prefix) => format!("{prefix}:{step_name}"),
         None => step_name.to_owned(),
     }
+}
+
+/// What a step that worked leaves under the name of its `catch`: null, or, item by item, the
+/// errors it took.
+fn say_refused(step: &Step, refused: Vec<Value>, scope: &mut Scope) {
+    match &step.catch {
+        Some(catch) if catch.items => scope.set(&catch.name, Value::Array(refused)),
+        Some(catch) => scope.skip(&catch.name),
+        None => {}
+    }
+}
+
+/// How one item of an `each` step ended, when the step goes on.
+enum ItemEnd {
+    Done(Value),
+    /// The error the step's `catch` took from it.
+    Refused(Value),
 }
 
 /// A step its `if` left out: neither its output nor the error of its `catch` is there.

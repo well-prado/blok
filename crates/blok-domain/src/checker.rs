@@ -1424,7 +1424,7 @@ impl<'a> WorkflowChecker<'a> {
         self.check_deadline(step, &at);
         let shape = lookup(&step.node);
         if let Some(catch) = &step.catch {
-            self.check_catch(catch, shape.as_ref(), in_tx, &at);
+            self.check_catch(step, catch, shape.as_ref(), in_tx, &at);
         }
         if let Some(found) = &shape {
             self.check_ends(step, found, &at);
@@ -1446,7 +1446,10 @@ impl<'a> WorkflowChecker<'a> {
 
         let depth = self.context.len();
         self.assume(step.condition.as_deref());
-        let inside = self.resolve_each_scope(step, visible, certain, &at);
+        let mut inside = self.resolve_each_scope(step, visible, certain, &at);
+        if step.until.is_some() {
+            inside.insert(step.name.clone(), answered_before(step, shape.as_ref()));
+        }
         let given = self.check_step_inputs(step, shape.as_ref(), &inside, certain, &at);
         self.check_sealed_reads(step, &inside, certain, &at);
         self.check_step_stream(step, shape.as_ref(), &inside, in_tx, &at);
@@ -1462,7 +1465,12 @@ impl<'a> WorkflowChecker<'a> {
         let node_output = shape.and_then(|s| s.output);
         let output = item_output(step, node_output, given);
         self.check_until(step, inside, output.clone(), &at);
+        let holes = step.catch.as_ref().is_some_and(|catch| catch.items);
         let result_shape = match (&step.each, output) {
+            (Some(_), Some(mut output)) if holes => {
+                crate::guard::add_null(&mut output);
+                Some(JsonSchema::array(output))
+            }
             (Some(_), Some(output)) => Some(JsonSchema::array(output)),
             (Some(_), None) => Some(JsonSchema::kind("array")),
             (None, output) => output,
@@ -1551,12 +1559,31 @@ impl<'a> WorkflowChecker<'a> {
 
     /// A step's `catch` (BLOK-378): codes the step can fail with, and nothing a failure leaves to
     /// undo or roll back, since the run goes on.
-    fn check_catch(&mut self, catch: &Catch, found: Option<&NodeShape>, in_tx: bool, at: &At) {
+    fn check_catch(
+        &mut self,
+        step: &Step,
+        catch: &Catch,
+        found: Option<&NodeShape>,
+        in_tx: bool,
+        at: &At,
+    ) {
         if in_tx {
             let line = format!(
                 "{at}: a step inside a \"transaction\" block takes no \"catch\": its failure rolls the block back."
             );
             self.tell(Code::InTransaction, &at.on("catch"), line);
+        }
+        if catch.items && step.each.is_none() {
+            let line = format!(
+                "{at}: its \"catch\" has \"items\", which takes the failure of each item of an \"each\", and the step has no \"each\"."
+            );
+            self.tell(Code::BadCatch, &at.on("catch.items"), line);
+        }
+        if catch.items && step.until.is_some() {
+            let line = format!(
+                "{at}: \"until\" reads what each item answered, so an item whose failure \"catch\" takes (\"items\") has nothing for it. Leave one of the two out."
+            );
+            self.tell(Code::BadCatch, &at.on("catch.items"), line);
         }
         let Some(found) = found else {
             return;
@@ -1605,12 +1632,29 @@ impl<'a> WorkflowChecker<'a> {
         }
     }
 
+    /// The errors a `catch` took item by item: a list, empty when every item worked, there
+    /// whenever the step ran.
+    fn remember_refused_items(&mut self, step: &Step, catch: &Catch, visible: &mut Visible) {
+        let guard = step.condition.as_ref();
+        if let Some((cond, parsed)) = guard.and_then(|c| Some((c, parse_condition(c).ok()?))) {
+            self.guards
+                .insert(catch.name.clone(), (cond.clone(), parsed));
+        }
+        let mut error = error_shape();
+        let props = error.properties.get_or_insert_default();
+        props.insert("index".to_owned(), JsonSchema::kind("integer"));
+        visible.insert(catch.name.clone(), Some(JsonSchema::array(error)));
+    }
+
     /// Makes a step's output readable after it; a step with an `if` keeps its guard, and is not
     /// `prev`.
     fn remember_step(&mut self, step: &Step, visible: &mut Visible, shape: Option<JsonSchema>) {
-        if let Some(catch) = &step.catch {
+        if let Some(catch) = step.catch.as_ref().filter(|catch| !catch.items) {
             self.remember_caught(step, catch, visible, shape);
             return;
+        }
+        if let Some(catch) = &step.catch {
+            self.remember_refused_items(step, catch, visible);
         }
         if let Some(cond) = &step.condition {
             if visible.contains_key("prev") {
@@ -2953,6 +2997,17 @@ fn item_output(
         (None, Some(declared)) => Some(declared),
         (Some(base), Some(declared)) => Some(narrow_output(base, declared)),
     }
+}
+
+/// What the item before this one answered, which a step with `until` reads under its own name: null
+/// for the first.
+fn answered_before(step: &Step, shape: Option<&NodeShape>) -> Option<JsonSchema> {
+    if step.node == MAP_NODE && step.output.is_none() {
+        return None;
+    }
+    let mut output = item_output(step, shape?.output.clone(), JsonSchema::any())?;
+    crate::guard::add_null(&mut output);
+    Some(output)
 }
 
 fn error_shape() -> JsonSchema {

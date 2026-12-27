@@ -566,5 +566,186 @@
     }
    }
   ]
+ },
+ {
+  "workflow": "14-charge-each-card",
+  "body": {
+   "cards": [
+    {
+     "who": "Ana",
+     "card": "good"
+    },
+    {
+     "who": "Bia",
+     "card": "bad"
+    },
+    {
+     "who": "Caio",
+     "card": "good"
+    }
+   ]
+  },
+  "status": 200,
+  "answer": {
+   "cards": [
+    {
+     "who": "Ana",
+     "charge": "ch_1"
+    },
+    {
+     "who": "Caio",
+     "charge": "ch_1"
+    },
+    {
+     "who": "Bia",
+     "why": "402 - \"{\\\"message\\\":\\\"card refused\\\"}\""
+    }
+   ]
+  },
+  "calls": [
+   {
+    "method": "POST",
+    "path": "/charges/good",
+    "body": null
+   },
+   {
+    "method": "POST",
+    "path": "/charges/bad",
+    "body": null
+   },
+   {
+    "method": "POST",
+    "path": "/charges/good",
+    "body": null
+   }
+  ]
+ },
+ {
+  "workflow": "15-ask-until-ready",
+  "body": {
+   "order": "A1",
+   "after": 3
+  },
+  "status": 200,
+  "answer": {
+   "order": "A1",
+   "asked": 3,
+   "last": 3
+  },
+  "calls": [
+   {
+    "method": "POST",
+    "path": "/messages",
+    "body": {
+     "to": "A1",
+     "turn": 0
+    }
+   },
+   {
+    "method": "POST",
+    "path": "/messages",
+    "body": {
+     "to": "A1",
+     "turn": 1
+    }
+   },
+   {
+    "method": "POST",
+    "path": "/messages",
+    "body": {
+     "to": "A1",
+     "turn": 2
+    }
+   }
+  ]
+ },
+ {
+  "workflow": "15-ask-until-ready",
+  "body": {
+   "order": "B2",
+   "after": 1
+  },
+  "status": 200,
+  "answer": {
+   "order": "B2",
+   "asked": 1,
+   "last": 1
+  },
+  "calls": [
+   {
+    "method": "POST",
+    "path": "/messages",
+    "body": {
+     "to": "B2",
+     "turn": 0
+    }
+   }
+  ]
+ },
+ {
+  "workflow": "16-stock-table",
+  "body": {
+   "lines": [
+    {
+     "product": "tea",
+     "left": 9
+    },
+    {
+     "product": "rice",
+     "left": 2
+    },
+    {
+     "product": "salt",
+     "left": 0
+    }
+   ]
+  },
+  "status": 200,
+  "answer": {
+   "low": [
+    {
+     "product": "rice",
+     "left": 2,
+     "out": false
+    },
+    {
+     "product": "salt",
+     "left": 0,
+     "out": true
+    }
+   ]
+  },
+  "calls": []
+ },
+ {
+  "workflow": "16-stock-table",
+  "body": {
+   "lines": [
+    {
+     "product": "tea",
+     "left": 4
+    },
+    {
+     "product": "rice",
+     "left": 30
+    }
+   ]
+  },
+  "status": 200,
+  "answer": {
+   "low": [
+    {
+     "product": "tea",
+     "left": 4,
+     "out": false
+    },
+    {
+     "product": "salt",
+     "left": 0,
+     "out": true
+    }
+   ]
+  },
+  "calls": []
  }
 ]

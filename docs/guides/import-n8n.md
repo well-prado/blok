@@ -88,21 +88,27 @@ The first line says how much was translated: `92% translated: 23 of 25 nodes, 4 
 
 | In n8n | Here |
 |---|---|
-| Webhook, Form, Chat, Telegram | An `http` trigger. The webhook keeps its path under `/webhook/`. |
+| Webhook, Chat, Telegram | An `http` trigger. The webhook keeps its path under `/webhook/`. |
+| Form | A route under `/form/` with a [page of its own](forms.md): the same questions, choices and files. The form's last page (a text, a page of HTML, an address or a file) is the route's answer. |
+| Send and wait for a response, by Gmail, Outlook, SMTP, Telegram, Slack or WhatsApp | [`workflows/approvals/ask@1`](approvals.md), with the block and the channel's recipe added to the app. The run sleeps until the person approves, writes or fills the form, or the time ends. |
 | Schedule, Cron, Interval | A `cron` trigger, in the workflow's time zone. |
 | Error Trigger | A [`runs` trigger](failed-runs.md) for the workflows of the same import that named it for their errors, or for every one. |
 | Gmail, IMAP, RSS, Drive, Sheets, Airtable, Notion triggers | A `stream` trigger fed by the catalog's `listen` Node. |
 | Execute Workflow | A step that calls that workflow. When n8n did not wait for it, `run/start@1`. |
 | Edit Fields, IF, Filter, Switch, Merge, Sort, Limit, Split Out, Aggregate, Summarize, Remove Duplicates | A handler each. |
 | Loop Over Items | An `each` over the batches, which runs the inside of the loop as a workflow of its own. |
+| A loop drawn with arrows | An `each` with `until`, which takes one turn after the other, up to 1,000. |
+| Data tables | Tables of the project's database, called `n8n_<name>`, made by two migrations: one for SQLite, one for Postgres. |
+| Postgres | A query in `queries/<workflow>/`, run by `db/query@1` or `db/write@1` on the connection `postgres`. Values written into the SQL become parameters. |
+| MySQL | The catalog's `mysql/query@1` and `mysql/execute@1`. |
 | Wait | A short one holds the step; a long one is a `wait`, which survives a restart. |
 | Code | A handler with the same JavaScript, marked for review. |
 | HTTP Request | [`http/request@1`](outside-services.md), with the files it downloads or sends. A key in the address goes in the connection, as `queryAuth`. |
 | Slack, Telegram, WhatsApp, Gmail, Google Sheets, Drive, Docs and Calendar, Notion, Airtable, HubSpot, GitHub, Supabase, Discord, X, LinkedIn, Todoist, Twilio, Redis, WordPress, RSS, e-mail | The catalog's Node, between a step that prepares its input and one that reads its answer. |
 | Basic LLM Chain, Information Extractor, a plain Agent, OpenAI, Gemini, Anthropic | The connector's chat Node, with a JSON schema when the answer has a shape. |
 
-These are always in **Missing**: loops drawn with arrows, agents with tools or memory, Python code, data tables,
-SQL databases, multi-page forms, and "send and wait for an answer", for which [`@blok/approvals`](approvals.md) is the ready block.
+These are always in **Missing**: agents with tools or memory ([`@blok/agent`](agents.md) is the ready block), Python code, SQL put together while the
+workflow runs, the pages of a form after the first, and a question asked of a whole Slack channel.
 
 ## Before you publish
 
@@ -117,6 +123,11 @@ SQL databases, multi-page forms, and "send and wait for an answer", for which [`
 - **A schedule with no time zone reads in UTC.** n8n used its server's time zone, which is not in the file. Set `timezone` in the `cron` trigger.
 - **A failed call is tried again.** BLOK repeats an error that may pass, such as a 503, and the route answers 202 while it does. n8n failed at once. Put
   `"retries": 0` on the step to keep that. Steps whose error goes on to the next step already have it.
-- **A failed item stops the step.** When a step calls a service for ten items and the third fails, the others are not tried, even if the error goes on.
+- **The rows of a data table stay in n8n.** The file has the table's columns, never its rows. Download them there as CSV and put them in `n8n_<name>`.
+- **A database of the app's own needs no connection.** When the Postgres that n8n used becomes the app's, take `"connect": { "db": "postgres" }` out of
+  the steps.
+- **A count from Postgres is a number here**, where n8n gives `"3"`, a text.
+- **Only the person asked can answer.** In n8n whoever has the message can. Give a chat or an address of one person, not of a group. Waiting needs
+  `blokctl serve --workers`, and the links need `BLOK_PUBLIC_APP_URL`.
 - **Fields lose their order between steps.** JSON has none, so a CSV made from data that came in a request has its columns in alphabetical order.
 - **A CSV read back is cleaner here.** n8n leaves an invisible mark in the name of the first column of the files it makes; BLOK does not.

@@ -3039,6 +3039,10 @@
                     "type": "string"
                   },
                   "type": "array"
+                },
+                "items": {
+                  "description": "With each: takes the failure of each item and goes on with the others. The step's output keeps the items' order, with null where one failed, and the name is the list of their errors (${refused.0.index}, .code, .message, .node, .retryAfterMs, .details), empty when every item worked. onError then runs only when the step fails the run.",
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -3154,7 +3158,7 @@
               "description": "Entries that undo the step's effect when a later step fails the run for good, last done first undone."
             },
             "until": {
-              "description": "With each: a loop that stops once this holds (${turn.done} == true). It is read after each item, with ${item} and, under the step's own name, what that item answered. Items run one at a time, and the next starts only when the one before it ended, whatever it waited for.",
+              "description": "With each: a loop that stops once this holds (${turn.done} == true). It is read after each item, with ${item} and, under the step's own name, what that item answered. The step's inputs read under that name what the item before answered, null for the first (a page's cursor). Items run one at a time, and the next starts only when the one before it ended, whatever it waited for.",
               "type": "string"
             }
           },
