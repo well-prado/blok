@@ -289,6 +289,7 @@ async fn add_recipe_brings_its_connectors_ejects_its_app_files_and_numbers_its_m
         .await
         .unwrap();
     run(&app, &["migrate", "new", "first"]).await.unwrap();
+    std::fs::write(app.join("migrations/0001_first.sql"), "SELECT 1;").unwrap();
 
     let found = run(&app, &["catalog", "search", "audit", "--from", from])
         .await

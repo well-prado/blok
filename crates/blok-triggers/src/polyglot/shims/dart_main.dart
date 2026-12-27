@@ -102,6 +102,19 @@ Future<Object?> _sql(Object query, [List<Object?> params = const []]) {
   return call;
 }
 
+/// What `stopped(ctx)` asks the host (BLOK-463), in line with the calls of `_sql`.
+Future<bool> _stopped() {
+  final call = _pending.then((_) async {
+    stdout.write('\x1e{"call":"stopped"}\n');
+    await stdout.flush();
+    if (!await _lines.moveNext()) return true;
+    final reply = jsonDecode(_lines.current) as Map<String, dynamic>;
+    return reply['ok'] != true || reply['value'] == true;
+  });
+  _pending = call.then((_) {}, onError: (_) {});
+  return call;
+}
+
 Map<String, dynamic> _asMap(Object? value) =>
     value is Map ? Map<String, dynamic>.from(value) : <String, dynamic>{};
 
@@ -115,6 +128,7 @@ Future<Map<String, Object?>> _handle(String line) async {
     final id = req['id'];
     final ctx = _asMap(req['ctx'])
       ..['sql'] = _sql
+      ..['stopped'] = _stopped
       ..['tell'] = (Map<String, Object?> line) => _tell(id, line);
     final out = await runZoned(
       () async => await handler(_asMap(req['input']), ctx),

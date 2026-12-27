@@ -1,4 +1,4 @@
-//! `blokctl import n8n` (BLOK-426): thirteen common workflows are imported into a new app, pass
+//! `blokctl import n8n` (BLOK-426): common workflows are imported into a new app, pass
 //! `blokctl check`, and then answer and call the outside services exactly as a real n8n did with
 //! the same requests (`fixtures/import_n8n/expected/answers.json`, recorded once; see the README
 //! there). Those that need Nodes of the catalog, or a package, run with `BLOK_TEST_CATALOG`.
@@ -173,6 +173,7 @@ impl Dev {
             .args(["dev", "--port", &port.to_string()])
             .args(more)
             .env_remove("DATABASE_URL")
+            .env("BLOK_PUBLIC_APP_URL", format!("http://127.0.0.1:{port}"))
             .stdout(Stdio::null())
             .stderr(std::fs::File::create(&log).unwrap())
             .spawn()
@@ -461,6 +462,80 @@ async fn a_file_is_downloaded_and_sent_with_its_key_in_the_address() {
         assert!(text.contains(part), "{part}: {text}");
     }
     assert!(received[0].windows(PNG.len()).any(|w| w == PNG));
+}
+
+/// Sends a page's form as a browser does, and gives the page that comes back.
+async fn fill(url: &str, fields: &[(&str, &str)]) -> String {
+    let sent = client()
+        .post(url)
+        .header("accept", "text/html")
+        .form(fields);
+    let res = sent.send().await.unwrap();
+    let status = res.status();
+    let page = res.text().await.unwrap();
+    assert!(status.is_success(), "{status}: {page}");
+    page
+}
+
+/// The first e-mail the app wrote, once there is one.
+async fn mailed(app: &Path, dev: &Dev) -> String {
+    for _ in 0..200 {
+        let files = std::fs::read_dir(app.join(".blok/mail-outbox"));
+        if let Some(file) = files.into_iter().flatten().flatten().next() {
+            return std::fs::read_to_string(file.path()).unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("no e-mail was written:\n{}", dev.said());
+}
+
+/// A form's page asks, a person answers by the link of an e-mail, and the run goes on with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_form_is_a_page_and_a_question_waits_for_its_answer() {
+    let (base, calls) = fake().await;
+    let given = fresh_dir("files-visit");
+    let export = std::fs::read_to_string(fixtures().join("17-visit-request.json")).unwrap();
+    std::fs::write(given.join("visit.json"), export.replace(FAKE, &base)).unwrap();
+    let app = fresh_dir("visit");
+    ok(&app, &["init", "."]);
+    ok(&app, &["import", "n8n", given.to_str().unwrap()]);
+    ok(&app, &["check"]);
+    let dev = Dev::start(&app, &["--workers"]).await;
+    let form = format!("{}/form/visit", dev.base);
+    let page = client().get(&form).send().await.unwrap();
+    let page = page.text().await.unwrap();
+    for part in ["<h1>Visit us</h1>", "How many people?", "name=\"lunch\""] {
+        assert!(page.contains(part), "{part}: {page}");
+    }
+    let answers = [
+        ("your_name", "Rui"),
+        ("how_many_people", "3"),
+        ("lunch", "Yes"),
+    ];
+    // The run waits for a person, so the page says its own words.
+    let page = fill(&form, &answers).await;
+    assert!(page.contains("<h1>Received</h1>"), "{page}");
+    let mail = mailed(&app, &dev).await;
+    assert!(
+        mail.contains("Visit of Rui") && mail.contains("3 people"),
+        "{mail}"
+    );
+    let (_, link) = mail.split_once("/approvals/").unwrap();
+    let (link, _) = link.split_once('"').unwrap();
+    let (id, token) = link.split_once("?token=").unwrap();
+    assert!(calls.lock().unwrap().is_empty());
+    let answer = [("token", token), ("decision", "approve")];
+    fill(&format!("{}/approvals/{id}", dev.base), &answer).await;
+    for _ in 0..200 {
+        if !calls.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let calls = calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1, "{calls:?}\n{}", dev.said());
+    let want = json!({ "to": "door", "text": "Rui, 3", "lunch": "Yes" });
+    assert_eq!(calls[0]["body"], want);
 }
 
 /// What has no translation stays in the app as a step that stops the run, named in the report.

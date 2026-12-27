@@ -164,13 +164,21 @@ sql = lambda do |query, params = []|
   batch ? reply["results"] : reply["results"][0]
 end
 
+# ctx["stopped"].call (BLOK-463): whether the run was asked to stop, or nobody waits for the answer.
+stopped = lambda do
+  write_frame.call({ "call" => "stopped" })
+  line = STDIN.gets
+  reply = line ? JSON.parse(line) : {}
+  !reply["ok"] || reply["value"] == true
+end
+
 STDIN.each_line do |line|
   line = line.strip
   next if line.empty?
   begin
     req = JSON.parse(line)
     saying.request = req["id"]
-    ctx = (req["ctx"] || {}).merge("sql" => sql, **said)
+    ctx = (req["ctx"] || {}).merge("sql" => sql, "stopped" => stopped, **said)
     out = load_handler.call(req["module"]).execute(req["input"] || {}, ctx)
     printed.each(&:finish)
     write_frame.call({ "ok" => true, "output" => out.nil? ? {} : out })

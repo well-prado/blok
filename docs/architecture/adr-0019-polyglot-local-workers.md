@@ -103,6 +103,12 @@ separately deployed services.
 - A request for an unknown module answers an `invalid_handler` frame; the pool
   uses this as its readiness probe, with `"id": 0`.
 
+**Being told to stop (BLOK-463).** A worker that takes many requests at once reads `{"id": n, "stop": true}` while its handlers run: request `n`
+need not go on, since its run was asked to stop or nobody waits for the answer. JavaScript gives it as `ctx.signal`, Go as `blok.Context(ctx)`, C# as
+`Blok.Stopping`, Java and Kotlin as `Blok.stopped(ctx)`, Elixir as `Blok.stopped?(ctx)`. A worker that reads stdin only when a handler calls the host has a call for it,
+`{"call": "stopped"}`, answered with `{"ok": true, "value": true|false}`: Python `ctx["stopped"]()`, Ruby `ctx["stopped"].call`, PHP `$ctx['stopped']()`, Rust `stopped()`, Swift
+`stopped(ctx)`, Dart `await stopped(ctx)`. A refused call counts as a yes. `polyglot_stop.rs` tests the 13 languages.
+
 ### Handler contract per language
 
 The handler sits next to its contract (`nodes/v1/<node>/<node>.<ext>`) and is

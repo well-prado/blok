@@ -800,6 +800,40 @@ async fn a_page_app_refuses_a_write_another_site_sent() {
     assert_eq!(status(&form, "POST", &own, None).await, 302);
 }
 
+/// BLOK-477: a SAML provider's answer is a form another site posts, with this site's cookies.
+#[tokio::test]
+async fn a_route_for_any_site_takes_the_write_and_sees_no_cookie() {
+    let wf: Workflow = serde_json::from_value(json!({
+        "name": "saml/acs", "version": "1.0.0",
+        "trigger": { "http": { "method": "POST", "path": "/acs", "fromAnySite": true } },
+        "steps": [{ "name": "seen", "node": "data/map@1", "inputs": {
+            "cookies": "${request.cookies}", "headers": "${request.headers}" } }],
+        "result": "${seen}"
+    }))
+    .unwrap();
+    let (engine, _) = EngineBuilder::new()
+        .workflow("workflows/orders-show@1", wf.clone())
+        .build()
+        .unwrap();
+    let route = Route { engine, wf };
+    for site in ["same-site", "cross-site"] {
+        let sent = [
+            ("sec-fetch-site", site),
+            ("cookie", "blok_session=t; sid=s"),
+            ("authorization", "Basic dXNlcjpwYXNz"),
+            ("x-kept", "yes"),
+        ];
+        for app in [None, Some(Inertia::default())] {
+            let ans = call(&route, &request("POST", &sent, ""), app).await;
+            assert_eq!(ans.status, 200, "{site}: {:?}", ans.body);
+            assert_eq!(ans.body["cookies"], json!({}));
+            assert_eq!(ans.body["headers"]["x-kept"], "yes");
+            assert!(ans.body["headers"].get("cookie").is_none());
+            assert!(ans.body["headers"].get("authorization").is_none());
+        }
+    }
+}
+
 // --- Part 5: a first visit rendered on the server (BLOK 2's ssr tests). ---
 
 #[derive(Debug)]

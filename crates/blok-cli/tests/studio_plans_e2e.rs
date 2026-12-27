@@ -55,11 +55,25 @@ fn catalog(dir: &Path) {
     );
     let table = "CREATE TABLE pings (id TEXT PRIMARY KEY);\n";
     write(dir, "recipes/pings/migrations/0001_pings.sql", table);
+    let keep = json!({ "name": "Keep", "version": "1.0.0", "trigger": { "cron": { "schedule": "0 5 * * *" } },
+        "steps": [{ "name": "ping", "node": "pinger/ping@1" },
+            { "name": "rest", "wait": { "for": "1h" } }] });
+    let folder = "recipes/pings/workflows/v1/pings";
+    write(dir, &format!("{folder}/keep/keep.json"), &keep.to_string());
+    write(dir, &format!("{folder}/keep/keep.test.json"), "{}");
+    write(
+        dir,
+        "recipes/odd/workflows/v1/odd/odd.json",
+        "not a workflow",
+    );
     let index = json!({
         "connectors": [{ "name": "pinger", "version": "0.3.0", "category": "dev",
             "description": "Ping.", "path": "connectors/dev/pinger", "nodes": [contract] }],
-        "recipes": [{ "name": "pings", "version": "0.1.0", "description": "Keeps pings.",
-            "path": "recipes/pings", "connectors": ["pinger"], "blocks": [] }]
+        "recipes": [{ "name": "pings", "version": "0.1.0", "title": "Keep pings",
+            "titles": { "pt-BR": "Guardar pings" }, "description": "Keeps pings.",
+            "path": "recipes/pings", "connectors": ["pinger"], "blocks": [] },
+            { "name": "odd", "version": "0.1.0", "description": "Cannot be read.",
+            "path": "recipes/odd", "connectors": [], "blocks": [] }]
     });
     write(dir, "index.json", &index.to_string());
 }
@@ -257,7 +271,18 @@ async fn a_recipe_brings_its_connector_and_says_so_first() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert_eq!(shelf["connectors"][0]["name"], "pinger", "{shelf:#}");
-    assert_eq!(shelf["recipes"][0]["has"], Value::Null);
+    let recipe = &shelf["recipes"][0];
+    assert_eq!(recipe["has"], Value::Null);
+    assert_eq!(recipe["title"], "Keep pings");
+    assert_eq!(recipe["titles"]["pt-BR"], "Guardar pings");
+    // Its blocks, to draw before anybody adds it (BLOK-543).
+    let drawn = recipe["workflows"].as_array().unwrap();
+    assert_eq!(drawn.len(), 1, "{recipe:#}");
+    assert_eq!(drawn[0]["id"], "workflows/pings/keep@1");
+    assert_eq!(drawn[0]["shape"], "bw");
+    assert_eq!(drawn[0]["triggers"][0]["kind"], "cron");
+    // A file that is no workflow draws nothing, and the rest of the catalog is still there.
+    assert_eq!(shelf["recipes"][1]["workflows"], json!([]));
     let auth = shelf["blocks"].as_array().unwrap().iter();
     assert!(
         auth.clone()

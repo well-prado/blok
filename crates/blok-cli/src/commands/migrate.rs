@@ -100,8 +100,8 @@ fn has_no_sql(sql: &str) -> bool {
         .all(|code| code.trim().is_empty())
 }
 
-/// Applies the pending migrations and returns their names.
-pub(crate) async fn apply(store: &SqlStore, project_dir: &Path) -> Result<Vec<String>, BlokError> {
+/// The migrations, in order, when the host can apply them: named and numbered well, none empty.
+pub(crate) fn checked(project_dir: &Path) -> Result<Vec<AppMigration>, BlokError> {
     let files = load(project_dir)?;
     if let Some(empty) = files.iter().find(|f| has_no_sql(&f.sql)) {
         return Err(invalid(
@@ -112,7 +112,12 @@ pub(crate) async fn apply(store: &SqlStore, project_dir: &Path) -> Result<Vec<St
             ),
         ));
     }
-    store.apply_app_migrations(&files).await
+    Ok(files)
+}
+
+/// Applies the pending migrations and returns their names.
+pub(crate) async fn apply(store: &SqlStore, project_dir: &Path) -> Result<Vec<String>, BlokError> {
+    store.apply_app_migrations(&checked(project_dir)?).await
 }
 
 /// `serve` and `dev`: applies the pending migrations before serving; any failure stops the boot.
@@ -225,6 +230,18 @@ pub async fn cmd_migrate_status(project_dir: &Path, db: Option<&str>) -> Result<
     Ok(out)
 }
 
+/// `NNNN_<slug>`, with the number after the last file's.
+pub(crate) fn next_migration(project_dir: &Path, slug: &str) -> Result<String, BlokError> {
+    let existing = load(project_dir)?;
+    let next = existing.last().map_or(1, |m| m.version + 1);
+    let width = existing
+        .last()
+        .and_then(|m| m.name.find('_'))
+        .unwrap_or(4)
+        .max(4);
+    Ok(format!("{next:0width$}_{slug}"))
+}
+
 /// `blokctl migrate new <name>`: writes `migrations/NNNN_<name>.sql` with the next number.
 pub fn cmd_migrate_new(project_dir: &Path, name: &str) -> Result<String, BlokError> {
     let slug = sanitize_slug(name).replace('-', "_");
@@ -234,14 +251,7 @@ pub fn cmd_migrate_new(project_dir: &Path, name: &str) -> Result<String, BlokErr
             format!("\"{name}\" has no letter or digit to name a migration by"),
         ));
     }
-    let existing = load(project_dir)?;
-    let next = existing.last().map_or(1, |m| m.version + 1);
-    let width = existing
-        .last()
-        .and_then(|m| m.name.find('_'))
-        .unwrap_or(4)
-        .max(4);
-    let file = format!("{next:0width$}_{slug}.sql");
+    let file = format!("{}.sql", next_migration(project_dir, &slug)?);
     let dir = project_dir.join(DIR);
     std::fs::create_dir_all(&dir).map_err(|e| cli_io("mkdir migrations/", &e))?;
     let body = format!(

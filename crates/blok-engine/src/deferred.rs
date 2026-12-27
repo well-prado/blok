@@ -9,7 +9,7 @@
 //!
 //! Every write retries with jittered backoff until it lands or the run's lease is lost (ADR 0022).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -262,6 +262,14 @@ impl RunJournal for DeferredJournal {
 
     async fn get_run(&self, run_id: &str) -> Result<Option<RunRecord>, BlokError> {
         self.inner.get_run(run_id).await
+    }
+
+    async fn tag_run(
+        &self,
+        run_id: &str,
+        tags: &BTreeMap<String, String>,
+    ) -> Result<(), BlokError> {
+        self.inner.tag_run(run_id, tags).await
     }
 
     async fn start_child(&self, record: &RunRecord) -> Result<bool, BlokError> {

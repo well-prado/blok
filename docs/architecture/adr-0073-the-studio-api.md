@@ -112,6 +112,14 @@ together has to know the engine's step keys, and shows a waiting run as a failed
   1.1 s and 0.2 s. The three indexes on `blok_runs` make the two bare statements that start and end a run about 14% dearer on Postgres
   (`pgbench`, 8 clients: 8.0 to 6.9 thousand a second).
 
+## Addendum: tags from a step's output (BLOK-476, 2026-12-27)
+
+A tag could read only the start of a run, but the id people search by is often made by a step: the invoice, the provider's charge.
+
+- A tag that names a step or a wait is read once every one it names ended, and written then with `tag_run`, over an older value: a step that ran again after a crash may have made another id.
+- Never from inside a `transaction` block, which may be rolled back. It is read when the block ended.
+- `redact` counts for each name in the path, as before. The check refuses a step or a field that does not exist.
+- A run without a journal gets them in its history, with the ones of its start.
 ## Addendum: writing a workflow (BLOK-442)
 
 - **The browser sends the whole workflow and BLOK writes the difference.** The file and what came are read side by side: what says the same keeps its
@@ -287,7 +295,7 @@ together has to know the engine's step keys, and shows a waiting run as a failed
 - **It is optional and is the same program.** `blokctl studio serve` runs from the app's image, so it knows the app's workflows without asking for
   them, and there is no second image to keep on the same version. `serve --studio` goes on and says what replaces it.
 - **It reads the database and leaves what is done for the app.** A run is resumed, a job put back and a workflow paused by the code that holds the
-  handlers, the connections and the leases. Studio has none of them, so it writes the request in `blok_studio_asks` (host migration 39) and a
+  handlers, the connections and the leases. Studio has none of them, so it writes the request in `blok_studio_asks` (host migration 40) and a
   `serve --workers` takes it. A direct call from Studio to the app would need a route in the app, which is what this removes.
 - **The app does a request through the same router, as who asked.** Its permission was judged by Studio and is judged again, and only the routes marked
   in the access table can be asked for. A new `operate` route has to say how it is done, or a test fails.

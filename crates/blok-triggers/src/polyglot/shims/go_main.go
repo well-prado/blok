@@ -4,6 +4,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,6 +27,8 @@ type line struct {
 	Module *string        `json:"module"`
 	Input  map[string]any `json:"input"`
 	Ctx    map[string]any `json:"ctx"`
+	// Stop: the request need not go on (BLOK-463).
+	Stop bool `json:"stop"`
 }
 
 // Each request runs on its own goroutine and writes its id in every frame (ADR 0025); the main
@@ -36,6 +39,8 @@ var (
 	waitLock  sync.Mutex
 	waiting   = map[uint64]chan []byte{}
 	closed    bool
+	// stops ends the context of each request that runs.
+	stops = map[uint64]context.CancelFunc{}
 )
 
 // writeFrame writes one whole frame, whichever goroutine writes it.
@@ -215,6 +220,34 @@ func handle(req line) map[string]any {
 	return map[string]any{"ok": true, "output": out}
 }
 
+// startContext gives a request the context blok.Context reads. The reader calls it before the
+// request's goroutine starts, so a stop that comes right after finds it.
+func startContext(req *line) {
+	c, cancel := context.WithCancel(context.Background())
+	if req.Ctx == nil {
+		req.Ctx = map[string]any{}
+	}
+	req.Ctx["context"] = c
+	if req.ID != nil {
+		waitLock.Lock()
+		stops[*req.ID] = cancel
+		waitLock.Unlock()
+	}
+}
+
+func endContext(id *uint64) {
+	if id == nil {
+		return
+	}
+	waitLock.Lock()
+	cancel, ok := stops[*id]
+	delete(stops, *id)
+	waitLock.Unlock()
+	if ok {
+		cancel()
+	}
+}
+
 // route hands a reply to the request waiting for it.
 func route(id uint64, raw []byte) {
 	waitLock.Lock()
@@ -247,6 +280,8 @@ func main() {
 			var req line
 			if err := json.Unmarshal(trimmed, &req); err != nil {
 				_ = writeFrame(nil, failure("node_runtime_error", "invalid request: "+err.Error()))
+			} else if req.Stop {
+				endContext(req.ID)
 			} else if req.Module == nil {
 				var id uint64
 				if req.ID != nil {
@@ -254,9 +289,11 @@ func main() {
 				}
 				route(id, trimmed)
 			} else {
+				startContext(&req)
 				running.Add(1)
 				go func(req line) {
 					defer running.Done()
+					defer endContext(req.ID)
 					if writeFrame(req.ID, handle(req)) != nil {
 						os.Exit(0)
 					}

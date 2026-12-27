@@ -347,6 +347,168 @@ fn a_draft_is_not_applied_over_what_the_person_changed_since() {
     );
 }
 
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", said(&out));
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+/// An app in the folder `shop/` of a repository, whose `origin` (`<root>/origin.git`) answers to a
+/// GitHub address, and a `gh` that keeps what it was asked in `<root>/asked.json`.
+#[cfg(unix)]
+fn in_a_repository(label: &str) -> (PathBuf, PathBuf) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (root, made) = (fresh_dir(label), project(label));
+    let (work, app) = (root.join("work"), root.join("work/shop"));
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::rename(made, &app).unwrap();
+    git(
+        &root,
+        &["init", "-q", "--bare", "-b", "trunk", "origin.git"],
+    );
+    git(&work, &["init", "-q", "-b", "trunk"]);
+    let address = "https://github.com/ana/shop.git";
+    let real = format!("url.{}.insteadOf", root.join("origin.git").display());
+    let config = [
+        (real.as_str(), address),
+        ("user.name", "Ana"),
+        ("user.email", "ana@example.com"),
+        ("commit.gpgsign", "false"),
+    ];
+    for (key, value) in config {
+        git(&work, &["config", key, value]);
+    }
+    git(&work, &["remote", "add", "origin", address]);
+    git(&work, &["add", "-A"]);
+    git(&work, &["commit", "-q", "-m", "The app"]);
+    git(&work, &["push", "-q", "origin", "trunk"]);
+    let answer = r#"{"html_url": "https://github.com/ana/shop/pull/7"}"#;
+    let at = root.display();
+    let gh =
+        format!("#!/bin/sh\necho \"$@\" > '{at}/args'\ncat > '{at}/asked.json'\necho '{answer}'\n");
+    put(&root, "bin/gh", &gh);
+    let runs = std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(root.join("bin/gh"), runs).unwrap();
+    (root, app)
+}
+
+/// `blokctl mcp pr`, with the pretend `gh` in front of any real one.
+#[cfg(unix)]
+fn open_pr(root: &Path, app: &Path, args: &[&str]) -> Output {
+    let path = std::env::var("PATH").unwrap();
+    Command::new(BLOKCTL)
+        .args(["mcp", "pr"])
+        .args(args)
+        .env("PATH", format!("{}:{path}", root.join("bin").display()))
+        .current_dir(app)
+        .output()
+        .unwrap()
+}
+
+#[test]
+#[cfg(unix)]
+fn a_person_opens_a_pull_request_with_a_proposed_draft() {
+    let ((root, app), catalog) = (in_a_repository("pr"), catalog());
+    let origin = root.join("origin.git");
+    let mut agent = Agent::new(&app, &catalog, &[]);
+    agent.ok("start_draft", &json!({ "name": "order" }));
+    let edit =
+        json!({ "draft": "order", "path": "queries/notes.sql", "old": "BY id", "new": "BY text" });
+    agent.ok("edit_file", &edit);
+    assert!(said(&open_pr(&root, &app, &["order"])).contains("draft_not_proposed"));
+    let propose = json!({ "draft": "order", "title": "Notes by text --draft",
+        "description": "Sorts \"them\"; $(touch x)" });
+    agent.ok("propose_change", &propose);
+
+    // What the person is in the middle of stays theirs, and out of the pull request.
+    git(&app, &["checkout", "-q", "-b", "mine"]);
+    put(&app, "queries/half.sql", "SELECT 1 AS half\n");
+    let here = || {
+        let status = git(&app, &["status", "--porcelain"]);
+        (status, git(&app, &["rev-parse", "HEAD"]))
+    };
+    let before = here();
+    for (args, code) in [
+        (&["order", "--branch=-x"], "invalid_branch"),
+        (&["order", "--base=nowhere"], "git_failed"),
+        (&["order", "--branch=trunk"], "branch_exists"),
+    ] {
+        let out = open_pr(&root, &app, args);
+        assert!(!out.status.success(), "{}", said(&out));
+        assert!(said(&out).contains(code), "{}", said(&out));
+        assert!(app.join(".blok/drafts/order").exists(), "the draft stays");
+    }
+
+    let out = open_pr(&root, &app, &["order"]);
+    let told = said(&out);
+    assert!(out.status.success(), "{told}");
+    assert!(
+        told.contains("https://github.com/ana/shop/pull/7"),
+        "{told}"
+    );
+    assert_eq!(before, here());
+    assert_eq!(git(&app, &["branch", "--show-current"]), "mine");
+    assert_eq!(git(&app, &["worktree", "list"]).lines().count(), 1);
+    assert!(!app.join(".blok/drafts/order").exists());
+    let changed = git(&origin, &["diff", "--name-only", "trunk", "blok/order"]);
+    assert_eq!(changed, "shop/queries/notes.sql");
+    let log = git(&origin, &["log", "-1", "--format=%an|%s", "blok/order"]);
+    assert_eq!(log, "Ana|Notes by text --draft");
+    let asked = std::fs::read_to_string(root.join("asked.json")).unwrap();
+    let asked: Value = serde_json::from_str(&asked).unwrap();
+    assert_eq!(asked["head"], "blok/order");
+    assert_eq!(asked["base"], "trunk");
+    assert_eq!(asked["title"], "Notes by text --draft");
+    let body = asked["body"].as_str().unwrap();
+    assert!(body.starts_with("Sorts \"them\"; $(touch x)"), "{body}");
+    let args = std::fs::read_to_string(root.join("args")).unwrap();
+    assert_eq!(
+        args.trim(),
+        "api --method POST repos/ana/shop/pulls --input -"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn a_pull_request_never_carries_what_the_person_did_not_push() {
+    let ((root, app), catalog) = (in_a_repository("pr-conflict"), catalog());
+    let mut agent = Agent::new(&app, &catalog, &[]);
+    let mine = "SELECT id, text FROM notes WHERE id <> '9' ORDER BY id\n";
+    put(&app, "queries/notes.sql", mine);
+    let mut draft = |name: &str| {
+        agent.ok("start_draft", &json!({ "name": name }));
+        let edit =
+            json!({ "draft": name, "path": "queries/notes.sql", "old": "BY id", "new": "BY text" });
+        agent.ok("edit_file", &edit);
+        let propose = json!({ "draft": name, "title": "Notes", "description": "Sorts." });
+        agent.ok("propose_change", &propose);
+    };
+    draft("order");
+    let out = said(&open_pr(&root, &app, &["order"]));
+    assert!(out.contains("draft_conflict"), "{out}");
+    assert!(out.contains("trunk on origin"), "{out}");
+    assert_eq!(git(&app, &["worktree", "list"]).lines().count(), 1);
+
+    // Without a `gh` that is signed in, the branch is there and a link opens the pull request.
+    git(&app, &["checkout", "--", "queries/notes.sql"]);
+    draft("again");
+    put(
+        &root,
+        "bin/gh",
+        "#!/bin/sh\necho 'not signed in' >&2\nexit 4\n",
+    );
+    let out = open_pr(&root, &app, &["again"]);
+    let told = said(&out);
+    assert!(out.status.success(), "{told}");
+    let link = "https://github.com/ana/shop/compare/trunk...blok/again?expand=1&title=Notes&body=Sorts.%0A";
+    assert!(told.contains("not signed in"), "{told}");
+    assert!(told.contains(link), "{told}");
+}
+
 #[test]
 fn no_tool_shows_a_secret_or_leaves_the_draft() {
     let (app, catalog) = (project("attack"), catalog());

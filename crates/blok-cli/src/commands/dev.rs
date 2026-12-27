@@ -732,6 +732,8 @@ pub async fn cmd_serve(
     app.alerting = parts.alerting();
     let crons = served_crons(opts, &app.loaded.borrow().workflows);
     let _rest = rest_task(&parts, opts, &app.loaded, crons.clone()).await?;
+    let _releases = release_task(project_dir, opts, &app)?;
+    app.router = super::workers_notice::mount(app.router, opts.enable_workers);
     app.router = super::frozen::mount(app.router, &parts.stores.sql, &trace, crons);
     let draining = drain_on_signal(readiness);
     let asks = super::studio_asks::start(desk, opts, &parts.stores.sql, draining.clone());
@@ -766,12 +768,17 @@ pub async fn cmd_serve(
     }
     flush_traces(trace.as_ref()).await;
     Observability::close_stores(parts.obs.stores()).await;
+    say_last_wake(wake).await;
+    out
+}
+
+/// Tells the platform when to wake the app that is about to stop.
+async fn say_last_wake(wake: Option<WakeTask>) {
     if let Some((task, store)) = wake
         && let Ok(mut reporter) = task.await
     {
         reporter.report_idle(&store).await;
     }
-    out
 }
 
 /// Writes this project into its history, when it is not what ran before.
@@ -801,13 +808,26 @@ fn retention_task(
     parts.stores.sql.spawn_retention(ages)
 }
 
+/// Starts what runs once for each published version.
+fn release_task(
+    project_dir: &Path,
+    opts: &ServeOptions,
+    app: &ServeApp,
+) -> Result<Option<super::release_trigger::ReleaseTask>, BlokError> {
+    if !opts.enable_workers || !background_starts() {
+        return Ok(None);
+    }
+    let Loaded { engine, workflows } = app.loaded.borrow().clone();
+    super::release_trigger::spawn(project_dir, &engine, &app.marks, &workflows)
+}
+
 /// Leaves a Postgres nobody uses alone, until work comes or falls due.
 async fn rest_task(
     parts: &ServerParts,
     opts: &ServeOptions,
     loaded: &watch::Receiver<Loaded>,
     crons: Vec<CronJob>,
-) -> Result<Option<super::db_rest::RestTask>, BlokError> {
+) -> Result<super::db_rest::RestTasks, BlokError> {
     let workflows = loaded.borrow().workflows.clone();
     let listens = parts.stores.listen_dsn.is_some();
     let sql = &parts.stores.sql;
@@ -953,7 +973,9 @@ pub fn spawn_background_workers(
             tasks.push(spawn_cron(cron, &clock, period, shutdown.clone()));
         }
     } else {
-        eprintln!("blok: BLOK_CRONS=off, so this process fires no cron and no channel trigger");
+        eprintln!(
+            "blok: BLOK_CRONS=off, so this process fires no cron, no channel trigger and no release trigger"
+        );
     }
     tasks.push(spawn_run_claimer(engine, max_runs, period, shutdown));
     tokio::spawn(async move {
@@ -1352,7 +1374,7 @@ async fn run_http_server(
             ErrorCategory::Configuration,
         )
     })?;
-    let linger = super::linger::from_env()?;
+    let linger = super::linger::from_env(mode == "dev")?;
     let loaded = app.loaded.clone();
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let first = loaded.borrow().clone();

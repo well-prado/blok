@@ -275,7 +275,7 @@ impl Engine {
         };
         let at = (step.name.as_str(), path.as_str());
         self.show_given(wf_id, &step.node, at, options, (*given, output));
-        set_output(step, scope, output.clone());
+        set_output(step, scope, output.clone(), Vec::new());
         scope.alias("prev", &step.name);
         true
     }

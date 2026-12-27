@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use blok_domain::{StreamTrigger, Workflow};
 use blok_engine::streams::Retention;
-use blok_engine::streams_source::sweep_read;
+use blok_engine::streams_source::{forget_other_calls, sweep_read};
 use blok_engine::streams_tier::{SegmentTier, TierPolicy, partitions, sweep_spanning, tier_out};
 use blok_engine::{Clock, Engine, SqlGateway, freeze, rest};
 use blok_store_sql::{FsyncPolicy, SegmentConfig, SegmentStore};
@@ -93,6 +93,7 @@ pub fn spawn_stream_workers(
     let workers = consumers((engine, &db), workflows, &worker_id, shared.as_ref());
     let sources = source_workers(engine, &db, &workers, &worker_id);
     let retention = retention_by_stream(&workers);
+    let called: Vec<String> = sources.iter().map(|(s, _)| s.stream().to_owned()).collect();
     let names: Vec<String> = workers
         .iter()
         .map(|w| w.trigger().name.clone())
@@ -101,6 +102,10 @@ pub fn spawn_stream_workers(
         .collect();
     tokio::spawn(async move {
         let mut tasks = Vec::new();
+        let kept: Vec<&str> = called.iter().map(String::as_str).collect();
+        if let Err(err) = forget_other_calls(db.as_ref(), &kept).await {
+            eprintln!("[blok-worker] stream sources: {}", err.message);
+        }
         for worker in workers {
             tasks.extend(start(worker, period, &shutdown).await);
         }
@@ -186,7 +191,8 @@ fn source_workers(
 }
 
 /// Keeps a source's node listening until shutdown: at once again after messages, after `period`
-/// when it brought none or another replica listens, after a growing wait when it failed.
+/// when it brought none or another replica listens, after a growing wait when it failed, and one
+/// that polls when it said.
 async fn listen(source: SourceWorker, period: Duration, mut shutdown: watch::Receiver<bool>) {
     let mut started = false;
     let mut failures = 0;
@@ -204,9 +210,23 @@ async fn listen(source: SourceWorker, period: Duration, mut shutdown: watch::Rec
         };
         started = started || polled.is_ok();
         let pause = match polled {
-            Ok(SourcePoll::Ended { delivered }) if delivered > 0 => Duration::ZERO,
-            Ok(SourcePoll::Failed { attempts, error }) => {
-                let wait = Duration::from_millis(retry_after_ms(attempts)).min(SOURCE_BACKOFF_CAP);
+            Ok(SourcePoll::Ended {
+                next_at_ms: Some(at),
+                ..
+            }) => {
+                tokio::select! {
+                    () = next_call(at) => {},
+                    _ = shutdown.changed() => {},
+                }
+                continue;
+            }
+            Ok(SourcePoll::Ended { delivered, .. }) if delivered > 0 => Duration::ZERO,
+            Ok(SourcePoll::Failed {
+                attempts,
+                error,
+                retry_ms,
+            }) => {
+                let wait = Duration::from_millis(retry_ms);
                 eprintln!(
                     "[blok-worker] stream {} source {} failed (attempt {attempts}) with \"{}\": {}; it listens again in {:.1} s, and the broker keeps its messages",
                     source.stream(),
@@ -235,6 +255,18 @@ async fn listen(source: SourceWorker, period: Duration, mut shutdown: watch::Rec
     }
     if let Err(err) = source.release().await {
         eprintln!("[blok-worker] stream source release error: {}", err.message);
+    }
+}
+
+/// Waits until a source that polls is due, or for a thaw: this process may have been frozen past
+/// it. At least a moment, so one that names a time gone by does not spin.
+async fn next_call(at_ms: u64) {
+    let thaws = freeze().thaws();
+    let mut phase = freeze().watch();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    tokio::select! {
+        () = super::db_rest::clock_reaches(at_ms) => {},
+        _ = phase.wait_for(|phase| phase.thaws != thaws) => {},
     }
 }
 

@@ -6,6 +6,8 @@
 //! - request line (stdin): `{"ctx": {attempt, connections, nodeId, now, runId, stepKey, stepStarts, traceparent}, "id": n, "input": {..}, "module": "<abs path>"}`
 //! - response frame (stdout): `\x1e` + `{"ok": true, "output": ..}` or `{"ok": false, "code", "message"}` + `\n`
 //! - call frame (stdout): `\x1e` + `{"call": "sql", "statements": [..]}` + `\n`, answered on stdin
+//! - stop line (stdin): `{"id": n, "stop": true}`, to a worker that takes many requests at once: the
+//!   request need not go on (BLOK-463). In any other its handler asks, with a `"call": "stopped"` frame
 //!
 //! The leading ASCII record separator (`\x1e`) marks protocol frames; any other stdout bytes are user
 //! output and are forwarded to stderr, so a stray `print` can never corrupt the stream. A worker

@@ -51,12 +51,19 @@ changed route has a test beside it.
 blokctl mcp drafts             # the drafts, and which ones wait for you
 blokctl mcp diff ops-alert     # what it changes, line by line
 blokctl mcp apply ops-alert    # all of it, or nothing
+blokctl mcp pr ops-alert       # or a pull request with it, for your team to read
 blokctl mcp discard ops-alert
 ```
 
 These are commands for you: the agent has no tool for them. `apply` refuses a draft that
 changed after it was proposed, and one whose files you changed in the project since.
 It publishes nothing: commit and deploy as you always do.
+
+`pr` takes only a draft as it was proposed. It leaves your folder and your branch alone: it commits the draft's files on top of the main
+branch of `origin` (`--base` for another), pushes them as `blok/ops-alert` (`--branch` for another name) and opens the pull request
+with the agent's title, description and notes, through GitHub's `gh`. Without `gh`, or when it is not signed in, it prints the link that opens it.
+A file the draft changes and you have not pushed yet stops it, since the pull request would carry your change too. When your main branch
+deploys by itself, merging the pull request publishes it.
 
 ## Fix a run that failed
 

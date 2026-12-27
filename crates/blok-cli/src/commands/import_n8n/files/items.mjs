@@ -87,7 +87,7 @@ function step(name, outputs, run) {
 }
 
 /** The names an expression or a piece of code may read, for the item at `at`. */
-function scope(run, at) {
+export function scope(run, at) {
   const { options, input, ctx, list } = run;
   const here = { ...run, at };
   const named = (name) => step(name, input.nodes?.[name], here);
@@ -116,6 +116,7 @@ function scope(run, at) {
     $items: (name) => (name === undefined ? list : named(name).all()),
     items: list,
     item: list[at],
+    arrived: run.inputs[0],
     $itemIndex: at,
     $position: at,
     $runIndex: input.run ?? 0,
@@ -146,7 +147,7 @@ export function items(options, work) {
   return async (input, ctx) => {
     const inputs = (input.inputs ?? [input.items]).map((lists) => flat(lists).map(open));
     const list = options.once ? inputs[0].slice(0, 1) : inputs[0];
-    const run = { options, input, ctx, inputs, list, at: 0, state: {} };
+    const run = { options, input, ctx, inputs, list, at: 0, state: {}, failed: [] };
     if (!inputs.some((one) => one.length > 0)) return { ...nothing(options), ...options.idle };
     ready(options);
     const key = `n8n:static:${options.workflow?.id}`;
@@ -158,11 +159,15 @@ export function items(options, work) {
     } catch (thrown) {
       const error = known(thrown, options.failure ?? "expression_failed");
       if (!options.onError) throw error;
-      const failed = list.map((item) => ({ json: { error: error.message }, from: item.from }));
+      const failed = [refusal(options, list[0] ?? { json: {} }, error.message)];
       made = { [outputsOf(options).includes("error") ? "error" : "items"]: failed };
     }
     if (options.keepsState && JSON.stringify(run.state) !== before) await ctx.kv.set(key, run.state);
     if (Array.isArray(made)) made = { items: made };
+    if (run.failed.length) {
+      const place = outputsOf(options).includes("error") ? "error" : outputsOf(options)[0];
+      made = { ...made, [place]: [...(made[place] ?? []), ...run.failed] };
+    }
     if (options.always && outputsOf(options).every((name) => !made[name]?.length)) {
       made = { ...made, [outputsOf(options)[0]]: [{ json: {}, from: list[0]?.from }] };
     }
@@ -171,7 +176,33 @@ export function items(options, work) {
   };
 }
 
-const eachItem = (run, make) => run.list.flatMap((item, at) => make(scope(run, at), item, at));
+/** The item that says why another failed; an output of its own for errors gets its fields too. */
+export const refusal = (options, item, error) => ({ json: { ...(options.asked || outputsOf(options).includes("error") ? item.json : {}), error }, from: item.from });
+
+/** Each item on its own: one that fails, in a step that goes on, leaves the others alone. */
+const eachItem = (run, make) => run.list.flatMap((item, at) => alone(run, item, () => make(scope(run, at), item, at)));
+const alone = (run, item, work) => {
+  const refused = (thrown) => {
+    if (!run.options.onError) throw thrown;
+    const one = refusal(run.options, item, known(thrown, run.options.failure ?? "expression_failed").message);
+    if (outputsOf(run.options).length === 1) return [one];
+    run.failed.push(one);
+    return [];
+  };
+  try {
+    const made = work();
+    return typeof made?.then === "function" ? made.catch(refused) : made;
+  } catch (thrown) {
+    return refused(thrown);
+  }
+};
+
+/** The same, one after the other, for what waits. */
+export const oneByOne = async (run, make) => {
+  const out = [];
+  for (const [at, item] of run.list.entries()) out.push(...await alone(run, item, () => make(scope(run, at), item, at)));
+  return out;
+};
 
 /** What arrives goes on. With `pending` it stops the run where the original did its work. */
 export const pass = (options) => items(options, (run) => run.list);
@@ -466,8 +497,18 @@ const all = (rule, options) =>
 export const branch = (options, how, make) =>
   items(options, (run) => {
     const out = { yes: [], no: [] };
-    eachItem(run, (s, item) => { out[all(make(s), how) ? "yes" : "no"].push(item); return []; });
-    return options.outputs?.includes("yes") ? out : { items: out.yes };
+    const two = options.outputs?.includes("yes");
+    // A condition that fails, in a step that goes on, does not hold.
+    const test = (s) => {
+      try {
+        return all(make(s), how);
+      } catch (thrown) {
+        if (!options.onError || !two || options.outputs.includes("error")) throw thrown;
+        return false;
+      }
+    };
+    const refused = eachItem(run, (s, item) => { out[test(s) ? "yes" : "no"].push(item); return []; });
+    return two ? out : { items: [...out.yes, ...refused] };
   });
 
 /** Switch: `make` gives one rule for each output, or the number of the output. */
@@ -678,9 +719,7 @@ export const code = (options, each, body) =>
       return { json: one.json, binary: one.binary, from: one.from ?? parent?.from };
     });
     if (!each) return paired(answered(await body(scope(run, 0))));
-    const out = [];
-    for (const [at, item] of run.list.entries()) out.push(...paired(answered(await body(scope(run, at))).slice(0, 1), item));
-    return out;
+    return oneByOne(run, async (names, item) => paired(answered(await body(names)).slice(0, 1), item));
   });
 
 /** A step that writes fields on each item: `make` gives what changes. */
@@ -748,6 +787,38 @@ export const start = (options, make) => async (input, ctx) => {
   return { items: stamp(options.name, (Array.isArray(made) ? made : [made]).map((one) => (isObject(one?.json) ? one : { json: one ?? {} }))) };
 };
 
+/** What a person wrote in a form, under the questions' own words: `[name, question, kind, value?]`. */
+export const filled = (given, fields) => {
+  const [json, binary] = [{}, {}];
+  const carry = (name, f) => {
+    binary[name.replace(/\W/g, "_")] = fileOf(f);
+    return { filename: f.filename, mimetype: f.contentType, size: f.size };
+  };
+  for (const [name, question, kind, value] of fields) {
+    const said = given?.[name];
+    if (kind === "given") json[question] = value;
+    else if (kind === "file") json[question] = said ? carry(question, said) : null;
+    else if (kind === "files") json[question] = said?.length ? said.map((f, at) => carry(`${question}_${at}`, f)) : null;
+    else if (kind === "list") json[question] = said ?? [];
+    else if (kind === "number") json[question] = Number(said ?? 0);
+    else if (kind !== "one" || said) json[question] = said ?? "";
+  }
+  return Object.keys(binary).length ? { json, binary } : { json };
+};
+const fileOf = (f) => binary(f.base64, f.contentType, f.filename);
+
+/** A file an item carries, as the route's answer. */
+export const sentFile = (all, name) => {
+  const { data, mimeType, fileName } = file(all, name);
+  return { status: 200, headers: { "content-type": mimeType, "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(fileName ?? "file")}` }, rawBase64: data };
+};
+
+/** A page's text without its tags. */
+export const plainText = (html) => written(html)
+  .replace(/<(style|script)[\s\S]*?<\/\1>/gi, "").replace(/<br\s*\/?>|<\/(p|div|h\d|li|tr|ul|ol)>/gi, "\n").replace(/<\/?[a-z][^>]*>/gi, "")
+  .replace(/&(nbsp|lt|gt|quot|#39|amp);/g, (_, name) => ({ nbsp: " ", lt: "<", gt: ">", quot: '"', "#39": "'", amp: "&" })[name])
+  .replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+
 /** A request's headers without what signs the caller in: a run keeps its input. */
 export const withoutKeys = (headers) =>
   Object.fromEntries(Object.entries(headers ?? {}).filter(([k]) => !["authorization", "cookie", "x-api-key"].includes(k.toLowerCase())));
@@ -787,24 +858,50 @@ export const collected = (options) => async (input) => {
   return { items: stamp(options.name, runs.flatMap((r) => flat(r.items))), nodes };
 };
 
+/** A loop drawn with arrows: the turns it may take, and what the first one gets. */
+export const turns = (options, most) => async (input) => {
+  const first = lists(input.in);
+  return { turns: some(first) ? Array.from({ length: most }, (_, run) => run) : [], in: first };
+};
+const lists = (all) => Object.fromEntries(Object.entries(all ?? {}).map(([name, from]) => [name, flat(from)]));
+const some = (all) => Object.values(all).some((list) => list.length > 0);
+
+/** What a turn starts with: what the one before it sent back, or what came to the loop. */
+export const taken = () => async (input) => ({ in: Object.fromEntries(Object.entries(input.before?.in ?? input.first).map(([name, list]) => [name, list])) });
+
+/** What a turn sends back. The loop ends when it is nothing. */
+export const turn = () => async (input) => {
+  const back = lists(input.in);
+  return { in: back, more: some(back) };
+};
+
+/** What the turns gave to the steps after the loop. */
+export const ended = (options) => async (input) => {
+  const runs = input.results ?? [];
+  if (runs.at(-1)?.more) throw fail("stopped", `The loop at "${options.name}" had not ended after ${runs.length} turns.`);
+  const outs = options.outs.map((name) => [name, runs.flatMap((run) => flat(run.outs?.[name]))]);
+  const nodes = options.nodes.map((name) => [name, runs.at(-1)?.nodes?.[name] ?? [[]]]);
+  return { outs: Object.fromEntries(outs), nodes: Object.fromEntries(nodes) };
+};
+
 // ---------------------------------------------------------------- services
 
 /** Before a service's Node: `make` gives its input for an item (`call`) and what `results` needs. */
 export const prepare = (options, make) => async (input, ctx) => {
   const list = flat(input.items).map(open);
-  const run = { options, input, ctx, inputs: [list], list: options.once ? list.slice(0, 1) : list, at: 0, state: {} };
+  const run = { options, input, ctx, inputs: [list], list: options.once || options.first ? list.slice(0, 1) : list, at: 0, state: {} };
   const out = { items: [], kept: [], parents: [], failed: [] };
   if (run.list.length) ready(options);
   for (const [at, item] of run.list.entries()) {
     try {
       const { call, keep } = await zones.run(options.zone, () => make(scope(run, at)));
-      out.items.push(plain(present(call)));
-      out.kept.push(plain(keep ?? {}));
+      out.items.push(plain(options.exact ? call : present(call)));
+      out.kept.push(plain({ ...keep, ...(options.asked ? { asked: item.json } : {}) }));
       out.parents.push(plain(item.from));
     } catch (thrown) {
       const error = known(thrown, "expression_failed");
       if (!options.onError) throw error;
-      out.failed.push({ json: { error: error.message }, from: item.from });
+      out.failed.push({ at, item: refusal(options, item, error.message) });
     }
   }
   // One call with the items of all of them, for a workflow that n8n runs once.
@@ -829,25 +926,38 @@ const told = ({ code, message, details }) => ({
 export const results = (options, read) => async (input) => {
   const { items: sent = [], kept = [], parents = [], failed = [] } = input.sent ?? {};
   const outputs = outputsOf(options);
-  const wrong = [...failed];
-  let given = input.results ?? [];
-  const status = input.error?.details?.status;
-  if (options.never && status) given = [{ status, headers: {}, body: input.error.details.body }];
-  else if (options.never && input.error && !options.onError) throw fail("call_failed", input.error.message);
-  else if (input.error) {
-    wrong.push(...parents.map((from) => ({ json: { error: told(input.error) }, from })));
-  }
-  const list = given.flatMap((out, at) => {
-    const made = read(out, { ...kept[at], sent: sent[at] ?? {} });
-    const several = Array.isArray(made) ? made : [made];
-    return several.map((one, n) => {
-      const item = isObject(one) && (isObject(one.json) || one.binary) ? one : { json: isObject(one) ? one : { data: one } };
-      return { ...item, from: parents[options.together && several.length === parents.length ? n : at] };
-    });
-  });
   const place = outputs.includes("error") ? "error" : outputs[0];
-  const made = { [outputs[0]]: list };
-  made[place] = [...(made[place] ?? []), ...wrong];
+  const refused = new Map((input.errors ?? []).map((error) => [error.index, error]));
+  // The items in the order they came: the ones whose call was never made have a place of their own.
+  const unmade = new Set(failed.map((one) => one.at));
+  const calls = Array.from({ length: sent.length + unmade.size }, (_, at) => at).filter((at) => !unmade.has(at));
+  const rows = failed.map(({ at, item }) => ({ at, output: place, item }));
+  const add = (at, output, item, from) => rows.push({ at: calls[at], output, item: { ...item, from } });
+  for (const [at, answer] of (input.results ?? []).entries()) {
+    const error = refused.get(at);
+    const { status, body } = error?.details ?? {};
+    if (error && !(options.never && status)) {
+      if (!options.onError) throw fail("call_failed", error.message);
+      for (const from of options.together ? parents : [parents[at]]) add(at, place, { json: { ...kept[at]?.asked, error: told(error) } }, from);
+      continue;
+    }
+    let made;
+    try {
+      made = read(error ? { status, headers: {}, body } : answer, { ...kept[at], sent: sent[at] ?? {} });
+    } catch (thrown) {
+      if (!options.onError) throw known(thrown, "call_failed");
+      add(at, place, { json: { ...kept[at]?.asked, error: told(thrown) } }, parents[at]);
+      continue;
+    }
+    const several = Array.isArray(made) ? made : [made];
+    for (const [n, one] of several.entries()) {
+      const item = isObject(one) && (isObject(one.json) || one.binary) ? one : { json: isObject(one) ? one : { data: one } };
+      add(at, outputs[0], item, one?.from ?? parents[options.together && several.length === parents.length ? n : at]);
+    }
+  }
+  if (options.otherwise && !rows.length && sent.length) add(0, outputs[0], { json: options.otherwise }, parents[0]);
+  rows.sort((a, b) => a.at - b.at);
+  const made = Object.fromEntries(outputs.map((name) => [name, rows.filter((row) => row.output === name).map((row) => row.item)]));
   if (options.always && parents.length && !Object.values(made).some((l) => l.length)) made[outputs[0]] = [{ json: {}, from: parents[0] }];
   return Object.fromEntries(outputs.map((name, at) => [name, stamp(options.name, made[name] ?? [], at)]));
 };
@@ -896,6 +1006,11 @@ const lastPart = (url) => {
   }
 };
 export const list = names;
+/** The rows of a statement, with a moment as JavaScript writes it. */
+export const sqlRows = ({ rows = [] }) => rows.map((row) => Object.fromEntries(Object.entries(row).map(([k, v]) =>
+  [k, typeof v === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(\+00:00)?$/.test(v) ? new Date(v.replace(/(\+00:00)?$/, "Z")).toISOString() : v])));
+/** The values of `$1`, `$2`: a list, or a text with commas between them. */
+export const sqlValues = (given) => (Array.isArray(given) ? given : typeof given === "string" ? given.split(",").map((one) => one.trim()) : [given]);
 export { get, isEmpty, parsed as json, put, typed };
 
 /** The body of a form without files. */
@@ -925,6 +1040,7 @@ export const answer = (how) => async (input) => {
     const part = how.property ? get(body, how.property) : body;
     return { answer: { status: how.status ?? 200, headers: how.headers ?? {}, body: part } };
   }
+  if (how.form) return { answer: { status: how.form.location ? 303 : 200, ...(how.form.location ? { headers: { location: how.form.location }, rawText: "" } : { body: how.form }) } };
   if (how.mode === "node") return { answer: { status: 200, rawText: "" } };
   return { answer: how.text === undefined
     ? { status: how.status ?? 200, headers: how.headers ?? {}, body: { message: "Workflow was started" } }

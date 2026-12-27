@@ -10,8 +10,12 @@ const BEHIND_BALANCER: Duration = Duration::from_secs(5);
 /// Platforms give 30 s between `SIGTERM` and `SIGKILL`, and requests in flight need their share.
 const LONGEST_SECONDS: u32 = 300;
 
-/// `BLOK_STOP_DELAY_SECONDS`, else 5 s in Kubernetes and Azure Container Apps, else none.
-pub(crate) fn from_env() -> Result<Duration, BlokError> {
+/// `BLOK_STOP_DELAY_SECONDS`, else 5 s in Kubernetes and Azure Container Apps, else none. No
+/// balancer sends requests to `dev`, wherever it runs, so it never waits (BLOK-492).
+pub(crate) fn from_env(dev: bool) -> Result<Duration, BlokError> {
+    if dev {
+        return Ok(Duration::ZERO);
+    }
     let set = std::env::var("BLOK_STOP_DELAY_SECONDS").ok();
     let balanced = ["KUBERNETES_SERVICE_HOST", "CONTAINER_APP_NAME"]
         .iter()

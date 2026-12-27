@@ -15,6 +15,7 @@ macro_rules! eprintln {
 }
 
 pub mod agent_docs;
+mod bun_only;
 mod capabilities;
 pub mod commands;
 pub mod connection_store;
@@ -1027,7 +1028,7 @@ pub enum CloudAction {
     Whoami,
     /// Run one command against the published app, with its image, secrets and variables
     /// (`blokctl cloud run forge -- blokctl migrate status`); allowed: blokctl migrate, run,
-    /// check, doctor and openapi. Needs `blokctl cloud login` (or `BLOK_CLOUD_TOKEN`).
+    /// connection, check, doctor and openapi. Needs `blokctl cloud login` (or `BLOK_CLOUD_TOKEN`).
     Run {
         /// The project's name in the panel (defaults to the slug of `blok.json` `name`).
         name: Option<String>,
@@ -1722,6 +1723,20 @@ pub enum McpAction {
         /// Also when the agent did not propose it, or changed it since: its checks may not pass.
         #[arg(long)]
         force: bool,
+    },
+    /// Open a pull request with a proposed draft, with its title, description and notes, and
+    /// delete the draft. Your files and your branch stay as they are.
+    ///
+    /// It commits on top of the base branch as it is on `origin`, pushes a new branch, and opens
+    /// the pull request with GitHub's `gh`; without `gh` it prints the link that opens it.
+    Pr {
+        draft: String,
+        /// The branch it goes into: the main one of `origin` when unset.
+        #[arg(long)]
+        base: Option<String>,
+        /// The new branch: `blok/<draft>` when unset.
+        #[arg(long)]
+        branch: Option<String>,
     },
     /// Delete a draft.
     Discard { draft: String },

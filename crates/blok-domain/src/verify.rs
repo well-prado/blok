@@ -31,7 +31,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use crate::contract::NodeContract;
+use crate::contract::{NodeContract, step_raises};
 use crate::ir::{Branch, Entry, HttpTrigger, OnTimeout, Step, WaitEntry, Workflow};
 use crate::problem::Problem;
 use crate::schema::{JsonSchema, SchemaType};
@@ -245,6 +245,22 @@ impl<'a> Units<'a> {
         info
     }
 
+    /// The errors a step can fail with: its unit's, less the ones its inputs do not raise and
+    /// the ones it catches, as the checker counts them.
+    fn step_errors(&self, step: &Step, info: &UnitInfo) -> Vec<String> {
+        let contract = (self.contract)(&step.node);
+        let raises = |code: &str| {
+            contract
+                .is_none_or(|c| step_raises(code, &c.error_inputs, Some(&c.input), &step.inputs))
+        };
+        info.errors
+            .iter()
+            .filter(|code| raises(code))
+            .filter(|code| !step.catch.as_ref().is_some_and(|catch| catch.takes(code)))
+            .cloned()
+            .collect()
+    }
+
     fn collect(&self, entries: &[Entry], into: &mut UnitInfo) {
         for entry in entries {
             match entry {
@@ -253,7 +269,7 @@ impl<'a> Units<'a> {
                     let inner = self.info(&step.node);
                     into.moves_money |= inner.moves_money;
                     if step.on_error.is_none() {
-                        into.errors.extend(step_errors(step, &inner));
+                        into.errors.extend(self.step_errors(step, &inner));
                     }
                     if step.undo.is_none() {
                         into.outside.extend(inner.outside);
@@ -296,17 +312,6 @@ fn contract_info(contract: &NodeContract) -> UnitInfo {
             .iter()
             .any(|e| MONEY_EFFECTS.contains(&e.as_str())),
     }
-}
-
-/// The errors a step can fail with: its unit's, less `sql_expect_failed` when the step sets no
-/// `expect` (ADR 0027), as the checker counts them.
-fn step_errors(step: &Step, info: &UnitInfo) -> Vec<String> {
-    info.errors
-        .iter()
-        .filter(|code| *code != "sql_expect_failed" || step.inputs.contains_key("expect"))
-        .filter(|code| !step.catch.as_ref().is_some_and(|catch| catch.takes(code)))
-        .cloned()
-        .collect()
 }
 
 /// The branches taken to reach a point, in the workflow's words.
@@ -458,12 +463,14 @@ impl Walker<'_, '_> {
         let at = format!("step \"{}\"", step.name);
         let skipped = step.condition.as_ref().map(|_| pending.clone());
         let mut after = pending;
-        match &step.on_error {
-            Some(handler) => {
-                let inner = trail.with(format!("{at} fails, onError"));
-                after = self.walk(handler, &inner, after.clone()).unwrap_or(after);
-            }
-            None => self.fails(&after, trail, &at, &step_errors(step, &info), None),
+        if let Some(handler) = &step.on_error {
+            let inner = trail.with(format!("{at} fails, onError"));
+            // The run ends with the step's error once they ran: the steps after this one follow
+            // only its success.
+            self.walk(handler, &inner, after.clone());
+        } else {
+            let codes = self.units.step_errors(step, &info);
+            self.fails(&after, trail, &at, &codes, None);
         }
         if step.undo.is_none() && !info.outside.is_empty() {
             after.push(Pending {
@@ -875,6 +882,27 @@ mod tests {
             { "name": "reserve", "node": "shop/reserve@1", "onError": [ { "name": "log", "node": "shop/reserve@1", "onError": [] } ] }
         ]);
         assert_eq!(run(json!({ "name": "n", "steps": handled })), NONE);
+    }
+
+    #[test]
+    fn no_step_runs_after_the_on_error_of_a_step_that_failed() {
+        let charge = json!({ "name": "charge", "node": "psp/charge@1", "onError": [
+            { "name": "tell", "node": "mail/send@1" } ] });
+        let refuse = json!({ "fail": "too_late", "if": "${request.body.late}" });
+        let steps = |charge: &Value, then: &Value| {
+            let doc = json!({ "name": "n", "steps": [charge, then] });
+            run(doc)
+                .into_iter()
+                .map(|f| f.step.unwrap_or_default())
+                .collect::<Vec<_>>()
+        };
+        // The charge itself is open when the run goes on; the mail was sent only where it ended.
+        assert_eq!(steps(&charge, &refuse), ["charge"]);
+        // A step that fails among the `onError` ones still leaves the mail behind.
+        let mut both = charge;
+        both["onError"] =
+            json!([both["onError"][0], { "name": "reserve", "node": "shop/reserve@1" }]);
+        assert_eq!(steps(&both, &refuse), ["charge", "tell"]);
     }
 
     #[test]

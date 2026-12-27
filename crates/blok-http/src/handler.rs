@@ -144,6 +144,9 @@ pub struct HttpBinding {
     pub max_body_bytes: Option<u64>,
     /// Whether a request without a body is refused (`"requireBody"`).
     pub require_body: bool,
+    /// Whether a page of any site may write to it (`"fromAnySite"`, BLOK-477): the run then sees
+    /// nothing a browser sends by itself.
+    pub from_any_site: bool,
     /// The shape of the route's errors on the wire (`"errorBody"`, BLOK-276).
     pub error_body: Option<ErrorBody>,
     /// Answers as its channels speak (`"live"` on the trigger, ADR 0064).
@@ -364,6 +367,7 @@ pub fn http_binding(
         frames: http.frames.clone(),
         max_body_bytes: http.max_body_bytes,
         require_body: http.require_body,
+        from_any_site: http.from_any_site,
         error_body: http.error_body.clone(),
         live: http.live.clone(),
         stream: http.stream.clone(),
@@ -485,6 +489,17 @@ pub fn cross_site(request: &HttpRequest) -> bool {
     inertia::cross_origin(&as_write).is_some()
 }
 
+/// `request` without what a browser sends by itself, whoever's page asked it to: the cookies, and
+/// an `Authorization` that is no token a page wrote.
+fn without_ambient(request: &HttpRequest) -> HttpRequest {
+    let mut request = request.clone();
+    if bearer_token(&request).is_none() {
+        request.headers.remove("authorization");
+    }
+    request.headers.remove("cookie");
+    request
+}
+
 /// Runs the workflow behind one HTTP route and translates the outcome into status + JSON body.
 pub async fn answer(
     binding: &HttpBinding,
@@ -492,6 +507,8 @@ pub async fn answer(
     request: &HttpRequest,
     options: &AnswerOptions,
 ) -> HttpAnswer {
+    let hidden = binding.from_any_site.then(|| without_ambient(request));
+    let request = hidden.as_ref().unwrap_or(request);
     match &binding.form {
         // Boxed: a plain request does not carry the room of what it does not use.
         Some(form) if form::asks_page(request) => {
@@ -781,7 +798,9 @@ async fn answer_checked(
     }
     // A page app takes writes from its own pages, and from the sites the route names.
     let lets_in = |cors| cors::lets_in(cors, &request.headers);
-    let own_pages = options.inertia.is_some() && !binding.cors.as_ref().is_some_and(lets_in);
+    let own_pages = options.inertia.is_some()
+        && !binding.from_any_site
+        && !binding.cors.as_ref().is_some_and(lets_in);
     if (own_pages || signs_in_by_cookie(request))
         && let Some(refused) = inertia::cross_origin(request)
     {
@@ -1857,6 +1876,7 @@ mod tests {
             frames: None,
             max_body_bytes: None,
             require_body: false,
+            from_any_site: false,
             error_body: None,
             refused: None,
             cors: None,

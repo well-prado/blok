@@ -3,7 +3,7 @@
 //! lease lost before a step, a step failing for good, somebody stopping the run just before a
 //! step, an undo delivered twice — resuming each run
 //! the way a claim would, and checks that every run ends once, that no step with effects ran twice
-//! and that no undo failed.
+//! and that no undo failed. The runs it starts with `run/start@1` are driven and faulted with it.
 //!
 //! The kit's two layers go on the engine under test: [`FaultKit::outer`] with
 //! [`crate::EngineBuilder::outer_layer`] (it acts around the journal) and [`FaultKit::ledger`]
@@ -23,8 +23,8 @@ use crate::context::CallOptions;
 use crate::engine::Engine;
 use crate::layers::{Next, StepCall, StepFailure, StepLayer, StepOutcome};
 use crate::ports::{
-    Clock, FixedClock, RUN_LEASE_MS, RunCancel, RunEventKind, RunJournal, RunLease, RunStatus,
-    SignalTarget,
+    Clock, FixedClock, RUN_LEASE_MS, RunCancel, RunEventKind, RunJournal, RunLease, RunRecord,
+    RunStatus, SignalTarget,
 };
 
 /// One fault, at the `k`-th step with effects the run reaches (from 1), or its `k`-th undo step.
@@ -107,6 +107,11 @@ pub struct FaultReport {
     pub outcomes: Vec<FaultOutcome>,
 }
 
+/// The node that starts a run of its own (CLOUD-33).
+const START: &str = crate::nodes::start::ID;
+/// How many times a run and the ones it started are resumed before the kit gives up on them.
+const MAX_RESUMES: usize = 200;
+
 /// The clean status of a run the journal does not hold: its workflow is not durable.
 const NOT_JOURNALED: &str = "not started";
 
@@ -129,9 +134,14 @@ impl FaultReport {
 #[derive(Default)]
 struct KitState {
     plan: Option<FaultPlan>,
-    /// Steps with effects and undo steps reached in this execution, in order.
-    reached: usize,
-    undos_reached: usize,
+    /// The run under test, which the runs it started belong to.
+    root: String,
+    /// Steps with effects and undo steps of the run and of those it started, as `(run, step)` in
+    /// the order they were first reached: a replay finds each in its place.
+    reached: Vec<StepId>,
+    undos_reached: Vec<StepId>,
+    /// The runs `run/start@1` started, a run before the ones it started itself.
+    children: Vec<String>,
     /// The last step with effects of a clean run.
     last: usize,
     /// The step the plan is about, once reached.
@@ -139,8 +149,22 @@ struct KitState {
     fired: bool,
     /// The journal took the request to stop the run.
     stopped: bool,
-    /// Handler calls of steps with effects, by step key.
-    ledger: Vec<String>,
+    /// Handler calls of steps with effects.
+    ledger: Vec<StepId>,
+}
+
+/// A step: the run it is in, and its key there.
+type StepId = (String, String);
+
+/// The place of `step` among the ones reached, from 1. A step with no key (a run that is not
+/// journaled) is never replayed: each is a new one.
+fn place(reached: &mut Vec<StepId>, step: StepId) -> usize {
+    let known = reached.iter().position(|seen| *seen == step);
+    if let Some(at) = known.filter(|_| !step.1.is_empty()) {
+        return at + 1;
+    }
+    reached.push(step);
+    reached.len()
 }
 
 /// The kit: shared state behind both layers and the clock the engine reads.
@@ -215,25 +239,31 @@ impl FaultKit {
         };
     }
 
-    /// Starts counting again for the next execution of the same run (a resume).
-    fn next_execution(&self) {
-        let mut state = self.state();
-        state.reached = 0;
-        state.undos_reached = 0;
+    /// The run under test and the ones it started, a parent before its children.
+    fn runs(&self) -> Vec<String> {
+        let state = self.state();
+        let mut runs = vec![state.root.clone()];
+        runs.extend(state.children.iter().cloned());
+        runs
     }
 
-    /// Somebody asks to stop the run. One the journal does not hold (a simple route) has nothing
-    /// to stop.
-    async fn stop_run(&self, run_id: &str) {
+    /// Somebody asks to stop the run under test, and with it the ones it started; once it has
+    /// ended, `current`, a run it started and did not wait for. One the journal does not hold (a
+    /// simple route) has nothing to stop.
+    async fn stop_run(&self, current: &str) {
+        let root = self.state().root.clone();
+        let run = self.journal.get_run(&root).await.ok().flatten();
+        let ended = run.is_some_and(|run| run.status == RunStatus::Completed);
+        let run_id = if ended { current.to_owned() } else { root };
         let cancel = RunCancel {
             reason: "the fault kit stopped it".to_owned(),
             by: Some("testkit".to_owned()),
             at_ms: self.clock.now_ms(),
             undo: true,
         };
-        let target = SignalTarget::Run(run_id.to_owned());
+        let target = SignalTarget::Run(run_id);
         let asked = self.journal.cancel_run(&target, &cancel, false).await;
-        self.state().stopped = asked.is_ok();
+        self.state().stopped = asked.is_ok() && !ended;
     }
 
     /// Another worker claims the run: its generation moves on, so the holder's writes fail.
@@ -250,7 +280,7 @@ impl FaultKit {
             next_at_ms: Some(now.saturating_add(RUN_LEASE_MS)),
             ..RunLease::default()
         };
-        let stolen = crate::ports::RunRecord {
+        let stolen = RunRecord {
             updated_at_ms: now,
             lease: thief,
             ..run
@@ -283,12 +313,12 @@ impl FaultLayer {
         }
         let undo = in_undo(&call.options);
         let mut state = self.kit.state();
-        let (count, plan) = if undo {
-            state.undos_reached += 1;
-            (state.undos_reached, state.plan)
+        let step = step_id(&call.options);
+        let plan = state.plan;
+        let count = if undo {
+            place(&mut state.undos_reached, step)
         } else {
-            state.reached += 1;
-            (state.reached, state.plan)
+            place(&mut state.reached, step)
         };
         let is_it = plan
             .map(FaultPlan::parts)
@@ -375,12 +405,30 @@ struct LedgerLayer {
 impl StepLayer for LedgerLayer {
     async fn call(&self, req: StepCall, next: Next<'_>) -> Result<StepOutcome, StepFailure> {
         let contract = req.handler.contract();
-        if contract.kind == UnitKind::Node && contract.changes_state() {
-            let key = step_key(&req.options);
-            self.kit.state().ledger.push(key);
+        let step = step_id(&req.options);
+        if contract.id == START {
+            let child = format!("{}:{}", step.0, step.1);
+            let mut state = self.kit.state();
+            if !state.children.contains(&child) {
+                state.children.push(child);
+            }
         }
-        next.run(req).await
+        let counts = contract.kind == UnitKind::Node && contract.changes_state();
+        let result = next.run(req).await;
+        // A step that waits for the run it started is called again when that run ends.
+        let waits = matches!(&result, Err(f) if f.error.code == CODE_WORKFLOW_SUSPENDED);
+        if counts && !waits {
+            self.kit.state().ledger.push(step);
+        }
+        result
     }
+}
+
+fn step_id(options: &CallOptions) -> StepId {
+    (
+        options.run_id.clone().unwrap_or_default(),
+        step_key(options),
+    )
 }
 
 fn step_key(options: &CallOptions) -> String {
@@ -420,7 +468,7 @@ pub async fn run_with_faults(
         base.map_or((None, None), |run| (Some(run.status), run.output));
     let mut report = FaultReport {
         workflow: workflow.to_owned(),
-        steps: kit.state().reached,
+        steps: kit.state().reached.len(),
         undos: 0,
         clean_status: base_status
             .map_or(NOT_JOURNALED, RunStatus::as_str)
@@ -435,7 +483,7 @@ pub async fn run_with_faults(
     kit.arm(Some(FaultPlan::Fail(report.steps.max(1))));
     let undo_probe = format!("{run_prefix}-undos");
     drive(kit, engine, workflow, input, &undo_probe).await?;
-    report.undos = kit.state().undos_reached;
+    report.undos = kit.state().undos_reached.len();
     let plans = plans(report.steps, report.undos);
     let total = plans.len();
     for (n, plan) in plans.into_iter().enumerate() {
@@ -473,8 +521,9 @@ fn plans(steps: usize, undos: usize) -> Vec<FaultPlan> {
     plans
 }
 
-/// Starts the run, then resumes it as claims would until it ends: past a crashed holder's or a
-/// thief's lease, and past each time wait. A run waiting for a signal stops there. Returns the first call's error, the only trace
+/// Starts the run, then resumes it and the runs it started as claims would until they end: past a
+/// crashed holder's or a thief's lease, and past each time wait. A run waiting for a signal, or for
+/// a run it started that waits for one, stops there. Returns the first call's error, the only trace
 /// of a run that is not journaled.
 async fn drive(
     kit: &FaultKit,
@@ -483,6 +532,7 @@ async fn drive(
     input: &Value,
     run_id: &str,
 ) -> Result<Option<BlokError>, BlokError> {
+    run_id.clone_into(&mut kit.state().root);
     let options = CallOptions {
         run_id: Some(run_id.to_owned()),
         auth: kit.auth.clone(),
@@ -492,33 +542,50 @@ async fn drive(
         .call_with_options(workflow, input.clone(), options)
         .await
         .err();
-    for _ in 0..50 {
-        let Some(run) = kit.journal.get_run(run_id).await? else {
-            return Ok(refused);
+    for _ in 0..MAX_RESUMES {
+        let Some(run) = next_due(kit).await? else {
+            break;
         };
-        let open = matches!(
-            run.status,
-            RunStatus::Running | RunStatus::Waiting | RunStatus::Unwinding
+        let due = run.lease.lease_until_ms.max(run.lease.next_at_ms);
+        kit.clock.set_ms(
+            kit.clock
+                .now_ms()
+                .max(due.unwrap_or_default())
+                .saturating_add(1),
         );
-        if !open || (run.status == RunStatus::Waiting && run.lease.next_at_ms.is_none()) {
-            return Ok(refused);
-        }
-        let due = run
-            .lease
-            .lease_until_ms
-            .into_iter()
-            .chain(run.lease.next_at_ms)
-            .max()
-            .unwrap_or_default();
-        kit.clock
-            .set_ms(kit.clock.now_ms().max(due).saturating_add(1));
-        kit.next_execution();
-        match engine.resume_run(run_id).await {
-            Err(err) if err.code == CODE_WORKFLOW_SUSPENDED => {}
-            _ => {}
-        }
+        // How it went is in the journal, which `check` reads.
+        let _ = engine.resume_run(&run.run_id).await;
     }
     Ok(refused)
+}
+
+/// The next run a claim would take, of the run under test and the ones it started: a child before
+/// the parent that waits for it.
+async fn next_due(kit: &FaultKit) -> Result<Option<RunRecord>, BlokError> {
+    // The children that have not ended, by id.
+    let mut open: Vec<String> = Vec::new();
+    for run_id in kit.runs().into_iter().rev() {
+        let Some(run) = kit.journal.get_run(&run_id).await? else {
+            continue;
+        };
+        let waits = run.status == RunStatus::Waiting;
+        let child = run.wakeup_step_key.as_deref();
+        let child = child.and_then(|key| key.strip_suffix(".child"));
+        let waits_for_child =
+            waits && child.is_some_and(|key| open.contains(&format!("{run_id}:{key}")));
+        let due = match run.status {
+            RunStatus::Running | RunStatus::Unwinding => true,
+            RunStatus::Waiting => run.lease.next_at_ms.is_some() && !waits_for_child,
+            _ => false,
+        };
+        if due {
+            return Ok(Some(run));
+        }
+        if waits || run.status == RunStatus::Queued {
+            open.push(run_id);
+        }
+    }
+    Ok(None)
 }
 
 /// The output's shape (keys and value types, not values): a fresh id or a timestamp a step
@@ -581,10 +648,19 @@ async fn check(
     if finished && engine.resume_run(run_id).await.is_ok() {
         problems.push("a resume after its end ran it again".to_owned());
     }
-    problems.extend(repeated_steps(&kit.state().ledger));
-    let events = kit.journal.list_events(run_id).await?;
-    if let Some(failed) = events.iter().find(|e| e.kind == RunEventKind::UndoFailed) {
-        problems.push(format!("undo \"{}\" failed", failed.step_key));
+    problems.extend(repeated_steps(&kit.state().ledger, run_id));
+    for id in kit.runs() {
+        let events = kit.journal.list_events(&id).await?;
+        if let Some(failed) = events.iter().find(|e| e.kind == RunEventKind::UndoFailed) {
+            problems.push(format!("undo \"{}\" failed", failed.step_key));
+        }
+        let started = kit.journal.get_run(&id).await?.filter(|_| id != run_id);
+        if let Some(run) = started.filter(|run| is_open(run.status)) {
+            problems.push(format!(
+                "the run it started, {id}, did not end: {}",
+                run.status.as_str()
+            ));
+        }
     }
     Ok(FaultOutcome {
         plan: plan.to_string(),
@@ -596,15 +672,26 @@ async fn check(
     })
 }
 
-/// A step with effects whose handler ran more than once.
-fn repeated_steps(ledger: &[String]) -> Vec<String> {
-    let mut calls: BTreeMap<&str, usize> = BTreeMap::new();
-    for key in ledger {
-        *calls.entry(key.as_str()).or_default() += 1;
+/// Whether a run still has something to do that needs nobody: not one that waits or is queued.
+const fn is_open(status: RunStatus) -> bool {
+    matches!(status, RunStatus::Running | RunStatus::Unwinding)
+}
+
+/// A step with effects whose handler ran more than once, named with its run when that is not
+/// `root`.
+fn repeated_steps(ledger: &[StepId], root: &str) -> Vec<String> {
+    let mut calls: BTreeMap<&StepId, usize> = BTreeMap::new();
+    for step in ledger {
+        *calls.entry(step).or_default() += 1;
     }
     calls
         .into_iter()
         .filter(|(_, n)| *n > 1)
-        .map(|(key, n)| format!("step \"{key}\" ran {n} times"))
+        .map(|((run, key), n)| {
+            if run == root {
+                return format!("step \"{key}\" ran {n} times");
+            }
+            format!("step \"{key}\" of {run} ran {n} times")
+        })
         .collect()
 }

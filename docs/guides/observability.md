@@ -168,7 +168,9 @@ wait %1 || true
   requests use `/metrics`, which sees them all.
 - **Percentiles in SQL**: the project database counts every run by how long it took, whatever Studio keeps, for 8 days.
   `blok_run_durations` has a row per workflow and ten minutes, and a column per bucket of `blok_workflow_duration_ms`:
-  `ms_1` counts the runs of up to 1 ms, `ms_2_5` those above 1 and up to 2.5 ms, and so on to `ms_30000` and `ms_over`. Do not take a
+  `ms_1` counts the runs of up to 1 ms, `ms_2_5` those above 1 and up to 2.5 ms, and so on to `ms_30000` and `ms_over`.
+  `ms_350`, `ms_750`, `ms_1500`, `ms_2000` and `ms_3500` split four of them: `ms_1500` has the runs of 1 to 1.5 s, which `ms_2500` counts
+  too, and is null in a row an older BLOK began. Do not take a
   percentile from `blok_trace_runs`: past the budget its rows are mostly the slow and failed runs. Each execution
   counts, so a durable run that waited and went on counts more than once. A run reaches the table about 5 s after it ends.
   The bucket each workflow's p95 falls in, over the last hour (Postgres):

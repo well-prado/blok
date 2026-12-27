@@ -23,11 +23,18 @@ internal static class BlokWorker
     /// The request running on this thread (and the tasks it starts), whose id `Blok.Sql` carries.
     private static readonly AsyncLocal<Scope?> Request = new();
 
-    /// One request: its id, and the gate that keeps its calls one at a time (their replies carry only that id).
+    /// The requests that run, by id: a stop from the host finds its own here.
+    private static readonly ConcurrentDictionary<long, Scope> Running = new();
+
+    /// Cancelled once the run was asked to stop, or nobody waits for the answer (BLOK-463).
+    internal static CancellationToken Stopping => Request.Value?.Stop.Token ?? CancellationToken.None;
+
+    /// One request: its id, what stops it, and the gate that keeps its calls one at a time (their replies carry only that id).
     private sealed class Scope(long? id)
     {
         public long? Id { get; } = id;
         public object Gate { get; } = new();
+        public CancellationTokenSource Stop { get; } = new();
     }
 
     private static int Main()
@@ -52,6 +59,12 @@ internal static class BlokWorker
                 continue;
             }
             long? id = req?["id"] is JsonValue v && v.TryGetValue<long>(out var n) ? n : null;
+            if (req != null && req.ContainsKey("stop"))
+            {
+                // Off this thread: what a handler registered on the token runs where it is cancelled.
+                if (Running.TryGetValue(id ?? 0, out var asked)) _ = asked.Stop.CancelAsync();
+                continue;
+            }
             if (req != null && !req.ContainsKey("module"))
             {
                 if (Waiting.TryRemove(id ?? 0, out var waiting)) waiting.TrySetResult(trimmed);
@@ -59,7 +72,9 @@ internal static class BlokWorker
             }
             running.RemoveAll(t => t.IsCompleted);
             // A thread of its own: a handler waiting on Blok.Sql blocks it, which would starve the thread pool.
-            running.Add(Task.Factory.StartNew(() => Serve(handlers, id, req), TaskCreationOptions.LongRunning));
+            var scope = new Scope(id);
+            if (id != null) Running[id.Value] = scope;
+            running.Add(Task.Factory.StartNew(() => Serve(handlers, scope, req), TaskCreationOptions.LongRunning));
         }
         closed = true;
         foreach (var waiting in Waiting.Values) waiting.TrySetResult(null);
@@ -67,9 +82,10 @@ internal static class BlokWorker
         return 0;
     }
 
-    private static void Serve(Dictionary<string, MethodInfo> handlers, long? id, JsonObject? req)
+    private static void Serve(Dictionary<string, MethodInfo> handlers, Scope scope, JsonObject? req)
     {
-        Request.Value = new Scope(id);
+        var id = scope.Id;
+        Request.Value = scope;
         Dictionary<string, object?> payload;
         try
         {
@@ -79,6 +95,7 @@ internal static class BlokWorker
         {
             payload = Failure("node_runtime_error", e.Message);
         }
+        if (id != null) Running.TryRemove(id.Value, out _);
         WriteFrame(id, payload);
     }
 
@@ -284,6 +301,11 @@ public sealed record BlokCtx(
 /// `ctx.sql` for C# handlers (ADR 0020): a call frame with this request's id out, the host's reply in.
 public static class Blok
 {
+    /// Cancelled once the run was asked to stop, or nobody waits for the answer (BLOK-463): give it to
+    /// what works long (`http.Send(request, Blok.Stopping)`), or look at `IsCancellationRequested`
+    /// between two parts of the work.
+    public static CancellationToken Stopping => BlokWorker.Stopping;
+
     /// `Blok.Sql("SELECT ... $1", v)` returns `{"rows", "rowsAffected"}`.
     public static JsonNode Sql(string sql, params object?[] args) =>
         Call(new JsonArray(new JsonObject { ["sql"] = sql, ["params"] = JsonSerializer.SerializeToNode(args ?? Array.Empty<object?>()) }))[0]!;

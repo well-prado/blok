@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::ir::{HttpMethod, HttpTrigger};
+
 /// Any origin.
 const ANY: &str = "*";
 /// How long a browser remembers a preflight's answer when the route says nothing.
@@ -108,6 +110,35 @@ impl HttpCors {
         }
         out
     }
+}
+
+/// What is wrong with a trigger's `fromAnySite`: nobody signs in on such a route, and nothing of
+/// it may lean on a cookie the run never gets.
+pub(crate) fn any_site_problems(http: &HttpTrigger) -> Vec<String> {
+    if !http.from_any_site {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if http.auth.is_some() {
+        out.push(
+            "The trigger has \"fromAnySite\", whose requests may come from any site, and \"auth\". Take \"auth\" out, and check in the workflow what the other site sent."
+                .to_owned(),
+        );
+    }
+    let own_cookie = http.idempotency.as_ref().and_then(|i| i.cookie.as_ref());
+    if own_cookie.is_some() {
+        out.push(
+            "The trigger has \"fromAnySite\", which hides the cookies, and \"idempotency.cookie\", which reads one. Keep one."
+                .to_owned(),
+        );
+    }
+    if http.routes().all(|(method, _)| method == HttpMethod::Get) {
+        out.push(
+            "The trigger has \"fromAnySite\", and a GET is taken from any site already. Take it out."
+                .to_owned(),
+        );
+    }
+    out
 }
 
 /// `scheme://host[:port]`, as a browser writes it in `Origin`.

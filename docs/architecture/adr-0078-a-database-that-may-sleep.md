@@ -65,6 +65,21 @@ next work is due or something here uses the database again. We call that a rest.
   Hibernate is for. An always-on app answers at once, and only its database sleeps.
 - **A row where replicas agree who watches:** the row would have to be renewed, which is a query.
 
+## Addendum: routes and workers apart (BLOK-491, 2026-12-27)
+
+A `serve` for the routes and a `serve --workers` could never rest: each saw the other's mark, and workers whose database sleeps hear no `NOTIFY`, since Postgres
+ends every `LISTEN` when it suspends and opening one wakes it. The notice has to go outside the database.
+
+- **`BLOK_WORKERS_URL` and `BLOK_WORKERS_TOKEN` on the routes, the same token on the workers.** Each use of the database by the routes that follows a rest
+  posts to `/__blok/wake` on the workers, which ends their rest. While the routes are in use a notice goes at least every 10 s, less than the 30 s
+  a worker waits before it rests.
+- **What a lost notice costs.** It is sent again every 2 s while the routes live. Only if they end before one got through does a job wait for the workers' own look: at
+  most `BLOK_DB_REST`. A failed notice also leaves the mark that keeps the workers from resting next time.
+- **Without the two variables nothing changes**: such an app keeps its database awake, as before.
+- Rejected: Redis or another broker for the notice (one more server to run and to pay for), and a request to the workers for every job (the database already tells
+  them while it is awake).
+- Conformance: `workers_apart_from_the_routes_rest_and_hear_of_new_work` in `resilience_db_rest.rs`.
+
 ## Conformance
 
 `crates/blok-cli/tests/resilience_db_rest.rs` counts what a real Postgres hears, with every

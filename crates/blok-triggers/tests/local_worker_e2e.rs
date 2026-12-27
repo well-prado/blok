@@ -313,3 +313,60 @@ def execute(input, ctx):
         "a worker that broke the protocol is replaced"
     );
 }
+
+/// BLOK-529: a catalog node imports its helpers without an extension, which Bun resolves; the
+/// Node.js worker does too, and still names the file that is not there.
+#[tokio::test]
+async fn nodejs_resolves_a_relative_import_with_no_extension() {
+    let dir = fresh_dir("extensions");
+    for (file, src) in [
+        (
+            "ping.ts",
+            "import { pong } from \"./lib/client\";\nimport { twice } from \"./lib\";\nexport default async (): Promise<object> => ({ said: twice(pong) });\n",
+        ),
+        (
+            "lib/client.ts",
+            "import { word } from \"./words\";\nexport const pong: string = word;\n",
+        ),
+        ("lib/words.mjs", "export const word = \"pong\";\n"),
+        (
+            "lib/index.ts",
+            "export const twice = (text: string) => text + text;\n",
+        ),
+        (
+            "lost.ts",
+            "import { gone } from \"./lib/gone\";\nexport default async () => ({ said: gone });\n",
+        ),
+    ] {
+        let path = dir.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, src).unwrap();
+    }
+    let output = JsonSchema::object(
+        BTreeMap::from([("said".to_owned(), JsonSchema::kind("string"))]),
+        vec!["said".to_owned()],
+    )
+    .closed();
+    let pool = Arc::new(LocalWorkerPool::new());
+    let node = |id: &str, file: &str| {
+        Arc::new(LocalScriptNodeHandler::new(
+            NodeContract::new(
+                id,
+                JsonSchema::object(BTreeMap::new(), vec![]),
+                output.clone(),
+            ),
+            Arc::new(LocalWorkerKind::NodeJs.launch()),
+            dir.join(file),
+            Arc::clone(&pool),
+        ))
+    };
+    let (engine, _) = EngineBuilder::new()
+        .node(node("demo/ping@1", "ping.ts"))
+        .node(node("demo/lost@1", "lost.ts"))
+        .build()
+        .unwrap();
+    let out = engine.call("demo/ping@1", json!({})).await.unwrap();
+    assert_eq!(out, json!({ "said": "pongpong" }));
+    let err = engine.call("demo/lost@1", json!({})).await.unwrap_err();
+    assert!(err.message.contains("lib/gone'"), "{err:?}");
+}

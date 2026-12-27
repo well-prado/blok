@@ -2,12 +2,14 @@
 //! over the runs with a journal and the ones only the trace history has.
 //!
 //! What a run is about are its tags: the workflow's `"tags"`, read from the request when the run
-//! starts. The journal says the state of a run it has; the trace alone cannot, since it records a
+//! starts, or from a step once it ended. The journal says the state of a run it has; the trace alone cannot, since it records a
 //! run that waits as an execution that ended (BLOK-422).
 
 use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
 
 use blok_domain::error::{CODE_RUN_CANCELLED, CODE_WORKFLOW_SUSPENDED};
+use blok_domain::run_tags::steps_read;
 use blok_domain::{Lookup, Problem, Scope, Workflow, parse_template, render_string};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -27,8 +29,8 @@ pub const PATH_MAX: usize = 40;
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RunFacts {
-    /// `http`, `cron`, `queue`, `stream`, `channel`, `mcp`, `run`, `runs` (another run started it),
-    /// `rerun` or `cli`; none for a call of the engine itself.
+    /// `http`, `cron`, `queue`, `stream`, `channel`, `mcp`, `run`, `runs` (another run failed),
+    /// `release`, `rerun` or `cli`; none for a call of the engine itself.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub started_by: Option<String>,
     /// The person: the subject of the caller, or who asked to run it again.
@@ -38,7 +40,7 @@ pub struct RunFacts {
     pub tags: BTreeMap<String, String>,
 }
 
-/// The tags of a run of `workflow`. One whose template reads nothing, a list or an object is left
+/// The tags a run of `workflow` starts with. One whose template reads nothing, a list or an object is left
 /// out, and so is one the project hides ([`hidden_tag`]).
 pub(crate) fn tags_of(
     workflow: &Workflow,
@@ -46,22 +48,72 @@ pub(crate) fn tags_of(
     hides: &dyn Fn(&str) -> bool,
     id: &str,
 ) -> BTreeMap<String, String> {
-    let mut tags = BTreeMap::new();
-    for (name, template) in &workflow.tags {
-        if hidden_tag(name, template, hides) {
-            continue;
-        }
-        let text = match render_string(template, scope, id) {
-            Ok(Lookup::Present(Value::String(text))) => text,
-            Ok(Lookup::Present(value @ (Value::Number(_) | Value::Bool(_)))) => value.to_string(),
-            _ => continue,
-        };
-        let text = tag_value(&text);
-        if !text.is_empty() {
-            tags.insert(name.clone(), text);
-        }
+    let at_start = |(name, template): &(&String, &String)| {
+        steps_read(template).is_empty() && !hidden_tag(name, template, hides)
+    };
+    (workflow.tags.iter().filter(at_start))
+        .filter_map(|(name, template)| Some((name.clone(), tag_read(template, scope, id)?)))
+        .collect()
+}
+
+/// A template's value as a tag; none when it reads nothing, a list or an object.
+fn tag_read(template: &str, scope: &Scope, id: &str) -> Option<String> {
+    let text = match render_string(template, scope, id) {
+        Ok(Lookup::Present(Value::String(text))) => text,
+        Ok(Lookup::Present(value @ (Value::Number(_) | Value::Bool(_)))) => value.to_string(),
+        _ => return None,
+    };
+    Some(tag_value(&text)).filter(|text| !text.is_empty())
+}
+
+/// The tags of a run that read its steps (BLOK-476), each read once every step it names ended.
+#[derive(Debug, Default)]
+pub struct LateTags(Mutex<Late>);
+
+#[derive(Debug, Default)]
+struct Late {
+    waiting: Vec<LateTag>,
+    read: BTreeMap<String, String>,
+}
+
+#[derive(Debug)]
+struct LateTag {
+    name: String,
+    template: String,
+    steps: Vec<String>,
+}
+
+impl LateTags {
+    /// The ones of `workflow`; none when all its tags are read at the start.
+    pub(crate) fn of(workflow: &Workflow, hides: &dyn Fn(&str) -> bool) -> Option<Self> {
+        let waiting: Vec<LateTag> = (workflow.tags.iter())
+            .map(|(name, template)| LateTag {
+                name: name.clone(),
+                template: template.clone(),
+                steps: steps_read(template),
+            })
+            .filter(|tag| !tag.steps.is_empty() && !hidden_tag(&tag.name, &tag.template, hides))
+            .collect();
+        let read = BTreeMap::new();
+        (!waiting.is_empty()).then(|| Self(Mutex::new(Late { waiting, read })))
     }
-    tags
+
+    /// The ones that can be read now and could not before.
+    pub(crate) fn read(&self, scope: &Scope, id: &str) -> BTreeMap<String, String> {
+        let mut late = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let ended = |tag: &mut LateTag| tag.steps.iter().all(|s| scope.get_root(s).is_some());
+        let now: BTreeMap<String, String> = (late.waiting.extract_if(.., ended))
+            .filter_map(|tag| Some((tag.name, tag_read(&tag.template, scope, id)?)))
+            .collect();
+        late.read.extend(now.clone());
+        now
+    }
+
+    /// Every one read so far.
+    pub(crate) fn all(&self) -> BTreeMap<String, String> {
+        let late = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        late.read.clone()
+    }
 }
 
 /// Whether a tag would show what the project hides: by its name, or by a name it reads.

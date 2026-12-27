@@ -108,6 +108,13 @@ Function _caller(Map<String, dynamic> ctx) {
   throw BlokError('sql_error', 'ctx has no sql: pass the ctx the handler received');
 }
 
+/// Whether the run was asked to stop, or nobody waits for the answer (BLOK-463): a handler that works
+/// long asks between two parts of its work, and may end early.
+Future<bool> stopped(Map<String, dynamic> ctx) async {
+  final ask = ctx['stopped'];
+  return ask is Function && await ask() == true;
+}
+
 /// Runs one statement on the project database (`$1, $2, …` placeholders; ADR 0020).
 Future<SqlResult> sql(Map<String, dynamic> ctx, String text, [List<Object?> params = const []]) async =>
     SqlResult(await _caller(ctx)(text, params));

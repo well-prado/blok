@@ -1,6 +1,6 @@
 // What the steps that call a service need to turn n8n's own fields into a Node's input.
 // Written by `blokctl import n8n`; it is yours to change.
-import { json, list, typed, written } from "../lib/items.mjs";
+import { filled, json, list, plainText, typed, written } from "../lib/items.mjs";
 
 /** The row a "map each column" field makes: the columns written there, or the item itself. */
 export const row = (columns, item) =>
@@ -114,4 +114,61 @@ export const inside = (schema) => {
 export const answered = (out, wrapped) => {
   const found = out.json ?? json(out.text.replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, ""), "The model's answer");
   return wrapped ? found.items : found;
+};
+
+// Asking a person: n8n's "send and wait" as an input of workflows/approvals/ask@1.
+const UNITS = { minutes: "m", hours: "h", days: "d" };
+const KINDS = { textarea: "textarea", email: "email", number: "number", date: "date", dropdown: "select", radio: "select" };
+/** How long the question stays open: a year when n8n waited for ever. */
+const openFor = (limit) => {
+  if (!limit) return "365d";
+  if (limit.limitType === "atSpecifiedTime") return `${Math.max(1, new Date(limit.maxDateAndTime).getTime() - Date.now())}ms`;
+  const [amount, unit] = [Number(limit.resumeAmount ?? 1), UNITS[limit.resumeUnit ?? "hours"]];
+  return Number.isInteger(amount) ? `${amount}${unit}` : `${Math.round(amount * { m: 60, h: 3600, d: 86400 }[unit])}s`;
+};
+/** A question's name in the form, from its words. */
+const slug = (text, at) => (written(text).normalize("NFD").replace(/[^\w\s-]/g, "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^[_0-9]+/, "").slice(0, 40) || "field") + `_${at + 1}`;
+/** The fields of n8n's form: the ones @blok/approvals asks, and how to read them back. */
+const formOf = (fields) => {
+  const [form, read] = [[], []];
+  for (const [at, f] of fields.entries()) {
+    const [name, label] = [slug(f.fieldLabel, at), written(f.fieldName || f.fieldLabel)];
+    const words = (written(f.fieldLabel) || label || "Your answer").slice(0, 200);
+    const options = (f.fieldOptions?.values ?? []).map((o) => written(o.option).slice(0, 200));
+    if (f.fieldType === "hiddenField" || f.fieldType === "html") {
+      if (f.fieldType === "hiddenField" || f.elementName) read.push([name, f.fieldName ?? f.elementName, "given", f.fieldValue ?? f.html]);
+    } else if (f.fieldType === "checkbox" || f.multiselect) {
+      // One box for each choice.
+      const boxes = options.map((option, n) => [`${name}_${n + 1}`, option]);
+      form.push(...boxes.map(([box, option]) => ({ name: box, label: `${words}: ${option}`.slice(0, 200), type: "checkbox" })));
+      read.push([name, label, "list", boxes]);
+    } else {
+      const type = KINDS[f.fieldType] ?? "text";
+      form.push({ name, label: words, type, ...(type === "select" ? { options } : {}), ...(f.requiredField ? { required: true } : {}) });
+      read.push([name, label, f.fieldType === "number" ? "number" : f.fieldType === "radio" ? "one" : "text"]);
+    }
+  }
+  return { form, read };
+};
+/** The question a "send and wait" step asks, once, of whoever it wrote to. */
+export const question = ({ subject, message, kind, fields, to, channel, limit }, arrived) => {
+  const text = channel === "email" ? plainText(message) : written(message);
+  const [first, ...rest] = text.split("\n");
+  const title = plainText(subject ?? "") || (first.length <= 300 ? first : "") || `${text.slice(0, 200)}...`;
+  const { form, read } = kind === "form" ? formOf(json(fields, "The form's fields")) : {};
+  const people = channel === "email" ? list(to) : [written(to).trim()];
+  return {
+    call: {
+      title: title.slice(0, 300), details: (title === first ? rest.join("\n").trim() : text).slice(0, 10000) || undefined, kind, form,
+      approvers: people.map((address) => ({ id: address, [channel]: address })), channels: [channel], expiresIn: openFor(limit),
+    },
+    keep: { arrived, read },
+  };
+};
+/** What the person answered, as n8n gave it; without an answer in time, what arrived goes on. */
+export const replied = ({ outcome, approved, at, answer }, { arrived, read }) => {
+  if (outcome === "expired") return arrived;
+  const lists = (read ?? []).filter(([, , kind]) => kind === "list").map(([name, , , boxes]) => [name, boxes.filter(([box]) => answer?.[box]).map(([, option]) => option)]);
+  const said = read ? filled({ ...answer, ...Object.fromEntries(lists) }, read).json : outcome === "answered" ? { text: answer } : { approved };
+  return { data: { ...said, respondedAt: at } };
 };

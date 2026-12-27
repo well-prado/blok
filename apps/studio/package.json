@@ -5,9 +5,9 @@
 	"type": "module",
 	"scripts": {
 		"dev": "vite",
-		"build": "tsc && vite build",
+		"build": "tsc && vite build && bun scripts/licenses.ts dist/licenses.txt",
 		"check": "tsc",
-		"test": "vitest run"
+		"test": "vitest run && bun test scripts"
 	},
 	"dependencies": {
 		"@fontsource-variable/geist": "^6.0.0",

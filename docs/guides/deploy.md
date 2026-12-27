@@ -25,6 +25,7 @@ hosted option, takes the same app with `blokctl cloud deploy`.
 | `DATABASE_URL=postgres://...` (or `--db`) | The project database. SQLite is for development: replicas cannot share it. |
 | `BLOK_DB_LISTEN_URL` | Only when `DATABASE_URL` is a pooler in transaction mode (pgbouncer, port 6543 at Supabase): the server's own address, where each replica keeps up to three `LISTEN` connections to hear the others. On Neon `serve` finds it by itself. Without it, `serve` warns at boot. |
 | `BLOK_DB_REST` | Optional: the longest an idle app leaves Postgres alone (`1h` by default, `off` for never). See [below](#a-database-that-sleeps-when-nobody-uses-it). |
+| `BLOK_WORKERS_URL`, `BLOK_WORKERS_TOKEN` | Only when the routes (`serve`) and the workers (`serve --workers`) are apart: lets their database sleep. See [below](#a-database-that-sleeps-when-nobody-uses-it). |
 | `BLOK_JWT_SECRET` (or `BLOK_JWT_JWKS_URL`) | Verifies tokens on routes with `auth`; `serve` refuses to boot without it when a route needs it. |
 | `PORT` | The port to listen on (8080 by default). |
 | Connections | Each node's secrets (`mail`, `storage`, a PSP), as on your machine; never baked into the image. |
@@ -46,7 +47,12 @@ asking. A request, a timer or a cron wakes the database, and queued jobs run at 
 The app looks for work at least every `BLOK_DB_REST` (1 hour). It needs that only for what something
 else wrote while the database slept, like a row from `psql` or `blokctl rerun`; set `6h` or more to pay less.
 
-These keep the database awake: more than one replica, a `serve` apart from its `--workers`, a `channel` trigger, a
+**Routes and workers apart.** Give the server of the routes `BLOK_WORKERS_URL` (where the workers answer, on a private address) and both the same
+`BLOK_WORKERS_TOKEN` (a long random text). The routes then tell the workers when there is work, and both leave the database alone
+when there is none. A job queued while it sleeps runs at once. If a notice does not get through, the routes send it again every two seconds. Only if they
+end before one does, the job waits for the workers' own look, at most `BLOK_DB_REST`. One process of each: with two of either, the database stays awake.
+
+These keep the database awake: more than one replica, a `serve` apart from its `--workers` without those two variables, a `channel` trigger, a
 stream with a `source`, a cron every few minutes, and `observability.metrics` read by a scrape. During a rest `/ready` answers without asking
 the database. Why it works this way: [ADR 0078](../architecture/adr-0078-a-database-that-may-sleep.md).
 

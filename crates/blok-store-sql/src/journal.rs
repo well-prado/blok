@@ -1,6 +1,6 @@
 //! Port 1/6: `RunJournal` implementation over `SqlStore` (SQLite + PostgreSQL).
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use async_trait::async_trait;
 use blok_domain::{BlokError, FailureKind};
@@ -17,11 +17,25 @@ use sqlx::{AnyConnection, Connection, Row};
 use crate::retention::FINISHED;
 use crate::run_labels::{self, TagRow};
 use crate::seal::{JournalSeal, Place, is_closed, opened, readable_runs, sealed};
-use crate::store::{SqlStore, from_i64, map_json_err, map_sql_err, to_i64};
+use crate::store::{SqlStore, begin_write, from_i64, map_json_err, map_sql_err, to_i64};
 use crate::wake_send::RUNS;
 
 #[async_trait]
 impl RunJournal for SqlStore {
+    async fn tag_run(
+        &self,
+        run_id: &str,
+        tags: &BTreeMap<String, String>,
+    ) -> Result<(), BlokError> {
+        let rows: Vec<TagRow<'_>> = (tags.iter())
+            .map(|(name, value)| (run_id, &**name, &**value, 0))
+            .collect();
+        let mut conn = self.conn().await?;
+        run_labels::replace(&mut conn, &rows)
+            .await
+            .map_err(|e| map_sql_err("tag_run", &e))
+    }
+
     async fn start_run(&self, record: &RunRecord) -> Result<RunLease, BlokError> {
         // A resumed run takes the lease unless a live holder has it (the claim that resumed it).
         let free = "(blok_runs.lease_until_ms IS NULL OR blok_runs.lease_until_ms <= EXCLUDED.updated_at_ms)";
@@ -1275,8 +1289,7 @@ pub(crate) async fn insert_undo(
     (step_key, payload_json): (&str, String),
 ) -> Result<(), BlokError> {
     let run_id = fence.run_id.as_str();
-    let mut tx = conn
-        .begin()
+    let mut tx = begin_write(conn, is_postgres)
         .await
         .map_err(|e| map_sql_err("record_undo.begin", &e))?;
     if is_postgres {

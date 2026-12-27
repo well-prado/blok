@@ -4,54 +4,23 @@ import { useDeferredValue, useState } from "react";
 import { useCan } from "@/api/hooks";
 import { type Shelf, planQueries } from "@/api/plans";
 import { iconOf } from "@/canvas/graph";
-import { Empty, Mark, Mono, Search, Skeleton, Tile } from "@/ds";
+import { shapeOf } from "@/canvas/silhouette";
+import { Empty, Mark, Mono, Search, Silhouette, Skeleton, Tile } from "@/ds";
 import { PlanDialog } from "@/plans/PlanDialog";
 import { Header, Page, Trouble } from "@/shell/Page";
 import { NoCatalog, ShelfTabs } from "./BlocksPage";
 import { connectorName, flat } from "./words";
 
-/** The recipes of BLOK's catalog, in Portuguese. One that is not here goes by its own name. */
-const TITLES: Record<string, string> = {
-	"ad-conversions": "Avisar vendas aos anúncios",
-	"ai-agent": "Agente com memória",
-	"ai-steps": "Passos prontos de IA",
-	"ai-video": "Vídeo com IA nas redes",
-	"approvals-slack": "Aprovar pelo Slack",
-	"approvals-telegram": "Aprovar pelo Telegram",
-	"approvals-whatsapp": "Aprovar pelo WhatsApp",
-	"article-writer": "Artigos para o blog",
-	booking: "Agendar horário",
-	"chat-widget": "Chat no site",
-	"contact-form": "Formulário de contato",
-	"crud-api": "API de uma tabela",
-	"csv-report": "Exportar em CSV",
-	"error-to-ticket": "Erro vira tarefa",
-	"file-upload": "Enviar arquivos",
-	"gmail-triage": "Separar o Gmail",
-	"instagram-comment-to-dm": "Comentário vira mensagem",
-	"invoice-on-paid": "Nota fiscal ao pagar",
-	"login-with-code": "Entrar com código",
-	"login-with-google": "Entrar com Google",
-	"news-digest": "Notícias do dia",
-	"outbound-webhooks": "Webhooks para clientes",
-	"pix-checkout": "Cobrar com Pix",
-	"privacy-center": "Central de privacidade",
-	rag: "Perguntar aos documentos",
-	"receipt-reader": "Ler recibos",
-	"recurring-billing": "Cobrança que repete",
-	schedules: "Agendas dos usuários",
-	"service-webhooks": "Registrar webhooks",
-	"signed-onboarding": "Contrato assinado",
-	"signup-with-team": "Cadastro com time",
-	"telegram-assistant": "Assistente no Telegram",
-	"typeform-to-slack": "Typeform no Slack",
-	"webhook-to-slack": "Webhook no Slack",
-	"whatsapp-assistant": "Assistente no WhatsApp",
-};
-
 type Recipe = Shelf["recipes"][number];
 
-const titleOf = (recipe: Recipe) => TITLES[recipe.name] ?? recipe.title ?? connectorName(recipe.name);
+export const titleOf = (recipe: Recipe) => recipe.titles?.["pt-BR"] ?? recipe.title ?? connectorName(recipe.name);
+/** The workflows a card draws: the longest say the most. */
+export const drawnOf = (recipe: Recipe) =>
+	(recipe.workflows ?? [])
+		.map((workflow) => ({ name: workflow.name, shape: shapeOf(workflow, undefined) }))
+		.sort((a, b) => b.shape.length - a.shape.length)
+		.slice(0, 2);
+
 const usesOf = (recipe: Recipe) => [...recipe.connectors, ...recipe.blocks];
 
 /** The recipes in which every word is found. */
@@ -95,11 +64,19 @@ export function TemplatesPage({ words }: { words: string }) {
 					<div className="models">
 						{found.map((recipe) => (
 							<button key={recipe.name} type="button" className="gp model hit" title={recipe.description} disabled={!can.build || !!recipe.has} onClick={() => setPicked(recipe)}>
-								<span className="model-uses">
-									{(usesOf(recipe).length ? usesOf(recipe) : ["db/"]).slice(0, 4).map((use) => (
-										<Tile key={use} icon={iconOf(`${use.replace("@blok/", "")}/`)} />
-									))}
-								</span>
+								{drawnOf(recipe).length ? (
+									<span className="model-shapes">
+										{drawnOf(recipe).map(({ name, shape }) => (
+											<Silhouette key={name} shape={shape} state="off" label={name} scale={0.7} />
+										))}
+									</span>
+								) : (
+									<span className="model-uses">
+										{(usesOf(recipe).length ? usesOf(recipe) : ["db/"]).slice(0, 4).map((use) => (
+											<Tile key={use} icon={iconOf(`${use.replace("@blok/", "")}/`)} />
+										))}
+									</span>
+								)}
 								<span className="model-name">
 									{titleOf(recipe)}
 									<Mono color="t3">{recipe.has ? "no app" : usesOf(recipe).map(connectorName).join(", ") || "só o banco"}</Mono>

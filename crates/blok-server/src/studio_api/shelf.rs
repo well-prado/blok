@@ -51,6 +51,12 @@ pub struct Draft {
     pub strict: bool,
 }
 
+/// What a list draws of a workflow the project could add, as `GET /workflows` says it of its own.
+#[must_use]
+pub fn drawn(id: &str, workflow: &Workflow) -> Value {
+    Value::Object(crate::studio_api::v1::graph::drawn(id, workflow))
+}
+
 /// Where a node comes from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
