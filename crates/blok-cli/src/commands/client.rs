@@ -102,7 +102,8 @@ const MAIN_TSX: &str = r#"import { createInertiaApp } from "@inertiajs/react";
 void createInertiaApp({});
 "#;
 
-const HOME_TSX: &str = r#"// The props are what workflows/v1/home/home.json returns (`BlokPages["Home"]`, .blok/pages.d.ts).
+/// The home page `add spa` writes.
+pub(crate) const HOME_TSX: &str = r#"// The props are what workflows/v1/home/home.json returns (`BlokPages["Home"]`, .blok/pages.d.ts).
 export default function Home({ greeting }: BlokPages["Home"]) {
   return (
     <main>

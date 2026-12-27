@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use blok_domain::{BlokError, ErrorCategory, NodeContract};
+use blok_domain::{BlokError, ErrorCategory, NodeContract, worth};
 use blok_registry::{
     BlockFile, BlockTemplate, BlokLockfile, LockedConnector, add_block, compute_digest,
     find_builtin_block, remove_block, upgrade_block,
@@ -392,16 +392,9 @@ fn score(entry: &Value, words: &[String]) -> Option<usize> {
     )
     .to_lowercase();
     words.iter().try_fold(1, |total, word| {
-        let points = if name.contains(word.as_str()) {
-            3
-        } else if keywords.iter().any(|k| k.contains(word.as_str())) {
-            2
-        } else if rest.contains(word.as_str()) {
-            1
-        } else {
-            return None;
-        };
-        Some(total + points)
+        let filed = keywords.iter().filter_map(|k| worth(2, k, word)).max();
+        let points = worth(3, &name, word).max(filed).max(worth(1, &rest, word));
+        Some(total + points?)
     })
 }
 

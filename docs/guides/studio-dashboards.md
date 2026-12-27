@@ -82,7 +82,7 @@ The API lists them:
 
 ```bash guide-test
 blokctl check
-blokctl dev --port 3000 > dev.log 2>&1 &     # Studio: http://127.0.0.1:3000/__blok
+blokctl dev --port 3000 > dev.log 2>&1 &     # dev.log has the address of the Studio
 curl -s --retry 30 --retry-all-errors --retry-delay 1 http://127.0.0.1:3000/health
 curl -fsS http://127.0.0.1:3000/__blok/api/dashboards | jq -e '[.dashboards[].name] == ["blok-overview", "orders", "payments"]'
 curl -fsS http://127.0.0.1:3000/__blok/api/dashboards/payments | jq -e '.panels | length == 4'

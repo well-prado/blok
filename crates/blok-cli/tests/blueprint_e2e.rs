@@ -75,6 +75,14 @@ async fn every_official_blueprint_makes_an_app_that_checks() {
             .any(|m| m.ends_with("_create_projects.sql")),
         "{migrations:?}"
     );
+    // BLOK-701: untyped, the sign-in pages failed `tsc`. BLOK-699: the first page leads on.
+    let types = std::fs::read_to_string(saas.join(".blok/pages.d.ts")).unwrap();
+    for page in ["Login", "Signup"] {
+        let line = format!("\"Auth/{page}\": {{ returnTo: string; title: string }}");
+        assert!(types.contains(&line), "{types}");
+    }
+    let first = std::fs::read_to_string(saas.join("client/src/pages/Home.tsx")).unwrap();
+    assert!(first.contains("href=\"/app/projects\""), "{first}");
     for file in [
         "queries/projects/update.sql",
         "schemas/projects.json",

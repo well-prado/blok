@@ -37,6 +37,8 @@ A node works the same in all 13 languages, a failed run says why, much more of n
 
 ### Added
 
+- **An installer for Windows (BLOK-703).** `irm https://raw.githubusercontent.com/well-prado/blok/main/install.ps1 | iex` checks the SHA-256, installs
+  `blokctl` and adds it to the PATH. Each release is now installed on Linux, macOS (Apple Silicon and Intel) and Windows, and follows the start of the guide there.
 - Asking for a workflow in words opens from three more places in Studio: the **+** of the sidebar, the search (Ctrl K) and the choice of a block, which
   puts the place of the block in the words (BLOK-635).
 - **`ctx.kv` in every language (BLOK-681).** Ruby, PHP, Elixir, Go, Rust, Swift, Java, Kotlin, C# and Dart handlers use the host's key-value store as
@@ -69,6 +71,12 @@ A node works the same in all 13 languages, a failed run says why, much more of n
 
 ### Fixed
 
+- `blokctl node search`, `blokctl catalog search` and the search of Studio put a word that starts with what you typed before one that only has it inside:
+  "place" finds `open-meteo/search-place@1` first, not `google-docs/replace-text@1`. `node search` prints the 20 best and says how many more there are (BLOK-698).
+- The name of a block has the label "Block name" in Studio, so that it no longer reads like a field `name` of its node (BLOK-702).
+- The first page of an app made with `blokctl new --blueprint saas` or `internal-tool` leads to its resources, to sign in and to create an account (BLOK-699).
+- The sign-in and sign-up pages of those apps pass `tsc`. In an app you already have, add `"query": { "type": "object", "properties": { "returnTo": { "type":
+  "string" } } }` to the `http` trigger of `auth/page-login` and `auth/page-signup` (BLOK-701).
 - **An image without Bun or Node.js no longer builds as if all was well (BLOK-680).** When `bun.sh` or `deb.nodesource.com` did not answer, the
   Dockerfile of `deploy init` went on, and the app failed only at start with `missing_host_runtime` (or ran on Debian's older Node.js). The build
   now tries the download again, then stops and names the site. The same goes for `blokctl dev --vm`.

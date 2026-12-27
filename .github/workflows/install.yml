@@ -1,0 +1,73 @@
+name: Install
+
+# Installs the published blokctl as the guide says, on each system it has a binary for, and follows the start
+# of the guide with it (scripts/install-smoke.sh, BLOK-703). After a release, rust-release.yml calls it.
+on:
+  schedule:
+    - cron: "41 5 * * 1"
+  pull_request:
+    paths:
+      - "install.sh"
+      - "install.ps1"
+      - "scripts/install-smoke.sh"
+      - ".github/workflows/install.yml"
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      tag:
+        description: The release to install, such as v3.0.0-beta.44 (empty for the newest)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: Install on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      # The runners share addresses, so GitHub now and then refuses to list the releases without a sign-in:
+      # the installer then says to name one.
+      - name: The newest release, in case the list is refused
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "NEWEST=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=1" -q '.[0].tag_name')" >> "$GITHUB_ENV"
+      - name: install.sh
+        if: runner.os != 'Windows'
+        run: |
+          if [ -n "$TAG" ]; then export BLOK_VERSION="$TAG"; fi
+          sh install.sh || BLOK_VERSION="${TAG:-$NEWEST}" sh install.sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: install.ps1 (PowerShell 7)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if ($env:TAG) { $env:BLOK_VERSION = $env:TAG }
+          try { Get-Content -Raw install.ps1 | Invoke-Expression }
+          catch { Write-Host $_; $env:BLOK_VERSION = if ($env:TAG) { $env:TAG } else { $env:NEWEST }; Get-Content -Raw install.ps1 | Invoke-Expression }
+          blokctl --version
+      - name: install.ps1 (Windows PowerShell 5.1, over the one there)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $env:BLOK_VERSION = if ($env:TAG) { $env:TAG } else { $env:NEWEST }
+          Get-Content -Raw install.ps1 | Invoke-Expression
+          $user = [Environment]::GetEnvironmentVariable("Path", "User") -split ";"
+          if (@($user -eq "$env:USERPROFILE\.local\bin").Count -ne 1) { throw "PATH of the user: $user" }
+          Add-Content $env:GITHUB_PATH "$env:USERPROFILE\.local\bin"
+      - name: The start of the guide
+        shell: bash
+        run: scripts/install-smoke.sh
