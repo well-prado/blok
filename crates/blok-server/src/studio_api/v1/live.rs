@@ -29,6 +29,8 @@ use crate::studio_api::access::{Caller, without_data};
 const SETTLE: Duration = Duration::from_secs(1);
 /// How often a run is read again, and the watch renewed.
 const AGAIN: Duration = Duration::from_secs(15);
+/// The same, in a process no news reach: Studio's own, on SQLite.
+const AGAIN_DEAF: Duration = Duration::from_secs(1);
 /// One request lasts this long; the browser then comes back from where it was.
 const LONGEST: Duration = Duration::from_secs(600);
 /// A run is stored a moment after its last news.
@@ -124,6 +126,8 @@ impl Follower {
         let mut closing = self.state.realtime_hub.closing();
         let end = Instant::now() + LONGEST;
         let mut look = Instant::now() + SETTLE;
+        let deaf = self.state.apart.as_ref().is_some_and(|a| !a.hears);
+        let again = if deaf { AGAIN_DEAF } else { AGAIN };
         loop {
             let heard = tokio::select! {
                 () = closed(&mut closing) => return Ok(()),
@@ -134,8 +138,11 @@ impl Follower {
             };
             match heard {
                 None => {
-                    look = Instant::now() + AGAIN;
+                    look = Instant::now() + again;
                     live().watch(&topic);
+                    if deaf && matches!(self.what, What::Workflow(_)) {
+                        self.lost(false).await?;
+                    }
                     self.show().await?;
                 }
                 Some(Ok(news)) => self.hear(&news).await?,

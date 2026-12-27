@@ -38,6 +38,7 @@ use serde_json::{Value, json};
 use crate::studio_api::StudioState;
 use crate::studio_api::access::Caller;
 use crate::studio_api::access::sign_in::sign_in_first;
+use crate::studio_api::apart::App;
 
 pub fn router() -> Router<StudioState> {
     Router::new()
@@ -102,6 +103,10 @@ async fn about(State(state): State<StudioState>, caller: Option<Extension<Caller
     // `blokctl` finds the `dev` of a folder by it.
     let instance = state.files.as_ref().map(|files| files.instance());
     let key = caller.as_ref().and_then(|c| c.key.as_ref());
+    let mut can = can(&state, caller.as_ref());
+    let operate = can["operate"] == true;
+    let off = why_nobody_operates(&state).await;
+    can["operate"] = json!(operate && off.is_none());
     Json(json!({
         "api": 1,
         "app": state.app,
@@ -114,7 +119,9 @@ async fn about(State(state): State<StudioState>, caller: Option<Extension<Caller
             "keyId": key.map(|key| &key.id),
             "expiresAtMs": key.and_then(|key| key.expires_at_ms),
         })),
-        "can": can(&state, caller.as_ref()),
+        "can": can,
+        // Why something a key allows is off here.
+        "reasons": { "operate": off.filter(|_| operate) },
         "keeps": {
             "history": state.trace_store.is_some(),
             "stepOutputs": if state.journal.is_some() { "durable" } else { "none" },
@@ -122,4 +129,10 @@ async fn about(State(state): State<StudioState>, caller: Option<Extension<Caller
             "stepValues": state.engine.keeps_values().as_str(),
         },
     }))
+}
+
+/// Where Studio is not in the app's process, acting takes a process of the app that has workers.
+async fn why_nobody_operates(state: &StudioState) -> Option<&'static str> {
+    let apart = state.apart.as_ref()?;
+    apart.app().await.map_or(Some("app_away"), App::why_not)
 }

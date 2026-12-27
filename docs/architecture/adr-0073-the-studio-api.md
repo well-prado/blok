@@ -289,3 +289,22 @@ A tag could read only the start of a run, but the id people search by is often m
   An action that cannot be recorded is not done: otherwise a full disk would hide who did what.
 - **Tokens with the scope `blok:studio` reach what they did, and not the keys.** A token ends in minutes or hours; a key it could make would not.
 - **Signing in with a company's own provider (OIDC) comes later**, and will end in the same session with the same permissions.
+
+## Addendum: Studio in a process of its own (BLOK-453)
+
+- **It is optional and is the same program.** `blokctl studio serve` runs from the app's image, so it knows the app's workflows without asking for
+  them, and there is no second image to keep on the same version. `serve --studio` goes on and says what replaces it.
+- **It reads the database and leaves what is done for the app.** A run is resumed, a job put back and a workflow paused by the code that holds the
+  handlers, the connections and the leases. Studio has none of them, so it writes the request in `blok_studio_asks` (host migration 40) and a
+  `serve --workers` takes it. A direct call from Studio to the app would need a route in the app, which is what this removes.
+- **The app does a request through the same router, as who asked.** Its permission was judged by Studio and is judged again, and only the routes marked
+  in the access table can be asked for. A new `operate` route has to say how it is done, or a test fails.
+- **Each route says whether twice is as good as once.** A request is held with a lease of 30 seconds. When the app that held it died, a pause or a
+  cancel is done again; a new run or a signal, only when an idempotency key makes the second one harmless; a batch, never: its end is said
+  to be unknown. After three apps died with one, it is given up.
+- **A request nobody took is taken back.** It is good for a minute, and Studio waits 15 seconds before it withdraws it, so an app that comes back
+  later does not act on what somebody gave up on. "Nothing was done" is only said once the row is gone.
+- **The app says that it is there every 30 seconds**, and is believed for 90. That is how the buttons know to be off. An app that lets its database
+  rest (ADR 0078) says it is there until the rest ends, instead of waking it.
+- **The request and its answer are sealed like the journal**, since a signal carries a customer's data, and go after a day.
+- **It applies the host's migrations and never the app's.** Those belong to the deploy.

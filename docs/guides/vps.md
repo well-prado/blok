@@ -281,32 +281,26 @@ systemctl is-active blok-shop blok-backup.timer
 
 ## 9. Studio, if you want it
 
-[Studio](studio-workflows.md) shows what the app is doing, in the browser. It is off until `serve` gets `--studio`:
+`blokctl deploy init --target systemd --studio` writes the unit of [Studio](studio.md#studio-in-a-process-of-its-own) beside the app's. It is a
+process of its own that you start and stop, and it answers only on this machine:
 
 ```bash guide-test
-sed -i 's/serve --workers/serve --workers --studio/' deploy/blok-shop.service
-sudo install -m 644 deploy/blok-shop.service /etc/systemd/system/
+blokctl deploy init --target systemd --studio --domain shop.example.com
+sudo install -m 644 deploy/systemd/blok-app-studio.service /etc/systemd/system/blok-shop-studio.service
+sudo sed -i 's|User=app|User=shop|; s|/srv/app/|/srv/shop/|; s|/etc/blok/app.env|/etc/blok/shop.env|' /etc/systemd/system/blok-shop-studio.service
 sudo systemctl daemon-reload
-sudo systemctl restart blok-shop
-curl -s --retry 30 --retry-all-errors --retry-delay 1 http://127.0.0.1:8080/ready
+sudo -u shop bash -c 'cd /srv/shop/app && blokctl studio keys add --name Ana --db "postgres:///shop?host=/var/run/postgresql&user=shop"' > ana.txt
+sudo systemctl start blok-shop-studio
+curl -s --retry 30 --retry-all-errors --retry-delay 1 http://127.0.0.1:4000/ready
+curl -sf http://127.0.0.1:4000/__blok/api/v1/runs -H "authorization: Bearer $(head -1 ana.txt)"
+sudo systemctl stop blok-shop-studio
 ```
 
-Make a key for each person. It is shown once:
+The `sed` is there because this guide's `blok.json` is named `app`. From your computer, open it with
+`ssh -L 4000:127.0.0.1:4000 <server>` and `http://127.0.0.1:4000`.
 
-```bash guide-test
-sudo -u shop blokctl studio keys add --name Ana --cwd /srv/shop/app \
-  --db 'postgres:///shop?host=/var/run/postgresql&user=shop' > ana.txt
-KEY=$(head -1 ana.txt) && rm ana.txt
-curl -fsS http://127.0.0.1:8080/__blok/api/v1 -H "authorization: Bearer $KEY" | jq -e '.who.name == "Ana"'
-test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/__blok/api/v1/runs)" = 401
-```
-
-With the [edge](#https), open `https://shop.example.com/__blok/studio/` and sign in with the key. Without it, or to try it first, go through SSH from
-your computer and open `http://127.0.0.1:8080/__blok/studio/`:
-
-```bash
-ssh -L 8080:127.0.0.1:8080 you@your-server
-```
+To give it an address, `studio.shop.example.com`, install `deploy/systemd/edge.json` as `/etc/blok/edge.json` and start `blok-edge.service`: one
+[edge](edge.md) for the app and for Studio, with a certificate each. Take `"edge"` out of `blok.json` first, since two edges cannot share the ports.
 
 What each key may do, and how to cancel one: [Studio on a server](studio.md#on-a-server).
 

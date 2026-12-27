@@ -724,7 +724,28 @@ pub enum QueueAction {
 
 #[derive(Debug, Subcommand)]
 pub enum StudioAction {
-    /// The keys that open the Studio of a server (`blokctl serve --studio`), kept in the app's
+    /// Studio of a deployed app in a process of its own, from the app's image: it reads the app's
+    /// database, and what somebody does in it is done by the app's `serve --workers`. It asks for a
+    /// key (`studio keys add`).
+    Serve {
+        /// Where to listen. Any address but this machine's own needs a key to exist.
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        /// Listen port (defaults to `$PORT` env var or `4000`).
+        #[arg(long)]
+        port: Option<u16>,
+        /// The app's PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`).
+        #[arg(long)]
+        db: Option<String>,
+        /// The app's address (defaults to `BLOK_APP_URL` env): an action then wakes an app that
+        /// sleeps when nobody visits it.
+        #[arg(long)]
+        app: Option<String>,
+        /// Optional path to built `apps/studio/dist` static SPA directory.
+        #[arg(long)]
+        studio_dir: Option<PathBuf>,
+    },
+    /// The keys that open the Studio of a server (`blokctl studio serve`), kept in the app's
     /// database.
     Keys {
         #[command(subcommand)]
@@ -926,7 +947,7 @@ pub enum ObsAction {
 pub enum DeployAction {
     /// Generate a minimal runtime-aware `Dockerfile` and scale-to-zero serverless manifests.
     Init {
-        /// Deployment target: `keda`, `cloudrun`, `fly`, `aws-lambda`, or `azure` (Azure Container Apps ARM body for `az rest`).
+        /// Deployment target: `keda`, `cloudrun`, `fly`, `aws-lambda`, `azure` (Azure Container Apps ARM body for `az rest`), `compose` (Docker Compose), or `systemd` (a machine of your own).
         #[arg(long, default_value = "keda")]
         target: String,
         /// Container image reference (e.g. `ghcr.io/org/app:latest`).
@@ -935,9 +956,13 @@ pub enum DeployAction {
         /// Base `blokctl` binary image (defaults to `ghcr.io/well-prado/blokctl:<this blokctl's version>`).
         #[arg(long)]
         base_image: Option<String>,
-        /// Public host domain for the KEDA HTTP Add-on's `InterceptorRoute`.
+        /// Public host domain for the KEDA HTTP Add-on's `InterceptorRoute`, and for `--studio`.
         #[arg(long)]
         domain: Option<String>,
+        /// Also write what runs Studio beside the app, in a process of its own that sleeps or is off
+        /// until you want it (`blokctl studio serve`).
+        #[arg(long)]
+        studio: bool,
     },
 }
 
@@ -1653,21 +1678,7 @@ pub async fn execute_cli(
         | Command::Cancel { .. }
         | Command::Stream { .. } => dispatch_migrate(dir, cli.command).await,
         Command::Build { .. } | Command::Deps { .. } => dispatch_build(dir, cli.command).await,
-        Command::Deploy {
-            action:
-                DeployAction::Init {
-                    target,
-                    image,
-                    base_image,
-                    domain,
-                },
-        } => cmd_deploy_init(
-            dir,
-            &target,
-            image.as_deref(),
-            base_image.as_deref(),
-            domain.as_deref(),
-        ),
+        Command::Deploy { action } => dispatch_deploy(dir, action),
         Command::Cloud { action } => dispatch_cloud(dir, action).await,
         #[cfg(unix)]
         Command::Agent { action } => dispatch_agent(action).await,
@@ -2124,6 +2135,40 @@ fn dispatch_block_cmd(dir: &Path, command: Command) -> Result<String, BlokError>
     }
 }
 
+fn dispatch_deploy(dir: &Path, action: DeployAction) -> Result<String, BlokError> {
+    let DeployAction::Init {
+        target,
+        image,
+        base_image,
+        domain,
+        studio,
+    } = action;
+    let (image, base_image) = (image.as_deref(), base_image.as_deref());
+    cmd_deploy_init(dir, &target, image, base_image, domain.as_deref(), studio)
+}
+
+async fn dispatch_studio(dir: &Path, action: StudioAction) -> Result<String, BlokError> {
+    match action {
+        StudioAction::Keys { action } => commands::studio_keys::cmd_studio_keys(dir, action).await,
+        StudioAction::Serve {
+            host,
+            port,
+            db,
+            app,
+            studio_dir,
+        } => {
+            let opts = commands::studio_serve::StudioServe {
+                host,
+                port,
+                db,
+                app,
+                studio_dir,
+            };
+            commands::studio_serve::cmd_studio_serve(dir, opts).await
+        }
+    }
+}
+
 async fn dispatch_server(
     dir: &Path,
     command: Command,
@@ -2153,9 +2198,9 @@ async fn dispatch_server(
             crate::commands::services::dev_project(dir, &opts, probe).await
         }
         Command::Studio {
-            action: Some(StudioAction::Keys { action }),
+            action: Some(action),
             ..
-        } => commands::studio_keys::cmd_studio_keys(dir, action).await,
+        } => dispatch_studio(dir, action).await,
         Command::Studio { port, no_open, .. } => cmd_studio(dir, port, !no_open, probe).await,
         Command::Serve {
             host,

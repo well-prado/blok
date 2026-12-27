@@ -124,6 +124,7 @@ blokctl openapi            # Preview OpenAPI 3.1 spec
 blokctl dev --port 3000    # Local dev: HTTP + OpenAPI + MCP + Studio (/__blok) + SQLite (.blok/dev.sqlite); hot-reloads nodes/, workflows/ (an edited workflow alone, with the ones that call it), schemas/, queries/ + templates/
 blokctl studio              # Opens the project's Studio in the browser, on the running dev or one it starts; a person changes, tries and tests workflows there, and it saves the same JSON files you edit: read a file again before you change it
 blokctl studio keys add --name Ana --can see,operate --db postgres://..  # A key for the Studio of a server (`serve --studio`), shown once; `see`, `seeValues`, `operate`, `edit`; `keys ls|rm <id>` (a cancelled one stops at once); every action is recorded, GET /__blok/api/v1/audit
+blokctl studio serve --db postgres://.. [--app https://app.example.com] [--port 4000] [--host 0.0.0.0]  # The Studio of a deployed app in a process of its own, from the app's image: the app keeps no Studio route; actions wait in the database for `serve --workers`, once each (docs/guides/studio.md)
 blokctl dev --vm           # Same, with every language's workers in a microVM built like the production image (macOS on Apple Silicon or Linux; fetches libkrun once)
 blokctl dev --workers      # Same, and runs queued jobs, crons and durable retries (as serve --workers)
 blokctl serve --port 8080  # Production/Serverless: JWT with exp (BLOK_JWT_SECRET or BLOK_JWT_JWKS_URL), DATABASE_URL, SIGTERM drain, /ready
@@ -133,7 +134,7 @@ blokctl connection connect <name> --connector <connector>  # OAuth account (Gmai
 blokctl connection rotate <name> --from <file|->  # blok.json "connections": { "store": "db" }: new version, no restart; also `versions`, `destroy --version n`, `audit [--verify]`
 blokctl build              # Compile polyglot workers into .blok/build/<lang>/ without serving
 blokctl cloud deploy [--database managed|neon|supabase|prisma|external]  # BLOK Cloud (after `blokctl cloud login`): `database_required` means nothing was created; show the person the choices it lists (one may cost) and deploy again with theirs
-blokctl deploy init --target keda|cloudrun|fly|aws-lambda|azure  # Multi-stage Dockerfile (workers prebuilt per language) + scale-to-zero manifests
+blokctl deploy init --target keda|cloudrun|fly|aws-lambda|azure|compose|systemd [--studio]  # Multi-stage Dockerfile (workers prebuilt per language) + scale-to-zero manifests
 blokctl obs list && blokctl obs add metrics|logging|tracing|alerting|dashboards|stack [--tier lite|full]  # metrics|logging|alerting --backend blok: the app keeps its series and lines in .blok/observability (BLOK_OBSERVABILITY_DIR: a volume) and evaluates alerts/rules.json under serve --workers; dashboards --backend blok: dashboards/blok-overview.json drawn by Studio; `blokctl obs import-grafana <file.json>` converts a Grafana dashboard
 blokctl monitor --host http://127.0.0.1:3000 [--once]      # Live terminal monitor (runs, latency, Prometheus /metrics)
 blokctl mcp                # MCP server for an agent without a terminal: it writes in a draft (.blok/drafts/), tests and proposes; a person runs `blokctl mcp drafts|diff|apply|pr|discard`, never the agent
@@ -182,7 +183,7 @@ blokctl migrate new <name> && blokctl migrate up|status  # App tables in migrati
 blokctl deps add <node id> <package>[@version] && blokctl deps lock|ls  # Go/Rust/Ruby/PHP/Java/Kotlin/Elixir/C#/Dart/Swift packages: uses.packages in the contract, locks in locks/<lang>/ (ADR 0042)
 blokctl build                                            # Compile polyglot workers ahead of time
 blokctl cloud deploy [--database managed|neon|supabase|prisma|external]  # BLOK Cloud (after `blokctl cloud login`): `database_required` means nothing was created; show the person the choices it lists (one may cost) and deploy again with theirs
-blokctl deploy init --target keda|cloudrun|fly|aws-lambda|azure # Generate Dockerfile (workers prebuilt) + scale-to-zero manifests
+blokctl deploy init --target keda|cloudrun|fly|aws-lambda|azure|compose|systemd [--studio] # Generate Dockerfile (workers prebuilt) + scale-to-zero manifests
 blokctl obs add metrics|logging|tracing|alerting|dashboards|stack [--tier lite|full]  # `obs import-grafana <file.json>`: Grafana dashboard → dashboards/<name>.json for Studio
 blokctl monitor --host http://127.0.0.1:3000 [--once]     # Real-time terminal monitor
 blokctl mcp                                              # MCP server for an agent without a terminal: works in a draft; a person applies it (`blokctl mcp drafts|diff|apply|pr|discard`)

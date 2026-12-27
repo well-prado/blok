@@ -22,7 +22,8 @@ use blok_engine::studio_access::{
 use blok_http::{HeaderValue, HttpRequest};
 use serde_json::{Value, json};
 
-use self::routes::{Need, Rule, rule};
+pub(crate) use self::routes::{Again, rule};
+use self::routes::{Need, Rule};
 use super::{STUDIO_SCOPE, StudioState};
 
 pub(crate) use self::data::without_data;
@@ -174,7 +175,13 @@ async fn recorded(
     if let Err(err) = access.begin_act(&act).await {
         return unknown(&Unknown::Failed(err));
     }
-    let answer = next.run(req).await;
+    let (answer, ended) = match (&state.apart, rule.in_app) {
+        (Some(apart), Some(again)) => apart.ask_the_app(&act, again, req).await,
+        _ => (next.run(req).await, true),
+    };
+    if !ended {
+        return answer;
+    }
     // Without it the record says that nobody knows how it ended, which is so.
     if let Err(err) = access.end_act(&act.id, answer.status().as_u16()).await {
         eprintln!(
@@ -227,7 +234,7 @@ pub(crate) async fn used(access: &dyn StudioAccess, key: &StudioKey, now_ms: u64
     }
 }
 
-fn principal_of(caller: &Caller) -> Principal {
+pub(crate) fn principal_of(caller: &Caller) -> Principal {
     Principal {
         subject: caller.who.clone(),
         tenant_id: None,

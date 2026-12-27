@@ -16,6 +16,7 @@ use blok_domain::{
     Workflow, WorkflowShape,
 };
 use blok_engine::studio_access::StudioAccess;
+use blok_engine::studio_asks::StudioAsks;
 use blok_engine::{
     Clock, DispatchStore, Engine, HostBinaryProbe, Logger, NoopLogger, RunJournal, RuntimeManager,
     StudioMetadataStore, SystemClock, TraceStore,
@@ -37,6 +38,7 @@ use crate::realtime::{
     Beat, ChannelRules, RealtimeHub, RealtimeRouterConfig, SocketIo, SocketIoConfig,
     realtime_router, socketio_router,
 };
+use crate::studio_api::apart::{Apart, AskDesk};
 use crate::studio_api::screens::Screens;
 use crate::studio_api::static_ui::{page_errors, serve_public_spa};
 use crate::studio_api::v1::connections::ConnectionsPanel;
@@ -139,6 +141,7 @@ pub struct BlokServer {
     bindings_count: usize,
     mcp_tools_count: usize,
     mcp_paths: Vec<String>,
+    desk: Option<Arc<AskDesk>>,
 }
 
 impl std::fmt::Debug for BlokServer {
@@ -168,6 +171,11 @@ impl BlokServer {
     /// or its `enabled` says so.
     pub fn mcp_paths(&self) -> &[String] {
         &self.mcp_paths
+    }
+
+    /// Answers what a Studio in a process of its own asks, with [`BlokServerBuilder::studio_asks`].
+    pub fn ask_desk(&self) -> Option<&Arc<AskDesk>> {
+        self.desk.as_ref()
     }
 }
 
@@ -211,6 +219,8 @@ pub struct BlokServerBuilder {
     binary_probe: Arc<dyn HostBinaryProbe>,
     edge: Option<Arc<dyn crate::studio_api::edge::EdgeStatus>>,
     access: Option<Arc<dyn StudioAccess>>,
+    asks: Option<(Arc<dyn StudioAsks>, Arc<dyn StudioAccess>)>,
+    apart: Option<Arc<Apart>>,
     observability: crate::studio_api::observability::Backends,
     connections: Option<Arc<dyn ConnectionsPanel>>,
 }
@@ -271,6 +281,8 @@ impl BlokServerBuilder {
             binary_probe: Arc::new(SystemBinaryProbe::new()),
             edge: None,
             access: None,
+            asks: None,
+            apart: None,
             observability: crate::studio_api::observability::Backends::default(),
             connections: None,
         }
@@ -295,6 +307,14 @@ impl BlokServerBuilder {
     /// Studio's keys and the record of what they did, for a Studio that asks for a sign-in.
     pub fn studio_access(mut self, access: Arc<dyn StudioAccess>) -> Self {
         self.access = Some(access);
+        self
+    }
+
+    /// Lets the app answer a Studio in a process of its own (BLOK-453), through the database and
+    /// the record of who did what: it gives the app no route.
+    #[must_use]
+    pub fn studio_asks(mut self, asks: Arc<dyn StudioAsks>, record: Arc<dyn StudioAccess>) -> Self {
+        self.asks = Some((asks, record));
         self
     }
 
@@ -597,7 +617,12 @@ impl BlokServerBuilder {
             if let Some(ingest) = self.ingest_router(&app_paths) {
                 router = router.merge(ingest);
             }
-            router = router.merge(studio_router(self.into_studio_state()));
+        }
+        let (serves_studio, asks) = (self.config.enable_studio, self.asks.clone());
+        let state = self.into_studio_state();
+        let desk = asks.map(|(asks, record)| AskDesk::new(state.clone(), asks, record));
+        if serves_studio {
+            router = router.merge(studio_router(state));
         }
 
         router = attach_public_and_cors(router, fallback, cors_origins);
@@ -608,6 +633,36 @@ impl BlokServerBuilder {
             bindings_count,
             mcp_tools_count,
             mcp_paths,
+            desk: desk.map(Arc::new),
+        })
+    }
+
+    /// Studio alone, for a process that is not the app's (`blokctl studio serve`): none of the
+    /// app's routes, always behind a sign-in.
+    pub fn build_studio(mut self, apart: Apart) -> Result<BlokServer, BlokError> {
+        self.config.enable_studio = true;
+        self.config.studio_require_auth = true;
+        self.studio_can_open()?;
+        self.apart = Some(Arc::new(apart));
+        let edge = self.edge();
+        let realtime_hub = Arc::clone(&self.realtime_hub);
+        let mut router = Router::new()
+            .route("/health", get(|| async { Json(json!({ "status": "ok" })) }))
+            .route(
+                "/",
+                get(|| async { axum::response::Redirect::temporary("/__blok/studio/") }),
+            );
+        if let Some(panel) = self.connections.clone().filter(|panel| panel.can_connect()) {
+            router = router.merge(crate::oauth_callback::router(panel));
+        }
+        let router = router.merge(studio_router(self.into_studio_state()));
+        Ok(BlokServer {
+            router: with_edge(router, edge),
+            realtime_hub,
+            bindings_count: 0,
+            mcp_tools_count: 0,
+            mcp_paths: Vec::new(),
+            desk: None,
         })
     }
 
@@ -934,6 +989,7 @@ impl BlokServerBuilder {
             require_auth: self.config.studio_require_auth,
             edge: self.edge,
             access: self.access,
+            apart: self.apart,
             observability: self.observability,
             connections: self.connections,
         }
