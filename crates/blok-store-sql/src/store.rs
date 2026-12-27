@@ -635,7 +635,9 @@ pub(crate) const LOCK_TIMED_OUT: &str = "55P03";
 /// Whether another transaction was in the way of a statement that is fine by itself: it held a
 /// lock for longer than this connection waits, or the two were a deadlock.
 pub(crate) fn is_contended(err: &sqlx::Error) -> bool {
-    let code = err.as_database_error().and_then(|db| db.code());
+    let code = err
+        .as_database_error()
+        .and_then(sqlx::error::DatabaseError::code);
     code.is_some_and(|code| [LOCK_TIMED_OUT, "40P01"].contains(&code.as_ref()))
 }
 
