@@ -43,6 +43,16 @@ pub(crate) fn stmt(sql: &str, params: Vec<Value>) -> SqlStatement {
     }
 }
 
+/// The rows `sql` gives in `db`.
+pub(crate) async fn query(
+    db: &Arc<dyn SqlGateway>,
+    sql: &str,
+    params: Vec<Value>,
+) -> Result<Vec<Map<String, Value>>, BlokError> {
+    let mut out = db.run(&[stmt(sql, params)]).await?;
+    Ok(out.pop().map(|r: SqlResult| r.rows).unwrap_or_default())
+}
+
 pub(crate) fn expect_one(mut s: SqlStatement) -> SqlStatement {
     s.expect = Some(SqlExpect { rows: 1 });
     s
@@ -163,8 +173,7 @@ impl DbStore {
         sql: &str,
         params: Vec<Value>,
     ) -> Result<Vec<Map<String, Value>>, BlokError> {
-        let mut out = self.sql.run(&[stmt(sql, params)]).await?;
-        Ok(out.pop().map(|r: SqlResult| r.rows).unwrap_or_default())
+        query(&self.sql, sql, params).await
     }
 
     /// The last row of `chain` (id and hash), or the read log's last cut, or the genesis.

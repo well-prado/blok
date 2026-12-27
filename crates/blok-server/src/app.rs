@@ -39,6 +39,8 @@ use crate::realtime::{
     realtime_router, socketio_router,
 };
 use crate::studio_api::apart::{Apart, AskDesk};
+use crate::studio_api::dashboards::Dashboards;
+use crate::studio_api::fleet::Fleet;
 use crate::studio_api::screens::Screens;
 use crate::studio_api::static_ui::{page_errors, serve_public_spa};
 use crate::studio_api::v1::connections::ConnectionsPanel;
@@ -187,7 +189,7 @@ pub struct BlokServerBuilder {
     contracts: Arc<Vec<NodeContract>>,
     shapes: Arc<BTreeMap<String, WorkflowShape>>,
     screens: Screens,
-    dashboards_dir: Option<PathBuf>,
+    dashboards: Option<Dashboards>,
     workflow_sources: Arc<crate::studio_api::WorkflowSources>,
     shelf: Option<Arc<dyn crate::studio_api::shelf::Shelf>>,
     files: Option<Arc<dyn crate::studio_api::files::ProjectFiles>>,
@@ -221,6 +223,7 @@ pub struct BlokServerBuilder {
     access: Option<Arc<dyn StudioAccess>>,
     asks: Option<(Arc<dyn StudioAsks>, Arc<dyn StudioAccess>)>,
     apart: Option<Arc<Apart>>,
+    fleet: Option<Arc<Fleet>>,
     tickets_from: Option<Arc<str>>,
     observability: crate::studio_api::observability::Backends,
     connections: Option<Arc<dyn ConnectionsPanel>>,
@@ -250,7 +253,7 @@ impl BlokServerBuilder {
             contracts: Arc::default(),
             shapes: shapes.into(),
             screens: Screens::default(),
-            dashboards_dir: None,
+            dashboards: None,
             workflow_sources: Arc::default(),
             shelf: None,
             files: None,
@@ -284,6 +287,7 @@ impl BlokServerBuilder {
             access: None,
             asks: None,
             apart: None,
+            fleet: None,
             tickets_from: None,
             observability: crate::studio_api::observability::Backends::default(),
             connections: None,
@@ -320,6 +324,12 @@ impl BlokServerBuilder {
         self
     }
 
+    /// The app's processes, for the numbers and lines each of them keeps.
+    pub fn fleet(mut self, fleet: Fleet) -> Self {
+        self.fleet = Some(Arc::new(fleet));
+        self
+    }
+
     /// The app's connections: Studio's Connections screen, and, when blok.json declares accounts,
     /// the address a provider sends a person back to.
     pub fn connections(mut self, panel: Arc<dyn ConnectionsPanel>) -> Self {
@@ -342,7 +352,14 @@ impl BlokServerBuilder {
 
     /// The app's `dashboards/` folder, which Studio reads at `/__blok/api/dashboards` (CLOUD-12).
     pub fn dashboards_dir(mut self, dir: PathBuf) -> Self {
-        self.dashboards_dir = Some(dir);
+        self.dashboards = Some(Dashboards::Folder(dir));
+        self
+    }
+
+    /// The app's dashboards by name, where there is no folder to read them from.
+    #[must_use]
+    pub fn dashboards(mut self, texts: BTreeMap<String, String>) -> Self {
+        self.dashboards = Some(Dashboards::Kept(Arc::new(texts)));
         self
     }
 
@@ -977,7 +994,7 @@ impl BlokServerBuilder {
             shapes: self.shapes,
             contracts: self.contracts,
             screens: self.screens,
-            dashboards_dir: self.dashboards_dir,
+            dashboards: self.dashboards,
             realtime_hub: self.realtime_hub,
             workflow_sources: self.workflow_sources,
             shelf: self.shelf,
@@ -1003,6 +1020,7 @@ impl BlokServerBuilder {
             edge: self.edge,
             access: self.access,
             apart: self.apart,
+            fleet: self.fleet,
             tickets_from: self.tickets_from,
             observability: self.observability,
             connections: self.connections,

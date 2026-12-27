@@ -35,8 +35,11 @@ export function ago(at: number, now = Date.now()): string {
 	if (ms < MINUTE) return `${Math.floor(ms / SECOND)} s`;
 	if (ms < HOUR) return `${Math.floor(ms / MINUTE)} min`;
 	if (ms < DAY_MS) return `${Math.floor(ms / HOUR)} h`;
-	return DAY.format(at).replace(" de ", " ").replace(".", "");
+	return day(at);
 }
+
+/** `23 dez`. */
+export const day = (at: number) => DAY.format(at).replace(" de ", " ").replace(".", "");
 
 export const moment = (at: number) => CLOCK.format(at);
 

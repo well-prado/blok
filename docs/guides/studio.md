@@ -91,7 +91,8 @@ Without `--can` a key has all four, and only such a key makes and cancels others
 
 Every action is recorded before it is done, with who did it and how it ended, and an action that cannot be recorded is not done.
 `GET /__blok/api/v1/audit` reads the record, which keeps 400 days. An action with no answer there is one whose server stopped halfway: look at what
-it was about. Ten wrong keys from one address in 15 minutes, and that address waits for the rest of them.
+it was about. Ten wrong keys from one address in 15 minutes, and that address waits for the rest of them. Behind a network such
+as Cloudflare each visitor counts alone, and all that come through one of its addresses together may send 200.
 
 A token with the scope `blok:studio` still opens Studio as before, for everything but the keys. See [Observability](observability.md).
 
@@ -124,7 +125,8 @@ kill %1 %2
 - **It listens on `127.0.0.1`.** `--host 0.0.0.0` is refused until a key exists. The port is `--port`, then `PORT`, then 4000.
 - **It writes no file.** Editing is for `blokctl studio` on your computer.
 - Give it the app's `BLOK_JOURNAL_KEY`, when the app has one: without it Studio cannot read the runs nor hand over an action.
-- It shows no log lines or panels of an app that keeps its own (`obs add --backend blok`): those are on the app's disk.
+- Panels and log lines of an app that keeps its own (`obs add --backend blok`) are on the disk of each replica: Studio asks all of them and names
+  one that does not answer. With no replica running there is nobody to ask.
 - While it is open, a Postgres that sleeps when nobody uses it (Neon) stays awake.
 
 ## One Studio for many projects
@@ -140,9 +142,10 @@ blokctl studio serve --tickets https://cloud.example.com --host 0.0.0.0 --port 4
 1. The page asks the window around it, and only if its origin is the panel's, with `postMessage({ type: "blok-studio:ticket" })`. The panel
    answers `{ type: "blok-studio:ticket", ticket }`. A ticket is never in an address.
 2. The service trades it, server to server: `POST <panel>/v1/studio/redeem` with `Authorization: Bearer <the secret>` and
-   `{ "ticket", "project_id" }`. The panel answers `{ project: { id, name, url }, who: { name }, can, database_url, journal_keys, ends_at }`, or
+   `{ "ticket", "project_id" }`. The panel answers `{ project: { id, name, url }, who: { id, name }, can, database_url, journal_keys, ends_at }`, or
    403 for a ticket that was used, expired or is of another project, and 409 `no_database` or `own_database`.
-3. The browser gets a cookie of that project alone, until `ends_at`. The page brings another ticket a minute before.
+3. The browser gets a cookie of that project alone, until `ends_at`. The page brings another ticket a minute before, and one each
+   time it opens: whoever had the browser before does not count.
 
 - **What a person may do is what the panel says**, among `see`, `seeValues` and `operate`. Editing is never given: a workflow changes through Git.
 - **Workflows and nodes come from the project's last release**, which `serve` keeps in the database, so they are what runs and not what a folder has.
@@ -150,5 +153,28 @@ blokctl studio serve --tickets https://cloud.example.com --host 0.0.0.0 --port 4
 - Database addresses, keys and sessions stay in memory and out of the log. When the service restarts, the page asks for another ticket.
   Run one instance: a session is known only to the one that made it.
 - Put it on the panel's own site (`studio.example.com` beside `cloud.example.com`): the cookie is `SameSite=Strict`, and a frame of another site would not send it.
+- **A new ticket ends the session before it** when it is of somebody else or gives other permissions, and signing out ends the live views too.
+- **The panel takes somebody out at once** with `POST /revoke` on this service, `Authorization: Bearer <the secret>` and
+  `{ "user_id", "project_ids"? }` (`who.id`; every project without the list). It ends their sessions and live views and answers `{ "ended": 2 }`.
+  Call it after the change is saved: a ticket being traded meanwhile opens nothing. Without the call, what is open lasts until `ends_at`.
+- **One project does not take the service from the others**: a person has 20 sessions at once (`who.id` says who), a project 200, and one more
+  ends the oldest; a statement on a project's database stops after 15 seconds; a release over 8 MB of text is not shown (`release_too_large`).
+- **A project's owner cannot fill its memory** by writing in their tables. A value over 1 MB is dropped as it arrives and reads as too large, and
+  a statement whose answers would take about 48 MB is refused (`answer_too_large`). It counts on three quarters
+  of the memory of the container (`BLOK_STUDIO_MEMORY_MB` says how much there is where the container does not). Half of that is for the open
+  projects: the one used longest ago closes first, and its page comes back with another ticket. A project counts as 5 MB and 45 times the text of
+  its release: 75 MB for 400 workflows. The other half is for what is opened and read: what does not fit waits up to 10 seconds, and then answers
+  `studio_busy`. Give it 1 GB and `MIMALLOC_PURGE_DELAY=0`, which gives freed memory back to the system at
+  once: 20 heavy projects read together then peak at 760 to 820 MB, and without it at up to 1 GB. With 512 MB they can still end it.
 - A run sealed under a journal key the panel does not have shows without its values.
-- Connections, panels, log lines and settings are not here: they are in the app or in the panel.
+- **Panels** count the runs in the project's database, so they work with the app asleep and need nothing turned on. They go back as far as every
+  run is kept (7 days, or less with blok.json `"retention"`), and say so when the period is longer. A number of your own (`ctx.metrics`) is asked
+  of the app's replicas, with `obs add metrics --backend blok`. Your `dashboards/*.json` come from the last release.
+- **Connections** show how each one is, who uses it and, in the `db` store, its versions and reads. Nobody changes one here, and no value is
+  opened. The panel names what it puts in the app's environment, `"connections": [{ "name", "fields": ["apiKey"] }]`; without it the screen stays
+  hidden. So it does for the `cloud` store.
+- **Log lines** come from the panel, for the person who asked: `"logs": { "pass" }` beside the rest of the answer, sent back in
+  `POST /v1/studio/logs` (`{ project_id, pass, from, to, q?, levels?, run_id?, limit }`, answered `{ kept, lines: [{ at, stream, text, replica }],
+  more? }`, newest first) and `POST /v1/studio/logs/count` (with `step_seconds?` and `by?: "level"`, answered
+  `{ kept, counts: [{ at, level?, lines }] }`). Lines ask for the permission `seeValues`. Without `logs`, Studio asks the app's replicas.
+- The release that says all this is one of BLOK 3.0.0-beta.44 or later. Settings are not here: they are in the project's folder.

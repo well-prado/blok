@@ -6,6 +6,7 @@ pub mod catalog;
 pub mod dashboards;
 pub mod edge;
 pub mod files;
+pub mod fleet;
 pub mod gate;
 pub mod history;
 pub mod metadata;
@@ -13,6 +14,7 @@ pub mod observability;
 pub mod plans;
 pub mod queues;
 mod run_filter;
+pub mod run_numbers;
 pub mod runs;
 pub mod runtimes;
 pub mod screens;
@@ -24,7 +26,6 @@ pub mod trace_view;
 pub mod v1;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use axum::Router;
@@ -84,8 +85,8 @@ pub struct StudioState {
     pub contracts: Arc<Vec<NodeContract>>,
     /// Studio's own pages.
     pub screens: screens::Screens,
-    /// The app's `dashboards/` folder, served read-only at `/__blok/api/dashboards`.
-    pub dashboards_dir: Option<PathBuf>,
+    /// The app's `dashboards/`, served read-only at `/__blok/api/dashboards`.
+    pub dashboards: Option<dashboards::Dashboards>,
     /// Says when the process is closing, so a live view ends instead of holding it open.
     pub realtime_hub: Arc<crate::realtime::RealtimeHub>,
     /// The file each workflow was read from, by workflow id.
@@ -122,6 +123,8 @@ pub struct StudioState {
     pub access: Option<Arc<dyn StudioAccess>>,
     /// Set when this is not the app's own process: who does what this one cannot.
     pub apart: Option<Arc<apart::Apart>>,
+    /// The app's processes, each with its own numbers and lines.
+    pub fleet: Option<Arc<fleet::Fleet>>,
     /// Set behind a [`gate::Gate`], which alone says who calls: the panel it takes tickets from.
     pub tickets_from: Option<Arc<str>>,
     /// The edge in front of the app (`blok.json` `"edge"`), for Studio's edge panel.

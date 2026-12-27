@@ -88,6 +88,11 @@ impl PgConnectOptions {
 
                 "application_name" => options = options.application_name(&value),
 
+                // BLOK patch
+                "answer-max" => {
+                    options.answer_max = Some(value.parse().map_err(Error::config)?);
+                }
+
                 "options" => {
                     if let Some(options) = options.options.as_mut() {
                         options.push(' ');
