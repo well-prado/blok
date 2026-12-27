@@ -159,8 +159,9 @@ Use `rg` / `rg --files` for repo searches.
 
 ## Blok Studio
 
-Studio lives in `apps/studio`, and its build is packed into `blokctl`
-(`crates/blok-cli/build.rs`; a `blokctl` you compile has it once `bun run build`
-ran there). `blokctl studio` opens it at `/__blok/studio`, on the `blokctl dev`
-that runs in the folder or on one it starts (docs/guides/studio.md). It shows
-runs, step inputs/outputs, errors, logs and metrics.
+Studio lives in `apps/studio` (read its `CLAUDE.md` first) and its build is
+packed into `blokctl` (`crates/blok-cli/build.rs`; a `blokctl` you compile has it
+once `bun run build` ran there). `blokctl studio` opens it at `/__blok/studio/`,
+on the `blokctl dev` that runs in the folder or on one it starts
+(docs/guides/studio.md). It draws an app's workflows, the map between them, and
+each run block by block.

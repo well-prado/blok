@@ -1,62 +1,22 @@
 import path from "node:path";
-import tailwindcss from "@tailwindcss/vite";
-import { TanStackRouterVite } from "@tanstack/router-plugin/vite";
 import react from "@vitejs/plugin-react";
-import { defineConfig } from "vite";
+import { defineConfig } from "vitest/config";
+
+// `blokctl` serves the build under this address and puts nothing else there.
+const BASE = "/__blok/studio/";
 
 export default defineConfig({
-	plugins: [TanStackRouterVite({ quoteStyle: "double" }), react(), tailwindcss()],
-	resolve: {
-		alias: {
-			"@": path.resolve(__dirname, "./src"),
-			// #691 — ONE implementation of the ref validator, shared with blokctl
-			// and the runner. Aliased to source (not a package dependency) so the
-			// browser bundle takes the zero-dependency module and never the Zod
-			// schema graph ADR 0011 measured at +24.5 kB gzip.
-			"@blok/validate-refs": path.resolve(__dirname, "src/lib/validate-refs/validateRefs.ts"),
-		},
-	},
-	build: {
-		rollupOptions: {
-			output: {
-				manualChunks: {
-					"react-vendor": ["react", "react-dom"],
-					"tanstack-router": ["@tanstack/react-router"],
-					"tanstack-query": ["@tanstack/react-query"],
-					"tanstack-table": ["@tanstack/react-table"],
-					radix: [
-						"@radix-ui/react-tooltip",
-						"@radix-ui/react-dialog",
-						"@radix-ui/react-popover",
-						"@radix-ui/react-dropdown-menu",
-						"@radix-ui/react-switch",
-					],
-					graph: ["@xyflow/react", "dagre"],
-					charts: ["recharts"],
-					icons: ["lucide-react"],
-				},
-			},
-		},
-	},
+	base: BASE,
+	plugins: [react()],
+	resolve: { alias: { "@": path.resolve(import.meta.dirname, "src") } },
 	server: {
 		port: 5555,
 		proxy: {
-			"/__blok": {
-				target: "http://localhost:4000",
-				changeOrigin: true,
-				ws: true,
-				// Prevent proxy from timing out long-lived SSE connections
-				timeout: 0,
-				configure: (proxy) => {
-					proxy.on("proxyRes", (proxyRes) => {
-						// Disable buffering for SSE streams
-						if (proxyRes.headers["content-type"]?.includes("text/event-stream")) {
-							proxyRes.headers["cache-control"] = "no-cache";
-							proxyRes.headers["x-accel-buffering"] = "no";
-						}
-					});
-				},
-			},
+			// Everything of BLOK's but the Studio itself, which Vite serves here.
+			"^/__blok/(?!studio/)": { target: process.env.BLOK_URL ?? "http://127.0.0.1:3000", timeout: 0 },
 		},
 	},
+	// Fonts stay files: the page may load them only from its own address.
+	build: { assetsInlineLimit: 0 },
+	test: { environment: "jsdom", include: ["src/**/*.test.{ts,tsx}"] },
 });

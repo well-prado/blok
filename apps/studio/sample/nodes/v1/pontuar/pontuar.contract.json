@@ -1,0 +1,40 @@
+{
+  "id": "antifraude/pontuar@1",
+  "description": "Scores the risk of an order.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "cliente": {
+        "type": "integer"
+      },
+      "total": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "cliente",
+      "total"
+    ]
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "score": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "score"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "sem_resposta"
+  ],
+  "reuse": {
+    "checked": [
+      "http/request@1"
+    ],
+    "why": "Plays an outside service for the Studio's sample app, with no network."
+  }
+}

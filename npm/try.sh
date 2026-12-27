@@ -60,7 +60,9 @@ for time in first second; do
   done
   echo "npm try: opened in $(($(now) - began)) ms, the $time time"
   link=$(sed -n 's/.*Studio: *\(http[^#]*\)#key=.*/\1/p' "$work/log")
-  curl -fsS --noproxy '*' "$link" | grep -q 'id="root"' || fail "$link is not the Studio's page"
+  curl -fsS --noproxy '*' "$link" >"$work/page" && grep -q 'id="root"' "$work/page" || fail "$link is not the Studio's page"
+  script=$(sed -n 's/.*<script[^>]* src="\([^"]*\)".*/\1/p' "$work/page" | head -n 1)
+  curl -fsS --noproxy '*' -o /dev/null "${link%%/__blok/*}$script" || fail "the page's own script, $script, is not there"
   end
   if curl -fsS --noproxy '*' "$link" >/dev/null 2>&1; then fail "the app went on after its command ended"; fi
 done
