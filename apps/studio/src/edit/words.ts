@@ -2,6 +2,7 @@ import type { Definition } from "@/api/types";
 import { t } from "@/lib/lang";
 import type { Problem } from "./api";
 import { type Written, change, get } from "./change";
+import { type Contract, nodeOf, statusOf } from "./statuses";
 
 const quoted = (text: string) => text.matchAll(/"([^"]+)"/g);
 const last = (text: string) => [...quoted(text)].at(-1)?.[1];
@@ -127,14 +128,12 @@ export function say(problem: Problem): string {
 	}
 }
 
-/** What the errors every node may have say of who is at fault. */
-const STATUS: Record<string, number> = { invalid_input: 400, unauthorized: 401, forbidden: 403, not_found: 404, conflict: 409, rate_limited: 429, quota_exceeded: 429, timeout: 504, upstream_unavailable: 503 };
-
 /** Problems with only one good answer: Studio can write it. */
-export function fixOf(problem: Problem, definition: Definition): { text: string; definition: Definition } | null {
+export function fixOf(problem: Problem, definition: Definition, contractOf?: (node: string) => Contract | undefined): { text: string; definition: Definition } | null {
 	if (problem.code === "missing-status") {
 		const code = /(?:fail with|error|raises?|can end with) "([^"]+)"/.exec(problem.message)?.[1] ?? [...quoted(problem.message)].map((one) => one[1]).find((one) => one && /^[a-z][a-z0-9_]*$/.test(one) && one !== problem.step && one !== "fail");
-		const status = STATUS[code ?? ""] ?? (problem.message.includes('"fail"') ? 409 : 502);
+		const node = nodeOf(definition, problem.step);
+		const status = problem.message.includes('"fail"') ? 409 : statusOf(code ?? "", node ? contractOf?.(node) : undefined);
 		if (!code || !(get(definition, "/trigger/http") as Written | undefined)) return null;
 		return {
 			text: t("Responder {status}", { status }),

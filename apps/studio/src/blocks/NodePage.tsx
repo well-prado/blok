@@ -211,7 +211,7 @@ function Facts({ node }: { node: NodeDetail }) {
 			{node.connections.map((connection) => (
 				<KeyValue key={connection.handle} label={t("Conexão")}>
 					{source.kind === "project" || source.kind === "builtin" ? (
-						<Status look={connection.connected ? "ok" : connection.optional ? "off" : "fail"}>{connection.connected ? connection.provider : t("falta {provider}", { provider: connection.provider })}</Status>
+						<Status look={connection.connected ? "ok" : connection.optional ? "off" : "fail"}>{connection.connected ? connection.provider : connection.optional ? t("{provider}, opcional", { provider: connection.provider }) : t("falta {provider}", { provider: connection.provider })}</Status>
 					) : (
 						<Mono>{connection.provider}</Mono>
 					)}

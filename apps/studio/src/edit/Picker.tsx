@@ -13,8 +13,15 @@ import { family, split } from "@/lib/names";
 import { useSay } from "@/shell/Toasts";
 import { type NodeDetail, type NodeInfo, type Schema, edits } from "./api";
 import { type Written, freeName } from "./change";
+import type { Contract } from "./statuses";
 
 export const PICKER = { w: 520, h: 500 };
+
+/** An entry, and what its node says of itself: the start answers for its errors. */
+export interface Made {
+	entry: Written;
+	contract?: Contract;
+}
 
 interface Choice {
 	id: string;
@@ -25,14 +32,14 @@ interface Choice {
 	/** Why it cannot go in as it is. */
 	lacks?: string;
 	add?: string;
-	make: (definition: Definition) => Written | Promise<Written>;
+	make: (definition: Definition) => Made | Promise<Made>;
 }
 
 /** What BLOK itself does, without a node. */
 const FLOW: Choice[] = [
-	{ id: "+if", icon: "branch", title: t("Regra"), sub: t("se, senão"), words: t("regra se senão if condição decisão"), make: () => ({ conditions: [{ if: "", steps: [] }] }) },
-	{ id: "+wait", icon: "clock", title: t("Espera"), sub: t("evento ou tempo"), words: t("espera esperar evento tempo wait aguardar"), make: (d) => ({ name: freeName(d, t("espera")), wait: { event: t("resposta"), timeout: "1d" } }) },
-	{ id: "+fail", icon: "x", title: t("Parar com erro"), sub: t("erro"), words: t("parar erro falhar fail recusar"), make: () => ({ fail: t("recusado"), message: t("Não deu para seguir") }) },
+	{ id: "+if", icon: "branch", title: t("Regra"), sub: t("se, senão"), words: t("regra se senão if condição decisão"), make: () => ({ entry: { conditions: [{ if: "", steps: [] }] } }) },
+	{ id: "+wait", icon: "clock", title: t("Espera"), sub: t("evento ou tempo"), words: t("espera esperar evento tempo wait aguardar"), make: (d) => ({ entry: { name: freeName(d, t("espera")), wait: { event: t("resposta"), timeout: "1d" } } }) },
+	{ id: "+fail", icon: "x", title: t("Parar com erro"), sub: t("erro"), words: t("parar erro falhar fail recusar"), make: () => ({ entry: { fail: t("recusado"), message: t("Não deu para seguir") } }) },
 ];
 
 /** The first ones, before a person writes a word. */
@@ -53,19 +60,20 @@ function firstInputs(input: Schema | undefined): Written {
 	return Object.fromEntries(fields);
 }
 
-export async function stepOf(definition: Definition, node: string): Promise<Written> {
+export async function stepOf(definition: Definition, node: string): Promise<Made> {
 	const known = node.startsWith("workflows/") ? undefined : await v1<NodeDetail>(`/nodes/${idPath(node)}`).catch(() => undefined);
 	const last = node.split("/").pop()?.split("@")[0] ?? node;
-	return { name: freeName(definition, last), node, inputs: firstInputs(known?.contract.input) };
+	return { entry: { name: freeName(definition, last), node, inputs: firstInputs(known?.contract.input) }, contract: known?.contract };
 }
 
 function choiceOf(node: NodeInfo): Choice {
-	const missing = node.connections.find((one) => !one.connected);
+	// One the node works without is not missing, nor one nobody could look for.
+	const missing = node.connections.find((one) => one.connected === false && !one.optional);
 	return {
 		id: node.id,
 		icon: iconOf(node.id),
 		title: nameOf(node.id, node.title),
-		sub: node.add ? t("fora do projeto") : missing ? t("falta {provider}", { provider: missing.provider }) : node.family,
+		sub: node.add ? t("{family}, fora do projeto", { family: node.family }) : missing ? t("falta {provider}", { provider: missing.provider }) : node.family,
 		words: "",
 		lacks: node.add ? "add" : missing?.provider,
 		add: node.add,
@@ -74,7 +82,7 @@ function choiceOf(node: NodeInfo): Choice {
 }
 
 /** Where a block is chosen: it opens on the canvas, in the place the block will have. */
-export function Picker({ definition, own, only, onChoose, onClose }: { definition: Definition; own?: string; only?: "step"; onChoose: (entry: Written) => void; onClose: () => void }) {
+export function Picker({ definition, own, only, onChoose, onClose }: { definition: Definition; own?: string; only?: "step"; onChoose: (made: Made) => void; onClose: () => void }) {
 	const [words, setWords] = useState("");
 	const asked = useDeferredValue(words.trim());
 	const found = useQuery(edits.nodes(asked));
