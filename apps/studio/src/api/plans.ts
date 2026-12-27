@@ -6,7 +6,7 @@ export type PlanAsk = { do: "settings"; set: Record<string, unknown> } | { do: "
 
 export interface PlanFile {
 	file: string;
-	change: "new" | "changed" | "deleted";
+	change: "added" | "changed" | "removed";
 	/** The person and the release changed the same lines. */
 	conflict: boolean;
 	lines: { added: number; removed: number };
