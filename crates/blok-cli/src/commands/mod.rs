@@ -76,6 +76,7 @@ pub mod runtime;
 pub mod runtime_profile;
 pub mod scaffold;
 pub mod scaffold_templates;
+pub(crate) mod scaffold_workflow;
 pub(crate) mod self_update;
 pub mod services;
 pub(crate) mod sql_function_lint;

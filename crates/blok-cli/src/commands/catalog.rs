@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use blok_domain::{BlokError, ErrorCategory};
+use blok_domain::{BlokError, ErrorCategory, NodeContract};
 use blok_registry::{
     BlockFile, BlockTemplate, BlokLockfile, LockedConnector, add_block, compute_digest,
     find_builtin_block, remove_block, upgrade_block,
@@ -633,7 +633,7 @@ fn finish(
     }
     let loaded = load_project_units(project_dir)?;
     let _ = write_dynamic_workflow_schema(project_dir, &loaded.contracts);
-    explain_connections(entry, out);
+    explain_connections(entry, &loaded.contracts, out);
     Ok(())
 }
 
@@ -727,8 +727,13 @@ pub(crate) fn add_packages(project_dir: &Path, entry: &Value) -> Result<Vec<Stri
     Ok(added)
 }
 
-/// How to give the connector its secrets: one connection per handle, bound in the step.
-pub(crate) fn explain_connections(entry: &Value, out: &mut String) {
+/// How to give the connector its secrets: one connection per handle, bound in the step. One that
+/// every node added leaves optional is said to be, since the nodes work without it.
+pub(crate) fn explain_connections(
+    entry: &Value,
+    contracts: &BTreeMap<String, NodeContract>,
+    out: &mut String,
+) {
     let Some(connections) = entry.get("connections").and_then(Value::as_object) else {
         return;
     };
@@ -741,9 +746,16 @@ pub(crate) fn explain_connections(entry: &Value, out: &mut String) {
             .filter(|(_, about)| !about.as_str().unwrap_or("").starts_with("Optional"))
             .map(|(field, _)| format!("--field {field}=..."))
             .collect();
+        let mut asks = contracts.values().filter_map(|c| c.connections.get(handle));
+        let optional = asks.clone().next().is_some() && asks.all(|needs| needs.optional);
         let _ = writeln!(
             out,
-            "Connection \"{handle}\": blokctl connection add {} --name {handle} {}\n  then bind it in the step: \"connect\": {{ \"{handle}\": \"{handle}\" }}",
+            "Connection \"{handle}\"{}: blokctl connection add {} --name {handle} {}\n  then bind it in the step: \"connect\": {{ \"{handle}\": \"{handle}\" }}",
+            if optional {
+                " (optional: it works without one)"
+            } else {
+                ""
+            },
             text(conn, "provider"),
             fields.join(" ")
         );

@@ -11,6 +11,28 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Changed
+
+- **`blokctl new workflow` writes a route that already works (BLOK-625).** It reads the node's contract and fills the step's inputs from the request, the
+  trigger's `body` or `query` schema, a status for each error, the connections the node needs and the description. With
+  `--node open-meteo/search-place@1` the check used to list 10 problems; now it passes and the route answers. For a built-in node that acts, such as
+  `http/request@1` or `db/query@1`, it writes only the errors and says which inputs are left: an address or a query never comes from the caller.
+- The first commands say what comes next (BLOK-630): `init` ends with `cd my-app && blokctl dev`, `node add` says when a connection is optional, and
+  the help of each command no longer speaks in internal codes.
+- `blokctl run nightly` suggests `blokctl run workflows/nightly@1` (BLOK-629).
+
+### Fixed
+
+- **`blokctl new workflow` wrote over a workflow with the same name (BLOK-624).** It now refuses, whether that one is in JSON, TypeScript or Rust.
+- **A new project's `.gitignore` left `.env` out (BLOK-627)**, where the `compose.yaml` of `blokctl deploy init` keeps the database's password. `init`
+  now lists `.env`, `node_modules/` and `.blok/mail-outbox/`, and `deploy init --target compose` adds `.env` to a project that lacks it.
+- `blokctl doctor --reuse` no longer sends a node that does arithmetic to `data/map@1`, which cannot (BLOK-628).
+
+### Documentation
+
+- [Getting started](docs/getting-started.md) and the README's first node work as written, and CI runs the page (BLOK-626). The guides' workflows pass
+  `blokctl doctor --workflows` in their names (BLOK-631), and the queues guide shows how to run a cron now.
+
 ## [3.0.0-beta.43] — 2026-12-27
 
 The new Studio, which opens with one command and writes, tries and tests workflows, AI agents as a step, `blokctl eval` for AI answers, and more of n8n brought over.

@@ -718,6 +718,11 @@ const ORDER: &[&str] = &[
     "name",
     "version",
     "description",
+    "method",
+    "path",
+    "status",
+    "query",
+    "body",
     "trigger",
     "node",
     "each",
@@ -742,7 +747,7 @@ const ORDER: &[&str] = &[
 ];
 
 /// JSON with its fields in that order, and short values in one line.
-fn pretty(value: &Value, depth: usize, out: &mut String) {
+pub(crate) fn pretty(value: &Value, depth: usize, out: &mut String) {
     let one = value.to_string();
     if one.len() + depth * 2 < 72 && !one.contains("{\"") {
         out.push_str(&one.replace("\",\"", "\", \""));

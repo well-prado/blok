@@ -664,6 +664,10 @@ pub async fn cmd_run(
         .map(|contract| (contract.id.clone(), contract.clone()))
         .collect();
     let contracts = with_system_contracts(&own);
+    if workflow.is_none() && !contracts.contains_key(target_id) {
+        let known = (contracts.keys()).chain(assembled.workflows.iter().map(|(id, _)| id));
+        return Err(nothing_called(target_id, known));
+    }
     let connect = run_connections(contracts.get(target_id), connect)?;
     let out = assembled
         .engine
@@ -681,6 +685,29 @@ pub async fn cmd_run(
     let pretty = serde_json::to_string_pretty(&json!(out))
         .map_err(|e| BlokError::unexpected(e.to_string(), "cli.run"))?;
     Ok(format!("{pretty}\n"))
+}
+
+/// The refusal of `blokctl run nightly`, naming the ids that end as it was asked for.
+fn nothing_called<'a>(target: &str, known: impl Iterator<Item = &'a String>) -> BlokError {
+    let bare = |id: &str| id.split('@').next().unwrap_or_default().to_owned();
+    let asked = bare(target);
+    let near: Vec<&str> = known
+        .filter(|id| {
+            let id = bare(id);
+            id == asked || id.ends_with(&format!("/{asked}"))
+        })
+        .map(String::as_str)
+        .collect();
+    let hint = if near.is_empty() {
+        "A node is `domain/name@1`, and a workflow is its folder with its version: `workflows/orders/list@1` for workflows/v1/orders/list/list.json.".to_owned()
+    } else {
+        format!(
+            "Did you mean `blokctl run {}`?",
+            near.join("` or `blokctl run ")
+        )
+    };
+    BlokError::workflow_node(format!("Nothing is called \"{target}\"."), target)
+        .with_remediation(hint)
 }
 
 /// What `blokctl run <workflow> --input` hands a workflow as its request (BLOK-203): an object
