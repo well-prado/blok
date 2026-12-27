@@ -118,10 +118,14 @@ async fn about(State(state): State<StudioState>, caller: Option<Extension<Caller
         "instance": instance,
         "signIn": state.require_auth,
         "signedIn": true,
+        // Where the page gets another ticket before this session ends.
+        "ticketsFrom": state.tickets_from.as_deref(),
         "who": caller.as_ref().map(|c| json!({
             "name": c.who,
             "keyId": key.map(|key| &key.id),
-            "expiresAtMs": key.and_then(|key| key.expires_at_ms),
+            "expiresAtMs": c.until_ms,
+            // By this clock: a browser's may be minutes off.
+            "expiresInMs": c.until_ms.map(|end| end.saturating_sub(state.clock.now_ms())),
         })),
         "can": can,
         // Why something a key allows is off here.

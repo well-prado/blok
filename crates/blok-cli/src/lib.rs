@@ -741,6 +741,11 @@ pub enum StudioAction {
         /// sleeps when nobody visits it.
         #[arg(long)]
         app: Option<String>,
+        /// Studio of every project of this panel (BLOK Cloud), each at `/<project id>/` with a
+        /// ticket the panel gives. It needs no project folder and no database of its own; set
+        /// `BLOK_STUDIO_TICKETS_SECRET` to the secret the panel knows it by.
+        #[arg(long, conflicts_with_all = ["db", "app"])]
+        tickets: Option<String>,
         /// Optional path to built `apps/studio/dist` static SPA directory.
         #[arg(long)]
         studio_dir: Option<PathBuf>,
@@ -2141,6 +2146,7 @@ async fn dispatch_studio(dir: &Path, action: StudioAction) -> Result<String, Blo
             port,
             db,
             app,
+            tickets,
             studio_dir,
         } => {
             let opts = commands::studio_serve::StudioServe {
@@ -2148,6 +2154,7 @@ async fn dispatch_studio(dir: &Path, action: StudioAction) -> Result<String, Blo
                 port,
                 db,
                 app,
+                tickets,
                 studio_dir,
             };
             commands::studio_serve::cmd_studio_serve(dir, opts).await

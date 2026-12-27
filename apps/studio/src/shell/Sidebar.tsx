@@ -19,7 +19,7 @@ import { useNotices } from "@/notices/api";
 import { useDead } from "@/queues/api";
 import { type StartShape, lookOf } from "@/lib/triggers";
 import { type News, newsOf } from "./news";
-import { AREAS } from "./areas";
+import { AREAS, hasPlace } from "./areas";
 import { useSay } from "./Toasts";
 import { useNarrow, useTheme } from "./phone";
 import { useSignOut } from "./SignIn";
@@ -114,7 +114,7 @@ export function Sidebar({ onClose }: { onClose?: () => void }) {
 				</button>
 			</div>
 			<nav aria-label="App" className="sd-nav">
-				{AREAS.map((area) => {
+				{AREAS.filter((area) => hasPlace(about, area.to)).map((area) => {
 					const on = [area.to, ...("also" in area ? area.also : [])].some((place) => path === place || path.startsWith(`${place}/`));
 					const problems = { "/runs": stuck, "/queues": dead, "/connections": broken }[area.to as string] ?? 0;
 					return (
@@ -150,7 +150,7 @@ export function Sidebar({ onClose }: { onClose?: () => void }) {
 						<br />
 						BLOK {about?.blok}
 					</div>
-					{about?.signIn && (
+					{about?.signIn && !about.ticketsFrom && (
 						<>
 							<Divider />
 							<MenuItem icon="out" onClick={signOut}>

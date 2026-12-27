@@ -936,6 +936,7 @@ blokctl studio serve [OPTIONS]
 | `--port <PORT>` | Listen port (defaults to `$PORT` env var or `4000`) |
 | `--db <DB>` | The app's PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`) |
 | `--app <APP>` | The app's address (defaults to `BLOK_APP_URL` env): an action then wakes an app that sleeps when nobody visits it. |
+| `--tickets <TICKETS>` | Studio of every project of this panel (BLOK Cloud), each at `/<project id>/` with a ticket the panel gives. It needs no project folder and no database of its own; set `BLOK_STUDIO_TICKETS_SECRET` to the secret the panel knows it by. |
 | `--studio-dir <STUDIO_DIR>` | Optional path to built `apps/studio/dist` static SPA directory. |
 
 ## blokctl studio keys

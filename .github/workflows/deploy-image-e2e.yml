@@ -40,7 +40,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.101.0
       - uses: Swatinem/rust-cache@v2
       - uses: oven-sh/setup-bun@v2
+      - name: Build Studio's screens
+        working-directory: apps/studio
+        run: bun install --frozen-lockfile && bun run build
       - run: cargo build --locked -p blok-cli --bin blokctl
+        env:
+          BLOK_STUDIO_DIST: ../../apps/studio/dist
       - run: BLOKCTL=target/debug/blokctl bun scripts/deploy-studio-e2e/run.ts
   image:
     name: Build and serve every language

@@ -16,7 +16,7 @@ use sqlx::{AnyConnection, Connection, Row};
 
 use crate::retention::FINISHED;
 use crate::run_labels::{self, TagRow};
-use crate::seal::{JournalSeal, Place, opened, readable_runs, sealed};
+use crate::seal::{JournalSeal, Place, is_closed, opened, readable_runs, sealed};
 use crate::store::{SqlStore, from_i64, map_json_err, map_sql_err, to_i64};
 use crate::wake_send::RUNS;
 
@@ -1068,7 +1068,8 @@ fn decode_run_row(row: &AnyRow, seal: Option<&JournalSeal>) -> Result<RunRecord,
             .transpose()
     };
     let input = decoded(text("input_json", INPUT)?.as_deref())?.unwrap_or_default();
-    let auth = decoded(text("auth_json", AUTH)?.as_deref())?;
+    let auth = text("auth_json", AUTH)?.filter(|text| !is_closed(text));
+    let auth = decoded(auth.as_deref())?;
     let output = decoded(text("output_json", OUTPUT)?.as_deref())?;
     Ok(RunRecord {
         run_id,

@@ -117,8 +117,8 @@ pub(super) const COMPOSE_SERVICE: &str = r"
     entrypoint: [blokctl, studio, serve, --host, 0.0.0.0, --port, '4000', --app, 'http://app:8080']
     restart: unless-stopped
     environment:
-      DATABASE_URL: postgres://blok:${POSTGRES_PASSWORD:?set it in .env}@db:5432/blok
-      BLOK_JWT_SECRET: ${BLOK_JWT_SECRET:?set it in .env}
+      DATABASE_URL: postgres://blok:${POSTGRES_PASSWORD:?is not in .env}@db:5432/blok
+      BLOK_JWT_SECRET: ${BLOK_JWT_SECRET:?is not in .env}
       BLOK_CONNECTIONS_JSON:
       BLOK_JOURNAL_KEY:
     depends_on:

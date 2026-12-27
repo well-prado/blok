@@ -33,6 +33,13 @@ const STATE: &str = "SELECT i.kind, i.id, i.number, i.hash, i.about FROM blok_re
     WHERE i.change <> 'removed' AND i.number = (SELECT MAX(j.number) FROM blok_release_items j
         WHERE j.kind = i.kind AND j.id = i.id AND j.number <= $1)
     ORDER BY i.kind, i.id";
+/// The same with what is read of each thing alone.
+const WHOLE: &str =
+    "SELECT i.kind, i.id, i.number, i.hash, i.about, p.body FROM blok_release_items i
+    LEFT JOIN blok_release_parts p ON p.hash = i.hash
+    WHERE i.change <> 'removed' AND i.number = (SELECT MAX(j.number) FROM blok_release_items j
+        WHERE j.kind = i.kind AND j.id = i.id AND j.number <= $1)
+    ORDER BY i.kind, i.id";
 const LIST: &str = "SELECT number, at_ms, about FROM blok_releases
     WHERE number < $1 ORDER BY number DESC LIMIT $2";
 const COUNTS: &str = "SELECT number, kind, change, COUNT(*) AS n FROM blok_release_items
@@ -254,16 +261,27 @@ impl Releases {
     /// Everything release `number` had.
     pub async fn state(&self, number: i64) -> Result<Vec<Kept>, BlokError> {
         let rows = self.rows(STATE, vec![json!(number)]).await?;
-        let kept = |row: &Row| {
-            Some(Kept {
-                kind: PartKind::parse(&text(row, "kind"))?,
-                id: text(row, "id"),
-                since: cell(row, "number")?,
-                hash: text(row, "hash"),
-                about: serde_json::from_str(&text(row, "about")).unwrap_or_default(),
-            })
-        };
         Ok(rows.iter().filter_map(kept).collect())
+    }
+
+    /// The number of the last release; `None` before the first.
+    pub async fn newest(&self) -> Result<Option<i64>, BlokError> {
+        let last = self.rows(LAST, Vec::new()).await?;
+        Ok(last.first().and_then(|row| cell(row, "number")))
+    }
+
+    /// The project as its last release had it, each thing with its body (null for a file); `None`
+    /// before the first release.
+    pub async fn last(&self) -> Result<Option<(i64, Vec<(Kept, Value)>)>, BlokError> {
+        let Some(number) = self.newest().await? else {
+            return Ok(None);
+        };
+        let rows = self.rows(WHOLE, vec![json!(number)]).await?;
+        let read = |row: &Row| {
+            let body = serde_json::from_str(&text(row, "body")).unwrap_or_default();
+            Some((kept(row)?, body))
+        };
+        Ok(Some((number, rows.iter().filter_map(read).collect())))
     }
 
     /// The releases that changed the thing `id`, the newest first.
@@ -341,6 +359,16 @@ fn changes(before: &[Kept], now: &[Written<'_>], number: i64) -> Vec<SqlStatemen
         out.push(statement(ITEM, of.as_array().cloned().unwrap_or_default()));
     }
     out
+}
+
+fn kept(row: &Row) -> Option<Kept> {
+    Some(Kept {
+        kind: PartKind::parse(&text(row, "kind"))?,
+        id: text(row, "id"),
+        since: cell(row, "number")?,
+        hash: text(row, "hash"),
+        about: serde_json::from_str(&text(row, "about")).unwrap_or_default(),
+    })
 }
 
 fn text(row: &Row, key: &str) -> String {
