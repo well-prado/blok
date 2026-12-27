@@ -39,6 +39,13 @@ use super::access::{Caller, as_http_request, came_from, refuse};
 use super::screens::{HOME, Screens, framed_by};
 
 const API: &str = "/__blok/api/v1";
+const PUBLISH: &str = "/__blok/api/v1/publish";
+/// The routes take no more than this.
+const BODY_MOST: u64 = 2 * 1024 * 1024;
+/// The routes that work on the project's repository.
+const EDITS: [&str; 7] = [
+    "/files", "/drafts", "/changes", "/layout", "/tests", "/publish", "/check",
+];
 const LIVE: &str = "/__blok/api/v1/live";
 const SESSION: &str = "/__blok/api/v1/session";
 const TICKET_BODY_MAX: usize = 4096;
@@ -46,6 +53,8 @@ const REVOKE: &str = "/revoke";
 const REVOKE_BODY_MAX: usize = 1024 * 1024;
 /// The store's error for a statement that answered too much.
 const TOO_MUCH: &str = "answer_too_large";
+/// What a byte of a request's body may take once read.
+const EACH_BYTE_SENT: u64 = 64;
 const ERROR_MAX: usize = 64 * 1024;
 /// What an answer of the API may do when a browser is made to show it as a page: nothing. Values of
 /// a run are somebody's, and every project here has the same origin.
@@ -173,9 +182,23 @@ async fn in_turn(gate: &Gate, session: &Arc<Session>, rest: &str, req: Request) 
     if rest == LIVE {
         return inside(session, lines, rest, req, gate.clock.now_ms()).await;
     }
-    let reads = req.method() == Method::GET;
+    let of = |route: &str| {
+        let path = rest.strip_prefix(API).unwrap_or_default();
+        path.strip_prefix(route)
+            .is_some_and(|more| more.is_empty() || more.starts_with('/'))
+    };
+    // What works on the repository goes one after the other: what waits for that takes no more
+    // places than a project has.
+    let edits = EDITS.iter().any(|route| of(route));
+    let reads = req.method() == Method::GET || edits;
     let reads = reads.then_some(&session.project.reads);
-    let Some(turn) = gate.sessions.room.turn(&session.person, reads).await else {
+    // A check has the app's workflows once more, with what changed among them.
+    let checks = (of("/check") || rest == PUBLISH).then_some(session.project.studio.weight);
+    let more = checks.unwrap_or_default() + sent(&req).saturating_mul(EACH_BYTE_SENT);
+    let Some(turn) = (gate.sessions.room)
+        .turn(&session.person, reads, more)
+        .await
+    else {
         let message = "The Studio is busy. Try again in a moment.";
         return refuse(StatusCode::SERVICE_UNAVAILABLE, "studio_busy", message);
     };
@@ -184,6 +207,13 @@ async fn in_turn(gate: &Gate, session: &Arc<Session>, rest: &str, req: Request) 
         return answer;
     }
     until_it_is_sent(answer, turn.slot)
+}
+
+/// How much of a body `req` brings, at most.
+fn sent(req: &Request) -> u64 {
+    use axum::body::HttpBody as _;
+    let size = req.body().size_hint();
+    size.upper().unwrap_or(BODY_MOST).min(BODY_MOST)
 }
 
 /// The project of an address, and what comes after it.

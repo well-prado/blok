@@ -278,7 +278,8 @@ When a worker dies, its lease ends and the next claim hands the job out again wi
   `queue/limit@1` on a [fair queue](#fair-queues-many-customers-on-one-queue).
 - **Each cron tick fires once across replicas** (a lease in the database), in the
   time zone you give. Ticks missed while every replica was down fire once when
-  one comes back; a cron seen for the first time does not fire for the past.
+  one comes back; a cron seen for the first time does not fire for the past. A tick that
+  only reads and loses its worker, as when a deploy stops the container, runs once more at once.
 
 ## Reference
 

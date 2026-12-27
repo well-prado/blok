@@ -65,12 +65,13 @@ impl Room {
         self.work.acquire_many(mb.min(self.most)).await.ok()
     }
 
-    /// The turn of a request of `person`, which also waits for its project's own `reads`; `None`
-    /// when it did not come in time.
+    /// The turn of a request of `person` that takes `more` than one that only reads, and also waits
+    /// for its project's own `reads`; `None` when it did not come in time.
     pub(super) async fn turn<'a>(
         &'a self,
         person: &str,
         reads: Option<&'a Semaphore>,
+        more: u64,
     ) -> Option<Turn<'a>> {
         let slots = self.slots(person);
         let turn = async {
@@ -79,7 +80,7 @@ impl Room {
                 Some(reads) => Some(reads.acquire().await.ok()?),
                 None => None,
             };
-            let work = self.work(A_READ).await?;
+            let work = self.work(A_READ.saturating_add(more)).await?;
             Some(Turn {
                 slot,
                 _holds: (read, work),
@@ -116,15 +117,17 @@ mod tests {
         assert_eq!(room.projects(), Some(384 * MB));
         let mut turns = Vec::new();
         for _ in 0..4 {
-            turns.push(room.turn("ana", None).await.unwrap());
+            turns.push(room.turn("ana", None, 0).await.unwrap());
         }
-        assert!(waits(room.turn("bia", None)).await, "no memory");
+        assert!(waits(room.turn("bia", None, 0)).await, "no memory");
         // The answers are made, and none is sent yet.
         let mut slots: Vec<_> = turns.into_iter().map(|turn| turn.slot).collect();
-        assert!(!waits(room.turn("bia", None)).await);
-        assert!(waits(room.turn("ana", None)).await, "no slot");
+        assert!(!waits(room.turn("bia", None, 0)).await);
+        assert!(waits(room.turn("ana", None, 0)).await, "no slot");
         slots.pop();
-        assert!(!waits(room.turn("ana", None)).await);
+        assert!(!waits(room.turn("ana", None, 0)).await);
+        let _one = room.turn("bia", None, 200 * MB).await.unwrap();
+        assert!(waits(room.turn("bia", None, 0)).await, "it took more");
     }
 
     #[tokio::test]

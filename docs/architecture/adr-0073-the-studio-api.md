@@ -390,6 +390,9 @@ The Studio of BLOK-547 opens a project by its database alone, so three screens w
 - **Nothing runs there.** Trying a workflow and running its tests need the project's code and connections; the repository's own checks do that.
 - **Many projects: the panel gives the repository with the ticket, and a short token of that repository alone.** Without it `edit` is not given. The
   service holds the token in memory, and each new ticket replaces it for everybody who has the project open.
+- **The copy of the repository stays on disk, and memory has only its names and hashes.** Counting its texts against the memory would close the
+  projects of others for what one owner wrote (BLOK-612). What is read of it is measured before it is parsed, and code is never parsed there: a
+  parser that recurses ends the process of everybody (BLOK-621).
 
 ## Addendum: asking in words (BLOK-451)
 
