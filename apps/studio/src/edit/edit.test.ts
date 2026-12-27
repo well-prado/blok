@@ -5,12 +5,14 @@ import { buildGraph } from "@/canvas/graph";
 import { tree } from "@/lib/names";
 import { fileOf, idOf, rulesOf } from "./api";
 import { before, beside, copyAfter, differences, insert, move, nameAfter, remove, rename, unwrap, wrap } from "./change";
+import { requestOf } from "./data";
 import { diff, linesOf } from "./lines";
 import { blank, drafted, freeId, idFor, slug } from "./names";
 import { runOn } from "./runOn";
 import { readText, textOf } from "./useDraft";
 import { parsed, pathsIn, ruleOf, ruleText } from "./values";
-import { fixOf } from "./words";
+import { besideOf } from "./DataInput";
+import { fixOf, say } from "./words";
 
 const step = (name: string, inputs: Record<string, unknown> = {}) => ({ name, node: "id/uuid@1", inputs });
 const flow = (...steps: unknown[]): Definition => ({ name: "pedidos/pagar", trigger: { http: { method: "POST", path: "/p" } }, steps });
@@ -156,6 +158,29 @@ describe("what the first walk through the Studio found", () => {
 		expect(http(fixOf(problem("invalid_input"), flow(step("a")))!.definition).errors).toEqual({ invalid_input: 400 });
 		expect(fixOf(problem("rate_limited"), flow(step("a")))!.text).toBe("Responder 429");
 		expect(fixOf(problem("provider_rejected"), flow(step("a")))!.text).toBe("Responder 502");
+	});
+
+	it("says each problem in Portuguese, the one of a query by its name", () => {
+		const said = (code: string, message: string) => say({ code, message, severity: "error" } as never);
+		expect(said("bad-query", 'workflows/a@1: step "g": there is no queries/pedidos/novo.sql.')).toBe("a consulta pedidos/novo não existe");
+		expect(said("bad-query", 'step "g": queries/g.sql takes ["id", "de"]; missing ["id"], unknown [].')).toBe("falta id");
+		expect(said("bad-query", 'step "g": queries/g.sql takes []; missing [], unknown ["x"].')).toBe("a consulta não usa x");
+		expect(said("unreadable-file", "workflows/v1/a/a.json: trigger.http: missing field `path` at line 3")).toBe("falta path");
+		expect(said("a-code-of-tomorrow", "Something in English.")).toBe("algo aqui não está certo");
+	});
+
+	it("offers the fields the start asks for when the run lost its request", () => {
+		const body = { type: "object", properties: { titulo: { type: "string" } } };
+		expect(requestOf("[REDACTED]", body)).toEqual({ body: { titulo: undefined } });
+		expect(requestOf({ method: "POST", body: "[REDACTED]", params: { id: "1" } }, body)).toEqual({ body: { titulo: undefined }, params: { id: "1" } });
+		expect(requestOf({ method: "POST", body: { titulo: "Oi" }, query: {} }, body)).toEqual({ body: { titulo: "Oi" } });
+	});
+
+	it("opens the data beside the field, or under it, never over it", () => {
+		const field = { left: 400, right: 640, top: 300, bottom: 332 };
+		expect(besideOf(field, { w: 1400, h: 900 })).toEqual({ left: 648, top: 240 });
+		expect(besideOf(field, { w: 900, h: 900 })).toEqual({ left: 92, top: 240 });
+		expect(besideOf({ ...field, left: 200, right: 440 }, { w: 700, h: 900 })).toEqual({ left: 200, top: 338 });
 	});
 
 	it("gives a swapped block its new name, but keeps one a person chose or another block reads", () => {

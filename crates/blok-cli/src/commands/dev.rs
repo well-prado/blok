@@ -277,7 +277,7 @@ pub(crate) struct ServerParts {
     /// Studio's catalog of blocks (BLOK-438).
     shelf: Arc<super::studio_shelf::ProjectShelf>,
     /// The workflow files Studio may edit (BLOK-442): under `dev` only.
-    files: Option<Arc<super::studio_files::Files>>,
+    pub(crate) files: Option<Arc<super::studio_files::Files>>,
     /// The tests Studio runs, where it may edit.
     tests: Option<Arc<super::studio_tests::Tests>>,
     app_name: String,
@@ -632,7 +632,7 @@ pub async fn cmd_dev(
     // The OTLP-wrapped store, so a shutdown flush also sends what the exporter holds.
     let trace = Arc::clone(&parts.stores.trace);
     let readiness = parts.obs.readiness();
-    let files = parts.files.clone();
+    let (files, pages) = (parts.files.clone(), parts.files.clone());
     let dsn = parts.stores.listen_dsn.clone();
     let (alerting, stores) = (parts.alerting(), parts.obs.stores());
     let workers = SharedWorkers {
@@ -651,7 +651,7 @@ pub async fn cmd_dev(
     app.studio = files.map(|files| super::studio::Door { files, open });
     // Jobs another process puts on the same Postgres wake these workers too (BLOK-368).
     let _listen = wake_listen::start(dsn.as_deref(), opts.workers);
-    let client = super::client::start_dev(project_dir, opts.port);
+    let client = super::client::start_dev(project_dir, opts.port, pages.as_deref());
     let out = run_http_server(
         &opts.host,
         opts.port,

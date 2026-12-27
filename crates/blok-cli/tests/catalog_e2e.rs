@@ -319,3 +319,51 @@ async fn add_recipe_brings_its_connectors_ejects_its_app_files_and_numbers_its_m
     assert_eq!(lock["connectors"]["pinger"]["version"], "0.2.0");
     run(&app, &["check"]).await.unwrap();
 }
+
+/// The clones this process left in the temporary folder.
+fn clones() -> Vec<PathBuf> {
+    let ours = format!("blok-catalog-{}-", std::process::id());
+    let all = std::fs::read_dir(std::env::temp_dir()).unwrap().flatten();
+    all.map(|entry| entry.path())
+        .filter(|path| {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            name.starts_with(&ours)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_cloned_catalog_is_deleted_after_the_command_and_a_folder_named_is_kept() {
+    let catalog = fresh_dir("cloned");
+    write_catalog(&catalog, "0.2.0", HANDLER);
+    let git = |args: &[&str]| {
+        let mut git = std::process::Command::new("git");
+        git.args(["-c", "user.name=t", "-c", "user.email=t@example.com"]);
+        git.args(["-c", "commit.gpgsign=false"]).args(args);
+        assert!(git.current_dir(&catalog).status().unwrap().success());
+    };
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "catalog"]);
+    let url = format!("file://{}", catalog.display());
+    let app = fresh_dir("cloned-app");
+    run(&app, &["init", "."]).await.unwrap();
+
+    let search = ["catalog", "search", "ping", "--from", &url];
+    assert!(run(&app, &search).await.unwrap().contains("pinger@0.2.0"));
+    let add = ["add", "connector", "pinger", "--from", &url];
+    run(&app, &add).await.unwrap();
+    assert!(app.join("nodes/v1/pinger/ping/ping.ts").is_file());
+    let none = ["catalog", "search", "ping", "--from", "file:///no/such"];
+    assert_eq!(
+        run(&app, &none).await.unwrap_err().code,
+        "catalog_unreachable"
+    );
+    assert_eq!(clones(), Vec::<PathBuf>::new());
+
+    let folder = catalog.to_str().unwrap();
+    run(&app, &["catalog", "search", "ping", "--from", folder])
+        .await
+        .unwrap();
+    assert!(catalog.join("index.json").is_file());
+}

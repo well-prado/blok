@@ -520,6 +520,8 @@ Every word must be found. `?in=workflows,runs` looks only there, and `limit` (8,
 | `alert` | An alert fires, unless it is silenced. | `alert`, `fingerprint` |
 | `certificate` | One of the edge expires soon. | `edge` |
 | `release` | Another version of the project was published, for a week. | `release` |
+| `not_reloaded` | Under `blokctl dev`: a file was saved with an error, and what ran before it still runs. | `file`, `line`, `message` |
+| `client_off` | Under `blokctl dev`: the server of the app's pages did not start. | `client`, `message` |
 | `blok` | Under `blokctl dev`: a newer BLOK is out. | `blok` |
 
 - **Nobody closes a notice.** It is gone when its problem is, and the same trouble coming back later is a new one, unread.

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { RunRow, WorkflowInfo } from "@/api/types";
 import { arrange, ties } from "@/map/arrange";
+import { toRead } from "@/map/MapPage";
 import { newsOf } from "@/shell/news";
 import { ago, duration, left } from "./format";
 import { split, tree } from "./names";
@@ -73,6 +74,12 @@ describe("the map", () => {
 		const { groups } = arrange(all, () => 200, 1300, 800);
 		const link = (from: string, to: string | null) => ({ kind: "call" as const, from: `workflows/${from}@1`, to: to && `workflows/${to}@1` });
 		expect(ties([link("a/1", "b/1"), link("a/1", "b/1"), link("a/1", "a/1"), link("a/1", null), link("b/1", "a/2")], groups)).toHaveLength(2);
+	});
+	it("reads the blocks only of the workflows with a run to draw", () => {
+		const drawn = all.map((one) => ({ ...one, shape: "bb" }));
+		const run = (id: string, status: RunRow["status"]) => ({ workflow: `workflows/${id}@1`, status, path: [] }) as unknown as RunRow;
+		expect(toRead(drawn, [], [])).toEqual([]);
+		expect(toRead(drawn, [run("a/1", "running"), run("a/2", "completed"), run("b/1", "failed")], [run("c/1", "stuck")])).toEqual(["a/1", "b/1", "c/1"].map((id) => `workflows/${id}@1`));
 	});
 	it("copes with no workflow", () => expect(arrange([], () => 0, 100, 100).groups).toEqual([]));
 });

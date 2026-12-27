@@ -31,6 +31,13 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - `blokctl studio` takes `--db` and `--workers`, as `blokctl dev` does.
 - Starting on SQLite no longer lists `.postgres.sql` migrations as applied: it says how many did nothing there. `blokctl runtime list` no longer takes
   an address in `JAVA_TOOL_OPTIONS` for the version of Java.
+- **A file saved with an error says so in Studio (BLOK-588).** `blokctl dev` went on with the version before it and only the terminal said why: now
+  there is a notice with the file, the line and the message, gone once the file loads. The same when the server of the app's pages did not start.
+- In an app of hundreds of workflows, Studio's map asked for each one of them, and the search waited behind them (BLOK-593): it now reads only the
+  ones with a run to draw, and a node's page none.
+- In Studio, what the check finds is said in Portuguese under its block, with the whole message one press away (BLOK-592), and the list of data no
+  longer covers the field it fills, nor spells out `[REDACTED]` letter by letter (BLOK-594).
+- The commands that read a catalog delete the clone they made in the temporary folder, 70 MB each (BLOK-595).
 
 ## [3.0.0-beta.43] — 2026-12-27
 

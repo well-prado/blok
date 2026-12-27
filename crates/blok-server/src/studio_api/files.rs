@@ -48,7 +48,17 @@ pub struct Change {
     pub force: bool,
 }
 
-/// Every answer is what the route sends.
+/// An edit `blokctl dev` could not take: what was served before it still is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotReloaded {
+    /// The file at fault, from the project's folder, when the error tells which.
+    pub file: Option<String>,
+    pub line: Option<u32>,
+    pub message: String,
+    pub at_ms: u64,
+}
+
+/// Every answer is what the route sends, except where it says otherwise.
 pub trait ProjectFiles: Send + Sync {
     /// Whether `key` is the one made when this process started.
     fn allows(&self, key: &str) -> bool;
@@ -59,6 +69,15 @@ pub trait ProjectFiles: Send + Sync {
     fn ticket(&self) -> Result<String, BlokError>;
     /// The key, for a ticket nobody used yet.
     fn redeem(&self, ticket: &str) -> Option<String>;
+    /// The edits that did not reload, until they do. Not what a route sends.
+    fn not_reloaded(&self) -> Vec<NotReloaded> {
+        Vec::new()
+    }
+    /// Why the pages' own dev server does not run, when the project has pages. Not what a route
+    /// sends.
+    fn client_off(&self) -> Option<String> {
+        None
+    }
     /// The file's text and hash, and its draft.
     fn open(&self, file: &str) -> Result<Value, BlokError>;
     fn save(&self, file: &str, written: &Written) -> Result<Value, BlokError>;

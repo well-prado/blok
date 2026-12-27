@@ -34,16 +34,25 @@ interface Drawn {
 }
 
 /** What each workflow does now: the run it has open, or the one that went wrong last. */
+function shownOf(id: string, runs: RunRow[], stuck: RunRow[], news: ReturnType<typeof newsOf>) {
+	const own = runs.filter((run) => run.workflow === id);
+	const last = own.find((run) => !isOpen(run.status));
+	const held = stuck.find((run) => run.workflow === id);
+	const bad = held ?? (news.get(id) === "failed" ? last : undefined);
+	return { shown: own.find((run) => isOpen(run.status)) ?? bad, last, held, bad };
+}
+
+/** The workflows whose blocks the map must read: the ones with a run drawn over them. The others are drawn from the list, so an app of hundreds asks for a few (BLOK-593). */
+export function toRead(workflows: WorkflowInfo[], runs: RunRow[], stuck: RunRow[]): string[] {
+	const news = newsOf(runs, stuck);
+	return workflows.filter((one) => one.shape === undefined || shownOf(one.id, runs, stuck, news).shown?.path).map((one) => one.id);
+}
+
 export function drawAll(workflows: WorkflowInfo[], known: Map<string, Known>, runs: RunRow[], stuck: RunRow[], since: number): Map<string, Drawn> {
 	const news = newsOf(runs, stuck);
 	return new Map(
 		workflows.map((info) => {
-			const own = runs.filter((run) => run.workflow === info.id);
-			const last = own.find((run) => !isOpen(run.status));
-			const open = own.find((run) => isOpen(run.status));
-			const held = stuck.find((run) => run.workflow === info.id);
-			const bad = held ?? (news.get(info.id) === "failed" ? last : undefined);
-			const shown = open ?? bad;
+			const { shown, last, held, bad } = shownOf(info.id, runs, stuck, news);
 			const entries = known.get(info.id)?.entries;
 			const drawn = shown?.path ? drawRun(info, entries, shown.status, shown.path) : { shape: shapeOf(info, entries), fills: undefined };
 			return [
@@ -65,8 +74,9 @@ export function MapPage() {
 	const runs = useQuery(queries.runs({ limit: 100, include: "path" }, 3_000)).data?.runs;
 	const phone = usePhone();
 	const workflows = map.data?.workflows;
-	const known = useKnown(useMemo(() => workflows?.map((one) => one.id) ?? [], [workflows]));
-	const ready = !!workflows?.every((one) => one.shape || known.get(one.id)?.entries);
+	const wanted = useMemo(() => toRead(workflows ?? [], runs ?? NONE, stuck ?? NONE), [workflows, runs, stuck]);
+	const known = useKnown(wanted);
+	const ready = !!workflows?.every((one) => one.shape !== undefined || known.get(one.id)?.entries);
 	// A workflow whose blocks do not come holds nobody back for long.
 	const [late, setLate] = useState(false);
 	useEffect(() => {

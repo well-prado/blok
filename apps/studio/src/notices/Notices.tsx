@@ -59,7 +59,9 @@ function Row({ notice, onOpen }: { notice: Notice; onOpen: () => void }) {
 	const inside = (
 		<>
 			<Mark color={notice.read ? "port" : color} />
-			<span style={{ flex: 1, minWidth: 0 }}>{text}</span>
+			<span style={{ flex: 1, minWidth: 0 }} title={notice.to.message}>
+				{text}
+			</span>
 			{notice.atMs && <Mono color="t3">{ago(notice.atMs)}</Mono>}
 		</>
 	);

@@ -268,7 +268,8 @@ export interface NodeDetail extends NodeRow {
 	contract: NodeContract;
 	/** A step that calls it wants an undo. */
 	leavesAChange: boolean;
-	usedBy: { workflow: string; at: string; step: string }[];
+	/** `undo` names the nodes that take the step back. */
+	usedBy: { workflow: string; at: string; step: string; undo?: string[] }[];
 	facts?: {
 		file?: string;
 		handler?: string;

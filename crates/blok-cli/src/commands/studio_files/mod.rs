@@ -3,13 +3,15 @@
 //! outside `workflows/`, where everything is a workflow.
 
 mod moving;
+mod trouble;
 
+use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use blok_domain::{BlokError, ErrorCategory};
-use blok_server::studio_api::files::{Action, Change, ProjectFiles, Written};
+use blok_server::studio_api::files::{Action, Change, NotReloaded, ProjectFiles, Written};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -38,6 +40,10 @@ pub(crate) struct Files {
     one: Mutex<()>,
     /// Tickets to open Studio with, until when each is good.
     tickets: Mutex<Vec<(String, Instant)>>,
+    /// What did not reload, by what was reloading: the engine or a language.
+    trouble: Mutex<BTreeMap<String, NotReloaded>>,
+    /// Why the pages' dev server did not start.
+    client_off: OnceLock<String>,
 }
 
 /// What a running `dev` left for `blokctl` and the person's own tools.
@@ -169,6 +175,8 @@ impl Files {
             key: random_word()?,
             one: Mutex::new(()),
             tickets: Mutex::default(),
+            trouble: Mutex::default(),
+            client_off: OnceLock::new(),
         };
         keep_out_of_git(project_dir)?;
         files.write_key(None)?;
@@ -319,6 +327,15 @@ fn schema_for(file: &str) -> String {
 impl ProjectFiles for Files {
     fn allows(&self, key: &str) -> bool {
         key.as_bytes().ct_eq(self.key.as_bytes()).into()
+    }
+
+    fn client_off(&self) -> Option<String> {
+        self.client_off.get().cloned()
+    }
+
+    fn not_reloaded(&self) -> Vec<NotReloaded> {
+        let trouble = self.trouble.lock().unwrap_or_else(PoisonError::into_inner);
+        trouble.values().cloned().collect()
     }
 
     fn instance(&self) -> String {
