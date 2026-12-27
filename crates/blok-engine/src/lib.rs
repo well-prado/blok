@@ -47,6 +47,7 @@ pub mod streams_move;
 pub mod streams_source;
 pub mod streams_tier;
 pub mod studio_access;
+pub mod studio_asks;
 pub mod telling;
 pub mod templates;
 pub mod testkit;

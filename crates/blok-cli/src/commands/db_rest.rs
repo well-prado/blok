@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use blok_domain::{BlokError, Workflow, parse_duration_ms};
+use blok_engine::studio_asks::StudioAsks;
 use blok_engine::{freeze, rest};
 use blok_store_sql::SqlStore;
 use blok_triggers::cron::CronJob;
@@ -97,6 +98,12 @@ impl Keeper {
                 tokio::time::sleep(QUIET).await;
                 continue;
             };
+            // Studio still finds this app: what it asks ends the rest.
+            let here = super::studio_asks::here_until(self.queues.is_some(), until + WORTH_MS);
+            let said_so = self.sql.app_is_here(&here);
+            if let Some(Err(err)) = rest().looking(freeze().unless_lost(said_so)).await {
+                eprintln!("[blok] Studio was not told of the rest: {}", err.message);
+            }
             if freeze().is_busy() || !rest().begin(seen) {
                 continue;
             }

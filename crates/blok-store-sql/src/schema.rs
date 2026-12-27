@@ -473,6 +473,12 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
         statements: STUDIO_ACCESS,
         postgres: &[],
     },
+    Migration {
+        version: 39,
+        name: "studio_asks",
+        statements: STUDIO_ASKS,
+        postgres: &[],
+    },
 ];
 
 /// Version 38 (BLOK-454): Studio's keys and sessions, by the hash of each secret, and who did what.
@@ -512,6 +518,34 @@ const STUDIO_ACCESS: &[&str] = &[
         status BIGINT
     )",
     "CREATE INDEX blok_studio_acts_at ON blok_studio_acts (at_ms, id)",
+];
+
+/// Version 39 (BLOK-453): what a Studio in a process of its own asks of the app, and which processes
+/// the app has.
+const STUDIO_ASKS: &[&str] = &[
+    "CREATE TABLE blok_studio_asks (
+        id TEXT PRIMARY KEY,
+        at_ms BIGINT NOT NULL,
+        until_ms BIGINT NOT NULL,
+        who TEXT NOT NULL,
+        method TEXT NOT NULL,
+        uri TEXT NOT NULL,
+        idempotency_key TEXT,
+        body TEXT NOT NULL,
+        again BIGINT NOT NULL,
+        for_app TEXT,
+        tries BIGINT NOT NULL,
+        taken_by TEXT,
+        lease_until_ms BIGINT,
+        status BIGINT,
+        content_type TEXT,
+        answer TEXT
+    )",
+    "CREATE TABLE blok_studio_apps (
+        instance TEXT PRIMARY KEY,
+        workers BIGINT NOT NULL,
+        until_ms BIGINT NOT NULL
+    )",
 ];
 
 /// Version 32 (BLOK-423, BLOK-435): who started a run, what it is about and its number among the

@@ -23,7 +23,7 @@ curl -s http://127.0.0.1:3000/__blok/studio > page.html
 blokctl studio --no-open > again.txt
 grep -q 'already runs here' again.txt
 grep -q 'http://127.0.0.1:3000/__blok/studio#key=' again.txt
-kill %1
+kill %1 && wait %1
 ```
 
 | You want | Do this |
@@ -72,7 +72,7 @@ blokctl studio keys ls --db sqlite:.blok/prod.sqlite
 ID=$(grep -o 'key_[0-9a-f]*' ana.txt)
 blokctl studio keys rm "$ID" --db sqlite:.blok/prod.sqlite
 test "$(curl -s -o /dev/null -w '%{http_code}' -b ana.cookie http://127.0.0.1:8080/__blok/api/v1/runs)" = 401
-kill %1
+kill %1 && wait %1
 ```
 
 The key is shown once and kept only as a hash. It lasts 90 days unless you say otherwise with `--expires 30d` or `--expires never`, and a session
@@ -92,3 +92,35 @@ Every action is recorded before it is done, with who did it and how it ended, an
 it was about. Ten wrong keys from one address in 15 minutes, and that address waits for the rest of them.
 
 A token with the scope `blok:studio` still opens Studio as before, for everything but the keys. See [Observability](observability.md).
+
+## Studio in a process of its own
+
+`serve --studio` puts Studio on the address your customers use. `blokctl studio serve` starts it apart, from the same image and on the same
+database, so the app has none of its routes. Turn it on when you need it and off when you do not: the app does not notice.
+
+```bash guide-test
+blokctl serve --port 8080 --workers --db sqlite:.blok/prod.sqlite > serve.log 2>&1 &
+until curl -sf http://127.0.0.1:8080/ready; do sleep 0.2; done
+KEY=$(blokctl studio keys add --name Bia --can see,operate --db sqlite:.blok/prod.sqlite | head -1)
+
+blokctl studio serve --port 4000 --app http://127.0.0.1:8080 --db sqlite:.blok/prod.sqlite > apart.log 2>&1 &
+until curl -sf http://127.0.0.1:4000/ready; do sleep 0.2; done
+
+# The app has no Studio, and what is done in Studio is done by the app.
+test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/__blok/api/v1)" = 404
+curl -sf -X PUT http://127.0.0.1:4000/__blok/api/v1/pauses/workflows/hello@1 -H "authorization: Bearer $KEY" -d '{"reason": "lunch"}'
+curl -s -X POST http://127.0.0.1:8080/hello -H 'content-type: application/json' -d '{"name": "Ada"}' | grep workflow_paused
+curl -sf -X DELETE http://127.0.0.1:4000/__blok/api/v1/pauses/workflows/hello@1 -H "authorization: Bearer $KEY"
+kill %1 %2
+```
+
+- **It reads by itself and acts through the app.** Runs, queues and pauses come from the database, workflows and nodes from the files of the image.
+  An action waits in the database for a `serve --workers` of the app, which does it as the person who asked. Killing Studio halfway neither loses it
+  nor does it twice.
+- **With no `--workers` running, the buttons are off** and Studio says why. Give `--app` (or `BLOK_APP_URL`) the app's address when it sleeps: Studio
+  calls its `/ready` to wake it, then waits.
+- **It listens on `127.0.0.1`.** `--host 0.0.0.0` is refused until a key exists. The port is `--port`, then `PORT`, then 4000.
+- **It writes no file.** Editing is for `blokctl studio` on your computer.
+- Give it the app's `BLOK_JOURNAL_KEY`, when the app has one: without it Studio cannot read the runs nor hand over an action.
+- It shows no log lines or panels of an app that keeps its own (`obs add --backend blok`): those are on the app's disk.
+- While it is open, a Postgres that sleeps when nobody uses it (Neon) stays awake.

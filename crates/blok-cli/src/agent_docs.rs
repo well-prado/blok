@@ -123,6 +123,7 @@ blokctl openapi            # Preview OpenAPI 3.1 spec
 blokctl dev --port 3000    # Local dev: HTTP + OpenAPI + MCP + Studio (/__blok) + SQLite (.blok/dev.sqlite); hot-reloads nodes/, workflows/ (an edited workflow alone, with the ones that call it), schemas/, queries/ + templates/
 blokctl studio              # Opens the project's Studio in the browser, on the running dev or one it starts
 blokctl studio keys add --name Ana --can see,operate --db postgres://..  # A key for the Studio of a server (`serve --studio`), shown once; `see`, `seeValues`, `operate`, `edit`; `keys ls|rm <id>` (a cancelled one stops at once); every action is recorded, GET /__blok/api/v1/audit
+blokctl studio serve --db postgres://.. [--app https://app.example.com] [--port 4000] [--host 0.0.0.0]  # The Studio of a deployed app in a process of its own, from the app's image: the app keeps no Studio route; actions wait in the database for `serve --workers`, once each (docs/guides/studio.md)
 blokctl dev --vm           # Same, with every language's workers in a microVM built like the production image (macOS on Apple Silicon or Linux; fetches libkrun once)
 blokctl dev --workers      # Same, and runs queued jobs, crons and durable retries (as serve --workers)
 blokctl serve --port 8080  # Production/Serverless: JWT with exp (BLOK_JWT_SECRET or BLOK_JWT_JWKS_URL), DATABASE_URL, SIGTERM drain, /ready

@@ -679,7 +679,28 @@ pub enum QueueAction {
 
 #[derive(Debug, Subcommand)]
 pub enum StudioAction {
-    /// The keys that open the Studio of a server (`blokctl serve --studio`), kept in the app's
+    /// Studio of a deployed app in a process of its own, from the app's image: it reads the app's
+    /// database, and what somebody does in it is done by the app's `serve --workers`. It asks for a
+    /// key (`studio keys add`).
+    Serve {
+        /// Where to listen. Any address but this machine's own needs a key to exist.
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        /// Listen port (defaults to `$PORT` env var or `4000`).
+        #[arg(long)]
+        port: Option<u16>,
+        /// The app's PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`).
+        #[arg(long)]
+        db: Option<String>,
+        /// The app's address (defaults to `BLOK_APP_URL` env): an action then wakes an app that
+        /// sleeps when nobody visits it.
+        #[arg(long)]
+        app: Option<String>,
+        /// Optional path to built `apps/studio/dist` static SPA directory.
+        #[arg(long)]
+        studio_dir: Option<PathBuf>,
+    },
+    /// The keys that open the Studio of a server (`blokctl studio serve`), kept in the app's
     /// database.
     Keys {
         #[command(subcommand)]
@@ -2060,6 +2081,28 @@ fn dispatch_block_cmd(dir: &Path, command: Command) -> Result<String, BlokError>
     }
 }
 
+async fn dispatch_studio(dir: &Path, action: StudioAction) -> Result<String, BlokError> {
+    match action {
+        StudioAction::Keys { action } => commands::studio_keys::cmd_studio_keys(dir, action).await,
+        StudioAction::Serve {
+            host,
+            port,
+            db,
+            app,
+            studio_dir,
+        } => {
+            let opts = commands::studio_serve::StudioServe {
+                host,
+                port,
+                db,
+                app,
+                studio_dir,
+            };
+            commands::studio_serve::cmd_studio_serve(dir, opts).await
+        }
+    }
+}
+
 async fn dispatch_server(
     dir: &Path,
     command: Command,
@@ -2089,9 +2132,9 @@ async fn dispatch_server(
             crate::commands::services::dev_project(dir, &opts, probe).await
         }
         Command::Studio {
-            action: Some(StudioAction::Keys { action }),
+            action: Some(action),
             ..
-        } => commands::studio_keys::cmd_studio_keys(dir, action).await,
+        } => dispatch_studio(dir, action).await,
         Command::Studio { port, no_open, .. } => cmd_studio(dir, port, !no_open, probe).await,
         Command::Serve {
             host,

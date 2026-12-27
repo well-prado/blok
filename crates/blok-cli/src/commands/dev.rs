@@ -37,7 +37,7 @@ use crate::commands::engine_loader::{
     warm_polyglot_workers,
 };
 use crate::commands::obs::backend::{AlertLoop, AlertLoopParts, MetricStore};
-use crate::commands::obs::wire::Observability;
+use crate::commands::obs::wire::{Observability, Stores};
 use crate::commands::query_types::visit;
 use crate::commands::realtime_backplane;
 use crate::commands::workflow::{SharedWorkers, build_project_engine, project_connections};
@@ -118,7 +118,7 @@ impl Authenticator for DevBearerAuthenticator {
     }
 }
 
-struct ServerStores {
+pub(super) struct ServerStores {
     journal: Arc<dyn RunJournal>,
     trace: Arc<dyn TraceStore>,
     metadata: Arc<dyn StudioMetadataStore>,
@@ -126,10 +126,10 @@ struct ServerStores {
     leases: Arc<dyn ConcurrencyLeaseStore>,
     /// The project database lent to nodes that declare `effects: ["db"]` (`ctx.sql`, ADR 0020),
     /// with the app migrations applied (ADR 0029).
-    sql: Arc<SqlStore>,
+    pub sql: Arc<SqlStore>,
     /// The project database's URL when it is Postgres (the realtime backplane listens on it).
     /// Where to `LISTEN` when the project database is Postgres.
-    listen_dsn: Option<String>,
+    pub listen_dsn: Option<String>,
     /// The project database's URL; `None` when it is in memory.
     dsn: Option<String>,
     label: String,
@@ -212,21 +212,35 @@ impl From<BuiltServerBundle> for ServeApp {
     }
 }
 
+/// `blokctl studio serve` (BLOK-453).
+#[derive(Clone)]
+pub(super) struct StudioAlone {
+    /// The app's address, if known.
+    pub app_url: Option<String>,
+}
+
 /// How a server exposes itself over HTTP.
-struct Surface {
+pub(super) struct Surface {
     authenticator: Option<Arc<dyn Authenticator>>,
     enable_studio: bool,
     studio_require_auth: bool,
     /// `--memory`: no durable store, so run history is kept only when Studio needs it.
     is_memory: bool,
+    /// Only Studio, in a process that is not the app's.
+    pub alone: Option<StudioAlone>,
     /// The HS256 secret production tokens are verified with. Steps that bind the `jwt`
     /// connection (the `@blok/auth` login) sign with it, unless the project binds its own.
     jwt_secret: Option<String>,
 }
 
 impl Surface {
+    /// Whether a Studio in another process finds this one through the database (BLOK-453).
+    fn takes_asks(&self) -> bool {
+        self.studio_require_auth && !self.is_memory && self.alone.is_none()
+    }
+
     /// The production surface: HS256 JWT auth with `jwt_secret` (none: auth routes refuse).
-    fn production(
+    pub(super) fn production(
         jwt_secret: Option<String>,
         enable_studio: bool,
         is_memory: bool,
@@ -241,6 +255,7 @@ impl Surface {
             enable_studio,
             studio_require_auth: true,
             is_memory,
+            alone: None,
             jwt_secret,
         })
     }
@@ -253,9 +268,9 @@ pub(crate) struct ServerParts {
     pub project_dir: PathBuf,
     studio_dir: Option<PathBuf>,
     probe: Arc<dyn HostBinaryProbe>,
-    stores: ServerStores,
+    pub(super) stores: ServerStores,
     surface: Surface,
-    obs: Observability,
+    pub(super) obs: Observability,
     realtime_hub: Arc<RealtimeHub>,
     /// `ctx.kv` on the project database (ADR 0050), publishing to `realtime_hub`.
     kv: Arc<SqlKv>,
@@ -287,7 +302,7 @@ fn evaluates_alerts(project_dir: &Path, project: &BlokProjectConfig) -> bool {
 }
 
 impl ServerParts {
-    fn new(
+    pub(super) fn new(
         project_dir: &Path,
         project: &BlokProjectConfig,
         studio_dir: Option<&Path>,
@@ -296,7 +311,9 @@ impl ServerParts {
         surface: Surface,
     ) -> Result<Self, BlokError> {
         let obs = Observability::from_project(project, project_dir, !surface.studio_require_auth);
-        obs.start_stores();
+        if surface.alone.is_none() {
+            obs.start_stores();
+        }
         // `--memory` keeps runs in memory: the SQLite beside them holds no journal to watch.
         if !surface.is_memory {
             obs.watch_database(&stores.sql);
@@ -348,6 +365,26 @@ impl ServerParts {
             edge: None,
             evaluates_alerts: evaluates_alerts(project_dir, project),
         })
+    }
+
+    /// What Studio reads metrics, logs and alerts from. The app's own process keeps the first two.
+    fn observability(&self) -> blok_server::studio_api::observability::Backends {
+        let stores = match self.surface.alone {
+            Some(_) => Stores::default(),
+            None => self.obs.stores(),
+        };
+        stores.backends(self.alert_store())
+    }
+
+    /// The app, as a Studio in a process of its own reaches it; `None` in the app's own.
+    fn alone(&self) -> Option<blok_server::studio_api::apart::Apart> {
+        let StudioAlone { app_url } = self.surface.alone.clone()?;
+        let asks = Arc::clone(&self.stores.sql) as _;
+        let hears = self.stores.listen_dsn.is_some();
+        let clock = Arc::new(blok_engine::SystemClock);
+        Some(blok_server::studio_api::apart::Apart::new(
+            asks, clock, app_url, hears,
+        ))
     }
 
     /// Where the alerts BLOK evaluates live, when it does.
@@ -409,13 +446,17 @@ impl ServerParts {
                 .studio_access(Arc::clone(&self.stores.sql) as _)
                 .dashboards_dir(self.project_dir.join("dashboards"))
                 .shelf(Arc::clone(&self.shelf) as _)
-                .observability(self.obs.stores().backends(self.alert_store()));
+                .observability(self.observability());
         }
         if let Some(files) = &self.files {
             builder = builder.files(Arc::clone(files) as _);
         }
         if let Some(tests) = &self.tests {
             builder = builder.tests(Arc::clone(tests) as _);
+        }
+        if self.surface.takes_asks() {
+            let sql = &self.stores.sql;
+            builder = builder.studio_asks(Arc::clone(sql) as _, Arc::clone(sql) as _);
         }
         configure_web_options(builder, &self.project_dir)
     }
@@ -446,6 +487,7 @@ pub async fn build_project_dev_server(
     RuntimeManager::with_builtin_catalog()
         .assert_project_ready(&project.runtimes, probe.as_ref())?;
     let surface = Surface {
+        alone: None,
         authenticator: Some(Arc::new(DevBearerAuthenticator::new())),
         enable_studio: true,
         studio_require_auth: false,
@@ -545,6 +587,7 @@ pub async fn cmd_dev(
         migrate::watch(Arc::clone(&stores.sql), project_dir.to_path_buf());
     }
     let surface = Surface {
+        alone: None,
         authenticator: Some(Arc::new(DevBearerAuthenticator::new())),
         enable_studio: true,
         studio_require_auth: false,
@@ -627,6 +670,12 @@ fn ready_to_serve(
     Ok(project)
 }
 
+const STUDIO_MOVES: &str = "blok: --studio puts Studio in the app's own process and at its address. `blokctl studio serve` runs it apart, and will replace this option.";
+
+fn given_or_env(given: Option<&String>, name: &str) -> Option<String> {
+    given.cloned().or_else(|| std::env::var(name).ok())
+}
+
 /// `blokctl serve` — production serverless server (`PORT`, `DATABASE_URL`, `BLOK_JWT_SECRET`, `--workers`, `SIGTERM` drain).
 pub async fn cmd_serve(
     project_dir: &Path,
@@ -637,14 +686,11 @@ pub async fn cmd_serve(
     // Started first, so the SSR server boots while the rest of the server does.
     let ssr = super::client::start_ssr(project_dir)?;
     let retention_ages = retention::ages(project_dir)?;
-    let db = opts
-        .db
-        .clone()
-        .or_else(|| std::env::var("DATABASE_URL").ok());
-    let jwt_secret = opts
-        .jwt_secret
-        .clone()
-        .or_else(|| std::env::var("BLOK_JWT_SECRET").ok());
+    let db = given_or_env(opts.db.as_ref(), "DATABASE_URL");
+    let jwt_secret = given_or_env(opts.jwt_secret.as_ref(), "BLOK_JWT_SECRET");
+    if opts.enable_studio {
+        eprintln!("{STUDIO_MOVES}");
+    }
     let stores = open_stores(project_dir, db.as_deref(), opts.memory, opts.enable_workers).await?;
     let store_label = serve_store_label(&stores, opts.memory);
     let surface = Surface::production(jwt_secret, opts.enable_studio, opts.memory)?;
@@ -652,6 +698,7 @@ pub async fn cmd_serve(
     let trace = Arc::clone(&parts.stores.trace);
     let bundle = serving_generation(&parts).await?;
     let connections = bundle.generation.connections.clone();
+    let desk = bundle.server.ask_desk().cloned();
     let mut app = ServeApp::from(bundle);
     let readiness = parts.obs.readiness();
     app.router = Observability::mount(app.router, readiness.clone());
@@ -660,6 +707,7 @@ pub async fn cmd_serve(
     let _rest = rest_task(&parts, opts, &app.loaded, crons.clone()).await?;
     app.router = super::frozen::mount(app.router, &parts.stores.sql, &trace, crons);
     let draining = drain_on_signal(readiness);
+    let asks = super::studio_asks::start(desk, opts, &parts.stores.sql, draining.clone());
     let wake = spawn_wake_hints(&parts.stores.sql, opts.memory, draining)?;
     let _listen = connection_tasks(&parts, &project, opts, connections.as_ref());
     let retention = retention_task(&parts, opts, retention_ages);
@@ -681,6 +729,9 @@ pub async fn cmd_serve(
     .await;
     if let Some(task) = retention {
         task.abort();
+    }
+    if let Some(task) = asks {
+        let _ = task.await;
     }
     finish_edge(edge, out.is_ok()).await;
     if let Some(ssr) = ssr {
@@ -825,7 +876,7 @@ async fn flush_traces(trace: &dyn TraceStore) {
 
 /// A name for this process in a lease: container PIDs are commonly 1 across replicas, so a
 /// per-process random salt keeps it unique.
-fn worker_id(prefix: &str) -> String {
+pub(super) fn worker_id(prefix: &str) -> String {
     let mut hasher = RandomState::new().build_hasher();
     hasher.write_u32(std::process::id());
     format!(
@@ -1577,6 +1628,17 @@ async fn open_stores(
     if memory {
         return memory_stores(project_dir).await;
     }
+    let stores = connect_stores(project_dir, db, workers).await?;
+    migrate::apply_at_boot(&stores.sql, project_dir).await?;
+    Ok(stores)
+}
+
+/// The stores of a database, with the tables of BLOK and none of the app's.
+pub(super) async fn connect_stores(
+    project_dir: &Path,
+    db: Option<&str>,
+    workers: bool,
+) -> Result<ServerStores, BlokError> {
     let (dsn, label) = resolve_db_dsn(project_dir, db)?;
     let slots = if workers && dsn.starts_with("postgres") {
         worker_slots(&load_project_units(project_dir)?.workflows)
@@ -1593,7 +1655,6 @@ async fn open_stores(
     let store = SqlStore::connect_for_workers(&dsn, db_pool_max()?, slots).await?;
     store.keep_plain_runs(plain_runs_kept()?);
     let sql = Arc::new(crate::journal_key::sealed(store).await?);
-    migrate::apply_at_boot(&sql, project_dir).await?;
     let listen_at = sql
         .is_postgres()
         .then(|| super::listen_dsn::listen_dsn(&dsn))
@@ -1839,7 +1900,10 @@ pub(crate) async fn serve_generation(
     }
     let builder = with_inertia(builder, &parts.project_dir, &generation.workflows, secret)?;
     let builder = with_limits(builder, project)?;
-    let server = builder.build()?;
+    let server = match parts.alone() {
+        Some(apart) => builder.build_studio(apart)?,
+        None => builder.build()?,
+    };
     Ok(BuiltServerBundle {
         server,
         generation,

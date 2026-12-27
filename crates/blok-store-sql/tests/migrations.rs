@@ -57,6 +57,8 @@ const LEGACY: &[&str] = &[
     "DROP TABLE blok_studio_sessions",
     "DROP TABLE blok_studio_failures",
     "DROP TABLE blok_studio_acts",
+    "DROP TABLE blok_studio_asks",
+    "DROP TABLE blok_studio_apps",
     "DROP TABLE blok_locks",
     "DROP TABLE blok_limits",
     "DROP TABLE blok_once",
@@ -170,7 +172,8 @@ async fn sqlite_records_each_host_migration_once() {
         { "scope": "host", "version": 33, "name": "ai_usage" },
         { "scope": "host", "version": 34, "name": "stream_replays" },
         { "scope": "host", "version": 35, "name": "connection_refusals" },
-        { "scope": "host", "version": 38, "name": "studio_access" }
+        { "scope": "host", "version": 38, "name": "studio_access" },
+        { "scope": "host", "version": 39, "name": "studio_asks" }
     ]);
     assert_eq!(host_migrations(&store).await, expected);
     store.migrate().await.unwrap();
