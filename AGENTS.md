@@ -164,4 +164,7 @@ packed into `blokctl` (`crates/blok-cli/build.rs`; a `blokctl` you compile has i
 once `bun run build` ran there). `blokctl studio` opens it at `/__blok/studio/`,
 on the `blokctl dev` that runs in the folder or on one it starts
 (docs/guides/studio.md). It draws an app's workflows, the map between them, and
-each run block by block.
+each run block by block. On a server (`serve --studio`) it asks for a key of
+`blokctl studio keys add|ls|rm`; what each route of its API asks of a key is one
+line in `crates/blok-server/src/studio_api/access/routes.rs`, and a new route
+without one is refused to everybody.

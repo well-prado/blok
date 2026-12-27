@@ -13,7 +13,8 @@
 //!   (`blok_locks`, `blok_limits`, `blok_once`, `blok_counters`), counted with them;
 //! - counts of runs by duration (`blok_run_durations`) and failures told to the workflows that hear
 //!   of them (`blok_run_failures`) after 8 days;
-//! - what AI models used, by run after 32 days and by day after 400.
+//! - what AI models used, by run after 32 days and by day after 400;
+//! - Studio's sessions past their end, and the record of who did what there after 400 days.
 //!
 //! A run is finished only in a status of [`FINISHED`]; any other status, including one added
 //! later, is kept.
@@ -133,6 +134,15 @@ const EXPIRED_KEYS: &[&str] = &[
     "DELETE FROM blok_ai_usage WHERE (day_ms, workflow_id, node, model, connection) IN (
         SELECT day_ms, workflow_id, node, model, connection FROM blok_ai_usage
         WHERE day_ms <= CAST($1 AS BIGINT) - 34560000000 LIMIT $2)",
+    "DELETE FROM blok_studio_sessions WHERE session_hash IN (
+        SELECT session_hash FROM blok_studio_sessions WHERE expires_at_ms <= $1 LIMIT $2)",
+    "DELETE FROM blok_studio_failures WHERE (caller, window_ms) IN (
+        SELECT caller, window_ms FROM blok_studio_failures
+        WHERE window_ms <= CAST($1 AS BIGINT) - 86400000 LIMIT $2)",
+    // Who did what in Studio: 400 days, as the use of AI by day.
+    "DELETE FROM blok_studio_acts WHERE id IN (
+        SELECT id FROM blok_studio_acts
+        WHERE at_ms <= CAST($1 AS BIGINT) - 34560000000 LIMIT $2)",
 ];
 
 /// Rows of each kind one batch deletes, each kind in its own short transaction.

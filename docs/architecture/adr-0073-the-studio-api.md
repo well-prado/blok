@@ -201,3 +201,19 @@ together has to know the engine's step keys, and shows a waiting run as a failed
   program may hold its port. `GET /api/v1` answers `instance`, a hash of the key; the command compares it before it sends the key.
 - **On npm it is a binary for each platform and a launcher.** No script runs at install and nothing is downloaded from elsewhere, so a locked-down
   network and `--ignore-scripts` both work.
+
+## Addendum: keys, permissions and the record (BLOK-454)
+
+- **A key has permissions, not a role.** `see`, `seeValues`, `operate`, `edit`. Roles would have to be explained and would not fit the person who runs
+  things again and must not read a customer's data, which is the usual one.
+- **One table says what each route asks** (`studio_api/access/routes.rs`), and the guard reads it by the route the router matched. A route with no line
+  is refused to everybody, and a test reads the sources and fails until it has one, so a new route cannot be open by omission.
+- **Who may not see the data gets the same answer without it.** Kept values say `hidden`, error texts go and their codes stay. Routes whose whole
+  answer is data (an export, log lines, the records of a stream) are refused instead.
+- **A key is a secret of 256 random bits, kept as its SHA-256.** A slow hash protects what a person chose; nothing can guess this. Every request asks
+  the database, so a cancelled key stops at once on every replica: one read by an index, on a panel a few people use.
+- **A browser holds a session and not the key.** Its cookie is `HttpOnly` and `SameSite=Strict`, for `/__blok` alone.
+- **An action is recorded before it is done**, with its answer after. One without an answer is one nobody knows the end of, and the record says so.
+  An action that cannot be recorded is not done: otherwise a full disk would hide who did what.
+- **Tokens with the scope `blok:studio` reach what they did, and not the keys.** A token ends in minutes or hours; a key it could make would not.
+- **Signing in with a company's own provider (OIDC) comes later**, and will end in the same session with the same permissions.

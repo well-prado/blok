@@ -7,11 +7,12 @@ use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
+use blok_engine::studio_access::Permission;
 use blok_engine::{LiveCursor, LiveNews, LiveState, Numbered, live};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -22,6 +23,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use super::run;
 use crate::realtime::live::closed;
 use crate::studio_api::StudioState;
+use crate::studio_api::access::{Caller, without_data};
 
 /// A replica that hears of the watch only now may have told nothing of what just happened.
 const SETTLE: Duration = Duration::from_secs(1);
@@ -43,6 +45,7 @@ pub(super) struct Ask {
 pub(super) async fn follow(
     State(state): State<StudioState>,
     Query(ask): Query<Ask>,
+    caller: Option<Extension<Caller>>,
     headers: HeaderMap,
 ) -> Response {
     let refuse = |status, error, message: String| {
@@ -72,6 +75,7 @@ pub(super) async fn follow(
         out,
         cursor: LiveCursor::default(),
         shown: None,
+        hides: caller.is_some_and(|Extension(c)| !c.may(Permission::SeeValues)),
     };
     tokio::spawn(follower.follow(cursor));
     let ping = KeepAlive::new().interval(AGAIN).text("ping");
@@ -101,6 +105,8 @@ struct Follower {
     cursor: LiveCursor,
     /// The run as last sent whole.
     shown: Option<Value>,
+    /// Who follows may not see the data.
+    hides: bool,
 }
 
 /// The stream is over: its run ended, or nobody reads it.
@@ -225,7 +231,13 @@ impl Follower {
         };
         let ended = run["run"]["endedAtMs"].is_number();
         if self.shown.as_ref() != Some(&run) {
-            self.send("run", &run).await?;
+            if self.hides {
+                let mut run = run.clone();
+                without_data(&mut run);
+                self.send("run", &run).await?;
+            } else {
+                self.send("run", &run).await?;
+            }
             self.shown = Some(run);
         }
         if ended {

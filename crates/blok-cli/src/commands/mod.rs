@@ -79,6 +79,7 @@ pub mod stream;
 pub mod stream_workers;
 pub mod studio;
 pub(crate) mod studio_files;
+pub(crate) mod studio_keys;
 pub(crate) mod studio_shelf;
 pub(crate) mod studio_tests;
 pub(crate) mod test_record;

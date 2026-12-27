@@ -353,8 +353,12 @@ pub enum Command {
         open: bool,
     },
     /// Open this project's Studio in the browser: joins the `blokctl dev` that runs in the folder, or
-    /// starts one on a free port, which Ctrl-C stops.
+    /// starts one on a free port, which Ctrl-C stops. `studio keys` makes the keys that open the
+    /// Studio of a server.
+    #[command(args_conflicts_with_subcommands = true)]
     Studio {
+        #[command(subcommand)]
+        action: Option<StudioAction>,
         /// The port to start on (default: the first free one from 3000).
         #[arg(long)]
         port: Option<u16>,
@@ -667,6 +671,57 @@ pub enum QueueAction {
         /// Every dead letter of this queue.
         #[arg(long)]
         all: Option<String>,
+        /// PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`).
+        #[arg(long)]
+        db: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum StudioAction {
+    /// The keys that open the Studio of a server (`blokctl serve --studio`), kept in the app's
+    /// database.
+    Keys {
+        #[command(subcommand)]
+        action: StudioKeyAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum StudioKeyAction {
+    /// Make a key. It is printed once and kept only as a hash.
+    Add {
+        /// Who uses it: what the record of actions says.
+        #[arg(long)]
+        name: String,
+        /// What it may do: `see`, `seeValues` (the data of the runs), `operate`, `edit`. Only a key
+        /// with all four manages keys in Studio.
+        #[arg(
+            long,
+            value_delimiter = ',',
+            default_value = "see,seeValues,operate,edit"
+        )]
+        can: Vec<String>,
+        /// How long it lasts, such as `30d` or `12h`, or `never`.
+        #[arg(long, default_value = blok_engine::studio_access::USUAL_LIFE)]
+        expires: String,
+        /// PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`).
+        #[arg(long)]
+        db: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Every key: what it may do, until when, and when it was last used.
+    Ls {
+        /// PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`).
+        #[arg(long)]
+        db: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Cancel a key. It stops at once, with every browser signed in with it.
+    Rm {
+        id: String,
         /// PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`).
         #[arg(long)]
         db: Option<String>,
@@ -2033,7 +2088,11 @@ async fn dispatch_server(
             };
             crate::commands::services::dev_project(dir, &opts, probe).await
         }
-        Command::Studio { port, no_open } => cmd_studio(dir, port, !no_open, probe).await,
+        Command::Studio {
+            action: Some(StudioAction::Keys { action }),
+            ..
+        } => commands::studio_keys::cmd_studio_keys(dir, action).await,
+        Command::Studio { port, no_open, .. } => cmd_studio(dir, port, !no_open, probe).await,
         Command::Serve {
             host,
             port,

@@ -50,4 +50,45 @@ once, for a minute.
   `apps/studio`, then build `blokctl` again.
 - **"is not installed" from `npx`**: npm was told to leave optional packages out. Run it again without `--omit=optional`.
 
-A server is another matter: `blokctl serve` has no Studio unless you ask for it. See [Observability](observability.md).
+## On a server
+
+`blokctl serve` has no Studio unless you ask for it with `--studio`. There it asks for a key. Make one for each person, in the app's database:
+
+```bash guide-test
+blokctl serve --port 8080 --studio --db sqlite:.blok/prod.sqlite?mode=rwc > serve.log 2>&1 &
+until curl -sf http://127.0.0.1:8080/ready; do sleep 0.2; done
+
+blokctl studio keys add --name Ana --can see,operate --db sqlite:.blok/prod.sqlite > ana.txt
+KEY=$(head -1 ana.txt)
+
+# What the sign-in page does with it: the browser gets a cookie and never keeps the key.
+curl -sf -c ana.cookie -X POST http://127.0.0.1:8080/__blok/api/v1/session -d "{\"key\": \"$KEY\"}"
+curl -sf -b ana.cookie http://127.0.0.1:8080/__blok/api/v1 | grep '"name":"Ana"'
+
+# A script sends the key itself.
+curl -sf http://127.0.0.1:8080/__blok/api/v1/runs -H "authorization: Bearer $KEY"
+
+blokctl studio keys ls --db sqlite:.blok/prod.sqlite
+ID=$(grep -o 'key_[0-9a-f]*' ana.txt)
+blokctl studio keys rm "$ID" --db sqlite:.blok/prod.sqlite
+test "$(curl -s -o /dev/null -w '%{http_code}' -b ana.cookie http://127.0.0.1:8080/__blok/api/v1/runs)" = 401
+kill %1
+```
+
+The key is shown once and kept only as a hash. It lasts 90 days unless you say otherwise with `--expires 30d` or `--expires never`, and a session
+lasts 12 hours. A cancelled key stops at the next request, on every replica, with every browser signed in with it.
+
+| `--can` | What it opens |
+|---|---|
+| `see` | Workflows, runs, queues and connections, without the data that went through them. Every key has it. |
+| `seeValues` | The data too: what each step was given and returned, logs, dead letters. |
+| `operate` | Run again, stop, signal, pause, put a dead letter back. |
+| `edit` | Connections and dashboards. |
+
+Without `--can` a key has all four, and only such a key makes and cancels others in Studio. None outlives the one that made it.
+
+Every action is recorded before it is done, with who did it and how it ended, and an action that cannot be recorded is not done.
+`GET /__blok/api/v1/audit` reads the record, which keeps 400 days. An action with no answer there is one whose server stopped halfway: look at what
+it was about. Ten wrong keys from one address in 15 minutes, and that address waits for the rest of them.
+
+A token with the scope `blok:studio` still opens Studio as before, for everything but the keys. See [Observability](observability.md).

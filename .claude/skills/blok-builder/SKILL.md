@@ -317,6 +317,7 @@ blokctl doctor --workflows # Workflow lint: a workflow copied for one more route
 blokctl openapi            # Confirms OpenAPI 3.1 contract matches expected routes & errors
 blokctl run <id> --input '{}'   # Fast direct execution test of a node or workflow (`--connect handle=name` picks a node's connection)
 blokctl studio              # Opens the project's Studio in the browser, on the running dev or one it starts
+blokctl studio keys add --name Ana --can see,operate --db postgres://..  # A key for the Studio of a server (`serve --studio`), shown once; `see`, `seeValues`, `operate`, `edit`; `keys ls|rm <id>` (a cancelled one stops at once); every action is recorded, GET /__blok/api/v1/audit
 blokctl dev --port 3000    # Live server: HTTP + OpenAPI (/openapi.json) + MCP (/mcp) + Studio (/__blok) + SQLite (.blok/dev.sqlite)
 ```
 
