@@ -307,6 +307,8 @@ mod tests {
             ("POST", "/__blok/api/v1/session"),
             ("DELETE", "/__blok/api/v1/session"),
             ("POST", "/__blok/api/v1/check"),
+            // The caller's own read marks, which change nothing for anybody else.
+            ("POST", "/__blok/api/v1/notices/read"),
         ];
         assert_eq!(quiet, known);
     }
