@@ -19,8 +19,11 @@ use blok_agent::edge::HostTraffic;
 use blok_agent::history::{History, live_dir, live_file};
 use blok_agent::ledger::Ledger;
 use blok_agent::mesh::NoopMesh;
+use blok_agent::reboot::Machine;
 use blok_agent::reconcile::{Reconciler, ReconcilerOptions};
-use blok_cloud_core::types::{HeartbeatReply, HistoryQuery, InstanceTarget, Inventory, LogRequest};
+use blok_cloud_core::types::{
+    HeartbeatReply, HistoryQuery, InstanceTarget, Inventory, LogRequest, RebootSpec,
+};
 use common::{config, fakes, free_port, spec};
 use serde_json::{Value, json};
 
@@ -340,4 +343,75 @@ async fn a_config_for_another_host_is_refused() {
     );
     assert!(agent.accept(config(1, vec![], &[])).is_err());
     assert_eq!(ledger.generation(), 0);
+}
+
+/// The inventory says which boot the host is in. A config that names it reboots the host, from the
+/// ledger too, and one left from before the reboot does nothing.
+#[tokio::test]
+async fn heartbeat_reports_the_boot_and_reboots_when_asked() {
+    let (url, m) = mock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let f = fakes();
+    let control = Arc::new(HttpControl::with_client(&url, TOKEN, client()));
+    let opts = ReconcilerOptions::new("127.0.0.1", dir.path().join("env"));
+    let rec = Reconciler::new(
+        f.0.clone(),
+        f.1.clone(),
+        Arc::new(NoopMesh),
+        control.clone(),
+        opts,
+    );
+    let ledger = Arc::new(Ledger::open(&dir.path().join("ledger")).unwrap());
+    let root = dir.path().join("root");
+    let boot_id = root.join("proc/sys/kernel/random/boot_id");
+    std::fs::create_dir_all(boot_id.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(root.join("run")).unwrap();
+    std::fs::write(&boot_id, "boot-1\n").unwrap();
+    std::fs::write(root.join("run/reboot-required"), "").unwrap();
+    let mark = root.join("rebooted");
+    let touch = vec!["touch".to_owned(), mark.display().to_string()];
+    let agent = Agent::new(
+        "hst_1",
+        dir.path().to_path_buf(),
+        ledger,
+        Arc::new(rec.unwrap()),
+        None,
+        control,
+    )
+    .with_machine(Machine::new(&root, touch));
+
+    agent.heartbeat_once().await.unwrap();
+    assert!(!mark.exists());
+    let mut asked = config(2, vec![], &[]);
+    asked.reboot = Some(RebootSpec {
+        boot_id: "boot-1".into(),
+    });
+    m.replies.lock().unwrap().push_back(HeartbeatReply {
+        config: Some(asked),
+        ..HeartbeatReply::default()
+    });
+    agent.heartbeat_once().await.unwrap();
+    assert!(mark.exists());
+
+    std::fs::remove_file(&mark).unwrap();
+    std::fs::write(&boot_id, "boot-2\n").unwrap();
+    std::fs::remove_file(root.join("run/reboot-required")).unwrap();
+    agent.heartbeat_once().await.unwrap();
+    assert!(!mark.exists(), "the ledger still holds the request");
+    let boots: Vec<_> = m
+        .inventories
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|i| i.boot.clone().map(|b| (b.id, b.reboot_required)))
+        .collect();
+    let boot = |id: &str, required| Some((id.to_owned(), required));
+    assert_eq!(
+        boots,
+        [
+            boot("boot-1", true),
+            boot("boot-1", true),
+            boot("boot-2", false)
+        ]
+    );
 }

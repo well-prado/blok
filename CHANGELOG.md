@@ -19,6 +19,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **Own hosts of BLOK Cloud reboot when an update asks for it (CLOUD-602).** The agent says when a new kernel waits for a reboot, and does it when the
+  control plane asks. `blokctl cloud hosts ls` shows which hosts wait, and `blokctl cloud hosts reboot <id>` (or `--waiting`, for all of them) reboots
+  a team's hosts one at a time, each with its instances moved away first. It needs this version on the host and in the panel.
 - **The app's tables in Studio (BLOK-452).** The new Tables area lists the tables of the app with how many rows each has and the workflows that write
   and read it, then its rows: filters, order, a row open in place with its links to other tables, and on a phone. It only reads. The rows ask for a new
   permission, `seeTables`, that no existing key has: `blokctl studio keys add --name Ana --can see,seeTables`. Columns that hold a password or a token

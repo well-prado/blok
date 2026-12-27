@@ -19,6 +19,7 @@ pub mod jobs;
 pub mod ledger;
 pub mod mesh;
 pub mod peer;
+pub mod reboot;
 pub mod reconcile;
 pub mod render;
 pub mod runtime;

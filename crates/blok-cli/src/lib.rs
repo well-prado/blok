@@ -1172,6 +1172,24 @@ pub enum HostsAction {
         #[arg(long)]
         json: bool,
     },
+    /// Reboot a host whose update waits for it, such as a new kernel: its instances move away first, and
+    /// a team's hosts go one at a time.
+    Reboot {
+        /// The host's id.
+        #[arg(required_unless_present = "waiting")]
+        id: Option<String>,
+        /// Every ready host that waits for a reboot.
+        #[arg(long, conflicts_with_all = ["id", "cancel"])]
+        waiting: bool,
+        /// Reboot even if no other host can take its apps: they stop until it is back.
+        #[arg(long, conflicts_with = "cancel")]
+        allow_downtime: bool,
+        /// Call off a reboot that has not begun.
+        #[arg(long)]
+        cancel: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// Remove the host (revokes its agent).
     #[command(alias = "remove")]
     Rm {
@@ -1897,6 +1915,20 @@ async fn dispatch_hosts(action: HostsAction) -> Result<String, BlokError> {
         }
         HostsAction::Ls { json } => hosts::cmd_hosts_list(json).await,
         HostsAction::Drain { id, json } => hosts::cmd_hosts_drain(&id, json).await,
+        HostsAction::Reboot {
+            id,
+            allow_downtime,
+            cancel,
+            json,
+            ..
+        } => {
+            let ask = if cancel {
+                hosts::Reboot::Cancel
+            } else {
+                hosts::Reboot::Ask { allow_downtime }
+            };
+            hosts::cmd_hosts_reboot(id.as_deref(), ask, json).await
+        }
         HostsAction::Rm { id, json } => hosts::cmd_hosts_remove(&id, json).await,
     }
 }

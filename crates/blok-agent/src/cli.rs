@@ -18,6 +18,7 @@ use crate::jobs::Jobs;
 use crate::ledger::Ledger;
 use crate::mesh::{Mesh, NoopMesh, WgMesh};
 use crate::peer::{PEER_PORT, PeerImages, PeerState, server_config};
+use crate::reboot::Machine;
 use crate::reconcile::{Reconciler, ReconcilerOptions};
 use crate::runtime::{PodmanRuntime, ProcessRuntime, Runtime};
 use crate::sandbox::{
@@ -244,7 +245,7 @@ async fn run(args: RunArgs) -> Result<String> {
         Some(builder),
         control,
     );
-    let agent = agent.with_jobs(jobs);
+    let agent = with_reboots(agent.with_jobs(jobs), args.runtime);
     let agent = Arc::new(if args.sandboxes {
         agent.with_sandboxes(start_sandboxes(&args, &dir, sandbox_control).await?)
     } else {
@@ -262,6 +263,14 @@ async fn run(args: RunArgs) -> Result<String> {
     ));
     wait_for_shutdown().await;
     Ok("agent stopped\n".to_owned())
+}
+
+/// Only for a host of its own: with `process` the agent runs on somebody's machine.
+fn with_reboots(agent: Agent, runtime: RuntimeKind) -> Agent {
+    match runtime {
+        RuntimeKind::Podman => agent.with_machine(Machine::default()),
+        RuntimeKind::Process => agent,
+    }
 }
 
 /// Keeps the apps' log lines. A store that does not open costs the history, never the apps.
