@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { ApiError } from "@/api/client";
 import { useAbout } from "@/api/hooks";
 import { Button, Toast } from "@/ds";
+import { Doors } from "@/find/Doors";
 import { Page, Trouble } from "./Page";
 import { Sidebar } from "./Sidebar";
 import { SignIn } from "./SignIn";
@@ -25,13 +26,15 @@ export function Shell() {
 	}
 	return (
 		<Toasts>
-			<div className="app sh">
-				<Sidebar />
-				<div className="sh-page">
-					<Outlet />
-					<Lost />
+			<Doors>
+				<div className="app sh">
+					<Sidebar />
+					<div className="sh-page">
+						<Outlet />
+						<Lost />
+					</div>
 				</div>
-			</div>
+			</Doors>
 		</Toasts>
 	);
 }

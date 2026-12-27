@@ -1,5 +1,6 @@
 import { type ReactNode, type PointerEvent as ReactPointer, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { duration } from "@/lib/format";
+import { isStill } from "@/lib/looks";
 import { BlockView, type Face, waitFace } from "./BlockView";
 import type { Block, Graph } from "./graph";
 import { type Box, bounds, cut, drawn, layout, pointsOf } from "./layout";
@@ -103,7 +104,6 @@ export function Canvas(p: CanvasProps) {
 	// The boxes and the camera go to their places together, so the wires stay on the blocks.
 	const [boxes, setBoxes] = useState(target.boxes);
 	const live = useRef({ boxes: target.boxes, camera: null as Camera | null, held: null as Camera | null, frame: 0, last: 0 });
-	const still = useMemo(() => matchMedia("(prefers-reduced-motion: reduce)"), []);
 	const { onZoom } = p;
 
 	const aim = useCallback((): Camera => {
@@ -142,7 +142,7 @@ export function Canvas(p: CanvasProps) {
 		const step = (time: number) => {
 			const pass = Math.min(0.05, (time - state.last) / 1000);
 			state.last = time;
-			const share = still.matches || !state.camera ? 1 : 1 - Math.exp(-pass * 10);
+			const share = isStill() || !state.camera ? 1 : 1 - Math.exp(-pass * 10);
 			let moving = false;
 			const go = (from: number, to: number, near: number) => {
 				if (Math.abs(to - from) <= near || share === 1) return to;
@@ -169,7 +169,7 @@ export function Canvas(p: CanvasProps) {
 		};
 		state.last = performance.now() - 16;
 		state.frame = requestAnimationFrame(step);
-	}, [aim, paint, size.w, still, target]);
+	}, [aim, paint, size.w, target]);
 
 	// Another block, another size: the camera goes back to choosing by itself.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: these are what frees the camera

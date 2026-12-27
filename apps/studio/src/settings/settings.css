@@ -1,0 +1,18 @@
+.st-body > * { width: 100%; max-width: 1100px; margin-inline: auto; flex: none; }
+.st-body > .page-mid { flex: 1; }
+.st-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.st-row > .m { max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.st-form { display: flex; flex-direction: column; gap: 14px; }
+.st-files { max-height: 50vh; overflow: auto; margin: 0 -8px; }
+.st-note { color: var(--t2); }
+.st-command { display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 14px; border-radius: 10px; background: var(--well); }
+.st-command > .m { flex: 1; min-width: 0; overflow-wrap: anywhere; user-select: text; }
+.st-sides { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.st-side { min-width: 0; border-radius: 12px; background: var(--well); overflow: hidden; }
+.st-side > .bar { justify-content: space-between; padding: 8px 8px 8px 14px; }
+.st-side .code-box { max-height: 44vh; }
+@media (max-width: 760px) {
+	.st-row > .m { max-width: 38vw; }
+	.st-sides { grid-template-columns: 1fr; }
+	.st-side .code-box { max-height: 24vh; }
+}

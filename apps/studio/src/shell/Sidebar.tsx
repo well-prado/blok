@@ -5,9 +5,14 @@ import { queries, useAbout } from "@/api/hooks";
 import type { WorkflowInfo } from "@/api/types";
 import { Button, Divider, Empty, Icon, Logo, Mark, MenuItem, Mono, type Place, Popover, Search, Skeleton, below, cx } from "@/ds";
 import { useBroken } from "@/connections/api";
+import { useDoor } from "@/find/Doors";
+import { MOD } from "@/find/Shortcuts";
 import { title } from "@/lib/format";
 import { type Folder, split, tree } from "@/lib/names";
-import { type Theme, useStored } from "@/lib/stored";
+import { useTheme } from "@/lib/looks";
+import { useStored } from "@/lib/stored";
+import { Notices } from "@/notices/Notices";
+import { useNotices } from "@/notices/api";
 import { useDead } from "@/queues/api";
 import { type StartShape, lookOf } from "@/lib/triggers";
 import { type News, newsOf } from "./news";
@@ -63,18 +68,16 @@ export function Sidebar() {
 	const about = useAbout().data;
 	const [small, setMin] = useStored<boolean>("sidebar-small", false);
 	const min = useNarrow() || small;
-	const [theme, setTheme] = useStored<Theme>("theme", "dark");
+	const [theme, setTheme] = useTheme();
+	const door = useDoor();
+	const unread = useNotices().data?.unread ?? 0;
+	const [notices, setNotices] = useState<Place | null>(null);
 	const [account, setAccount] = useState<Place | null>(null);
 	const stuck = useQuery(queries.count({ status: "stuck" })).data?.total ?? 0;
 	const dead = useDead();
 	const broken = useBroken();
 	const signOut = useSignOut();
 	const name = about?.app ?? "Studio";
-	const turn = () => {
-		const next = theme === "dark" ? "light" : "dark";
-		document.documentElement.dataset.theme = next;
-		setTheme(next);
-	};
 	return (
 		<aside className={cx("sd gp", min && "min")} aria-label="Barra lateral">
 			<div className="sd-top">
@@ -92,6 +95,19 @@ export function Sidebar() {
 					</>
 				)}
 			</div>
+			<div className="sd-find">
+				<button type="button" className="sn" aria-label="Buscar" title={min ? "Buscar" : undefined} onClick={() => door("find")}>
+					<Icon name="search" />
+					{!min && (
+						<>
+							<span className="nm">Buscar</span>
+							<Mono color="t3" size={12}>
+								{MOD} K
+							</Mono>
+						</>
+					)}
+				</button>
+			</div>
 			<nav aria-label="App" className="sd-nav">
 				{AREAS.map((area) => {
 					const on = [area.to, ...("also" in area ? area.also : [])].some((place) => path === place || path.startsWith(`${place}/`));
@@ -107,9 +123,21 @@ export function Sidebar() {
 			</nav>
 			{min ? <div style={{ flex: 1 }} /> : <Workflows path={path} />}
 			<div className="ft">
-				<SideButton icon="sun" label={theme === "dark" ? "Usar o tema claro" : "Usar o tema escuro"} onClick={turn} />
+				<Link to="/settings" className={cx("sb", path.startsWith("/settings") && "on")} aria-label="Ajustes" title="Ajustes">
+					<Icon name="gear" size={17} />
+				</Link>
+				<span className="ft-news">
+					<SideButton
+						icon="bell"
+						label={unread ? `Avisos, ${unread} sem ler` : "Avisos"}
+						onClick={(event) => setNotices(min ? { left: 72, bottom: 12 } : { left: event.currentTarget.getBoundingClientRect().left - 44, bottom: 64 })}
+					/>
+					{unread > 0 && <Mark color="red" size={7} />}
+				</span>
+				<SideButton icon="sun" label={theme === "dark" ? "Usar o tema claro" : "Usar o tema escuro"} onClick={() => setTheme(theme === "dark" ? "light" : "dark")} />
 				<SideButton icon="user" label="Sua conta" onClick={(event) => setAccount({ left: event.currentTarget.getBoundingClientRect().left, bottom: 64 })} />
 			</div>
+			{notices && <Notices at={notices} onClose={() => setNotices(null)} />}
 			{account && (
 				<Popover label="Sua conta" at={account} width={220} onClose={() => setAccount(null)}>
 					<div style={{ padding: "8px 10px", fontSize: 13, lineHeight: "18px", color: "var(--t3)" }}>

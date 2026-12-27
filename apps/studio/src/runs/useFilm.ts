@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Play } from "@/canvas/play";
+import { isStill } from "@/lib/looks";
 
 /** A long run takes no longer to watch than this. */
 const MOST_SECONDS = 14;
@@ -39,7 +40,7 @@ export function useFilm(play: Play | null, run: string | undefined) {
 	}, [at]);
 
 	const playFrom = useCallback((from: number) => {
-		if (matchMedia("(prefers-reduced-motion: reduce)").matches) return setAt(null);
+		if (isStill()) return setAt(null);
 		setAt(from);
 		setPlaying(true);
 	}, []);

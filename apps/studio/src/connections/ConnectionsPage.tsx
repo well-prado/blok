@@ -13,6 +13,8 @@ import "./connections.css";
 export interface ConnectionsSearch {
 	/** The connection that is open. */
 	open?: string;
+	/** The list of services, open. */
+	new?: boolean;
 }
 
 type Making = { step: "choose" } | { step: "fields"; service: Service | null };
@@ -24,6 +26,7 @@ export function ConnectionsPage({ search }: { search: ConnectionsSearch }) {
 	const [making, setMaking] = useState<Making | null>(null);
 	const all = list.data?.connections ?? [];
 	const can = list.data?.can ?? { write: false, connect: false };
+	const now: Making | null = making ?? (search.new && can.write ? { step: "choose" } : null);
 	const open = all.find((one) => one.name === search.open);
 	const typed = words.trim().toLowerCase();
 	const shown = all.filter((one) => `${one.name} ${one.provider ?? ""} ${one.account ?? ""}`.toLowerCase().includes(typed));
@@ -68,11 +71,11 @@ export function ConnectionsPage({ search }: { search: ConnectionsSearch }) {
 					</>
 				)}
 			</div>
-			{open && !making && <Open connection={open} can={can} onClose={() => show()} />}
-			{making?.step === "choose" && (
-				<Choose connections={all} onOpen={show} onService={(service) => setMaking({ step: "fields", service })} onOther={() => setMaking({ step: "fields", service: null })} onClose={() => setMaking(null)} />
+			{open && !now && <Open connection={open} can={can} onClose={() => show()} />}
+			{now?.step === "choose" && (
+				<Choose connections={all} onOpen={show} onService={(service) => setMaking({ step: "fields", service })} onOther={() => setMaking({ step: "fields", service: null })} onClose={() => show()} />
 			)}
-			{making?.step === "fields" && <New service={making.service} taken={all.map((one) => one.name)} onClose={() => setMaking(null)} onDone={show} />}
+			{now?.step === "fields" && <New service={now.service} taken={all.map((one) => one.name)} onClose={() => show()} onDone={show} />}
 		</Page>
 	);
 }

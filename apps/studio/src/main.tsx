@@ -8,11 +8,11 @@ import { RouterProvider } from "@tanstack/react-router";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { ApiError, takeKey } from "./api/client";
-import { applyTheme } from "./lib/stored";
+import { applyLooks } from "./lib/looks";
 import { router } from "./routes";
 
 takeKey(location, history, sessionStorage);
-applyTheme();
+applyLooks();
 
 const cache = new QueryClient({
 	defaultOptions: {
