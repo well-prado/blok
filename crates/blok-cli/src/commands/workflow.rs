@@ -359,20 +359,11 @@ fn verify_report(project_dir: &Path, loaded: &LoadedProject, report: &mut Report
 fn hidden_tags_report(project_dir: &Path, loaded: &LoadedProject, report: &mut Report) {
     let redact = BlokProjectConfig::load(project_dir).map(|project| project.redact);
     let redactor = blok_engine::Redactor::new(redact.unwrap_or_default());
-    let hides = |name: &str| redactor.hides(name);
-    let mut found = Vec::new();
-    for (id, workflow) in &loaded.workflows {
-        for (name, template) in &workflow.tags {
-            if blok_engine::hidden_tag(name, template, &hides) {
-                found.push(format!(
-                    "{id} never keeps its tag \"{name}\": it shows a name that is redacted, and tags are stored in clear."
-                ));
-            }
-        }
-    }
+    let of =
+        |(id, workflow): &(String, Workflow)| blok_engine::hidden_tags(id, workflow, &redactor);
+    let found: Vec<Problem> = loaded.workflows.iter().flat_map(of).collect();
     let head = format!("\nTags: {} warning(s) (BLOK-423).\n", found.len());
-    let hint = "Tag the run with something that is not a secret.";
-    report.findings(false, &head, warnings("hidden-tag", hint, found));
+    report.findings(false, &head, found);
 }
 
 /// Writes `.blok/runtime-profile.json` and warns about synchronous routes that call out.

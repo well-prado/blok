@@ -11,8 +11,38 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Upgrade
+
+- `blokctl upgrade` also writes in `blok.lock` what the catalog says of each connector's connections, so Studio can ask for their fields and test
+  them. Commit the file.
+- A script that changes a connection through the Studio API of `blokctl dev` now sends the Studio's key (`x-blok-studio-key`). `serve` is as it was.
+
 ### Added
 
+- **Studio's API writes, tests and judges connections (BLOK-447).** `GET /__blok/api/v1/connections` says which fields each one needs, what is left
+  of its budget and, when a service refused its key, since when and which workflows stopped. The state comes from the engine's own calls and is the
+  same on every replica (host migration 35). `POST .../<name>/test` proves a key with the read its connector declares, `PUT` also writes the project's
+  file under `blokctl dev`, where the next step uses it with no restart, and `DELETE` names who uses a connection before taking it away. No answer
+  holds a value.
+- **A workflow can be paused (BLOK-448).** `PUT /__blok/api/v1/pauses/<workflow>` and its trigger starts nothing, on every replica and after a
+  restart, until `DELETE` resumes it: a route answers 503 `workflow_paused`, a cron does not fire, a queue and a stream keep what comes, and open
+  runs end. Each pause says who made it, when and why. See [Pausing a workflow](docs/guides/pausing.md).
+- **A step can be turned off (BLOK-448).** `"off": true` makes every run go past it. `blokctl check` refuses whatever still reads its output, and the
+  run shows it as not run.
+- **`POST /__blok/api/v1/check` warns of a tag no run will keep**, as `blokctl check` does.
+- **A workflow runs while it is still written: `POST /__blok/api/v1/try` (BLOK-444).** It takes a written request, a test case or a real run's; stops at a
+  step; takes a step's output from a person; and starts at a step with what an earlier run returned before it, calling none of those again. Before
+  a step that acts outside the app it says which and waits for a yes. No list or metric counts a try as a run.
+- **Studio runs the project's tests (BLOK-445).** `POST /__blok/api/v1/tests` runs the cases, the properties, the faults of a workflow or the proofs, with the
+  terminal's own results as they come, and stops them when asked. `POST /tests/cases` writes the last request of a route as a case of its test, with
+  no secret in the file. In the terminal, `blokctl test --live` and `blokctl prove --live` print each result as a line of JSON, `blokctl prove` has
+  `--json`, and `--faults` reads its `--input` from stdin with `-`.
+- **Studio's API writes workflows under `blokctl dev` (BLOK-442).** A changed field changes only that field in the file; drafts wait beside it; two
+  windows never undo each other; a moved workflow takes its test, its drawing and its callers along. Writing needs the key each start of `dev`
+  makes, and a server writes nothing.
+- **Studio's API has the queues, streams and schedules of the app (BLOK-439).** `GET /__blok/api/v1/streams` with each group's lag and failure,
+  its records, and `POST .../groups/<group>/move`, which says how many records run again before it moves anything; `/schedules` with the next times
+  of each cron, one that is late and the last run; `/dead-letters` of every queue. `blokctl stream reset` says those numbers too.
 - **Files and keys of n8n's HTTP Request come over too (BLOK-495).** `blokctl import n8n` translates a file downloaded, sent as the body or in a form,
   a key that goes in the address and Custom Auth, with `http/request@1`. A form field given twice is sent twice.
 - **An AI agent as a step of a workflow (BLOK-419, ADR 0079).** `blokctl add block @blok/agent --db openai` (or one of eleven other providers). Its step
@@ -23,6 +53,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **A stream's group moved back runs its records again (BLOK-496).** After `blokctl stream reset --earliest`, a workflow that writes or sends
+  something passed the records by without doing it: each one found its old run, already finished. They are new runs now. Host migration 34.
+- **A scheduled workflow may read the time it was due (BLOK-504).** The host hands it `${request.params.scheduledAtMs}` and
+  `${request.params.timezone}`, and `blokctl check` refused both.
+- **`blokctl stream ls` counts the records in segment files in a group's lag (BLOK-494).** With `BLOK_STREAM_SEGMENTS_DIR`, a group far behind
+  looked nearly up to date. `stream reset` also refuses an offset past the end, which would skip records nobody wrote yet.
 - **A route whose account nobody connected says so (BLOK-499).** It answered 500 "The server could not complete the request.", like a defect of the
   app. `account_not_connected`, `account_needs_reconnect`, `account_refused` and `account_unavailable` now answer 503 with a sentence for the
   caller, or the status the trigger's `errors` gives them. The account's name and the command that connects it stay in the log. A step's

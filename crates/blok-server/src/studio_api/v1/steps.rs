@@ -7,8 +7,8 @@ use std::ops::Bound::{Included, Unbounded};
 use blok_domain::error::CODE_WORKFLOW_SUSPENDED;
 use blok_domain::{Branch, Entry, Step, Workflow};
 use blok_engine::{
-    CODE_WAIT_TIMEOUT, MAX_WORKFLOW_DEPTH, RunEvent, RunEventKind, RunPlan, Signal, StepValues,
-    TraceSpan,
+    CODE_WAIT_TIMEOUT, Given, MAX_WORKFLOW_DEPTH, RunEvent, RunEventKind, RunPlan, Signal,
+    StepValues, TraceSpan,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -49,6 +49,8 @@ pub(super) struct Facts<'a> {
 enum What<'a> {
     Step {
         node: Option<&'a str>,
+        /// The run's workflow had it turned off.
+        off: bool,
     },
     Wait {
         event: Option<&'a str>,
@@ -74,12 +76,15 @@ pub(super) enum StepState {
 #[serde(rename_all = "camelCase")]
 pub(super) struct StepView {
     /// Its place in the run, the same on every replay: `charge`, `pay:charge`, `fan[1]`.
-    path: String,
+    pub(super) path: String,
     /// `step`, `wait` or, inside another step's undo, `undo`.
-    kind: &'static str,
+    pub(super) kind: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    node: Option<String>,
-    state: StepState,
+    pub(super) node: Option<String>,
+    pub(super) state: StepState,
+    /// It did not run because the workflow has it turned off.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    off: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     started_at_ms: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -93,10 +98,14 @@ pub(super) struct StepView {
     /// Its `catch` took the error and the run went on.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     caught: bool,
+    /// Its node was not called: a try took its output from a person (`pinned`), from an earlier
+    /// run (`earlier`), or did not wait (`skipped`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    given: Option<Given>,
     /// `{ kept, value?, why? }`: what it was given.
     input: Value,
     /// The same, of what it returned; of an event wait, `{ payload, at }` of its signal.
-    output: Value,
+    pub(super) output: Value,
     /// When a wait is due; without it, it waits for its event alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     until_ms: Option<u64>,
@@ -239,6 +248,7 @@ impl<'a> Walk<'a, '_> {
                 &path,
                 What::Step {
                     node: Some(&step.node),
+                    off: step.off,
                 },
             );
             let called = self.facts.workflow(&step.node);
@@ -292,7 +302,10 @@ impl<'a> Walk<'a, '_> {
                 let what = if in_undo {
                     What::Undo
                 } else {
-                    What::Step { node: None }
+                    What::Step {
+                        node: None,
+                        off: false,
+                    }
                 };
                 let step = self.facts.step(path, what, record, false);
                 self.steps.push(step);
@@ -310,21 +323,26 @@ impl<'a> Facts<'a> {
         let span = telling(&record.spans);
         let values = values_of(&record.spans, span);
         let (kind, node) = match what {
-            What::Step { node } => ("step", node),
+            What::Step { node, .. } => ("step", node),
             What::Wait { .. } => ("wait", None),
             What::Undo => ("undo", None),
         };
-        let node = node.or_else(|| span.map(|s| s.span.id.as_str()));
+        let node = match what {
+            What::Wait { .. } => None,
+            _ => node.or_else(|| span.map(|s| s.span.id.as_str())),
+        };
         let mut view = StepView {
             path: path.to_owned(),
             kind,
             node: node.map(str::to_owned),
             state: self.state(path, record, span, within),
+            off: matches!(what, What::Step { off: true, .. }),
             started_at_ms: started(record),
             duration_ms: duration(record, span),
             attempts: attempts(record, span),
             error: None,
             caught: record.caught,
+            given: values.and_then(|v| v.given),
             input: of_values(values, |v| v.input.as_ref()),
             output: match record.output {
                 Some(output) => kept(Some(output.clone())),
@@ -394,11 +412,12 @@ impl<'a> Facts<'a> {
     /// signal was taken in its name, and its output is that signal.
     fn wait(&self, event: Option<&str>, record: &Record<'_>, view: &mut StepView) {
         view.attempts = 1;
-        view.output = kept(None);
         view.event = event.map(str::to_owned);
+        // Only a try leaves a wait without a row.
         let Some(row) = record.output else {
             return;
         };
+        view.output = kept(None);
         view.until_ms = row.get("until").and_then(Value::as_u64);
         if let Some((_, signal)) = self.signals.iter().find(|(key, _)| *key == view.path) {
             view.state = StepState::Succeeded;

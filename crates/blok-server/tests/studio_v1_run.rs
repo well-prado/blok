@@ -515,3 +515,25 @@ async fn a_wait_the_run_went_on_after_passed_and_says_its_time_ran_out() {
     let output = &step(&answer, "answer")["output"]["value"];
     assert_eq!(output["timedOut"], true, "{output}");
 }
+
+/// BLOK-448: every run goes past a step that is turned off, and says that is why it did not run.
+#[tokio::test]
+async fn a_step_turned_off_did_not_run() {
+    let mut off = json!({ "name": "off", "node": "t/act@1", "inputs": { "v": "boom" } });
+    off["off"] = json!(true);
+    let steps = json!([say("one", &json!(1)), off, say("two", &json!("${prev.v}"))]);
+    let bench = bench(&[(ROOT, steps)]);
+    bench.run("r-off").await.unwrap();
+    assert_eq!(bench.ran(), [json!(1), json!(1)]);
+
+    let answer = bench.view("r-off").await;
+    assert_eq!(
+        states(&answer),
+        ["one succeeded", "off not_run", "two succeeded"]
+    );
+    assert_eq!(step(&answer, "off")["off"], true);
+    assert_eq!(step(&answer, "one")["off"], Value::Null);
+    let uri = format!("/__blok/api/v1/workflows/{ROOT}");
+    let (_, graph) = bench.call("GET", &uri, json!({})).await;
+    assert_eq!(graph["entries"][1]["off"], true, "{graph}");
+}

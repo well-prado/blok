@@ -50,7 +50,7 @@ impl BudgetLayer {
     async fn refused(&self, name: &str, req: &StepCall) -> Option<i64> {
         let (limit, per) = self.windows.get(&connection_key(name)).copied()?;
         let now = crate::stdlib_db::now(self.clock.now_ms());
-        let key = format!("budget:{}", connection_key(name));
+        let key = counted_as(&connection_key(name));
         match count(
             Counts::Kept(self.sql.as_ref()),
             &key,
@@ -75,6 +75,11 @@ impl BudgetLayer {
             }
         }
     }
+}
+
+/// The key a connection's calls are counted under.
+pub(crate) fn counted_as(connection_key: &str) -> String {
+    format!("budget:{connection_key}")
 }
 
 /// What is wrong with the project's budgets, one message each.

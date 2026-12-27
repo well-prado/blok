@@ -8,8 +8,8 @@ use std::sync::Arc;
 use blok_domain::StreamStart;
 use blok_engine::SqlGateway;
 use blok_engine::streams::{
-    Append, Appended, Retention, StreamReset, append, append_batch, fetch, join_group, list,
-    register, reset, sweep, tail,
+    Append, Appended, Holder, Retention, StreamReset, append, append_batch, claim, commit, fetch,
+    join_group, list, record_failure, register, reset, sweep, tail,
 };
 use blok_store_sql::SqlStore;
 use serde_json::{Value, json};
@@ -284,8 +284,34 @@ async fn resets(db: &dyn SqlGateway, s: &str) {
         .await
         .unwrap();
     assert_eq!(at(db, s, "late").await, 0);
+    a_move_wins_over_the_record_in_flight(db, s).await;
     let nobody = reset(db, (s, "nobody"), StreamReset::Earliest, None, 1).await;
     assert_eq!(nobody.unwrap(), 0);
+}
+
+/// A worker still busy with record 3 when its group goes back renews its hold, but neither its
+/// success nor its failure moves the group.
+async fn a_move_wins_over_the_record_in_flight(db: &dyn SqlGateway, s: &str) {
+    let mut h = Holder {
+        stream: s,
+        group: "g",
+        partition: 0,
+        owner: "busy",
+        replays: 0,
+    };
+    let held = claim(db, &h, 1_000, 1).await.unwrap().unwrap();
+    assert_eq!(held.next_offset, 3);
+    h.replays = held.replays;
+    reset(db, (s, "g"), StreamReset::Earliest, Some(0), 2)
+        .await
+        .unwrap();
+    let renewed = claim(db, &h, 1_000, 3).await.unwrap().unwrap();
+    assert_eq!(renewed.replays, held.replays + 1);
+    assert!(!commit(db, &h, 3, 4).await.unwrap());
+    assert!(!record_failure(db, &h, 1, &json!({}), 4).await.unwrap());
+    assert_eq!(at(db, s, "g").await, 0);
+    h.replays = renewed.replays;
+    assert!(commit(db, &h, 0, 5).await.unwrap());
 }
 
 async fn scenario(store: Arc<SqlStore>, tag: &str) {

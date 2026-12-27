@@ -63,8 +63,14 @@ async fn open(
     let (sql, _) = crate::commands::migrate::open(dir, db).await?;
     let gateway: Arc<dyn SqlGateway> = Arc::new(sql.clone());
     let dev = cmd::on_dev_database(db);
-    let made =
-        crate::commands::workflow::project_connections(dir, project, None, Some(gateway), dev);
+    let made = crate::commands::workflow::project_connections(
+        dir,
+        project,
+        None,
+        Some(gateway),
+        dev,
+        false,
+    );
     match made.await {
         Ok(connections) => Ok(Open { connections, sql }),
         Err(err) => {

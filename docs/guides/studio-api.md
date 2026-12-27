@@ -224,3 +224,154 @@ workflows that call it are checked on the nodes, queries and templates of the ap
 - **`at` counts the entries of the file.** The graph also counts the step an `access` rule puts first, its `fromAccessRule` block.
 - **On a failure, `blokctl check --json` prints the report on stderr**, after `error [workflow_check_failed]: `, and ends with 1.
 - In a project of services the report has one for each of them under `services`.
+
+## Writing a workflow
+
+Only `blokctl dev` writes, and only for who has its key: each start makes a new one in `.blok/studio.secret.json`, sent in the header
+`x-blok-studio-key`. An app under `serve` answers `read_only`, since a workflow reaches it through Git.
+
+| Route | What it does |
+|---|---|
+| `GET /files/<file>` | The `text` and `hash` of `workflows/v1/orders/create/create.json`, and its `draft`. |
+| `PUT /files/<file>` | Saves it. `text` is the whole workflow, `base` the `hash` you opened (none for a new file), `draft` the hash of the draft it came from. |
+| `GET /drafts`, `PUT` and `DELETE /drafts/<file>` | Work that is not saved yet, with the same body. `DELETE` takes `?draft=<its hash>`. |
+| `POST /changes` | `{ "action": "move", "file", "to" }`, `copy` or `delete`. With `"dryRun": true` it only lists the files. |
+| `GET` and `PUT /layout/<file>` | Where the blocks are on the canvas: any JSON object, kept in `studio/layout/`. |
+
+- **Only what you changed is changed in the file.** Order, spaces and fields the Studio does not know stay. `"exact": true` writes `text` as it is.
+- **`409 file_changed`**: somebody changed the file since you opened it. `409 draft_changed`: another window has a newer draft. Nothing was written.
+- **A move edits whoever calls the workflow**, and `blok.json`. `byHand` lists the lines of code that name it, for you to change. Runs that already
+  started keep the workflow they started with, under its old name.
+- **A delete is refused with `in_use`** while others call it, unless you send `"force": true`. The files go to `.blok/studio/trash/`.
+- Only JSON workflows are written. Check a draft with `POST /check` before you save it: `dev` keeps the last app that loaded.
+
+## Trying a workflow out
+
+`POST /try` runs a workflow while somebody still writes it, under `blokctl dev`, with the key of [writing a workflow](#writing-a-workflow). The
+file stays as it is and the app keeps running its own version. The nodes, connections and database are the real ones of that `dev`.
+
+```json
+{ "file": "workflows/v1/shop/order/order.json", "text": "{ .. }", "request": { "body": { "who": "ana" } }, "until": "charge" }
+```
+
+| Field | What it does |
+| --- | --- |
+| `request` | The request written out: `{ body, query, params, headers }`. |
+| `case` | Or the name of a case in the workflow's `<name>.test.json`. Only its request is used, not its connections, setup or expectations. |
+| `run` | Or the id of a run, for its request. With none of the three: the run of `from`, else the last real run. |
+| `auth` | Who calls: `{ "subject", "roles"?, "tenantId"?, "scopes"? }`. Needed when the route needs a sign-in and the request does not say who. |
+| `until` | Stop once this step ended. When its `if` or its branch leaves it out, the try stops there too. |
+| `from` | `{ "run", "step" }`: start at a step, with what that run returned before it. No earlier step is called again. |
+| `pins` | `{ "<path>": <output> }`: outputs that stand for steps. For an event wait, the payload of its signal. |
+| `confirm` | The steps that may act outside the app. |
+
+Steps go by their `path`, as in a run. The answer is that of `GET /runs/<id>`, on the draft (`workflowFrom: "draft"`), with:
+
+- `run.try: true`, and `run.status: "stopped"` when it did not go to the end. `stopped` is `{ "at", "why" }`: `until`, `event` (a wait for an event
+  that has no pin), `secret` (the step reads a secret the real run no longer has: write the request or pin the step) or `effect`.
+- `given` on a step whose node was not called: `pinned`, `earlier` or, on a wait for a time, `skipped`. A try never waits.
+
+**It asks before it acts outside.** When a step on the way sends an e-mail, charges a card, calls a service with anything but `GET`, writes another
+database, or queues work, nothing runs and the answer is 409 `needs_confirmation` with `effects: [{ step, node, effects }]`, undos and `onError`
+included. Ask again with those steps in `confirm`, or pin what they return. The project's own database is written without asking: it is the one of `dev`.
+
+A try is no run of the app: it is not durable nor retried, no metric counts it, no alert hears of it, and it is in no list of runs: read it by its id. If it fails,
+its own steps are undone as in a run, never those of `from`. If it stops, nothing is undone, except inside a `transaction` block, whose writes are
+taken back. Closing the request ends it.
+
+Other refusals: `draft_has_problems` (with `problems`, as `POST /check` gives them), `no_request` (it never ran), `needs_auth`, `invalid_request`,
+`unknown_step`, `case_not_found`, `run_not_found`, and `output_not_kept`, with the `steps` whose output that run does not have: pin them, or start earlier.
+
+## Running the tests
+
+Studio runs the project's tests as the terminal does: `blokctl dev` starts `blokctl test` or `blokctl prove` again in the project's folder, so the
+results are the same, and a test that hangs takes nothing of the app with it. Starting, stopping and writing a case need the key of
+[writing a workflow](#writing-a-workflow). One run at a time: another answers 409 `tests_running` with its `run`.
+
+| Route | What it does |
+| --- | --- |
+| `GET /tests` | `files`: each node and route with its `cases`, `properties`, `proof`, and `last` (`ok`, `failed`, and `stale` when it changed since). `untested`: the nodes with no test. `runs`: the last 20 of this `dev`. |
+| `POST /tests` | Starts a run and answers 202 with its `id`. |
+| `GET /tests/runs/<id>` | Its `state` (`running`, `passed`, `failed`, `error` when it could not run, `cancelled`), how many `passed` and `failed` of the `total`, and its `events`; `?after=12` leaves out the first 12. |
+| `GET /tests/runs/<id>/live` | The same events as server-sent events, as they happen. A client that comes back goes on from its `Last-Event-ID`. |
+| `DELETE /tests/runs/<id>` | Stops it. Its last event is then `end` with the code `cancelled`. |
+| `POST /tests/cases` | Writes a request the app had as a case of the workflow's test. |
+
+`POST /tests` takes a `kind`:
+
+| `kind` | In the terminal | Also takes |
+| --- | --- | --- |
+| `cases` | `blokctl test` | `only`: words of ids or files |
+| `properties` | `blokctl test --properties` | `only`, `seed`, `cases` |
+| `faults` | `blokctl test --faults` | `workflow`, and its request: `request`, `case` or `run`, as `POST /try` takes them (without one, the last real run's, else an empty one); `auth`, a subject |
+| `proofs` | `blokctl prove` | `only` |
+
+The events are the lines `--live` prints in the terminal: `start` (with the `total`), `file`, then one `case`, `fault` or `proof` for each result, and
+`end`, with `ok` and the `report` that `--json` prints, or the `code` and `message` of what kept the tests from running.
+
+**A case from a request.** `{ "workflow": "workflows/shop/order@1", "name": "a vip orders" }` takes the last real run, or the one in `run`, and adds the
+case to `<name>.test.json`, which it makes when there is none. It expects the status that run answered, when the run says it; send `expect`, as a test
+file writes it, to hold it to more. The file goes to Git, so it gets no secret: what the project hides reads `[REDACTED]`, and only the headers and
+cookies the workflow reads by name are written. The answer lists the hidden places in `hidden`; give made-up values in
+`"fill": { "/body/password": "made up" }` when the route needs one. What is not a secret by its name is written as it was sent, names and e-mails
+included. Refusals: `case_exists`, `no_request`, `needs_auth` (say who in `auth`), `case_not_supported`, `no_route`, `test_file_broken`.
+
+## Connections
+
+What the app's nodes sign in to other services with. A value goes in and never comes out: every answer names fields, never what they hold.
+
+| Route | What it does |
+|---|---|
+| `GET /connections`, `GET /connections/<name>` | Each connection, the ones a workflow names and nobody gave included. |
+| `PUT /connections/<name>` | Writes a value: `{ "fields": { "apiKey": "sk_.." }, "keep": ["region"] }`. The whole connection becomes this; `keep` names the fields that stay as they are. |
+| `POST /connections/<name>/test` | Calls the service once, reading only, and answers `ok`, or the `error` of the service. |
+| `DELETE /connections/<name>` | Takes it away. When workflows use it, 409 `in_use` with `usedBy`; `?force=true` does it anyway, and their steps fail with `missing_connection`. |
+| `GET .../versions`, `GET .../reads` | Its versions and who read it, where the store keeps them. |
+| `POST .../connect`, `POST .../disconnect` | Signs an account in or out ([connected accounts](connected-accounts.md)). |
+
+A connection says:
+
+| Field | What it is |
+|---|---|
+| `state` | `ok`, `missing`, `refused`, or a state of an [account](connected-accounts.md#when-an-account-stops-working). |
+| `asks` | The fields to fill in: `name`, `about`, `optional`, `secret` and whether one is `given`. |
+| `usedBy` | The workflows that name it. |
+| `refused` | `null`, or since when (`sinceAtMs`), the last time, the `code`, and in `stopped` each workflow and step it stopped, with the last run. |
+| `budget` | What is spent of its budget (blok.json `budgets`): `limit`, `used`, `perMs`. `null` without one. |
+| `canTest` | Whether its connector says how to test it. |
+
+- **`refused` comes from the app's own calls.** A step whose service answered `unauthorized` marks the connection, for every replica, and the next step
+  that gets through takes the mark away. BLOK never calls a service only to know. A key that nobody used since it broke still reads `ok`: test it.
+- **`forbidden` marks nothing.** It may be about the one thing that was asked for.
+- **`asks` and the test come from the catalog.** `blokctl add connector` and `blokctl upgrade` keep them in `blok.lock`. For a node you wrote, `asks` lists
+  the fields the connection already has.
+- **A test may ask first.** 422 `needs_inputs` lists in `ask` what only you know (a spreadsheet's id): send it in `inputs`. 409 `needs_confirmation`
+  says in `cost` what the service charges: send `"confirm": true`. 409 `no_test` says why there is none.
+- **Where it is written.** With `"connections": { "store": "db" }`, in the app's database, as a new version. Under `blokctl dev` without it, in
+  `.blok/connections.secret.json`, and the next step uses it with no restart. What the environment sets (`BLOK_CONN_*`) is changed there (`conflict`).
+- Under `dev`, what changes something needs the key of [writing a workflow](#writing-a-workflow).
+
+## Pausing a workflow
+
+`GET /__blok/api/v1/pauses`, and `PUT` and `DELETE` of `/pauses/<workflow>`: see [Pausing a workflow](pausing.md). A paused one says so in
+`/workflows`, `/workflows/<id>` and `/map`: `"paused": { "by", "reason", "sinceMs" }`. A block that is turned off has `"off": true`, and so does its
+step in a run.
+
+## Queues, streams and schedules
+
+| Route | What it answers |
+|---|---|
+| `GET /queues`, `GET /queues/<queue>/dead`, `POST /queues/<queue>/retry` | Each queue, its dead letters, and putting them back (`{ "ids": [..] }` or `{ "all": true }`). |
+| `GET /dead-letters` | The newest dead letters of every queue: the `payload`, the `error` and the `runId` its tries made. |
+| `GET /streams` | Each stream with its `groups`: the workflow that reads it, its `lag`, and per partition the offset, the worker and the failing record's error. |
+| `GET /streams/<stream>/records` | The newest records. With `?partition=0&from=120`, the ones from that offset on. |
+| `POST /streams/<stream>/groups/<group>/move` | Puts a group somewhere else: `{ "to": "earliest" }`, `"latest"`, `{ "offset": 12 }` or `{ "time": "2026-03-02T15:00:00Z" }`, with an optional `partition`. |
+| `GET /schedules?next=5` | Each workflow with a cron: its `next` times, its `lastRun`, and `late` when a time passed and no worker started it. |
+
+- **Send a move with `"dryRun": true` first.** It answers how many records run `again` and how many it `skips`, and moves nothing. Without it the
+  answer is the same and the group is moved. A record in flight may still finish.
+- **An offset past the end is refused** (`offset_past_the_end`): the group would skip records nobody wrote yet.
+- With segment files (`BLOK_STREAM_SEGMENTS_DIR`), a number may be a little above the truth, since it counts offsets there.
+- **`started: false`** in a schedule means that no worker of this database looked at it yet. Run `serve --workers` or `dev --workers`.
+- **Moved back, a record runs as a new run**, so what its workflow writes or sends happens again.
+- Values pass the same redactor as a run's.

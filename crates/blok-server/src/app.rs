@@ -180,6 +180,8 @@ pub struct BlokServerBuilder {
     dashboards_dir: Option<PathBuf>,
     workflow_sources: Arc<crate::studio_api::WorkflowSources>,
     shelf: Option<Arc<dyn crate::studio_api::shelf::Shelf>>,
+    files: Option<Arc<dyn crate::studio_api::files::ProjectFiles>>,
+    tests: Option<Arc<dyn crate::studio_api::tests::ProjectTests>>,
     public_dir: Option<PathBuf>,
     cors_origins: Vec<String>,
     env: BTreeMap<String, String>,
@@ -191,6 +193,7 @@ pub struct BlokServerBuilder {
     metadata_store: Option<Arc<dyn StudioMetadataStore>>,
     journal: Option<Arc<dyn RunJournal>>,
     dispatch_store: Option<Arc<dyn DispatchStore>>,
+    streams: Option<crate::studio_api::v1::streams::Streams>,
     http_idempotency: Option<Arc<dyn IdempotencyKeys>>,
     inertia: Option<Arc<blok_http::Inertia>>,
     limits: Option<Arc<blok_http::NamedLimits>>,
@@ -231,6 +234,8 @@ impl BlokServerBuilder {
             dashboards_dir: None,
             workflow_sources: Arc::default(),
             shelf: None,
+            files: None,
+            tests: None,
             public_dir: None,
             cors_origins: Vec::new(),
             env: BTreeMap::new(),
@@ -242,6 +247,7 @@ impl BlokServerBuilder {
             metadata_store: None,
             journal: None,
             dispatch_store: None,
+            streams: None,
             http_idempotency: None,
             inertia: None,
             limits: None,
@@ -308,6 +314,20 @@ impl BlokServerBuilder {
     #[must_use]
     pub fn shelf(mut self, nodes: Arc<dyn crate::studio_api::shelf::Shelf>) -> Self {
         self.shelf = Some(nodes);
+        self
+    }
+
+    /// The project's workflow files, for Studio to edit.
+    #[must_use]
+    pub fn files(mut self, files: Arc<dyn crate::studio_api::files::ProjectFiles>) -> Self {
+        self.files = Some(files);
+        self
+    }
+
+    /// The project's tests, for Studio to run.
+    #[must_use]
+    pub fn tests(mut self, tests: Arc<dyn crate::studio_api::tests::ProjectTests>) -> Self {
+        self.tests = Some(tests);
         self
     }
 
@@ -380,6 +400,13 @@ impl BlokServerBuilder {
     /// The queues Studio's Queues page reads (depth, dead letters) and redrives (CLOUD-6).
     pub fn dispatch_store(mut self, store: Arc<dyn DispatchStore>) -> Self {
         self.dispatch_store = Some(store);
+        self
+    }
+
+    /// The streams Studio reads and whose groups it moves.
+    #[must_use]
+    pub fn streams(mut self, streams: crate::studio_api::v1::streams::Streams) -> Self {
+        self.streams = Some(streams);
         self
     }
 
@@ -819,11 +846,14 @@ impl BlokServerBuilder {
             realtime_hub: self.realtime_hub,
             workflow_sources: self.workflow_sources,
             shelf: self.shelf,
+            files: self.files,
+            tests: self.tests,
             clock: self.clock,
             trace_store: self.trace_store,
             metadata_store: self.metadata_store,
             journal: self.journal,
             dispatch_store: self.dispatch_store,
+            streams: self.streams,
             runtime_manager: self.runtime_manager,
             project_runtimes: Arc::new(self.project_runtimes),
             binary_probe: self.binary_probe,

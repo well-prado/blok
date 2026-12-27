@@ -4,14 +4,24 @@
 
 mod ai;
 mod check;
+mod connection_state;
+mod connection_test;
 pub mod connections;
+mod files;
 mod graph;
 mod links;
 mod live;
 mod nodes;
+mod pauses;
+mod queues;
 mod run;
 mod runs;
+mod schedules;
 mod steps;
+pub mod streams;
+mod test_case;
+mod tests;
+mod tries;
 
 use axum::extract::State;
 use axum::routing::{get, post};
@@ -33,11 +43,18 @@ pub fn router() -> Router<StudioState> {
         .route("/__blok/api/v1/runs/deletions", get(runs::deletions))
         .route("/__blok/api/v1/runs/:id", get(run::get_run))
         .merge(connections::router())
+        .merge(files::router())
+        .merge(pauses::router())
+        .merge(queues::router())
+        .merge(streams::router())
+        .merge(tests::router())
+        .route("/__blok/api/v1/schedules", get(schedules::list))
         .route("/__blok/api/v1/workflows", get(graph::list))
         .route("/__blok/api/v1/workflows/*id", get(graph::get_workflow))
         .route("/__blok/api/v1/nodes", get(nodes::list))
         .route("/__blok/api/v1/nodes/*id", get(nodes::get_node))
         .route("/__blok/api/v1/check", post(check::draft))
+        .route("/__blok/api/v1/try", post(tries::try_out))
         .route("/__blok/api/v1/live", get(live::follow))
         .route("/__blok/api/v1/map", get(graph::map))
         .route("/__blok/api/v1/ai/usage", get(ai::usage))
@@ -54,7 +71,9 @@ async fn about(State(state): State<StudioState>) -> Json<Value> {
             "see": true,
             "operate": state.journal.is_some(),
             "seeValues": true,
-            "edit": false,
+            "edit": state.files.is_some(),
+            "test": state.tests.is_some(),
+            "try": state.files.is_some() && state.trace_store.is_some(),
         },
         "keeps": {
             "history": state.trace_store.is_some(),

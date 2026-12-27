@@ -3,6 +3,7 @@
 pub mod catalog;
 pub mod dashboards;
 pub mod edge;
+pub mod files;
 pub mod metadata;
 pub mod observability;
 pub mod queues;
@@ -11,6 +12,7 @@ pub mod runs;
 pub mod runtimes;
 pub mod shelf;
 pub mod static_ui;
+pub mod tests;
 pub mod trace_view;
 pub mod v1;
 
@@ -82,12 +84,18 @@ pub struct StudioState {
     pub workflow_sources: Arc<WorkflowSources>,
     /// What the project knows of its nodes beside their contracts, and what it could add.
     pub shelf: Option<Arc<dyn shelf::Shelf>>,
+    /// The project's workflow files, where they may be edited (`blokctl dev`).
+    pub files: Option<Arc<dyn files::ProjectFiles>>,
+    /// The project's tests, under `blokctl dev` only (BLOK-445).
+    pub tests: Option<Arc<dyn tests::ProjectTests>>,
     pub clock: Arc<dyn Clock>,
     pub trace_store: Option<Arc<dyn TraceStore>>,
     pub metadata_store: Option<Arc<dyn StudioMetadataStore>>,
     pub journal: Option<Arc<dyn RunJournal>>,
     /// The app's queues (`/__blok/api/queues*`); none answers 501.
     pub dispatch_store: Option<Arc<dyn DispatchStore>>,
+    /// The app's streams (`/__blok/api/v1/streams*`); none answers 501.
+    pub streams: Option<v1::streams::Streams>,
     pub runtime_manager: Arc<RuntimeManager>,
     pub project_runtimes: Arc<ProjectRuntimeConfig>,
     pub binary_probe: Arc<dyn HostBinaryProbe>,

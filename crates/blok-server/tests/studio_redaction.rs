@@ -88,6 +88,7 @@ fn step(name: &str, node: &str, inputs: &[(&str, &str)]) -> Entry {
         until: None,
         retries: None,
         deadline: None,
+        off: false,
         on_error: None,
         catch: None,
         undo: None,

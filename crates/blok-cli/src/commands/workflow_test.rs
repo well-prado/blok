@@ -172,13 +172,16 @@ pub(crate) async fn run_workflow_test(
             let ready = route_of(&bench, &id)
                 .and_then(|route| Ok((app_router(site.dir, &bench, false)?, route)));
             let cases = match ready {
-                Ok((router, route)) => run_cases(&bench, &router, &route, file).await,
-                Err(err) => vec![failed(started, &err)],
+                Ok((router, route)) => {
+                    let told = |case: &CaseReport| site.tell_case(&id, &path, case);
+                    run_cases(&bench, &router, &route, file, &told).await
+                }
+                Err(err) => site.not_started(&id, &path, failed(started, &err)),
             };
             bench.close().await;
             cases
         }
-        Err(err) => vec![failed(started, &err)],
+        Err(err) => site.not_started(&id, &path, failed(started, &err)),
     };
     FileReport {
         path,
@@ -192,19 +195,22 @@ async fn run_cases(
     router: &Router,
     route: &Route,
     file: &WorkflowTestFile,
+    told: &(dyn Fn(&CaseReport) + Sync),
 ) -> Vec<CaseReport> {
     let mut reports = Vec::new();
     for case in &file.cases {
         let started = Instant::now();
         let message = run_case(bench, router, route, case).await.err();
-        reports.push(CaseReport {
+        let report = CaseReport {
             name: case.name.clone(),
             ok: message.is_none(),
             ms: started.elapsed().as_millis(),
             message,
             seed: None,
             counterexample: None,
-        });
+        };
+        told(&report);
+        reports.push(report);
     }
     reports
 }

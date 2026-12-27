@@ -372,6 +372,7 @@ fn finish_app(dir: &Path, resolved: &Resolved) -> Result<String, BlokError> {
             version: bp.version.clone(),
             source: resolved.source.clone(),
             integrity: compute_digest(resolved.text.as_bytes()),
+            about: None,
         },
     );
     lock.save(&lock_path)?;
