@@ -20,12 +20,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 ENV LANG=C.UTF-8
 
 # Install Node.js 26 LTS (enabled in blok.json)
-RUN curl -fsSL https://deb.nodesource.com/setup_26.x | bash - \
+RUN { curl -fsSL --retry 3 -o /tmp/install-node.sh https://deb.nodesource.com/setup_26.x \
+	|| { echo 'Node.js is not in the image: its installer did not download from https://deb.nodesource.com. Build again once this machine reaches it.' >&2; exit 1; }; } \
+	&& bash /tmp/install-node.sh \
 	&& apt-get install -y --no-install-recommends nodejs \
-	&& rm -rf /var/lib/apt/lists/*
+	&& rm -rf /tmp/install-node.sh /var/lib/apt/lists/*
 
 # Install Bun runtime (enabled in blok.json)
-RUN curl -fsSL https://bun.sh/install | BUN_INSTALL=/usr/local bash
+RUN { curl -fsSL --retry 3 -o /tmp/install-bun.sh https://bun.sh/install \
+	|| { echo 'Bun is not in the image: its installer did not download from https://bun.sh. Build again once this machine reaches it.' >&2; exit 1; }; } \
+	&& BUN_INSTALL=/usr/local bash /tmp/install-bun.sh \
+	&& rm /tmp/install-bun.sh
 
 COPY --from=blok-bin /usr/local/bin/blokctl /usr/local/bin/blokctl
 RUN useradd --create-home --uid 10001 blok

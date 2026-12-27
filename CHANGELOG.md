@@ -25,10 +25,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - "Run with" in Studio starts with the fields the route asks for and its blocks read, and asks a GET for its query and path instead of a body (BLOK-644).
 ### Upgrade
 
+- Run `blokctl deploy init` again (or let `blokctl upgrade` merge the Dockerfile), so that a build whose Bun or Node.js did not download stops
+  (BLOK-680).
 - For who writes tests in Rust with the fault kit: `run_with_faults` takes `&Arc<Engine>` (BLOK-652).
 
 ### Fixed
 
+- **An image without Bun or Node.js no longer builds as if all was well (BLOK-680).** When `bun.sh` or `deb.nodesource.com` did not answer, the
+  Dockerfile of `deploy init` went on, and the app failed only at start with `missing_host_runtime` (or ran on Debian's older Node.js). The build
+  now tries the download again, then stops and names the site. The same goes for `blokctl dev --vm`.
 - **A run that fails in the background says so in the terminal (BLOK-647).** One started by `run/start@1`, or that went on after a wait, a retry or a
   crash, wrote nothing in the log of `dev` and `serve`. It now leaves one error line with the workflow, the code, the step, its node, the message
   and the run's id.
