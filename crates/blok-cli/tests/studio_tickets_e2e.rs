@@ -387,6 +387,10 @@ async fn studio_with(panel: &str, secret: &str, dir: &Path, memory: &str) -> Pro
         .args(["studio", "serve", "--tickets", panel])
         .env_remove("DATABASE_URL")
         .env("BLOK_STUDIO_TICKETS_SECRET", secret)
+        // The copies of the repositories.
+        .env("TMPDIR", dir)
+        // To open one takes 464 MB, and three quarters of it are used: one after the other.
+        .env("BLOK_STUDIO_DISK_MB", "640")
         .env("BLOK_STUDIO_MEMORY_MB", memory);
     start(&mut command, &dir.join("log")).await
 }
@@ -1435,6 +1439,64 @@ async fn code_is_not_read(cloud: &Cloud, check: &str, cookie: &str) {
         assert_eq!(status, 200, "{said}");
         assert!(why.contains("is not a JSON workflow"), "{why}");
     }
+}
+
+/// BLOK-640: the copy used longest ago makes room on the disk, and comes back when it is asked for.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_copies_of_the_repositories_share_the_disk() {
+    let cloud = Cloud::on(None).await;
+    let copies = || {
+        let all = std::fs::read_dir(&cloud.dir).unwrap().flatten();
+        all.filter(|one| {
+            one.file_name()
+                .to_string_lossy()
+                .starts_with("blok-studio-")
+        })
+        .count()
+    };
+    let mut open = Vec::new();
+    for app in &cloud.apps {
+        let file = format!("workflows/v1/pay-{0}/pay-{0}.json", app.id);
+        let read = |file: &str| std::fs::read_to_string(app.dir.join(file)).unwrap();
+        let (project, pay) = (read("blok.json"), read(&file));
+        let github = GitHub::with(&[("blok.json", &project), (&file, &pay)]).await;
+        let ticket = cloud.ticket(app, &["see", "seeValues", "edit"], |gives| {
+            gives["git"] = json!({ "repository": "ana/shop", "branch": "main",
+                "api": github.base, "token": TOKEN });
+        });
+        let (status, said, cookie) = cloud.enter(app.id, &ticket).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{said}");
+        let path = format!("/{}/__blok/api/v1/files/{file}", app.id);
+        open.push((path, cookie, github, pay));
+    }
+    let [
+        (shop_file, ana, shop_git, pay),
+        (bank_file, bia, bank_git, _),
+    ] = &open[..]
+    else {
+        panic!("two projects")
+    };
+    let fetched = |github: &GitHub| github.asked("GET zipball/");
+    assert_eq!(cloud.get(shop_file, ana).await.0, 200);
+    let (_, read) = cloud.get(shop_file, ana).await;
+    assert_eq!((copies(), fetched(shop_git)), (1, 1));
+
+    // Each one opens on the room of the other, and nobody's session ends.
+    let body = json!({ "text": pay.replace("Takes", "Gets"), "base": read["hash"] });
+    let (status, saved) = cloud.ask(Method::PUT, shop_file, ana, &body).await;
+    assert_eq!(status, 200, "{saved}");
+    assert_eq!(cloud.get(bank_file, bia).await.0, 200);
+    assert_eq!((copies(), fetched(bank_git)), (1, 1));
+    let (status, again) = cloud.get(shop_file, ana).await;
+    assert_eq!(status, 200, "{again}");
+    assert!(again.to_string().contains("Gets a payment"), "{again}");
+    assert_eq!((copies(), fetched(shop_git)), (1, 2));
+
+    // Two at once: one waits for the other.
+    let both = tokio::join!(cloud.get(shop_file, ana), cloud.get(bank_file, bia));
+    assert_eq!((both.0.0, both.1.0), (200, 200), "{both:?}");
+    drop(open);
+    cloud.done().await;
 }
 
 /// BLOK-612: what the repository of a project holds costs the others little, however much it is and

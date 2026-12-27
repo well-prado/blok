@@ -41,6 +41,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **Go keeps a whole number past 2^53 (BLOK-659)** as an `int64`, and `blok.Int` reads either kind; Swift keeps it in an open field (BLOK-670).
 - **Smaller ones:** Kotlin's `count("orders", 1)` compiles (BLOK-660), a compiler's error in Java, Kotlin or C# names the right line (BLOK-669),
   `blokctl runtime list` shows Elixir's version, not Erlang's (BLOK-662), and `blokctl test` shows a long error once (BLOK-663).
+- The copies of the repositories in a Studio of many projects (`studio serve --tickets`) no longer fill the disk: the one used longest ago goes,
+  and comes back when somebody works in its project. `BLOK_STUDIO_DISK_MB` says how much disk there is, 2048 when unset (BLOK-640).
+- A Studio that was killed no longer leaves its copies of repositories behind: the next one to start removes them (BLOK-640).
 
 ## [3.0.0-beta.44] — 2026-12-27
 

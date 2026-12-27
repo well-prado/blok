@@ -72,6 +72,8 @@ hyper-util.workspace = true
 flate2.workspace = true
 
 [dev-dependencies]
+# A clock the tests move.
+tokio = { workspace = true, features = ["test-util"] }
 # What a control plane sends a host (CLOUD-263): the sleep tests write one.
 blok-cloud-core.workspace = true
 # The S3 tests (CLOUD-18): ETags, checksum trailers, folders of replicas.
