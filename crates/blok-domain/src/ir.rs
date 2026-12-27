@@ -202,6 +202,10 @@ pub struct HttpTrigger {
     /// both are read as `{}`, which a schema with no `required` field takes (BLOK-360).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub require_body: bool,
+    /// Takes a write from a page of any site, with whatever cookies came along, and hides from the
+    /// run all a browser sends by itself (BLOK-477): a SAML provider's answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_any_site: bool,
     /// Runs the workflow again each time a channel speaks, and streams what it finds or answers
     /// once there is something (ADR 0064).
     #[serde(default, skip_serializing_if = "Option::is_none")]

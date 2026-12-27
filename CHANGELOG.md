@@ -11,8 +11,30 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Upgrade
+
+- `blokctl check` now fails on a workflow's `<name>.test.json` that `blokctl test` cannot run: one that does not read, names a workflow that does not
+  exist, or has cases for a workflow with no `http` trigger. The message says what to write.
+
+### Added
+
+- **A route for what another site posts, such as a SAML answer (BLOK-477).** `"fromAnySite": true` on an `http` trigger takes the write whatever cookies
+  the browser sent along, which was refused with 403 `cross_origin_request`, and hides them from the run: `request.cookies` is empty, so nothing can sign
+  in by them. `blokctl check` refuses it next to `auth`. See "An answer another site posts" in `docs/guides/auth.md`.
+- **Accounts of services that refuse `localhost`, such as Spotify (BLOK-474).** `"callbackHost": "127.0.0.1"`, in the account or in its connector, sends
+  the person back to `http://127.0.0.1:<port>` on your machine.
+
 ### Fixed
 
+- **A statement through a connection pooler no longer fails after waiting 50 ms for a lock (BLOK-503).** BLOK asked Postgres what each statement returns on a
+  connection with a lock wait of 50 ms, set for the session. Behind a pooler in transaction mode (Neon's `-pooler` address, PgBouncer) that setting stayed on the server's
+  connection, and any statement of the app that got it next failed with "canceling statement due to lock timeout". The wait is now set for one transaction
+  only. A lock timeout is also a passing error, tried again in a durable run, and the counts of runs wait for their turn.
+- **`blokctl test --faults` runs the workflows a workflow starts (BLOK-488).** One with `run/start@1` and `wait` stayed `waiting`, and every plan came out
+  broken. The runs it starts are now driven, faulted and checked with it.
+- **A workflow test with the wrong `"workflow"` says the right one (BLOK-505)**, in `blokctl test` and in `blokctl check`, which said nothing of it.
+- **`blokctl dev` stops at once in a container of Kubernetes or Azure (BLOK-492).** It waited 5 s for a load balancer it does not have.
+- **`blokctl cloud run --help` names `blokctl connection` too (BLOK-498)**, which the panel already ran.
 - **A route whose account nobody connected says so (BLOK-499).** It answered 500 "The server could not complete the request.", like a defect of the
   app. `account_not_connected`, `account_needs_reconnect`, `account_refused` and `account_unavailable` now answer 503 with a sentence for the
   caller, or the status the trigger's `errors` gives them. The account's name and the command that connects it stay in the log. A step's

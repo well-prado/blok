@@ -378,6 +378,13 @@
                     "description": "Where the person signs in, for authorization_code. {field} or {field:default} reads the client connection (https://login.microsoftonline.com/{tenant:common}/oauth2/v2.0/authorize).",
                     "type": "string"
                   },
+                  "callbackHost": {
+                    "description": "This machine's name in the address a person comes back to while you develop: localhost (default), or 127.0.0.1 for a provider that refuses localhost, such as Spotify. A published app's address stays as it is.",
+                    "enum": [
+                      "localhost",
+                      "127.0.0.1"
+                    ]
+                  },
                   "choose": {
                     "additionalProperties": false,
                     "description": "What the person picks once signed in (a Facebook Page, one of several organizations), on a page BLOK shows when there is more than one. At least one of fields reads it, as chosen.<path>.",
@@ -3619,6 +3626,10 @@
                     "contentTypes"
                   ],
                   "type": "object"
+                },
+                "fromAnySite": {
+                  "description": "Takes a write that a page of any other site sent, as a SAML provider sends its answer or a payment page its return: such a write is refused with 403 cross_origin_request when a cookie comes along. The run sees none of what a browser sends by itself: request.cookies is empty, and so are the Cookie header and an Authorization that is not Bearer. Anybody can send it anything, so the workflow must check what came (a signature, a state it gave out once). It goes with no auth.",
+                  "type": "boolean"
                 },
                 "idempotency": {
                   "additionalProperties": false,

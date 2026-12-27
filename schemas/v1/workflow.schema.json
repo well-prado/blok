@@ -910,6 +910,10 @@
               ],
               "type": "object"
             },
+            "fromAnySite": {
+              "description": "Takes a write that a page of any other site sent, as a SAML provider sends its answer or a payment page its return: such a write is refused with 403 cross_origin_request when a cookie comes along. The run sees none of what a browser sends by itself: request.cookies is empty, and so are the Cookie header and an Authorization that is not Bearer. Anybody can send it anything, so the workflow must check what came (a signature, a state it gave out once). It goes with no auth.",
+              "type": "boolean"
+            },
             "idempotency": {
               "additionalProperties": false,
               "description": "Replays the first answer to a retry with the same Idempotency-Key header (ADR 0028). A route that moves money sets required.",

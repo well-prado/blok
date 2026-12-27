@@ -194,7 +194,7 @@ async fn connect(
     };
     eprintln!(
         "Register this address at the provider, if it is not there yet:\n  {}{}",
-        origin.trim_end_matches('/'),
+        accounts.callback_origin(name, &origin)?,
         oauth_callback::CALLBACK_PATH
     );
     eprintln!("Sign in here to connect \"{name}\":\n  {url}");

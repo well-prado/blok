@@ -169,6 +169,7 @@ async fn axum_http_and_mcp_routers_serve_workflows_and_enforce_auth() {
                 stream: None,
                 max_body_bytes: None,
                 require_body: false,
+                from_any_site: false,
                 error_body: None,
                 refused: None,
                 cors: None,

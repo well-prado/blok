@@ -1218,7 +1218,7 @@ async fn run_http_server(
             ErrorCategory::Configuration,
         )
     })?;
-    let linger = super::linger::from_env()?;
+    let linger = super::linger::from_env(mode == "dev")?;
     let loaded = app.loaded.clone();
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let first = loaded.borrow().clone();

@@ -29,3 +29,16 @@ replaces it whole.
 - A path that no route serves answers 404 without the headers.
 - The Node.js and Python embeddings add the headers to each answer, and the server around them answers `OPTIONS`.
 - `BLOK_CORS_ORIGINS` stays, for a front end in development; it wins for the sites it names.
+
+## Addendum: a route for any site (BLOK-477)
+
+A SAML provider answers a sign-in with a form that its own page posts to the app. That is a write from another site, and the app's cookies may come along, so
+the guard above refuses it. CORS does not help: it is a form, not a `fetch`, and `cors` never lifts the guard for a cookie.
+
+An `http` trigger's `"fromAnySite": true` takes such a write. What made it dangerous is what goes: before anything of the route reads the request, BLOK takes out of it
+the `Cookie` header and an `Authorization` that is not `Bearer`, all a browser adds by itself to a request another page makes. The run reads `request.cookies` empty, and nothing
+signs in by them. `blokctl check` refuses the option with `auth`, with `idempotency.cookie` and on a route with only GETs.
+
+The route cannot tell whether the person began that sign-in in this browser, since the cookie that would say so is hidden too. A session opened right there could be a
+stranger's own, handed to somebody else (login CSRF). So the route checks the answer, keeps it under a code used once, and redirects to a `GET` of the app, where the cookie
+set at the start arrives again (`SameSite=Lax` lets it) and the session opens only if the two belong together.

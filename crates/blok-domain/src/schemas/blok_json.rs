@@ -252,6 +252,7 @@ fn account() -> Value {
             "scopeSeparator": string("Between scopes: a space when unset, a comma for Slack and Shopify."),
             "pkce": boolean("Whether the sign-in uses PKCE S256 (default true)."),
             "clientAuth": { "enum": ["body", "basic"], "description": "Where the client's id and secret go in a token request: the form (default) or Authorization: Basic." },
+            "callbackHost": { "enum": ["localhost", "127.0.0.1"], "description": "This machine's name in the address a person comes back to while you develop: localhost (default), or 127.0.0.1 for a provider that refuses localhost, such as Spotify. A published app's address stays as it is." },
             "authorizeParams": texts("More parameters of the sign-in address, such as access_type: offline."),
             "tokenParams": texts("More parameters of every token request, such as audience."),
             "expiresIn": { "type": "integer", "minimum": 1, "description": "Seconds a token lasts, when the provider's answer does not say." },

@@ -33,6 +33,15 @@ pub enum ClientAuth {
     Basic,
 }
 
+/// The names of this machine a provider may take in the address a person comes back to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CallbackHost {
+    #[serde(rename = "localhost")]
+    Localhost,
+    #[serde(rename = "127.0.0.1")]
+    Ip,
+}
+
 /// A request that gives a token for a token, where a service has no refresh token (Meta).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -80,6 +89,10 @@ pub struct AccountConfig {
     pub pkce: Option<bool>,
     #[serde(default, skip_serializing_if = "is_body")]
     pub client_auth: ClientAuth,
+    /// This machine's name in the address the person comes back to, `localhost` when unset:
+    /// Spotify refuses that one and takes `127.0.0.1` (BLOK-474).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub callback_host: Option<CallbackHost>,
     /// More parameters of the sign-in address (`access_type`, `prompt`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub authorize_params: BTreeMap<String, String>,
@@ -128,6 +141,18 @@ impl AccountConfig {
     pub fn scope(&self) -> String {
         self.scopes
             .join(self.scope_separator.as_deref().unwrap_or(" "))
+    }
+
+    /// `origin`, with this machine named as the provider takes it; any other address as it is.
+    pub fn callback_origin(&self, origin: &str) -> String {
+        let origin = origin.trim_end_matches('/');
+        let port = match (self.callback_host, origin.strip_prefix("http://localhost")) {
+            (Some(CallbackHost::Ip), Some(port)) if port.is_empty() || port.starts_with(':') => {
+                port
+            }
+            _ => return origin.to_owned(),
+        };
+        format!("http://127.0.0.1{port}")
     }
 
     /// The connection's fields and where each comes from.
@@ -266,6 +291,24 @@ mod tests {
         assert_eq!(account.problems("gmail"), Vec::<String>::new());
         assert_eq!(account.scope(), "a b");
         assert_eq!(account.field_paths()["accessToken"], "access_token");
+    }
+
+    #[test]
+    fn a_person_comes_back_to_this_machine_by_the_name_the_provider_takes() {
+        let mut account = google();
+        assert_eq!(
+            account.callback_origin("http://localhost:3000/"),
+            "http://localhost:3000"
+        );
+        account.callback_host = serde_json::from_str("\"127.0.0.1\"").unwrap();
+        for (origin, back) in [
+            ("http://localhost:3000", "http://127.0.0.1:3000"),
+            ("http://localhost", "http://127.0.0.1"),
+            ("https://app.example.com", "https://app.example.com"),
+            ("http://localhost.example", "http://localhost.example"),
+        ] {
+            assert_eq!(account.callback_origin(origin), back);
+        }
     }
 
     #[test]

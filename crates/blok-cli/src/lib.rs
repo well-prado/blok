@@ -869,7 +869,7 @@ pub enum CloudAction {
     Whoami,
     /// Run one command against the published app, with its image, secrets and variables
     /// (`blokctl cloud run forge -- blokctl migrate status`); allowed: blokctl migrate, run,
-    /// check, doctor and openapi. Needs `blokctl cloud login` (or `BLOK_CLOUD_TOKEN`).
+    /// connection, check, doctor and openapi. Needs `blokctl cloud login` (or `BLOK_CLOUD_TOKEN`).
     Run {
         /// The project's name in the panel (defaults to the slug of `blok.json` `name`).
         name: Option<String>,

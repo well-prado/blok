@@ -115,7 +115,7 @@ Options every command takes:
   - [`blokctl cloud login`](#blokctl-cloud-login): Sign the CLI in to a BLOK Cloud panel (opens the browser to approve a code, like `vercel login`); deploys then go through your account
   - [`blokctl cloud logout`](#blokctl-cloud-logout): Sign the CLI out of BLOK Cloud (ends the session in the panel too)
   - [`blokctl cloud whoami`](#blokctl-cloud-whoami): Print who the CLI is signed in as, and to which panel
-  - [`blokctl cloud run`](#blokctl-cloud-run): Run one command against the published app, with its image, secrets and variables (`blokctl cloud run forge -- blokctl migrate status`); allowed: blokctl migrate, run, check, doctor and openapi. Needs `blokctl cloud login` (or `BLOK_CLOUD_TOKEN`)
+  - [`blokctl cloud run`](#blokctl-cloud-run): Run one command against the published app, with its image, secrets and variables (`blokctl cloud run forge -- blokctl migrate status`); allowed: blokctl migrate, run, connection, check, doctor and openapi. Needs `blokctl cloud login` (or `BLOK_CLOUD_TOKEN`)
   - [`blokctl cloud domains`](#blokctl-cloud-domains): The project's own domains, like `vercel domains`: `add` prints the DNS records to create (CNAME, or A for an apex such as example.com, and a TXT), the panel checks them every few minutes and issues the HTTPS certificate by itself. An apex needs Always-on; a subdomain works on Hibernate too where the panel's edge serves customer domains. Needs `blokctl cloud login`
     - [`blokctl cloud domains ls`](#blokctl-cloud-domains-ls): List the project's domains, with the records of those not live yet (the default)
     - [`blokctl cloud domains add`](#blokctl-cloud-domains-add): Add a domain (`app.example.com`, or an apex such as `example.com`) and print its DNS records
@@ -1499,7 +1499,7 @@ blokctl cloud whoami [OPTIONS]
 
 ## blokctl cloud run
 
-Run one command against the published app, with its image, secrets and variables (`blokctl cloud run forge -- blokctl migrate status`); allowed: blokctl migrate, run, check, doctor and openapi. Needs `blokctl cloud login` (or `BLOK_CLOUD_TOKEN`)
+Run one command against the published app, with its image, secrets and variables (`blokctl cloud run forge -- blokctl migrate status`); allowed: blokctl migrate, run, connection, check, doctor and openapi. Needs `blokctl cloud login` (or `BLOK_CLOUD_TOKEN`)
 
 ```text
 blokctl cloud run [OPTIONS] [NAME] -- <ARGV>...

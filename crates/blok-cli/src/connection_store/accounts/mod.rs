@@ -217,6 +217,11 @@ impl Accounts {
         })
     }
 
+    /// Where the provider of `name` sends a person back to, for the app at `origin`.
+    pub(crate) fn callback_origin(&self, name: &str, origin: &str) -> Result<String, BlokError> {
+        Ok(self.config(name)?.callback_origin(origin))
+    }
+
     async fn client(&self, name: &str, config: &AccountConfig) -> Result<Fields, BlokError> {
         let reader = SecretReader {
             node: format!("account:{name}"),
@@ -538,7 +543,7 @@ impl Accounts {
         let client = self.client(name, config).await?;
         let login = Login {
             verifier: random()?,
-            redirect_uri: format!("{}{CALLBACK_PATH}", origin.trim_end_matches('/')),
+            redirect_uri: format!("{}{CALLBACK_PATH}", config.callback_origin(origin)),
             return_to: return_to.filter(|path| own_path(path)).map(str::to_owned),
             pending: None,
         };
