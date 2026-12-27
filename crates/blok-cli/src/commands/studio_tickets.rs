@@ -8,13 +8,13 @@ use std::sync::Arc;
 
 use blok_domain::{BlokError, ErrorCategory, parse_rfc3339_ms};
 use blok_engine::releases::{Releases, TOO_LARGE};
-use blok_engine::{Clock, EngineBuilder, SqlGateway, SystemClock};
+use blok_engine::{Clock, EngineBuilder, SqlGateway, StudioMetadataStore, SystemClock};
 use blok_logs::parse_ndjson_line;
 use blok_server::BlokServerBuilder;
 use blok_server::studio_api::apart::Apart;
 use blok_server::studio_api::fleet::Fleet;
 use blok_server::studio_api::gate::{
-    Gate, Grant, OpensProjects, Panel, PanelLine, ProjectStudio, Room,
+    Gate, GitToken, Grant, GrantedGit, OpensProjects, Panel, PanelLine, ProjectStudio, Room,
 };
 use blok_server::studio_api::observability::Backends;
 use blok_server::studio_api::run_numbers::RunNumbers;
@@ -27,6 +27,7 @@ use super::obs::backend::line_row;
 use super::studio_published::Published;
 use crate::connection_store::looked::LookedAt;
 use crate::project::ConnectionStoreKind;
+use crate::studio_git::{Git, GitFiles, GitShelf};
 
 /// What this service and the panel both know.
 const SECRET: &str = "BLOK_STUDIO_TICKETS_SECRET";
@@ -171,6 +172,26 @@ fn connections(
     Some(LookedAt::new(config, given, &published.lock, sql))
 }
 
+/// Lets who may edit write the project's repository, when it has one, with the newest token in what
+/// comes back.
+fn edits(
+    server: BlokServerBuilder,
+    git: Option<&GrantedGit>,
+    kept: Arc<dyn StudioMetadataStore>,
+) -> Result<(BlokServerBuilder, Option<Arc<GitToken>>), BlokError> {
+    let Some(git) = git else {
+        return Ok((server, None));
+    };
+    let token = Arc::new(GitToken::default());
+    token.set(&git.token);
+    let git = Arc::new(Git::granted(git, Arc::clone(&token), kept)?);
+    let server = server
+        .files(Arc::new(GitFiles::new(Arc::clone(&git))))
+        .shelf(Arc::new(GitShelf(Arc::clone(&git))))
+        .publisher(git);
+    Ok((server, Some(token)))
+}
+
 #[async_trait::async_trait]
 impl OpensProjects for Projects {
     async fn open(&self, grant: &Grant) -> Result<ProjectStudio, BlokError> {
@@ -230,6 +251,7 @@ impl OpensProjects for Projects {
         if let Some(connections) = connections {
             server = server.connections(Arc::new(connections));
         }
+        let (server, token) = edits(server, grant.git.as_ref(), Arc::clone(&store) as _)?;
         let server = server.build_studio_behind(&self.panel, apart)?;
         Ok(ProjectStudio {
             server,
@@ -237,6 +259,7 @@ impl OpensProjects for Projects {
             releases,
             release: published.release,
             weight,
+            token,
         })
     }
 

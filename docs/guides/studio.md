@@ -85,7 +85,7 @@ lasts 12 hours. A cancelled key stops at the next request, on every replica, wit
 | `see` | Workflows, runs, queues and connections, without the data that went through them. Every key has it. |
 | `seeValues` | The data too: what each step was given and returned, logs, dead letters. |
 | `operate` | Run again, stop, signal, pause, put a dead letter back. |
-| `edit` | Connections and dashboards. |
+| `edit` | Connections and dashboards, and the workflows, when [their repository is known](#editing-a-published-app). |
 
 Without `--can` a key has all four, and only such a key makes and cancels others in Studio. None outlives the one that made it.
 
@@ -123,11 +123,47 @@ kill %1 %2
 - **With no `--workers` running, the buttons are off** and Studio says why. Give `--app` (or `BLOK_APP_URL`) the app's address when it sleeps: Studio
   calls its `/ready` to wake it, then waits.
 - **It listens on `127.0.0.1`.** `--host 0.0.0.0` is refused until a key exists. The port is `--port`, then `PORT`, then 4000.
-- **It writes no file.** Editing is for `blokctl studio` on your computer.
+- **It writes no file of the app.** Workflows are edited in the project's repository, once you say which one it is: the next section.
 - Give it the app's `BLOK_JOURNAL_KEY`, when the app has one: without it Studio cannot read the runs nor hand over an action.
 - Panels and log lines of an app that keeps its own (`obs add --backend blok`) are on the disk of each replica: Studio asks all of them and names
   one that does not answer. With no replica running there is nobody to ask.
 - While it is open, a Postgres that sleeps when nobody uses it (Neon) stays awake.
+
+## Editing a published app
+
+A change made in Studio reaches the app as any other does: through Git, and then your deploy. Say where the project is, and `blokctl studio serve`
+saves there:
+
+```json
+{
+  "studio": { "git": { "repository": "ana/shop", "branch": "main", "folder": "services/shop" } }
+}
+```
+
+```bash
+blokctl connection add github --name studio-git --field token=github_pat_...
+```
+
+The connection `studio-git` (or the one `"connection"` names) holds a `token` for GitHub that reaches this repository alone, with write access to
+**Contents** and **Pull requests**, and read access to **Checks** and **Commit statuses**. Without the last two Studio cannot say how the tests went.
+
+1. **Salvar** makes a commit on the branch `blok-studio/main`, by the person who saved. Nothing that runs changes.
+2. **Publicar** lists what waits, file by file, with what `blokctl check` finds and how the repository's tests went.
+3. **Abrir pull request** opens it, or **Publicar** joins it to `main` at once. The app changes when your deploy of `main` ends.
+
+| `"publish"` | How it is published |
+|---|---|
+| absent | By pull request, unless the person chooses to join it at once. |
+| `"pull_request"` | Only by pull request. |
+| `"merge"` | Joined at once, unless the person chooses a pull request. |
+
+- **A protected branch always takes a pull request**, even when the token could go around the rule.
+- **What does not load is not joined**, nor is anything while the tests run. After tests that failed, somebody has to say to publish anyway.
+- **Nobody's work is lost.** Studio never forces a push. When `main` moved, it is brought into Studio's branch at the next save; when both changed the
+  same place, Studio says so, and the way out is the pull request or **Descartar**, which goes back to what is deployed and stays in the history.
+- **Only workflows and their tests and drawings are written.** Nodes, settings, connections and dashboards are edited on your computer, and so is trying a
+  workflow out: this Studio runs none of the project's code.
+- Drafts stay in the app's database and never reach GitHub. `"api": "https://git.example.com/api/v3"` is for GitHub Enterprise.
 
 ## One Studio for many projects
 
@@ -147,7 +183,10 @@ blokctl studio serve --tickets https://cloud.example.com --host 0.0.0.0 --port 4
 3. The browser gets a cookie of that project alone, until `ends_at`. The page brings another ticket a minute before, and one each
    time it opens: whoever had the browser before does not count.
 
-- **What a person may do is what the panel says**, among `see`, `seeValues` and `operate`. Editing is never given: a workflow changes through Git.
+- **What a person may do is what the panel says**, among `see`, `seeValues`, `operate` and `edit`.
+- **`edit` needs the project's repository.** The panel gives it in the same answer, and [everything above](#editing-a-published-app) holds:
+  `"git": { "repository": "ana/shop", "branch": "main", "folder"?, "publish"?, "api"?, "token" }`. Make the token for that repository alone and
+  short: every ticket brings a new one, and it stays in memory. Without `git`, `edit` is not given.
 - **Workflows and nodes come from the project's last release**, which `serve` keeps in the database, so they are what runs and not what a folder has.
 - **It changes nothing of a project's tables.** An app on a BLOK older than this feature is told to publish again.
 - Database addresses, keys and sessions stay in memory and out of the log. When the service restarts, the page asks for another ticket.

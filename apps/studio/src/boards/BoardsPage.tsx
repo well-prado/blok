@@ -26,7 +26,7 @@ export function BoardsPage({ search }: { search: BoardSearch }) {
 	const last = search.last ?? (search.board ? rangeOfFile(board.data?.time?.from) : 1440);
 	const can = useCan();
 	const [adding, setAdding] = useState(false);
-	if (search.board && search.edit && can.edit) {
+	if (search.board && search.edit && can.build) {
 		return (
 			<Page label="Montar painel">
 				<Header title="Painéis" />
@@ -50,12 +50,12 @@ export function BoardsPage({ search }: { search: BoardSearch }) {
 						/>
 					)}
 					<Range value={last} onChange={(minutes) => change({ ...search, last: minutes })} />
-					{can.edit && search.board && board.data && (
+					{can.build && search.board && board.data && (
 						<Button variant="secondary" icon="edit" onClick={() => go({ to: "/panels", search: { board: search.board, edit: true } })}>
 							Editar
 						</Button>
 					)}
-					{can.edit && !search.board && (
+					{can.build && !search.board && (
 						<Button variant="primary" icon="plus" onClick={() => setAdding(true)}>
 							Novo painel
 						</Button>

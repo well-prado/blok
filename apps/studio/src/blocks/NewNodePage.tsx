@@ -54,7 +54,7 @@ export function NewNodePage() {
 	const cache = useQueryClient();
 	const can = useCan();
 	const about = useAbout().data;
-	const languages = useQuery({ ...planQueries.languages(), enabled: !!can.edit });
+	const languages = useQuery({ ...planQueries.languages(), enabled: !!can.build });
 	const known = writable(languages.data ?? []);
 	const [name, setName] = useState("");
 	const [picked, setPicked] = useState<string>();
@@ -89,7 +89,7 @@ export function NewNodePage() {
 		<Page label="Bloco novo">
 			<Header path={[{ text: "Blocos", link: { to: "/blocks" } }]} title="novo" />
 			<div className="page-body scr">
-				{about && !can.edit ? (
+				{about && !can.build ? (
 					<Trouble error={new ApiError(403, "read_only", "")} retry={() => {}} />
 				) : languages.isError ? (
 					<Trouble error={languages.error} retry={languages.refetch} />

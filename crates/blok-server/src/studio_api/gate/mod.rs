@@ -30,7 +30,7 @@ use tower::ServiceExt as _;
 pub use self::lines::PanelLine;
 pub(crate) use self::lines::PanelLines;
 use self::panel::NoGrant;
-pub use self::panel::{Grant, Panel};
+pub use self::panel::{GitToken, Grant, GrantedGit, Panel};
 pub use self::room::Room;
 use self::sessions::{NotOpened, Revoked, Session, Sessions, hash_of};
 pub use self::sessions::{OpensProjects, ProjectStudio};
