@@ -24,6 +24,7 @@ use crate::commands::release_notes::{CURRENT, Version};
 use crate::commands::reuse::handler_files;
 use crate::commands::self_update;
 use crate::commands::test_record;
+use crate::connection_store::accounts::from_catalog;
 use crate::project::{
     BlokProjectConfig, ConnectionSecretsFile, IsolationMode, WorkflowReader,
     collect_files_with_suffix,
@@ -189,6 +190,7 @@ impl Shelf for ProjectShelf {
                         "category": entry["category"], "icon": entry["icon"],
                         "keywords": entry["keywords"], "nodes": entry["nodes"],
                         "blocks": entry["blocks"], "connectors": entry["connectors"],
+                        "account": entry["account"],
                         "has": has(&slug),
                     })
                 })
@@ -309,11 +311,29 @@ fn fetch() -> Fetched {
     let offers = crate::commands::node_catalog::offers(&catalog);
     let nodes = offers.iter().filter_map(of_catalog);
     let nodes = BLOCKS.iter().cloned().chain(nodes).collect();
-    let packs = json!({ "connectors": catalog.connectors, "recipes": catalog.recipes });
+    let mut packs = json!({ "connectors": catalog.connectors, "recipes": catalog.recipes });
+    for entry in packs["connectors"].as_array_mut().into_iter().flatten() {
+        let own = catalog.connector(text(entry, "name"));
+        entry["account"] = own.map_or(Value::Null, |own| account_of(&own));
+    }
     if catalog.root != Path::new(&catalog.source) {
         let _left = std::fs::remove_dir_all(&catalog.root);
     }
     Fetched::Ready(Arc::new(nodes), Arc::new(packs))
+}
+
+/// What signing in to a connector takes: the client connection's name and fields. `null` for one
+/// that asks for a key.
+fn account_of(connector: &Value) -> Value {
+    let Some(fields) = from_catalog::client_fields(connector) else {
+        return Value::Null;
+    };
+    let fields = fields.into_iter();
+    let fields = fields.map(|(name, optional)| json!({ "name": name, "optional": optional }));
+    json!({
+        "client": from_catalog::client_name(connector),
+        "fields": fields.collect::<Vec<_>>(),
+    })
 }
 
 /// `None` for an entry this BLOK cannot read, which `blokctl node add` would refuse too.

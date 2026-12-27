@@ -79,8 +79,14 @@ pub(crate) fn file(dir: &Path) -> Value {
 pub(crate) fn needs_restart(started: &Value, now: &Value) -> Vec<&'static str> {
     let part = |config: &Value, key: &str| {
         let mut part = config[key].clone();
-        if let Some(observability) = part.as_object_mut().filter(|_| key == "observability") {
-            observability.remove("keepValues");
+        // What each new load of the project reads again.
+        let live = match key {
+            "observability" => "keepValues",
+            "connections" => "accounts",
+            _ => "",
+        };
+        if let Some(part) = part.as_object_mut() {
+            part.remove(live);
         }
         // An empty part says what no part says.
         let empty = part.as_object().is_some_and(serde_json::Map::is_empty);
@@ -235,6 +241,8 @@ mod tests {
         let started = json!({ "observability": { "metrics": [] } });
         let same = json!({ "observability": { "metrics": [], "keepValues": "none" }, "redact": ["a"], "edge": {} });
         assert_eq!(needs_restart(&started, &same), [""; 0]);
+        let account = json!({ "observability": { "metrics": [] }, "connections": { "accounts": { "mail": {} } } });
+        assert_eq!(needs_restart(&started, &account), [""; 0]);
         let other = json!({ "edge": { "domains": ["a.example"] } });
         assert_eq!(needs_restart(&started, &other), ["observability", "edge"]);
     }

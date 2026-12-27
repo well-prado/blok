@@ -271,6 +271,7 @@ so what the terminal refuses is refused here with the same code and words. Only 
 { "do": "newNode", "node": "loyalty/points@1", "runtime": "nodejs" }
 { "do": "addNode", "node": "text/slugify@1" }
 { "do": "addConnector", "name": "slack" }
+{ "do": "addAccount", "name": "mail", "connector": "gmail" }
 { "do": "addRecipe", "name": "crud-api" }
 { "do": "addBlock", "name": "@blok/auth", "adapter": "sql", "with": ["magic-link"] }
 { "do": "settings", "set": { "retention.age": "60d", "defaults.timeout": null } }
@@ -282,6 +283,9 @@ so what the terminal refuses is refused here with the same code and words. Only 
   are new. A dashboard or a rule that could not be read is refused with `invalid_file`. `null` in place of a file deletes it.
   `blok.json`, `blok.lock` and secrets are refused with `not_writable` or `invalid_input`.
 - **`409 changed`**: a file changed since the plan, or since you opened it. `files` (or `file`) names it, and nothing was written.
+- **`addAccount`** writes a [connected account](connected-accounts.md) in `blok.json`, as `blokctl connection connect --no-sign-in` does. A connector of
+  `GET /catalog` that people sign in to has `account`: the `client` connection to fill in first and its `fields`. After the plan is applied,
+  `POST /connections/<name>/connect` answers where to sign in, with no new start of the app.
 - **`from`** on a file says which connector or node it came from, as it was published. Without it, somebody wrote or changed it.
 - **`resetDatabase`** after an undo: a migration of the plan ran already in the dev database. `blokctl db reset` makes it again without the table.
 - **`installPackages`**: the plan changed `package.json`, so run the install of your package manager.

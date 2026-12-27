@@ -23,6 +23,14 @@ pub enum Ask {
     AddConnector {
         name: String,
     },
+    /// An account of a connector in blok.json, for somebody to sign in to.
+    AddAccount {
+        name: String,
+        connector: String,
+        /// The connection with the OAuth client: `<provider>-app` unless said.
+        #[serde(default)]
+        client: Option<String>,
+    },
     AddRecipe {
         name: String,
         /// The access rule its routes name, in a project that has rules (ADR 0060).

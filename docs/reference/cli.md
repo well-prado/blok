@@ -704,6 +704,7 @@ blokctl connection connect [OPTIONS] <NAME>
 | `--db <DB>` | PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`) |
 | `--by <BY>` | Who connects it, for the audit (default `cli:$USER`) |
 | `--no-open` | Print the sign-in address without opening the browser. |
+| `--no-sign-in` | Only write the account in blok.json (`--connector`); somebody signs in later, here or in Studio. |
 
 ## blokctl connection disconnect
 

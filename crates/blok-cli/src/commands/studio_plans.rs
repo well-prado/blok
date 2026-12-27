@@ -73,10 +73,20 @@ fn refuse(code: &str, category: ErrorCategory, why: impl Into<String>) -> BlokEr
 fn command(ask: &Ask) -> Option<Vec<String>> {
     let mut args: Vec<&str> = Vec::new();
     let mut rule = None;
+    let mut oauth_client = None;
     match ask {
         Ask::NewNode { node, runtime } => args.extend(["new", "node", node, "--runtime", runtime]),
         Ask::AddNode { node } => args.extend(["node", "add", node]),
         Ask::AddConnector { name } => args.extend(["add", "connector", name]),
+        Ask::AddAccount {
+            name,
+            connector,
+            client,
+        } => {
+            args.extend(["connection", "connect", name, "--no-sign-in"]);
+            args.extend(["--connector", connector]);
+            oauth_client = client.as_deref();
+        }
         Ask::AddRecipe { name, access } => {
             args.extend(["add", "recipe", name]);
             rule = access.as_deref();
@@ -100,6 +110,7 @@ fn command(ask: &Ask) -> Option<Vec<String>> {
     };
     args.extend(with.iter().flat_map(|with| ["--with", with.as_str()]));
     args.extend(rule.iter().flat_map(|rule| ["--access", *rule]));
+    args.extend(oauth_client.iter().flat_map(|name| ["--client", *name]));
     Some(args.into_iter().map(str::to_owned).collect())
 }
 
@@ -109,6 +120,15 @@ fn plain(ask: &Ask) -> Result<(), BlokError> {
         Ask::NewNode { node, runtime } => vec![node, runtime],
         Ask::AddNode { node } => vec![node],
         Ask::AddConnector { name } => vec![name],
+        Ask::AddAccount {
+            name,
+            connector,
+            client,
+        } => [name, connector]
+            .into_iter()
+            .chain(client)
+            .map(String::as_str)
+            .collect(),
         Ask::AddRecipe { name, access } => [name]
             .into_iter()
             .chain(access)
