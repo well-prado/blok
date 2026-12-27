@@ -61,7 +61,7 @@ pub(super) async fn list(State(state): State<StudioState>, Query(pairs): Pairs) 
     }
 }
 
-async fn page(
+pub(super) async fn page(
     state: &StudioState,
     store: &dyn TraceStore,
     search: &RunSearch,

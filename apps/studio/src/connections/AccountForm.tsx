@@ -3,6 +3,7 @@ import { useState } from "react";
 import { ApiError, v1 } from "@/api/client";
 import { applyPlan, makePlan } from "@/api/plans";
 import { Button, Dialog, Input, KeyValue, Mono, Status } from "@/ds";
+import { t } from "@/lib/lang";
 import { useSay } from "@/shell/Toasts";
 import { type AccountOf, backTo, connectionAt } from "./api";
 import { NAME, labelOf, troubleOf } from "./words";
@@ -52,12 +53,12 @@ export function AccountForm({ title, connector, account, taken, onKey, onClose, 
 		onSuccess: (url) => (url ? location.assign(url) : onClose()),
 		onSettled: () => cache.invalidateQueries({ queryKey: ["connections"] }),
 	});
-	const wrongName = taken.includes(name) ? "Já existe uma com este nome" : name && !NAME.test(name) ? "Use letras minúsculas, números e hífens" : undefined;
+	const wrongName = taken.includes(name) ? t("Já existe uma com este nome") : name && !NAME.test(name) ? t("Use letras minúsculas, números e hífens") : undefined;
 	const ready = !!name && !wrongName && (known || account.fields.every((field) => field.optional || values[field.name])) && !enter.isPending;
 	const copy = () =>
 		navigator.clipboard.writeText(address).then(
-			() => say({ text: "Endereço copiado" }),
-			() => say({ text: "O navegador não deixou copiar", color: "red" }),
+			() => say({ text: t("Endereço copiado") }),
+			() => say({ text: t("O navegador não deixou copiar"), color: "red" }),
 		);
 	return (
 		<Dialog
@@ -66,28 +67,28 @@ export function AccountForm({ title, connector, account, taken, onKey, onClose, 
 			onSubmit={() => ready && enter.mutate()}
 			actions={
 				<>
-					<Button onClick={onKey}>Usar uma chave</Button>
+					<Button onClick={onKey}>{t("Usar uma chave")}</Button>
 					<span style={{ flex: 1 }} />
-					<Button onClick={onClose}>Cancelar</Button>
+					<Button onClick={onClose}>{t("Cancelar")}</Button>
 					<Button submit variant="primary" disabled={!ready}>
-						{enter.isPending ? "Abrindo" : "Entrar"}
+						{enter.isPending ? t("Abrindo") : t("Entrar")}
 					</Button>
 				</>
 			}
 		>
 			<div className="cn-form">
-				<Input label="Nome" value={name} onChange={setName} error={wrongName} />
+				<Input label={t("Nome")} value={name} onChange={setName} error={wrongName} />
 				{known ? (
 					<KeyValue label={account.client}>
-						<Status look="ok">Guardada</Status>
+						<Status look="ok">{t("Guardada")}</Status>
 					</KeyValue>
 				) : (
 					<>
 						<div className="lab">
-							Endereço de volta
+							{t("Endereço de volta")}
 							<div className="cn-back">
 								<Mono>{address}</Mono>
-								<Button compact icon="copy" label="Copiar o endereço de volta" onClick={copy} />
+								<Button compact icon="copy" label={t("Copiar o endereço de volta")} onClick={copy} />
 							</div>
 						</div>
 						{account.fields.map((field) => (
@@ -96,7 +97,7 @@ export function AccountForm({ title, connector, account, taken, onKey, onClose, 
 								label={labelOf(field.name)}
 								type={field.name === "clientSecret" ? "password" : "text"}
 								value={values[field.name] ?? ""}
-								placeholder={field.optional ? "opcional" : undefined}
+								placeholder={field.optional ? t("opcional") : undefined}
 								onChange={(value) => setValues({ ...values, [field.name]: value })}
 							/>
 						))}

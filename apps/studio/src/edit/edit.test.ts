@@ -5,12 +5,15 @@ import { buildGraph } from "@/canvas/graph";
 import { tree } from "@/lib/names";
 import { fileOf, idOf, rulesOf } from "./api";
 import { before, beside, copyAfter, differences, insert, move, nameAfter, remove, rename, unwrap, wrap } from "./change";
+import { requestOf } from "./data";
 import { diff, linesOf } from "./lines";
 import { blank, drafted, freeId, idFor, slug } from "./names";
 import { runOn } from "./runOn";
-import { readText, textOf } from "./useDraft";
+import { readText, textOf, wrongLine } from "./useDraft";
 import { parsed, pathsIn, ruleOf, ruleText } from "./values";
-import { fixOf } from "./words";
+import { besideOf } from "./DataInput";
+import { linesOfWords, mended, paramsFor, paramsOf, starter, usesOf, withQuery } from "./sql";
+import { fixOf, say } from "./words";
 
 const step = (name: string, inputs: Record<string, unknown> = {}) => ({ name, node: "id/uuid@1", inputs });
 const flow = (...steps: unknown[]): Definition => ({ name: "pedidos/pagar", trigger: { http: { method: "POST", path: "/p" } }, steps });
@@ -126,6 +129,12 @@ describe("files", () => {
 });
 
 describe("the text", () => {
+	it("says the line where it stops being JSON", () => {
+		expect(wrongLine('{\n  "a": 1,\n  oops\n}')).toBe(3);
+		expect(wrongLine('{\n  "a": 1\n')).toBe(2);
+		expect(wrongLine("{}")).toBeUndefined();
+	});
+
 	it("knows the lines of each block", () => {
 		const definition = flow(step("a"), step("b"));
 		const at = linesOf(definition).get("/steps/1");
@@ -158,6 +167,29 @@ describe("what the first walk through the Studio found", () => {
 		expect(fixOf(problem("provider_rejected"), flow(step("a")))!.text).toBe("Responder 502");
 	});
 
+	it("says each problem in Portuguese, the one of a query by its name", () => {
+		const said = (code: string, message: string) => say({ code, message, severity: "error" } as never);
+		expect(said("bad-query", 'workflows/a@1: step "g": there is no queries/pedidos/novo.sql.')).toBe("a consulta pedidos/novo não existe");
+		expect(said("bad-query", 'step "g": queries/g.sql takes ["id", "de"]; missing ["id"], unknown [].')).toBe("falta id");
+		expect(said("bad-query", 'step "g": queries/g.sql takes []; missing [], unknown ["x"].')).toBe("a consulta não usa x");
+		expect(said("unreadable-file", "workflows/v1/a/a.json: trigger.http: missing field `path` at line 3")).toBe("falta path");
+		expect(said("a-code-of-tomorrow", "Something in English.")).toBe("algo aqui não está certo");
+	});
+
+	it("offers the fields the start asks for when the run lost its request", () => {
+		const body = { type: "object", properties: { titulo: { type: "string" } } };
+		expect(requestOf("[REDACTED]", body)).toEqual({ body: { titulo: undefined } });
+		expect(requestOf({ method: "POST", body: "[REDACTED]", params: { id: "1" } }, body)).toEqual({ body: { titulo: undefined }, params: { id: "1" } });
+		expect(requestOf({ method: "POST", body: { titulo: "Oi" }, query: {} }, body)).toEqual({ body: { titulo: "Oi" } });
+	});
+
+	it("opens the data beside the field, or under it, never over it", () => {
+		const field = { left: 400, right: 640, top: 300, bottom: 332 };
+		expect(besideOf(field, { w: 1400, h: 900 })).toEqual({ left: 648, top: 240 });
+		expect(besideOf(field, { w: 900, h: 900 })).toEqual({ left: 92, top: 240 });
+		expect(besideOf({ ...field, left: 200, right: 440 }, { w: 700, h: 900 })).toEqual({ left: 200, top: 338 });
+	});
+
 	it("gives a swapped block its new name, but keeps one a person chose or another block reads", () => {
 		const now = { name: "slug", node: "text/slug@1" };
 		expect(nameAfter(flow(step("uuid")), step("uuid"), now)).toBe("slug");
@@ -170,5 +202,48 @@ describe("what the first walk through the Studio found", () => {
 		const blok = { name: "loja", access: { equipe: { node: "teams/access@1" }, livre: { open: "Lê só o que é público." } } };
 		expect(rulesOf(JSON.stringify(blok))).toEqual([{ name: "equipe", open: undefined }, { name: "livre", open: "Lê só o que é público." }]);
 		expect(rulesOf("{}")).toEqual([]);
+	});
+});
+
+describe("a query written inside its block", () => {
+	const column = (name: string, more: object = {}) => ({ name, type: "text", kind: "text" as const, nullable: true, key: false, pointsTo: null, hidden: false, ...more });
+
+	it("reads its parameters as blokctl does", () => {
+		const text = "SELECT id, total::text, ':skip' AS s, \"a:b\" -- :nope\nFROM sales /* :no */ WHERE m = :merchant AND (:status IS NULL OR s = :status) AND n = :merchant";
+		expect(paramsOf(text)).toEqual(["merchant", "status"]);
+		expect(paramsOf("select 'it''s :x'")).toEqual([]);
+	});
+
+	it("draws every letter that was written, line by line", () => {
+		const text = "select id, /* a\nb */ 'x\ny'\n\nfrom t where id = :id\n";
+		const lines = linesOfWords(text);
+		expect(lines.map((line) => line.map((word) => word.text).join("")).join("\n")).toBe(text);
+		expect(lines[0]?.[0]).toEqual({ text: "select", as: "key" });
+		expect(lines[4]?.at(-1)).toEqual({ text: ":id", as: "param" });
+	});
+
+	it("keeps the value of a parameter that only changed its name", () => {
+		expect(paramsFor({ id: "${a}", x: 1 }, ["id", "x"], ["client", "x"])).toEqual({ client: "${a}", x: 1 });
+		expect(paramsFor({ id: "${a}" }, ["id"], [])).toEqual({});
+		expect(paramsFor({ id: "${a}" }, ["id"], ["id", "more"])).toEqual({ id: "${a}" });
+	});
+
+	it("starts from a table and never names a hidden column", () => {
+		const columns = [column("id", { key: true, nullable: false }), column("nome", { nullable: false }), column("order"), column("senha", { hidden: true })];
+		expect(starter("clientes", columns, false)).toBe('select id, nome, "order"\nfrom clientes\nwhere id = :id\n');
+		expect(starter("clientes", columns, true)).toBe("insert into clientes (nome)\nvalues (:nome)\nreturning id\n");
+	});
+
+	it("puts the right name in the place of the wrong one, on its line alone", () => {
+		expect(mended("select emial, emials\nfrom emial", 1, "emial", "email")).toBe("select email, emials\nfrom emial");
+	});
+
+	it("finds the blocks that run each query, and changes one", () => {
+		const read = () => ({ name: "a", node: "db/query@1", inputs: { query: "x", params: { id: 1 }, expect: 1 } });
+		const made = flow({ transaction: "t", steps: [read()] }, { conditions: [{ if: "", steps: [read()] }, { else: [step("b")] }] });
+		expect(usesOf(made).map((use) => use.at)).toEqual(["/steps/0/steps/0", "/steps/1/conditions/0/steps/0"]);
+		const other = withQuery(made, "/steps/0/steps/0", "y", {});
+		expect(usesOf(other).map((use) => use.query)).toEqual(["y", "x"]);
+		expect((other.steps[0] as { steps: unknown[] }).steps[0]).toEqual({ ...read(), inputs: { query: "y", expect: 1 } });
 	});
 });

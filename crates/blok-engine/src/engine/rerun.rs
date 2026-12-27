@@ -278,6 +278,7 @@ fn again(first: &RunFacts, ask: &RerunAsk) -> RunFacts {
         started_by: Some("rerun".to_owned()),
         subject: ask.by.clone(),
         tags,
+        ..RunFacts::default()
     }
 }
 

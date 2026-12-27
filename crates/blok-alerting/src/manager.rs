@@ -23,6 +23,8 @@ pub struct TickReport {
     pub failed: Vec<(String, String)>,
     /// `(rule, error)` of rules whose expression failed.
     pub rule_errors: Vec<(String, String)>,
+    /// [`QueryEngine::missing`].
+    pub missing: Option<String>,
 }
 
 /// The evaluator with its rules, run by `blokctl serve` on a timer.
@@ -73,6 +75,7 @@ impl AlertManager {
         let mut report = TickReport {
             evaluated_rules: eval.evaluated_rules,
             rule_errors: std::mem::take(&mut eval.errors),
+            missing: engine.missing().map(ToOwned::to_owned),
             ..TickReport::default()
         };
         for notification in &eval.notifications {

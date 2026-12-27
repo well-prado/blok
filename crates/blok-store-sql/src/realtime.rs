@@ -129,7 +129,7 @@ pub(crate) async fn listen(
 /// What ended a wait on a `LISTEN` connection.
 pub(crate) enum Heard {
     Note(sqlx::postgres::PgNotification),
-    Lost(sqlx::Error),
+    Lost(String),
     /// The process was frozen or is about to be: the connection may be gone without a word.
     Frozen,
 }
@@ -143,8 +143,8 @@ pub(crate) async fn hear(
         // Not `recv`, which reconnects by itself and never tells that messages were missed.
         note = listener.try_recv() => match note {
             Ok(Some(note)) => Heard::Note(note),
-            Ok(None) => Heard::Lost(sqlx::Error::PoolClosed),
-            Err(err) => Heard::Lost(err),
+            Ok(None) => Heard::Lost("the server closed it".to_owned()),
+            Err(err) => Heard::Lost(err.to_string()),
         },
         Ok(()) = phase.changed() => Heard::Frozen,
     }
@@ -187,7 +187,7 @@ async fn forward(
             }
             Heard::Frozen => open = None,
             Heard::Lost(err) => {
-                if !rest().is_resting() {
+                if !rest().explains_a_loss() {
                     eprintln!(
                         "blok: LISTEN {channel} lost its Postgres connection ({err}); reconnecting"
                     );

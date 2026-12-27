@@ -47,15 +47,17 @@ The five rounds alone made the `POST` look 6% slower. The paired run was made to
 | Start until `/ready`, Postgres 5 ms away (ms, 14 starts) | 138 | 159 | not changed |
 | Memory of the container at rest (MiB) | 22.8 | 24.8 | not changed |
 | Memory after the API load / after the durable load (MiB) | 39.6 / 45 | 41.3 / 50 | not changed |
-| Memory of the Plane port (446 workflows) 8 s after its start (MB, RSS, 3 starts) | 131 to 134 | 142 to 156 | 139 to 148 |
+| Memory of the Plane port (446 workflows) 8 s after its start (MB, RSS, 3 starts) | 131 to 134 | 142 to 156 | not changed |
 
 - **The request after a quiet moment (BLOK-673).** Since workflows can be paused, a request read the paused ones from the database when the last
   read was over 2 seconds old: one round trip more, which on a database in the same machine is under 1 ms and does not show. An app
   with little traffic and a database across a network paid it on most requests. A replica now hears of a pause as it is made.
 - **The start (BLOK-675)** sends the database the same statements as before. The new background work, which records the release and tells Studio
   the app is there, takes connections at the same time, and the program is 5.5 MB bigger. It is left as it is.
-- **The memory.** The program is 5.5 MB bigger. An app of many workflows also reads all of them once more at each start to record its release
-  (BLOK-449), and part of what that takes is not given back at once. That second cause is a reading of the code, not a measurement.
+- **The memory (BLOK-686).** Since beta.43 an app reads all its workflows once more at each start, to record its release (BLOK-449). In the port
+  of Plane that is about 10 MB, freed at the end and kept by the allocator for what comes next: with `serve --memory`, which records no release,
+  both releases take 88 MB of their own. At the peak of the load the app took 341 MiB on beta.43 and 349 on beta.42. It is left as it is. The rest of
+  the difference is pages of the program itself, which move by up to 10 MB with the state of the machine's file cache.
 - A first start on an empty database also makes the tables of 7 new migrations: 2.4 s against 2.8 s with Postgres 5 ms away (one start each).
 
 ## What these numbers do not say

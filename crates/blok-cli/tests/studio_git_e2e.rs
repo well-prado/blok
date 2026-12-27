@@ -575,6 +575,52 @@ async fn without_a_repository_or_its_token_nothing_is_edited_and_it_says_why() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_query_goes_in_the_commit_of_its_workflow() {
+    let shop = Shop::new(json!({})).await;
+    let studio = shop.studio("Ana").await;
+    let file = "workflows/v1/orders/orders.json";
+    let text = json!({ "name": "orders", "description": "Lists the orders.",
+        "trigger": { "http": { "method": "GET", "path": "/orders", "auth": { "mode": "public" } } },
+        "steps": [{ "name": "found", "node": "db/query@1", "inputs": { "query": "orders/all" } }],
+        "result": "${found.rows}" })
+    .to_string();
+    let sql = "SELECT id FROM orders\n";
+    let queries = json!({ "orders/all": { "text": sql } });
+    let body = json!({ "text": text, "queries": queries });
+    let path = format!("/files/{file}");
+    let (status, said) = studio.ask(Method::PUT, &path, body.clone()).await;
+    assert_eq!(status, 200, "{said}");
+    assert_eq!(shop.branch("queries/orders/all.sql").as_deref(), Some(sql));
+
+    // The app that runs has neither, and each is known here.
+    let all = studio.get("/queries").await;
+    assert_eq!(all["queries"][0]["name"], "orders/all", "{all}");
+    let source = studio.get("/source/queries/orders/all.sql").await;
+    assert_eq!(source["text"], sql);
+    let ask = json!({ "file": file, "text": text });
+    let (_, checked) = studio.ask(Method::POST, "/check", ask).await;
+    assert_eq!(checked["ok"], true, "{checked}");
+    let waiting = studio.get("/publish").await;
+    assert_eq!(names(&waiting), ["queries/orders/all.sql", file]);
+    let wrong = waiting["problems"].as_array().unwrap();
+    assert!(wrong.iter().all(|p| p["severity"] != "error"), "{waiting}");
+
+    // One that changed since it was opened stays as it is.
+    let mut late = body;
+    late["base"] = said["hash"].clone();
+    let (status, why) = studio.ask(Method::PUT, &path, late.clone()).await;
+    assert_eq!((status, &why["error"]), (409, &json!("query_changed")));
+    let other = "SELECT id, total FROM orders\n";
+    late["queries"]["orders/all"] = json!({ "text": other, "base": source["hash"] });
+    let (status, said) = studio.ask(Method::PUT, &path, late).await;
+    assert_eq!(status, 200, "{said}");
+    assert_eq!(
+        shop.branch("queries/orders/all.sql").as_deref(),
+        Some(other)
+    );
+}
+
 /// BLOK-612: a file Studio does not read is not lost by who does not know of it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_that_is_too_large_is_left_as_it_is() {

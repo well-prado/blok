@@ -149,7 +149,7 @@ chmod 600 certs/docs.key
 blokctl edge --config edge.json --check
 blokctl edge --config edge.json & EDGE=$!
 curl -s --retry 30 --retry-all-errors --retry-delay 1 http://127.0.0.1:19180/health
-curl -fsS --cacert certs/docs.pem --resolve docs.example.com:18443:127.0.0.1 \
+curl -fsS --noproxy "*" --cacert certs/docs.pem --resolve docs.example.com:18443:127.0.0.1 \
   https://docs.example.com:18443/index.html | grep '<h1>docs</h1>'
 test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: docs.example.com' http://127.0.0.1:18080/)" = 308
 curl -fsS http://127.0.0.1:19180/status | jq -e '.routes | length == 1'
@@ -246,7 +246,9 @@ connections between them. Then send the old one SIGTERM:
 2. every request in flight finishes (HTTP/1.1 answers it with `Connection: close`, HTTP/2 sends
    `GOAWAY`); a connection with nothing in flight gets half a second for a request already on its
    way, then closes;
-3. after `drainTimeout` whatever is still open is cut, and the process exits.
+3. a request held at a [gate](#gates-holding-requests-for-an-app-that-sleeps) asks for its app through the new
+   edge, and passes once that one's gate opens;
+4. after `drainTimeout` whatever is still open is cut, and the process exits.
 
 ```bash
 blokctl edge --config edge.json & NEW=$!     # the new version, same ports

@@ -32,7 +32,7 @@ key replays the first answer, and a caller can try at most ten times a minute.
 ```json file=workflows/v1/invoice/invoice.json
 {
   "$schema": "../../../.blok/project-workflow.schema.json",
-  "name": "InvoiceOrder",
+  "name": "invoice",
   "description": "Records the invoice of an order and what the store keeps after a 2.9% + 30 cent card fee.",
   "version": "1.0.0",
   "trigger": {

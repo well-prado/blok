@@ -1,4 +1,5 @@
 import { HERE } from "@/lib/here";
+import { t } from "@/lib/lang";
 
 /** The Studio API of the app this page came from (docs/guides/studio-api.md). */
 const V1 = `${HERE}/__blok/api/v1`;
@@ -69,7 +70,7 @@ async function ask<T>(base: string, path: string, { method = "GET", query = {}, 
 		});
 	} catch (error) {
 		if (signal?.aborted) throw error;
-		throw new ApiError(0, "offline", "O app não respondeu");
+		throw new ApiError(0, "offline", t("O app não respondeu"));
 	}
 	if (answer.status === 204) return undefined as T;
 	const data = (await answer.json().catch(() => null)) as Record<string, unknown> | null;

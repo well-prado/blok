@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import type { Definition } from "@/api/types";
 import { Button, Input, Select } from "@/ds";
+import { t } from "@/lib/lang";
 import { DataInput, type DataGroup } from "./DataInput";
 import { type Schema, edits } from "./api";
 import { type Written, entryAt, entryOf, kindOf, rename, write } from "./change";
@@ -44,7 +45,7 @@ function NameField({ definition, at, onChange }: Pick<FormProps, "definition" | 
 				keep();
 			}}
 		>
-			<Input label="Nome" value={text ?? String(name ?? "")} onChange={setText} />
+			<Input label={t("Nome")} value={text ?? String(name ?? "")} onChange={setText} />
 		</form>
 	);
 }
@@ -57,7 +58,43 @@ function fieldsOf(schema: Schema | undefined, written: Written): { name: string;
 	return [...known, ...others.map((name) => ({ name, schema: undefined, needed: false }))];
 }
 
-const label = (name: string) => name.replaceAll(/[_-]/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, (first) => first.toUpperCase());
+export const label = (name: string) => name.replaceAll(/[_-]/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, (first) => first.toUpperCase());
+
+/** What any step may have, seldom needed: when it runs, for what, how often it tries. */
+export function StepMore(p: FormProps & { named?: boolean; children?: ReactNode }) {
+	const at = entryOf(p.at);
+	const entry = entryAt(p.definition, at);
+	const known = useQuery({ ...edits.node(String(entry.node ?? "")), enabled: !!entry.node && !String(entry.node).startsWith("workflows/") }).data;
+	const [all, setAll] = useState(false);
+	const set = (path: string[], value: unknown) => p.onChange(write(p.definition, at, path, value), `${at} ${path.join(".")}`);
+	const undo = Array.isArray(entry.undo) ? (entry.undo as Written[]) : [];
+	return (
+		<>
+			{all && (
+				<>
+					{p.named && <NameField {...p} at={at} />}
+					{p.children}
+					<DataInput label={t("Só se")} value={entry.if} type="string" groups={p.groups} onChange={(next) => set(["if"], next)} />
+					<DataInput label={t("Para cada")} value={entry.each} groups={p.groups} onChange={(next) => set(["each"], next)} />
+					<Input label={t("Tentar de novo")} value={entry.retries === undefined ? "" : String(entry.retries)} placeholder="4" onChange={(text) => set(["retries"], text === "" ? undefined : parsed(text, "integer"))} />
+				</>
+			)}
+			{(all || undo.length > 0 || known?.leavesAChange) && (
+				<div className="data-in">
+					<span className="field-name">{t("Para desfazer")}</span>
+					<Button variant="secondary" compact icon={undo.length ? "undo" : "plus"} onClick={p.onPickUndo}>
+						{undo.map((step) => String(step.node ?? step.name)).join(", ") || t("Escolher")}
+					</Button>
+				</div>
+			)}
+			{!all && (
+				<Button compact icon="down" onClick={() => setAll(true)}>
+					{t("Mais campos")}
+				</Button>
+			)}
+		</>
+	);
+}
 
 function StepForm(p: FormProps) {
 	const at = entryOf(p.at);
@@ -65,12 +102,10 @@ function StepForm(p: FormProps) {
 	const node = String(entry.node ?? "");
 	const known = useQuery({ ...edits.node(node), enabled: !!node && !node.startsWith("workflows/") }).data;
 	const inputs = record(entry.inputs);
-	const [all, setAll] = useState(false);
 	const fields = fieldsOf(known?.contract.input, inputs);
 	const main = fields.filter((field) => field.needed || field.name in inputs);
 	const rest = fields.filter((field) => !main.includes(field));
 	const set = (path: string[], value: unknown) => p.onChange(write(p.definition, at, path, value), `${at} ${path.join(".")}`);
-	const undo = Array.isArray(entry.undo) ? (entry.undo as Written[]) : [];
 
 	const one = (field: { name: string; schema?: Schema; needed: boolean }) => {
 		const value = inputs[field.name];
@@ -101,32 +136,12 @@ function StepForm(p: FormProps) {
 		<Form {...p}>
 			<NameField {...p} at={at} />
 			{main.map(one)}
-			{all && rest.map(one)}
-			{all && (
-				<>
-					<DataInput label="Só se" value={entry.if} type="string" groups={p.groups} onChange={(next) => set(["if"], next)} />
-					<DataInput label="Para cada" value={entry.each} groups={p.groups} onChange={(next) => set(["each"], next)} />
-					<Input label="Tentar de novo" value={entry.retries === undefined ? "" : String(entry.retries)} placeholder="4" onChange={(text) => set(["retries"], text === "" ? undefined : parsed(text, "integer"))} />
-				</>
-			)}
-			{(all || undo.length > 0 || known?.leavesAChange) && (
-				<div className="data-in">
-					<span className="field-name">Para desfazer</span>
-					<Button variant="secondary" compact icon={undo.length ? "undo" : "plus"} onClick={p.onPickUndo}>
-						{undo.map((step) => String(step.node ?? step.name)).join(", ") || "Escolher"}
-					</Button>
-				</div>
-			)}
-			{!all && (
-				<Button compact icon="down" onClick={() => setAll(true)}>
-					Mais campos
-				</Button>
-			)}
+			<StepMore {...p}>{rest.map(one)}</StepMore>
 		</Form>
 	);
 }
 
-function Form({ children, onTry, trying }: FormProps & { children: ReactNode }) {
+export function Form({ children, onTry, trying }: FormProps & { children: ReactNode }) {
 	return (
 		<div className="form">
 			<div className="form-list scr" data-scroll style={{ maxHeight: MOST }}>
@@ -134,7 +149,7 @@ function Form({ children, onTry, trying }: FormProps & { children: ReactNode }) 
 			</div>
 			{onTry && (
 				<Button variant="secondary" icon="play" disabled={trying} onClick={onTry}>
-					{trying ? "Testando" : "Testar"}
+					{trying ? t("Testando") : t("Testar")}
 				</Button>
 			)}
 		</div>
@@ -145,13 +160,13 @@ function Form({ children, onTry, trying }: FormProps & { children: ReactNode }) 
 function RuleFields({ value, groups, onChange }: { value: unknown; groups: DataGroup[]; onChange: (text: string) => void }) {
 	const [whole, setWhole] = useState(false);
 	const rule = value === "" || value === undefined ? { left: "", how: "==", right: "" } : ruleOf(value);
-	if (!rule || whole) return <DataInput label="Regra" value={value} type="string" groups={groups} long onChange={(next) => onChange(String(next ?? ""))} />;
+	if (!rule || whole) return <DataInput label={t("Regra")} value={value} type="string" groups={groups} long onChange={(next) => onChange(String(next ?? ""))} />;
 	const set = (part: Partial<typeof rule>) => onChange(ruleText({ ...rule, ...part }));
 	return (
 		<>
-			<DataInput label="Valor" value={rule.left} groups={groups} onChange={(next) => set({ left: String(next ?? "") })} />
-			<Select label="Regra" value={rule.how} options={[...HOWS, { value: "whole", text: "Escrever a regra" }]} onChange={(how) => (how === "whole" ? setWhole(true) : set({ how }))} />
-			<DataInput label="Comparado com" value={rule.right} type="string" groups={groups} onChange={(next) => set({ right: String(next ?? "") })} />
+			<DataInput label={t("Valor")} value={rule.left} groups={groups} onChange={(next) => set({ left: String(next ?? "") })} />
+			<Select label={t("Regra")} value={rule.how} options={[...HOWS, { value: "whole", text: t("Escrever a regra") }]} onChange={(how) => (how === "whole" ? setWhole(true) : set({ how }))} />
+			<DataInput label={t("Comparado com")} value={rule.right} type="string" groups={groups} onChange={(next) => set({ right: String(next ?? "") })} />
 		</>
 	);
 }
@@ -178,13 +193,13 @@ function DecisionForm(p: FormProps) {
 					<RuleFields value={branch.if} groups={p.groups} onChange={(text) => p.onChange(write(p.definition, `${at}/conditions/${index}`, ["if"], text), `${at} if ${index}`)} />
 					{rules.length > 1 && (
 						<Button compact icon="trash" onClick={() => set(branches.filter((one) => one !== branch))}>
-							Tirar esta saída
+							{t("Tirar esta saída")}
 						</Button>
 					)}
 				</div>
 			))}
 			<Button compact icon="plus" onClick={() => set([...rules, { if: "", steps: [] }, ...branches.filter((branch) => !("if" in branch))])}>
-				Mais uma saída
+				{t("Mais uma saída")}
 			</Button>
 		</Form>
 	);
@@ -202,31 +217,31 @@ function WaitForm(p: FormProps) {
 		<Form {...rest}>
 			<NameField {...p} />
 			<Select
-				label="Espera"
+				label={t("Espera")}
 				value={kind}
 				options={[
-					{ value: "event", text: "Um evento" },
-					{ value: "time", text: "Um tempo" },
+					{ value: "event", text: t("Um evento") },
+					{ value: "time", text: t("Um tempo") },
 				]}
-				onChange={(next) => next !== kind && set(next === "event" ? { event: "resposta", timeout: "1d" } : { for: "10m" }, "kind")}
+				onChange={(next) => next !== kind && set(next === "event" ? { event: t("resposta"), timeout: "1d" } : { for: "10m" }, "kind")}
 			/>
 			{forEvent ? (
 				<>
-					<DataInput label="Evento" value={wait.event} type="string" groups={p.groups} onChange={(event) => set({ ...wait, event: event ?? "" }, "event")} />
-					<DataInput label="Prazo" value={wait.timeout} type="string" groups={p.groups} placeholder="30m" onChange={(timeout) => set({ ...wait, timeout }, "timeout")} />
+					<DataInput label={t("Evento")} value={wait.event} type="string" groups={p.groups} onChange={(event) => set({ ...wait, event: event ?? "" }, "event")} />
+					<DataInput label={t("Prazo")} value={wait.timeout} type="string" groups={p.groups} placeholder="30m" onChange={(timeout) => set({ ...wait, timeout }, "timeout")} />
 					<Select
-						label="Se o prazo passar"
+						label={t("Se o prazo passar")}
 						value={wait.onTimeout === "continue" ? "continue" : "fail"}
 						options={[
-							{ value: "fail", text: "Falhar" },
-							{ value: "continue", text: "Seguir" },
+							{ value: "fail", text: t("Falhar") },
+							{ value: "continue", text: t("Seguir") },
 						]}
 						onChange={(next) => set({ ...wait, onTimeout: next === "continue" ? "continue" : undefined }, "onTimeout")}
 					/>
 				</>
 			) : (
 				<DataInput
-					label="Quanto"
+					label={t("Quanto")}
 					value={typeof how === "object" ? (wait.for ?? wait.until) : how}
 					type="string"
 					groups={p.groups}
@@ -245,9 +260,9 @@ function FailForm(p: FormProps) {
 	const set = (name: string, value: unknown) => p.onChange(write(p.definition, at, [name], value), `${at} ${name}`);
 	return (
 		<Form {...rest}>
-			<Input label="Erro" value={String(entry.fail ?? "")} onChange={(text) => set("fail", text)} />
-			<DataInput label="Mensagem" value={entry.message} type="string" groups={p.groups} long onChange={(value) => set("message", value)} />
-			<DataInput label="Só se" value={entry.if} type="string" groups={p.groups} onChange={(value) => set("if", value)} />
+			<Input label={t("Erro")} value={String(entry.fail ?? "")} onChange={(text) => set("fail", text)} />
+			<DataInput label={t("Mensagem")} value={entry.message} type="string" groups={p.groups} long onChange={(value) => set("message", value)} />
+			<DataInput label={t("Só se")} value={entry.if} type="string" groups={p.groups} onChange={(value) => set("if", value)} />
 		</Form>
 	);
 }
@@ -255,7 +270,7 @@ function FailForm(p: FormProps) {
 const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"].map((value) => ({ value, text: value }));
 
 /** What starts the workflow, and what it answers. */
-function StartForm(p: FormProps) {
+export function StartForm(p: FormProps) {
 	const kinds = Object.keys(p.definition.trigger ?? {});
 	const kind = kinds[Number(p.at.slice(6))] ?? kinds[0] ?? "";
 	const trigger = record(p.definition.trigger[kind]);
@@ -272,30 +287,30 @@ function StartForm(p: FormProps) {
 		<Form {...rest}>
 			{kind === "http" && (
 				<>
-					<Select label="Método" value={String(trigger.method ?? "GET")} options={METHODS} onChange={(value) => set("method", value)} />
-					{text("path", "Caminho", "/pedidos")}
+					<Select label={t("Método")} value={String(trigger.method ?? "GET")} options={METHODS} onChange={(value) => set("method", value)} />
+					{text("path", t("Caminho"), t("/pedidos"))}
 				</>
 			)}
 			{guarded && (
 				<Select
-					label="Quem pode chamar"
+					label={t("Quem pode chamar")}
 					value={String(auth.mode ?? "public")}
 					options={[
-						{ value: "public", text: "Qualquer um" },
-						{ value: "optional", text: "Qualquer um, e sei quem entrou" },
-						{ value: "required", text: "Só quem entrou" },
+						{ value: "public", text: t("Qualquer um") },
+						{ value: "optional", text: t("Qualquer um, e sei quem entrou") },
+						{ value: "required", text: t("Só quem entrou") },
 					]}
 					onChange={(mode) => set("auth", { ...auth, mode })}
 				/>
 			)}
-			{guarded && rules.length > 0 && <Select label="Regra de acesso" value={String(auth.access ?? "")} options={rules.map(({ name }) => ({ value: name, text: name }))} onChange={follow} />}
-			{kind === "cron" && text("schedule", "Quando", "0 9 * * *")}
-			{(kind === "queue" || kind === "stream") && text("name", kind === "queue" ? "Fila" : "Stream")}
-			{kind === "stream" && text("group", "Grupo")}
-			{kind === "channel" && <Input label="Canal" value={list(trigger.on)} onChange={(value) => set("on", value.split(/\s*,\s*/).filter(Boolean))} />}
-			{kind === "mcp" && text("description", "Para que serve")}
-			<Input label="O que faz" mono={false} value={String(p.definition.description ?? "")} onChange={(value) => p.onChange(write(p.definition, "", ["description"], value || undefined), "description")} />
-			{answers && <DataInput label="Resposta" value={p.definition.result} groups={p.groups} long onChange={(value) => p.onChange(write(p.definition, "", ["result"], value), "result")} />}
+			{guarded && rules.length > 0 && <Select label={t("Regra de acesso")} value={String(auth.access ?? "")} options={rules.map(({ name }) => ({ value: name, text: name }))} onChange={follow} />}
+			{kind === "cron" && text("schedule", t("Quando"), "0 9 * * *")}
+			{(kind === "queue" || kind === "stream") && text("name", kind === "queue" ? t("Fila") : "Stream")}
+			{kind === "stream" && text("group", t("Grupo"))}
+			{kind === "channel" && <Input label={t("Canal")} value={list(trigger.on)} onChange={(value) => set("on", value.split(/\s*,\s*/).filter(Boolean))} />}
+			{kind === "mcp" && text("description", t("Para que serve"))}
+			<Input label={t("O que faz")} mono={false} value={String(p.definition.description ?? "")} onChange={(value) => p.onChange(write(p.definition, "", ["description"], value || undefined), "description")} />
+			{answers && <DataInput label={t("Resposta")} value={p.definition.result} groups={p.groups} long onChange={(value) => p.onChange(write(p.definition, "", ["result"], value), "result")} />}
 		</Form>
 	);
 }

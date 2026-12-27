@@ -1,9 +1,11 @@
 // Official @blok/webhooks HMAC-SHA256 outbound delivery handler (adapter: {{ADAPTER}}).
 // Signs the payload with `X-Blok-Signature: t=<ts>,v1=<hex>` using the `webhooks` connection secret,
-// POSTs via fetch, and audits the delivery in the project database (`ctx.sql`).
+// POSTs it, and audits the delivery in the project database (`ctx.sql`).
 // Its tables come from the block's migration (migrations/NNNN_blok_webhooks.sql); it runs no DDL.
 import { createHmac, randomUUID } from "node:crypto";
 import { lookup } from "node:dns/promises";
+import http from "node:http";
+import https from "node:https";
 import { isIP } from "node:net";
 
 // The receiver must be on the public internet: a webhook URL comes from a user, so it must not
@@ -13,7 +15,7 @@ import { isIP } from "node:net";
 // addresses are always refused. Redirects are not followed.
 async function assertPublicUrl(raw, allowPrivate = false) {
   const host = new URL(raw).hostname.replace(/^\[|\]$/g, "");
-  const found = isIP(host) ? [{ address: host }] : await lookup(host, { all: true, verbatim: true });
+  const found = isIP(host) ? [{ address: host, family: isIP(host) }] : await lookup(host, { all: true, verbatim: true });
   const flag = (v) => ["1", "true"].includes(String(v ?? "").trim());
   const open = allowPrivate || flag(process.env.BLOK_HTTP_ALLOW_PRIVATE);
   for (const { address } of found) {
@@ -24,6 +26,7 @@ async function assertPublicUrl(raw, allowPrivate = false) {
       throw err;
     }
   }
+  return found;
 }
 
 function addressKind(address) {
@@ -63,6 +66,22 @@ function embeddedIpv4(a) {
   return [h[6] >> 8, h[6] & 255, h[7] >> 8, h[7] & 255].join(".");
 }
 
+// POSTs to an address that was checked, never to one the name leads to by then: a second DNS
+// answer may differ from the first. Host and certificate stay those of the name.
+function post(url, checked, headers, body, timeoutMs) {
+  const lookup = (_host, options, done) =>
+    options.all ? done(null, checked) : done(null, checked[0].address, checked[0].family);
+  const { request } = url.toLowerCase().startsWith("https:") ? https : http;
+  return new Promise((resolve, reject) => {
+    const sent = request(url, { method: "POST", headers, agent: false, lookup, signal: AbortSignal.timeout(timeoutMs) }, (res) => {
+      res.resume();
+      resolve(res.statusCode);
+    });
+    sent.on("error", (cause) => reject(new Error(`The receiver did not answer: ${cause.message}`, { cause })));
+    sent.end(body);
+  });
+}
+
 export default async function execute(input, ctx) {
   const url = String(input.url || "").trim();
   if (!/^https?:\/\//i.test(url)) {
@@ -70,7 +89,7 @@ export default async function execute(input, ctx) {
     err.code = "invalid_input";
     throw err;
   }
-  await assertPublicUrl(url, ["1", "true"].includes(String(ctx?.connections?.webhooks?.allowPrivate ?? "")));
+  const checked = await assertPublicUrl(url, ["1", "true"].includes(String(ctx?.connections?.webhooks?.allowPrivate ?? "")));
   const deliveryId = `whd_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
   const event = String(input.event || "event");
   const rawBody = JSON.stringify({ id: deliveryId, event, data: input.payload ?? {} });
@@ -84,22 +103,16 @@ export default async function execute(input, ctx) {
   }
   const sig = createHmac("sha256", secret).update(`${ts}.${rawBody}`).digest("hex");
 
-  const res = await fetch(url, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      "x-blok-delivery": deliveryId,
-      "x-blok-event": event,
-      "x-blok-signature": `t=${ts},v1=${sig}`,
-    },
-    body: rawBody,
-    signal: AbortSignal.timeout(8000),
-    redirect: "manual",
-  });
+  const status = await post(url, checked, {
+    "content-type": "application/json",
+    "x-blok-delivery": deliveryId,
+    "x-blok-event": event,
+    "x-blok-signature": `t=${ts},v1=${sig}`,
+  }, rawBody, 8000);
 
   await ctx.sql(
     "INSERT INTO blok_webhook_deliveries (id, url, event, status, created_at) VALUES ($1, $2, $3, $4, $5)",
-    [deliveryId, url, event, res.status, new Date().toISOString()],
+    [deliveryId, url, event, status, new Date().toISOString()],
   );
-  return { deliveryId, status: res.status };
+  return { deliveryId, status };
 }

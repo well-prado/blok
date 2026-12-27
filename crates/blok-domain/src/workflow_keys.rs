@@ -129,7 +129,8 @@ fn resolved(schema: &Value) -> &Value {
 }
 
 /// The known key a typing mistake away from `key`, letter case, `-` and `_` aside.
-fn nearest<'a>(key: &str, known: impl Iterator<Item = &'a String>) -> Option<String> {
+#[must_use]
+pub fn nearest<'a>(key: &str, known: impl Iterator<Item = &'a String>) -> Option<String> {
     let plain = |s: &str| -> Vec<char> {
         let letters = s.chars().filter(|c| !matches!(c, '-' | '_'));
         letters.flat_map(char::to_lowercase).collect()

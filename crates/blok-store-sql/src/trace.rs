@@ -46,6 +46,9 @@ const MAX_QUEUED: usize = 50_000;
 /// A run this slow keeps its trace whatever the load.
 const SLOW_MS: f64 = 1000.0;
 
+/// How far apart the kept runs are of a cron or a channel that finds nothing to do.
+const IDLE_EVERY_MS: u64 = 60_000;
+
 /// Of the plain runs a second keeps, one workflow takes at most one in this many...
 const WORKFLOW_SHARE: u64 = 20;
 /// ...or this many, when that is more.
@@ -74,6 +77,8 @@ pub(crate) struct TraceQueue {
     /// Most plain runs kept per second; 0 keeps them all (see [`SqlStore::keep_plain_runs`]).
     plain_per_second: AtomicU64,
     plain_kept: Mutex<PlainKept>,
+    /// When the last idle run of each workflow that was kept started.
+    idle_kept: Mutex<HashMap<String, u64>>,
     left_out_total: AtomicU64,
     /// Every run counted by duration, and the ones left out.
     counts: RunCounts,
@@ -88,6 +93,28 @@ impl TraceQueue {
             return true;
         }
         lock(&self.plain_kept).take(workflow, at_ms / 1000, most)
+    }
+
+    /// Whether an idle run of `workflow` is the first in [`IDLE_EVERY_MS`] (BLOK-557): a cron of
+    /// every second that finds nothing to do wrote 86,400 runs a day.
+    fn is_idle_due(&self, workflow: &str, at_ms: u64) -> bool {
+        if self.plain_per_second.load(Ordering::Relaxed) == 0 {
+            return true;
+        }
+        let mut kept = lock(&self.idle_kept);
+        let last = kept.get(workflow);
+        let due = last.is_none_or(|last| at_ms.abs_diff(*last) >= IDLE_EVERY_MS);
+        if due {
+            kept.insert(workflow.to_owned(), at_ms);
+        }
+        due
+    }
+
+    fn keeps(&self, run: &TraceRun) -> bool {
+        let (workflow, at_ms) = (run.workflow_id.as_str(), run.started_at_ms);
+        stands_out(run)
+            || (!run.facts.idle || self.is_idle_due(workflow, at_ms))
+                && self.has_place(workflow, at_ms)
     }
 }
 
@@ -745,7 +772,7 @@ impl TraceStore for SqlStore {
     }
 
     async fn save_whole_run(&self, run: TraceRun, spans: Vec<TraceSpan>) -> Result<(), BlokError> {
-        if !stands_out(&run) && !self.traces.has_place(&run.workflow_id, run.started_at_ms) {
+        if !self.traces.keeps(&run) {
             self.traces.left_out_total.fetch_add(1, Ordering::Relaxed);
             self.count_run(&run, true);
             return Ok(());
@@ -929,7 +956,7 @@ pub(crate) fn trace_run(r: &sqlx::any::AnyRow) -> Result<TraceRun, BlokError> {
         facts: RunFacts {
             started_by: r.try_get("started_by").map_err(col)?,
             subject: r.try_get("subject").map_err(col)?,
-            tags: BTreeMap::new(),
+            ..RunFacts::default()
         },
     })
 }
@@ -1555,7 +1582,10 @@ mod tests {
         store.save_span(&span("run_0", "a")).await.unwrap();
         store.save_run(&plain("run_0", 5_000)).await.unwrap();
         assert!(store.flush().await.is_err());
+        // The background task may be at its own try, with the rows in its hands meanwhile.
+        let its_try = store.traces.writer.lock().await;
         assert_eq!(store.trace_writer_stats().queued, 2);
+        drop(its_try);
         held.rollback().await.unwrap();
         let mut waited = 0;
         while store.trace_writer_stats().queued > 0 && waited < 100 {

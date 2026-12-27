@@ -49,9 +49,10 @@ async fn checked(state: &StudioState, found: Waiting) -> Result<(Value, bool), B
     let Waiting {
         mut answer,
         workflows,
+        queries,
     } = found;
     let state = state.clone();
-    let look = move || check::problems(state, &workflows);
+    let look = move || check::problems(state, &workflows, &queries);
     let problems = tokio::task::spawn_blocking(look).await;
     let problems = problems.map_err(|e| BlokError::unexpected(e.to_string(), NODE))?;
     let broken = problems.iter().any(Problem::is_error);

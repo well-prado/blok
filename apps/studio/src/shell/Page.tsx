@@ -2,6 +2,7 @@ import { type ErrorComponentProps, Link, type LinkProps, useCanGoBack, useRouter
 import type { ReactNode } from "react";
 import { ApiError } from "@/api/client";
 import { Button, Empty, Logo, type Shape } from "@/ds";
+import { t } from "@/lib/lang";
 import { useDrawer, usePhone, useTheme } from "./phone";
 
 /** A part of the way to the page; one with an address goes there. */
@@ -44,15 +45,15 @@ function PhoneHeader({ inside, title, middle, right }: { inside: boolean; title:
 		<header className="phone-top">
 			<div>
 				{inside ? (
-					<Button icon="left" label="Voltar" onClick={() => (back ? router.history.back() : router.navigate({ to: "/map" }))} />
+					<Button icon="left" label={t("Voltar")} onClick={() => (back ? router.history.back() : router.navigate({ to: "/map" }))} />
 				) : (
-					<button type="button" className="phone-logo" aria-label="Abrir a barra" onClick={drawer}>
+					<button type="button" className="phone-logo" aria-label={t("Abrir a barra")} onClick={drawer}>
 						<Logo width={40} />
 					</button>
 				)}
 				<h1 className="cut">{title}</h1>
 				{right && <span className="phone-do">{right}</span>}
-				<Button icon="sun" label={theme === "dark" ? "Usar o tema claro" : "Usar o tema escuro"} onClick={turn} />
+				<Button icon="sun" label={theme === "dark" ? t("Usar o tema claro") : t("Usar o tema escuro")} onClick={turn} />
 			</div>
 			{middle}
 		</header>
@@ -72,7 +73,7 @@ export function Trouble({ error, retry, shape = "hbb" }: { error: unknown; retry
 	const known = error instanceof ApiError ? error : null;
 	const missing = known?.status === 404;
 	const denied = known?.status === 401 || known?.status === 403;
-	const title = known?.status === 0 ? "O app não respondeu" : denied ? "Sua chave não deixa ver isto" : missing ? "Não existe mais" : (known?.message ?? "Algo quebrou nesta tela");
+	const title = known?.status === 0 ? t("O app não respondeu") : denied ? t("Sua chave não deixa ver isto") : missing ? t("Não existe mais") : (known?.message ?? t("Algo quebrou nesta tela"));
 	return (
 		<div className="page-mid">
 			<Empty
@@ -84,7 +85,7 @@ export function Trouble({ error, retry, shape = "hbb" }: { error: unknown; retry
 					!missing &&
 					!denied && (
 						<Button variant="secondary" icon="refresh" onClick={retry}>
-							Tentar de novo
+							{t("Tentar de novo")}
 						</Button>
 					)
 				}
@@ -96,7 +97,7 @@ export function Trouble({ error, retry, shape = "hbb" }: { error: unknown; retry
 export function Broken({ error, reset }: ErrorComponentProps) {
 	const router = useRouter();
 	return (
-		<Page label="Erro">
+		<Page label={t("Erro")}>
 			<Trouble
 				error={error}
 				retry={() => {
@@ -111,14 +112,14 @@ export function Broken({ error, reset }: ErrorComponentProps) {
 export function Nowhere() {
 	const router = useRouter();
 	return (
-		<Page label="Página não encontrada">
+		<Page label={t("Página não encontrada")}>
 			<div className="page-mid">
 				<Empty
 					shape="hbb"
-					title="Esta página não existe"
+					title={t("Esta página não existe")}
 					action={
 						<Button variant="secondary" icon="map" onClick={() => router.navigate({ to: "/map" })}>
-							Ver o mapa
+							{t("Ver o mapa")}
 						</Button>
 					}
 				/>

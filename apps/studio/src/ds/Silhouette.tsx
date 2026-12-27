@@ -1,3 +1,4 @@
+import { t } from "@/lib/lang";
 import type { RunLook } from "./data";
 
 /**
@@ -93,7 +94,7 @@ export function Silhouette(p: { shape: Shape; fills?: Fill[]; state?: RunLook; a
 	return (
 		<svg
 			role="img"
-			aria-label={p.label ?? "Caminho do workflow"}
+			aria-label={p.label ?? t("Caminho do workflow")}
 			width={width * scale}
 			height={32 * scale}
 			viewBox={`0 0 ${width} 32`}

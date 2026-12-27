@@ -2,7 +2,8 @@
 
 use async_trait::async_trait;
 use blok_domain::BlokError;
-use blok_engine::{MetadataRecord, StudioMetadataStore};
+use blok_engine::{MetadataRecord, SqlExpect, SqlStatement, StudioMetadataStore};
+use serde_json::{Value, json};
 use sqlx::{AnyConnection, Connection, Row};
 
 use crate::pause_news::tell;
@@ -65,6 +66,33 @@ impl StudioMetadataStore for SqlStore {
     fn pauses_heard(&self) -> Option<u64> {
         self.pause_news.changes()
     }
+
+    async fn replace(&self, was: &Value, record: &MetadataRecord) -> Result<bool, BlokError> {
+        let res = sqlx::query(REPLACE)
+            .bind(&record.namespace)
+            .bind(&record.key)
+            .bind(was.to_string())
+            .bind(record.value.to_string())
+            .bind(to_i64(record.updated_at_ms))
+            .execute(&mut *self.conn().await?)
+            .await
+            .map_err(|e| map_sql_err("metadata.replace", &e))?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    fn replacing(&self, was: &Value, record: &MetadataRecord) -> Option<SqlStatement> {
+        Some(SqlStatement {
+            sql: REPLACE.to_owned(),
+            params: vec![
+                json!(record.namespace),
+                json!(record.key),
+                json!(was.to_string()),
+                json!(record.value.to_string()),
+                json!(record.updated_at_ms),
+            ],
+            expect: Some(SqlExpect { rows: 1 }),
+        })
+    }
 }
 
 async fn put(
@@ -99,6 +127,10 @@ async fn delete(conn: &mut AnyConnection, namespace: &str, key: &str) -> Result<
         .map(|done| done.rows_affected() > 0)
         .map_err(|e| map_sql_err("metadata.delete", &e))
 }
+
+/// A record's value is always written as `serde_json` writes it, so equal values are equal text.
+const REPLACE: &str = "UPDATE blok_studio_metadata SET value_json = $4, updated_at_ms = $5
+     WHERE namespace = $1 AND meta_key = $2 AND value_json = $3";
 
 fn decode_metadata_row(row: &sqlx::any::AnyRow) -> Result<MetadataRecord, BlokError> {
     let raw: String = row

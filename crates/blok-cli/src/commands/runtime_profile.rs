@@ -192,6 +192,37 @@ pub(crate) fn write(
         .collect())
 }
 
+/// Crons that fire more often than once a minute and whose every run is journaled (BLOK-557): each
+/// tick keeps a run, its steps and its spans until retention removes them.
+pub(crate) fn busy_crons(loaded: &LoadedProject) -> Vec<(String, String)> {
+    let native: Vec<_> = blok_engine::system_contracts();
+    let mut contracts = loaded.contracts.clone();
+    contracts.extend(native.iter().map(|c| (c.id.clone(), c.clone())));
+    let native = native.into_iter().map(|c| c.id).collect();
+    let often = |(id, wf): &(String, blok_domain::Workflow)| {
+        let cron = wf.trigger.as_ref()?.cron.as_ref()?;
+        let gap = min_interval(&cron.schedule, cron.timezone.as_deref().unwrap_or("UTC"))?;
+        (gap < 60).then(|| (id.clone(), gap))
+    };
+    let mut found: Vec<_> = loaded.workflows.iter().filter_map(often).collect();
+    if found.is_empty() {
+        return Vec::new();
+    }
+    let journaled = blok_engine::journaled(&loaded.workflows, &contracts, &native);
+    found.retain(|(id, _)| journaled.contains(id));
+    let line = |(id, gap): (String, i64)| {
+        let runs = 86_400 / gap.max(1);
+        let line = format!(
+            "{id} fires every {gap} s and each run is kept with its steps, up to {runs} a day, \
+             because it changes more than one commit on the project database. Find the work in one \
+             commit (one step, or one `transaction` block that queues a job with queue/enqueue@1), \
+             or start it when there is some, with a `channel` trigger."
+        );
+        (id, line)
+    };
+    found.into_iter().map(line).collect()
+}
+
 /// Collects every node the entries name; true when one of them is a `wait`.
 fn walk(entries: &[Entry], nodes: &mut BTreeSet<String>) -> bool {
     let mut waits = false;
@@ -419,6 +450,34 @@ mod tests {
         let warnings = super::write(&dir, &loaded).unwrap();
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(warnings[0].1.contains("/whole"));
+    }
+
+    /// BLOK-557: only a cron that both fires often and stores every run is named.
+    #[test]
+    fn a_cron_under_a_minute_is_warned_about_when_each_run_is_kept() {
+        let write =
+            |name: &str| json!({ "name": name, "node": "db/write@1", "inputs": { "query": "q" } });
+        let cron = |schedule: &str, steps: serde_json::Value| {
+            let trigger = json!({ "cron": { "schedule": schedule } });
+            wf(&json!({ "name": "Sweep", "trigger": trigger, "steps": steps }))
+        };
+        let two = json!([write("a"), write("b")]);
+        let block = json!([{ "transaction": "both", "steps": two }]);
+        let workflows = [
+            ("one", cron("* * * * * *", json!([write("a")]))),
+            ("block", cron("*/5 * * * * *", block)),
+            ("two", cron("*/5 * * * * *", two.clone())),
+            ("minute", cron("* * * * *", two)),
+        ];
+        let id = |(name, wf): (&str, _)| (format!("workflows/{name}@1"), wf);
+        let loaded = LoadedProject {
+            workflows: workflows.into_iter().map(id).collect(),
+            ..LoadedProject::default()
+        };
+        let found = super::busy_crons(&loaded);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].0, "workflows/two@1");
+        assert!(found[0].1.contains("every 5 s") && found[0].1.contains("17280 a day"));
     }
 
     #[test]

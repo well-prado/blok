@@ -559,7 +559,7 @@ async fn listen_loop(kv: Weak<SqlKv>, dsn: String) {
                     break;
                 }
                 Heard::Lost(err) => {
-                    if !rest().is_resting() {
+                    if !rest().explains_a_loss() {
                         eprintln!(
                             "blok: LISTEN {KV_CHANNEL} lost its connection ({err}); the kv cache is off until it is back"
                         );
