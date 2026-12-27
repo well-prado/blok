@@ -184,7 +184,7 @@ async fn durations(store: &SqlStore, workflow: &str, at: u64) {
     exec(
         store,
         "INSERT INTO blok_run_durations VALUES
-            ($1, $2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)",
+            ($1, $2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL, NULL, NULL, NULL, NULL)",
         &[json!(at), json!(workflow)],
     )
     .await;

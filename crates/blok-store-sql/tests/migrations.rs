@@ -93,6 +93,7 @@ const LEGACY: &[&str] = &[
     "ALTER TABLE blok_trace_runs DROP COLUMN parent_span_id",
     "DROP TABLE blok_run_tags",
     "DROP TABLE blok_run_numbers",
+    "DROP TABLE blok_run_durations",
     "DROP INDEX blok_trace_runs_plain",
     "DROP INDEX blok_trace_runs_plain_of",
     "DROP INDEX blok_trace_runs_plain_failed",
@@ -171,7 +172,8 @@ async fn sqlite_records_each_host_migration_once() {
         { "scope": "host", "version": 34, "name": "stream_replays" },
         { "scope": "host", "version": 35, "name": "connection_refusals" },
         { "scope": "host", "version": 36, "name": "releases" },
-        { "scope": "host", "version": 38, "name": "studio_access" }
+        { "scope": "host", "version": 38, "name": "studio_access" },
+        { "scope": "host", "version": 39, "name": "run_durations_finer" }
     ]);
     assert_eq!(host_migrations(&store).await, expected);
     store.migrate().await.unwrap();

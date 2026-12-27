@@ -126,6 +126,32 @@ async fn migrate_new_up_and_status() {
 }
 
 /// CORE-20: an operator runs a sweep once against the served database, journaled as `serve`'s runs.
+/// BLOK-538: `dev` and `serve` stop on these, so `check` says them too.
+#[tokio::test]
+async fn check_refuses_migrations_the_host_would_not_apply() {
+    let dir = project("check-order");
+    let write = |name: &str, sql: &str| {
+        std::fs::create_dir_all(dir.join("migrations")).unwrap();
+        std::fs::write(dir.join("migrations").join(name), sql).unwrap();
+    };
+    write("0001_a.sql", "CREATE TABLE a (id TEXT);");
+    cli(&dir, &["check"]).await.unwrap();
+    write("0001_b.sql", "CREATE TABLE b (id TEXT);");
+    let err = cli(&dir, &["check"]).await.unwrap_err();
+    assert!(
+        err.message
+            .contains("migrations/0001_a.sql and migrations/0001_b.sql share one number"),
+        "{err:?}"
+    );
+    let json = cli(&dir, &["check", "--json"]).await.unwrap_err();
+    assert!(json.message.contains("\"bad-migration\""), "{json:?}");
+    std::fs::remove_file(dir.join("migrations/0001_b.sql")).unwrap();
+    write("0002_later.sql", "-- to write\n");
+    let err = cli(&dir, &["check"]).await.unwrap_err();
+    assert!(err.message.contains("holds no SQL yet"), "{err:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[tokio::test]
 async fn run_db_runs_a_workflow_once_on_the_served_database() {
     let dir = project("run_db");

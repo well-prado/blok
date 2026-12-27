@@ -100,8 +100,8 @@ fn has_no_sql(sql: &str) -> bool {
         .all(|code| code.trim().is_empty())
 }
 
-/// Applies the pending migrations and returns their names.
-pub(crate) async fn apply(store: &SqlStore, project_dir: &Path) -> Result<Vec<String>, BlokError> {
+/// The migrations, in order, when the host can apply them: named and numbered well, none empty.
+pub(crate) fn checked(project_dir: &Path) -> Result<Vec<AppMigration>, BlokError> {
     let files = load(project_dir)?;
     if let Some(empty) = files.iter().find(|f| has_no_sql(&f.sql)) {
         return Err(invalid(
@@ -112,7 +112,12 @@ pub(crate) async fn apply(store: &SqlStore, project_dir: &Path) -> Result<Vec<St
             ),
         ));
     }
-    store.apply_app_migrations(&files).await
+    Ok(files)
+}
+
+/// Applies the pending migrations and returns their names.
+pub(crate) async fn apply(store: &SqlStore, project_dir: &Path) -> Result<Vec<String>, BlokError> {
+    store.apply_app_migrations(&checked(project_dir)?).await
 }
 
 /// `serve` and `dev`: applies the pending migrations before serving; any failure stops the boot.
