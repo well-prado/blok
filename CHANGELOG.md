@@ -11,6 +11,14 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Changed
+
+- **A block brought into a route in Studio answers for its own errors (BLOK-633).** Each error of its contract gets a status in the trigger, as
+  `blokctl new workflow` gives it, so what is left to fill is its inputs. A credential an outside service refuses is the app's, never a 401 to the caller. `blokctl new
+  workflow` now gives 429 to `rate_limited` on a node with no connection.
+- Studio's list of blocks says which service a catalog block is of, and no longer reports an optional connection as missing (BLOK-632).
+- "Run with" in Studio starts with the fields the route asks for and its blocks read, and asks a GET for its query and path instead of a body (BLOK-644).
+
 ## [3.0.0-beta.44] — 2026-12-27
 
 Studio edits a published app through Git, shows and queries its tables, and drafts a workflow from words; far more of n8n comes over; and the docs site covers every subject.

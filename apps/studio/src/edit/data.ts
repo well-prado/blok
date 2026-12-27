@@ -19,7 +19,7 @@ export function requestOf(input: unknown, body: unknown): Written {
 }
 
 /** The data a block may read: what the request brought, and what the blocks before it returned. */
-export function useData(definition: Definition | null, at: string | null, run: RunDetail | null, typed: { body: unknown } | null = null): DataGroup[] {
+export function useData(definition: Definition | null, at: string | null, run: RunDetail | null, typed: { body?: unknown } | null = null): DataGroup[] {
 	const earlier = useMemo(() => {
 		if (!definition || !at) return [];
 		return at.startsWith("start:") ? before(definition, "/nowhere") : before(definition, at);

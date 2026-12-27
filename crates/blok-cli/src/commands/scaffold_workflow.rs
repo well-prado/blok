@@ -135,7 +135,8 @@ fn request_schema(input: &Value, props: &Map<String, Value>, params: &[&str]) ->
     Some(schema)
 }
 
-/// The status an error starts with. On a node with a connection, a refused credential is the
+/// The status an error starts with, as Studio gives it too (`statusOf` in
+/// `apps/studio/src/edit/statuses.ts`). On a node with a connection, a refused credential is the
 /// app's and not the caller's, so it is never a 401.
 fn status_of(code: &str, contract: &NodeContract) -> u16 {
     let outside = !contract.connections.is_empty();
@@ -147,7 +148,9 @@ fn status_of(code: &str, contract: &NodeContract) -> u16 {
         "not_found" => 404,
         "conflict" => 409,
         "timeout" => 504,
-        "quota_exceeded" => 503,
+        "rate_limited" | "quota_exceeded" if outside => 503,
+        "rate_limited" | "quota_exceeded" => 429,
+        "upstream_unavailable" => 503,
         "http_refused" | "http_lost" => 502,
         _ if contract.retryable.iter().any(|c| c == code) => 503,
         _ if code.ends_with("_not_found") => 404,
