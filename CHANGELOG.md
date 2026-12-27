@@ -18,6 +18,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **A server of the routes that is being stopped no longer keeps its workers' database awake (BLOK-693).** Azure cuts its way to the workers about 20 s
   before it ends; the notice that failed then left a mark that kept the workers from resting for up to seven days. After one notice got through, only a
   minute of failed ones leaves it.
+- The copies of the repositories in a Studio of many projects (`studio serve --tickets`) no longer fill the disk: the one used longest ago goes,
+  and comes back when somebody works in its project. `BLOK_STUDIO_DISK_MB` says how much disk there is, 2048 when unset (BLOK-640).
+- A Studio that was killed no longer leaves its copies of repositories behind: the next one to start removes them (BLOK-640).
 
 ## [3.0.0-beta.44] — 2026-12-27
 

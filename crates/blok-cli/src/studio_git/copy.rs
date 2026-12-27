@@ -10,6 +10,7 @@ use blok_domain::{BlokError, ErrorCategory};
 use blok_engine::releases::once_read;
 use sha2::{Digest, Sha256};
 
+use super::disk::{Blocks, Folder};
 use super::refuse;
 use crate::commands::studio_files::{DRAFTS, Files, LAYOUT};
 use crate::project::cli_io;
@@ -20,6 +21,8 @@ const ALL_MOST: u64 = 64 * 1024 * 1024;
 /// Of what a commit may hold, which one change may read whole. The text of 1,000 workflows is under
 /// 7 MB.
 const OURS_MOST: u64 = 16 * 1024 * 1024;
+/// On disk, where a short file takes a whole block, and a workflow is there twice.
+pub(super) const DISK_MOST: u64 = 128 * 1024 * 1024;
 /// Of the names of those files, which stay in memory.
 const NAMES_MOST: usize = 2 * 1024 * 1024;
 /// Of the archive's own list of files, which is read whole: about 150,000 of them.
@@ -77,7 +80,9 @@ pub(super) struct Copy {
     committed: BTreeMap<String, Hash>,
     /// Those the commit has and Studio does not read.
     left_out: BTreeSet<String>,
-    _dir: tempfile::TempDir,
+    /// About what it takes on disk, without the drafts.
+    pub takes: u64,
+    _dir: Folder,
 }
 
 /// What is left of what a copy may take.
@@ -85,18 +90,34 @@ struct Left {
     all: u64,
     ours: u64,
     names: usize,
+    disk: Blocks,
 }
 
 impl Left {
+    fn all() -> Self {
+        Self {
+            all: ALL_MOST,
+            ours: OURS_MOST,
+            names: NAMES_MOST,
+            disk: Blocks::default(),
+        }
+    }
+
     fn take(&mut self, file: &str, bytes: usize) -> Result<(), BlokError> {
         let over = |what| git_too_large(&format!("The project's {what}."));
-        let bytes = bytes as u64;
-        self.all = (self.all.checked_sub(bytes))
+        self.all = (self.all.checked_sub(bytes as u64))
             .ok_or_else(|| over("workflows and nodes are over 64 MB"))?;
+        let times = if is_ours(file) { 2 } else { 1 };
+        for _ in 0..times {
+            self.disk.add(file, bytes);
+        }
+        if self.disk.bytes > DISK_MOST {
+            return Err(over("workflows and nodes are over 128 MB on disk"));
+        }
         if !is_ours(file) {
             return Ok(());
         }
-        self.ours = (self.ours.checked_sub(bytes))
+        self.ours = (self.ours.checked_sub(bytes as u64))
             .ok_or_else(|| over("workflows and their tests are over 16 MB"))?;
         // Each has a hash and a place in a map too.
         self.names = (self.names.checked_sub(file.len() + 64))
@@ -128,19 +149,15 @@ impl Copy {
     /// `folder` is the project's in the repository, or nothing.
     pub(super) fn unpack(mut zip: std::fs::File, folder: &str) -> Result<Self, BlokError> {
         list_fits(&mut zip)?;
-        let dir = tempfile::Builder::new().prefix("blok-studio-").tempdir();
+        let dir = Folder::new();
         let dir = dir.map_err(|e| cli_io("make a folder for the repository", &e))?;
         let broken = |e: zip::result::ZipError| {
             let why = format!("The files GitHub sent do not open: {e}.");
             refuse("git_away", ErrorCategory::Dependency, why)
         };
         let mut zip = zip::ZipArchive::new(zip).map_err(broken)?;
-        let (now, before) = (dir.path().join("now"), dir.path().join("before"));
-        let mut left = Left {
-            all: ALL_MOST,
-            ours: OURS_MOST,
-            names: NAMES_MOST,
-        };
+        let (now, before) = (dir.at.path().join("now"), dir.at.path().join("before"));
+        let mut left = Left::all();
         let (mut committed, mut left_out) = (BTreeMap::new(), BTreeSet::new());
         for index in 0..zip.len() {
             let entry = zip.by_index(index).map_err(broken)?;
@@ -190,6 +207,7 @@ impl Copy {
             before,
             committed,
             left_out,
+            takes: left.disk.bytes,
             _dir: dir,
         })
     }
@@ -258,14 +276,18 @@ impl Copy {
         &mut self,
         changed: BTreeMap<String, Option<String>>,
     ) -> Result<(), BlokError> {
+        let mut disk = Blocks::default();
         for (file, text) in changed {
             if let Some(text) = text {
+                disk.add(&file, text.len());
                 write(&self.before, &file, &text)?;
                 self.committed.insert(file, hash(&text));
             } else {
                 self.committed.remove(&file);
             }
         }
+        // What was there before may stay: the copy is made again when it outgrew its room.
+        self.takes += disk.bytes * 2;
         Ok(())
     }
 
