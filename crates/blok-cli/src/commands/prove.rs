@@ -8,8 +8,11 @@ use std::path::Path;
 
 use blok_domain::{BlokError, ErrorCategory, NodeProof};
 use blok_registry::{BlokLockfile, LockedProof, compute_digest};
+use serde::Serialize;
+use serde_json::json;
 use sha2::{Digest, Sha256};
 
+use crate::commands::live_report::Live;
 use crate::commands::node_properties::PropertyRun;
 use crate::commands::node_test::cmd_test;
 use crate::project::{LoadedProject, cli_io, load_project_units};
@@ -45,12 +48,33 @@ struct Target<'a> {
     folder: &'a Path,
 }
 
-/// `blokctl prove [<node>...] [--update]`.
+/// What the prover said of one node.
+#[derive(Debug, Serialize)]
+struct Proved {
+    node: String,
+    ok: bool,
+    theorems: usize,
+    /// The prover and its version.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prover: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
+}
+
+/// How `blokctl prove` runs and answers.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ProveHow<'a> {
+    pub update: bool,
+    pub as_json: bool,
+    pub database: Option<&'a str>,
+    pub live: Live,
+}
+
+/// `blokctl prove [<node>...] [--update] [--json]`.
 pub async fn cmd_prove(
     project_dir: &Path,
     filters: &[String],
-    update: bool,
-    database: Option<&str>,
+    how: ProveHow<'_>,
 ) -> Result<String, BlokError> {
     let loaded = load_project_units(project_dir)?;
     let lock_path = project_dir.join("blok.lock");
@@ -62,47 +86,78 @@ pub async fn cmd_prove(
             "cli.prove",
         ));
     }
-    let mut out = String::new();
-    let mut failed = 0;
+    how.live.tell("start", json!({ "total": targets.len() }));
+    let mut proofs = Vec::new();
     for target in &targets {
-        match prove_node(
-            project_dir,
-            target,
-            lock.proofs.get(target.id),
-            update,
-            database,
-        )
-        .await
-        {
+        how.live.tell("file", json!({ "node": target.id }));
+        let prior = lock.proofs.get(target.id);
+        let proved = match prove_node(project_dir, target, prior, how).await {
             Ok(receipt) => {
-                let _ = writeln!(
-                    out,
-                    "ok   {}: {} theorem(s) accepted by {}",
-                    target.id,
-                    receipt.theorems.len(),
-                    receipt.version
-                );
+                let proved = Proved {
+                    node: target.id.to_owned(),
+                    ok: true,
+                    theorems: receipt.theorems.len(),
+                    prover: Some(receipt.version.clone()),
+                    message: None,
+                };
                 lock.proofs.insert(target.id.to_owned(), receipt);
+                proved
             }
-            Err(reason) => {
-                failed += 1;
-                let _ = writeln!(out, "FAIL {}: {reason}", target.id);
-            }
-        }
+            Err(reason) => Proved {
+                node: target.id.to_owned(),
+                ok: false,
+                theorems: target.proof.theorems.len(),
+                prover: None,
+                message: Some(reason),
+            },
+        };
+        how.live.tell("proof", json!({ "proof": proved }));
+        proofs.push(proved);
     }
+    let failed = proofs.iter().filter(|proved| !proved.ok).count();
+    let report = json!({ "passed": proofs.len() - failed, "failed": failed, "proofs": proofs });
+    let text = if how.as_json {
+        serde_json::to_string_pretty(&report).unwrap_or_default()
+    } else {
+        render(&proofs)
+    };
     if failed > 0 {
         return Err(BlokError::new(
             "node_proof_failed",
             format!(
-                "{failed} of {} proved node(s) failed.\n{out}",
+                "{failed} of {} proved node(s) failed.\n{text}",
                 targets.len()
             ),
             "cli.prove",
             ErrorCategory::Validation,
-        ));
+        )
+        .with_details(report));
     }
     lock.save(&lock_path)?;
-    Ok(format!("{out}Receipts written to blok.lock."))
+    if how.as_json {
+        return Ok(text);
+    }
+    Ok(format!("{text}Receipts written to blok.lock."))
+}
+
+fn render(proofs: &[Proved]) -> String {
+    let mut out = String::new();
+    for proved in proofs {
+        let _ = match (&proved.prover, &proved.message) {
+            (Some(prover), _) => writeln!(
+                out,
+                "ok   {}: {} theorem(s) accepted by {prover}",
+                proved.node, proved.theorems
+            ),
+            (None, why) => writeln!(
+                out,
+                "FAIL {}: {}",
+                proved.node,
+                why.as_deref().unwrap_or_default()
+            ),
+        };
+    }
+    out
 }
 
 fn targets<'a>(loaded: &'a LoadedProject, filters: &[String]) -> Vec<Target<'a>> {
@@ -123,8 +178,7 @@ async fn prove_node(
     project_dir: &Path,
     target: &Target<'_>,
     prior: Option<&LockedProof>,
-    update: bool,
-    database: Option<&str>,
+    how: ProveHow<'_>,
 ) -> Result<LockedProof, String> {
     let proof = target.proof;
     let spec_path = target.folder.join(&proof.spec);
@@ -132,7 +186,7 @@ async fn prove_node(
         .map_err(|e| format!("cannot read {}: {e}", spec_path.display()))?;
     let spec_digest = compute_digest(spec.as_bytes());
     if let Some(prior) = prior
-        && !update
+        && !how.update
     {
         let named: std::collections::BTreeSet<&String> = proof.theorems.iter().collect();
         let same_theorems = prior.theorems.keys().eq(named);
@@ -168,7 +222,7 @@ async fn prove_node(
         &[target.id.to_owned()],
         false,
         Some(run),
-        database,
+        how.database,
     )
     .await
     .map_err(|e| format!("its properties do not hold on the handler: {}", e.message))?;

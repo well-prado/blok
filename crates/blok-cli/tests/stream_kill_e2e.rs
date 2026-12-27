@@ -226,19 +226,32 @@ async fn scenario(dir: &Path, dsn: &str, db: &SqlStore, (port, env): (u16, &[(&s
     assert_eq!(after, RECORDS, "records lost:\n{}", replica.log());
     let twice = check_deliveries(db).await;
 
+    // The last row is written inside its run, and the offset moves once that run ended.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut ls = listed(dir, dsn);
+    while group(&ls)["lag"] != 0 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        ls = listed(dir, dsn);
+    }
+    assert_eq!(group(&ls)["nextOffset"], RECORDS, "{ls}");
+    assert_eq!(group(&ls)["lag"], 0, "{ls}");
+    println!(
+        "RESULT stream-kill: records={RECORDS} delivered_at_kill={at_kill} redelivered={twice:?}"
+    );
+}
+
+fn listed(dir: &Path, dsn: &str) -> Value {
     let ls = Command::new(env!("CARGO_BIN_EXE_blokctl"))
         .arg("--cwd")
         .arg(dir)
         .args(["stream", "ls", "--json", "--db", dsn])
         .output()
         .unwrap();
-    let ls: Value = serde_json::from_slice(&ls.stdout).unwrap();
-    let group = &ls["streams"][0]["groups"][0];
-    assert_eq!(group["nextOffset"], RECORDS, "{ls}");
-    assert_eq!(group["lag"], 0, "{ls}");
-    println!(
-        "RESULT stream-kill: records={RECORDS} delivered_at_kill={at_kill} redelivered={twice:?}"
-    );
+    serde_json::from_slice(&ls.stdout).unwrap()
+}
+
+fn group(ls: &Value) -> &Value {
+    &ls["streams"][0]["groups"][0]
 }
 
 /// Every record ran, in offset order, and at most one ran twice (in a row): the one in flight.

@@ -2,7 +2,7 @@
 //! queue, a stream or a channel another one takes from. It is read from the workflows as written,
 //! so what a node's own code sends is not here.
 
-use blok_domain::{Branch, Entry, Step, Workflow};
+use blok_domain::{Branch, Entry, FailureKind, Step, Workflow};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -10,7 +10,7 @@ use serde_json::Value;
 #[serde(rename_all = "camelCase")]
 pub(super) struct Link {
     /// `call`, `start`, `queue`, `stream`, `channel`, or what a route hands over: `lines`,
-    /// `frames`, `refused`.
+    /// `frames`, `refused`; or `runs`: `to` is told when a run of `from` goes wrong.
     kind: &'static str,
     from: String,
     /// The step that does it, by its JSON pointer in `from`; none for what the trigger hands over.
@@ -42,6 +42,7 @@ pub(super) fn of(workflows: &[(String, Workflow)]) -> Vec<Link> {
             links: &mut all,
         };
         from.trigger(workflow);
+        from.heard(workflow);
         each_step(&workflow.steps, "/steps", &mut |step, at| {
             from.step(step, at);
         });
@@ -97,6 +98,27 @@ impl From<'_> {
         for (kind, run) in handed {
             if let Some(run) = run {
                 self.workflow(kind, None, run);
+            }
+        }
+    }
+
+    /// The workflows whose `runs` trigger hears about this one. An alert that fails starts no other
+    /// (BLOK-418), so one that listens is heard by nobody.
+    fn heard(&mut self, workflow: &Workflow) {
+        let listens = |workflow: &Workflow| workflow.trigger.as_ref()?.runs.clone();
+        if listens(workflow).is_some() {
+            return;
+        }
+        let kinds = [
+            FailureKind::Failed,
+            FailureKind::Stuck,
+            FailureKind::DeadlineMissed,
+        ];
+        for (to, listener) in self.workflows {
+            let hears =
+                listens(listener).is_some_and(|on| kinds.iter().any(|k| on.hears(*k, self.id)));
+            if hears {
+                self.workflow("runs", None, to);
             }
         }
     }

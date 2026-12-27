@@ -153,6 +153,8 @@ pub struct GroupState {
     /// Failed runs of the record at `next_offset`.
     pub attempts: u32,
     pub last_error: Option<Value>,
+    /// How many times it was moved back: its records' runs since then are new ones.
+    pub replays: u32,
 }
 
 const STREAMS: &str = "SELECT s.name, s.partitions, COUNT(r.record_offset) AS records,
@@ -161,7 +163,7 @@ const STREAMS: &str = "SELECT s.name, s.partitions, COUNT(r.record_offset) AS re
     GROUP BY s.name, s.partitions ORDER BY s.name";
 
 const GROUPS: &str = "SELECT o.stream, o.grp, o.part, o.next_offset, o.owner, o.lease_until_ms,
-        o.attempts, o.last_error_json, COALESCE(h.next_offset, 0) AS head,
+        o.attempts, o.last_error_json, o.replays, COALESCE(h.next_offset, 0) AS head,
         (SELECT COUNT(*) FROM blok_stream_records r
          WHERE r.stream = o.stream AND r.part = o.part AND r.record_offset >= o.next_offset) AS lag
     FROM blok_stream_offsets o
@@ -206,6 +208,7 @@ pub async fn list(db: &dyn SqlGateway) -> Result<Vec<StreamState>, BlokError> {
             lease_until_ms: cell(row, "lease_until_ms").and_then(|n| u64::try_from(n).ok()),
             attempts: u32_cell(row, "attempts"),
             last_error: text(row, "last_error_json").and_then(|e| serde_json::from_str(&e).ok()),
+            replays: u32_cell(row, "replays"),
         });
     }
     let mut sources = list_sources(db).await?;
@@ -252,7 +255,7 @@ const HEAD_OF_ROW: &str = "(SELECT h.next_offset FROM blok_stream_heads h
     WHERE h.stream = blok_stream_offsets.stream AND h.part = blok_stream_offsets.part)";
 
 /// Moves `group` of `stream` (one partition, or all) and drops its holder, so the worker that
-/// held it reads the new offset; how many partitions moved (0: the group has no offset yet).
+/// held it reads the new offset; moved back, its records run as new runs (BLOK-496). How many partitions moved (0: the group has no offset yet).
 pub async fn reset(
     db: &dyn SqlGateway,
     (stream, group): (&str, &str),
@@ -276,6 +279,7 @@ pub async fn reset(
     };
     let sql = format!(
         "UPDATE blok_stream_offsets SET next_offset = {target}, owner = NULL,
+            replays = replays + CASE WHEN {target} < next_offset THEN 1 ELSE 0 END,
             lease_until_ms = NULL, attempts = 0, last_error_json = NULL, updated_at_ms = $3
          WHERE stream = $1 AND grp = $2 AND ($4 < 0 OR part = $4)"
     );

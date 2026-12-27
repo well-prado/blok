@@ -1,0 +1,49 @@
+name: npm
+
+# Publishes `blokctl` on npm from the binaries of a release (BLOK-459). It runs only by hand: the
+# tag "latest" is what `npx blokctl` gives everybody, and moving it from BLOK 2 is the owner's choice.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag, e.g. v3.0.0-beta.43
+        type: string
+        required: true
+      channel:
+        description: The npm tag it goes out under (npx blokctl@next, npx blokctl)
+        type: choice
+        options: [next, latest]
+        default: next
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    name: Publish ${{ inputs.tag }} as ${{ inputs.channel }}
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag }}
+      CHANNEL: ${{ inputs.channel }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: Download the binaries of the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir binaries -p 'blokctl-*'
+      - name: Write the packages
+        run: node npm/pack.mjs --version "${TAG#v}" --binaries binaries --out packages | tee order
+      - name: Try the one of this machine
+        run: sh npm/try.sh packages linux-x64
+      - name: Publish, the platforms first
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          while read -r package; do
+            npm publish "./$package" --access public --tag "$CHANNEL" --provenance
+          done < order

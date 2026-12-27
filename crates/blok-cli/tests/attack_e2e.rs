@@ -722,19 +722,21 @@ async fn path_traversal(s: &Serve, bad: &mut Findings) {
         }
     }
     let token = good_token();
-    let ok = s.raw_get("/__blok/assets/app.js", Some(&token)).await;
+    let ok = s
+        .raw_get("/__blok/studio/assets/app.js", Some(&token))
+        .await;
     if status_of(&ok) != 200 {
         bad.push(format!("studio: control asset answered {}", status_of(&ok)));
     }
     for path in [
-        "/__blok/assets/../../secret.txt",
-        "/__blok/assets/..%2f..%2fsecret.txt",
-        "/__blok/assets/%2e%2e/%2e%2e/secret.txt",
-        "/__blok/assets/%2e%2e%2f%2e%2e%2fsecret.txt",
-        "/__blok/assets/..%5c..%5csecret.txt",
-        "/__blok/assets/%2fetc%2fpasswd",
-        "/__blok/assets/link.js",
-        "/__blok/assets/app.js%00",
+        "/__blok/studio/assets/../../secret.txt",
+        "/__blok/studio/assets/..%2f..%2fsecret.txt",
+        "/__blok/studio/assets/%2e%2e/%2e%2e/secret.txt",
+        "/__blok/studio/assets/%2e%2e%2f%2e%2e%2fsecret.txt",
+        "/__blok/studio/assets/..%5c..%5csecret.txt",
+        "/__blok/studio/assets/%2fetc%2fpasswd",
+        "/__blok/studio/assets/link.js",
+        "/__blok/studio/assets/app.js%00",
     ] {
         let answer = s.raw_get(path, Some(&token)).await;
         if status_of(&answer) == 200 || answer.contains(MARKER) || answer.contains("root:x:0:0") {

@@ -4,8 +4,12 @@ Studio draws an app's dashboards without Grafana (CLOUD-12): panels on its metri
 its runs, from JSON files kept in the app. `blokctl obs add dashboards --backend blok` writes the
 BLOK overview, and a Grafana dashboard converts with `blokctl obs import-grafana` (CLOUD-13).
 
-The screens are being built again with the rest of the new Studio (BLOK-515): until they are in it,
-the files, the API and the commands below work, and nothing draws the panels.
+Studio's Panels page (`/__blok/studio/panels`) opens on an overview of the app that needs no file,
+and lists the app's own dashboards beside it. Logs and alerts are its other two tabs.
+
+**Novo painel** and **Editar** make a dashboard on the page: lines, bars, numbers, runs and logs of what the app keeps, without
+a query to write, saved as the same file. The tab of alerts makes and changes the rules of `alerts/rules.json` the same way.
+Both need the right to edit: `blokctl dev`, not `serve`.
 
 ```bash guide-test
 blokctl init shop && cd shop
@@ -13,9 +17,9 @@ blokctl obs add metrics                       # the counters the panels draw
 blokctl obs add dashboards --backend blok     # dashboards/blok-overview.json
 ```
 
-`runs` and `text` panels work with that alone. The metric and log panels read BLOK's own metrics
-and logs backends (ADR 0047), which `blokctl serve` and `blokctl dev` do not start yet
-(CLOUD-200): until they do, Studio says so on those panels.
+`runs` and `text` panels work with that alone. The metric and log panels read what the app keeps
+itself (ADR 0047): turn it on with `blokctl obs add metrics --backend blok` and
+`blokctl obs add logging --backend blok`. Without them Studio says so on those panels.
 
 A Grafana export converts the same way, with what it could not convert listed as warnings:
 
@@ -120,8 +124,8 @@ A panel of errors per hour and app, from the logs alone (a query with an empty `
   `query` variable's options come from an instant query; `label_values(metric, label)` runs as
   `sum by (label) (metric)`. `$__interval`, `$__rate_interval` (4 × the step, at least 1m) and
   `$__range` are filled from the range.
-- **Time and refresh:** the range picker (5 minutes to 7 days) and auto refresh (off, 5s … 5m)
-  start from `time` and `refresh`.
+- **Time and refresh:** the range picker (15 minutes to 30 days) starts from `time`; the panels are
+  read again every `refresh` (15 s without one, never with `off`).
 
 ## The API Studio reads
 

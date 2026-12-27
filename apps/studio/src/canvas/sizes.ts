@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { Block } from "./graph";
 import { type Preview, previewHeight } from "./preview";
 
@@ -13,6 +14,8 @@ export interface Fact {
 export interface Opened {
 	facts: Fact[];
 	action?: { icon: "play" | "right"; text: string; run: () => void };
+	/** What a person fills in, in the place of the facts. It says how much room it takes. */
+	form?: { body: ReactNode; w: number; h: number };
 	/** The fact whose whole value shows. */
 	shown?: number;
 }
@@ -60,8 +63,10 @@ export function heightOf(block: Block, preview: Preview | null, line: (step: Blo
 }
 
 export function openSize(block: Block, preview: Preview | null, opened: Opened): { w: number; h: number } {
+	if (opened.form && block.kind === "new") return { w: opened.form.w, h: opened.form.h };
 	const own = block.kind === "decision" ? 196 : widthOf(block, preview);
 	const shown = opened.facts[opened.shown ?? -1]?.whole !== undefined;
 	const facts = 14 + 32 + 10 + factsHeight(opened.facts.length) + (shown ? WHOLE + 10 : 0) + (opened.action ? 54 : 0) + 16;
+	if (opened.form) return { w: (block.kind === "start" ? 150 : own) + 32 + opened.form.w, h: Math.max(opened.form.h + 60, HEAD + 14 + previewHeight(preview) + 16) };
 	return { w: own + 32 + FACTS_WIDTH + (shown ? 84 : 0), h: Math.max(facts, HEAD + 14 + previewHeight(preview) + 16) };
 }

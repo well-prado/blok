@@ -1,0 +1,8 @@
+{
+  "node": "pix/cobrar@1",
+  "cases": [
+    { "name": "cobra", "input": { "pedido": 1, "total": 24890 }, "expect": { "output": { "id": "pay_8001" } } },
+    { "name": "o banco recusa", "input": { "pedido": 1, "total": 1300 }, "expect": { "error": "recusado" } },
+    { "name": "o banco está fora", "input": { "pedido": 1, "total": 1700 }, "expect": { "error": "indisponivel" } }
+  ]
+}

@@ -12,6 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::links;
+use super::words::{best, score, words};
 use crate::studio_api::StudioState;
 use crate::studio_api::shelf::{CatalogState, Facts, Offer, Offers, Shelf, Source, Tests};
 
@@ -51,8 +52,7 @@ pub(super) async fn list(
     let shelf = on_shelf(&state, |shelf| (shelf.connected(), shelf.offers())).await;
     let (connected, offers) = shelf.map_or((None, Offers::default()), |(c, o)| (Some(c), o));
     let connected = with_stored(&state, connected).await;
-    let words = ask.q.unwrap_or_default().to_lowercase();
-    let words: Vec<&str> = words.split_whitespace().collect();
+    let words = words(ask.q.as_deref());
     let mut hits: Vec<(usize, usize, Known<'_>)> = every(&state, &offers)
         .filter_map(|known| {
             let rank = KINDS.iter().position(|kind| *kind == known.source.kind)?;
@@ -76,6 +76,20 @@ pub(super) async fn list(
         .collect();
     let body = json!({ "nodes": nodes, "total": hits.len(), "catalog": offers.catalog });
     (StatusCode::OK, Json(body))
+}
+
+/// The nodes the app has that answer `words`, as the search of everything shows them.
+pub(super) fn found(state: &StudioState, words: &[String], most: usize) -> (Vec<Value>, usize) {
+    let offers = Offers::default();
+    let hits = every(state, &offers).filter_map(|known| Some((known.score(words)?, known)));
+    let (page, total) = best(hits.collect(), most);
+    let nodes = page.iter().map(|known| {
+        json!({
+            "id": known.contract.id, "title": title(known.contract),
+            "description": known.contract.description, "source": known.source.kind,
+        })
+    });
+    (nodes.collect(), total)
 }
 
 /// One node: all its contract says, where it is used, and what checked it.
@@ -205,30 +219,16 @@ fn every<'a>(state: &'a StudioState, offers: &'a Offers) -> impl Iterator<Item =
 }
 
 impl Known<'_> {
-    /// `None` unless every word is found; the name counts most, then the keywords, then the rest.
-    fn score(&self, words: &[&str]) -> Option<usize> {
-        if words.is_empty() {
-            return Some(0);
-        }
+    /// The name counts most, then the keywords, then the rest.
+    fn score(&self, words: &[String]) -> Option<usize> {
         let contract = self.contract;
-        let name = format!("{} {}", contract.id, title(contract)).to_lowercase();
+        let name = format!("{} {}", contract.id, title(contract));
         let filed = self.offer.map(|offer| {
             let category = offer.category.as_deref().unwrap_or_default();
-            format!("{} {category}", offer.keywords.join(" ")).to_lowercase()
+            format!("{} {category}", offer.keywords.join(" "))
         });
-        let about = contract.description.to_lowercase();
-        words.iter().try_fold(0, |total, word| {
-            let points = if name.contains(word) {
-                3
-            } else if filed.as_ref().is_some_and(|filed| filed.contains(word)) {
-                2
-            } else if about.contains(word) {
-                1
-            } else {
-                return None;
-            };
-            Some(total + points)
-        })
+        let filed = filed.as_deref().unwrap_or_default();
+        score(words, &[(3, &name), (2, filed), (1, &contract.description)])
     }
 
     /// What the palette shows.

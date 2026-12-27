@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Button, Mark, type Tone, cx } from "./basics";
 import type { IconName } from "./icons";
@@ -32,6 +32,8 @@ export interface Place {
 /** A floating panel at a place of the window. Escape and a press outside close it. */
 export function Popover(p: { label: string; at: Place; width?: number; role?: "menu" | "dialog"; onClose: () => void; children: ReactNode }) {
 	const box = useRef<HTMLDivElement>(null);
+	// An open dialog makes the rest of the page deaf: what opens from it stands in it.
+	const [home] = useState(() => document.querySelector("dialog[open]") ?? document.body);
 	const close = useRef(p.onClose);
 	close.current = p.onClose;
 	useEffect(() => {
@@ -43,6 +45,8 @@ export function Popover(p: { label: string; at: Place; width?: number; role?: "m
 		const key = (event: KeyboardEvent) => {
 			if (event.key === "Escape") {
 				event.stopPropagation();
+				// The dialog below it stays open.
+				event.preventDefault();
 				close.current();
 			}
 			if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
@@ -67,15 +71,17 @@ export function Popover(p: { label: string; at: Place; width?: number; role?: "m
 		<div ref={box} className="pan app over scr" role={p.role ?? "menu"} aria-label={p.label} style={{ ...p.at, width: p.width ?? 240 }}>
 			{p.children}
 		</div>,
-		document.body,
+		home,
 	);
 }
 
-/** Below an element, inside the window. */
+/** Below an element, or above it where there is more room, inside the window. */
 export function below(element: Element, width = 240, align: "left" | "right" = "left"): Place {
 	const box = element.getBoundingClientRect();
 	const left = align === "left" ? box.left : box.right - width;
-	return { left: Math.max(8, Math.min(left, innerWidth - width - 8)), top: box.bottom + 6 };
+	const side = { left: Math.max(8, Math.min(left, innerWidth - width - 8)) };
+	const under = innerHeight - box.bottom;
+	return under < 240 && box.top > under ? { ...side, bottom: innerHeight - box.top + 6 } : { ...side, top: box.bottom + 6 };
 }
 
 export function Dialog(p: { title: string; width?: number; onClose: () => void; children?: ReactNode; actions?: ReactNode; onSubmit?: () => void }) {

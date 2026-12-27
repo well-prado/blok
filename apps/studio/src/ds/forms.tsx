@@ -1,8 +1,9 @@
-import { type KeyboardEvent, type ReactNode, useId, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Icon, Mark, cx } from "./basics";
+import type { IconName } from "./icons";
 import { MenuItem, type Place, Popover, below } from "./overlays";
 
-export function Input(p: { label?: string; value: string; onChange: (value: string) => void; placeholder?: string; type?: string; mono?: boolean; error?: string; autoFocus?: boolean; multiline?: boolean }) {
+export function Input(p: { label?: string; value: string; onChange: (value: string) => void; placeholder?: string; type?: string; mono?: boolean; error?: string; autoFocus?: boolean; multiline?: boolean; rows?: number }) {
 	const id = useId();
 	const shared = {
 		className: cx("in", p.mono !== false && "m"),
@@ -16,7 +17,7 @@ export function Input(p: { label?: string; value: string; onChange: (value: stri
 		<label className="lab">
 			{p.label}
 			{p.multiline ? (
-				<textarea {...shared} rows={6} spellCheck={false} onChange={(event) => p.onChange(event.target.value)} />
+				<textarea {...shared} rows={p.rows ?? 6} spellCheck={false} onChange={(event) => p.onChange(event.target.value)} />
 			) : (
 				<input {...shared} type={p.type ?? "text"} spellCheck={false} onChange={(event) => p.onChange(event.target.value)} />
 			)}
@@ -78,6 +79,39 @@ export function Select(p: { label: string; value: string; options: Option[]; onC
 	);
 }
 
+/** One of a few, chosen from a button of a bar. */
+export function Choice(p: { label: string; value: string; options: Option[]; icon?: IconName; onChange: (value: string) => void; width?: number }) {
+	const [at, setAt] = useState<Place | null>(null);
+	const chosen = p.options.find((option) => option.value === p.value)?.text ?? p.value;
+	return (
+		<>
+			<button type="button" className="b so drop" aria-haspopup="menu" aria-expanded={!!at} aria-label={`${p.label}: ${chosen}`} onClick={(event) => setAt(at ? null : below(event.currentTarget, p.width ?? 220, "right"))}>
+				{p.icon && <Icon name={p.icon} />}
+				<span className="cut">{chosen}</span>
+				<Icon name="down" size={14} />
+			</button>
+			{at && (
+				<Popover label={p.label} at={at} width={p.width ?? 220} onClose={() => setAt(null)}>
+					{p.options.map((option) => (
+						<MenuItem
+							key={option.value}
+							selected={option.value === p.value}
+							onClick={() => {
+								p.onChange(option.value);
+								setAt(null);
+							}}
+						>
+							<span className="cut" style={{ display: "block" }}>
+								{option.text}
+							</span>
+						</MenuItem>
+					))}
+				</Popover>
+			)}
+		</>
+	);
+}
+
 export function Search(p: { value: string; onChange: (value: string) => void; placeholder?: string; width?: number | string; onKeyDown?: (event: KeyboardEvent) => void; autoFocus?: boolean }) {
 	const text = p.placeholder ?? "Buscar";
 	return (
@@ -129,8 +163,15 @@ export function Tick({ checked, onChange, label }: { checked: boolean; onChange:
 }
 
 export function Tabs<T extends string>(p: { label: string; items: { value: T; text: string }[]; value: T; onChange: (value: T) => void; compact?: boolean }) {
+	const row = useRef<HTMLElement>(null);
+	// On a phone the row may be wider than the page: the one in use is brought into view.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: it moves when the choice or the row does
+	useEffect(() => {
+		const on = row.current?.querySelector<HTMLElement>(".on");
+		if (row.current && on) row.current.scrollLeft = on.offsetLeft - (row.current.clientWidth - on.offsetWidth) / 2;
+	}, [p.value, p.items.length]);
 	return (
-		<nav aria-label={p.label} className="pan tabs">
+		<nav ref={row} aria-label={p.label} className="pan tabs">
 			{p.items.map((item) => (
 				<button
 					key={item.value}

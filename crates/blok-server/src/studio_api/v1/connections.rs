@@ -2,7 +2,7 @@
 //! and state, who used them, and connecting an account. A value never leaves: fields are listed
 //! by name, and writing one is one way.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use axum::body::Bytes;
 use axum::extract::{Extension, Path, Query, State};
@@ -14,6 +14,9 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
+use super::connection_state::{rows, uses};
+use super::connection_test;
+use super::files::{Refused, may_act};
 use crate::studio_api::StudioState;
 
 /// Reads listed when not told, and the most one answer holds.
@@ -51,6 +54,49 @@ pub struct SignedIn {
     pub choose: Option<Choosing>,
 }
 
+/// A value somebody wrote for a connection.
+#[derive(Clone, Default)]
+pub struct NewValue {
+    pub fields: Map<String, Value>,
+    /// Fields that stay as they are: the screen never had their values.
+    pub keep: Vec<String>,
+    /// What its nodes call the service, when a workflow uses it.
+    pub provider: Option<String>,
+}
+
+impl std::fmt::Debug for NewValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<&String> = self.fields.keys().collect();
+        f.debug_struct("NewValue")
+            .field("fields", &names)
+            .field("keep", &self.keep)
+            .finish_non_exhaustive()
+    }
+}
+
+impl NewValue {
+    /// The connection's whole value, over the one it `held`.
+    pub fn over(
+        &self,
+        held: &BTreeMap<String, String>,
+    ) -> Result<BTreeMap<String, String>, BlokError> {
+        let mut whole = BTreeMap::new();
+        for name in &self.keep {
+            let value = held.get(name).ok_or_else(|| {
+                let why = format!("The connection has no field \"{name}\" to keep.");
+                BlokError::invalid_input(why, "studio")
+            })?;
+            whole.insert(name.clone(), value.clone());
+        }
+        let texts = self.fields.iter().filter_map(|(name, value)| {
+            let value = value.as_str()?;
+            Some((name.clone(), value.to_owned()))
+        });
+        whole.extend(texts);
+        Ok(whole)
+    }
+}
+
 /// The app's connections, as the Studio may see and change them; `blokctl` implements it.
 #[async_trait::async_trait]
 pub trait ConnectionsPanel: Send + Sync {
@@ -63,13 +109,19 @@ pub trait ConnectionsPanel: Send + Sync {
     async fn list(&self) -> Result<Vec<Value>, BlokError>;
     async fn versions(&self, name: &str) -> Result<Vec<Value>, BlokError>;
     async fn reads(&self, name: &str, limit: u32) -> Result<Vec<Value>, BlokError>;
-    /// Writes a new version and answers its number.
+    /// What the catalog says of a provider's connections: `{ connector, fields, test }`.
+    fn known(&self, provider: &str) -> Option<Value>;
+    /// `text` without any value connection `name` holds.
+    fn hide(&self, name: &str, text: &str) -> String;
+    /// Writes a new value and answers its version, where the store keeps versions.
     async fn write(
         &self,
         name: &str,
-        fields: Map<String, Value>,
+        value: NewValue,
         actor: &str,
-    ) -> Result<i64, BlokError>;
+    ) -> Result<Option<i64>, BlokError>;
+    /// Takes the connection and its values away.
+    async fn remove(&self, name: &str, actor: &str) -> Result<(), BlokError>;
     async fn connect(
         &self,
         name: &str,
@@ -85,7 +137,10 @@ pub trait ConnectionsPanel: Send + Sync {
 pub fn router() -> Router<StudioState> {
     Router::new()
         .route("/__blok/api/v1/connections", get(list))
-        .route("/__blok/api/v1/connections/:name", get(one).put(write))
+        .route(
+            "/__blok/api/v1/connections/:name",
+            get(one).put(write).delete(remove),
+        )
         .route("/__blok/api/v1/connections/:name/versions", get(versions))
         .route("/__blok/api/v1/connections/:name/reads", get(reads))
         .route("/__blok/api/v1/connections/:name/connect", post(connect))
@@ -93,21 +148,43 @@ pub fn router() -> Router<StudioState> {
             "/__blok/api/v1/connections/:name/disconnect",
             post(disconnect),
         )
+        .route("/__blok/api/v1/connections/:name/test", post(test))
 }
 
 fn failed(err: &BlokError) -> Reply {
     let status = match err.code.as_str() {
         "not_found" => StatusCode::NOT_FOUND,
+        "wrong_key" => StatusCode::FORBIDDEN,
+        "needs_inputs" => StatusCode::UNPROCESSABLE_ENTITY,
         "invalid_input" => StatusCode::BAD_REQUEST,
-        "conflict" | "not_versioned" | "missing_connection" => StatusCode::CONFLICT,
+        "conflict" | "not_versioned" | "missing_connection" | "in_use" | "no_test"
+        | "needs_confirmation" => StatusCode::CONFLICT,
         "account_refused" => StatusCode::BAD_GATEWAY,
         _ if err.retryable => StatusCode::SERVICE_UNAVAILABLE,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
-    (
-        status,
-        Json(json!({ "error": err.code, "message": err.message })),
-    )
+    let mut body = json!({ "error": err.code, "message": err.message });
+    let details = err.extra.as_ref().and_then(|extra| extra.details.as_ref());
+    for (key, value) in details.and_then(Value::as_object).into_iter().flatten() {
+        body[key] = value.clone();
+    }
+    (status, Json(body))
+}
+
+/// Under `blokctl dev`, which asks nobody to sign in, only its own Studio may change something.
+fn may_change(state: &StudioState, headers: &HeaderMap) -> Result<(), BlokError> {
+    if state.files.is_none() {
+        return Ok(());
+    }
+    may_act(state, headers).map_err(|Refused(err)| err)
+}
+
+/// What services answered to the value before says nothing about the new one.
+async fn new_value(state: &StudioState, name: &str) -> Result<(), BlokError> {
+    match state.engine.connection_health() {
+        Some(health) => health.forget(name).await,
+        None => Ok(()),
+    }
 }
 
 fn answer(state: &StudioState, result: Result<Value, BlokError>) -> Reply {
@@ -155,67 +232,11 @@ fn read<T: DeserializeOwned>(body: &Bytes) -> Result<T, BlokError> {
     })
 }
 
-/// The workflows that bind each connection, by the connection's name.
-fn used_by(state: &StudioState) -> BTreeMap<String, BTreeSet<String>> {
-    let mut by: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for (id, workflow) in state.workflows.iter() {
-        let mut names = BTreeSet::new();
-        if let Ok(doc) = serde_json::to_value(workflow) {
-            bound(&doc, &mut names);
-        }
-        for name in names {
-            by.entry(name).or_default().insert(id.clone());
-        }
-    }
-    by
-}
-
-fn bound(doc: &Value, names: &mut BTreeSet<String>) {
-    match doc {
-        Value::Object(map) => {
-            if let Some(connect) = map.get("connect").and_then(Value::as_object) {
-                names.extend(
-                    connect
-                        .values()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned),
-                );
-            }
-            if let Some(sealed) = map.get("sealed").and_then(Value::as_object) {
-                let keys = sealed.values().filter_map(|s| s["key"].as_str());
-                names.extend(keys.map(str::to_owned));
-            }
-            map.values().for_each(|value| bound(value, names));
-        }
-        Value::Array(items) => items.iter().for_each(|value| bound(value, names)),
-        _ => {}
-    }
-}
-
-async fn rows(state: &StudioState) -> Result<Vec<Value>, BlokError> {
-    let mut rows = panel(state)?.list().await?;
-    let used = used_by(state);
-    let mut missing: BTreeSet<&String> = used.keys().collect();
-    for row in &mut rows {
-        let name = row["name"].as_str().unwrap_or_default().to_owned();
-        missing.remove(&name);
-        row["usedBy"] = json!(used.get(&name).cloned().unwrap_or_default());
-    }
-    for name in missing {
-        rows.push(json!({
-            "name": name, "kind": "fields", "source": null, "state": "missing",
-            "stateSinceAtMs": null, "version": null, "fields": [], "usedBy": used[name],
-        }));
-    }
-    rows.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
-    Ok(rows)
-}
-
 async fn list(State(state): State<StudioState>) -> Reply {
     let result = async {
         let shown = panel(&state)?;
         Ok(json!({
-            "connections": rows(&state).await?,
+            "connections": rows(&state, shown).await?,
             "store": shown.store(),
             "can": { "write": shown.can_write(), "connect": shown.can_connect() },
             "more": false,
@@ -227,7 +248,10 @@ async fn list(State(state): State<StudioState>) -> Reply {
 
 async fn one(State(state): State<StudioState>, Path(name): Path<String>) -> Reply {
     let result = async {
-        let found = rows(&state).await?.into_iter().find(|r| r["name"] == *name);
+        let found = rows(&state, panel(&state)?)
+            .await?
+            .into_iter()
+            .find(|r| r["name"] == *name);
         found
             .map(|row| json!({ "connection": row }))
             .ok_or_else(|| {
@@ -278,25 +302,100 @@ async fn reads(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WriteBody {
+    #[serde(default)]
     fields: Map<String, Value>,
+    #[serde(default)]
+    keep: Vec<String>,
 }
 
 async fn write(
     State(state): State<StudioState>,
     Path(name): Path<String>,
     principal: Option<Extension<Principal>>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Reply {
     let result = async {
-        let WriteBody { fields } = read(&body)?;
+        may_change(&state, &headers)?;
+        let WriteBody { fields, keep } = read(&body)?;
         if fields.is_empty() || !fields.values().all(Value::is_string) {
             let why = "\"fields\" holds at least one field, each a text.";
             return Err(BlokError::invalid_input(why, "studio"));
         }
+        let provider = uses(&state).remove(&name);
+        let value = NewValue {
+            fields,
+            keep,
+            provider: provider.and_then(|used| used.providers.into_iter().next()),
+        };
         let version = panel(&state)?
-            .write(&name, fields, &actor(principal))
+            .write(&name, value, &actor(principal))
             .await?;
+        new_value(&state, &name).await?;
         Ok(json!({ "name": name, "version": version }))
+    };
+    let result = result.await;
+    answer(&state, result)
+}
+
+#[derive(Debug, Deserialize)]
+struct RemoveQuery {
+    #[serde(default)]
+    force: bool,
+}
+
+/// Takes a connection away. One that workflows use is refused with their names, until the person
+/// says to do it anyway: their steps then fail with `missing_connection`.
+async fn remove(
+    State(state): State<StudioState>,
+    Path(name): Path<String>,
+    Query(query): Query<RemoveQuery>,
+    principal: Option<Extension<Principal>>,
+    headers: HeaderMap,
+) -> Reply {
+    let result = async {
+        may_change(&state, &headers)?;
+        let shown = panel(&state)?;
+        let row = rows(&state, shown).await?.into_iter();
+        let row = row.into_iter().find(|row| row["name"] == *name);
+        let used = row.map(|row| row["usedBy"].clone()).unwrap_or_default();
+        let users: Vec<&str> = used
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        if !users.is_empty() && !query.force {
+            let why = format!(
+                "These workflows use \"{name}\" and stop without it: {}. Remove it anyway with ?force=true.",
+                users.join(", ")
+            );
+            let err = BlokError::new(
+                "in_use",
+                why,
+                "studio",
+                blok_domain::ErrorCategory::Conflict,
+            );
+            return Err(err.with_details(json!({ "usedBy": users })));
+        }
+        shown.remove(&name, &actor(principal)).await?;
+        new_value(&state, &name).await?;
+        Ok(json!({ "name": name, "removed": true, "usedBy": users }))
+    };
+    let result = result.await;
+    answer(&state, result)
+}
+
+async fn test(
+    State(state): State<StudioState>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Reply {
+    let result = async {
+        may_change(&state, &headers)?;
+        let ask = read(&body)?;
+        connection_test::run(&state, panel(&state)?, &name, ask).await
     };
     let result = result.await;
     answer(&state, result)
@@ -319,6 +418,7 @@ async fn connect(
     body: Bytes,
 ) -> Reply {
     let result = async {
+        may_change(&state, &headers)?;
         let ConnectBody { origin, return_to } = read(&body)?;
         let origin = match origin {
             Some(origin) => checked_origin(&origin)?,
@@ -341,8 +441,10 @@ async fn disconnect(
     State(state): State<StudioState>,
     Path(name): Path<String>,
     principal: Option<Extension<Principal>>,
+    headers: HeaderMap,
 ) -> Reply {
     let result = async {
+        may_change(&state, &headers)?;
         panel(&state)?.disconnect(&name, &actor(principal)).await?;
         Ok(json!({ "name": name, "connected": false }))
     };

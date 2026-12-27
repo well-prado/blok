@@ -12,11 +12,11 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, OnceCell};
 
-use super::draft::{Draft, Proposed, digest, list, refused};
 use super::{Answer, answer, child, guide, runs};
 use crate::commands::catalog::{Catalog, cmd_catalog_search};
 use crate::commands::node_catalog::published_contract;
 use crate::commands::workflow_test::workflow_test_path;
+use crate::draft::{Draft, Proposed, digest, list, refused};
 use crate::project::{ConnectionSecretsFile, LoadedProject, load_project_units};
 
 const DESCRIBED: &str = include_str!("tools.json");

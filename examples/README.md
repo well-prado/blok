@@ -9,6 +9,8 @@ same way on every change to the core (`.github/workflows/examples.yml`).
 | [`saas-pilot`](saas-pilot) | A SaaS: a React page app over auth, teams, billing, mail, notifications, a job queue, outgoing webhooks and file storage |
 | [`polyglot-chain`](polyglot-chain) | One workflow whose ten steps are written in ten languages |
 
+[`every-form`](every-form) is smaller, needs only `blokctl`, and has every trigger, every form of workflow and every state of a run: Studio is tested on it.
+
 ## Run one
 
 ```bash

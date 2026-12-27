@@ -1,0 +1,21 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "pagamentos/repasse",
+  "description": "Pays the sellers.",
+  "trigger": {
+    "cron": {
+      "schedule": "0 */3 * * *",
+      "timezone": "America/Sao_Paulo"
+    }
+  },
+  "steps": [
+    {
+      "name": "abertos",
+      "node": "db/query@1",
+      "inputs": {
+        "query": "pedidos/abertos",
+        "params": {}
+      }
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "avisos/vendedor",
+  "description": "Tells a seller about an order.",
+  "trigger": {
+    "queue": {
+      "name": "vendedores",
+      "deadLetter": true,
+      "maxAttempts": 2
+    }
+  },
+  "steps": [
+    {
+      "name": "avisar",
+      "node": "avisos/canal@1",
+      "connect": {
+        "slack": "slack"
+      },
+      "inputs": {
+        "canal": "${request.body.canal}",
+        "texto": "Pedido ${request.body.pedido}"
+      }
+    }
+  ]
+}

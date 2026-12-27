@@ -774,6 +774,10 @@ async fn deploy_body(
     if let Some(text) = &client {
         texts.push((super::client_env::FILE, text));
     }
+    // The upload leaves `.git` behind: the app's history learns here who published it.
+    let made = super::releases::from_git(project_dir).unwrap_or_default();
+    let made = serde_json::to_string(&made).unwrap_or_default();
+    texts.push((super::releases::ABOUT_FILE, &made));
     if let Some(text) = slot["dockerfile"].as_str() {
         eprintln!("blok cloud: base images come from the panel's copies, not from Docker Hub");
         texts.push(("Dockerfile", text));
