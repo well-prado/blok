@@ -22,6 +22,8 @@ pub struct Wakeups {
     queues: Mutex<BTreeMap<String, watch::Sender<u64>>>,
     /// A record was appended to a stream (CLOUD-8).
     streams: watch::Sender<u64>,
+    /// Studio asked something of the app (BLOK-453).
+    studio: watch::Sender<u64>,
     /// `BLOK_PUSH_WAKE=0` turns wake-ups off (the loops only poll), to measure the difference.
     on: bool,
     /// Tells this process's announcements from the other replicas'.
@@ -37,6 +39,7 @@ impl Wakeups {
             runs: watch::Sender::new(0),
             queues: Mutex::default(),
             streams: watch::Sender::new(0),
+            studio: watch::Sender::new(0),
             on: std::env::var("BLOK_PUSH_WAKE").map_or(true, |v| v.trim() != "0"),
             origin: origin(),
         }
@@ -86,8 +89,15 @@ impl Wakeups {
         }
     }
 
+    /// A Studio in a process of its own may have asked something.
+    pub fn wake_studio(&self) {
+        if self.on {
+            bump(&self.studio);
+        }
+    }
+
     /// What a `NOTIFY blok_wake` payload names: `runs`, `queue`, one queue
-    /// ([`Self::queue_topic`]) or `streams` (anything else wakes all of them).
+    /// ([`Self::queue_topic`]), `streams` or `studio` (anything else wakes all of them).
     pub fn wake(&self, topic: &str) {
         let one = topic
             .strip_prefix("queue:")
@@ -103,10 +113,12 @@ impl Wakeups {
             "runs" => self.wake_runs(),
             "queue" => self.wake_queues(),
             "streams" => self.wake_streams(),
+            "studio" => self.wake_studio(),
             _ => {
                 self.wake_runs();
                 self.wake_queues();
                 self.wake_streams();
+                self.wake_studio();
             }
         }
     }
@@ -128,6 +140,11 @@ impl Wakeups {
     /// Changes each time a record may be waiting on a stream.
     pub fn streams(&self) -> watch::Receiver<u64> {
         self.streams.subscribe()
+    }
+
+    /// Changes each time Studio may have asked something of the app.
+    pub fn studio(&self) -> watch::Receiver<u64> {
+        self.studio.subscribe()
     }
 }
 

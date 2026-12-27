@@ -628,7 +628,7 @@ fn catalog(dir: &Path, url: &str) -> String {
     );
     let auth = json!({
         "type": "oauth2", "authorizeUrl": format!("{url}/authorize"), "tokenUrl": format!("{url}/token"),
-        "pkce": true, "refresh": "rotates", "expiresIn": LIFE,
+        "pkce": true, "refresh": "rotates", "callbackHost": "127.0.0.1", "expiresIn": LIFE,
         "scopes": { "mail/count@1": ["mail.read"], "mail/send@1": ["mail.send"] },
     });
     let connector = json!({
@@ -706,7 +706,8 @@ async fn the_terminal_connects_an_account_for_a_catalog_connector() {
     let (address, mut rest) = printed_url(&mut child);
     let sent = query_of(&address);
     assert_eq!(sent["scope"], "mail.read", "only what the app uses");
-    assert!(sent["redirect_uri"].starts_with(&format!("http://localhost:{port}/")));
+    // The connector says its provider refuses `localhost`, as Spotify does (BLOK-474).
+    assert!(sent["redirect_uri"].starts_with(&format!("http://127.0.0.1:{port}/")));
     pick(&sent["redirect_uri"], &sent["state"]).await;
     let out = child.wait_with_output().unwrap();
     let mut said = String::new();

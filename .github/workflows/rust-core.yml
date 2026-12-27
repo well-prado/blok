@@ -252,6 +252,9 @@ jobs:
       - name: ctx.log and ctx.metrics in the 13 languages (ADR 0072)
         run: cargo test -p blok-triggers --test polyglot_says -- --nocapture --test-threads=2
 
+      - name: A stopped run's step hears of it in the 13 languages (BLOK-463)
+        run: cargo test -p blok-triggers --test polyglot_stop -- --nocapture --test-threads=2
+
       - name: Third-party packages per language (ADR 0042, every polyglot_deps_<lang> test)
         run: cargo test -p blok-triggers --test 'polyglot_deps_*' -- --nocapture --test-threads=2
 

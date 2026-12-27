@@ -69,7 +69,8 @@ Options every command takes:
 - [`blokctl run`](#blokctl-run): Execute a node or workflow locally after verifying host runtime readiness
 - [`blokctl dev`](#blokctl-dev): Start the local Blok 3 development server (HTTP triggers, `OpenAPI`, MCP, Studio UI, SQLite persistence)
 - [`blokctl studio`](#blokctl-studio): Open this project's Studio in the browser: joins the `blokctl dev` that runs in the folder, or starts one on a free port, which Ctrl-C stops. `studio keys` makes the keys that open the Studio of a server
-  - [`blokctl studio keys`](#blokctl-studio-keys): The keys that open the Studio of a server (`blokctl serve --studio`), kept in the app's database
+  - [`blokctl studio serve`](#blokctl-studio-serve): Studio of a deployed app in a process of its own, from the app's image: it reads the app's database, and what somebody does in it is done by the app's `serve --workers`. It asks for a key (`studio keys add`)
+  - [`blokctl studio keys`](#blokctl-studio-keys): The keys that open the Studio of a server (`blokctl studio serve`), kept in the app's database
     - [`blokctl studio keys add`](#blokctl-studio-keys-add): Make a key. It is printed once and kept only as a hash
     - [`blokctl studio keys ls`](#blokctl-studio-keys-ls): Every key: what it may do, until when, and when it was last used
     - [`blokctl studio keys rm`](#blokctl-studio-keys-rm): Cancel a key. It stops at once, with every browser signed in with it
@@ -121,7 +122,7 @@ Options every command takes:
   - [`blokctl cloud login`](#blokctl-cloud-login): Sign the CLI in to a BLOK Cloud panel (opens the browser to approve a code, like `vercel login`); deploys then go through your account
   - [`blokctl cloud logout`](#blokctl-cloud-logout): Sign the CLI out of BLOK Cloud (ends the session in the panel too)
   - [`blokctl cloud whoami`](#blokctl-cloud-whoami): Print who the CLI is signed in as, and to which panel
-  - [`blokctl cloud run`](#blokctl-cloud-run): Run one command against the published app, with its image, secrets and variables (`blokctl cloud run forge -- blokctl migrate status`); allowed: blokctl migrate, run, check, doctor and openapi. Needs `blokctl cloud login` (or `BLOK_CLOUD_TOKEN`)
+  - [`blokctl cloud run`](#blokctl-cloud-run): Run one command against the published app, with its image, secrets and variables (`blokctl cloud run forge -- blokctl migrate status`); allowed: blokctl migrate, run, connection, check, doctor and openapi. Needs `blokctl cloud login` (or `BLOK_CLOUD_TOKEN`)
   - [`blokctl cloud domains`](#blokctl-cloud-domains): The project's own domains, like `vercel domains`: `add` prints the DNS records to create (CNAME, or A for an apex such as example.com, and a TXT), the panel checks them every few minutes and issues the HTTPS certificate by itself. An apex needs Always-on; a subdomain works on Hibernate too where the panel's edge serves customer domains. Needs `blokctl cloud login`
     - [`blokctl cloud domains ls`](#blokctl-cloud-domains-ls): List the project's domains, with the records of those not live yet (the default)
     - [`blokctl cloud domains add`](#blokctl-cloud-domains-add): Add a domain (`app.example.com`, or an apex such as `example.com`) and print its DNS records
@@ -169,6 +170,7 @@ Options every command takes:
   - [`blokctl mcp drafts`](#blokctl-mcp-drafts): List the drafts and which ones wait for you
   - [`blokctl mcp diff`](#blokctl-mcp-diff): Show what a draft changes in the project
   - [`blokctl mcp apply`](#blokctl-mcp-apply): Bring a proposed draft into the project, all of it or nothing, and delete the draft
+  - [`blokctl mcp pr`](#blokctl-mcp-pr): Open a pull request with a proposed draft, with its title, description and notes, and delete the draft. Your files and your branch stay as they are
   - [`blokctl mcp discard`](#blokctl-mcp-discard): Delete a draft
 
 ## blokctl init
@@ -921,9 +923,26 @@ blokctl studio [OPTIONS]
 | `--port <PORT>` | The port to start on (default: the first free one from 3000) |
 | `--no-open` | Only print the link. |
 
+## blokctl studio serve
+
+Studio of a deployed app in a process of its own, from the app's image: it reads the app's database, and what somebody does in it is done by the app's `serve --workers`. It asks for a key (`studio keys add`)
+
+```text
+blokctl studio serve [OPTIONS]
+```
+
+| Argument | Description |
+| --- | --- |
+| `--host <HOST>` | Where to listen. Any address but this machine's own needs a key to exist. Default: `127.0.0.1`. |
+| `--port <PORT>` | Listen port (defaults to `$PORT` env var or `4000`) |
+| `--db <DB>` | The app's PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`) |
+| `--app <APP>` | The app's address (defaults to `BLOK_APP_URL` env): an action then wakes an app that sleeps when nobody visits it. |
+| `--tickets <TICKETS>` | Studio of every project of this panel (BLOK Cloud), each at `/<project id>/` with a ticket the panel gives. It needs no project folder and no database of its own; set `BLOK_STUDIO_TICKETS_SECRET` to the secret the panel knows it by. |
+| `--studio-dir <STUDIO_DIR>` | Optional path to built `apps/studio/dist` static SPA directory. |
+
 ## blokctl studio keys
 
-The keys that open the Studio of a server (`blokctl serve --studio`), kept in the app's database
+The keys that open the Studio of a server (`blokctl studio serve`), kept in the app's database
 
 ```text
 blokctl studio keys [OPTIONS] <COMMAND>
@@ -1483,10 +1502,11 @@ blokctl deploy init [OPTIONS]
 
 | Argument | Description |
 | --- | --- |
-| `--target <TARGET>` | Deployment target: `keda`, `cloudrun`, `fly`, `aws-lambda`, or `azure` (Azure Container Apps ARM body for `az rest`) Default: `keda`. |
+| `--target <TARGET>` | Deployment target: `keda`, `cloudrun`, `fly`, `aws-lambda`, `azure` (Azure Container Apps ARM body for `az rest`), `compose` (Docker Compose), or `systemd` (a machine of your own) Default: `keda`. |
 | `--image <IMAGE>` | Container image reference (e.g. `ghcr.io/org/app:latest`) |
 | `--base-image <BASE_IMAGE>` | Base `blokctl` binary image (defaults to `ghcr.io/well-prado/blokctl:<this blokctl's version>`) |
-| `--domain <DOMAIN>` | Public host domain for the KEDA HTTP Add-on's `InterceptorRoute`. |
+| `--domain <DOMAIN>` | Public host domain for the KEDA HTTP Add-on's `InterceptorRoute`, and for `--studio`. |
+| `--studio` | Also write what runs Studio beside the app, in a process of its own that sleeps or is off until you want it (`blokctl studio serve`) |
 
 ## blokctl agent
 
@@ -1598,7 +1618,7 @@ blokctl cloud whoami [OPTIONS]
 
 ## blokctl cloud run
 
-Run one command against the published app, with its image, secrets and variables (`blokctl cloud run forge -- blokctl migrate status`); allowed: blokctl migrate, run, check, doctor and openapi. Needs `blokctl cloud login` (or `BLOK_CLOUD_TOKEN`)
+Run one command against the published app, with its image, secrets and variables (`blokctl cloud run forge -- blokctl migrate status`); allowed: blokctl migrate, run, connection, check, doctor and openapi. Needs `blokctl cloud login` (or `BLOK_CLOUD_TOKEN`)
 
 ```text
 blokctl cloud run [OPTIONS] [NAME] -- <ARGV>...
@@ -2174,6 +2194,22 @@ blokctl mcp apply [OPTIONS] <DRAFT>
 | --- | --- |
 | `<DRAFT>` |  |
 | `--force` | Also when the agent did not propose it, or changed it since: its checks may not pass. |
+
+## blokctl mcp pr
+
+Open a pull request with a proposed draft, with its title, description and notes, and delete the draft. Your files and your branch stay as they are.
+
+It commits on top of the base branch as it is on `origin`, pushes a new branch, and opens the pull request with GitHub's `gh`; without `gh` it prints the link that opens it.
+
+```text
+blokctl mcp pr [OPTIONS] <DRAFT>
+```
+
+| Argument | Description |
+| --- | --- |
+| `<DRAFT>` |  |
+| `--base <BASE>` | The branch it goes into: the main one of `origin` when unset. |
+| `--branch <BRANCH>` | The new branch: `blok/<draft>` when unset. |
 
 ## blokctl mcp discard
 

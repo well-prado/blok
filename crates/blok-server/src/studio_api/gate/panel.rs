@@ -1,0 +1,276 @@
+//! The panel that knows who may see what (BLOK-547): it trades a ticket, server to server, for what
+//! opens one project.
+
+use std::time::Duration;
+
+use axum::http::StatusCode;
+use blok_domain::{BlokError, ErrorCategory, parse_rfc3339_ms};
+use blok_engine::studio_access::Permission;
+use reqwest::Url;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::with_extra_roots;
+
+const PATIENCE: Duration = Duration::from_secs(10);
+/// A trade is a few names and keys; more is not the panel.
+const ANSWER_MAX: usize = 64 * 1024;
+/// Shorter, and somebody could guess it.
+const SECRET_MIN: usize = 32;
+
+/// Where tickets come from, and how this service says who it is.
+pub struct Panel {
+    origin: String,
+    redeem: Url,
+    secret: String,
+    http: reqwest::Client,
+}
+
+impl std::fmt::Debug for Panel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Panel")
+            .field("origin", &self.origin)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a ticket gives. Its address and keys are secrets: they stay in memory while a session of
+/// the project is open, and neither this nor any error prints them.
+pub struct Grant {
+    pub project: String,
+    pub name: String,
+    /// The app's own address: what somebody does here is done there.
+    pub url: Option<String>,
+    pub who: String,
+    pub can: Vec<Permission>,
+    pub database_url: String,
+    /// The app's journal key, then the ones that only open older runs.
+    pub journal_keys: Vec<String>,
+    pub ends_at_ms: u64,
+}
+
+impl std::fmt::Debug for Grant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Grant")
+            .field("project", &self.project)
+            .field("can", &self.can)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Why a ticket opened nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NoGrant {
+    /// Used, expired, made up, or of another project: the panel does not say which.
+    Ticket,
+    NoDatabase,
+    OwnDatabase,
+    /// The panel does not know this service.
+    Service,
+    /// It did not answer, or not with a trade.
+    Panel,
+}
+
+#[derive(Deserialize)]
+struct Traded {
+    project: TradedProject,
+    who: TradedWho,
+    can: Vec<String>,
+    database_url: String,
+    #[serde(default)]
+    journal_keys: Vec<String>,
+    ends_at: String,
+}
+
+#[derive(Deserialize)]
+struct TradedProject {
+    id: String,
+    name: String,
+    #[serde(default)]
+    url: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct TradedWho {
+    name: String,
+}
+
+impl Panel {
+    /// The panel at `address`, which knows this service by `secret`.
+    pub fn new(address: &str, secret: &str) -> Result<Self, BlokError> {
+        let url = Url::parse(address.trim()).ok();
+        let safe = url.filter(|url| url.scheme() == "https" || is_this_machine(url));
+        let url = safe.ok_or_else(|| {
+            refused(format!("--tickets is the panel's https address, such as https://cloud.example.com, not \"{address}\"."))
+        })?;
+        if secret.len() < SECRET_MIN {
+            return Err(refused(format!(
+                "The secret this Studio shares with the panel has {SECRET_MIN} characters or more."
+            )));
+        }
+        let origin = url.origin().ascii_serialization();
+        let redeem = Url::parse(&format!("{origin}/v1/studio/redeem"));
+        let http = with_extra_roots(reqwest::Client::builder())
+            .timeout(PATIENCE)
+            // Where it sends us, the secret would go too.
+            .redirect(reqwest::redirect::Policy::none())
+            .build();
+        let broken = |e: &dyn std::fmt::Display| refused(format!("The panel: {e}"));
+        Ok(Self {
+            redeem: redeem.map_err(|e| broken(&e))?,
+            http: http.map_err(|e| broken(&e))?,
+            secret: secret.to_owned(),
+            origin,
+        })
+    }
+
+    #[must_use]
+    pub fn origin(&self) -> &str {
+        &self.origin
+    }
+
+    /// Whether the panel is on this machine: somebody is trying the two together.
+    #[must_use]
+    pub fn is_here(&self) -> bool {
+        is_this_machine(&self.redeem)
+    }
+
+    pub(super) async fn redeem(&self, ticket: &str, project: &str) -> Result<Grant, NoGrant> {
+        let ask = json!({ "ticket": ticket, "project_id": project });
+        let ask = self.http.post(self.redeem.clone()).json(&ask);
+        let answer = ask.bearer_auth(&self.secret).send().await;
+        let answer = answer.map_err(|_| NoGrant::Panel)?;
+        let status = answer.status();
+        let body = read(answer).await.ok_or(NoGrant::Panel)?;
+        match status {
+            StatusCode::OK => granted(&body, project).ok_or(NoGrant::Panel),
+            StatusCode::UNAUTHORIZED => Err(NoGrant::Service),
+            StatusCode::FORBIDDEN => Err(NoGrant::Ticket),
+            StatusCode::CONFLICT => Err(match code(&body).as_deref() {
+                Some("own_database") => NoGrant::OwnDatabase,
+                Some("no_database") => NoGrant::NoDatabase,
+                _ => NoGrant::Panel,
+            }),
+            _ => Err(NoGrant::Panel),
+        }
+    }
+}
+
+async fn read(mut answer: reqwest::Response) -> Option<Vec<u8>> {
+    let mut body = Vec::new();
+    while let Some(chunk) = answer.chunk().await.ok()? {
+        if body.len() + chunk.len() > ANSWER_MAX {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Some(body)
+}
+
+/// The code of an error, as BLOK writes one (`{ "error": "code" }`) or in an object of its own.
+fn code(body: &[u8]) -> Option<String> {
+    let body: Value = serde_json::from_slice(body).ok()?;
+    let error = &body["error"];
+    let code = error.as_str().or_else(|| error["code"].as_str());
+    code.map(str::to_owned)
+}
+
+/// The trade, when it is one of `project`: a panel that answered about another would open it under
+/// this one's address.
+fn granted(body: &[u8], project: &str) -> Option<Grant> {
+    let traded: Traded = serde_json::from_slice(body).ok()?;
+    if traded.project.id != project {
+        return None;
+    }
+    let mut can: Vec<Permission> = traded
+        .can
+        .iter()
+        .filter_map(|name| Permission::parse(name))
+        // A workflow changes through Git, whatever the panel says.
+        .filter(|one| *one != Permission::Edit)
+        .collect();
+    can.sort_unstable();
+    can.dedup();
+    can.contains(&Permission::See).then_some(())?;
+    Some(Grant {
+        project: traded.project.id,
+        name: traded.project.name,
+        url: traded.project.url.filter(|url| !url.is_empty()),
+        who: traded.who.name,
+        can,
+        database_url: traded.database_url,
+        journal_keys: traded.journal_keys,
+        ends_at_ms: parse_rfc3339_ms(&traded.ends_at).ok()?,
+    })
+}
+
+fn is_this_machine(url: &Url) -> bool {
+    let host = url.host_str().unwrap_or_default();
+    url.scheme() == "http" && matches!(host, "localhost" | "127.0.0.1" | "[::1]")
+}
+
+fn refused(message: String) -> BlokError {
+    let category = ErrorCategory::Configuration;
+    BlokError::new("invalid_panel", message, "studio.serve", category)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn secret() -> String {
+        "x".repeat(SECRET_MIN)
+    }
+
+    #[test]
+    fn the_secret_only_goes_to_https_or_to_this_machine() {
+        let of = |url| {
+            Panel::new(url, &secret())
+                .map(|p| p.origin().to_owned())
+                .ok()
+        };
+        let panel = Some("https://cloud.example.com".to_owned());
+        assert_eq!(of("https://cloud.example.com/"), panel);
+        assert_eq!(of("https://cloud.example.com/x?y"), panel);
+        assert!(of("http://127.0.0.1:3000").is_some() && of("http://localhost").is_some());
+        for url in [
+            "http://cloud.example.com",
+            "http://127.0.0.1.example.com",
+            "x",
+            "file:///etc",
+        ] {
+            assert_eq!(of(url), None, "{url}");
+        }
+        assert!(Panel::new("https://a.example", "short").is_err());
+    }
+
+    fn trade(change: impl Fn(&mut Value)) -> Option<Grant> {
+        let mut body = json!({
+            "project": { "id": "p_1", "name": "shop", "url": "" },
+            "who": { "id": "usr_1", "name": "Ana" },
+            "can": ["operate", "see", "edit", "fly"],
+            "database_url": "postgres://the-address",
+            "journal_keys": ["a-key"],
+            "ends_at": "2026-12-27T12:10:00.000Z",
+        });
+        change(&mut body);
+        granted(body.to_string().as_bytes(), "p_1")
+    }
+
+    #[test]
+    fn a_trade_is_of_this_project_and_never_gives_editing() {
+        let grant = trade(|_| {}).unwrap();
+        assert_eq!(grant.can, [Permission::See, Permission::Operate]);
+        assert_eq!(grant.url, None);
+        assert_eq!(grant.ends_at_ms, 1_798_373_400_000);
+        assert!(trade(|body| body["project"]["id"] = json!("p_2")).is_none());
+        assert!(trade(|body| body["can"] = json!(["operate"])).is_none());
+        assert!(trade(|body| body["ends_at"] = json!("soon")).is_none());
+        let shown = format!("{grant:?}");
+        assert!(
+            !shown.contains("the-address") && !shown.contains("a-key"),
+            "{shown}"
+        );
+    }
+}

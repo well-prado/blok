@@ -42,6 +42,15 @@ fn node(id: &str) -> Option<NodeContract> {
             "errors": ["unknown_timezone", "boom"],
             "errorInputs": { "unknown_timezone": ["timezone"] }
         }),
+        "t/start@1" => json!({
+            "id": id,
+            "input": { "type": "object", "additionalProperties": false, "properties": {
+                "wait": { "type": "boolean", "default": true },
+                "onBusy": { "type": "string", "default": "queue" } } },
+            "output": { "type": "object", "additionalProperties": false, "properties": {} },
+            "errors": ["busy", "child_failed"],
+            "errorInputs": { "busy": ["onBusy=fail"], "child_failed": ["wait=true"] }
+        }),
         "t/list@1" => json!({
             "id": id,
             "input": { "type": "object" },
@@ -200,6 +209,30 @@ fn a_step_answers_only_for_errors_its_inputs_can_raise() {
         given.len() == 1 && given[0].contains("\"unknown_timezone\""),
         "{given:?}"
     );
+}
+
+/// `"onBusy=fail"` in `errorInputs` is that input with that value (BLOK-521).
+#[test]
+fn an_error_may_need_an_input_with_one_value() {
+    let raised = |inputs: Value| {
+        let steps = json!([{ "name": "s", "node": "t/start@1", "inputs": inputs }]);
+        let found = problems(&steps).join("\n");
+        (
+            found.contains("\"busy\""),
+            found.contains("\"child_failed\""),
+        )
+    };
+    assert_eq!(
+        raised(json!({ "wait": false, "onBusy": "queue" })),
+        (false, false)
+    );
+    assert_eq!(raised(json!({})), (false, true), "the default waits");
+    assert_eq!(
+        raised(json!({ "wait": true, "onBusy": "fail" })),
+        (true, true)
+    );
+    let read = json!({ "wait": "${request.body.wait}", "onBusy": "${request.body.busy}" });
+    assert_eq!(raised(read), (true, true), "a template may read any value");
 }
 
 /// A later branch knows every earlier condition failed: `else` after `== null` proves the value

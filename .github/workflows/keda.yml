@@ -5,6 +5,7 @@ on:
   pull_request:
     paths:
       - "crates/blok-cli/src/commands/deploy.rs"
+      - "crates/blok-cli/src/commands/deploy_studio.rs"
       - "crates/blok-store-sql/src/dispatch*.rs"
       - "crates/blok-store-sql/src/schema.rs"
       - "scripts/keda-e2e/**"

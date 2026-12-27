@@ -122,7 +122,7 @@ An input left empty is a value not given: it is left out, or `null` where the sc
 
 ## After it is sent
 
-- `"done": "Thank you."` is the text to show. As an object it has a `title` and a `text`, and `{{name}}` reads that field of the `result`.
+- `"done": "Thank you."` is the text to show. As an object it has a `title` and a `text`, and `{{name}}` reads that field of the `result`. One that ends up empty keeps the page's own words.
 - `"done": { "goTo": "/thanks/{{id}}" }` goes to another path of the app.
 - A workflow that ends in a `redirect` or a page of its own keeps it.
 - **An error of the workflow shows its message** with its status from `errors`. Write the messages for people. Under a field: a `fail` entry with

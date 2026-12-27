@@ -3,13 +3,11 @@
 //! next step without them by the flag its watchdog raises, and a run nobody holds becomes
 //! `unwinding`, which a claim ends as it does any other.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use blok_domain::BlokError;
 use futures::future::join_all;
 
 use super::{Engine, RunAge, UndoRecord, in_time, unwound_error};
+use crate::StopFlag;
 use crate::context::CallOptions;
 use crate::deferred::DeferredJournal;
 use crate::ports::{
@@ -122,21 +120,19 @@ impl Engine {
         options: &CallOptions,
     ) {
         if let Some(seen) = &options.cancel_seen
-            && !seen.load(Ordering::Relaxed)
+            && !seen.is_up()
             && journal.cancel_asked(fence).await.unwrap_or(false)
         {
-            seen.store(true, Ordering::Relaxed);
+            seen.raise();
         }
     }
 }
 
 /// The flag of an execution, up from the start for one that only undoes a stopped run: then its
 /// steps without effects do not run either, and a run that did nothing yet never completes.
-pub(super) fn flag(options: &CallOptions) -> Arc<AtomicBool> {
+pub(super) fn flag(options: &CallOptions) -> StopFlag {
     let stopping = options.unwinding.as_deref().map(unwound_error);
-    Arc::new(AtomicBool::new(
-        stopping.is_some_and(|err| err.cancels_run()),
-    ))
+    StopFlag::new(stopping.is_some_and(|err| err.cancels_run()))
 }
 
 /// The error every step a run has not finished fails with, when it only goes on undoing.
@@ -145,16 +141,30 @@ pub(super) fn unwinding_error(run: &RunRecord) -> Option<String> {
     stopping.then(|| run.error.clone().unwrap_or_default())
 }
 
-/// `run_cancelled` once the run's watchdog saw it was asked to stop, `run_timeout` once its time
-/// is over.
-pub(crate) fn stopped(options: &CallOptions, now: u64) -> Result<(), BlokError> {
-    let seen = |flag: &Arc<AtomicBool>| flag.load(Ordering::Relaxed);
+/// What a step's failure means for the run: one asked to stop meanwhile ends as that, whatever the
+/// step, which may have given up because of it, says.
+pub(super) fn or_stopped(options: &CallOptions, err: BlokError) -> BlokError {
+    if err.stops_run() || err.cancels_run() {
+        return err;
+    }
+    asked(options).err().unwrap_or(err)
+}
+
+/// `run_cancelled` once the run was asked to stop. Also after its last step, which may have ended
+/// early because of it: such a run never completes (BLOK-463).
+pub(super) fn asked(options: &CallOptions) -> Result<(), BlokError> {
     match &options.fence {
-        Some(fence) if options.cancel_seen.as_ref().is_some_and(seen) => {
+        Some(fence) if options.cancel_seen.as_ref().is_some_and(StopFlag::is_up) => {
             Err(BlokError::run_cancelled(&fence.run_id))
         }
-        _ => in_time(options, now),
+        _ => Ok(()),
     }
+}
+
+/// What keeps the next step from starting: the run was asked to stop, or its time is over.
+pub(crate) fn stopped(options: &CallOptions, now: u64) -> Result<(), BlokError> {
+    asked(options)?;
+    in_time(options, now)
 }
 
 /// The run a request named, refused when it ended by itself or already undoes a failure.

@@ -99,6 +99,16 @@ first one is a new record.
 - A new broker is a catalog node, not a change in BLOK.
 - Go, Rust and the other languages can run the workflow's steps, but not yet a source.
 
+## Addendum: a source that polls says when to call it again (BLOK-472, 2026-12-27)
+
+A feed or a mailbox that is asked every five minutes needs no process in between, but every source kept its app running.
+
+- **A source whose output schema has an integer `nextAt` polls.** It looks once, delivers what is new and returns `{ "nextAt": <unix ms> }`. The host keeps that time
+  in `blok_stream_sources.next_at_ms` (host migration 37) and calls it then, in whichever replica. A failure waits as before, at least as long as the error asks.
+- **`next_at` of `BLOK_WAKE_URL` counts it**, so an app that a platform put to sleep wakes for the look.
+- The runtime profile lists these in `polledSources`, and in `streamSources` only the ones that need the app to stay running. RabbitMQ, Kafka,
+  MQTT, NATS and IMAP hold a connection and are of that kind.
+
 ## How it was tested
 
 - `crates/blok-triggers/tests/stream_source.rs`: SQLite and Postgres, with Node, Bun and Python handlers: order,

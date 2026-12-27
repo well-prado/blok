@@ -8,8 +8,8 @@ use axum::http::StatusCode;
 use blok_domain::BlokError;
 use blok_domain::error::CODE_TRY_STOPPED;
 use blok_engine::{
-    RunJournal, RunPlan, RunRecord, RunSearch, RunState, RunStatus, RunValues, TraceQuery,
-    TraceRun, TraceSpan, is_try, redact_run_input,
+    RunJournal, RunPlan, RunRecord, RunSearch, RunState, RunStatus, RunValues, SEALED_VALUE,
+    TraceQuery, TraceRun, TraceSpan, is_try, redact_run_input,
 };
 use serde_json::{Value, json};
 
@@ -280,6 +280,7 @@ pub(super) fn plain(
 /// A value the engine kept, or that it kept none: `null` alone could be either.
 pub(super) fn kept(value: Option<Value>) -> Value {
     match value {
+        Some(value) if value == SEALED_VALUE => json!({ "kept": false, "why": "sealed" }),
         Some(value) => json!({ "kept": true, "value": value }),
         None => json!({ "kept": false }),
     }

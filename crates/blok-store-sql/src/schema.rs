@@ -310,7 +310,8 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
         version: 25,
         name: "run_durations",
         // BLOK-406: how many runs of a workflow took how long, in windows of ten minutes, with the
-        // bounds of `DURATION_BOUNDS_MS`. Each run is in one column, not in every one above it.
+        // bounds `DURATION_BOUNDS_MS` had then. Each run is in one of these columns, not in every
+        // one above it.
         statements: &["CREATE TABLE IF NOT EXISTS blok_run_durations (
                 window_start_ms BIGINT NOT NULL,
                 workflow_id TEXT NOT NULL,
@@ -494,11 +495,40 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
         ],
         postgres: &[],
     },
-    // There is no 37.
+    Migration {
+        version: 37,
+        name: "source_next_call",
+        // BLOK-472 (ADR 0061): when a source that polls is called again, and the inputs that is for.
+        statements: &[
+            "ALTER TABLE blok_stream_sources ADD COLUMN next_at_ms BIGINT",
+            "ALTER TABLE blok_stream_sources ADD COLUMN next_for TEXT",
+        ],
+        postgres: &[],
+    },
     Migration {
         version: 38,
         name: "studio_access",
         statements: STUDIO_ACCESS,
+        postgres: &[],
+    },
+    Migration {
+        version: 39,
+        name: "run_durations_finer",
+        // BLOK-526: parts of the columns `ms_500`, `ms_1000`, `ms_2500` and `ms_5000`, whose runs
+        // still count there. NULL where an older BLOK began the row and did not tell them apart.
+        statements: &[
+            "ALTER TABLE blok_run_durations ADD COLUMN ms_350 BIGINT",
+            "ALTER TABLE blok_run_durations ADD COLUMN ms_750 BIGINT",
+            "ALTER TABLE blok_run_durations ADD COLUMN ms_1500 BIGINT",
+            "ALTER TABLE blok_run_durations ADD COLUMN ms_2000 BIGINT",
+            "ALTER TABLE blok_run_durations ADD COLUMN ms_3500 BIGINT",
+        ],
+        postgres: &[],
+    },
+    Migration {
+        version: 40,
+        name: "studio_asks",
+        statements: STUDIO_ASKS,
         postgres: &[],
     },
 ];
@@ -540,6 +570,34 @@ const STUDIO_ACCESS: &[&str] = &[
         status BIGINT
     )",
     "CREATE INDEX blok_studio_acts_at ON blok_studio_acts (at_ms, id)",
+];
+
+/// Version 40 (BLOK-453): what a Studio in a process of its own asks of the app, and which processes
+/// the app has.
+const STUDIO_ASKS: &[&str] = &[
+    "CREATE TABLE blok_studio_asks (
+        id TEXT PRIMARY KEY,
+        at_ms BIGINT NOT NULL,
+        until_ms BIGINT NOT NULL,
+        who TEXT NOT NULL,
+        method TEXT NOT NULL,
+        uri TEXT NOT NULL,
+        idempotency_key TEXT,
+        body TEXT NOT NULL,
+        again BIGINT NOT NULL,
+        for_app TEXT,
+        tries BIGINT NOT NULL,
+        taken_by TEXT,
+        lease_until_ms BIGINT,
+        status BIGINT,
+        content_type TEXT,
+        answer TEXT
+    )",
+    "CREATE TABLE blok_studio_apps (
+        instance TEXT PRIMARY KEY,
+        workers BIGINT NOT NULL,
+        until_ms BIGINT NOT NULL
+    )",
 ];
 
 /// Version 32 (BLOK-423, BLOK-435): who started a run, what it is about and its number among the

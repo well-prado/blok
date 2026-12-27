@@ -9,7 +9,7 @@ use blok_domain::{BlokError, NodeContract, Workflow};
 use blok_engine::{CallOptions, EngineBuilder, NodeContext, NodeHandler};
 use serde_json::{Value, json};
 
-/// Counts its calls and answers whether `n` is `last`.
+/// Counts its calls and answers whether `n` is `last`, or what the call `before` had.
 struct Look {
     contract: NodeContract,
     seen: Arc<Mutex<Vec<i64>>>,
@@ -24,7 +24,8 @@ impl NodeHandler for Look {
     async fn run(&self, input: Value, _: &NodeContext) -> Result<Value, BlokError> {
         let n = input["n"].as_i64().unwrap();
         self.seen.lock().unwrap().push(n);
-        Ok(json!({ "n": n, "done": input["n"] == input["last"] }))
+        let done = input["n"] == input["last"] || input["n"] == input["before"]["n"];
+        Ok(json!({ "n": n, "done": done }))
     }
 }
 
@@ -74,6 +75,21 @@ async fn the_items_after_the_one_that_says_stop_do_not_run() {
     assert_eq!(output, kept);
     // Nobody says stop: all of them run.
     assert_eq!(ran(9).await.1, [1, 2, 3]);
+}
+
+/// Each item reads what the one before it answered, null for the first.
+#[tokio::test]
+async fn an_item_reads_what_the_one_before_it_answered() {
+    let seen = Arc::default();
+    let inputs = json!({ "inputs": { "n": "${item}", "before": "${look}" } });
+    let (engine, _) = builder(&seen)
+        .workflow("workflows/looks@1", looks(&inputs))
+        .build()
+        .unwrap();
+    let body = json!({ "body": { "items": [1, 2, 2, 3] } });
+    let run = engine.call_with_options("workflows/looks@1", body, CallOptions::default());
+    run.await.unwrap();
+    assert_eq!(*seen.lock().unwrap(), [1, 2, 2]);
 }
 
 #[test]

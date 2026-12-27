@@ -130,6 +130,7 @@ impl<'a> Next<'a> {
         ctx.sql = call.sql;
         ctx.kv = call.kv;
         ctx.source = call.options.source;
+        ctx.stop = call.options.cancel_seen;
         ctx.write = PieceWriter::lent(&ctx.contract, call.options.stream.as_ref());
         ctx.now_ms = call.options.now_ms;
         ctx.traceparent = crate::trace_context::current_segment().map(|seg| seg.header());

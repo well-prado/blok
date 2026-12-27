@@ -9,7 +9,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -20,10 +20,12 @@ use blok_engine::{
 };
 use blok_store_sql::SqlStore;
 use blok_triggers::{
-    LocalScriptNodeHandler, LocalWorkerKind, LocalWorkerPool, POLYGLOT_REQUIRE_ENV, PolyHandler,
-    PolyLang, WorkerLaunch, discover_poly_handler, polyglot_required, prepare_poly_workers,
+    LocalScriptNodeHandler, LocalWorkerKind, LocalWorkerPool, PolyLang, WorkerLaunch,
 };
 use serde_json::json;
+
+#[path = "support/poly.rs"]
+mod support;
 
 const NODE_ID: &str = "demo/says@1";
 const AT_ONCE: usize = 8;
@@ -63,73 +65,16 @@ fn contract() -> NodeContract {
     contract
 }
 
-fn installed(program: &str, arg: &str) -> bool {
-    let key = format!("BLOK_{}_BIN", program.to_ascii_uppercase());
-    let bin = std::env::var(key).unwrap_or_else(|_| program.to_owned());
-    std::process::Command::new(bin)
-        .arg(arg)
-        .output()
-        .is_ok_and(|out| out.status.success())
-}
-
-fn skips(slug: &str, is_compiled: bool, probes: &[(&str, &str)]) -> bool {
-    let is_off = is_compiled && std::env::var("BLOK_POLYGLOT_E2E").as_deref() != Ok("1");
-    if !is_off && probes.iter().all(|(bin, arg)| installed(bin, arg)) {
-        return false;
+async fn poly(lang: PolyLang, file: &str, source: &str, prints: bool) {
+    if let Some(ready) = support::poly(lang, NODE_ID, file, source).await {
+        prove(Arc::clone(&ready.launch), &ready.path, prints).await;
     }
-    assert!(
-        !polyglot_required(slug),
-        "{slug} is required by {POLYGLOT_REQUIRE_ENV}"
-    );
-    eprintln!("skip {slug}");
-    true
 }
 
-fn folder(slug: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("blok-says-{slug}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("nodes/v1/says")).unwrap();
-    dir
-}
-
-async fn poly(lang: PolyLang, file: &str, source: &str, probes: &[(&str, &str)], prints: bool) {
-    let is_compiled = !matches!(lang, PolyLang::Ruby | PolyLang::Php | PolyLang::Elixir);
-    if skips(lang.slug(), is_compiled, probes) {
-        return;
+async fn script(kind: LocalWorkerKind, file: &str, source: &str) {
+    if let Some(ready) = support::script(kind, file, source) {
+        prove(Arc::clone(&ready.launch), &ready.path, true).await;
     }
-    let dir = folder(lang.slug());
-    let node = dir.join("nodes/v1/says");
-    std::fs::write(node.join("says.contract.json"), "{}").unwrap();
-    std::fs::write(node.join(file), source).unwrap();
-    let (_, path) = discover_poly_handler(&node.join("says.contract.json")).unwrap();
-    let handlers = [PolyHandler {
-        lang,
-        node_id: NODE_ID.to_owned(),
-        path: path.clone(),
-        types: None,
-    }];
-    let workers = prepare_poly_workers(&dir, &handlers).await;
-    let Some(Ok(launch)) = workers.get(&lang) else {
-        panic!(
-            "{} worker failed to prepare: {:?}",
-            lang.slug(),
-            workers.get(&lang)
-        );
-    };
-    prove(Arc::clone(launch), &path, prints).await;
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-async fn script(slug: &str, launch: WorkerLaunch, file: &str, source: &str) {
-    let program = if slug == "nodejs" { "node" } else { slug };
-    if skips(slug, false, &[(program, "--version")]) {
-        return;
-    }
-    let dir = folder(slug);
-    let path = dir.join("nodes/v1/says").join(file);
-    std::fs::write(&path, source).unwrap();
-    prove(Arc::new(launch), &path, true).await;
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 async fn prove(launch: Arc<WorkerLaunch>, path: &Path, prints: bool) {
@@ -254,12 +199,12 @@ const JS: &str = r#"export default async function execute({ who }, ctx) {
 
 #[tokio::test]
 async fn node_says() {
-    script("nodejs", LocalWorkerKind::NodeJs.launch(), "says.mjs", JS).await;
+    script(LocalWorkerKind::NodeJs, "says.mjs", JS).await;
 }
 
 #[tokio::test]
 async fn bun_says() {
-    script("bun", LocalWorkerKind::Bun.launch(), "says.mjs", JS).await;
+    script(LocalWorkerKind::Bun, "says.mjs", JS).await;
 }
 
 #[tokio::test]
@@ -277,7 +222,7 @@ def execute(input, ctx):
     print("printed", who)
     return {"who": who}
 "#;
-    script("python3", LocalWorkerKind::Python3.launch(), "says.py", src).await;
+    script(LocalWorkerKind::Python3, "says.py", src).await;
 }
 
 #[tokio::test]
@@ -295,14 +240,7 @@ async fn ruby_says() {
   { "who" => who }
 end
 "#;
-    poly(
-        PolyLang::Ruby,
-        "says.rb",
-        src,
-        &[("ruby", "--version")],
-        true,
-    )
-    .await;
+    poly(PolyLang::Ruby, "says.rb", src, true).await;
 }
 
 #[tokio::test]
@@ -321,14 +259,7 @@ return function (array $input, array $ctx) {
     return ['who' => $who];
 };
 "#;
-    poly(
-        PolyLang::Php,
-        "says.php",
-        src,
-        &[("php", "--version")],
-        true,
-    )
-    .await;
+    poly(PolyLang::Php, "says.php", src, true).await;
 }
 
 #[tokio::test]
@@ -346,14 +277,7 @@ async fn elixir_says() {
   end
 end
 "#;
-    poly(
-        PolyLang::Elixir,
-        "says.ex",
-        src,
-        &[("elixir", "--version")],
-        false,
-    )
-    .await;
+    poly(PolyLang::Elixir, "says.ex", src, false).await;
 }
 
 #[tokio::test]
@@ -381,7 +305,7 @@ func Execute(input map[string]any, ctx map[string]any) (any, error) {
 	return map[string]any{"who": who}, nil
 }
 "#;
-    poly(PolyLang::Go, "says.go", src, &[("go", "version")], false).await;
+    poly(PolyLang::Go, "says.go", src, false).await;
 }
 
 #[tokio::test]
@@ -400,14 +324,7 @@ pub fn execute(input: Value, _ctx: Value) -> Result<Value, NodeError> {
     Ok(json!({ "who": who }))
 }
 "#;
-    poly(
-        PolyLang::Rust,
-        "says.rs",
-        src,
-        &[("cargo", "--version")],
-        false,
-    )
-    .await;
+    poly(PolyLang::Rust, "says.rs", src, false).await;
 }
 
 #[tokio::test]
@@ -430,8 +347,7 @@ public final class Says {
     }
 }
 "#;
-    let probes = [("java", "-version"), ("javac", "-version")];
-    poly(PolyLang::Java, "says.java", src, &probes, false).await;
+    poly(PolyLang::Java, "says.java", src, false).await;
 }
 
 #[tokio::test]
@@ -451,12 +367,7 @@ fun execute(input: Map<String, Any?>, ctx: Map<String, Any?>): Any? {
     return mapOf("who" to who)
 }
 "#;
-    let probes = [
-        ("kotlinc", "-version"),
-        ("java", "-version"),
-        ("javac", "-version"),
-    ];
-    poly(PolyLang::Kotlin, "says.kt", src, &probes, false).await;
+    poly(PolyLang::Kotlin, "says.kt", src, false).await;
 }
 
 #[tokio::test]
@@ -479,14 +390,7 @@ public static class Says
     }
 }
 "#;
-    poly(
-        PolyLang::CSharp,
-        "says.cs",
-        src,
-        &[("dotnet", "--version")],
-        false,
-    )
-    .await;
+    poly(PolyLang::CSharp, "says.cs", src, false).await;
 }
 
 #[tokio::test]
@@ -506,14 +410,7 @@ func execute(_ input: [String: Any], _ ctx: [String: Any]) throws -> Any {
     return ["who": who]
 }
 "#;
-    poly(
-        PolyLang::Swift,
-        "says.swift",
-        src,
-        &[("swift", "--version")],
-        false,
-    )
-    .await;
+    poly(PolyLang::Swift, "says.swift", src, false).await;
 }
 
 #[tokio::test]
@@ -533,12 +430,5 @@ Future<Map<String, Object?>> execute(Map<String, dynamic> input, Map<String, dyn
   return {'who': who};
 }
 ";
-    poly(
-        PolyLang::Dart,
-        "says.dart",
-        src,
-        &[("dart", "--version")],
-        true,
-    )
-    .await;
+    poly(PolyLang::Dart, "says.dart", src, true).await;
 }

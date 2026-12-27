@@ -1,6 +1,6 @@
 # Workflows for `import_n8n_e2e`
 
-Thirteen workflows in n8n's export format, written for this test: none comes from n8n's
+Seventeen workflows in n8n's export format, written for this test: none comes from n8n's
 repository, from its template library or from anybody's account, and no code of n8n is here. The
 names, texts, addresses and credentials in them are made up.
 
@@ -10,5 +10,8 @@ each call's method, address and body. Two things were taken out, because they do
 person gets: Telegram's `disable_web_page_preview`, and `+` for a space in an address, written
 `%20`.
 
-The first eleven but `08` and `10`, and `13`, need nothing from outside. `08` needs Luxon, `10` and
+The first eleven but `08` and `10`, and `13` to `17`, need nothing from outside. `08` needs Luxon, `10` and
 `12` the Nodes of the catalog: set `BLOK_TEST_CATALOG` to a checkout of it to run all of them.
+
+`17` starts with a form's page and waits for a person, so it has a test of its own: the steps after
+the answer get what the real n8n gave them.

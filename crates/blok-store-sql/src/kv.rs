@@ -32,7 +32,8 @@ use crate::store::{SqlStore, now_ms, to_i64};
 
 /// The `LISTEN`/`NOTIFY` channel of `ctx.kv`: `k <origin> <key>` drops a key from every other
 /// replica's cache, `p <origin> {"c": channel, "m": payload}` publishes, and `r <origin> <key>`
-/// publishes what that key holds, a message too big for a `NOTIFY` (BLOK-374).
+/// publishes what that key holds, a message too big for a `NOTIFY` (BLOK-374); `s <origin> <run>`
+/// says that the run was asked to stop (BLOK-463).
 pub const KV_CHANNEL: &str = "blok_kv";
 /// How many values a process keeps (`BLOK_KV_CACHE_ENTRIES`, 0 turns the cache off).
 pub const KV_CACHE_ENTRIES: usize = 10_000;
@@ -376,6 +377,7 @@ impl SqlKv {
         }
         match kind {
             "k" => self.cache.drop_key(rest),
+            "s" => blok_engine::stops().raise(rest),
             "p" => self.hand_over(rest),
             // Read before the next note, so messages keep the order they were sent in.
             "r" => match tokio::time::timeout(MESSAGE_WAIT, self.message(rest)).await {

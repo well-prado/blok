@@ -96,6 +96,51 @@ async fn workflow_tests_go_through_the_router_and_report_junit() {
     );
 }
 
+/// BLOK-505: a test file that names a workflow that does not exist, or one with no route, says
+/// what is right, in `test` and in `check`.
+#[tokio::test]
+async fn a_test_of_the_wrong_workflow_says_the_right_one() {
+    let root = fresh_dir("wrong-workflow");
+    cli(&root, &["new", "app", "--blueprint", "api"])
+        .await
+        .unwrap();
+    let app = root.join("app");
+    let file = app.join("workflows/v1/notes/create/create.test.json");
+    let case = |workflow: &str, cases: &str| {
+        let text = format!(r#"{{ "workflow": "{workflow}", "cases": [{cases}] }}"#);
+        std::fs::write(&file, text).unwrap();
+    };
+    let one = r#"{ "name": "asks", "expect": { "status": 401 } }"#;
+    case("notes/create", one);
+    for command in [&["check"][..], &["test", "notes/create"]] {
+        let err = cli(&app, command).await.unwrap_err().message;
+        assert!(err.contains("\"notes/create\" is no workflow"), "{err}");
+        assert!(err.contains("\"workflows/notes/create@1\""), "{err}");
+        assert!(err.contains("no \"workflow\" key"), "{err}");
+    }
+    let json = cli(&app, &["check", "--json"]).await.unwrap_err().message;
+    assert!(json.contains("bad-test"), "{json}");
+
+    // A workflow with no route: its file may only lend its setup to `--faults`.
+    let quiet = app.join("workflows/v1/quiet");
+    std::fs::create_dir_all(&quiet).unwrap();
+    std::fs::write(
+        quiet.join("quiet.json"),
+        r#"{ "name": "quiet", "version": "1.0.0", "description": "Says nothing.",
+            "steps": [{ "name": "said", "node": "data/map@1", "inputs": {} }] }"#,
+    )
+    .unwrap();
+    case("workflows/quiet@1", one);
+    let err = cli(&app, &["check"]).await.unwrap_err().message;
+    assert!(
+        err.contains("workflows/quiet@1 has no http trigger"),
+        "{err}"
+    );
+    assert!(err.contains("--faults workflows/quiet@1"), "{err}");
+    case("workflows/quiet@1", "");
+    cli(&app, &["check"]).await.unwrap();
+}
+
 /// `blokctl test --faults` (CLOUD-37) runs a blueprint route under every fault of the kit on its
 /// real nodes: a crash around its insert, the insert delivered twice, a lost lease, a failure, and the run stopped.
 #[tokio::test]

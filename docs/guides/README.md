@@ -20,7 +20,7 @@ the others can be read in any order.
 | [Teams](teams.md) | `@blok/teams`: teams, members, per-team roles checked in SQL. |
 | [Billing and money](billing.md) | `@blok/billing`, idempotency keys, rate limits, integer cents, `ctx.stepKey` for payment providers. |
 | [One limit for a whole API](request-limits.md) | blok.json `rateLimits`: one allowance over many routes, by key, with `x-ratelimit-*` on each answer. |
-| [Deploy](deploy.md) | `blokctl deploy init` for KEDA, Cloud Run, Fly.io and AWS Lambda; `blokctl serve` in production. |
+| [Deploy](deploy.md) | `blokctl deploy init` for KEDA, Cloud Run, Fly.io, AWS Lambda, Azure, Docker Compose and `systemd`, with Studio beside the app; `blokctl serve` in production. |
 | [One server](vps.md) | A Linux machine with `systemd`, Postgres, HTTPS and a nightly backup you have restored. |
 | [Observability](observability.md) | `blokctl obs`: Prometheus metrics, JSON logs, OTLP traces, alerts, Grafana, `blokctl monitor`. |
 | [Metrics, logs and alerts kept by the app](own-observability.md) | `obs add metrics\|logging\|alerting --backend blok`: no Prometheus, Loki or Alertmanager. |
@@ -36,6 +36,7 @@ the others can be read in any order.
 | [Background work that starts at once](channel-triggers.md) | `channel` trigger: a workflow that runs a few milliseconds after a commit tells its channel. |
 | [What AI costs](ai-costs.md) | Tokens and cost of model calls by run, workflow and day; `ai` in blok.json: prices, and a limit by month. |
 | [Is the AI step any good?](evaluating-ai.md) | `blokctl eval`: fifty cases, a score for each, and what changed since the last round, before a new model or text goes out. |
+| [Once per published version](releases.md) | `release` trigger: one run for each version, for a sync or a backfill. |
 | [When a run fails](failed-runs.md) | `runs` trigger: one workflow hears of every run that failed, for a mail, a message or a ticket. |
 | [Pausing a workflow](pausing.md) | A workflow starts nothing until you resume it, on every replica; and `"off": true`, which turns one step off. |
 | [Stopping a run](stopping-runs.md) | `run/cancel@1`, `blokctl cancel` and the API: a run stops, undoes its steps and ends `cancelled`. |

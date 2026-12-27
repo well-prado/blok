@@ -252,7 +252,8 @@ impl TokenClient {
         Ok((answer, grant))
     }
 
-    /// What the person may pick from. One that lacks a field the account needs is left out.
+    /// What the person may pick from. One that lacks a field the account needs,
+    /// or is not one of `only`, is left out.
     pub(crate) async fn choices(
         &self,
         config: &AccountConfig,
@@ -269,6 +270,10 @@ impl TokenClient {
         }
         let paths = config.chosen_paths();
         let one = |item: &Value| {
+            let mut only = choose.only.iter();
+            if !only.all(|(path, wanted)| at(item, path).as_ref() == Some(wanted)) {
+                return None;
+            }
             let fields = paths
                 .iter()
                 .map(|(name, path)| Some((name.clone(), at(item, path)?)))

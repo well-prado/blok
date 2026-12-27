@@ -75,7 +75,7 @@ pub struct Blueprint {
     pub spa: bool,
     #[serde(default)]
     pub observability: Option<Observability>,
-    /// A `blokctl deploy init` target: `keda`, `cloudrun`, `fly`, `aws-lambda` or `azure`.
+    /// A `blokctl deploy init` target: `keda`, `cloudrun`, `fly`, `aws-lambda`, `azure`, `compose` or `systemd`.
     #[serde(default)]
     pub deploy: Option<String>,
     /// Files the blueprint adds itself, by path: a string is written as it is, anything else as
@@ -353,7 +353,7 @@ fn finish_app(dir: &Path, resolved: &Resolved) -> Result<String, BlokError> {
         }
     }
     if let Some(target) = &bp.deploy {
-        out.push_str(&cmd_deploy_init(dir, target, None, None, None)?);
+        out.push_str(&cmd_deploy_init(dir, target, None, None, None, false)?);
     }
     if !bp.env.is_empty() {
         let mut project = BlokProjectConfig::load(dir)?;

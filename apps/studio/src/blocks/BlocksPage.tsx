@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useDeferredValue, useMemo } from "react";
-import { useCan } from "@/api/hooks";
+import { useAbout, useCan } from "@/api/hooks";
 import { type NodeKind, failing, nodeQueries } from "@/api/nodes";
 import type { NodeRow } from "@/api/types";
 import { iconFor, iconOf } from "@/canvas/graph";
@@ -31,10 +31,12 @@ const TABS: { value: Shelf; text: string }[] = [
 /** Where blocks come from, and the ready workflows made with them. */
 export function ShelfTabs({ at, q }: { at: Shelf | "templates"; q?: string }) {
 	const go = useNavigate();
+	const about = useAbout().data;
+	const tabs = [...TABS, { value: "templates" as const, text: "Modelos" }];
 	return (
 		<Tabs
 			label="De onde"
-			items={[...TABS, { value: "templates" as const, text: "Modelos" }]}
+			items={about?.ticketsFrom ? tabs.slice(0, 2) : tabs}
 			value={at}
 			onChange={(value) => {
 				const words = q || undefined;

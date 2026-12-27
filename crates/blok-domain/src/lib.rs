@@ -33,6 +33,7 @@ mod problem;
 pub mod property;
 pub mod property_balance;
 pub mod property_gen;
+mod release_trigger;
 pub mod response;
 pub mod run_tags;
 mod run_timeout;
@@ -61,7 +62,7 @@ pub use checker::{
     unfit_socket_disconnect, unfit_socket_event, unfit_verifier,
 };
 pub use contract::{
-    AuthMode, AuthPolicy, ConnectionRequirement, DB_READ, DB_TOUCH, KV_READ, NodeContract,
+    AuthMode, AuthPolicy, ConnectionRequirement, DB_READ, DB_TOUCH, KV_READ, NEXT_AT, NodeContract,
     NodeProof, NodeUses, PROVERS, Principal, STREAM_SOURCE, Span, UnitKind, Verifier,
 };
 pub use cron::{
@@ -113,6 +114,7 @@ pub use property::{
 };
 pub use property_balance::{Balance, balance};
 pub use property_gen::{Rng, generate, shrink};
+pub use release_trigger::ReleaseTrigger;
 pub use response::{Cookie, HttpResponse, PageProps, SameSite};
 pub use run_timeout::{RunLimits, RunLimitsMs, RunTimeout};
 pub use runs_trigger::{FailureKind, RunsTrigger};

@@ -15,6 +15,7 @@
 package blok
 
 import (
+	"context"
 	"errors"
 	"fmt"
 )
@@ -113,6 +114,18 @@ func number(v any) int {
 	}
 	return 0
 }
+
+// Context is done once the run was asked to stop, or nobody waits for the answer (BLOK-463): give it
+// to what works long (http.NewRequestWithContext), or look at Stopped between two parts of the work.
+func Context(ctx map[string]any) context.Context {
+	if c, ok := ctx["context"].(context.Context); ok {
+		return c
+	}
+	return context.Background()
+}
+
+// Stopped is whether Context is done.
+func Stopped(ctx map[string]any) bool { return Context(ctx).Err() != nil }
 
 // Fields are the fields of a log line, or the labels of a metric.
 type Fields = map[string]any

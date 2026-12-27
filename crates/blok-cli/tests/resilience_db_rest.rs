@@ -14,7 +14,7 @@ use blok_store_sql::SqlStore;
 use resilience_common::{Db, Pg, Replica, as_i64, client, enqueue_job, now_ms, post};
 use serde_json::{Value, json};
 
-const PORTS: [u16; 3] = [3187, 3188, 3189];
+const PORTS: [u16; 5] = [3187, 3188, 3189, 3190, 3191];
 /// `serve` looks whether it may rest after 30 s unused.
 const RESTS_WITHIN: Duration = Duration::from_secs(75);
 
@@ -206,6 +206,61 @@ async fn only_a_process_alone_on_its_database_rests() {
     store.say_no_workers().await.unwrap();
     assert!(!store.rest_look(Some(&[])).await.unwrap().alone);
     assert!(store.rest_look(None).await.unwrap().alone);
+}
+
+/// BLOK-491: the routes start, queue a job and go, while the workers and the database sleep.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs initdb/pg_ctl; run with --ignored (CI resilience step)"]
+async fn workers_apart_from_the_routes_rest_and_hear_of_new_work() {
+    let pg = Pg::init("rest-split");
+    pg.configure(LOG_ALL);
+    let db = Db::connect(&pg.url).await;
+    db.create_charges().await;
+    let store = SqlStore::connect(&pg.url).await.unwrap();
+    let dir = resilience_common::project("rest-split", &["@blok/queue"]).await;
+    let token = ("BLOK_WORKERS_TOKEN", "secret");
+    let mut workers = Replica::start_with(&dir, &pg.url, PORTS[3], &[token]).await;
+    let url = workers.base.clone();
+    let to_workers = [token, ("BLOK_WORKERS_URL", url.as_str())];
+    // The mark an older version of the routes left goes once the workers heard a notice.
+    store.say_no_workers().await.unwrap();
+
+    let still = Duration::from_secs(12);
+    let queue = async |job: &str, base: &str| {
+        let job = json!({ "order": job, "ms": 0, "hold": 0 });
+        let queued = enqueue_job(&client(), &format!("{base}/queues/payments/jobs"), &job).await;
+        assert!(queued.status < 300, "{queued:?}");
+    };
+    let routes = Replica::start_routes(&dir, &pg.url, PORTS[4], &to_workers).await;
+    queue("warm", &routes.base).await;
+    charged_at(&db, "warm", "first", 10).await;
+    drop(routes);
+    for round in ["one", "two"] {
+        assert!(
+            silence(&pg, &workers, still, RESTS_WITHIN).await.is_some(),
+            "the workers kept asking:\n{}",
+            tail(&pg.log())
+        );
+        pg.stop("fast");
+        pg.start();
+        let routes = Replica::start_routes(&dir, &pg.url, PORTS[4], &to_workers).await;
+        let asked = now_ms();
+        queue(round, &routes.base).await;
+        let ran = charged_at(&db, round, "first", 20).await - asked;
+        println!("RESULT db-rest job of the routes: {ran} ms");
+        assert!(ran < 1_500, "the job waited {ran} ms");
+        drop(routes);
+    }
+
+    // Workers that cannot be told may not rest: the mark is back.
+    workers.kill9();
+    let routes = Replica::start_routes(&dir, &pg.url, PORTS[4], &to_workers).await;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while store.rest_look(Some(&[])).await.unwrap().alone {
+        assert!(Instant::now() < deadline, "no mark:\n{}", routes.log());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert!(routes.log().contains("were not told"), "{}", routes.log());
 }
 
 fn tail(log: &str) -> String {

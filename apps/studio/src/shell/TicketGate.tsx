@@ -1,0 +1,76 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef } from "react";
+import { ApiError } from "@/api/client";
+import type { About } from "@/api/types";
+import { Button, Logo } from "@/ds";
+import { enter } from "./ticket";
+
+/** Before the session ends, by this much, the page brings another ticket. */
+const EARLY = 60_000;
+const AGAIN = 10_000;
+
+const WORDS: Record<string, string> = {
+	invalid_ticket: "O painel não abriu este projeto",
+	no_database: "Este projeto ainda não foi publicado",
+	own_database: "O Studio ainda não abre um projeto com banco próprio",
+	studio_app_too_old: "Publique o projeto de novo, em um BLOK mais novo",
+	database_unavailable: "O banco do projeto não respondeu",
+	rate_limited: "Muitas tentativas. Espere um pouco",
+};
+
+const why = (error: Error) => (error instanceof ApiError ? (WORDS[error.code] ?? "O Studio não respondeu") : "Abra o Studio pelo projeto, no painel");
+
+/** Signs in with the panel around the page: nobody types anything. */
+export function Ticket({ from }: { from: string }) {
+	const cache = useQueryClient();
+	const open = useMutation<void, Error>({ mutationFn: () => enter(from), onSuccess: () => cache.resetQueries() });
+	const { mutate } = open;
+	const asked = useRef(false);
+	useEffect(() => {
+		// A ticket works once, and in development React runs this twice.
+		if (asked.current) return;
+		asked.current = true;
+		mutate();
+	}, [mutate]);
+	return (
+		<main className="app dots sign-in">
+			<div className="sign-in-box" aria-live="polite">
+				<Logo width={90} />
+				<h1>{open.error ? why(open.error) : "Abrindo"}</h1>
+				{open.error && (
+					<Button variant="primary" onClick={() => mutate()}>
+						Tentar de novo
+					</Button>
+				)}
+			</div>
+		</main>
+	);
+}
+
+/** Keeps the session open while the page is: a new ticket before the end, and again if the panel misses one. */
+export function useNextTicket(about: About | undefined, readAt: number) {
+	const cache = useQueryClient();
+	const from = about?.signedIn ? about.ticketsFrom : null;
+	const left = about?.who?.expiresInMs;
+	useEffect(() => {
+		if (!from || left == null) return;
+		const ends = readAt + left;
+		let clock: ReturnType<typeof setTimeout>;
+		let gone = false;
+		const next = async () => {
+			const got = await enter(from).then(
+				() => true,
+				() => false,
+			);
+			if (gone) return;
+			// Past the end the shell asks by itself, with its own words for what went wrong.
+			if (got || Date.now() >= ends) cache.invalidateQueries({ queryKey: ["about"] });
+			else clock = setTimeout(next, AGAIN);
+		};
+		clock = setTimeout(next, Math.max(left - EARLY, left / 2));
+		return () => {
+			gone = true;
+			clearTimeout(clock);
+		};
+	}, [from, left, readAt, cache]);
+}

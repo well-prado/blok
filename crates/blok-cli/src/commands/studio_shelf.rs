@@ -12,7 +12,7 @@ use blok_registry::{
     BlockFile, BlockInstallManifest, BlockTemplate, BlokLockfile, builtin_block_catalog,
 };
 use blok_server::studio_api::shelf::{
-    CatalogState, Checked, Draft, Facts, Offer, Offers, Shelf, Source, Tests,
+    CatalogState, Checked, Draft, Facts, Offer, Offers, Shelf, Source, Tests, drawn,
 };
 use serde_json::{Value, json};
 
@@ -27,7 +27,7 @@ use crate::commands::test_record;
 use crate::connection_store::accounts::from_catalog;
 use crate::project::{
     BlokProjectConfig, ConnectionSecretsFile, IsolationMode, WorkflowReader,
-    collect_files_with_suffix,
+    collect_files_with_suffix, is_workflow_test_file,
 };
 
 /// How long an unreachable catalog is left alone.
@@ -186,11 +186,12 @@ impl Shelf for ProjectShelf {
                     let slug = format!("{prefix}{}", text(entry, "name"));
                     json!({
                         "name": entry["name"], "version": entry["version"],
-                        "title": entry["title"], "description": entry["description"],
+                        "title": entry["title"], "titles": entry["titles"],
+                        "description": entry["description"],
                         "category": entry["category"], "icon": entry["icon"],
                         "keywords": entry["keywords"], "nodes": entry["nodes"],
                         "blocks": entry["blocks"], "connectors": entry["connectors"],
-                        "account": entry["account"],
+                        "account": entry["account"], "workflows": entry["workflows"],
                         "has": has(&slug),
                     })
                 })
@@ -316,10 +317,25 @@ fn fetch() -> Fetched {
         let own = catalog.connector(text(entry, "name"));
         entry["account"] = own.map_or(Value::Null, |own| account_of(&own));
     }
+    for entry in packs["recipes"].as_array_mut().into_iter().flatten() {
+        entry["workflows"] = workflows_of(&catalog.root.join(text(entry, "path")));
+    }
     if catalog.root != Path::new(&catalog.source) {
         let _left = std::fs::remove_dir_all(&catalog.root);
     }
     Fetched::Ready(Arc::new(nodes), Arc::new(packs))
+}
+
+/// The workflows in a recipe's folder, as Studio draws them. One this BLOK cannot read is left out:
+/// `add recipe` says why.
+fn workflows_of(recipe: &Path) -> Value {
+    let mut files = Vec::new();
+    let _none = collect_files_with_suffix(&recipe.join("workflows"), ".json", &mut files);
+    files.sort();
+    let mut reader = WorkflowReader::new(recipe, std::iter::empty());
+    let files = files.iter().filter(|path| !is_workflow_test_file(path));
+    let read = files.filter_map(|path| reader.read(path).ok().flatten());
+    read.map(|(id, workflow)| drawn(&id, &workflow)).collect()
 }
 
 /// What signing in to a connector takes: the client connection's name and fields. `null` for one

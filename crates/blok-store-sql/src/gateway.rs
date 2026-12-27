@@ -31,7 +31,7 @@ use crate::journal::{
 use crate::kv::{EVERYONE, KV_CHANNEL, publish_note};
 use crate::seal::JournalSeal;
 use crate::shape::{Shapes, Wrapped};
-use crate::store::{Channels, Db, SCHEMA_LOCK, SqlStore, map_sql_err};
+use crate::store::{Channels, Db, SCHEMA_LOCK, SqlStore, begin_write, map_sql_err};
 use crate::wake_send::{Queued, queued_by};
 
 pub(crate) type Manager = <Any as Database>::TransactionManager;
@@ -43,7 +43,7 @@ impl SqlGateway for SqlStore {
         let results = run_all(
             &mut conn,
             statements,
-            self.is_postgres,
+            (self.is_postgres, true),
             self.shapes.as_deref(),
         )
         .await?;
@@ -68,7 +68,7 @@ impl SqlGateway for SqlStore {
                 .acquire()
                 .await
                 .map_err(|e| map_sql_err("acquire", &e))?;
-            return run_all(&mut conn, statements, true, self.shapes.as_deref()).await;
+            return run_all(&mut conn, statements, (true, false), self.shapes.as_deref()).await;
         }
         // A Postgres store always has the read pool; only a `from_pool` store lands here.
         let Db::Sqlite(conn) = &self.db else {
@@ -142,7 +142,7 @@ async fn read_sqlite(
     statements: &[SqlStatement],
 ) -> Result<Vec<SqlResult>, BlokError> {
     query_only(conn, true).await?;
-    let results = run_all(conn, statements, false, None).await;
+    let results = run_all(conn, statements, (false, false), None).await;
     query_only(conn, false).await?;
     results
 }
@@ -311,8 +311,13 @@ impl SqlTransaction for StoreTx {
         if !read_only {
             let mut slot = self.conn.lock().await;
             let conn = open(&self.db, &mut slot).await?;
-            let results =
-                run_all(conn, statements, self.is_postgres, self.shapes.as_deref()).await?;
+            let results = run_all(
+                conn,
+                statements,
+                (self.is_postgres, true),
+                self.shapes.as_deref(),
+            )
+            .await?;
             let mut queued = self.queued.lock().unwrap_or_else(PoisonError::into_inner);
             queued.add(queued_by(statements));
             return Ok(results);
@@ -397,7 +402,7 @@ async fn read_postgres(
         .execute(&mut *savepoint)
         .await
         .map_err(|e| map_sql_err("sql.read", &e))?;
-    let results = run_all(&mut savepoint, statements, true, shapes).await;
+    let results = run_all(&mut savepoint, statements, (true, false), shapes).await;
     savepoint
         .rollback()
         .await
@@ -448,7 +453,7 @@ async fn query_only(conn: &mut AnyConnection, on: bool) -> Result<(), BlokError>
 async fn run_all(
     conn: &mut AnyConnection,
     statements: &[SqlStatement],
-    is_postgres: bool,
+    (is_postgres, may_write): (bool, bool),
     shapes: Option<&Shapes>,
 ) -> Result<Vec<SqlResult>, BlokError> {
     // Replicas creating the same table at once take turns, so handlers need no retry.
@@ -462,10 +467,13 @@ async fn run_all(
     {
         return Ok(vec![run_statement(conn, single, shapes).await?]);
     }
-    let mut tx = conn
-        .begin()
-        .await
-        .map_err(|e| map_sql_err("sql.begin", &e))?;
+    // A read may not take the write lock, and `query_only` refuses it.
+    let begun = if may_write {
+        begin_write(conn, is_postgres).await
+    } else {
+        conn.begin().await
+    };
+    let mut tx = begun.map_err(|e| map_sql_err("sql.begin", &e))?;
     if schema_change {
         sqlx::query(SCHEMA_LOCK)
             .execute(&mut *tx)

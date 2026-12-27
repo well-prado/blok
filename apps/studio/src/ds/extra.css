@@ -161,8 +161,8 @@ button.field:hover { background: var(--mb); }
 .toast-at { position: absolute; z-index: 30; left: 50%; bottom: 84px; transform: translateX(-50%); }
 .sh > .toast-at, body .toast-at { font-family: var(--font-sans); color: var(--t1); }
 .sign-in { height: 100%; display: grid; place-items: center; }
-.sign-in form { width: 340px; max-width: calc(100% - 40px); display: flex; flex-direction: column; align-items: center; gap: 20px; }
-.sign-in h1 { font-size: 24px; line-height: 32px; font-weight: 500; }
+.sign-in form, .sign-in-box { width: 340px; max-width: calc(100% - 40px); display: flex; flex-direction: column; align-items: center; gap: 20px; }
+.sign-in h1 { text-align: center; font-size: 24px; line-height: 32px; font-weight: 500; }
 .sign-in .lab, .sign-in .b { width: 100%; }
 .tl-strip { margin-left: auto; min-width: 0; overflow: hidden; display: flex; justify-content: flex-end; }
 .tl-names { width: 104px; flex: none; padding-top: 28px; }
@@ -334,6 +334,7 @@ button.field:hover { background: var(--mb); }
 .model:disabled { opacity: 1; }
 .model > .mark { position: absolute; }
 .model-uses { display: flex; gap: 6px; }
+.model-shapes { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; max-width: 100%; min-height: 32px; }
 .model-name { display: flex; flex-direction: column; gap: 2px; font-size: 16px; line-height: 22px; font-weight: 500; }
 .model-name .m { font-weight: 400; }
 

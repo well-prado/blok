@@ -24,7 +24,7 @@ use sqlx_core::transaction::TransactionManager;
 use tokio::sync::Mutex;
 
 use crate::gateway::Manager;
-use crate::store::map_json_err;
+use crate::store::{LOCK_TIMED_OUT, map_json_err};
 
 /// Statements a store remembers; past this it starts over.
 const KNOWN_MAX: usize = 4096;
@@ -33,13 +33,14 @@ const KNOWN_MAX: usize = 4096;
 /// list) cannot be described from another connection until that transaction ends, and that
 /// transaction waits for the description: give up soon. The caller's connection then waits for the
 /// table (`wait_for_tables`), which another transaction may be the one holding.
-const DESCRIBE_LOCK_TIMEOUT: &str = "SET lock_timeout = 50";
+///
+/// `LOCAL`: a pooler in transaction mode (Neon's) gives the server connection to somebody else
+/// next, with whatever a plain `SET` left on it, and any statement of the app then failed after
+/// 50 ms of waiting for a lock (BLOK-503).
+const DESCRIBE_BEGIN: &str = "BEGIN; SET LOCAL lock_timeout = 50";
 
 /// How often a statement outside a transaction waits for its tables and is described again.
 const LOCK_WAITS: usize = 5;
-
-/// Postgres: `lock_not_available`.
-const LOCK_TIMED_OUT: &str = "55P03";
 
 /// A statement rewritten so the `Any` driver can read every column it returns.
 #[derive(Debug)]
@@ -164,36 +165,35 @@ impl Shapes {
         let mut slot = self.conn.lock().await;
         let thaws = freeze().thaws();
         if slot.as_ref().is_none_or(|(opened, _)| *opened != thaws) {
-            let Ok(mut conn) = PgConnection::connect(&self.url).await else {
+            let Ok(conn) = PgConnection::connect(&self.url).await else {
                 return Described::Lost;
             };
-            if conn.execute(DESCRIBE_LOCK_TIMEOUT).await.is_err() {
-                return Described::Lost;
-            }
             *slot = Some((thaws, conn));
         }
-        let Some((_, conn)) = slot.as_mut() else {
+        // Taken: a caller that gives up mid-way closes the connection, not leaves it in a
+        // transaction for the next one.
+        let Some((opened, mut conn)) = slot.take() else {
             return Described::Lost;
         };
         let types: Vec<PgTypeInfo> = kinds.chars().map(bound_type).collect();
-        let described = match prepare(conn, sql, &types).await {
+        let described = match prepare(&mut conn, sql, &types).await {
             Err(sqlx::Error::Database(e))
                 if kinds.contains('t') && e.code().as_deref() != Some(LOCK_TIMED_OUT) =>
             {
-                cast(conn, sql, kinds).await
+                cast(&mut conn, sql, kinds).await
             }
             prepared => prepared.map(|p| Described::Columns(p.columns)),
         };
+        if matches!(described, Ok(_) | Err(sqlx::Error::Database(_))) {
+            *slot = Some((opened, conn));
+        }
         match described {
             Ok(described) => described,
             Err(sqlx::Error::Database(e)) if e.code().as_deref() == Some(LOCK_TIMED_OUT) => {
                 Described::Locked
             }
             Err(sqlx::Error::Database(_)) => Described::Refused,
-            Err(_) => {
-                *slot = None;
-                Described::Lost
-            }
+            Err(_) => Described::Lost,
         }
     }
 }
@@ -203,7 +203,21 @@ struct Prepared {
     columns: Columns,
 }
 
+/// Describes `sql` in a transaction of its own that ends here, whatever Postgres says of it.
 async fn prepare(
+    conn: &mut PgConnection,
+    sql: &str,
+    types: &[PgTypeInfo],
+) -> Result<Prepared, sqlx::Error> {
+    conn.execute(DESCRIBE_BEGIN).await?;
+    let prepared = prepare_in(conn, sql, types).await;
+    let ended = conn.execute("ROLLBACK").await;
+    let prepared = prepared?;
+    ended?;
+    Ok(prepared)
+}
+
+async fn prepare_in(
     conn: &mut PgConnection,
     sql: &str,
     types: &[PgTypeInfo],
@@ -516,7 +530,36 @@ fn statement_after_with(sql: &str) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{cast_params, statement_after_with};
+    use super::{Described, Shapes, cast_params, statement_after_with};
+    use sqlx::Row as _;
+    use sqlx::postgres::PgRow;
+
+    /// Behind a pooler (Neon) the connection is somebody else's next: whatever Postgres says of a
+    /// statement, no setting of the description stays on it (BLOK-503).
+    #[tokio::test]
+    #[allow(clippy::unwrap_used)]
+    async fn a_description_leaves_nothing_on_its_connection_when_dsn_configured() {
+        let Ok(dsn) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+            return;
+        };
+        let shapes = Shapes::new(&dsn);
+        for (sql, kinds) in [
+            ("SELECT 1 AS n", ""),
+            ("SELECT $1 + 1 AS n", "t"),
+            ("SELECT nothing FROM nowhere", ""),
+        ] {
+            let described = shapes.describe(sql, kinds).await;
+            assert!(!matches!(described, Described::Lost), "{sql}");
+            let mut slot = shapes.conn.lock().await;
+            let (_, conn) = slot.as_mut().unwrap();
+            let read = "SELECT current_setting('lock_timeout'), now()::text";
+            let first = sqlx::query(read).fetch_one(&mut *conn).await.unwrap();
+            assert_eq!(first.get::<String, _>(0), "0", "{sql}");
+            let next = sqlx::query(read).fetch_one(conn).await.unwrap();
+            let at = |row: &PgRow| row.get::<String, _>(1);
+            assert_ne!(at(&first), at(&next), "a transaction was left open: {sql}");
+        }
+    }
 
     #[test]
     fn the_statement_after_a_with_is_found() {

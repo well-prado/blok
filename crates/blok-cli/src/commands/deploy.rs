@@ -1,4 +1,4 @@
-//! `blokctl deploy init --target <keda|cloudrun|fly|aws-lambda|azure>` — generates runtime-aware
+//! `blokctl deploy init --target <keda|cloudrun|fly|aws-lambda|azure|compose|systemd>` — generates runtime-aware
 //! minimal `Dockerfile` + serverless scale-to-zero deployment manifests for any Blok 3 project.
 //!
 //! The `Dockerfile` is multi-stage: every compiled polyglot language enabled in `blok.json` gets a
@@ -16,6 +16,7 @@ use blok_triggers::polyglot::deps;
 use crate::commands::engine_loader::is_local_polyglot;
 use serde::{Deserialize, Serialize};
 
+use crate::commands::deploy_studio::{COMPOSE_SERVICE, Studio};
 use crate::commands::managed::write_managed;
 use crate::project::{BlokProjectConfig, sanitize_slug, write_project_file};
 
@@ -32,6 +33,10 @@ pub enum DeployTarget {
     AwsLambda,
     /// Azure Container Apps: the ARM body BLOK Cloud sends, for `az rest --method put`.
     Azure,
+    /// Docker Compose on one machine: the app and its Postgres.
+    Compose,
+    /// A `systemd` unit for a machine of your own, with no container.
+    Systemd,
 }
 
 impl DeployTarget {
@@ -42,9 +47,11 @@ impl DeployTarget {
             "fly" | "flyio" | "fly-io" => Ok(Self::Fly),
             "aws-lambda" | "lambda" | "sam" => Ok(Self::AwsLambda),
             "azure" | "aca" | "containerapps" | "container-apps" => Ok(Self::Azure),
+            "compose" | "docker-compose" => Ok(Self::Compose),
+            "systemd" | "vps" => Ok(Self::Systemd),
             other => Err(BlokError::invalid_input(
                 format!(
-                    "Unknown deploy target \"{other}\". Supported targets: keda, cloudrun, fly, aws-lambda, azure."
+                    "Unknown deploy target \"{other}\". Supported targets: keda, cloudrun, fly, aws-lambda, azure, compose, systemd."
                 ),
                 "cli.deploy",
             )),
@@ -58,6 +65,8 @@ impl DeployTarget {
             Self::Fly => "fly",
             Self::AwsLambda => "aws-lambda",
             Self::Azure => "azure",
+            Self::Compose => "compose",
+            Self::Systemd => "systemd",
         }
     }
 }
@@ -75,6 +84,9 @@ pub(crate) struct DeploySettings {
     pub base_image: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub domain: Option<String>,
+    /// `--studio`: Studio in a process of its own beside the app.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub studio: bool,
 }
 
 /// Where `deploy init` keeps its settings.
@@ -104,6 +116,7 @@ impl DeploySettings {
             image: None,
             base_image: None,
             domain: None,
+            studio: false,
         })
     }
 }
@@ -115,6 +128,7 @@ pub fn cmd_deploy_init(
     image: Option<&str>,
     base_image: Option<&str>,
     host_domain: Option<&str>,
+    studio: bool,
 ) -> Result<String, BlokError> {
     let target = DeployTarget::parse(target_raw)?;
     let project = BlokProjectConfig::load(project_dir)?;
@@ -123,6 +137,7 @@ pub fn cmd_deploy_init(
         image: image.map(str::to_owned),
         base_image: base_image.map(str::to_owned),
         domain: host_domain.map(str::to_owned),
+        studio,
     };
     let mut written = Vec::new();
     for (rel, content) in render_deploy_files(project_dir, &project, &settings)? {
@@ -137,7 +152,7 @@ pub fn cmd_deploy_init(
         &format!("{json}\n"),
         &mut Vec::new(),
     )?;
-    Ok(deploy_summary(&project, target, &written))
+    Ok(deploy_summary(&project, target, &written, studio))
 }
 
 /// The files `deploy init` writes for `settings`, as `(path, content)`.
@@ -169,14 +184,30 @@ pub(crate) fn render_deploy_files(
         min: min_replicas(project_dir),
         slug,
     };
-    let mut files = vec![
-        file(
-            "Dockerfile",
-            render_dockerfile_inner(r.runtimes, (r.base, r.client, r.deps_first), "", true),
-        ),
-        file(".dockerignore", DOCKERIGNORE_CONTENT.to_owned()),
-    ];
-    files.extend(r.target_files(target));
+    let mut files = Vec::new();
+    if target != DeployTarget::Systemd {
+        let image = (r.base, r.client, r.deps_first);
+        let dockerfile = render_dockerfile_inner(r.runtimes, image, "", true);
+        files.push(file("Dockerfile", dockerfile));
+        let env = if target == DeployTarget::Compose {
+            ".env*\n"
+        } else {
+            ""
+        };
+        files.push(file(
+            ".dockerignore",
+            format!("{DOCKERIGNORE_CONTENT}{env}"),
+        ));
+    }
+    files.extend(r.target_files(target, settings.studio));
+    if settings.studio {
+        let studio = Studio {
+            slug: &r.slug,
+            image: &r.image,
+            domain: &r.domain,
+        };
+        files.extend(studio.files(target)?);
+    }
     Ok(files)
 }
 
@@ -198,7 +229,7 @@ struct Render<'a> {
 }
 
 impl Render<'_> {
-    fn target_files(&self, target: DeployTarget) -> Vec<(String, String)> {
+    fn target_files(&self, target: DeployTarget, studio: bool) -> Vec<(String, String)> {
         let (slug, min) = (self.slug.as_str(), self.min);
         match target {
             DeployTarget::Keda => vec![
@@ -240,9 +271,84 @@ impl Render<'_> {
                 ),
                 file("deploy/azure/README.md", render_azure_readme(slug)),
             ],
+            DeployTarget::Compose => {
+                let studio = if studio { COMPOSE_SERVICE } else { "" };
+                let content = COMPOSE.replace("@studio@", studio);
+                let content = content.replace("@image@", &self.image);
+                vec![file("compose.yaml", content)]
+            }
+            DeployTarget::Systemd => vec![file(
+                &format!("deploy/systemd/blok-{slug}.service"),
+                SYSTEMD.replace("@slug@", slug),
+            )],
         }
     }
 }
+
+// "set it" after `:?` is what GitGuardian takes for a password (BLOK-549).
+const COMPOSE: &str = r"# The app and its Postgres on one machine: docker compose up -d --build
+# The values come from .env, which Git and the image never get:
+#   echo POSTGRES_PASSWORD=$(openssl rand -hex 24) >> .env
+#   echo BLOK_JWT_SECRET=$(openssl rand -hex 32) >> .env
+services:
+  app:
+    image: @image@
+    build: .
+    restart: unless-stopped
+    stop_grace_period: 40s
+    environment:
+      DATABASE_URL: postgres://blok:${POSTGRES_PASSWORD:?is not in .env}@db:5432/blok
+      BLOK_JWT_SECRET: ${BLOK_JWT_SECRET:?is not in .env}
+      BLOK_CONNECTIONS_JSON:
+      BLOK_JOURNAL_KEY:
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - 8080:8080
+@studio@
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: blok
+      POSTGRES_DB: blok
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?is not in .env}
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U blok -d blok]
+      interval: 2s
+      retries: 30
+    volumes:
+      - db:/var/lib/postgresql/data
+
+volumes:
+  db:
+";
+
+/// The unit of docs/guides/vps.md.
+const SYSTEMD: &str = "[Unit]
+Description=@slug@ (BLOK)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+User=@slug@
+WorkingDirectory=/srv/@slug@/app
+# DATABASE_URL, BLOK_JWT_SECRET and BLOK_CONNECTIONS_JSON, readable by root only
+EnvironmentFile=/etc/blok/@slug@.env
+ExecStart=/usr/local/bin/blokctl serve --workers --host 127.0.0.1 --port 8080
+Restart=always
+RestartSec=2
+# serve answers SIGTERM by finishing the requests in flight
+TimeoutStopSec=40
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/srv/@slug@
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
+";
 
 /// A cron fires only on a running replica: a project with one keeps one up (so does a project
 /// whose workflows do not load, since a cron may be among them).
@@ -256,7 +362,12 @@ pub(crate) fn min_replicas(project_dir: &Path) -> u8 {
 }
 
 /// The files written, the languages compiled in the image's build stages, and the next steps.
-fn deploy_summary(project: &BlokProjectConfig, target: DeployTarget, written: &[String]) -> String {
+fn deploy_summary(
+    project: &BlokProjectConfig,
+    target: DeployTarget,
+    written: &[String],
+    studio: bool,
+) -> String {
     let mut out = format!(
         "Generated serverless deployment files for \"{}\" (target: {}):\n",
         project.name,
@@ -269,7 +380,7 @@ fn deploy_summary(project: &BlokProjectConfig, target: DeployTarget, written: &[
         .compiled()
         .map(PolyLang::slug)
         .collect();
-    if !compiled.is_empty() {
+    if !compiled.is_empty() && target != DeployTarget::Systemd {
         let _ = writeln!(
             out,
             "Workers compiled in the image's build stages (`blokctl build`): {}",
@@ -277,6 +388,9 @@ fn deploy_summary(project: &BlokProjectConfig, target: DeployTarget, written: &[
         );
     }
     out.push_str(next_steps_hint(target));
+    if studio {
+        out.push_str(super::deploy_studio::next_steps(target));
+    }
     out
 }
 
@@ -1163,6 +1277,16 @@ fn next_steps_hint(target: DeployTarget) -> &'static str {
              \x20 1. Build & push your image: az acr build --registry <registry> --image <app>:1 .\n\
              \x20 2. Fill a copy of deploy/azure/containerapp.json out of the repository (secrets), then\n\
              \x20    az rest --method put --url <containerApps URL>?api-version=... --body @<copy> (deploy/azure/README.md)\n"
+        }
+        DeployTarget::Compose => {
+            "\nNext steps (Docker Compose, one machine):\n\
+             \x20 1. Put POSTGRES_PASSWORD and BLOK_JWT_SECRET in .env (openssl rand -hex 32)\n\
+             \x20 2. docker compose up -d --build\n"
+        }
+        DeployTarget::Systemd => {
+            "\nNext steps (a machine with systemd, docs/guides/vps.md):\n\
+             \x20 1. Copy the app to /srv/<app>/app and its values to /etc/blok/<app>.env\n\
+             \x20 2. Install deploy/systemd/blok-<app>.service in /etc/systemd/system, then systemctl enable --now blok-<app>\n"
         }
     }
 }

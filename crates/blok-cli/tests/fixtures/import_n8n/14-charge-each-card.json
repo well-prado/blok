@@ -1,0 +1,216 @@
+{
+  "id": "14chargeeachcard",
+  "name": "Charge each card",
+  "nodes": [
+    {
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "charge-each-card",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "webhookId": "charge-each-card",
+      "id": "00000000-0000-4000-8000-000000000000",
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "name": "Split the cards",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "parameters": {
+        "fieldToSplitOut": "body.cards",
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000001",
+      "position": [
+        200,
+        0
+      ]
+    },
+    {
+      "name": "Charge",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "=http://127.0.0.1:18888/charges/{{ $json.card }}",
+        "options": {}
+      },
+      "onError": "continueErrorOutput",
+      "id": "00000000-0000-4000-8000-000000000002",
+      "position": [
+        400,
+        0
+      ]
+    },
+    {
+      "name": "Paid",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "0",
+              "name": "who",
+              "value": "={{ $('Split the cards').item.json.who }}",
+              "type": "string"
+            },
+            {
+              "id": "1",
+              "name": "charge",
+              "value": "={{ $json.charge }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000003",
+      "position": [
+        600,
+        0
+      ]
+    },
+    {
+      "name": "Refused",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "0",
+              "name": "who",
+              "value": "={{ $json.who }}",
+              "type": "string"
+            },
+            {
+              "id": "1",
+              "name": "why",
+              "value": "={{ $json.error.message }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000004",
+      "position": [
+        800,
+        0
+      ]
+    },
+    {
+      "name": "Together",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "parameters": {},
+      "id": "00000000-0000-4000-8000-000000000005",
+      "position": [
+        1000,
+        0
+      ]
+    },
+    {
+      "name": "One list",
+      "type": "n8n-nodes-base.aggregate",
+      "typeVersion": 1,
+      "parameters": {
+        "aggregate": "aggregateAllItemData",
+        "destinationFieldName": "cards",
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000006",
+      "position": [
+        1200,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Split the cards",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split the cards": {
+      "main": [
+        [
+          {
+            "node": "Charge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Charge": {
+      "main": [
+        [
+          {
+            "node": "Paid",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Refused",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Paid": {
+      "main": [
+        [
+          {
+            "node": "Together",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Refused": {
+      "main": [
+        [
+          {
+            "node": "Together",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Together": {
+      "main": [
+        [
+          {
+            "node": "One list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": true
+}

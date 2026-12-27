@@ -5,6 +5,7 @@ use blok_engine::{CancelledRun, Fence, RunCancel, RunStatus, SignalTarget};
 use sqlx::any::AnyRow;
 use sqlx::{AnyConnection, AssertSqlSafe, Connection, Row};
 
+use crate::kv::EVERYONE;
 use crate::store::{SqlStore, from_i64, map_sql_err, to_i64};
 use crate::wake_send::RUNS;
 
@@ -55,7 +56,20 @@ pub(crate) async fn cancel_run(
     if reached.iter().any(|run| run.status == RunStatus::Unwinding) {
         store.announce(RUNS);
     }
+    tell_holders(store, &reached);
     Ok(reached)
+}
+
+/// The processes these runs work in hear of it at once (BLOK-463), not at their next look.
+fn tell_holders(store: &SqlStore, reached: &[CancelledRun]) {
+    let working = |run: &&CancelledRun| run.asked && run.status == RunStatus::Running;
+    for run in reached.iter().filter(working) {
+        blok_engine::stops().raise(&run.run_id);
+        if store.is_postgres {
+            let note = format!("s {EVERYONE} {}", run.run_id);
+            store.kv_notes.send(&store.db, note);
+        }
+    }
 }
 
 /// Asks the unfinished runs started under a run, at any depth, to stop, and not the run (BLOK-421).
@@ -69,6 +83,7 @@ pub(crate) async fn cancel_children(
     if reached.iter().any(|run| run.status == RunStatus::Unwinding) {
         store.announce(RUNS);
     }
+    tell_holders(store, &reached);
     Ok(())
 }
 
