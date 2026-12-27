@@ -207,7 +207,7 @@ pub fn cmd_add_spa(project_dir: &Path, force: bool) -> Result<String, BlokError>
         }
         std::fs::write(&path, text).map_err(|e| cli_io("write client file", &e))?;
     }
-    ignore_build_output(project_dir)?;
+    keep_from_git(project_dir, &IGNORED)?;
     set_error_page(project_dir)?;
     // The home page's props type (`BlokPages["Home"]`), before the first `blokctl dev`.
     if let Ok(loaded) = crate::project::load_project_units(project_dir) {
@@ -237,11 +237,12 @@ fn set_error_page(project_dir: &Path) -> Result<(), BlokError> {
     project.save(project_dir)
 }
 
-fn ignore_build_output(project_dir: &Path) -> Result<(), BlokError> {
+/// Adds to the project's `.gitignore` those of `lines` it does not have.
+pub(crate) fn keep_from_git(project_dir: &Path, lines: &[&str]) -> Result<(), BlokError> {
     let path = project_dir.join(".gitignore");
     let mut text = std::fs::read_to_string(&path).unwrap_or_default();
-    for line in IGNORED {
-        if !text.lines().any(|l| l.trim() == line) {
+    for line in lines {
+        if !text.lines().any(|l| l.trim() == *line) {
             if !text.is_empty() && !text.ends_with('\n') {
                 text.push('\n');
             }
@@ -252,16 +253,30 @@ fn ignore_build_output(project_dir: &Path) -> Result<(), BlokError> {
     std::fs::write(&path, text).map_err(|e| cli_io("write .gitignore", &e))
 }
 
-/// Starts `bun run dev` in `client/`, its proxy pointed at the server on `port`; `None`, with the
-/// reason on stderr, when there is no client, its packages are not installed or bun is missing.
-pub(crate) fn start_dev(project_dir: &Path, port: u16) -> Option<tokio::process::Child> {
+/// [`start`], and why it did not on stderr and in Studio.
+pub(crate) fn start_dev(
+    project_dir: &Path,
+    port: u16,
+    studio: Option<&super::studio_files::Files>,
+) -> Option<tokio::process::Child> {
+    start(project_dir, port).unwrap_or_else(|why| {
+        eprintln!("  Client:  not started; {why}");
+        if let Some(studio) = studio {
+            studio.no_client(why);
+        }
+        None
+    })
+}
+
+/// Starts `bun run dev` in `client/`, its proxy pointed at the server on `port`; `None` when there
+/// is no client, and why when its packages are not installed or bun is missing.
+fn start(project_dir: &Path, port: u16) -> Result<Option<tokio::process::Child>, String> {
     if !has_client(project_dir) {
-        return None;
+        return Ok(None);
     }
     let dir = project_dir.join("client");
     if !dir.join("node_modules").is_dir() {
-        eprintln!("  Client:  not started; run `bun install` in client/ first");
-        return None;
+        return Err("run `bun install` in client/ first".to_owned());
     }
     save_build(project_dir);
     let mut bun = tokio::process::Command::new("bun");
@@ -273,12 +288,9 @@ pub(crate) fn start_dev(project_dir: &Path, port: u16) -> Option<tokio::process:
             eprintln!(
                 "  Client:  Vite (bun run dev in client/), hot reload through this server's pages"
             );
-            Some(child)
+            Ok(Some(child))
         }
-        Err(e) => {
-            eprintln!("  Client:  not started; `bun run dev` in client/: {e}");
-            None
-        }
+        Err(e) => Err(format!("`bun run dev` in client/: {e}")),
     }
 }
 

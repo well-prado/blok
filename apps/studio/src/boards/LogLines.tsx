@@ -1,17 +1,18 @@
 import type { LogLine } from "@/api/observe";
 import { type Column, Mark, Mono, Table } from "@/ds";
+import { LOCALE, t } from "@/lib/lang";
 import { split, stepName } from "@/lib/names";
 
 const COLUMNS: Column[] = [
-	{ name: "Hora", width: "130px" },
+	{ name: t("Hora"), width: "130px" },
 	{ name: "", width: "14px" },
 	{ name: "Workflow", width: "150px" },
-	{ name: "Bloco", width: "120px" },
-	{ name: "Texto", width: "minmax(260px, 1fr)" },
+	{ name: t("Bloco"), width: "120px" },
+	{ name: t("Texto"), width: "minmax(260px, 1fr)" },
 ];
 
-const CLOCK = new Intl.DateTimeFormat("pt-BR", { hour: "2-digit", minute: "2-digit", second: "2-digit", fractionalSecondDigits: 3 });
-const DAY = new Intl.DateTimeFormat("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+const CLOCK = new Intl.DateTimeFormat(LOCALE, { hour: "2-digit", minute: "2-digit", second: "2-digit", fractionalSecondDigits: 3 });
+const DAY = new Intl.DateTimeFormat(LOCALE, { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
 const timeOf = (line: LogLine) => (typeof line.time === "number" ? line.time : Date.parse(line.time));
 const bad = (level: string) => /err|fatal|crit|panic/i.test(level);

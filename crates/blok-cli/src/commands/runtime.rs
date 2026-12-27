@@ -238,7 +238,7 @@ fn write_starter_files(
     .map_err(|e| cli_io("write starter workflow", &e))?;
     std::fs::write(
         project_dir.join(".gitignore"),
-        ".blok/*.secret.json\n.blok/studio/\n.blok/packages/\n.blok/build/\n.blok/vm/\n.blok/*.sqlite*\ntarget/\n",
+        ".blok/*.secret.json\n.blok/studio/\n.blok/packages/\n.blok/build/\n.blok/vm/\n.blok/*.sqlite*\n.blok/mail-outbox/\n.env\n.env.*\n!.env.example\nnode_modules/\ntarget/\n",
     )
     .map_err(|e| cli_io("write .gitignore", &e))?;
     write_project_agent_docs(project_dir)

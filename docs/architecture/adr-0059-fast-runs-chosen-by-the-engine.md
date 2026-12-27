@@ -30,7 +30,7 @@ And all of this for the call:
 
 - **the caller waits for the answer** (an HTTP request). A crash before the commit left nothing, and the caller
   sees its request fail, as with any other server. A queue job, a cron, a stream record or an MCP call has nobody
-  to see it, so those stay durable;
+  to see it, so those stay durable (a cron and a channel no longer: see the addendum);
 - no idempotency key, no run key, no parent run, no retry by the caller. **A route with `idempotency` stays
   durable**: the key's promise is that a repeated request gets the first one's answer, which needs the journal.
 
@@ -90,3 +90,29 @@ still sees them all.
 `kill -9` of the server twice and a crash of Postgres twice, in 16 s of writes on 40 connections, no request sent
 twice: each of the 71,297 answers `201` was one row, no row was there twice, and the requests cut short got an error or a
 dropped connection. `crates/blok-store-sql/tests/tx_block.rs` holds the cases one by one, on SQLite and Postgres.
+
+## Addendum (BLOK-557): crons and channels of one commit
+
+A cron of every second with one `db/write@1` kept a durable run, its steps, its spans and a lease of a day for each tick:
+527,000 rows and 196 MB in the app where it was seen. Nobody waits for its answer, but something makes up for a run that was cut short,
+which is all the journal was for:
+
+- **A channel** runs again when another replica takes it over, or after `every`.
+- **A cron** keeps a mark of the last tick it handled. A tick whose run makes one commit moves the mark **in that commit**, and only
+  from the value this replica read. Cut before the commit, nothing was written and the tick is still due; cut after it, the tick is done.
+  Two replicas on the same tick cannot both commit: the second one's mark is not there, and its writes roll back.
+
+| What happens to a cron's tick | Result |
+|---|---|
+| The process dies before the commit | the next poll of any replica runs it, or the latest tick due by then |
+| A passing error before the commit | the mark moves alone, and the same run goes on as a durable one |
+| The database goes away during the commit | the mark says whether it was stored, so the tick runs again only when it was not |
+| The run fails for good | the tick is over, as before |
+
+A cron that does anything else is durable as before, and moves its mark before it runs. The lease of a tick lasts a minute and is renewed
+while its run works; the marks, not the leases, keep a tick from running twice.
+
+A tick or a channel's run that **changed no row** is kept in the history once a minute for each workflow (a failed or slow one always,
+and every one with `BLOK_TRACE_RUNS_PER_SECOND=all`). `/metrics` and the counters above count them all.
+
+`blokctl check` warns (`busy-cron`) about a cron that fires more often than once a minute and is journaled every time.

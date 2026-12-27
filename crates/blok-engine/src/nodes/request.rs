@@ -44,6 +44,8 @@ pub const CODE_LOST: &str = "http_lost";
 pub const CODE_TOO_LARGE: &str = "http_too_large";
 /// The connection whose fields are sent as headers, or in the query (`queryAuth`).
 const AUTH: &str = "auth";
+/// The field a connected account gives its token in.
+const ACCESS_TOKEN: &str = "accessToken";
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 
 fn input_shape() -> JsonSchema {
@@ -231,7 +233,8 @@ type Pairs = Vec<(String, String)>;
 
 /// The fields of the `auth` connection: those `queryAuth` names, for the query, and the rest, for
 /// the headers. A name the connection does not have fails: the service would answer as if the
-/// key were wrong.
+/// key were wrong. An account the host keeps signed in gives `accessToken`: it goes as a Bearer
+/// token, and the account's other fields (an address, a user) stay out of the request.
 fn credentials(input: &Value, ctx: &NodeContext) -> Result<(Pairs, Pairs), BlokError> {
     let mut headers = ctx.connections.get(AUTH).cloned().unwrap_or_default();
     let mut query = Vec::new();
@@ -243,6 +246,10 @@ fn credentials(input: &Value, ctx: &NodeContext) -> Result<(Pairs, Pairs), BlokE
             return Err(fail(CODE_UNREACHABLE, &why, false));
         };
         query.push((name.to_owned(), value));
+    }
+    if let Some(token) = headers.remove(ACCESS_TOKEN) {
+        let bearer = ("authorization".to_owned(), format!("Bearer {token}"));
+        return Ok((query, vec![bearer]));
     }
     Ok((query, headers.into_iter().collect()))
 }
@@ -485,6 +492,21 @@ mod tests {
             );
         }
         assert_eq!(call.body.as_deref(), Some(br#"{"cents":150}"#.as_slice()));
+    }
+
+    /// A connected account gives a token: it goes as a Bearer one, and the account's other fields
+    /// stay here (BLOK-611).
+    #[test]
+    fn a_connected_account_sends_its_token_and_nothing_else() {
+        let mut ctx = NodeContext::new(contract(), Arc::new(NoopLogger));
+        let account = [("accessToken", "t0k3n"), ("realmId", "77"), ("key", "k")];
+        let account = account.map(|(name, value)| (name.to_owned(), value.to_owned()));
+        ctx.connections
+            .insert(AUTH.to_owned(), BTreeMap::from(account));
+        let pair = |name: &str, value: &str| vec![(name.to_owned(), value.to_owned())];
+        let sent = credentials(&json!({ "queryAuth": ["key"] }), &ctx);
+        let bearer = pair("authorization", "Bearer t0k3n");
+        assert_eq!(sent.ok(), Some((pair("key", "k"), bearer)));
     }
 
     #[tokio::test]

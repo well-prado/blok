@@ -208,6 +208,17 @@ impl Git {
         files.map(whole).collect()
     }
 
+    /// The names of the queries among the changed files.
+    fn queries(&self, gap: &Gap) -> Vec<String> {
+        let name = |path: &Value| {
+            let file = self.at.in_project(path.as_str()?)?;
+            let name = file.strip_prefix("queries/")?.strip_suffix(".sql")?;
+            Some(name.to_owned())
+        };
+        let names = |file: &Value| [name(&file["filename"]), name(&file["previous_filename"])];
+        gap.files.iter().flat_map(names).flatten().collect()
+    }
+
     async fn ask_to_join(
         &self,
         who: &str,
@@ -314,12 +325,14 @@ impl Publisher for Git {
             return Ok(Waiting {
                 answer,
                 workflows: Vec::new(),
+                queries: Vec::new(),
             });
         };
         let (copy, _) = self.copy(&mut state, &stand).await?;
         Ok(Waiting {
             answer,
             workflows: self.workflows(gap, copy)?,
+            queries: self.queries(gap),
         })
     }
 

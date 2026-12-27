@@ -261,5 +261,11 @@ async fn on_postgres_one_of_three_replicas_runs_it() {
         eprintln!("skipped: no BLOK_TEST_POSTGRES_URL");
         return;
     };
-    runs_once_for_each_version("pg", |_| admin.clone(), 3).await;
+    // A database of its own: the first migration of another test's app is not this one's.
+    let name = format!("blok_release_{}", std::process::id());
+    let own = blok_store_sql::ScratchDatabase::create(&admin, &name)
+        .await
+        .unwrap();
+    runs_once_for_each_version("pg", |_| own.url().to_string(), 3).await;
+    own.drop_database().await.unwrap();
 }

@@ -1,5 +1,6 @@
 import { useBlocker } from "@tanstack/react-router";
 import { Button, Dialog } from "@/ds";
+import { t } from "@/lib/lang";
 
 type Place = { pathname: string; search: object };
 
@@ -9,13 +10,13 @@ export function Leave({ dirty, stays }: { dirty: boolean; stays?: (next: Place) 
 	if (leaving.status !== "blocked") return null;
 	return (
 		<Dialog
-			title="Sair sem salvar?"
+			title={t("Sair sem salvar?")}
 			onClose={leaving.reset}
 			actions={
 				<>
-					<Button onClick={leaving.reset}>Ficar</Button>
+					<Button onClick={leaving.reset}>{t("Ficar")}</Button>
 					<Button variant="danger" onClick={leaving.proceed}>
-						Sair
+						{t("Sair")}
 					</Button>
 				</>
 			}

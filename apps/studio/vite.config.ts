@@ -20,5 +20,5 @@ export default defineConfig({
 	},
 	// Fonts stay files: the page may load them only from its own address.
 	build: { assetsInlineLimit: 0 },
-	test: { environment: "jsdom", include: ["src/**/*.test.{ts,tsx}"] },
+	test: { environment: "jsdom", setupFiles: "src/test/portuguese.ts", include: ["src/**/*.test.{ts,tsx}"] },
 });

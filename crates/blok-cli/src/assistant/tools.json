@@ -1,0 +1,54 @@
+[
+  {
+    "name": "search_catalog",
+    "description": "Finds ready nodes, connectors, blocks and recipes the project does not have yet, by a service or a task. Every word must match, so search with one or two, in English: \"slack\", \"send email\".",
+    "input_schema": {
+      "type": "object",
+      "properties": { "words": { "type": "string", "description": "One or two words, in English." } },
+      "required": ["words"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "node_contract",
+    "description": "What a node takes, answers, may fail with and needs connected: of the project, of BLOK, or of the catalog before it is brought. For a workflow of the project, what it takes.",
+    "input_schema": {
+      "type": "object",
+      "properties": { "id": { "type": "string", "description": "slack/send-message@1" } },
+      "required": ["id"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "guide",
+    "description": "Reads the guide of BLOK, a topic at a time. With no topic, the list of topics.",
+    "input_schema": {
+      "type": "object",
+      "properties": { "topic": { "type": "string" } },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "bring",
+    "description": "Asks the person to bring something of the catalog into the project, because the workflow needs a node it does not have. The conversation ends here, and starts again once it was brought.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "kind": { "type": "string", "enum": ["connector", "node"] },
+        "name": { "type": "string", "description": "The connector's name (slack), or the node's id (time/now@1)." }
+      },
+      "required": ["kind", "name"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "propose",
+    "description": "Shows the person the whole workflow, after a check. Answers with what is wrong when it does not pass, to fix and propose again.",
+    "input_schema": {
+      "type": "object",
+      "properties": { "workflow": { "type": "object", "description": "The whole workflow, with every step it keeps." } },
+      "required": ["workflow"],
+      "additionalProperties": false
+    }
+  }
+]

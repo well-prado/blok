@@ -3,27 +3,28 @@ import { useState } from "react";
 import { queries } from "@/api/hooks";
 import { Button, Dialog, Input, type Option, Select } from "@/ds";
 import type { BlokDashboard, DashboardPanel, PanelType } from "@/lib/dashboard/types";
+import { t } from "@/lib/lang";
 import { split } from "@/lib/names";
 import { Board } from "./Board";
 import { type Ask, BY, type By, MEASURES, type Measure, query, readQuery } from "./measures";
 
 const WIDTHS: Option[] = [
-	{ value: "6", text: "Um quarto" },
-	{ value: "8", text: "Um terço" },
-	{ value: "12", text: "Metade" },
-	{ value: "24", text: "Inteira" },
+	{ value: "6", text: t("Um quarto") },
+	{ value: "8", text: t("Um terço") },
+	{ value: "12", text: t("Metade") },
+	{ value: "24", text: t("Inteira") },
 ];
 const STATES: Option[] = [
-	{ value: "", text: "Todas" },
-	{ value: "failed", text: "Falharam" },
-	{ value: "stuck", text: "Presas" },
-	{ value: "running", text: "Rodando" },
-	{ value: "waiting", text: "Esperando" },
+	{ value: "", text: t("Todas") },
+	{ value: "failed", text: t("Falharam") },
+	{ value: "stuck", text: t("Presas") },
+	{ value: "running", text: t("Rodando") },
+	{ value: "waiting", text: t("Esperando") },
 ];
 const LEVELS: Option[] = [
-	{ value: "", text: "Todas" },
-	{ value: "error", text: "Erros" },
-	{ value: "warn", text: "Avisos" },
+	{ value: "", text: t("Todas") },
+	{ value: "error", text: t("Erros") },
+	{ value: "warn", text: t("Avisos") },
 ];
 const OWN = "own";
 const COUNTS: PanelType[] = ["timeseries", "bar", "stat", "gauge", "table"];
@@ -31,7 +32,7 @@ const COUNTS: PanelType[] = ["timeseries", "bar", "stat", "gauge", "table"];
 /** A tile of a type, as it is before anybody says what it shows. */
 export function freshTile(type: PanelType, id: number): DashboardPanel {
 	const grid = { x: 0, y: 0, w: type === "stat" ? 6 : 12, h: type === "stat" ? 5 : 8 };
-	if (type === "runs") return { id, title: "Execuções", type, options: { limit: 10 }, grid };
+	if (type === "runs") return { id, title: t("Execuções"), type, options: { limit: 10 }, grid };
 	if (type === "logs") return { id, title: "Logs", type, queries: [{ expr: "" }], grid };
 	return asked({ id, title: MEASURES.runs.text, type, grid }, { measure: "runs", workflow: "", by: type === "bar" ? "workflow" : "" });
 }
@@ -64,62 +65,62 @@ export function TileDialog({ board, minutes, tile: first, onDone, onClose }: { b
 		setTile((now) => asked(now, { ...next, by: MEASURES[next.measure].by.includes(next.by) ? next.by : "" }, ask.measure));
 	};
 	const workflows = [
-		{ value: "", text: "Todos" },
-		...(board.variables?.some(({ name }) => name === "workflow") ? [{ value: "$workflow", text: "O escolhido no painel" }] : []),
+		{ value: "", text: t("Todos") },
+		...(board.variables?.some(({ name }) => name === "workflow") ? [{ value: "$workflow", text: t("O escolhido no painel") }] : []),
 		...useWorkflowOptions(),
 	];
-	const seen = WIDTHS.some(({ value }) => value === String(tile.grid.w)) ? WIDTHS : [{ value: String(tile.grid.w), text: "Como está" }, ...WIDTHS];
+	const seen = WIDTHS.some(({ value }) => value === String(tile.grid.w)) ? WIDTHS : [{ value: String(tile.grid.w), text: t("Como está") }, ...WIDTHS];
 	return (
 		<Dialog
-			title={tile.title || "Bloco do painel"}
+			title={tile.title || t("Bloco do painel")}
 			width={680}
 			onClose={onClose}
 			onSubmit={() => tile.title.trim() && onDone(tile)}
 			actions={
 				<>
-					<Button onClick={onClose}>Cancelar</Button>
+					<Button onClick={onClose}>{t("Cancelar")}</Button>
 					<Button variant="primary" submit disabled={!tile.title.trim()}>
-						Pronto
+						{t("Pronto")}
 					</Button>
 				</>
 			}
 		>
 			<div className="fields">
 				<div className="pair">
-					<Input label="Título" mono={false} value={tile.title} onChange={(title) => set({ title })} />
-					<Select label="Largura" value={String(tile.grid.w)} options={seen} onChange={(w) => set({ grid: { ...tile.grid, w: Number(w) } })} />
+					<Input label={t("Título")} mono={false} value={tile.title} onChange={(title) => set({ title })} />
+					<Select label={t("Largura")} value={String(tile.grid.w)} options={seen} onChange={(w) => set({ grid: { ...tile.grid, w: Number(w) } })} />
 				</div>
 				{counts && (
 					<div className="pair">
 						<Select
-							label="Mostra"
+							label={t("Mostra")}
 							value={ask?.measure ?? OWN}
-							options={[...Object.entries(MEASURES).map(([value, { text }]) => ({ value, text })), { value: OWN, text: "Outra conta" }]}
+							options={[...Object.entries(MEASURES).map(([value, { text }]) => ({ value, text })), { value: OWN, text: t("Outra conta") }]}
 							onChange={(value) => {
 								setOwn(value === OWN);
 								if (value !== OWN) setTile((now) => asked(now, { measure: value as Measure, workflow: ask?.workflow ?? "", by: ask && MEASURES[value as Measure].by.includes(ask.by) ? ask.by : tile.type === "bar" ? "workflow" : "" }, ask?.measure));
 							}}
 						/>
-						{ask && <Select label="De" value={ask.workflow} options={workflows} onChange={(workflow) => change({ workflow })} />}
+						{ask && <Select label={t("De")} value={ask.workflow} options={workflows} onChange={(workflow) => change({ workflow })} />}
 					</div>
 				)}
 				{counts && ask && tile.type !== "stat" && tile.type !== "gauge" && (
-					<Select label="Separar por" value={ask.by} options={MEASURES[ask.measure].by.map((value) => ({ value, text: BY[value] }))} onChange={(by) => change({ by: by as By })} />
+					<Select label={t("Separar por")} value={ask.by} options={MEASURES[ask.measure].by.map((value) => ({ value, text: BY[value] }))} onChange={(by) => change({ by: by as By })} />
 				)}
 				{counts && !ask && <Input label="PromQL" multiline rows={3} value={expr} onChange={(expr) => set({ queries: [{ ...tile.queries?.[0], expr }] })} />}
 				{tile.type === "runs" && (
 					<div className="pair">
-						<Select label="De" value={tile.options?.workflow ?? ""} options={workflows.filter(({ value }) => !value.startsWith("$"))} onChange={(workflow) => option({ workflow: workflow || undefined })} />
-						<Select label="Estado" value={tile.options?.status ?? ""} options={STATES} onChange={(status) => option({ status: status || undefined })} />
+						<Select label={t("De")} value={tile.options?.workflow ?? ""} options={workflows.filter(({ value }) => !value.startsWith("$"))} onChange={(workflow) => option({ workflow: workflow || undefined })} />
+						<Select label={t("Estado")} value={tile.options?.status ?? ""} options={STATES} onChange={(status) => option({ status: status || undefined })} />
 					</div>
 				)}
 				{tile.type === "logs" && (
 					<div className="pair">
-						<Input label="Com" value={expr} onChange={(expr) => set({ queries: [{ expr }] })} />
-						<Select label="Linhas" value={tile.options?.level ?? ""} options={LEVELS} onChange={(level) => option({ level: level || undefined })} />
+						<Input label={t("Com")} value={expr} onChange={(expr) => set({ queries: [{ expr }] })} />
+						<Select label={t("Linhas|log")} value={tile.options?.level ?? ""} options={LEVELS} onChange={(level) => option({ level: level || undefined })} />
 					</div>
 				)}
-				{tile.type === "text" && <Input label="Texto" mono={false} multiline rows={4} value={tile.content ?? ""} onChange={(content) => set({ content })} />}
+				{tile.type === "text" && <Input label={t("Texto")} mono={false} multiline rows={4} value={tile.content ?? ""} onChange={(content) => set({ content })} />}
 				<Board bare board={{ ...board, panels: [{ ...tile, grid: { x: 0, y: 0, w: 24, h: 7 } }] }} minutes={minutes} pick={{}} />
 			</div>
 		</Dialog>

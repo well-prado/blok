@@ -1,12 +1,13 @@
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { Icon, Mark, Mono } from "@/ds";
+import { t } from "@/lib/lang";
 import type { Line, TableColumn } from "./api";
 import { cellOf, cellText } from "./words";
 
 export function Kept() {
 	return (
-		<span role="img" aria-label="Escondido" title="Escondido" className="tb-kept">
+		<span role="img" aria-label={t("Escondido")} title={t("Escondido")} className="tb-kept">
 			<Icon name="lock" size={13} />
 			<span />
 		</span>
@@ -27,7 +28,7 @@ export function ToRows({ table, column, value, className, children }: { table: s
 export function Value({ column, line, shown, now }: { column: TableColumn; line: Line; shown: string[]; now: number }) {
 	if (column.hidden || line.hidden.includes(column.name)) return <Kept />;
 	const text = cellOf(line, shown, column.name);
-	if (text == null) return <Mono color="t3">vazio</Mono>;
+	if (text == null) return <Mono color="t3">{t("vazio")}</Mono>;
 	const { pointsTo } = column;
 	if (pointsTo && !line.cut.includes(column.name)) {
 		return (

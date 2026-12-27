@@ -79,7 +79,7 @@ kill %1
 | `status` | In one of these states, with commas: `status=failed,stuck`. They are the ones of [a run](studio-api.md#what-a-run-answers). |
 | `sinceMs`, `untilMs` | That started at or after, and before, a time in ms since 1970. |
 | `minMs` | That took at least this long, waits included. |
-| `startedBy` | Started by `http`, `cron`, `queue`, `stream`, `channel`, `mcp`, `run` (another run), `runs` (a workflow that hears of failed runs), `release` (a published version), `rerun` or `cli`. |
+| `startedBy` | Started by `http`, `cron`, `queue`, `stream`, `channel`, `mcp`, `run` (another run), `runs` (a workflow that hears of failed runs), `release` (a published version), `rerun` or `cli`. With `!` before it, by anything else: `startedBy=!cron`. |
 | `subject` | Started by this person: the caller's `${auth.subject}`, or who asked to run it again. |
 | `parentRunId`, `retryOf` | That a run started, and that run it again. |
 | `errorCode` | That ended with this error code. |
@@ -88,6 +88,10 @@ kill %1
 
 `limit` is 50, up to 100. For the next page send `next` back as `after`: a run that starts meanwhile neither repeats nor hides another.
 `include=path` adds the steps each run did, for a small drawing: `path`, `state` and `kind` (`step` or `wait`). `GET /runs/count` takes the same filters and says how many runs there are of each state.
+
+**A schedule of every second would fill the list by itself.** `GET /runs/schedules` answers each schedule's newest `run` with how many `times` it ran
+and how many `failed`, in the last `hour`, or in the `day` when that was once or never (`window`). `dayMs` is when the caller's day began. Studio shows
+these beside `startedBy=!cron`.
 
 Each run has `id`, `workflow`, `status`, `number` (its place among the runs of its workflow), `startedAtMs`, `endedAtMs`, `durationMs`,
 `error`, `errorCode`, `startedBy`, `subject`, `tags`, `key`, `parentRunId`, `retryOf` and `traceId`.

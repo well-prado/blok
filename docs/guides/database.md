@@ -69,7 +69,7 @@ SELECT id, title, folder FROM notes ORDER BY created_at, id
 ```json file=workflows/v1/create-note/create-note.json
 {
   "$schema": "../../../.blok/project-workflow.schema.json",
-  "name": "CreateNote",
+  "name": "create-note",
   "description": "Creates a note under an id the server picks.",
   "version": "1.0.0",
   "trigger": {
@@ -101,7 +101,7 @@ SELECT id, title, folder FROM notes ORDER BY created_at, id
 ```json file=workflows/v1/list-notes/list-notes.json
 {
   "$schema": "../../../.blok/project-workflow.schema.json",
-  "name": "ListNotes",
+  "name": "list-notes",
   "description": "Lists every note, oldest first.",
   "version": "1.0.0",
   "trigger": { "http": { "method": "GET", "path": "/notes" } },
@@ -198,11 +198,16 @@ Wire it to a route (`blokctl init` also wrote a starter `hello` workflow and
 ```json file=workflows/v1/move-note/move-note.json
 {
   "$schema": "../../../.blok/project-workflow.schema.json",
-  "name": "MoveNote",
+  "name": "move-note",
   "description": "Moves a note to another folder.",
   "version": "1.0.0",
   "trigger": {
-    "http": { "method": "POST", "path": "/notes/:id/move", "errors": { "note_not_found": 404 } }
+    "http": {
+      "method": "POST",
+      "path": "/notes/:id/move",
+      "body": { "type": "object", "properties": { "folder": { "type": "string" } }, "required": ["folder"], "additionalProperties": false },
+      "errors": { "note_not_found": 404 }
+    }
   },
   "steps": [
     { "name": "move", "node": "notes/move@1", "inputs": { "id": "${request.params.id}", "folder": "${request.body.folder}" } }

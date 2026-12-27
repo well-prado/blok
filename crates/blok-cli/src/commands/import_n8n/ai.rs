@@ -22,6 +22,7 @@ pub(super) const MODELS: &[(&str, &str, &str)] = &[
     ("lmChatMistralCloud", "mistral/chat@1", "mistral"),
     ("lmChatDeepSeek", "deepseek/chat@1", "deepseek"),
     ("lmChatOllama", "ollama/chat@1", "ollama"),
+    ("lmOllama", "ollama/chat@1", "ollama"),
     ("lmChatAzureOpenAi", "azure-openai/chat@1", "azure-openai"),
     ("lmChatXAiGrok", "xai/chat@1", "xai"),
     (
@@ -48,6 +49,7 @@ pub(super) fn translate(wf: &Workflow, at: usize, index: &Index) -> Option<Resul
             return super::sorts::translate(wf, at);
         }
         "openAi" if matches!(node.word("resource"), "image" | "audio") => return None,
+        "googleGemini" if !matches!(node.word("resource"), "" | "text") => return None,
         "openAi" | "googleGemini" | "anthropic" => alone(node),
         _ => return None,
     })
@@ -60,7 +62,10 @@ fn has(wf: &Workflow, at: usize, role: &str) -> bool {
 /// Whether a part has its work done by the step it hangs from.
 pub(super) fn is_carried(kind: &str) -> bool {
     MODELS.iter().any(|(k, ..)| *k == kind)
-        || matches!(kind, "outputParserStructured" | "outputParserAutofixing")
+        || matches!(
+            kind,
+            "outputParserStructured" | "outputParserAutofixing" | "outputParserItemList"
+        )
 }
 
 /// What the call needs, as JavaScript.
@@ -103,20 +108,29 @@ fn chain(wf: &Workflow, at: usize) -> Result<Made, String> {
         review.push("the second model, for when the first one fails, was left out".to_owned());
     }
     let mut js = Js::default();
-    let (schema, wrapped) = if node.kind == "informationExtractor" {
+    let parser = parts.get("ai_outputParser").and_then(|p| p.first());
+    let listed = parser
+        .map(|at| &wf.nodes[*at])
+        .filter(|parser| parser.kind == "outputParserItemList");
+    let (schema, wrapped) = if listed.is_some() {
+        (None, false)
+    } else if node.kind == "informationExtractor" {
         extracted(node, &mut js)?
     } else {
-        match parts.get("ai_outputParser").and_then(|p| p.first()) {
+        match parser {
             Some(parser) => parsed(wf, *parser, &mut js)?,
             None => (None, false),
         }
     };
+    let mut messages = messages(node, &mut js, model.handle)?;
+    let list = listed.map(|parser| listing(parser, &mut messages, &mut js));
     let ask = Ask {
-        messages: messages(node, &mut js)?,
+        messages,
         schema,
         ..Ask::default()
     };
     let text = match (ask.schema.is_some(), node.kind.as_str()) {
+        _ if list.is_some() => list.unwrap_or_default(),
         (true, _) => format!("({{ output: answered(out, {wrapped}) }})"),
         (false, "chainLlm") => "({ text: out.text })".to_owned(),
         (false, _) => "({ output: out.text })".to_owned(),
@@ -193,6 +207,8 @@ pub(super) fn model_name(node: &Node, js: &mut Js, review: &mut Vec<String>) -> 
     let Some(given) = given else {
         let default = if node.kind.contains("Gemini") {
             "gemini-2.5-flash"
+        } else if node.kind.contains("Ollama") {
+            "llama3.2"
         } else {
             "gpt-4o-mini"
         };
@@ -216,8 +232,45 @@ fn message(role: &str, content: &str) -> String {
     format!("{{ role: {}, content: {content} }}", literal(role))
 }
 
+/// Asks for a list as one text, and says how its items are read from the answer.
+fn listing(parser: &Node, messages: &mut Vec<String>, js: &mut Js) -> String {
+    let separator = parser.param("options.separator").as_str();
+    let separator = literal(&separator.unwrap_or("\n").replace("\\n", "\n"));
+    let count = parser.param("options.numberOfItems").as_i64().unwrap_or(3);
+    js.ours("asList(1)", &helpers());
+    messages.push(message("user", &format!("asList({separator}, {count})")));
+    format!("itemsOf(out.text, {separator}, {count})")
+}
+
+/// An image among the messages of a chain, as the model's provider writes it.
+fn pictured(one: &Value, js: &mut Js, provider: &str) -> Result<String, String> {
+    if matches!(provider, "" | "ollama") {
+        return Err("it sends an image to a model whose Node takes only texts".to_owned());
+    }
+    js.ours("image(1)", &helpers());
+    let given = if one["messageType"] == "imageUrl" {
+        js.value(&one["imageUrl"])
+    } else {
+        js.ours("file(1)", &helpers());
+        js.scope.insert("$binary".to_owned());
+        let name = one["binaryImageDataKey"].as_str().unwrap_or("data");
+        format!(
+            "file($binary, {})",
+            js.value(&Value::String(name.to_owned()))
+        )
+    };
+    let detail = match one["imageDetail"].as_str() {
+        Some(detail) => format!(", {}", literal(detail)),
+        None => String::new(),
+    };
+    Ok(format!(
+        "{{ parts: [image({}, {given}{detail})] }}",
+        literal(provider)
+    ))
+}
+
 /// The messages of a chain, an agent or an extractor, in order.
-pub(super) fn messages(node: &Node, js: &mut Js) -> Result<Vec<String>, String> {
+pub(super) fn messages(node: &Node, js: &mut Js, provider: &str) -> Result<Vec<String>, String> {
     let mut all = Vec::new();
     if node.kind == "informationExtractor" {
         let system = match node.param("options.systemPromptTemplate") {
@@ -237,7 +290,8 @@ pub(super) fn messages(node: &Node, js: &mut Js) -> Result<Vec<String>, String> 
     let list = node.param("messages.messageValues").as_array();
     for one in list.into_iter().flatten() {
         if one["messageType"].as_str().is_some_and(|t| t != "text") {
-            return Err("it sends an image to the model".to_owned());
+            all.push(pictured(one, js, provider)?);
+            continue;
         }
         let role = match one["type"].as_str() {
             Some("HumanMessagePromptTemplate") => "user",
@@ -253,6 +307,14 @@ pub(super) fn messages(node: &Node, js: &mut Js) -> Result<Vec<String>, String> 
         _ => js.value(&Value::String("={{ $json.chatInput }}".to_owned())),
     };
     all.push(message("user", &question));
+    if node.is_on("options.passthroughBinaryImages") && !matches!(provider, "" | "ollama") {
+        js.ours("images(1)", &helpers());
+        js.scope.insert("$binary".to_owned());
+        all.push(format!(
+            "{{ parts: images({}, $binary) }}",
+            literal(provider)
+        ));
+    }
     Ok(all)
 }
 

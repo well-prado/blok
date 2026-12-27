@@ -92,7 +92,9 @@ make_app() {
 import json, sys
 path, lang = sys.argv[1], sys.argv[2]
 w = json.load(open(path))
+# Each route says its own language, so the caller has nothing to send.
 w["steps"][0]["inputs"] = {"lang": lang}
+w["trigger"]["http"].pop("body", None)
 json.dump(w, open(path, "w"), indent=2)
 PY
   done

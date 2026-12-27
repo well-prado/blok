@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useCan } from "@/api/hooks";
 import { Button, Dialog, Empty, Input, KeyValue, Mono, Panel, Progress, Search, Select, Skeleton } from "@/ds";
 import { count } from "@/lib/format";
+import { t } from "@/lib/lang";
 import { split } from "@/lib/names";
 import { Trouble } from "@/shell/Page";
 import { useSay } from "@/shell/Toasts";
@@ -20,7 +21,7 @@ export function StreamsPage() {
 	const typed = words.trim().toLowerCase();
 	const shown = all.filter((one) => one.stream.toLowerCase().includes(typed) || one.groups.some((group) => group.group.toLowerCase().includes(typed)));
 	return (
-		<Places at="/streams" right={all.length > 0 && <Search value={words} onChange={setWords} placeholder="Buscar stream" />}>
+		<Places at="/streams" right={all.length > 0 && <Search value={words} onChange={setWords} placeholder={t("Buscar stream")} />}>
 			{list.isError && !list.data ? (
 				<Trouble error={list.error} retry={list.refetch} shape="hbb" />
 			) : list.isPending ? (
@@ -34,17 +35,17 @@ export function StreamsPage() {
 							can.operate &&
 							stream.groups.some((group) => group.partitions.length) && (
 								<Button compact variant="secondary" icon="undo" onClick={() => setMoving(stream)}>
-									Voltar no tempo
+									{t("Voltar no tempo")}
 								</Button>
 							)
 						}
 					>
-						{stream.groups.length ? stream.groups.map((group) => <Group key={group.group} group={group} />) : <p className="qu-more">Ninguém lê. {count(stream.records)} guardados</p>}
+						{stream.groups.length ? stream.groups.map((group) => <Group key={group.group} group={group} />) : <p className="qu-more">{t("Ninguém lê.")} {count(stream.records)} {t("guardados")}</p>}
 					</Panel>
 				))
 			) : (
 				<div className="page-mid">
-					<Empty shape="hbb" title={all.length ? "Nenhum stream com esse nome" : "Nenhum stream"} action={all.length ? <Button onClick={() => setWords("")}>Limpar busca</Button> : undefined} />
+					<Empty shape="hbb" title={all.length ? t("Nenhum stream com esse nome") : t("Nenhum stream")} action={all.length ? <Button onClick={() => setWords("")}>{t("Limpar busca")}</Button> : undefined} />
 				</div>
 			)}
 			{moving && <Move stream={moving} onClose={() => setMoving(null)} />}
@@ -68,7 +69,7 @@ function Group({ group }: { group: StreamGroup }) {
 			) : (
 				<span className="cut">{group.group}</span>
 			)}
-			<Progress percent={percent} color={color} label={`${group.group} leu`} />
+			<Progress percent={percent} color={color} label={t("{group} leu", { group: group.group })} />
 			<span style={{ textAlign: "right" }}>
 				<Mono>{count(offset)}</Mono>
 			</span>
@@ -86,10 +87,10 @@ function Group({ group }: { group: StreamGroup }) {
 }
 
 const WHERE: { value: Where; text: string }[] = [
-	{ value: "earliest", text: "Do começo" },
-	{ value: "time", text: "De um momento" },
-	{ value: "offset", text: "De um número" },
-	{ value: "latest", text: "Só do que chegar" },
+	{ value: "earliest", text: t("Do começo") },
+	{ value: "time", text: t("De um momento") },
+	{ value: "offset", text: t("De um número") },
+	{ value: "latest", text: t("Só do que chegar") },
 ];
 
 const pad = (value: number) => String(value).padStart(2, "0");
@@ -119,35 +120,35 @@ function Move({ stream, onClose }: { stream: Stream; onClose: () => void }) {
 		to &&
 		move.mutate(to, {
 			onSuccess: ({ again }) => {
-				say({ text: again ? `${count(again)} rodando de novo` : `${group} mudou de lugar` });
+				say({ text: again ? t("{count} rodando de novo", { count: count(again) }) : t("{group} mudou de lugar", { group }) });
 				onClose();
 			},
 			onError: (error) => say({ text: error.message, color: "red" }),
 		});
-	const error = plan.error && (plan.error.code === "offset_past_the_end" ? "Passa do fim do stream" : plan.error.message);
+	const error = plan.error && (plan.error.code === "offset_past_the_end" ? t("Passa do fim do stream") : plan.error.message);
 	const nothing = plan.data && !plan.data.again && !plan.data.skips;
 	return (
 		<Dialog
-			title={`Voltar ${stream.stream} no tempo`}
+			title={t("Voltar {stream} no tempo", { stream: stream.stream })}
 			onClose={onClose}
 			onSubmit={() => plan.data && !nothing && send()}
 			actions={
 				<>
-					<Button onClick={onClose}>Cancelar</Button>
+					<Button onClick={onClose}>{t("Cancelar")}</Button>
 					<Button submit variant="primary" icon="undo" disabled={!plan.data || nothing || plan.isFetching || move.isPending}>
-						Mudar
+						{t("Mudar")}
 					</Button>
 				</>
 			}
 		>
 			<div className="qu-move">
-				{groups.length > 1 && <Select label="Quem lê" value={group} options={groups.map((one) => ({ value: one.group, text: one.group }))} onChange={setGroup} />}
-				<Select label="Ler" value={where} options={WHERE} onChange={(value) => setWhere(value as Where)} />
-				{where === "time" && <Input label="Momento" type="datetime-local" value={time} onChange={setTime} />}
+				{groups.length > 1 && <Select label={t("Quem lê")} value={group} options={groups.map((one) => ({ value: one.group, text: one.group }))} onChange={setGroup} />}
+				<Select label={t("Ler")} value={where} options={WHERE} onChange={(value) => setWhere(value as Where)} />
+				{where === "time" && <Input label={t("Momento")} type="datetime-local" value={time} onChange={setTime} />}
 				{where === "offset" && parts.length > 1 && (
-					<Select label="Partição" value={String(partition)} options={parts.map((part) => ({ value: String(part.partition), text: String(part.partition) }))} onChange={(value) => setChosen(Number(value))} />
+					<Select label={t("Partição")} value={String(partition)} options={parts.map((part) => ({ value: String(part.partition), text: String(part.partition) }))} onChange={(value) => setChosen(Number(value))} />
 				)}
-				{where === "offset" && <Input label="Número" value={offset} onChange={setOffset} error={to ? undefined : "Use um número"} />}
+				{where === "offset" && <Input label={t("Número")} value={offset} onChange={setOffset} error={to ? undefined : t("Use um número")} />}
 				{error && (
 					<p role="alert" className="err">
 						{error}
@@ -155,10 +156,10 @@ function Move({ stream, onClose }: { stream: Stream; onClose: () => void }) {
 				)}
 			</div>
 			<div className="qu-plan">
-				<KeyValue label="Rodam de novo">
+				<KeyValue label={t("Rodam de novo")}>
 					<Mono color={plan.data?.again ? "t1" : "t3"}>{plan.data ? count(plan.data.again) : "…"}</Mono>
 				</KeyValue>
-				<KeyValue label="Ficam sem rodar">
+				<KeyValue label={t("Ficam sem rodar")}>
 					<Mono color={plan.data?.skips ? "rtxt" : "t3"}>{plan.data ? count(plan.data.skips) : "…"}</Mono>
 				</KeyValue>
 			</div>

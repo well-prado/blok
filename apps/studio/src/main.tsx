@@ -8,9 +8,11 @@ import { RouterProvider } from "@tanstack/react-router";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { ApiError, takeKey } from "./api/client";
+import { LOCALE } from "./lib/lang";
 import { applyLooks } from "./lib/looks";
 import { router } from "./routes";
 
+document.documentElement.lang = LOCALE;
 takeKey(location, history, sessionStorage);
 applyLooks();
 

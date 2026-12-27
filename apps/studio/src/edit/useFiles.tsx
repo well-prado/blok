@@ -5,6 +5,7 @@ import { ApiError } from "@/api/client";
 import type { WorkflowInfo } from "@/api/types";
 import { Button, Dialog, Input, Mark, Select } from "@/ds";
 import { title } from "@/lib/format";
+import { t } from "@/lib/lang";
 import { split } from "@/lib/names";
 import { useStored } from "@/lib/stored";
 import { useSay } from "@/shell/Toasts";
@@ -60,7 +61,7 @@ export function useFiles(all: WorkflowInfo[], chosen: string | undefined): Files
 	};
 	const fail = (error: unknown) => {
 		const code = error instanceof ApiError ? error.code : "";
-		say({ text: code === "file_exists" || code === "already_exists" ? "Já existe um com esse nome" : error instanceof Error ? error.message : "Não deu certo", color: "red" });
+		say({ text: code === "file_exists" || code === "already_exists" ? t("Já existe um com esse nome") : error instanceof Error ? error.message : t("Não deu certo"), color: "red" });
 	};
 	/** Who had the old name follows the new one: favourites, and the page that is open. */
 	const follow = (from: string, to: string) => {
@@ -113,7 +114,7 @@ export function useFiles(all: WorkflowInfo[], chosen: string | undefined): Files
 			}
 			if (action === "move") follow(workflow.id, to);
 			else open(to);
-			say({ text: action === "move" ? `Agora é ${nameOf(to)}` : "Duplicado" });
+			say({ text: action === "move" ? t("Agora é {name}", { name: nameOf(to) }) : t("Duplicado") });
 		});
 	const create = (id: string) =>
 		work.mutate(async () => {
@@ -127,7 +128,7 @@ export function useFiles(all: WorkflowInfo[], chosen: string | undefined): Files
 			await dropDrafts([workflow]);
 			setStars(stars.filter((one) => one !== workflow.id));
 			if (chosen === workflow.id) go({ to: "/map" });
-			say({ text: "Apagado" });
+			say({ text: t("Apagado") });
 		});
 	const renameFolder = (from: string, to: string) =>
 		work.mutate(async () => {
@@ -159,8 +160,8 @@ export function useFiles(all: WorkflowInfo[], chosen: string | undefined): Files
 		dialog = (
 			<NameDialog
 				{...shared}
-				title="Nova pasta"
-				action="Criar"
+				title={t("Nova pasta")}
+				action={t("Criar")}
 				taken={(name) => folders.includes(name)}
 				onDone={(name) => {
 					setMade([...made, name]);
@@ -174,13 +175,13 @@ export function useFiles(all: WorkflowInfo[], chosen: string | undefined): Files
 		const folder = folderOf(workflow.id);
 		const version = workflow.id.split("@")[1];
 		const to = (name: string) => (name.includes("/") ? idFor("", name, version) : idFor(folder, name, version));
-		dialog = <NameDialog {...shared} title="Mudar o nome" action="Mudar" value={nameOf(workflow.id).split("/").pop()} taken={(name) => taken.has(to(name))} onDone={(name) => transfer(workflow, to(name), "move")} />;
+		dialog = <NameDialog {...shared} title={t("Mudar o nome")} action={t("Mudar")} value={nameOf(workflow.id).split("/").pop()} taken={(name) => taken.has(to(name))} onDone={(name) => transfer(workflow, to(name), "move")} />;
 	}
 	if (asking?.what === "renameFolder") {
 		const { folder } = asking;
 		const parent = folder.split("/").slice(0, -1).join("/");
 		const to = (name: string) => (parent && !name.includes("/") ? `${parent}/${name}` : name);
-		dialog = <NameDialog {...shared} title="Mudar o nome" action="Mudar" value={folder.split("/").pop()} taken={(name) => folders.includes(to(name))} onDone={(name) => renameFolder(folder, to(name))} />;
+		dialog = <NameDialog {...shared} title={t("Mudar o nome")} action={t("Mudar")} value={folder.split("/").pop()} taken={(name) => folders.includes(to(name))} onDone={(name) => renameFolder(folder, to(name))} />;
 	}
 	if (asking?.what === "delete") {
 		const { workflow } = asking;
@@ -198,12 +199,12 @@ export function useFiles(all: WorkflowInfo[], chosen: string | undefined): Files
 		move: (workflow, folder) => {
 			if (folderOf(workflow.id) === folder) return;
 			const to = idFor(folder, nameOf(workflow.id).split("/").pop() ?? "", workflow.id.split("@")[1]);
-			if (taken.has(to)) return say({ text: "Já existe um com esse nome lá", color: "red" });
+			if (taken.has(to)) return say({ text: t("Já existe um com esse nome lá"), color: "red" });
 			transfer(workflow, to, "move");
 		},
 		copy: (workflow) => {
 			const [path, version] = workflow.id.split("@");
-			transfer(workflow, freeId(`${path}-copia@${version}`, taken), "copy");
+			transfer(workflow, freeId(t("{path}-copia@{version}", { path, version }), taken), "copy");
 		},
 		dialog,
 	};
@@ -221,7 +222,7 @@ interface Shared {
 
 const Actions = ({ busy, text, disabled, onClose }: Shared & { text: string; disabled?: boolean }) => (
 	<>
-		<Button onClick={onClose}>Cancelar</Button>
+		<Button onClick={onClose}>{t("Cancelar")}</Button>
 		<Button submit variant="primary" disabled={busy || disabled}>
 			{text}
 		</Button>
@@ -233,13 +234,13 @@ function NewDialog({ folder, folders, taken, onDone, ...shared }: Shared & { fol
 	const [where, setWhere] = useState(folder);
 	const [tried, setTried] = useState(false);
 	const id = idFor(where, name);
-	const error = !slug(name) ? "Escreva um nome" : taken.has(id) ? "Já existe um com esse nome" : undefined;
+	const error = !slug(name) ? t("Escreva um nome") : taken.has(id) ? t("Já existe um com esse nome") : undefined;
 	return (
-		<Dialog title="Novo workflow" onClose={shared.onClose} onSubmit={() => (error ? setTried(true) : onDone(id))} actions={<Actions {...shared} text="Criar" />}>
+		<Dialog title={t("Novo workflow")} onClose={shared.onClose} onSubmit={() => (error ? setTried(true) : onDone(id))} actions={<Actions {...shared} text={t("Criar")} />}>
 			<div style={{ display: "grid", gap: 14 }}>
-				<Input label="Nome" value={name} onChange={setName} placeholder="pagar-com-pix" error={tried || taken.has(id) ? error : undefined} autoFocus />
+				<Input label={t("Nome")} value={name} onChange={setName} placeholder={t("pagar-com-pix")} error={tried || taken.has(id) ? error : undefined} autoFocus />
 				{folders.length > 0 && (
-					<Select label="Pasta" value={where} onChange={setWhere} options={[{ value: "", text: "Nenhuma" }, ...folders.map((one) => ({ value: one, text: one.split("/").map(title).join(" / ") }))]} />
+					<Select label={t("Pasta")} value={where} onChange={setWhere} options={[{ value: "", text: t("Nenhuma") }, ...folders.map((one) => ({ value: one, text: one.split("/").map(title).join(" / ") }))]} />
 				)}
 			</div>
 		</Dialog>
@@ -249,10 +250,10 @@ function NewDialog({ folder, folders, taken, onDone, ...shared }: Shared & { fol
 function NameDialog(p: Shared & { title: string; action: string; value?: string; taken: (name: string) => boolean; onDone: (name: string) => void }) {
 	const [name, setName] = useState(p.value ?? "");
 	const same = slug(name) === p.value;
-	const error = !slug(name) ? "Escreva um nome" : !same && p.taken(slug(name)) ? "Já existe um com esse nome" : undefined;
+	const error = !slug(name) ? t("Escreva um nome") : !same && p.taken(slug(name)) ? t("Já existe um com esse nome") : undefined;
 	return (
 		<Dialog title={p.title} onClose={p.onClose} onSubmit={() => (same ? p.onClose() : !error && p.onDone(slug(name)))} actions={<Actions busy={p.busy} onClose={p.onClose} text={p.action} disabled={!!error} />}>
-			<Input label="Nome" value={name} onChange={setName} error={name ? error : undefined} autoFocus />
+			<Input label={t("Nome")} value={name} onChange={setName} error={name ? error : undefined} autoFocus />
 		</Dialog>
 	);
 }
@@ -263,27 +264,27 @@ function DeleteDialog({ name, total, change, onDone, ...shared }: Shared & { nam
 	const callers = plan.data?.byHand ?? [];
 	return (
 		<Dialog
-			title={`Apagar ${name}`}
+			title={t("Apagar {name}", { name })}
 			onClose={shared.onClose}
 			onSubmit={() => typed === name && onDone()}
 			actions={
 				<>
-					<Button onClick={shared.onClose}>Cancelar</Button>
+					<Button onClick={shared.onClose}>{t("Cancelar")}</Button>
 					<Button submit variant="danger" icon="trash" disabled={shared.busy || typed !== name}>
-						Apagar
+						{t("Apagar")}
 					</Button>
 				</>
 			}
 		>
 			<div style={{ display: "grid", gap: 10 }}>
 				{!!total && (
-					<Warn>{total === 1 ? "1 workflow sai junto" : `${total} workflows saem juntos`}</Warn>
+					<Warn>{total === 1 ? t("1 workflow sai junto") : t("{total} workflows saem juntos", { total })}</Warn>
 				)}
 				{callers.slice(0, 5).map((file) => (
-					<Warn key={file}>{`${split(idOf(file)).name || file} chama este`}</Warn>
+					<Warn key={file}>{t("{name} chama este", { name: split(idOf(file)).name || file })}</Warn>
 				))}
-				{callers.length > 5 && <Warn>{`e mais ${callers.length - 5}`}</Warn>}
-				<Input label="Nome" value={typed} onChange={setTyped} placeholder={name} autoFocus />
+				{callers.length > 5 && <Warn>{t("e mais {count}", { count: callers.length - 5 })}</Warn>}
+				<Input label={t("Nome")} value={typed} onChange={setTyped} placeholder={name} autoFocus />
 			</div>
 		</Dialog>
 	);

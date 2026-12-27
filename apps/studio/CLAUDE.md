@@ -23,6 +23,7 @@ To act (stop, run again), open `/__blok/studio/#key=<key>` with the key of `samp
 | `src/canvas` | A workflow drawn: `graph` (definition to blocks), `layout` (places and wires), `play` (a run as a film), `preview` (a value as a drawing), `silhouette` (a workflow in one line), `Canvas` and `BlockView`. |
 | `src/edit` | A workflow being changed. `change` (every edit is a function from a definition to a new one), `useDraft` (undo, the draft kept in the app, the check, the file changing outside), `EditPage`, the forms and pickers inside a block, and `useFiles` (create, move, copy and delete from the sidebar). Saving writes the project's file. |
 | `src/publish` | Where the app is published and Studio writes in its repository: what waits (a mark on each workflow), the button and the window Publicar. `can.edit` is the workflows; `can.build` is the rest of the project, which only `blokctl dev` changes. |
+| `src/ask` | Asking in words: `AskView` draws the proposal over the workflow (`compare`: ghosts for what is new) and gives it to the draft when accepted; `KeyRow` is the person's AI account in the settings. |
 | `src/tests` | The Testes tab of a workflow: its cases, a new case from the last request or written out, and the grid of what each fault does to each block (`faults`). `useTestRun` follows a run of tests live. |
 | `src/shell` | Sidebar, page header, errors, sign-in, toasts, "the app stopped". |
 | `src/workflow`, `src/runs`, `src/map`, `src/blocks`, `src/boards` | One folder for each area. `src/routes.tsx` lists the addresses. |
@@ -39,7 +40,10 @@ A new area: its folder, its routes in `src/routes.tsx`, and its line in `src/she
 ## Rules
 
 - **Shape says what a block is, colour says what happened.** Green ran, amber was undone, red failed, blue is where data came from.
-- **Few words.** Portuguese, short, no sentence under a title, no word the drawing already says. Code, comments and names are in English.
+- **Two languages.** Every text goes through `t("texto", { values })` of `src/lib/lang.ts`: the Portuguese is in the code, the English is its line in
+  `src/lib/en.ts`. A word with two meanings takes a mark after a bar (`"Sair|session"`), which nobody sees. A number or a name goes in as a value,
+  never glued to the text. `src/lib/lang.test.ts` fails on a text outside `t`, one without English and a line nobody uses. Tests run in Portuguese.
+- **Few words.** Short, no sentence under a title, no word the drawing already says. Code, comments and names are in English.
 - **Nothing from outside.** No font, script or image from another address, and no inline script: the page runs under
   `script-src 'self'; connect-src 'self'; font-src 'self'; img-src 'self' data:`.
 - **What a run holds is somebody's data.** It is drawn as text, never as HTML or a link; an image only from a `data:` address.

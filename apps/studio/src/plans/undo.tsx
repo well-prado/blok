@@ -1,5 +1,6 @@
 import { useUndo } from "@/api/plans";
 import { Button } from "@/ds";
+import { t } from "@/lib/lang";
 import { useSay } from "@/shell/Toasts";
 
 /** The button that puts the files back as they were before a plan. It works after the screen that made it is gone. */
@@ -10,12 +11,12 @@ export function useTakeBack() {
 		<Button
 			onClick={() =>
 				mutateAsync(plan).then(
-					(back) => say({ text: back.resetDatabase ? "Desfeito. A tabela fica até blokctl db reset" : "Desfeito", color: "amber" }),
+					(back) => say({ text: back.resetDatabase ? t("Desfeito. A tabela fica até blokctl db reset") : t("Desfeito"), color: "amber" }),
 					(failed: Error) => say({ text: failed.message, color: "red" }),
 				)
 			}
 		>
-			Desfazer
+			{t("Desfazer")}
 		</Button>
 	);
 }

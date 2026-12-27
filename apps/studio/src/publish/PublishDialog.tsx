@@ -6,25 +6,26 @@ import { Button, Code, Dialog, Icon, Input, Mark, Mono, Skeleton, type Tone } fr
 import { idOf } from "@/edit/api";
 import { nameOf } from "@/edit/names";
 import { say as inWords } from "@/edit/words";
+import { t } from "@/lib/lang";
 import { diffLines } from "@/plans/files";
 import { useSay } from "@/shell/Toasts";
 import { type Waiting, type WaitingFile, type Way, barred, discard, isWorkflow, publish, publishing } from "./api";
 
-const SAID: Record<WaitingFile["action"], [Tone, string]> = { create: ["green", "novo"], edit: ["data", ""], move: ["data", "mudou de nome"], delete: ["red", "saiu"] };
+const SAID: Record<WaitingFile["action"], [Tone, string]> = { create: ["green", t("novo")], edit: ["data", ""], move: ["data", t("mudou de nome")], delete: ["red", t("saiu")] };
 const TESTS: Record<Waiting["tests"]["state"], [Tone, string]> = {
 	passed: ["green", ""],
 	failed: ["red", ""],
-	running: ["amber", "rodando"],
-	none: ["port", "nenhum"],
-	unknown: ["port", "o token não deixa ver"],
+	running: ["amber", t("rodando")],
+	none: ["port", t("nenhum")],
+	unknown: ["port", t("o token não deixa ver")],
 };
 const WORDS: Record<string, string> = {
-	head_changed: "Alguém salvou outra coisa agora. Olhe de novo",
-	nothing_to_publish: "Já foi publicado",
-	publish_conflict: "O mesmo lugar mudou no projeto. Resolva num pull request",
-	branch_protected: "Este projeto só aceita pull request",
-	only_pull_requests: "Este projeto só aceita pull request",
-	not_ready: "Ainda não dá para publicar",
+	head_changed: t("Alguém salvou outra coisa agora. Olhe de novo"),
+	nothing_to_publish: t("Já foi publicado"),
+	publish_conflict: t("O mesmo lugar mudou no projeto. Resolva num pull request"),
+	branch_protected: t("Este projeto só aceita pull request"),
+	only_pull_requests: t("Este projeto só aceita pull request"),
+	not_ready: t("Ainda não dá para publicar"),
 };
 const wordsOf = (error: ApiError) => WORDS[error.code] ?? error.message;
 
@@ -40,9 +41,9 @@ export function PublishDialog({ onClose }: { onClose: () => void }) {
 		mutationFn: (ask) => publish({ ...ask, head: waiting?.head ?? "", message: title.trim() || undefined }),
 		onSuccess: (done) => {
 			onClose();
-			if (done.how === "merge") return say({ text: `Publicado em ${waiting?.into}` });
+			if (done.how === "merge") return say({ text: t("Publicado em {into}", { into: waiting?.into }) });
 			const { url, number } = done.pull;
-			say({ text: `Pull request ${number} aberto`, action: <Open url={url} /> });
+			say({ text: t("Pull request {number} aberto", { number }), action: <Open url={url} /> });
 		},
 		onSettled: () => cache.invalidateQueries({ queryKey: ["publish"] }),
 	});
@@ -50,7 +51,7 @@ export function PublishDialog({ onClose }: { onClose: () => void }) {
 		mutationFn: () => discard(waiting?.head ?? ""),
 		onSuccess: () => {
 			onClose();
-			say({ text: "Descartado", color: "amber" });
+			say({ text: t("Descartado"), color: "amber" });
 		},
 		onSettled: () => {
 			for (const key of ["publish", "edit", "workflow", "workflows"]) cache.invalidateQueries({ queryKey: [key] });
@@ -66,14 +67,14 @@ export function PublishDialog({ onClose }: { onClose: () => void }) {
 
 	if (!waiting) {
 		return (
-			<Dialog title="Publicar" onClose={onClose} actions={error ? <Button onClick={() => refetch()}>Tentar de novo</Button> : undefined}>
+			<Dialog title={t("Publicar")} onClose={onClose} actions={error ? <Button onClick={() => refetch()}>{t("Tentar de novo")}</Button> : undefined}>
 				{error ? <p className="err">{wordsOf(error)}</p> : <Skeleton width={220} />}
 			</Dialog>
 		);
 	}
 	if (!waiting.head) {
 		return (
-			<Dialog title="Tudo publicado" onClose={onClose} actions={<Button onClick={onClose}>Fechar</Button>}>
+			<Dialog title={t("Tudo publicado")} onClose={onClose} actions={<Button onClick={onClose}>{t("Fechar")}</Button>}>
 				{refused}
 			</Dialog>
 		);
@@ -81,14 +82,14 @@ export function PublishDialog({ onClose }: { onClose: () => void }) {
 	if (leaving) {
 		return (
 			<Dialog
-				title="Descartar o que não foi publicado?"
+				title={t("Descartar o que não foi publicado?")}
 				onClose={() => setLeaving(false)}
 				onSubmit={() => drop.mutate()}
 				actions={
 					<>
-						<Button onClick={() => setLeaving(false)}>Voltar</Button>
+						<Button onClick={() => setLeaving(false)}>{t("Voltar")}</Button>
 						<Button submit variant="danger" disabled={drop.isPending}>
-							Descartar
+							{t("Descartar")}
 						</Button>
 					</>
 				}
@@ -117,7 +118,7 @@ export function PublishDialog({ onClose }: { onClose: () => void }) {
 	};
 	return (
 		<Dialog
-			title={why === "problems" ? "Ainda não dá para publicar" : `Publicar em ${waiting.into}`}
+			title={why === "problems" ? t("Ainda não dá para publicar") : t("Publicar em {into}", { into: waiting.into })}
 			width={560}
 			onClose={onClose}
 			onSubmit={submit}
@@ -125,7 +126,7 @@ export function PublishDialog({ onClose }: { onClose: () => void }) {
 				<>
 					<span style={{ marginRight: "auto" }}>
 						<Button icon="trash" onClick={() => setLeaving(true)}>
-							Descartar
+							{t("Descartar")}
 						</Button>
 					</span>
 					{pull ? (
@@ -133,23 +134,23 @@ export function PublishDialog({ onClose }: { onClose: () => void }) {
 					) : (
 						(usual === "pull_request" || why !== "problems") && (
 							<Button submit={usual === "pull_request" && why !== "problems"} variant={usual === "pull_request" && why !== "problems" ? "primary" : "secondary"} disabled={busy} onClick={usual === "pull_request" && why !== "problems" ? undefined : () => act.mutate({ how: "pull_request" })}>
-								Abrir pull request
+								{t("Abrir pull request")}
 							</Button>
 						)
 					)}
 					{why === "problems" ? (
 						<Button submit variant="primary">
-							Ver no canvas
+							{t("Ver no canvas")}
 						</Button>
 					) : (
 						merge &&
 						(why === "failed" ? (
 							<Button variant="danger" disabled={busy} onClick={() => act.mutate({ how: "merge", anyway: true })}>
-								Publicar assim mesmo
+								{t("Publicar assim mesmo")}
 							</Button>
 						) : (
 							<Button submit={usual === "merge"} variant={usual === "merge" || pull ? "primary" : "secondary"} disabled={busy || !!why} onClick={usual === "merge" ? undefined : () => act.mutate({ how: "merge" })}>
-								Publicar
+								{t("Publicar")}
 							</Button>
 						))
 					)}
@@ -164,10 +165,10 @@ export function PublishDialog({ onClose }: { onClose: () => void }) {
 						.map((one) => (
 							<Row key={`${one.workflow}${one.at}${one.code}${one.field}`} color="red" name={one.step ?? nameOf(one.workflow)} note={inWords(one)} tone="rtxt" />
 						))}
-					{waiting.conflict && <Row color="red" name={waiting.into} note="mudou no mesmo lugar" tone="rtxt" />}
+					{waiting.conflict && <Row color="red" name={waiting.into} note={t("mudou no mesmo lugar")} tone="rtxt" />}
 					<TestRows waiting={waiting} />
 				</div>
-				{!pull && why !== "problems" && <Input label="Título" value={title} onChange={setTitle} placeholder="O que muda" />}
+				{!pull && why !== "problems" && <Input label={t("Título")} value={title} onChange={setTitle} placeholder={t("O que muda")} />}
 				{refused}
 			</div>
 		</Dialog>
@@ -195,11 +196,11 @@ function TestRows({ waiting }: { waiting: Waiting }) {
 	const passed = list.filter((one) => one.state === "passed").length;
 	return (
 		<>
-			<Row color={color} name="Testes" note={word || `${passed} de ${list.length}`} tone={state === "failed" ? "rtxt" : state === "passed" ? "gtxt" : "t3"} />
+			<Row color={color} name={t("Testes")} note={word || t("{passed} de {count}", { passed, count: list.length })} tone={state === "failed" ? "rtxt" : state === "passed" ? "gtxt" : "t3"} />
 			{list
 				.filter((one) => one.state === "failed")
 				.map((one) => (
-					<Row key={one.name} color="red" name={one.name} note={one.url ? <Outside url={one.url}>ver</Outside> : "falhou"} tone="rtxt" />
+					<Row key={one.name} color="red" name={one.name} note={one.url ? <Outside url={one.url}>{t("ver")}</Outside> : t("falhou")} tone="rtxt" />
 				))}
 		</>
 	);
@@ -251,7 +252,7 @@ const Outside = ({ url, children }: { url: string; children: ReactNode }) => (
 	</a>
 );
 
-const Open = ({ url, text = "Abrir" }: { url: string; text?: string }) => (
+const Open = ({ url, text = t("Abrir") }: { url: string; text?: string }) => (
 	<Button variant="secondary" icon="branch" onClick={() => /^https?:\/\//.test(url) && window.open(url, "_blank", "noopener,noreferrer")}>
 		{text}
 	</Button>

@@ -4,6 +4,7 @@
 //! trouble coming back is a new notice.
 
 use std::collections::BTreeSet;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use axum::body::Bytes;
 use axum::extract::State;
@@ -20,6 +21,7 @@ use serde_json::{Value, json};
 use super::connection_state::rows;
 use super::schedules;
 use crate::studio_api::StudioState;
+use crate::studio_api::files::NotReloaded;
 
 /// Stuck runs, dead letters and releases looked at.
 const LOOK: u32 = 200;
@@ -63,7 +65,7 @@ struct Notice {
     /// How many of the same it stands for.
     count: usize,
     /// What to open: one of `run`, `workflow`, `connection`, `queue`, `stream`, `schedule`,
-    /// `alert`, `edge`, `release` or `blok`.
+    /// `alert`, `edge`, `release`, `file`, `client` or `blok`.
     to: Value,
 }
 
@@ -203,7 +205,9 @@ async fn current(state: &StudioState) -> (Vec<Notice>, Vec<Value>) {
         ("alerts", alerts(state).await),
         ("releases", releases(state).await),
     ];
-    let mut notices = certificates(state).await;
+    let mut notices = not_reloaded(state);
+    notices.extend(certificates(state).await);
+    notices.extend(client_off(state));
     notices.extend(newer(state).await);
     let mut failed = Vec::new();
     for (of, looked) in looks {
@@ -213,6 +217,47 @@ async fn current(state: &StudioState) -> (Vec<Notice>, Vec<Value>) {
         }
     }
     (notices, failed)
+}
+
+/// An edit `blokctl dev` could not take. The same error saved again is the same notice.
+fn not_reloaded(state: &StudioState) -> Vec<Notice> {
+    let troubles = state.files.as_ref().map(|files| files.not_reloaded());
+    let notice = |trouble: NotReloaded| {
+        let file = trouble.file.as_deref().unwrap_or("The last edit");
+        let mut same = DefaultHasher::new();
+        trouble.message.hash(&mut same);
+        let mut to = json!({ "message": trouble.message });
+        if let Some(file) = &trouble.file {
+            to["file"] = json!(file);
+        }
+        if let Some(line) = trouble.line {
+            to["line"] = json!(line);
+        }
+        Notice {
+            id: format!("not_reloaded:{file}:{:x}", same.finish()),
+            kind: "not_reloaded",
+            level: Level::Problem,
+            title: format!("{file} did not reload: what ran before it still runs."),
+            at_ms: Some(trouble.at_ms),
+            count: 1,
+            to,
+        }
+    };
+    troubles.into_iter().flatten().map(notice).collect()
+}
+
+/// The project's pages have nobody to build them (`blokctl dev`).
+fn client_off(state: &StudioState) -> Option<Notice> {
+    let why = state.files.as_ref()?.client_off()?;
+    Some(Notice {
+        id: "client_off".into(),
+        kind: "client_off",
+        level: Level::Warning,
+        title: format!("The app's pages are off: {why}"),
+        at_ms: None,
+        count: 1,
+        to: json!({ "client": "client/", "message": why }),
+    })
 }
 
 type Found = Result<Vec<Notice>, BlokError>;

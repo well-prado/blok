@@ -7,6 +7,7 @@ import type { WorkflowInfo } from "@/api/types";
 import { shapeOf } from "@/canvas/silhouette";
 import { type Column, Empty, Mono, Panel, Search, Silhouette, Skeleton, Table, Tile } from "@/ds";
 import { plain } from "@/find/rows";
+import { t } from "@/lib/lang";
 import { split } from "@/lib/names";
 import { Header, Page, Trouble } from "@/shell/Page";
 import { usePhone } from "@/shell/phone";
@@ -15,14 +16,14 @@ import "./tables.css";
 import { groupsOf, rowsText } from "./words";
 
 const COLUMNS: Column[] = [
-	{ name: "Tabela", width: "minmax(170px, 1fr)" },
-	{ name: "Linhas", width: "110px", align: "right" },
-	{ name: "Quem grava", width: "minmax(0, 1.5fr)" },
-	{ name: "Quem lê", width: "minmax(0, 1.5fr)" },
+	{ name: t("Tabela"), width: "minmax(170px, 1fr)" },
+	{ name: t("Linhas"), width: "110px", align: "right" },
+	{ name: t("Quem grava"), width: "minmax(0, 1.5fr)" },
+	{ name: t("Quem lê"), width: "minmax(0, 1.5fr)" },
 ];
 const ON_A_PHONE: Column[] = [
-	{ name: "Tabela", width: "minmax(0, 1fr)" },
-	{ name: "Linhas", width: "auto", align: "right" },
+	{ name: t("Tabela"), width: "minmax(0, 1fr)" },
+	{ name: t("Linhas"), width: "auto", align: "right" },
 ];
 
 /** Every table of the app, and which workflows write and read it. */
@@ -35,12 +36,12 @@ export function TablesPage({ words }: { words: string }) {
 	// The Studio of a panel shows many projects and opens the tables of none.
 	const shut = list.error instanceof ApiError && list.error.code === "no_tables";
 	return (
-		<Page label="Tabelas">
-			<Header title="Tabelas" />
+		<Page label={t("Tabelas")}>
+			<Header title={t("Tabelas")} />
 			<div className="page-body scr">
 				{shut ? (
 					<div className="page-mid">
-						<Empty shape="bb" title="As tabelas não abrem neste Studio" />
+						<Empty shape="bb" title={t("As tabelas não abrem neste Studio")} />
 					</div>
 				) : list.isError && !list.data ? (
 					<Trouble error={list.error} retry={list.refetch} />
@@ -48,13 +49,13 @@ export function TablesPage({ words }: { words: string }) {
 					<Skeleton width="100%" height={320} radius={20} />
 				) : !list.data.length ? (
 					<div className="page-mid">
-						<Empty shape="bb" title="Nenhuma tabela" />
+						<Empty shape="bb" title={t("Nenhuma tabela")} />
 					</div>
 				) : (
 					<>
 						{!phone && (
 							<div className="bar">
-								<Search value={words} onChange={(q) => go({ to: "/tables", search: { q: q || undefined }, replace: true })} placeholder="Buscar tabela" />
+								<Search value={words} onChange={(q) => go({ to: "/tables", search: { q: q || undefined }, replace: true })} placeholder={t("Buscar tabela")} />
 							</div>
 						)}
 						{groups.map((group) => (
@@ -64,7 +65,7 @@ export function TablesPage({ words }: { words: string }) {
 						))}
 						{!groups.length && (
 							<div className="page-mid">
-								<Empty shape="bb" title={`Nada com “${words}”`} />
+								<Empty shape="bb" title={t("Nada com “{words}”", { words })} />
 							</div>
 						)}
 					</>
@@ -109,7 +110,7 @@ function Group({ title, tables, phone }: { title: string; tables: TableRow[]; ph
 
 function Users({ ids, known }: { ids: string[]; known: Map<string, WorkflowInfo> }) {
 	const there = ids.flatMap((id) => known.get(id) ?? []);
-	if (!there.length) return <span style={{ color: "var(--t3)" }}>ninguém</span>;
+	if (!there.length) return <span style={{ color: "var(--t3)" }}>{t("ninguém")}</span>;
 	return (
 		<span className="tb-users">
 			{there.map((workflow) => {

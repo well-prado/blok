@@ -5,6 +5,7 @@ import { useAbout, useCan } from "@/api/hooks";
 import { Button, Dialog, Empty, Input, Mono, Panel, Select, Skeleton, Status, Table, Tick } from "@/ds";
 import { useNow } from "@/lib/clock";
 import { ago, left } from "@/lib/format";
+import { t } from "@/lib/lang";
 import { Trouble } from "@/shell/Page";
 import { useSay } from "@/shell/Toasts";
 import { Places } from "./Places";
@@ -23,18 +24,18 @@ export interface StudioKey {
 export const useKeys = () => useQuery({ queryKey: ["studio-keys"], queryFn: async () => (await v1<{ keys: StudioKey[] }>("/keys")).keys, refetchInterval: 15_000 });
 
 const COLUMNS = [
-	{ name: "Nome", width: "minmax(150px, 1fr)" },
-	{ name: "Pode", width: "minmax(190px, 1.4fr)" },
-	{ name: "Usada", width: "100px" },
-	{ name: "Vence", width: "100px" },
+	{ name: t("Nome"), width: "minmax(150px, 1fr)" },
+	{ name: t("Pode"), width: "minmax(190px, 1.4fr)" },
+	{ name: t("Usada"), width: "100px" },
+	{ name: t("Vence"), width: "100px" },
 	{ name: "", width: "110px", align: "right" as const },
 ];
 const LIVES = [
-	{ value: "7d", text: "7 dias" },
-	{ value: "30d", text: "30 dias" },
-	{ value: "90d", text: "90 dias" },
-	{ value: "365d", text: "1 ano" },
-	{ value: "never", text: "Para sempre" },
+	{ value: "7d", text: t("7 dias") },
+	{ value: "30d", text: t("30 dias") },
+	{ value: "90d", text: t("90 dias") },
+	{ value: "365d", text: t("1 ano") },
+	{ value: "never", text: t("Para sempre") },
 ];
 const LOOK = { active: "ok", expired: "off", cancelled: "off" } as const;
 
@@ -48,7 +49,7 @@ export function KeysPage() {
 	const rows = (keys.data ?? []).toSorted((a, b) => Number(b.state === "active") - Number(a.state === "active") || a.name.localeCompare(b.name));
 	const make = (
 		<Button variant="primary" icon="plus" onClick={() => setMaking(true)}>
-			Nova chave
+			{t("Nova chave")}
 		</Button>
 	);
 	return (
@@ -59,12 +60,12 @@ export function KeysPage() {
 				<Skeleton width="100%" height={260} radius={20} />
 			) : rows.length === 0 ? (
 				<div className="page-mid">
-					<Empty title="Nenhuma chave" action={make} />
+					<Empty title={t("Nenhuma chave")} action={make} />
 				</div>
 			) : (
 				<Panel>
 					<Table
-						label="Chaves"
+						label={t("Chaves")}
 						columns={COLUMNS}
 						minWidth={720}
 						rows={rows.map((one) => ({
@@ -77,14 +78,14 @@ export function KeysPage() {
 									{canOf(one.can)}
 								</span>,
 								<Mono key="used" color="t2">
-									{one.lastUsedAtMs == null ? "nunca" : ago(one.lastUsedAtMs, now)}
+									{one.lastUsedAtMs == null ? t("nunca") : ago(one.lastUsedAtMs, now)}
 								</Mono>,
 								<Mono key="ends" color={one.state === "active" ? "t2" : "t3"}>
-									{one.state === "cancelled" ? "cancelada" : one.state === "expired" ? "vencida" : one.expiresAtMs == null ? "nunca" : left(one.expiresAtMs - now)}
+									{one.state === "cancelled" ? t("cancelada") : one.state === "expired" ? t("vencida") : one.expiresAtMs == null ? t("nunca") : left(one.expiresAtMs - now)}
 								</Mono>,
 								one.state === "active" && (
-									<Button key="end" compact variant="danger" label={`Cancelar ${one.name}`} onClick={() => setEnding(one)}>
-										Cancelar
+									<Button key="end" compact variant="danger" label={t("Cancelar {name}", { name: one.name })} onClick={() => setEnding(one)}>
+										{t("Cancelar")}
 									</Button>
 								),
 							],
@@ -114,26 +115,26 @@ function NewKey({ onClose }: { onClose: () => void }) {
 		const { secret } = make.data;
 		const copy = () =>
 			navigator.clipboard.writeText(secret).then(
-				() => say({ text: "Chave copiada" }),
-				() => say({ text: "O navegador não deixou copiar", color: "red" }),
+				() => say({ text: t("Chave copiada") }),
+				() => say({ text: t("O navegador não deixou copiar"), color: "red" }),
 			);
 		return (
 			<Dialog
-				title={`Chave de ${name.trim()}`}
+				title={t("Chave de {name}", { name: name.trim() })}
 				width={560}
 				onClose={onClose}
 				actions={
 					<Button variant="primary" onClick={onClose}>
-						Já guardei
+						{t("Já guardei")}
 					</Button>
 				}
 			>
 				<div className="st-form">
 					<div className="st-command">
 						<Mono>{secret}</Mono>
-						<Button compact icon="copy" label="Copiar a chave" onClick={copy} />
+						<Button compact icon="copy" label={t("Copiar a chave")} onClick={copy} />
 					</div>
-					<Status look="wait">Ela só aparece agora</Status>
+					<Status look="wait">{t("Ela só aparece agora")}</Status>
 				</div>
 			</Dialog>
 		);
@@ -141,22 +142,22 @@ function NewKey({ onClose }: { onClose: () => void }) {
 	const ready = !!name.trim() && !make.isPending;
 	return (
 		<Dialog
-			title="Nova chave"
+			title={t("Nova chave")}
 			onClose={onClose}
 			onSubmit={() => ready && make.mutate()}
 			actions={
 				<>
-					<Button onClick={onClose}>Cancelar</Button>
+					<Button onClick={onClose}>{t("Cancelar")}</Button>
 					<Button submit variant="primary" disabled={!ready}>
-						Criar
+						{t("Criar")}
 					</Button>
 				</>
 			}
 		>
 			<div className="st-form">
-				<Input label="Nome de quem vai usar" value={name} onChange={setName} />
+				<Input label={t("Nome de quem vai usar")} value={name} onChange={setName} />
 				<fieldset className="st-can">
-					<legend>Pode</legend>
+					<legend>{t("Pode")}</legend>
 					{PERMISSIONS.filter((one) => one.value !== "seeTables" || own.seeTables).map(({ value, text }) => (
 						<label key={value}>
 							{value === "see" ? (
@@ -168,10 +169,10 @@ function NewKey({ onClose }: { onClose: () => void }) {
 						</label>
 					))}
 				</fieldset>
-				<Select label="Vale por" value={expires} options={LIVES} onChange={setExpires} />
+				<Select label={t("Vale por")} value={expires} options={LIVES} onChange={setExpires} />
 				{make.error && (
 					<p role="alert" className="err">
-						{make.error.status === 0 ? "O app não respondeu" : make.error.message}
+						{make.error.status === 0 ? t("O app não respondeu") : make.error.message}
 					</p>
 				)}
 			</div>
@@ -190,21 +191,21 @@ function EndKey({ one, own, onClose }: { one: StudioKey; own: boolean; onClose: 
 	});
 	return (
 		<Dialog
-			title={`Cancelar a chave de ${one.name}?`}
+			title={t("Cancelar a chave de {name}?", { name: one.name })}
 			onClose={onClose}
 			actions={
 				<>
-					<Button onClick={onClose}>Voltar</Button>
+					<Button onClick={onClose}>{t("Voltar")}</Button>
 					<Button variant="danger" disabled={end.isPending} onClick={() => end.mutate()}>
-						Cancelar a chave
+						{t("Cancelar a chave")}
 					</Button>
 				</>
 			}
 		>
-			<p className="st-note">{own ? "É a sua chave. Você sai agora." : "Quem entrou com ela sai agora."}</p>
+			<p className="st-note">{own ? t("É a sua chave. Você sai agora.") : t("Quem entrou com ela sai agora.")}</p>
 			{end.error && (
 				<p role="alert" className="err">
-					{end.error.status === 0 ? "O app não respondeu" : end.error.message}
+					{end.error.status === 0 ? t("O app não respondeu") : end.error.message}
 				</p>
 			)}
 		</Dialog>

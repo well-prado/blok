@@ -6,6 +6,7 @@ import { type Shelf, planQueries } from "@/api/plans";
 import { iconOf } from "@/canvas/graph";
 import { shapeOf } from "@/canvas/silhouette";
 import { Empty, Mark, Mono, Search, Silhouette, Skeleton, Tile } from "@/ds";
+import { LANG, t } from "@/lib/lang";
 import { PlanDialog } from "@/plans/PlanDialog";
 import { Header, Page, Trouble } from "@/shell/Page";
 import { NoCatalog, ShelfTabs } from "./BlocksPage";
@@ -13,7 +14,7 @@ import { connectorName, flat } from "./words";
 
 type Recipe = Shelf["recipes"][number];
 
-export const titleOf = (recipe: Recipe) => recipe.titles?.["pt-BR"] ?? recipe.title ?? connectorName(recipe.name);
+export const titleOf = (recipe: Recipe) => (LANG === "pt" ? recipe.titles?.["pt-BR"] : undefined) ?? recipe.title ?? connectorName(recipe.name);
 /** The workflows a card draws: the longest say the most. */
 export const drawnOf = (recipe: Recipe) =>
 	(recipe.workflows ?? [])
@@ -39,13 +40,13 @@ export function TemplatesPage({ words }: { words: string }) {
 	const [picked, setPicked] = useState<Recipe>();
 	const found = findRecipes(shelf.data?.recipes ?? [], useDeferredValue(words));
 	return (
-		<Page label="Modelos">
-			<Header title="Blocos" />
+		<Page label={t("Modelos")}>
+			<Header title={t("Blocos")} />
 			<div className="page-body scr">
 				<div className="bar">
 					<ShelfTabs at="templates" q={words} />
 					<span style={{ flex: 1 }} />
-					<Search value={words} onChange={(q) => go({ to: "/blocks/templates", search: { q: q || undefined }, replace: true })} placeholder="Buscar modelo" />
+					<Search value={words} onChange={(q) => go({ to: "/blocks/templates", search: { q: q || undefined }, replace: true })} placeholder={t("Buscar modelo")} />
 				</div>
 				{shelf.isError && !shelf.data ? (
 					shelf.error.message && (shelf.error as { code?: string }).code === "read_only" ? <NoCatalog off retry={shelf.refetch} /> : <Trouble error={shelf.error} retry={shelf.refetch} />
@@ -79,7 +80,7 @@ export function TemplatesPage({ words }: { words: string }) {
 								)}
 								<span className="model-name">
 									{titleOf(recipe)}
-									<Mono color="t3">{recipe.has ? "no app" : usesOf(recipe).map(connectorName).join(", ") || "só o banco"}</Mono>
+									<Mono color="t3">{recipe.has ? t("no app") : usesOf(recipe).map(connectorName).join(", ") || t("só o banco")}</Mono>
 								</span>
 								{recipe.has && <Mark color="green" />}
 							</button>
@@ -87,7 +88,7 @@ export function TemplatesPage({ words }: { words: string }) {
 					</div>
 				) : (
 					<div className="page-mid">
-						<Empty title={`Nada com “${words}”`} />
+						<Empty title={t("Nada com “{words}”", { words })} />
 					</div>
 				)}
 			</div>

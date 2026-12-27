@@ -230,15 +230,14 @@ fn from_loopback(req: &Request) -> bool {
         .is_some_and(|ConnectInfo(addr)| addr.ip().is_loopback())
 }
 
-/// The headers every production response carries unless the route set its own.
+/// The headers every production response carries unless the route set its own. The transport one
+/// speaks only for the app's own host: with `includeSubDomains`, an app on `example.com` would shut
+/// every other site of that domain that still answers plain http.
 const SECURITY_HEADERS: [(&str, &str); 4] = [
     ("x-content-type-options", "nosniff"),
     ("x-frame-options", "SAMEORIGIN"),
     ("referrer-policy", "strict-origin-when-cross-origin"),
-    (
-        "strict-transport-security",
-        "max-age=31536000; includeSubDomains",
-    ),
+    ("strict-transport-security", "max-age=31536000"),
 ];
 
 /// Middleware: adds [`SECURITY_HEADERS`] that the response does not already have.

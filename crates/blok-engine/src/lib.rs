@@ -16,6 +16,7 @@ mod kept_values;
 pub mod kv;
 pub mod layers;
 pub mod live;
+mod made_up;
 pub mod nodes;
 pub mod pieces;
 mod plan;
@@ -78,10 +79,11 @@ pub use layers::{
     SqlCapabilityLayer, StepCall, StepFailure, StepLayer, StepOutcome, ValidationLayer,
 };
 pub use live::{LIVE_CHANNEL, LIVE_WATCH, Live, LiveCursor, LiveNews, LiveState, Numbered, live};
+pub use made_up::MadeUp;
 pub use nodes::contracts as system_contracts;
 pub use nodes::system_node_tests;
 pub use pieces::{CODE_CLIENT_CLOSED, PieceWriter, Pieces, StreamOut};
-pub use plan::RunPlan;
+pub use plan::{RunPlan, journaled};
 pub use ports::{
     BlockJournal, CODE_EXTERNAL_SPANS_UNSUPPORTED, CODE_RUN_KEY_BUSY, CODE_RUN_NEVER_ENDED,
     CODE_RUN_NOT_FOUND, CODE_RUN_RETRYING, CODE_SQL_BUSY, CODE_SQL_CONSTRAINT_FAILED,

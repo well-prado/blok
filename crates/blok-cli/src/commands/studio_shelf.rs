@@ -282,6 +282,11 @@ impl Shelf for ProjectShelf {
         inside.then(|| std::fs::read_to_string(path).ok())?
     }
 
+    fn queries(&self) -> Vec<String> {
+        let queries = crate::project::load_queries(&self.dir).unwrap_or_default();
+        queries.into_keys().collect()
+    }
+
     fn code_of(&self, nodes: &BTreeSet<&str>) -> BTreeMap<String, String> {
         // One look at the contracts for all of them: an app has hundreds.
         let contracts = self.contracts().into_iter();
@@ -411,9 +416,6 @@ fn fetch() -> Fetched {
     }
     for entry in packs["recipes"].as_array_mut().into_iter().flatten() {
         entry["workflows"] = workflows_of(&catalog.root.join(text(entry, "path")));
-    }
-    if catalog.root != Path::new(&catalog.source) {
-        let _left = std::fs::remove_dir_all(&catalog.root);
     }
     Fetched::Ready(Arc::new(nodes), Arc::new(packs))
 }

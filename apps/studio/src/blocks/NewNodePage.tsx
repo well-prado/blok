@@ -6,6 +6,7 @@ import { useAbout, useCan } from "@/api/hooks";
 import { applyPlan, dropPlan, makePlan, planQueries, planText, refusal, writePlanFile } from "@/api/plans";
 import type { NodeContract, Schema } from "@/api/types";
 import { Button, Input, Mark, Mono, Panel, Skeleton, cx } from "@/ds";
+import { t } from "@/lib/lang";
 import { Header, Page, Trouble } from "@/shell/Page";
 import { Command } from "@/shell/copy";
 import { closed, firstCode, idOf, pretty, readErrors, readJson, readPorts, sample, writable } from "./write";
@@ -34,7 +35,7 @@ async function create(wish: Wish): Promise<string> {
 				last = await writePlanFile(plan.id, file, pretty({ ...closed({ ...contract, input, output, errors }), reuse: { checked: [], why } }));
 			} else if (file.endsWith(".test.json")) {
 				const test = readJson<object>(after) ?? {};
-				last = await writePlanFile(plan.id, file, pretty({ ...test, cases: [{ name: "responde", input: sample(wish.input), expect: { output: {} } }] }));
+				last = await writePlanFile(plan.id, file, pretty({ ...test, cases: [{ name: t("responde"), input: sample(wish.input), expect: { output: {} } }] }));
 			} else if (/^nodes\//.test(file)) {
 				last = await writePlanFile(plan.id, file, firstCode(file, after, wish.output));
 			}
@@ -86,8 +87,8 @@ export function NewNodePage() {
 	};
 	const wrong = (read: typeof input) => (tried && "error" in read ? read.error : undefined);
 	return (
-		<Page label="Bloco novo">
-			<Header path={[{ text: "Blocos", link: { to: "/blocks" } }]} title="novo" />
+		<Page label={t("Bloco novo")}>
+			<Header path={[{ text: t("Blocos"), link: { to: "/blocks" } }]} title={t("novo")} />
 			<div className="page-body scr">
 				{about && !can.build ? (
 					<Trouble error={new ApiError(403, "read_only", "")} retry={() => {}} />
@@ -101,12 +102,12 @@ export function NewNodePage() {
 							send();
 						}}
 					>
-						<Panel title="Bloco">
+						<Panel title={t("Bloco")}>
 							<div className="write-in">
-								<Input label="Nome" value={name} onChange={setName} placeholder="pontos" autoFocus error={tried && !id ? "Dê um nome" : undefined} />
+								<Input label={t("Nome")} value={name} onChange={setName} placeholder={t("pontos")} autoFocus error={tried && !id ? t("Dê um nome") : undefined} />
 								{id && <Mono color="t3">{id}</Mono>}
 								<fieldset className="langs">
-									<legend>Linguagem</legend>
+									<legend>{t("Linguagem")}</legend>
 									{languages.isPending
 										? [84, 80, 60, 40].map((width) => <Skeleton key={width} width={width} height={32} radius={9} />)
 										: known.map((one) => (
@@ -118,14 +119,14 @@ export function NewNodePage() {
 								{language && !language.ready && (
 									<div className="plan-note" style={{ flexWrap: "wrap" }}>
 										<Mark color="amber" />
-										Falta instalar
+										{t("Falta instalar")}
 										{language.install && <Command line={language.install} />}
 									</div>
 								)}
-								<Input label="Entra" value={into} onChange={setInto} multiline rows={3} placeholder="cliente: texto" error={wrong(input)} />
-								<Input label="Sai" value={out} onChange={setOut} multiline rows={3} placeholder="pontos: número" error={wrong(output)} />
-								<Input label="Erros" value={errors} onChange={setErrors} placeholder="sem_cliente" />
-								<Input label="Por que não um pronto" value={why} onChange={setWhy} mono={false} />
+								<Input label={t("Entra")} value={into} onChange={setInto} multiline rows={3} placeholder={t("cliente: texto")} error={wrong(input)} />
+								<Input label={t("Sai")} value={out} onChange={setOut} multiline rows={3} placeholder={t("pontos: número")} error={wrong(output)} />
+								<Input label={t("Erros")} value={errors} onChange={setErrors} placeholder={t("sem_cliente")} />
+								<Input label={t("Por que não um pronto")} value={why} onChange={setWhy} mono={false} />
 								{make.error && (
 									<p className="err" role="alert">
 										<Mark color="red" />
@@ -134,7 +135,7 @@ export function NewNodePage() {
 								)}
 								<div style={{ display: "flex", justifyContent: "flex-end" }}>
 									<Button variant="primary" submit disabled={make.isPending || !language?.ready}>
-										{make.isPending ? "Criando" : "Criar"}
+										{make.isPending ? t("Criando") : t("Criar")}
 									</Button>
 								</div>
 							</div>
