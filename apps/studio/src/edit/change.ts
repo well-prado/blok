@@ -13,7 +13,7 @@ export interface Place {
 	index: number;
 }
 
-const isRecord = (value: unknown): value is Written => typeof value === "object" && value !== null && !Array.isArray(value);
+export const isRecord = (value: unknown): value is Written => typeof value === "object" && value !== null && !Array.isArray(value);
 const keysOf = (pointer: string) =>
 	pointer
 		.split("/")

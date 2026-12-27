@@ -18,6 +18,7 @@ import { useSay } from "@/shell/Toasts";
 import { CODE_WIDTH, CodePanel } from "@/workflow/CodePanel";
 import type { WorkflowSearch } from "@/workflow/WorkflowPage";
 import { PICKER, Picker } from "./Picker";
+import { START_BLOCK, StartBlock, startOf } from "./StartBlock";
 import { StartChoice } from "./StartChoice";
 import { type Problem, type Tried, edits, tryDraft } from "./api";
 import { type Changed, type Place, type Written, beside, change as edit, copyAfter, entryAt, entryOf, get, insert, insertCopy, kindOf, move, nameAfter, remove, unwrap, wrap, write } from "./change";
@@ -338,6 +339,11 @@ export function EditPage({ id, file, last, tabs, search, change }: EditPageProps
 				/>
 			);
 			return { facts: [], form: { ...QUERY_BLOCK, body } };
+		}
+		const start = startOf(definition, block.id);
+		if (start) {
+			const brought = (typed ?? (run?.run.input.kept ? run.run.input.value : null)) as { body?: unknown; query?: unknown } | null;
+			return { facts: [], form: { ...START_BLOCK, body: <StartBlock key={block.id} at={block.id} start={start} definition={definition} groups={groups} brought={brought?.[start.where]} onChange={work.change} /> } };
 		}
 		const rows = rowsOf(definition, block.id, node?.contract.input, rules);
 		return {

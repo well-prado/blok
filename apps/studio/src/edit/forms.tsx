@@ -269,7 +269,7 @@ function FailForm(p: FormProps) {
 const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"].map((value) => ({ value, text: value }));
 
 /** What starts the workflow, and what it answers. */
-function StartForm(p: FormProps) {
+export function StartForm(p: FormProps) {
 	const kinds = Object.keys(p.definition.trigger ?? {});
 	const kind = kinds[Number(p.at.slice(6))] ?? kinds[0] ?? "";
 	const trigger = record(p.definition.trigger[kind]);

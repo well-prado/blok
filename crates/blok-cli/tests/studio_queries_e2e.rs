@@ -127,16 +127,32 @@ async fn a_query_is_written_tried_and_saved(db: Option<&str>) {
     assert_eq!(body["queries"], json!([one]));
 
     says_what_is_wrong(&app).await;
-
-    // Not a file yet: the check knows it, and a try runs it.
-    let text = "SELECT id, email FROM clients WHERE id = CAST(:client AS INTEGER)\n";
     let mut draft = reads("/clients", "clients/mail");
     draft["steps"][0]["inputs"]["params"] = json!({ "client": "${request.params.id}" });
+    is_checked_and_tried(&app, &draft).await;
+    is_kept_and_saved(&app, &draft).await;
+
+    // The app loads the two together.
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        let client = app.read("/clients/7").await;
+        if client["email"] == "bia@example.com" {
+            break;
+        }
+        assert!(Instant::now() < until, "{client}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+const MAIL: &str = "SELECT id, email FROM clients WHERE id = CAST(:client AS INTEGER)\n";
+
+/// Not a file yet: the check knows it, and a try runs it.
+async fn is_checked_and_tried(app: &App, draft: &Value) {
     let ask =
         |queries: Value| json!({ "file": ONE, "text": draft.to_string(), "queries": queries });
     let (_, body) = app.ask("POST", "check", Some(&ask(json!({})))).await;
     assert_eq!(body["problems"][0]["code"], "bad-query", "{body}");
-    let queries = json!({ "clients/mail": text });
+    let queries = json!({ "clients/mail": MAIL });
     let (_, body) = app.ask("POST", "check", Some(&ask(queries.clone()))).await;
     assert_eq!(body["ok"], true, "{body}");
     let mut try_it = ask(queries);
@@ -157,8 +173,11 @@ async fn a_query_is_written_tried_and_saved(db: Option<&str>) {
         of.iter().any(|p| p["workflow"] == "workflows/names/one@1"),
         "{body}"
     );
+}
 
-    // A draft keeps it, and a save writes both.
+/// A draft keeps it, and a save writes both.
+async fn is_kept_and_saved(app: &App, draft: &Value) {
+    let text = MAIL;
     let (_, open) = app.ask("GET", &format!("files/{ONE}"), None).await;
     let mut save = json!({ "text": draft.to_string(), "base": open["hash"],
         "queries": { "clients/mail": { "text": text } } });
@@ -188,17 +207,6 @@ async fn a_query_is_written_tried_and_saved(db: Option<&str>) {
     assert_eq!(status, 200, "{body}");
     let written = std::fs::read_to_string(app.root.join("queries/clients/mail.sql"));
     assert_eq!(written.unwrap(), text);
-
-    // The app loads the two together.
-    let until = Instant::now() + Duration::from_secs(20);
-    loop {
-        let client = app.read("/clients/7").await;
-        if client["email"] == "bia@example.com" {
-            break;
-        }
-        assert!(Instant::now() < until, "{client}");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
 }
 
 async fn says_what_is_wrong(app: &App) {

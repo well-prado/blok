@@ -496,3 +496,12 @@ button.fault-cell:hover { background: var(--mb); }
 .flow-fork { display: flex; flex-direction: column; gap: 14px; margin-left: 10px; padding-left: 12px; border-left: 2px solid var(--wire); }
 .flow-inside { margin: 14px 0 0 24px; }
 .flow-lane { font-size: 12px; line-height: 16px; color: var(--t3); padding: 0 2px 8px; }
+.field-row { display: grid; grid-template-columns: minmax(0, 1fr) 136px 84px 32px; gap: 8px; align-items: center; }
+.field-row .in, .field-one > .in { font-size: 13px; }
+.field-head { font-size: 12.5px; line-height: 16px; color: var(--t3); }
+.field-rows { flex: 0 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; margin: 0 -4px; padding: 0 4px; }
+.field-one { flex: none; display: flex; flex-direction: column; gap: 8px; }
+.field-type { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.field-type svg { color: var(--t3); flex: none; }
+.start-none { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; color: var(--t3); min-width: 0; }
+.field-options { width: calc(100% - 132px); }
