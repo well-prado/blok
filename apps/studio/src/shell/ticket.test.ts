@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { placeOf } from "@/lib/here";
 import { hasPlace } from "./areas";
-import { NoPanel, askTicket } from "./ticket";
+import { NoPanel, askTicket, enter, needsTicket } from "./ticket";
 
 const PANEL = "https://cloud.example.com";
 
@@ -56,6 +56,23 @@ describe("a ticket", () => {
 	});
 });
 
+describe("a page in a panel", () => {
+	it("asks for a ticket even where somebody's session is still open", async () => {
+		const open = { ticketsFrom: PANEL, signedIn: true };
+		expect(needsTicket(open)).toBe(true);
+		expect(needsTicket({ ticketsFrom: null, signedIn: true })).toBe(false);
+		const { here } = framed([{ data: ticket("mine") }]);
+		vi.stubGlobal("window", here);
+		const asked = vi.fn(async (_url: string, _ask: RequestInit) => new Response(null, { status: 204 }));
+		vi.stubGlobal("fetch", asked);
+		await enter(PANEL);
+		vi.unstubAllGlobals();
+		expect(asked.mock.calls[0]?.[1].body).toBe('{"ticket":"mine"}');
+		expect(needsTicket(open)).toBe(false);
+		expect(needsTicket({ ...open, signedIn: false })).toBe(true);
+	});
+});
+
 describe("where the Studio is", () => {
 	it("knows the project before it, and an app with none", () => {
 		expect(placeOf("/p_1/__blok/studio/map")).toBe("/p_1");
@@ -69,6 +86,9 @@ describe("a Studio inside the panel", () => {
 		const inside = { ticketsFrom: PANEL };
 		expect(["/map", "/runs", "/queues", "/blocks", "/settings"].every((to) => hasPlace(inside, to))).toBe(true);
 		expect(["/connections", "/panels", "/panels/logs", "/blocks/templates", "/settings/languages"].some((to) => hasPlace(inside, to))).toBe(false);
+		const more = { ...inside, shows: { connections: true, panels: true } };
+		expect(["/connections", "/panels/logs"].every((to) => hasPlace(more, to))).toBe(true);
+		expect(hasPlace(more, "/blocks/templates")).toBe(false);
 		expect(hasPlace({}, "/panels") && hasPlace(undefined, "/connections")).toBe(true);
 	});
 });

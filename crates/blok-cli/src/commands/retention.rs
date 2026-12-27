@@ -53,6 +53,17 @@ pub(crate) fn ages(project_dir: &Path) -> Result<RetentionAges, BlokError> {
     })
 }
 
+/// How long every run is in the database, when nothing but `manifest` says it: failures stay longer
+/// than what went well, and numbers of both are true only while both are there.
+pub(crate) fn every_run_for(manifest: &serde_json::Value) -> Duration {
+    let said = |key: &str| {
+        let raw = manifest.pointer(key)?.as_str()?;
+        parse(raw, key).ok()?
+    };
+    let ages = ["/retention/age", "/retention/traces"].map(said);
+    ages.into_iter().flatten().fold(PLAIN_AGE, Duration::min)
+}
+
 /// Whether the ages blok.json gives can be read, whatever the environment says.
 pub(crate) fn written(project_dir: &Path) -> Result<(), BlokError> {
     let retention = manifest(project_dir)["retention"].clone();

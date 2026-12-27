@@ -13,6 +13,9 @@ describe("a metrics answer", () => {
 		expect(toSeries({ data: { resultType: "vector", result: [{ metric: { a: "1" }, value: [10, "2.5"] }] } })).toEqual([{ labels: { a: "1" }, points: [[10, 2.5]] }]);
 		expect(toSeries({ data: { resultType: "scalar", result: [10, "3"] } })).toEqual([{ labels: {}, points: [[10, 3]] }]);
 	});
+	it("says from when there are numbers", () => {
+		expect(toSeries({ sinceMs: 5, data: { resultType: "matrix", result: [{ metric: {}, values: [[1, "2"]] }] } })[0]?.since).toBe(5);
+	});
 	it("leaves out what is not a number", () => {
 		expect(toSeries({ data: { resultType: "matrix", result: [{ metric: {}, values: [[1, "NaN"], [2, "4"]] }] } })[0]?.points).toEqual([[2, 4]]);
 	});

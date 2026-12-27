@@ -35,6 +35,14 @@
         ],
         "maxLength": 320
       },
+      "place": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 320,
+        "description": "The channel or group where the button was pressed, as the service says it: a question asked there takes the answer of whoever is in it."
+      },
       "subject": {
         "type": [
           "string",

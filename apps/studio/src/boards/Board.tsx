@@ -11,6 +11,7 @@ import { ALL_VALUE, initialValue, interpolate, variableQuery } from "@/lib/dashb
 import { ago, duration } from "@/lib/format";
 import { split } from "@/lib/names";
 import { LogLines } from "./LogLines";
+import { Since } from "./parts";
 import { levelColor, nameOf, paint, ranked, unitText } from "./series";
 
 type Fill = (expr: string) => string;
@@ -129,7 +130,17 @@ function Numbers(tile: Tile) {
 	const broken = reads.find((read) => read.isError && !read.data);
 	if (broken) return <Failed error={broken.error} off="O app não guarda números" retry={broken.refetch} />;
 	if (reads.some((read) => read.isPending)) return <Quiet>…</Quiet>;
-	return <Draw {...tile} series={reads.flatMap((read, index) => (read.data ?? []).map((one) => ({ ...one, name: nameOf(one.labels, asks[index]?.legend) })))} />;
+	const since = reads.flatMap((read) => read.data ?? []).find((one) => one.since)?.since;
+	return (
+		<>
+			<Draw {...tile} series={reads.flatMap((read, index) => (read.data ?? []).map((one) => ({ ...one, name: nameOf(one.labels, asks[index]?.legend) })))} />
+			{since && (
+				<p style={{ flex: "none", padding: "0 16px 10px" }}>
+					<Since at={since} />
+				</p>
+			)}
+		</>
+	);
 }
 
 /** The same drawings, out of what the log lines say. */
