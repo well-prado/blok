@@ -15,6 +15,7 @@ use blok_domain::{
     AuthMode, BlokError, ErrorCategory, McpServerConfig, NodeContract, ProjectRuntimeConfig,
     Workflow, WorkflowShape,
 };
+use blok_engine::studio_access::StudioAccess;
 use blok_engine::{
     Clock, DispatchStore, Engine, HostBinaryProbe, Logger, NoopLogger, RunJournal, RuntimeManager,
     StudioMetadataStore, SystemClock, TraceStore,
@@ -36,6 +37,7 @@ use crate::realtime::{
     Beat, ChannelRules, RealtimeHub, RealtimeRouterConfig, SocketIo, SocketIoConfig,
     realtime_router, socketio_router,
 };
+use crate::studio_api::screens::Screens;
 use crate::studio_api::static_ui::{page_errors, serve_public_spa};
 use crate::studio_api::v1::connections::ConnectionsPanel;
 use crate::studio_api::{StudioState, studio_router};
@@ -176,7 +178,7 @@ pub struct BlokServerBuilder {
     workflows: Arc<Vec<(String, Workflow)>>,
     contracts: Arc<Vec<NodeContract>>,
     shapes: Arc<BTreeMap<String, WorkflowShape>>,
-    studio_dist_dir: Option<PathBuf>,
+    screens: Screens,
     dashboards_dir: Option<PathBuf>,
     workflow_sources: Arc<crate::studio_api::WorkflowSources>,
     shelf: Option<Arc<dyn crate::studio_api::shelf::Shelf>>,
@@ -208,6 +210,7 @@ pub struct BlokServerBuilder {
     project_runtimes: ProjectRuntimeConfig,
     binary_probe: Arc<dyn HostBinaryProbe>,
     edge: Option<Arc<dyn crate::studio_api::edge::EdgeStatus>>,
+    access: Option<Arc<dyn StudioAccess>>,
     observability: crate::studio_api::observability::Backends,
     connections: Option<Arc<dyn ConnectionsPanel>>,
 }
@@ -235,7 +238,7 @@ impl BlokServerBuilder {
             workflows: workflows.into(),
             contracts: Arc::default(),
             shapes: shapes.into(),
-            studio_dist_dir: None,
+            screens: Screens::default(),
             dashboards_dir: None,
             workflow_sources: Arc::default(),
             shelf: None,
@@ -267,6 +270,7 @@ impl BlokServerBuilder {
             project_runtimes: ProjectRuntimeConfig::default(),
             binary_probe: Arc::new(SystemBinaryProbe::new()),
             edge: None,
+            access: None,
             observability: crate::studio_api::observability::Backends::default(),
             connections: None,
         }
@@ -288,6 +292,12 @@ impl BlokServerBuilder {
         self
     }
 
+    /// Studio's keys and the record of what they did, for a Studio that asks for a sign-in.
+    pub fn studio_access(mut self, access: Arc<dyn StudioAccess>) -> Self {
+        self.access = Some(access);
+        self
+    }
+
     /// The app's connections: Studio's Connections screen, and, when blok.json declares accounts,
     /// the address a provider sends a person back to.
     pub fn connections(mut self, panel: Arc<dyn ConnectionsPanel>) -> Self {
@@ -302,8 +312,9 @@ impl BlokServerBuilder {
         self
     }
 
-    pub fn studio_dist_dir(mut self, dir: PathBuf) -> Self {
-        self.studio_dist_dir = Some(dir);
+    /// Studio's own pages: the ones packed in the binary, or a build in a folder.
+    pub fn studio_screens(mut self, screens: Screens) -> Self {
+        self.screens = screens;
         self
     }
 
@@ -516,6 +527,20 @@ impl BlokServerBuilder {
         (self.public_dir.clone(), self.inertia.clone(), limits)
     }
 
+    /// A Studio that asks who calls needs a way to answer it: its keys, or the app's tokens.
+    fn studio_can_open(&self) -> Result<(), BlokError> {
+        let opens = self.authenticator.is_some() || self.access.is_some();
+        if opens || !self.config.studio_require_auth {
+            return Ok(());
+        }
+        Err(BlokError::new(
+            "missing_authenticator",
+            "Studio is enabled with studio_require_auth=true, but it has no database for its keys and no Authenticator (BLOK_JWT_SECRET) is configured.",
+            "server",
+            ErrorCategory::Configuration,
+        ))
+    }
+
     pub fn build(self) -> Result<BlokServer, BlokError> {
         if self.config.enforce_runtime_readiness {
             self.runtime_manager
@@ -568,14 +593,7 @@ impl BlokServerBuilder {
         }
 
         if self.config.enable_studio {
-            if self.config.studio_require_auth && self.authenticator.is_none() {
-                return Err(BlokError::new(
-                    "missing_authenticator",
-                    "Studio is enabled with studio_require_auth=true, but no Authenticator (BLOK_JWT_SECRET) is configured.",
-                    "server",
-                    ErrorCategory::Configuration,
-                ));
-            }
+            self.studio_can_open()?;
             if let Some(ingest) = self.ingest_router(&app_paths) {
                 router = router.merge(ingest);
             }
@@ -890,7 +908,7 @@ impl BlokServerBuilder {
             workflows: self.workflows,
             shapes: self.shapes,
             contracts: self.contracts,
-            studio_dist_dir: self.studio_dist_dir,
+            screens: self.screens,
             dashboards_dir: self.dashboards_dir,
             realtime_hub: self.realtime_hub,
             workflow_sources: self.workflow_sources,
@@ -915,6 +933,7 @@ impl BlokServerBuilder {
             authenticator: self.authenticator,
             require_auth: self.config.studio_require_auth,
             edge: self.edge,
+            access: self.access,
             observability: self.observability,
             connections: self.connections,
         }

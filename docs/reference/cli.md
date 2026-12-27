@@ -67,6 +67,11 @@ Options every command takes:
 - [`blokctl prove`](#blokctl-prove): Check every proved node (contract "proof", ADR 0043): run its prover on its spec in a fresh folder, accept only theorems resting on the prover's own axioms, check its properties on the handler, and write the receipt to blok.lock
 - [`blokctl run`](#blokctl-run): Execute a node or workflow locally after verifying host runtime readiness
 - [`blokctl dev`](#blokctl-dev): Start the local Blok 3 development server (HTTP triggers, `OpenAPI`, MCP, Studio UI, SQLite persistence)
+- [`blokctl studio`](#blokctl-studio): Open this project's Studio in the browser: joins the `blokctl dev` that runs in the folder, or starts one on a free port, which Ctrl-C stops. `studio keys` makes the keys that open the Studio of a server
+  - [`blokctl studio keys`](#blokctl-studio-keys): The keys that open the Studio of a server (`blokctl serve --studio`), kept in the app's database
+    - [`blokctl studio keys add`](#blokctl-studio-keys-add): Make a key. It is printed once and kept only as a hash
+    - [`blokctl studio keys ls`](#blokctl-studio-keys-ls): Every key: what it may do, until when, and when it was last used
+    - [`blokctl studio keys rm`](#blokctl-studio-keys-rm): Cancel a key. It stops at once, with every browser signed in with it
 - [`blokctl serve`](#blokctl-serve): Start the production / serverless Blok 3 HTTP server (HS256 JWT auth, `PORT` env, `SIGTERM` graceful drain)
 - [`blokctl edge`](#blokctl-edge): BLOK's own edge for several apps on one machine: TLS by SNI, routes by host to each app's upstreams (and static folders), :80 redirected to https. The file is watched and swapped without a restart (an invalid one is refused and the current one kept); a second `blokctl edge` can start on the same ports while this one drains (SIGTERM)
 - [`blokctl migrate`](#blokctl-migrate): Apply and inspect the project's SQL migrations (`migrations/NNNN_name.sql`)
@@ -875,6 +880,71 @@ blokctl dev [OPTIONS]
 | `--studio-dir <STUDIO_DIR>` | Optional path to built `apps/studio/dist` static SPA directory. |
 | `--vm` | Run every language's workers in a microVM built like the production image, compiled ones built on their production build image (ADR 0026; macOS on Apple Silicon and Linux; libkrun is downloaded once) |
 | `--workers` | Run queued jobs, crons and durable retries, as `serve --workers` does. They run the workflows dev booted with: restart dev after editing a queue or cron workflow. |
+| `--open` | Open Studio in the browser once the app listens. |
+
+## blokctl studio
+
+Open this project's Studio in the browser: joins the `blokctl dev` that runs in the folder, or starts one on a free port, which Ctrl-C stops. `studio keys` makes the keys that open the Studio of a server
+
+```text
+blokctl studio [OPTIONS]
+       blokctl studio <COMMAND>
+```
+
+| Argument | Description |
+| --- | --- |
+| `--port <PORT>` | The port to start on (default: the first free one from 3000) |
+| `--no-open` | Only print the link. |
+
+## blokctl studio keys
+
+The keys that open the Studio of a server (`blokctl serve --studio`), kept in the app's database
+
+```text
+blokctl studio keys [OPTIONS] <COMMAND>
+```
+
+## blokctl studio keys add
+
+Make a key. It is printed once and kept only as a hash
+
+```text
+blokctl studio keys add [OPTIONS] --name <NAME>
+```
+
+| Argument | Description |
+| --- | --- |
+| `--name <NAME>` | Who uses it: what the record of actions says. Required. |
+| `--can <CAN>` | What it may do: `see`, `seeValues` (the data of the runs), `operate`, `edit`. Only a key with all four manages keys in Studio. Default: `see,seeValues,operate,edit`. |
+| `--expires <EXPIRES>` | How long it lasts, such as `30d` or `12h`, or `never`. Default: `90d`. |
+| `--db <DB>` | PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`) |
+| `--json` |  |
+
+## blokctl studio keys ls
+
+Every key: what it may do, until when, and when it was last used
+
+```text
+blokctl studio keys ls [OPTIONS]
+```
+
+| Argument | Description |
+| --- | --- |
+| `--db <DB>` | PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`) |
+| `--json` |  |
+
+## blokctl studio keys rm
+
+Cancel a key. It stops at once, with every browser signed in with it
+
+```text
+blokctl studio keys rm [OPTIONS] <ID>
+```
+
+| Argument | Description |
+| --- | --- |
+| `<ID>` |  |
+| `--db <DB>` | PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`) |
 
 ## blokctl serve
 

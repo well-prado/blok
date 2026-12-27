@@ -52,6 +52,13 @@ pub struct Change {
 pub trait ProjectFiles: Send + Sync {
     /// Whether `key` is the one made when this process started.
     fn allows(&self, key: &str) -> bool;
+    /// Names this process to who knows its key, without telling the key.
+    fn instance(&self) -> String;
+    /// A word that opens Studio with the key, once and for a minute: a command that opens a browser
+    /// shows its arguments to every user of the machine.
+    fn ticket(&self) -> Result<String, BlokError>;
+    /// The key, for a ticket nobody used yet.
+    fn redeem(&self, ticket: &str) -> Option<String>;
     /// The file's text and hash, and its draft.
     fn open(&self, file: &str) -> Result<Value, BlokError>;
     fn save(&self, file: &str, written: &Written) -> Result<Value, BlokError>;

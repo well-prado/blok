@@ -190,6 +190,8 @@ pub(crate) struct ServeApp {
     pub realtime: Arc<RealtimeHub>,
     /// Whether `POST /mcp` answers.
     pub mcp_paths: Vec<String>,
+    /// Studio with its key, under `dev`.
+    pub studio: Option<super::studio::Door>,
 }
 
 impl From<BuiltServerBundle> for ServeApp {
@@ -205,6 +207,7 @@ impl From<BuiltServerBundle> for ServeApp {
             streams: bundle.streams,
             alerting: None,
             front_drained: None,
+            studio: None,
         }
     }
 }
@@ -415,14 +418,10 @@ impl ServerParts {
         if let Some(edge) = &self.edge {
             builder = builder.edge_status(Arc::clone(edge) as _);
         }
-        if self.surface.enable_studio
-            && let Some(dir) =
-                resolve_studio_dist_dir(&self.project_dir, self.studio_dir.as_deref())
-        {
-            builder = builder.studio_dist_dir(dir);
-        }
         if self.surface.enable_studio {
             builder = builder
+                .studio_screens(super::studio::screens(self.studio_dir.as_deref()))
+                .studio_access(Arc::clone(&self.stores.sql) as _)
                 .dashboards_dir(self.project_dir.join("dashboards"))
                 .shelf(Arc::clone(&self.shelf) as _)
                 .observability(self.obs.stores().backends(self.alert_store()));
@@ -516,6 +515,7 @@ pub async fn build_project_prod_server(
 
 /// Options of `blokctl dev`.
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct DevOptions {
     pub host: String,
     pub port: u16,
@@ -526,6 +526,8 @@ pub struct DevOptions {
     pub vm: bool,
     /// Queue, cron and durable-retry workers, as `serve --workers`.
     pub workers: bool,
+    /// Open Studio in the browser once the app listens.
+    pub open: bool,
 }
 
 /// The VM `dev --vm` runs workers in, and the runtimes the host itself must have.
@@ -586,6 +588,7 @@ pub async fn cmd_dev(
     // The OTLP-wrapped store, so a shutdown flush also sends what the exporter holds.
     let trace = Arc::clone(&parts.stores.trace);
     let readiness = parts.obs.readiness();
+    let files = parts.files.clone();
     let dsn = parts.stores.listen_dsn.clone();
     let (alerting, stores) = (parts.alerting(), parts.obs.stores());
     let workers = SharedWorkers {
@@ -600,6 +603,8 @@ pub async fn cmd_dev(
     };
     app.router = named_deploy(Observability::mount(app.router, readiness));
     app.alerting = alerting;
+    let open = opts.open;
+    app.studio = files.map(|files| super::studio::Door { files, open });
     // Jobs another process puts on the same Postgres wake these workers too (BLOK-368).
     let _listen = wake_listen::start(dsn.as_deref(), opts.workers);
     let client = super::client::start_dev(project_dir, opts.port);
@@ -1261,6 +1266,21 @@ fn cron_jobs(workflows: &[(String, Workflow)]) -> Vec<CronJob> {
     jobs
 }
 
+fn studio_line(
+    host: &str,
+    port: u16,
+    enabled: bool,
+    door: Option<&super::studio::Door>,
+) -> Result<String, BlokError> {
+    let base = super::studio::browser_base(host, port);
+    let link = match door {
+        Some(door) => door.opened(&base)?,
+        None if enabled => base + "/__blok/studio",
+        None => return Ok(String::new()),
+    };
+    Ok(format!("\n  Studio:  {link}"))
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_http_server(
     host: &str,
@@ -1298,8 +1318,7 @@ async fn run_http_server(
         tokio::spawn(host.run(app.loaded, shutdown_rx))
     });
 
-    let studio_line = studio_enabled.then(|| format!("\n  Studio:  http://{addr}/__blok"));
-    let studio_line = studio_line.unwrap_or_default();
+    let studio_line = studio_line(host, port, studio_enabled, app.studio.as_ref())?;
     let mcp_line = app.mcp_paths.iter().fold(String::new(), |lines, path| {
         lines + "\n  MCP:     http://" + &addr + path
     });
@@ -2017,18 +2036,6 @@ fn configure_web_options(mut builder: BlokServerBuilder, project_dir: &Path) -> 
         }
     }
     builder
-}
-
-fn resolve_studio_dist_dir(project_dir: &Path, explicit: Option<&Path>) -> Option<PathBuf> {
-    if let Some(dir) = explicit {
-        return Some(dir.to_path_buf());
-    }
-    let candidate = project_dir.join("apps/studio/dist");
-    if candidate.join("index.html").is_file() {
-        Some(candidate)
-    } else {
-        None
-    }
 }
 
 #[cfg(test)]

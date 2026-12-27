@@ -2,11 +2,12 @@
 //! key (BLOK-440): its workflows, their blocks, its nodes, its runs, its connections, and what the
 //! caller may do here.
 
-use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
+use axum::{Extension, Json};
 use blok_domain::BlokError;
 use blok_engine::RunSearch;
+use blok_engine::studio_access::Permission;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -15,6 +16,7 @@ use super::graph::starts;
 use super::words::{best, score, words};
 use super::{can, nodes};
 use crate::studio_api::StudioState;
+use crate::studio_api::access::Caller;
 
 /// Hits of one kind when not told, and the most.
 const LIMIT: usize = 8;
@@ -40,6 +42,7 @@ pub(super) struct Ask {
 
 pub(super) async fn find(
     State(state): State<StudioState>,
+    caller: Option<Extension<Caller>>,
     Query(ask): Query<Ask>,
 ) -> (StatusCode, Json<Value>) {
     let kinds: Vec<&str> = match &ask.kinds {
@@ -52,6 +55,7 @@ pub(super) async fn find(
         return (StatusCode::BAD_REQUEST, Json(body));
     }
     let asked = words(ask.q.as_deref());
+    let caller = caller.as_deref();
     let most = ask.limit.unwrap_or(LIMIT).clamp(1, MOST);
     let mut found = json!({});
     let mut failed = Vec::new();
@@ -66,7 +70,7 @@ pub(super) async fn find(
                 "nodes" => Ok(nodes::found(&state, &asked, most)),
                 "runs" => runs(&state, ask.q.as_deref().unwrap_or_default(), most).await,
                 "connections" => connections(&state, &asked, most).await,
-                _ => Ok(actions(&state, &asked, most)),
+                _ => Ok(actions(&state, caller, &asked, most)),
             }
         };
         match hits {
@@ -197,8 +201,9 @@ async fn connections(
 }
 
 /// What can be done from anywhere, when the caller may: the id Studio acts on, and words for it.
-fn actions(state: &StudioState, asked: &[String], most: usize) -> Hits {
-    let can = can(state);
+fn actions(state: &StudioState, caller: Option<&Caller>, asked: &[String], most: usize) -> Hits {
+    let can = can(state, caller);
+    let opens = |permission| caller.is_none_or(|c| c.may(permission));
     let may = |what: &str| can[what] == true;
     let all = [
         (may("edit"), "workflow.new", "New workflow", "create add"),
@@ -221,7 +226,7 @@ fn actions(state: &StudioState, asked: &[String], most: usize) -> Hits {
             "cases properties faults",
         ),
         (
-            state.connections.is_some(),
+            opens(Permission::Edit) && state.connections.is_some(),
             "connection.new",
             "New connection",
             "connect add key secret account",
@@ -239,7 +244,7 @@ fn actions(state: &StudioState, asked: &[String], most: usize) -> Hits {
             "abandon undo",
         ),
         (
-            state.metadata_store.is_some(),
+            opens(Permission::Operate) && state.metadata_store.is_some(),
             "workflow.pause",
             "Pause a workflow",
             "stop resume",

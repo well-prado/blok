@@ -52,7 +52,7 @@ use crate::commands::cloud::{CloudDeployOptions, Tier, cmd_cloud_deploy, cmd_clo
 use crate::commands::cloud_database::DatabaseKind;
 use crate::commands::deploy::cmd_deploy_init;
 use crate::commands::deps::{cmd_deps_add, cmd_deps_lock, cmd_deps_ls};
-use crate::commands::dev::{DevOptions, ServeOptions, cmd_dev, cmd_serve};
+use crate::commands::dev::{DevOptions, ServeOptions, cmd_serve};
 use crate::commands::live_report::Live;
 use crate::commands::migrate::{cmd_migrate_new, cmd_migrate_status, cmd_migrate_up};
 use crate::commands::monitor::{MonitorOptions, cmd_monitor};
@@ -70,6 +70,7 @@ use crate::commands::runtime::{
     cmd_doctor, cmd_init, cmd_runtime_add, cmd_runtime_list, cmd_runtime_remove,
 };
 use crate::commands::scaffold::{cmd_new_node, cmd_new_workflow};
+use crate::commands::studio::cmd_studio;
 use crate::commands::upgrade::{UpgradeOptions, cmd_upgrade};
 use crate::commands::workflow::{
     cmd_add_block_with, cmd_blocks_list, cmd_check, cmd_connection_add, cmd_connection_list,
@@ -348,6 +349,23 @@ pub enum Command {
         /// workflows dev booted with: restart dev after editing a queue or cron workflow.
         #[arg(long)]
         workers: bool,
+        /// Open Studio in the browser once the app listens.
+        #[arg(long)]
+        open: bool,
+    },
+    /// Open this project's Studio in the browser: joins the `blokctl dev` that runs in the folder, or
+    /// starts one on a free port, which Ctrl-C stops. `studio keys` makes the keys that open the
+    /// Studio of a server.
+    #[command(args_conflicts_with_subcommands = true)]
+    Studio {
+        #[command(subcommand)]
+        action: Option<StudioAction>,
+        /// The port to start on (default: the first free one from 3000).
+        #[arg(long)]
+        port: Option<u16>,
+        /// Only print the link.
+        #[arg(long)]
+        no_open: bool,
     },
     /// Start the production / serverless Blok 3 HTTP server (HS256 JWT auth, `PORT` env, `SIGTERM` graceful drain).
     Serve {
@@ -654,6 +672,57 @@ pub enum QueueAction {
         /// Every dead letter of this queue.
         #[arg(long)]
         all: Option<String>,
+        /// PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`).
+        #[arg(long)]
+        db: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum StudioAction {
+    /// The keys that open the Studio of a server (`blokctl serve --studio`), kept in the app's
+    /// database.
+    Keys {
+        #[command(subcommand)]
+        action: StudioKeyAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum StudioKeyAction {
+    /// Make a key. It is printed once and kept only as a hash.
+    Add {
+        /// Who uses it: what the record of actions says.
+        #[arg(long)]
+        name: String,
+        /// What it may do: `see`, `seeValues` (the data of the runs), `operate`, `edit`. Only a key
+        /// with all four manages keys in Studio.
+        #[arg(
+            long,
+            value_delimiter = ',',
+            default_value = "see,seeValues,operate,edit"
+        )]
+        can: Vec<String>,
+        /// How long it lasts, such as `30d` or `12h`, or `never`.
+        #[arg(long, default_value = blok_engine::studio_access::USUAL_LIFE)]
+        expires: String,
+        /// PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`).
+        #[arg(long)]
+        db: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Every key: what it may do, until when, and when it was last used.
+    Ls {
+        /// PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`).
+        #[arg(long)]
+        db: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Cancel a key. It stops at once, with every browser signed in with it.
+    Rm {
+        id: String,
         /// PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`).
         #[arg(long)]
         db: Option<String>,
@@ -1529,7 +1598,7 @@ pub async fn execute_cli(
         | Command::Run { .. }
         | Command::Rerun { .. }
         | Command::Prove { .. } => Box::pin(dispatch_run(dir, cli.command, probe)).await,
-        Command::Dev { .. } | Command::Serve { .. } => {
+        Command::Dev { .. } | Command::Serve { .. } | Command::Studio { .. } => {
             // Boxed: the largest future of all, which every other command would carry on its stack.
             Box::pin(dispatch_server(dir, cli.command, probe)).await
         }
@@ -1996,24 +2065,6 @@ fn dispatch_block_cmd(dir: &Path, command: Command) -> Result<String, BlokError>
     }
 }
 
-/// `blokctl dev`: every service of a project of services (ADR 0038), else the app itself.
-async fn dev_project(
-    dir: &Path,
-    opts: &DevOptions,
-    probe: &dyn HostBinaryProbe,
-) -> Result<String, BlokError> {
-    let services = crate::commands::services::DevServicesOptions {
-        host: opts.host.clone(),
-        port: opts.port,
-        memory: opts.memory,
-        workers: opts.workers,
-    };
-    if let Some(out) = crate::commands::services::dev_services(dir, &services).await? {
-        return Ok(out);
-    }
-    cmd_dev(dir, opts, probe).await
-}
-
 async fn dispatch_server(
     dir: &Path,
     command: Command,
@@ -2028,6 +2079,7 @@ async fn dispatch_server(
             studio_dir,
             vm,
             workers,
+            open,
         } => {
             let opts = DevOptions {
                 host,
@@ -2037,9 +2089,15 @@ async fn dispatch_server(
                 studio_dir,
                 vm,
                 workers,
+                open,
             };
-            dev_project(dir, &opts, probe).await
+            crate::commands::services::dev_project(dir, &opts, probe).await
         }
+        Command::Studio {
+            action: Some(StudioAction::Keys { action }),
+            ..
+        } => commands::studio_keys::cmd_studio_keys(dir, action).await,
+        Command::Studio { port, no_open, .. } => cmd_studio(dir, port, !no_open, probe).await,
         Command::Serve {
             host,
             port,

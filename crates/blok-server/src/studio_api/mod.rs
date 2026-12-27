@@ -1,5 +1,6 @@
 //! Modular Studio API compatible with `apps/studio` (`/__blok/*`) and `/__blok/api/*`.
 
+pub(crate) mod access;
 pub mod catalog;
 pub mod dashboards;
 pub mod edge;
@@ -12,6 +13,7 @@ pub mod queues;
 mod run_filter;
 pub mod runs;
 pub mod runtimes;
+pub mod screens;
 pub mod settings;
 pub mod shelf;
 pub mod static_ui;
@@ -24,19 +26,17 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use axum::Router;
-use axum::extract::{Request, State};
-use axum::http::StatusCode;
-use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Response};
+use axum::middleware;
 use blok_domain::{
     Lines, NodeContract, Problem, ProjectRuntimeConfig, Workflow, WorkflowShape, pointer_in_file,
 };
+use blok_engine::studio_access::StudioAccess;
 use blok_engine::{
     Clock, DispatchStore, Engine, HostBinaryProbe, RunJournal, RuntimeManager, StudioMetadataStore,
     TraceStore,
 };
-use blok_http::{Authenticator, HeaderValue, HttpRequest};
-use serde_json::{Value, json};
+use blok_http::Authenticator;
+use serde_json::Value;
 
 /// The scope a token needs for Studio under `serve --studio`: it reads every run, signals and
 /// resumes them, so an app's own roles (a merchant's `admin`) never reach it.
@@ -80,7 +80,8 @@ pub struct StudioState {
     /// What the workflows were checked into, to check an edit of one without the others.
     pub shapes: Arc<BTreeMap<String, WorkflowShape>>,
     pub contracts: Arc<Vec<NodeContract>>,
-    pub studio_dist_dir: Option<PathBuf>,
+    /// Studio's own pages.
+    pub screens: screens::Screens,
     /// The app's `dashboards/` folder, served read-only at `/__blok/api/dashboards`.
     pub dashboards_dir: Option<PathBuf>,
     /// Says when the process is closing, so a live view ends instead of holding it open.
@@ -115,6 +116,8 @@ pub struct StudioState {
     pub cached_runtimes: Arc<OnceLock<Value>>,
     pub authenticator: Option<Arc<dyn Authenticator>>,
     pub require_auth: bool,
+    /// Studio's keys, sessions and record of actions, in the app's database.
+    pub access: Option<Arc<dyn StudioAccess>>,
     /// The edge in front of the app (`blok.json` `"edge"`), for Studio's edge panel.
     pub edge: Option<Arc<dyn edge::EdgeStatus>>,
     /// BLOK's own metrics, logs and alerts (`blokctl obs add .. --backend blok`).
@@ -142,6 +145,7 @@ impl std::fmt::Debug for StudioState {
 pub fn studio_router(state: StudioState) -> Router {
     let require_auth = state.require_auth;
     let auth_state = state.clone();
+    let screens = screens::router().with_state(state.clone());
     let router = Router::new()
         .merge(catalog::router())
         .merge(runs::router())
@@ -152,69 +156,12 @@ pub fn studio_router(state: StudioState) -> Router {
         .merge(edge::router())
         .merge(observability::router())
         .merge(v1::router())
-        .merge(static_ui::router())
+        .merge(access::sign_in::router())
         .with_state(state);
-    if require_auth {
-        router.layer(middleware::from_fn_with_state(
-            auth_state,
-            require_studio_auth,
-        ))
+    let router = if require_auth {
+        router.layer(middleware::from_fn_with_state(auth_state, access::guard))
     } else {
         router
-    }
-}
-
-async fn require_studio_auth(
-    State(state): State<StudioState>,
-    mut req: Request,
-    next: Next,
-) -> Response {
-    let Some(auth) = &state.authenticator else {
-        return (
-            StatusCode::UNAUTHORIZED,
-            axum::Json(
-                json!({ "error": "unauthenticated", "message": "Studio authentication required." }),
-            ),
-        )
-            .into_response();
     };
-    let mut headers = BTreeMap::new();
-    for (name, val) in req.headers() {
-        if let Ok(s) = val.to_str() {
-            headers.insert(
-                name.as_str().to_ascii_lowercase(),
-                HeaderValue::Single(s.to_owned()),
-            );
-        }
-    }
-    let http_req = HttpRequest {
-        method: req.method().as_str().to_owned(),
-        headers,
-        ..HttpRequest::default()
-    };
-    if blok_http::cross_site_cookie_write(&http_req) {
-        let message = "A page on another site sent this request.";
-        let body = json!({ "error": "cross_origin_request", "message": message });
-        return (StatusCode::FORBIDDEN, axum::Json(body)).into_response();
-    }
-    let Some(principal) = auth.authenticate(&http_req).await else {
-        return (
-            StatusCode::UNAUTHORIZED,
-            axum::Json(json!({ "error": "unauthenticated", "message": "Valid bearer token required for Studio." })),
-        )
-            .into_response();
-    };
-    if !principal.has_all_scopes(&[STUDIO_SCOPE.to_owned()]) {
-        return (
-            StatusCode::FORBIDDEN,
-            axum::Json(json!({
-                "error": "forbidden",
-                "message": format!("Studio needs a token with the scope \"{STUDIO_SCOPE}\"."),
-            })),
-        )
-            .into_response();
-    }
-    // Handlers that record who acted (abandon) read it.
-    req.extensions_mut().insert(principal);
-    next.run(req).await
+    router.merge(screens)
 }

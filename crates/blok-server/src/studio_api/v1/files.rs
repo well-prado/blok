@@ -32,7 +32,7 @@ pub fn router() -> Router<StudioState> {
 
 pub(super) type Reply = Result<Json<Value>, Refused>;
 
-pub(super) struct Refused(pub(super) BlokError);
+pub(in crate::studio_api) struct Refused(pub(super) BlokError);
 
 impl From<BlokError> for Refused {
     fn from(err: BlokError) -> Self {
@@ -68,7 +68,7 @@ fn wrong_key() -> BlokError {
     BlokError::new("wrong_key", why, "studio.files", ErrorCategory::Permission)
 }
 
-pub(super) fn files(state: &StudioState) -> Result<Arc<dyn ProjectFiles>, Refused> {
+pub(in crate::studio_api) fn files(state: &StudioState) -> Result<Arc<dyn ProjectFiles>, Refused> {
     state.files.clone().ok_or_else(|| {
         let why = "This app runs what was deployed. Edit the workflow where the project is, with blokctl dev, and send it here through Git.";
         let category = ErrorCategory::Configuration;
@@ -101,7 +101,10 @@ async fn write(
 }
 
 /// Refuses who does not have the key of this `blokctl dev`.
-pub(super) fn may_act(state: &StudioState, headers: &Headers) -> Result<(), Refused> {
+pub(in crate::studio_api) fn may_act(
+    state: &StudioState,
+    headers: &Headers,
+) -> Result<(), Refused> {
     let key = headers.get(KEY_HEADER).and_then(|key| key.to_str().ok());
     if files(state)?.allows(key.unwrap_or_default()) {
         return Ok(());

@@ -15,10 +15,22 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 - `blokctl upgrade` also writes in `blok.lock` what the catalog says of each connector's connections, so Studio can ask for their fields and test
   them. Commit the file.
+- Studio is at `/__blok/studio`; `/__blok` still leads there, and its files moved from `/__blok/assets` to `/__blok/studio/assets`. Only a proxy
+  rule that names the old path needs a change.
 - A script that changes a connection through the Studio API of `blokctl dev` now sends the Studio's key (`x-blok-studio-key`). `serve` is as it was.
 
 ### Added
 
+- **One command opens Studio: `blokctl studio` (BLOK-433, BLOK-459).** It starts the app on a free port and opens the browser already signed in, or
+  joins the `blokctl dev` that runs in the folder; Ctrl-C stops everything. Studio's pages come inside `blokctl`, so a downloaded one needs neither
+  internet nor `--studio-dir`. `npx blokctl@next studio` does it with nothing installed, once the package is on npm. `blokctl dev --open`
+  opens it too. See the guide [Studio on your computer](docs/guides/studio.md).
+- **Keys for the Studio of a server (BLOK-454).** `blokctl studio keys add --name Ana --can see,operate --expires 90d` makes one, `ls` lists them and
+  `rm` cancels one, which stops at the next request on every replica, with the browsers signed in with it. Four permissions: `see`, `seeValues` (the
+  data of the runs), `operate` and `edit`; each route of Studio's API asks for its own, and a new route with none is refused to everybody. The
+  sign-in page trades the key for a cookie that scripts cannot read (`POST /__blok/api/v1/session`). Only hashes are kept. Every action is recorded
+  before it is done, with who did it: `GET /__blok/api/v1/audit`. `serve --studio` no longer needs `BLOK_JWT_SECRET`, and a token with the scope
+  `blok:studio` opens what it did. Host migration 38.
 - **Studio's API writes, tests and judges connections (BLOK-447).** `GET /__blok/api/v1/connections` says which fields each one needs, what is left
   of its budget and, when a service refused its key, since when and which workflows stopped. The state comes from the engine's own calls and is the
   same on every replica (host migration 35). `POST .../<name>/test` proves a key with the read its connector declares, `PUT` also writes the project's

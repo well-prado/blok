@@ -250,3 +250,34 @@ together has to know the engine's step keys, and shows a waiting run as a failed
   fails when a named test is gone.
 - **A span says which branch was taken.** A step's key names its `conditions` block and not the branch, so two branches with a step of one name looked as
   if both ran. Changing the key would break the replay of open runs; `branch` in the span does not. A branch that holds only waits leaves no span: there both still show.
+
+## Addendum: how Studio is opened (BLOK-433, BLOK-459)
+
+- **Its pages come inside `blokctl`.** `crates/blok-cli/build.rs` packs `apps/studio/dist`, each file in gzip, which is also how most browsers
+  take it. A build without them works, and the page says what is missing; the release sets `BLOK_STUDIO_DIST`, which makes them required.
+- **Everything of the page is under `/__blok/studio/`.** A path there that names no file is a page of the app, so a link to a run opens; a missing
+  file under `assets/` is a 404. `/__blok` redirects there. The page answers before any sign-in, since it holds nothing of the app and is what
+  asks for one, and its policy lets it load and call only its own origin.
+- **`blokctl studio` hands the key over with a ticket.** Any user of the machine can list the arguments of a process, and the browser's hold the
+  address it opens. So the address has a ticket, good once and for a minute, which answers a redirect to `/__blok/studio#key=..`; what
+  follows `#` is not sent to a server.
+- **It joins a running `dev` only after that one proves who it is.** `.blok/studio.secret.json` outlives a `dev` that was killed, and another
+  program may hold its port. `GET /api/v1` answers `instance`, a hash of the key; the command compares it before it sends the key.
+- **On npm it is a binary for each platform and a launcher.** No script runs at install and nothing is downloaded from elsewhere, so a locked-down
+  network and `--ignore-scripts` both work.
+
+## Addendum: keys, permissions and the record (BLOK-454)
+
+- **A key has permissions, not a role.** `see`, `seeValues`, `operate`, `edit`. Roles would have to be explained and would not fit the person who runs
+  things again and must not read a customer's data, which is the usual one.
+- **One table says what each route asks** (`studio_api/access/routes.rs`), and the guard reads it by the route the router matched. A route with no line
+  is refused to everybody, and a test reads the sources and fails until it has one, so a new route cannot be open by omission.
+- **Who may not see the data gets the same answer without it.** Kept values say `hidden`, error texts go and their codes stay. Routes whose whole
+  answer is data (an export, log lines, the records of a stream) are refused instead.
+- **A key is a secret of 256 random bits, kept as its SHA-256.** A slow hash protects what a person chose; nothing can guess this. Every request asks
+  the database, so a cancelled key stops at once on every replica: one read by an index, on a panel a few people use.
+- **A browser holds a session and not the key.** Its cookie is `HttpOnly` and `SameSite=Strict`, for `/__blok` alone.
+- **An action is recorded before it is done**, with its answer after. One without an answer is one nobody knows the end of, and the record says so.
+  An action that cannot be recorded is not done: otherwise a full disk would hide who did what.
+- **Tokens with the scope `blok:studio` reach what they did, and not the keys.** A token ends in minutes or hours; a key it could make would not.
+- **Signing in with a company's own provider (OIDC) comes later**, and will end in the same session with the same permissions.

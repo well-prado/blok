@@ -7,9 +7,10 @@ mod check;
 mod connection_state;
 mod connection_test;
 pub mod connections;
-mod files;
+pub(super) mod files;
 mod graph;
 mod history;
+mod keys;
 mod links;
 mod live;
 mod nodes;
@@ -30,10 +31,13 @@ mod words;
 
 use axum::extract::State;
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
+use blok_engine::studio_access::Permission;
 use serde_json::{Value, json};
 
 use crate::studio_api::StudioState;
+use crate::studio_api::access::Caller;
+use crate::studio_api::access::sign_in::sign_in_first;
 
 pub fn router() -> Router<StudioState> {
     Router::new()
@@ -51,6 +55,7 @@ pub fn router() -> Router<StudioState> {
         .merge(files::router())
         .merge(history::router())
         .merge(notices::router())
+        .merge(keys::router())
         .merge(pauses::router())
         .merge(plans::router())
         .merge(queues::router())
@@ -69,27 +74,47 @@ pub fn router() -> Router<StudioState> {
         .route("/__blok/api/v1/ai/usage", get(ai::usage))
 }
 
-/// What a caller may do here.
-fn can(state: &StudioState) -> Value {
+/// What a caller may do here: what its key opens, of what this process has. In `dev` nobody signs
+/// in, and everything it has is open.
+fn can(state: &StudioState, caller: Option<&Caller>) -> Value {
+    let may = |permission| caller.is_none_or(|c| c.may(permission));
+    let (operate, edit) = (may(Permission::Operate), may(Permission::Edit));
+    let values = may(Permission::SeeValues);
+    let tries = state.files.is_some() && state.trace_store.is_some();
     json!({
-        "see": true,
-        "operate": state.journal.is_some(),
-        "seeValues": true,
-        "edit": state.files.is_some(),
-        "test": state.tests.is_some(),
-        "try": state.files.is_some() && state.trace_store.is_some(),
+        "see": may(Permission::See),
+        "operate": operate && state.journal.is_some(),
+        "seeValues": values,
+        "edit": edit && state.files.is_some(),
+        "test": edit && values && state.tests.is_some(),
+        "try": edit && values && tries,
+        "keys": caller.is_some_and(Caller::keeps_keys),
     })
 }
 
 /// Which BLOK answers and what a caller may do here, so Studio turns the rest off with a reason
-/// instead of failing at the click.
-async fn about(State(state): State<StudioState>) -> Json<Value> {
+/// instead of failing at the click. Before a sign-in it says only that there is one.
+async fn about(State(state): State<StudioState>, caller: Option<Extension<Caller>>) -> Json<Value> {
+    let caller = caller.map(|Extension(caller)| caller);
+    if state.require_auth && caller.is_none() {
+        return sign_in_first();
+    }
+    // `blokctl` finds the `dev` of a folder by it.
+    let instance = state.files.as_ref().map(|files| files.instance());
+    let key = caller.as_ref().and_then(|c| c.key.as_ref());
     Json(json!({
         "api": 1,
         "app": state.app,
         "blok": env!("CARGO_PKG_VERSION"),
+        "instance": instance,
         "signIn": state.require_auth,
-        "can": can(&state),
+        "signedIn": true,
+        "who": caller.as_ref().map(|c| json!({
+            "name": c.who,
+            "keyId": key.map(|key| &key.id),
+            "expiresAtMs": key.and_then(|key| key.expires_at_ms),
+        })),
+        "can": can(&state, caller.as_ref()),
         "keeps": {
             "history": state.trace_store.is_some(),
             "stepOutputs": if state.journal.is_some() { "durable" } else { "none" },
