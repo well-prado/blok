@@ -15,9 +15,12 @@
 package blok
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 )
 
 // Error is a business error: its code must be declared in the node contract's "errors".
@@ -103,6 +106,70 @@ func CtxOf(ctx map[string]any) Ctx {
 		}
 	}
 	return c
+}
+
+// Int is a whole number the handler received (`blok.Int(input["cents"])`, a field of a row), and
+// whether it is one. A number of the input, ctx or a row is a float64, as in any Go map read from
+// JSON; a whole one past 2^53, which a float64 would round, is an int64. Int reads both.
+func Int(v any) (int64, bool) {
+	switch n := v.(type) {
+	case int64:
+		return n, true
+	case int:
+		return int64(n), true
+	case float64:
+		if n == math.Trunc(n) && math.Abs(n) <= maxExact {
+			return int64(n), true
+		}
+	}
+	return 0, false
+}
+
+// maxExact is 2^53: past it a float64 no longer holds every whole number.
+const maxExact = 1 << 53
+
+// Decode reads JSON for the worker, keeping each number as it was written when one of them is too
+// long for a float64: Exact then gives each its type.
+func Decode(raw []byte, into any) error {
+	reader := json.NewDecoder(bytes.NewReader(raw))
+	if longNumber(raw) {
+		reader.UseNumber()
+	}
+	return reader.Decode(into)
+}
+
+// longNumber is whether raw has 16 digits in a row, as every whole number past 2^53 does.
+func longNumber(raw []byte) bool {
+	run := 0
+	for _, b := range raw {
+		if b < '0' || b > '9' {
+			run = 0
+		} else if run++; run >= 16 {
+			return true
+		}
+	}
+	return false
+}
+
+// Exact replaces what Decode kept as written, inside v: float64, or int64 for a whole number past 2^53.
+func Exact(v any) any {
+	switch held := v.(type) {
+	case map[string]any:
+		for key, value := range held {
+			held[key] = Exact(value)
+		}
+	case []any:
+		for i, value := range held {
+			held[i] = Exact(value)
+		}
+	case json.Number:
+		if whole, err := held.Int64(); err == nil && (whole > maxExact || whole < -maxExact) {
+			return whole
+		}
+		float, _ := held.Float64()
+		return float
+	}
+	return v
 }
 
 func number(v any) int {

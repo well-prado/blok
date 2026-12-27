@@ -50,7 +50,8 @@ tied to its neighbours.
    - code that widens its search path: a path alias (`@/`, `~/`, `#`), `sys.path`, `$LOAD_PATH`.
 
    Imports of `.blok/` (the generated `node.d.ts` types) and of the node's own subfolders are
-   fine. Subfolders holding another contract or a `module.json` are their own units.
+   fine. How each language reaches a module is in the
+   [languages guide](../guides/languages.md#more-than-one-file-in-a-node). Subfolders holding another contract or a `module.json` are their own units.
 
 4. **Warnings first, errors by choice.** By default each finding is a warning in the check's
    output and the check passes. `blok.json` `"isolation": "strict"` turns them into check

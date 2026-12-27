@@ -176,8 +176,19 @@ serde types (ADR 0024).
   prefix), so handlers never collide. The build is keyed by a SHA-256 of the
   generated tree and the handler sources; an unchanged project never rebuilds.
   Compiler errors are rewritten to point at the user's own file and line.
-- Handlers use only the language's standard library (plus `serde` and
-  `serde_json` for Rust). Third-party packages per language are a later slice.
+- The files of the language beside a handler, and those of the modules its
+  contract lists in `uses.modules`, are part of it (BLOK-656). Go, Java, Kotlin,
+  Swift and C# compile them in the handler's own package or namespace, so a
+  module is compiled once per node that uses it and shares no state between
+  nodes. Rust and Dart name them by path, and the build is keyed by their
+  contents too. Python and Ruby load them into the node's own module.
+- PHP and Elixir have one table of names per process (BLOK-658): the second file
+  that declares a name answers `invalid_handler`, never the other node's code,
+  and `blokctl check` reports it.
+- A worker and its compiler get a UTF-8 locale when the machine names none
+  (BLOK-654): a service or a bare container has none, and Ruby, `javac` and `kotlinc` then fail at
+  the first accent.
+- Third-party packages: ADR 0042.
 
 ### Lifecycle
 

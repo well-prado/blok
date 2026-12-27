@@ -4,6 +4,10 @@ require "monitor"
 # Blok persistent Ruby worker: NDJSON requests on stdin, "\x1e"-framed responses on the original stdout.
 proto = STDOUT.dup
 proto.sync = true
+# The frames are UTF-8, whatever the locale of the machine says.
+Encoding.default_external = Encoding::UTF_8
+STDIN.set_encoding(Encoding::UTF_8)
+proto.set_encoding(Encoding::UTF_8)
 STDOUT.reopen(STDERR)
 
 # The gems the handlers declare (ADR 0042): Bundler's standalone setup puts the locked gems,
@@ -24,10 +28,36 @@ class BlokError < StandardError
   end
 end
 
+# The files a handler takes with require_relative are read into its own module, like the handler: two
+# nodes may each have a helper.rb with the same names in it (BLOK-658). A file that opens a class
+# Ruby or a gem already has is loaded for the whole process, as Ruby does.
+module BlokFiles
+  def self.read(mod, path)
+    source = File.read(path)
+    opened = source.scan(/^(?:class|module)\s+([A-Z]\w*)/).flatten
+    return require(path) if opened.any? { |name| Object.const_defined?(name) }
+    mod.module_eval(source, path)
+    true
+  end
+
+  def self.into(mod)
+    seen = {}
+    mod.define_singleton_method(:require_relative) do |name|
+      path = File.expand_path(name, File.dirname(caller_locations(1, 1).first.path))
+      path += ".rb" unless path.end_with?(".rb")
+      next Kernel.require(path) unless File.file?(path)
+      next false if seen[path]
+      seen[path] = true
+      BlokFiles.read(mod, path)
+    end
+  end
+end
+
 handlers = {}
 load_handler = lambda do |path|
   handlers[path] ||= begin
     mod = Module.new
+    BlokFiles.into(mod)
     mod.module_eval(File.read(path), path)
     target = Object.new
     target.extend(mod)

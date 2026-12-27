@@ -9,7 +9,7 @@ use blok_domain::BlokError;
 use super::build::{self, Job, Step, Tree};
 use super::compiled::declared_packages;
 use super::deps::dart as dart_deps;
-use super::{PolyHandler, PolyLang, deps, tool};
+use super::{PolyHandler, PolyLang, deps, parts, tool};
 use crate::local_worker::WorkerLaunch;
 
 const RUBY_WORKER: &str = include_str!("shims/ruby_worker.rb");
@@ -78,7 +78,7 @@ pub(super) async fn elixir(
     let lang = PolyLang::Elixir;
     let mut args: Vec<String> = [
         "--erl",
-        "+sbwt none +sbwtdcpu none +sbwtdio none",
+        "+fnu +sbwt none +sbwtdcpu none +sbwtdio none",
         "-e",
         ELIXIR_WORKER,
     ]
@@ -132,9 +132,10 @@ pub(super) async fn dart(
             .replace("//{{REGISTRY}}", &registry),
     );
     package_config(build_dir, wanted.is_empty(), &mut tree);
+    tree.read = parts::read_by_path(build_dir, lang, handlers);
     let steps = [Step::new(
         tool("dart"),
-        ["compile", "exe", "main.dart", "-o", "worker"],
+        ["compile", "exe", "main.dart", "-o", "worker.next"],
     )];
     let job = Job {
         lang,
@@ -235,7 +236,7 @@ mod tests {
         assert_eq!(launch.max_processes, Some(1));
         assert_eq!(
             launch.args[..2],
-            ["--erl", "+sbwt none +sbwtdcpu none +sbwtdio none"]
+            ["--erl", "+fnu +sbwt none +sbwtdcpu none +sbwtdio none"]
         );
     }
 

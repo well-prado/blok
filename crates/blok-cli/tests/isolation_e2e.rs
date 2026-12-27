@@ -225,3 +225,56 @@ async fn a_module_s_own_code_is_held_to_the_same_rule() {
     );
     assert!(!out.contains("\"big.js\""), "{out}");
 }
+
+/// PHP and Elixir nodes share one worker: a name two files declare fails there, and only there, so
+/// the check says it. A namespace keeps them apart, and a class may have a function's name.
+#[tokio::test]
+async fn a_name_two_php_or_elixir_files_declare_is_reported() {
+    let dir = fresh_dir("names");
+    run(&dir, &["init", ".", "--runtimes", "runtime.wasi"])
+        .await
+        .unwrap();
+    for (node, ext, text) in [
+        (
+            "a",
+            "php",
+            "<?php\nfunction rate() { return 1; }\nclass Tax {}\nreturn fn ($i, $c) => [];\n",
+        ),
+        (
+            "b",
+            "php",
+            "<?php\n\nfunction Rate() { return 2; }\nfunction tax() {}\nreturn fn ($i, $c) => [];\n",
+        ),
+        (
+            "c",
+            "php",
+            "<?php\nnamespace C;\nfunction rate() { return 3; }\nreturn fn ($i, $c) => [];\n",
+        ),
+        (
+            "d",
+            "ex",
+            "defmodule Rates do\n  defmodule Inner do\n  end\nend\n",
+        ),
+        ("e", "ex", "defmodule Rates do\nend\n"),
+    ] {
+        let id = format!("shop/{node}@1");
+        write(
+            &dir,
+            &format!("nodes/v1/{node}/{node}.contract.json"),
+            &contract(&id, &json!({})),
+        );
+        write(&dir, &format!("nodes/v1/{node}/{node}.{ext}"), text);
+    }
+    let out = run(&dir, &["check"]).await.unwrap();
+    let found: Vec<&str> = out.lines().filter(|l| l.contains(": declares ")).collect();
+    assert_eq!(found.len(), 2, "{out}");
+    assert!(
+        found[0].contains("nodes/v1/b/b.php:3: declares Rate(), which nodes/v1/a/a.php:2 declares"),
+        "{out}"
+    );
+    assert!(
+        found[1].contains("nodes/v1/e/e.ex:1: declares Rates, which nodes/v1/d/d.ex:1 declares"),
+        "{out}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

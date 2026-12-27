@@ -51,7 +51,7 @@ const MAX_FULL_SCAN_GAP: Duration = Duration::from_secs(2);
 /// How many of the files edited last are checked on every poll.
 const HOT_FILES: usize = 32;
 /// Contracts, handlers and workflows.
-const WATCHED_ROOTS: [&str; 2] = ["nodes", "workflows"];
+const WATCHED_ROOTS: [&str; 3] = ["nodes", "lib", "workflows"];
 /// What contracts `$ref` (`schemas/`) and system nodes read (`queries/`, `templates/`): every file.
 const DATA_ROOTS: [&str; 3] = ["schemas", "queries", "templates"];
 /// The project's settings: what the workflows run under is read from it with each engine.

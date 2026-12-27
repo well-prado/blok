@@ -76,6 +76,10 @@ fn project(lang: PolyLang, case: &str, file: &str, source: &str) -> (PathBuf, Po
 }
 
 async fn engine_for(dir: &Path, handler: PolyHandler) -> Engine {
+    engine_with(contract(), dir, handler).await
+}
+
+async fn engine_with(contract: NodeContract, dir: &Path, handler: PolyHandler) -> Engine {
     let workers = prepare_poly_workers(dir, std::slice::from_ref(&handler)).await;
     let launch = match workers.get(&handler.lang) {
         Some(Ok(launch)) => Arc::clone(launch),
@@ -83,7 +87,7 @@ async fn engine_for(dir: &Path, handler: PolyHandler) -> Engine {
         None => panic!("no worker"),
     };
     let node = LocalScriptNodeHandler::new(
-        contract(),
+        contract,
         launch,
         handler.path,
         Arc::new(LocalWorkerPool::new()),
@@ -126,6 +130,84 @@ async fn prove_wrong_field_fails(dir: &Path, handler: PolyHandler, field: &str) 
     assert_eq!(err.code, "node_build_failed", "{err}");
     assert!(err.message.contains(&path), "{lang:?}: {}", err.message);
     assert!(err.message.contains(field), "{lang:?}: {}", err.message);
+}
+
+/// A field the output requires and may be null reaches the workflow as null (BLOK-655), and a whole
+/// number past 2^53 as it was sent, in a field the contract types and in one it leaves open
+/// (BLOK-659).
+async fn prove_nulls_and_long_numbers(lang: PolyLang, file: &str, source: &str) {
+    let contract: NodeContract = serde_json::from_value(json!({
+        "id": NODE_ID,
+        "input": {"type": "object", "required": ["cents", "open"], "properties": {
+            "cents": {"type": "integer"}, "open": {}}},
+        "output": {"type": "object", "additionalProperties": false,
+            "required": ["cents", "open", "nickname"],
+            "properties": {"cents": {"type": "integer"}, "open": {},
+                "nickname": {"type": ["string", "null"]}, "note": {"type": "string"}}}
+    }))
+    .unwrap();
+    let (dir, mut handler) = project(lang, "nulls", file, source);
+    handler.types = Some(Arc::new(NodeTypes::of(&contract)));
+    let engine = engine_with(contract, &dir, handler).await;
+    for cents in [990_i64, 9_007_199_254_740_993, -9_007_199_254_740_993] {
+        let input = json!({"cents": cents, "open": [cents, 0.5]});
+        let out = engine.call(NODE_ID, input).await.unwrap();
+        let expected = json!({"cents": cents, "open": [cents, 0.5], "nickname": null});
+        assert_eq!(out, expected, "{lang:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn go_answers_nulls_and_long_numbers() {
+    if !compiled_enabled(PolyLang::Go, "go", "version") {
+        return;
+    }
+    let source = r#"package greet
+
+import "blokworker/blok"
+
+func Execute(input map[string]any, ctx map[string]any) (any, error) {
+	cents, whole := blok.Int(input["cents"])
+	if !whole {
+		return nil, blok.NewError("not_whole", "cents")
+	}
+	return map[string]any{"cents": cents, "open": input["open"], "nickname": nil}, nil
+}
+"#;
+    prove_nulls_and_long_numbers(PolyLang::Go, "greet.go", source).await;
+}
+
+#[tokio::test]
+async fn csharp_answers_nulls_and_long_numbers() {
+    if !compiled_enabled(PolyLang::CSharp, "dotnet", "--version") {
+        return;
+    }
+    let source = r"using System.Text.Json.Nodes;
+
+public static class Handler
+{
+    public static object Execute(JsonObject json, JsonObject ctx)
+    {
+        var input = Input.From(json);
+        return new Output(Cents: input.Cents, Open: input.Open, Nickname: null);
+    }
+}
+";
+    prove_nulls_and_long_numbers(PolyLang::CSharp, "greet.cs", source).await;
+}
+
+#[tokio::test]
+async fn swift_answers_nulls_and_long_numbers() {
+    if !compiled_enabled(PolyLang::Swift, "swift", "--version") {
+        return;
+    }
+    let source = r"func execute(_ json: [String: Any], _ ctx: [String: Any]) throws -> Any {
+    let input = try Input.from(json)
+    return try Output(cents: input.cents, nickname: nil, open_: input.open_).toMap()
+}
+";
+    prove_nulls_and_long_numbers(PolyLang::Swift, "greet.swift", source).await;
 }
 
 const GO_TYPED: &str = r#"package greet

@@ -80,12 +80,22 @@ fn structure(def: &Def) -> String {
     let names = idents(&def.props, camel, &RESERVED);
     let mut fields = String::new();
     let mut keys = String::new();
+    let mut encodes = String::new();
     for (prop, name) in def.props.iter().zip(&names) {
         let optional = if prop.optional() { "?" } else { "" };
         let _ = writeln!(
             fields,
             "    public var {name}: {}{optional}",
             swift_ty(&prop.ty)
+        );
+        let encode = if prop.optional() && !prop.required {
+            "encodeIfPresent"
+        } else {
+            "encode"
+        };
+        let _ = writeln!(
+            encodes,
+            "        try fields.{encode}(self.{name}, forKey: .{name})"
         );
         let _ = writeln!(keys, "        case {name} = {}", quoted(&prop.key));
     }
@@ -94,8 +104,16 @@ fn structure(def: &Def) -> String {
     } else {
         format!("\n    enum CodingKeys: String, CodingKey {{\n{keys}    }}\n")
     };
+    // Swift leaves a nil out; a required field that may be null has to be written.
+    let encoding = if def.props.iter().any(|p| p.required && p.nullable) {
+        format!(
+            "\n    public func encode(to encoder: Encoder) throws {{\n        var fields = encoder.container(keyedBy: CodingKeys.self)\n{encodes}    }}\n"
+        )
+    } else {
+        String::new()
+    };
     format!(
-        "public struct {name}: Codable {{\n{fields}{coding}\n    public static func from(_ value: Any) throws -> {name} {{\n        try BlokTypes.decode({name}.self, value)\n    }}\n\n    public func toMap() throws -> Any {{\n        try BlokTypes.encode(self)\n    }}\n}}\n\n",
+        "public struct {name}: Codable {{\n{fields}{coding}{encoding}\n    public static func from(_ value: Any) throws -> {name} {{\n        try BlokTypes.decode({name}.self, value)\n    }}\n\n    public func toMap() throws -> Any {{\n        try BlokTypes.encode(self)\n    }}\n}}\n\n",
         name = def.name
     )
 }
@@ -118,6 +136,8 @@ public enum BlokJSON: Codable, Equatable {
     case null
     case bool(Bool)
     case number(Double)
+    /// A whole number a Double would round (past 2^53).
+    case integer(Int64)
     case string(String)
     case array([BlokJSON])
     case object([String: BlokJSON])
@@ -128,6 +148,8 @@ public enum BlokJSON: Codable, Equatable {
             self = .null
         } else if let b = try? c.decode(Bool.self) {
             self = .bool(b)
+        } else if let i = try? c.decode(Int64.self), i.magnitude > 9_007_199_254_740_992 {
+            self = .integer(i)
         } else if let n = try? c.decode(Double.self) {
             self = .number(n)
         } else if let s = try? c.decode(String.self) {
@@ -145,6 +167,7 @@ public enum BlokJSON: Codable, Equatable {
         case .null: try c.encodeNil()
         case .bool(let b): try c.encode(b)
         case .number(let n): try c.encode(n)
+        case .integer(let i): try c.encode(i)
         case .string(let s): try c.encode(s)
         case .array(let a): try c.encode(a)
         case .object(let o): try c.encode(o)
@@ -168,8 +191,33 @@ enum BlokTypes {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Model, tests::sample};
+    use super::super::{
+        Model,
+        tests::{required_or_null, sample},
+    };
     use super::*;
+
+    #[test]
+    fn a_required_field_that_may_be_null_is_written_as_null() {
+        let note = || Prop {
+            required: false,
+            ..required_or_null("note")
+        };
+        let def = |props| Def {
+            name: "Output".to_owned(),
+            props,
+        };
+        assert!(!structure(&def(vec![note()])).contains("func encode("));
+        let text = structure(&def(vec![required_or_null("nickname"), note()]));
+        assert!(
+            text.contains("try fields.encode(self.nickname, forKey: .nickname)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("try fields.encodeIfPresent(self.note, forKey: .note)"),
+            "{text}"
+        );
+    }
 
     #[test]
     fn each_object_is_a_codable_struct_keyed_by_its_json_names() {

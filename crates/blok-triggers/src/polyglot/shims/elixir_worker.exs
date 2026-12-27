@@ -105,9 +105,39 @@ defmodule Blok.Deps do
   defp newest(paths), do: paths |> Enum.sort_by(&File.stat!(&1, time: :posix).mtime, :desc) |> Enum.take(1)
 end
 
+# One BEAM runs every Elixir node and has one module of each name: a second file that defines a name
+# would replace the first one's code in its node, silently (BLOK-658). It is refused instead.
+defmodule Blok.Names do
+  def trace(:defmodule, env) do
+    file = Path.expand(env.file)
+
+    case :ets.lookup(:blok_modules, env.module) do
+      [{_, ^file}] -> :ok
+      [{_, other}] -> refuse(env.module, file, other)
+      [] -> if Code.ensure_loaded?(env.module), do: refuse(env.module, file, "Elixir, Blok or a package")
+    end
+
+    :ets.insert(:blok_modules, {env.module, file})
+    :ok
+  end
+
+  def trace(_event, _env), do: :ok
+
+  defp refuse(module, file, other) do
+    raise Blok.Error,
+      code: "invalid_handler",
+      message:
+        "#{file} defines #{inspect(module)}, which #{other} already defines. Every Elixir node of the project " <>
+          "runs in one BEAM: name each module after its node, such as Orders.Total.Rates."
+  end
+end
+
 defmodule Blok.Worker do
   def run do
     proto = Process.group_leader()
+    # The frames are UTF-8 bytes already: a device that is told nothing reads and writes characters,
+    # and fails at the first accent (BLOK-653).
+    :io.setopts(proto, binary: true, encoding: :latin1)
     :persistent_term.put(:blok_proto, proto)
     :ets.new(:blok_waiting, [:named_table, :public, :set])
     # Each request that runs, and whether it need not go on (BLOK-463).
@@ -124,6 +154,8 @@ defmodule Blok.Worker do
   end
 
   defp serve(proto, handlers) do
+    :ets.new(:blok_modules, [:named_table, :public, :set])
+    Code.put_compiler_option(:tracers, [Blok.Names | Code.get_compiler_option(:tracers)])
     # Compiling a handler loads the Elixir compiler (~250 ms), so the project's handlers are
     # compiled before the first frame; a broken one is reported again when it is called.
     Enum.each(handlers, &preload/1)
@@ -269,6 +301,25 @@ defmodule Blok.Worker do
   end
 
   defp load(path) do
+    load_handler(path)
+  rescue
+    e ->
+      forget_unfinished(path)
+      reraise e, __STACKTRACE__
+  end
+
+  # Elixir keeps a file whose Code.require_file failed as one still being read, so the next node or
+  # try that requires it would wait for it without end.
+  defp forget_unfinished(path) do
+    up = path |> Path.split() |> Enum.reverse() |> Enum.drop_while(&(&1 != "nodes"))
+
+    if up != [] do
+      root = up |> tl() |> Enum.reverse() |> Path.join() |> String.replace(~r/[\[\]{}*?\\]/, "\\\\\\0")
+      Code.unrequire_files(Path.wildcard(root <> "/{nodes,lib}/**/*.{ex,exs}") -- Code.required_files())
+    end
+  end
+
+  defp load_handler(path) do
     case Process.get({:blok_handler, path}) do
       nil ->
         mods = path |> Code.compile_file() |> Enum.map(&elem(&1, 0))

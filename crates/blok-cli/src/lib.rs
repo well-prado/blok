@@ -26,6 +26,7 @@ mod eval;
 mod inside;
 pub mod isolation;
 mod isolation_imports;
+mod isolation_names;
 mod journal_key;
 mod json_lines;
 mod json_merge;

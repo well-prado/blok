@@ -86,6 +86,12 @@ make_app() {
     cls="$(tr '[:lower:]' '[:upper:]' <<<"${lang:0:1}")${lang:1}"
     find "$dir" -type f ! -name '*.contract.json' -delete
     sed "s/__CLASS__/$cls/" "$HERE/handlers/$lang.$ext" >"$dir/$lang.$ext"
+    # A second file of the node (BLOK-656): helper.<ext> (Helper.java) beside the handler.
+    local helper="helper"
+    if [ "$lang" = java ]; then helper="Helper"; fi
+    if [ -f "$HERE/handlers/$lang.beside.$ext" ]; then
+      cp "$HERE/handlers/$lang.beside.$ext" "$dir/$helper.$ext"
+    fi
     write_contract "$dir/$lang.contract.json" "$HERE/handlers/$lang.packages.json"
     "$BLOKCTL" new workflow "$lang" --method POST --path "/$lang" --node "e2e/$lang@1" >/dev/null
     python3 - "workflows/v1/$lang/$lang.json" "$lang" <<'PY'
@@ -115,7 +121,7 @@ for line in open("Dockerfile").read().splitlines():
         lines += [
             "COPY .e2e-ca.pem /e2e-ca.pem",
             "RUN mkdir -p /etc/apt/apt.conf.d && echo 'Acquire::https::CAInfo \"/e2e-ca.pem\";' > /etc/apt/apt.conf.d/99e2e-ca",
-            "ENV SSL_CERT_FILE=/e2e-ca.pem CURL_CA_BUNDLE=/e2e-ca.pem CARGO_HTTP_CAINFO=/e2e-ca.pem NODE_EXTRA_CA_CERTS=/e2e-ca.pem HEX_CACERTS_PATH=/e2e-ca.pem",
+            "ENV SSL_CERT_FILE=/e2e-ca.pem CURL_CA_BUNDLE=/e2e-ca.pem CARGO_HTTP_CAINFO=/e2e-ca.pem NODE_EXTRA_CA_CERTS=/e2e-ca.pem HEX_CACERTS_PATH=/e2e-ca.pem GIT_SSL_CAINFO=/e2e-ca.pem",
         ]
 open("Dockerfile", "w").write("\n".join(lines) + "\n")
 PY

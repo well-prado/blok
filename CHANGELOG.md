@@ -74,6 +74,36 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 - **Routes and workers apart let their database sleep while both are up (BLOK-682).** With `BLOK_WORKERS_URL` it slept only once the server of the routes
   had stopped, because each counted the other as a second user. Any number of servers of routes may now stay up beside one of workers.
+### Upgrade
+
+- `blokctl check` warns when two PHP files declare the same function or class, or two Elixir files the same module: the nodes of each language share one
+  worker, where the second file never loaded, or replaced the first one's code. Give each PHP file its own `namespace` (and write `\BlokError` in it), and name
+  each Elixir module after its node.
+- Every `.go`, `.java`, `.kt`, `.swift` and `.cs` file in a node's folder is now compiled with its handler. Move away one that is not part of the node;
+  tests (`_test`, `.test`, `Test`, `Tests`) are left out.
+- Ruby: a file a handler takes with `require_relative` is now the node's own, like the handler. To call its top-level methods from inside a class, put them in a
+  `module`.
+- Swift: a `switch` over the generated `BlokJSON` needs the new case `.integer(Int64)`, a whole number past 2^53.
+
+### Added
+
+- **A Go, Java, Kotlin, Swift, C# or Python node may have more than one file (BLOK-656).** What is beside the handler is part of it, and so is a module
+  its contract lists in `uses.modules`. Two nodes may each have a `helper` with the same names. The
+  [languages guide](docs/guides/languages.md) also shows the database, a connection and long numbers in every language (BLOK-661).
+
+### Fixed
+
+- **An accent or an emoji no longer breaks an Elixir node (BLOK-653)**, nor a Ruby one on a machine with no locale (a service, a CI job, a bare container); and Java and
+  Kotlin build in a folder with an accent there (BLOK-654).
+- **C# and Swift: a field the output requires and may be null is sent as null (BLOK-655).** It was left out, and the step failed with `invalid_output`.
+- **Two nodes of one language no longer mix their code (BLOK-658):** two Ruby helpers with the same method, or two Elixir modules with the same name, such as the
+  ones `blokctl new node` wrote for `pay@1` and `pay@2`, answered with the other node's.
+- **`blokctl dev` runs what you just edited:** Dart reloads at all (BLOK-666), Rust and Dart see an edited helper file (BLOK-657), Python an edit made in the
+  same second as another (BLOK-667), and a change in `lib/` or in `uses.modules` counts (BLOK-668).
+- **A broken file that Elixir nodes share answers its error (BLOK-672)** instead of leaving every Elixir node waiting.
+- **Go keeps a whole number past 2^53 (BLOK-659)** as an `int64`, and `blok.Int` reads either kind; Swift keeps it in an open field (BLOK-670).
+- **Smaller ones:** Kotlin's `count("orders", 1)` compiles (BLOK-660), a compiler's error in Java, Kotlin or C# names the right line (BLOK-669),
+  `blokctl runtime list` shows Elixir's version, not Erlang's (BLOK-662), and `blokctl test` shows a long error once (BLOK-663).
 
 ## [3.0.0-beta.44] — 2026-12-27
 

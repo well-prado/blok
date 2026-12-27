@@ -358,3 +358,27 @@ async fn a_busy_database_fails_the_step_retryably_with_sql_busy() {
     assert!(busy.retryable, "{busy:?}");
     assert!(busy.message.contains("pool timed out"), "{busy:?}");
 }
+
+/// A machine with no locale (a container, a service) gets a UTF-8 one, in the variable that wins;
+/// one that already speaks UTF-8 keeps its own (BLOK-654).
+#[test]
+fn a_worker_gets_a_utf8_locale_when_the_machine_names_none() {
+    let of = |env: &[(&str, &str)]| {
+        super::locale_to_set(|name| {
+            let found = env.iter().find(|(key, _)| *key == name);
+            found.map(|(_, value)| (*value).to_owned())
+        })
+    };
+    assert_eq!(of(&[]), Some("LC_CTYPE"));
+    assert_eq!(of(&[("LANG", "C"), ("LC_ALL", "")]), Some("LC_CTYPE"));
+    assert_eq!(of(&[("LANG", "pt_BR.UTF-8")]), None);
+    assert_eq!(of(&[("LC_CTYPE", "C.utf8"), ("LANG", "C")]), None);
+    assert_eq!(
+        of(&[("LC_CTYPE", "C"), ("LANG", "C.UTF-8")]),
+        Some("LC_CTYPE")
+    );
+    assert_eq!(
+        of(&[("LC_ALL", "POSIX"), ("LANG", "C.UTF-8")]),
+        Some("LC_ALL")
+    );
+}

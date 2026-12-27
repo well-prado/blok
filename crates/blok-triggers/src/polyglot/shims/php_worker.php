@@ -199,6 +199,23 @@ $blokStopped = static function () use ($blokProto): bool {
     return empty($reply['ok']) || ($reply['value'] ?? true) === true;
 };
 
+// A fatal error ends the process without an exception. One of the code itself (a function or class two
+// files declare, since every PHP node shares the worker) comes back at each try: the request gets it
+// as its answer instead of `worker_lost`, which a durable run tries again (BLOK-658).
+$blokLoading = false;
+register_shutdown_function(static function () use ($blokProto, $blokSaying, &$blokLoading): void {
+    $error = error_get_last();
+    $fatal = $blokLoading ? E_ERROR | E_PARSE | E_CORE_ERROR | E_COMPILE_ERROR : E_COMPILE_ERROR;
+    if ($blokSaying->request === null || $error === null || ($error['type'] & $fatal) === 0) {
+        return;
+    }
+    $message = strtok($error['message'], "\n") . " in {$error['file']}:{$error['line']}";
+    if (preg_match('/^Cannot (re)?declare/', $message)) {
+        $message .= '. Every PHP node of the project shares one worker: give each its own namespace.';
+    }
+    blok_frame($blokProto, ['ok' => false, 'code' => 'invalid_handler', 'message' => $message]);
+});
+
 $blokHandlers = [];
 while (($line = fgets(STDIN)) !== false) {
     $line = trim($line);
@@ -208,13 +225,16 @@ while (($line = fgets(STDIN)) !== false) {
     try {
         $req = json_decode($line, true, 512, JSON_THROW_ON_ERROR);
         $blokSaying->request = is_int($req['id'] ?? null) ? $req['id'] : null;
+        $blokLoading = true;
         $handler = blok_load($blokHandlers, (string) ($req['module'] ?? ''));
+        $blokLoading = false;
         $out = $handler($req['input'] ?? [], ['sql' => $blokSql, 'stopped' => $blokStopped] + $blokSaid + ($req['ctx'] ?? []));
         if ($out === null || $out === []) {
             $out = new stdClass();
         }
         $payload = ['ok' => true, 'output' => $out];
     } catch (\Throwable $e) {
+        $blokLoading = false;
         $props = get_object_vars($e);
         $code = isset($props['code']) && is_string($props['code']) && $props['code'] !== ''
             ? $props['code']
