@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import type { ApiError } from "@/api/client";
-import type { RunDetail } from "@/api/types";
+import type { Definition, RunDetail } from "@/api/types";
 import { Button, Code, Empty, Mark, Mono, Panel, Table } from "@/ds";
 import { duration } from "@/lib/format";
 import { Trouble } from "@/shell/Page";
@@ -19,7 +19,7 @@ const COLUMNS = [
 const GRID = [{ name: "Bloco", width: "minmax(120px, 1fr)" }, ...FAULTS.map((one) => ({ name: <span className="fault-cell">{one.name}</span>, width: "minmax(72px, 0.8fr)" }))];
 
 /** The tests of a workflow: what each case answers, and what happens when things go wrong half way. */
-export function TestsView({ id, last, hasRoute, signsIn }: { id: string; last: RunDetail | null; hasRoute: boolean; signsIn: boolean }) {
+export function TestsView({ id, definition, last, hasRoute, signsIn }: { id: string; definition?: Definition; last: RunDetail | null; hasRoute: boolean; signsIn: boolean }) {
 	const cache = useQueryClient();
 	const say = useSay();
 	const go = useNavigate();
@@ -77,6 +77,7 @@ export function TestsView({ id, last, hasRoute, signsIn }: { id: string; last: R
 	const dialog = adding && (
 		<CaseDialog
 			workflow={id}
+			definition={definition}
 			last={last}
 			signsIn={signsIn}
 			taken={names}

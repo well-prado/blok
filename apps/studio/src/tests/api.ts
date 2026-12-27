@@ -83,7 +83,7 @@ export interface NewCase {
 	name: string;
 	run?: string;
 	request?: { body?: unknown; params?: unknown; query?: unknown };
-	expect?: { status: number };
+	expect?: { status?: number; body?: unknown };
 	auth?: string;
 	fill?: Record<string, unknown>;
 }

@@ -507,3 +507,9 @@ button.fault-cell:hover { background: var(--mb); }
 .field-options { width: calc(100% - 132px); }
 .ln.bad { background: color-mix(in srgb, var(--red) 16%, transparent); }
 .ln.bad .ln-no { color: var(--rtxt); }
+.held-title { display: block; font-size: 13px; line-height: 16px; color: var(--t3); margin-bottom: 4px; }
+.held-list { max-height: 268px; overflow-y: auto; margin: 0 -10px; }
+.held { min-height: 44px; }
+.held:hover { background: none; }
+.held > span:nth-child(2) { flex: 1; font-size: 13px; }
+.held > span:last-child { max-width: 56%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

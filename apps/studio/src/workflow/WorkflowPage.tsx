@@ -95,7 +95,7 @@ export function WorkflowPage({ id, search }: { id: string; search: WorkflowSearc
 		return (
 			<Page label={name}>
 				{header}
-				<TestsView id={id} last={run.data ?? null} hasRoute={!!http} signsIn={http?.auth?.mode === "required"} />
+				<TestsView id={id} definition={detail.data?.definition} last={run.data ?? null} hasRoute={!!http} signsIn={http?.auth?.mode === "required"} />
 			</Page>
 		);
 	}
