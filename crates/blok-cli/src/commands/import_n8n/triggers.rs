@@ -50,12 +50,12 @@ pub(super) struct Start {
 
 pub(super) fn start(trigger: Option<Value>, body: &str, inputs: Value) -> Start {
     let mut js = Js::default();
-    js.ours(body, super::made::ITEMS);
+    js.ours(body, &super::service::helpers());
     let mut code = Code::new("start", vec![Arg::Plain(format!("(input) => {body}"))], js);
     let of = |v: &Value| v.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>());
     let names = of(&inputs).unwrap_or_default();
     let known = |n: &String| {
-        ["body", "query", "params", "headers", "items"]
+        ["body", "query", "params", "headers", "items", "questions"]
             .into_iter()
             .find(|k| k == n)
             .map(|k| (k, "any"))
@@ -121,7 +121,8 @@ pub(super) fn translate(wf: &Workflow, at: usize, reads_headers: bool) -> Start 
         "slackTrigger" => super::messages::slack(wf, node),
         "mcpTrigger" => mcp(wf, node),
         "errorTrigger" => failed(wf),
-        _ => stream(wf, node).unwrap_or_else(|why| other(node, why)),
+        _ => super::hooks::translate(wf, node)
+            .unwrap_or_else(|| stream(wf, node).unwrap_or_else(|why| other(node, why))),
     }
 }
 
@@ -608,36 +609,69 @@ fn stream(wf: &Workflow, node: &Node) -> Result<Start, Option<String>> {
 /// The Node that listens, its connection, its inputs and the item each record gives.
 type Watched = (&'static str, &'static str, Value, &'static str);
 
+/// A choice of the node, by its id; nothing when it is made while the workflow runs.
+fn picked(node: &Node, path: &str) -> Option<String> {
+    let given = node.param(path);
+    let value = if given["__rl"] == Value::Bool(true) {
+        &given["value"]
+    } else {
+        given
+    };
+    let text = value.as_str().unwrap_or_default();
+    (!text.is_empty() && !text.starts_with('=')).then(|| text.to_owned())
+}
+
+fn need(node: &Node, path: &str) -> Result<String, Option<String>> {
+    picked(node, path).ok_or_else(|| Some(format!("the workflow does not say its \"{path}\"")))
+}
+
+/// Whether the node watches for new things or for changed ones.
+fn on(node: &Node, created: &str) -> Value {
+    let event = node.word("event");
+    json!(if event.is_empty() || event == created {
+        "created"
+    } else {
+        "changed"
+    })
+}
+
 fn watched(node: &Node) -> Result<Watched, Option<String>> {
-    let picked = |path: &str| {
-        let given = node.param(path);
-        let value = if given["__rl"] == Value::Bool(true) {
-            &given["value"]
-        } else {
-            given
-        };
-        let text = value.as_str().unwrap_or_default();
-        (!text.is_empty() && !text.starts_with('=')).then(|| text.to_owned())
-    };
-    let need = |path: &str| {
-        picked(path).ok_or_else(|| Some(format!("the workflow does not say its \"{path}\"")))
-    };
-    let on = |created: &str| {
-        let event = node.word("event");
-        let word = if event.is_empty() || event == created {
-            "created"
-        } else {
-            "changed"
-        };
-        json!(word)
-    };
     Ok(match node.kind.as_str() {
         "gmailTrigger" => ("gmail/listen@1", "gmail", json!({}), GMAIL),
         "emailReadImap" => ("imap/listen@1", "imap", json!({}), PLAIN),
-        "rssFeedReadTrigger" => ("rss/listen@1", "", json!({ "url": need("feedUrl")? }), RSS),
+        "rssFeedReadTrigger" => (
+            "rss/listen@1",
+            "",
+            json!({ "url": need(node, "feedUrl")? }),
+            RSS,
+        ),
+        "microsoftOutlookTrigger" => {
+            let mut inputs = json!({});
+            if let Some(folder) = node.param("filters.foldersToInclude")[0].as_str() {
+                inputs["folder"] = json!(folder);
+            }
+            ("msgraph/listen-mail@1", "msgraph", inputs, OUTLOOK)
+        }
+        "airtableTrigger" => {
+            let inputs = json!({
+                "baseId": need(node, "baseId")?, "table": need(node, "tableId")?,
+                "modifiedField": need(node, "triggerField")?
+            });
+            ("airtable/listen@1", "airtable", inputs, PLAIN)
+        }
+        "notionTrigger" => {
+            let inputs = json!({ "databaseId": need(node, "databaseId")?, "on": on(node, "pageAddedToDatabase") });
+            ("notion/listen@1", "notion", inputs, PLAIN)
+        }
+        _ => return watched_google(node),
+    })
+}
+
+fn watched_google(node: &Node) -> Result<Watched, Option<String>> {
+    Ok(match node.kind.as_str() {
         "googleDriveTrigger" => {
-            let mut inputs = json!({ "on": on("fileCreated") });
-            if let Some(folder) = picked("folderToWatch") {
+            let mut inputs = json!({ "on": on(node, "fileCreated") });
+            if let Some(folder) = picked(node, "folderToWatch") {
                 inputs["folderId"] = json!(folder);
             }
             ("google-drive/listen@1", "drive", inputs, PLAIN)
@@ -646,28 +680,28 @@ fn watched(node: &Node) -> Result<Watched, Option<String>> {
             let tab = node.param("sheetName")["cachedResultName"].as_str();
             let tab = match tab {
                 Some(tab) => tab.to_owned(),
-                None => need("sheetName")?,
+                None => need(node, "sheetName")?,
             };
-            let inputs = json!({ "spreadsheetId": need("documentId")?, "sheet": tab });
+            let inputs = json!({ "spreadsheetId": need(node, "documentId")?, "sheet": tab });
             ("google-sheets/listen@1", "sheets", inputs, SHEET)
         }
-        "airtableTrigger" => {
+        "googleCalendarTrigger"
+            if matches!(node.word("triggerOn"), "" | "eventCreated" | "eventUpdated") =>
+        {
+            let changed = node.word("triggerOn") == "eventUpdated";
             let inputs = json!({
-                "baseId": need("baseId")?, "table": need("tableId")?,
-                "modifiedField": need("triggerField")?
+                "calendarId": need(node, "calendarId")?,
+                "on": if changed { "changed" } else { "created" }
             });
-            ("airtable/listen@1", "airtable", inputs, PLAIN)
-        }
-        "notionTrigger" => {
-            let inputs =
-                json!({ "databaseId": need("databaseId")?, "on": on("pageAddedToDatabase") });
-            ("notion/listen@1", "notion", inputs, PLAIN)
+            ("google-calendar/listen@1", "calendar", inputs, EVENT)
         }
         _ => return Err(None),
     })
 }
 
 const PLAIN: &str = "(input.body ?? {})";
+const EVENT: &str = "appointment(input.body)";
+const OUTLOOK: &str = "({ ...input.body, bodyPreview: input.body?.preview, receivedDateTime: input.body?.receivedAt })";
 const GMAIL: &str =
     "({ ...input.body, From: input.body?.from, To: input.body?.to, Subject: input.body?.subject })";
 const RSS: &str = "({ ...input.body, pubDate: input.body?.published, isoDate: input.body?.published, content: input.body?.summary, contentSnippet: input.body?.summary, guid: input.body?.id })";

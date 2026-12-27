@@ -30,6 +30,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **A question to a whole Slack channel or Telegram group (BLOK-540).** An approver's address may be the channel's id: anybody in it answers, and the trail
   keeps who pressed. It needs the recipes `approvals-slack` or `approvals-telegram` 1.1.0.
 
+- **`http/request@1` takes a connected account as its `auth` (BLOK-611).** The account's token goes as `Authorization: Bearer`, renewed by BLOK, and its
+  other fields stay out of the request.
+- **163 more operations of services of n8n come over (BLOK-605)**: Outlook, Teams, Excel, Google Analytics, Contacts, Slides and Tasks, Shopify, WooCommerce,
+  QuickBooks, MongoDB, Trello, Baserow, Spotify and others, Edit Image, and a post with a picture on LinkedIn.
+- **A workflow of n8n that starts with a call of a service comes over (BLOK-609)**: GitHub, Shopify, Calendly, ClickUp, Linear, Typeform, Stripe and HubSpot,
+  with the signature checked, and Jotform, Pipedrive, Postmark and Gumroad; Google Calendar and Outlook are listened to.
+- **What n8n saw in past runs, two lists side by side, and zips (BLOK-607)**: Remove Duplicates over its past runs, Compare Datasets, Rename Keys and Compression.
+- **A photo in the question to a model, Ollama, and answers read as a list come over (BLOK-606)**, and so does a file as the answer to a webhook (BLOK-608).
+
 ### Fixed
 
 - **Two MCP servers of one app may each have a tool with the same name (BLOK-597).** `blokctl check` refused it, though each server lists only its own.

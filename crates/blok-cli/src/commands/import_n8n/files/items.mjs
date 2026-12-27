@@ -1037,6 +1037,14 @@ export const ending = (options, list, heard) => {
   const all = outputs.map((name, at) => [name, stamp(options.name, at === 0 ? items : [], at)]);
   return { ...Object.fromEntries(all), ...(options.says ? { said: spoken(options, plain(heard ?? list.map((item) => item.json))) } : {}) };
 };
+/** The step between two calls of a service: makes the next one from the answer of the last. */
+export const onward = (options, make) => async (input) => {
+  const { kept = [], parents = [], items: sent = [] } = input.sent ?? {};
+  const made = (input.results ?? []).map((answer, at) => {
+    try { return make(answer, { ...kept[at], sent: sent[at] ?? {} }); } catch (thrown) { throw fail("call_failed", thrown?.message ?? String(thrown)); }
+  });
+  return { items: made.map((one) => plain(present(one.call))), kept: made.map((one, at) => plain({ ...kept[at], ...one.keep })), parents, failed: [] };
+};
 export const results = (options, read) => async (input) => {
   const { items: sent = [], kept = [], parents = [], failed = [] } = input.sent ?? {};
   const outputs = outputsOf(options);
