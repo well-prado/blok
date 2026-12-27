@@ -16,6 +16,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - The copies of the repositories in a Studio of many projects (`studio serve --tickets`) no longer fill the disk: the one used longest ago goes,
   and comes back when somebody works in its project. `BLOK_STUDIO_DISK_MB` says how much disk there is, 2048 when unset (BLOK-640).
 - A Studio that was killed no longer leaves its copies of repositories behind: the next one to start removes them (BLOK-640).
+- SQLite: when a caller gave up on a run in the instant its transaction was being committed, the next transaction given up on stayed open. Every
+  step with the effect `db` then failed until a restart, and what was written meanwhile was lost. PostgreSQL was never affected (BLOK-694).
 
 ## [3.0.0-beta.44] — 2026-12-27
 
