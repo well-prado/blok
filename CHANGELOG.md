@@ -13,6 +13,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Upgrade
 
+- `blokctl upgrade` brings `@blok/webhooks` 3.1.2 and `@blok/notifications` 4.0.2, which close BLOK-616 below. An app that sends to addresses its
+  users typed should take them.
+- An event published to a realtime channel needs a name of 1 to 128 bytes with no line breaks or control characters (400 `invalid_event`).
 - A Studio key without `seeValues` now gets 403 from `GET /__blok/api/logs/count` for `q`, `sum` or a `by` other than `level`, `app`, `replica`,
   `source` and `environment` (BLOK-567).
 - The label `instance` of the app's own series is now `host:port`: change a panel or an alert that names one (BLOK-456).
@@ -84,6 +87,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **A Python program that hosts the kernel (`blok_pyo3`) no longer aborts as it ends (BLOK-613).** A step past its `timeoutMs` still runs after its
   call answered, and one that came back while Python closed took the process down with exit code 134. The exit now waits for it, as Python does
   for its own threads; Ctrl-C ends the wait.
+
+### Security
+
+- **`webhooks/deliver@1` and `notifications/dispatch@1` send to the address they checked (BLOK-616).** The name was looked up twice, once to refuse the
+  server's own network and once to connect, so a name whose answer changed in between could lead inside. Host and certificate are still the name's.
+- **A realtime event's name with a line break no longer breaks the SSE streams of its channel (BLOK-614).** It is refused, and one that an older replica
+  passes on is shown on one line.
+- **`POST /__blok/api/v1/connections/<name>/test` takes only the inputs its connector asks for (BLOK-615).** Others could turn the connector's harmless
+  read into another call.
 
 ## [3.0.0-beta.43] — 2026-12-27
 
