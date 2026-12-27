@@ -53,6 +53,24 @@ pub(crate) fn ages(project_dir: &Path) -> Result<RetentionAges, BlokError> {
     })
 }
 
+/// Whether the ages blok.json gives can be read, whatever the environment says.
+pub(crate) fn written(project_dir: &Path) -> Result<(), BlokError> {
+    let retention = manifest(project_dir)["retention"].clone();
+    for key in ["age", "traces"] {
+        match &retention[key] {
+            serde_json::Value::Null => {}
+            serde_json::Value::String(raw) => {
+                parse(raw, &format!("blok.json retention.{key}"))?;
+            }
+            other => {
+                let source = format!("blok.json retention.{key}");
+                return Err(invalid(&source, &other.to_string()));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn manifest(project_dir: &Path) -> serde_json::Value {
     let manifest = std::fs::read_to_string(project_dir.join("blok.json")).unwrap_or_default();
     serde_json::from_str(&manifest).unwrap_or_default()

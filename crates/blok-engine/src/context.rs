@@ -209,6 +209,8 @@ pub struct CallOptions {
     /// Set by the engine when the workflow has a `timeout` (BLOK-421): the next step past it fails
     /// with `run_timeout`. Undo steps do not carry it.
     pub ends: Option<Box<crate::engine::RunEnds>>,
+    /// Set by `Engine::try_out`: the run is somebody trying the workflow out (BLOK-444).
+    pub trial: Option<Arc<crate::engine::Trial>>,
 }
 
 #[cfg(test)]

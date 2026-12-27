@@ -10,8 +10,8 @@ use blok_domain::BlokError;
 use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
 
-use super::draft::refused;
 use crate::commands::contained;
+use crate::draft::refused;
 use crate::project::cli_io;
 
 /// What finds the languages, their caches and the network's proxy. Everything else stays out.
@@ -67,15 +67,15 @@ fn kept(name: &str) -> bool {
 }
 
 /// What a command said and whether it succeeded.
-pub(super) struct Said {
-    pub(super) ok: bool,
-    pub(super) out: String,
-    pub(super) err: String,
+pub(crate) struct Said {
+    pub(crate) ok: bool,
+    pub(crate) out: String,
+    pub(crate) err: String,
 }
 
 impl Said {
     /// Both streams, as a person would have read them.
-    pub(super) fn all(&self) -> String {
+    pub(crate) fn all(&self) -> String {
         [self.out.trim_end(), self.err.trim_end()]
             .into_iter()
             .filter(|text| !text.is_empty())
@@ -84,7 +84,7 @@ impl Said {
     }
 }
 
-pub(super) async fn blokctl(
+pub(crate) async fn blokctl(
     exe: &Path,
     dir: &Path,
     args: &[&str],
@@ -95,7 +95,7 @@ pub(super) async fn blokctl(
 }
 
 /// Installs the packages a connector brought, without running their install scripts.
-pub(super) async fn install_packages(dir: &Path) -> Result<Said, BlokError> {
+pub(crate) async fn install_packages(dir: &Path) -> Result<Said, BlokError> {
     let args = ["install", "--ignore-scripts"];
     run(
         &PathBuf::from("bun"),

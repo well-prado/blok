@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use blok_domain::BlokError;
-use blok_engine::TraceRun;
+use blok_engine::{TraceRun, is_try};
 use sqlx::{AnyConnection, AssertSqlSafe, Connection, Row};
 
 use crate::store::{map_sql_err, to_i64};
@@ -90,7 +90,7 @@ async fn numbers<'a>(
     let mut seen = numbered(conn, &old).await?;
     let mut of: BTreeMap<&str, Vec<&Labelled>> = BTreeMap::new();
     for run in runs {
-        if !run.workflow_id.is_empty() && seen.insert(run.run_id.clone()) {
+        if !run.workflow_id.is_empty() && !is_try(&run.run_id) && seen.insert(run.run_id.clone()) {
             of.entry(&run.workflow_id).or_default().push(run);
         }
     }

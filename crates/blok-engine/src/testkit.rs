@@ -126,7 +126,11 @@ pub struct FaultKit {
     clock: Arc<FixedClock>,
     journal: Arc<dyn RunJournal>,
     auth: Option<Principal>,
+    told: Option<Arc<Told>>,
 }
+
+/// Hears each plan's outcome as it comes, and how many plans there are.
+pub type Told = dyn Fn(usize, &FaultOutcome) + Send + Sync;
 
 impl fmt::Debug for FaultKit {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -142,7 +146,15 @@ impl FaultKit {
             clock: Arc::new(FixedClock::new(now_ms)),
             journal,
             auth: None,
+            told: None,
         }
+    }
+
+    /// Tells `told` each plan's outcome as it comes, with how many plans there are.
+    #[must_use]
+    pub fn told_by(mut self, told: Arc<Told>) -> Self {
+        self.told = Some(told);
+        self
     }
 
     /// Runs every plan as this caller (`${auth.*}`), as an http route's signed-in user would.
@@ -392,7 +404,9 @@ pub async fn run_with_faults(
     let undo_probe = format!("{run_prefix}-undos");
     drive(kit, engine, workflow, input, &undo_probe).await?;
     report.undos = kit.state().undos_reached;
-    for (n, plan) in plans(report.steps, report.undos).into_iter().enumerate() {
+    let plans = plans(report.steps, report.undos);
+    let total = plans.len();
+    for (n, plan) in plans.into_iter().enumerate() {
         let run_id = format!("{run_prefix}-{n}");
         kit.arm(Some(plan));
         drive(kit, engine, workflow, input, &run_id).await?;
@@ -402,6 +416,9 @@ pub async fn run_with_faults(
             _ => Some((base_status, base_output.clone())),
         };
         let outcome = check(kit, engine, plan, &run_id, expected).await?;
+        if let Some(told) = &kit.told {
+            told(total, &outcome);
+        }
         report.outcomes.push(outcome);
     }
     Ok(report)

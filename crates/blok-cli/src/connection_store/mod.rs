@@ -18,11 +18,13 @@
 //! In front of any of them, [`accounts`] serves the connections blok.json declares under
 //! `"accounts"`: OAuth accounts whose token BLOK renews (BLOK-414).
 
+mod about;
 pub(crate) mod accounts;
 pub(crate) mod cloud;
 pub(crate) mod cmd;
 pub(crate) mod cmd_accounts;
 pub(crate) mod db;
+pub(crate) mod env_file;
 pub(crate) mod panel;
 pub(crate) mod seal;
 
@@ -35,6 +37,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use blok_domain::{BlokError, ErrorCategory};
 use blok_engine::{MemorySecretStore, SecretReader, SecretStore, SqlGateway};
+use serde_json::Value;
 
 use crate::project::{ConnectionStoreKind, ProjectConnectionsConfig};
 
@@ -312,8 +315,12 @@ pub(crate) struct Connections {
     /// The `db` store, when the project keeps its connections there.
     pub db: Option<Arc<db::DbStore>>,
     kind: ConnectionStoreKind,
-    /// The names and fields the env store holds.
-    env_fields: BTreeMap<String, Vec<String>>,
+    /// What the env store holds, when it was read once.
+    env: MemorySecretStore,
+    /// Under `dev`, the project's file, which may be edited while the app runs.
+    file: Option<Arc<env_file::EnvFile>>,
+    /// What the catalog says of the connectors the app added, by provider.
+    known: BTreeMap<String, Value>,
 }
 
 impl std::fmt::Debug for Connections {
@@ -333,6 +340,8 @@ pub(crate) struct Sources<'a> {
     pub sql: Option<Arc<dyn SqlGateway>>,
     /// Whether `sql` is this folder's own dev database, whose key may be the folder's key file.
     pub dev: bool,
+    /// Under `dev`: the project's file, edited from here and read again when it changes.
+    pub file: Option<Arc<env_file::EnvFile>>,
 }
 
 fn refuse(message: String) -> BlokError {
@@ -356,7 +365,6 @@ pub(crate) async fn build(sources: Sources<'_>) -> Result<Connections, BlokError
         return Err(refuse(problems.join("\n")));
     }
     let kind = config.store.unwrap_or_default();
-    let env_fields = env_store.field_names();
     let needs_db = kind == ConnectionStoreKind::Db || !config.accounts.is_empty();
     let db = if needs_db {
         let sql = sources.sql.clone().ok_or_else(|| {
@@ -368,13 +376,17 @@ pub(crate) async fn build(sources: Sources<'_>) -> Result<Connections, BlokError
         None
     };
     let age = cache_age(config);
+    let held = env_store.clone();
     let env_store = env_store.clone();
     let store: Arc<dyn SecretStore> = match (kind, &db) {
         (ConnectionStoreKind::Db, Some(db)) => {
             Arc::new(CachedStore::new(Arc::clone(db), age, env_store))
         }
         (ConnectionStoreKind::Cloud, _) => Arc::new(cloud_store(age, env_store).await?),
-        _ => Arc::new(env_store),
+        _ => match &sources.file {
+            Some(file) => Arc::clone(file) as Arc<dyn SecretStore>,
+            None => Arc::new(env_store),
+        },
     };
     let accounts = match &db {
         Some(db) if !config.accounts.is_empty() => Some(Arc::new(accounts::Accounts::new(
@@ -392,7 +404,9 @@ pub(crate) async fn build(sources: Sources<'_>) -> Result<Connections, BlokError
         accounts,
         db: db.filter(|_| kind == ConnectionStoreKind::Db),
         kind,
-        env_fields,
+        env: held,
+        known: about::known(sources.project_dir),
+        file: sources.file,
     })
 }
 

@@ -7,8 +7,10 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use blok_domain::StreamStart;
 use blok_engine::SqlGateway;
-use blok_engine::streams::{Append, Retention, append, fetch, register};
+use blok_engine::streams::{Append, Retention, StreamReset, append, fetch, join_group, register};
+use blok_engine::streams_move::{apply_move, list_spanning, plan_move};
 use blok_engine::streams_tier::{
     SegmentTier, TierPolicy, fetch_spanning, sweep_spanning, tier_out,
 };
@@ -118,6 +120,44 @@ async fn moves_by_count_and_reads_span(db: &dyn SqlGateway, s: &str) {
     );
 }
 
+/// Moving a group back into the segments counts what is there, once.
+async fn a_group_moves_over_both(db: &dyn SqlGateway, s: &str) {
+    let (_dir, tier) = segments("move");
+    fill(db, s, 50, 1_000).await;
+    join_group(db, (s, "g"), 1, StreamStart::Latest, 1)
+        .await
+        .unwrap();
+    let policy = TierPolicy {
+        keep_records: 10,
+        keep_age_ms: None,
+        batch: 7,
+    };
+    tier_out(db, &tier, (s, 0), &policy, 5_000).await.unwrap();
+    let plan = async |to| {
+        plan_move(db, Some(&tier), (s, "g"), to, None)
+            .await
+            .unwrap()[0]
+    };
+    let whole = plan(StreamReset::Earliest).await;
+    assert_eq!((whole.to, whole.again, whole.skips), (0, 50, 0));
+    let in_segments = plan(StreamReset::Time(1_030)).await;
+    assert_eq!((in_segments.to, in_segments.again), (30, 20));
+    let in_database = plan(StreamReset::Time(1_045)).await;
+    assert_eq!((in_database.to, in_database.again), (45, 5));
+
+    apply_move(db, (s, "g"), &[in_segments], 2).await.unwrap();
+    let lag = async |tier| {
+        let streams = list_spanning(db, tier).await.unwrap();
+        let mine = streams.iter().find(|x| x.name == s).unwrap();
+        (mine.groups[0].next_offset, mine.groups[0].lag)
+    };
+    assert_eq!(lag(Some(&tier as &dyn SegmentTier)).await, (30, 20));
+    let ahead = plan(StreamReset::Offset(42)).await;
+    assert_eq!((ahead.again, ahead.skips), (0, 12));
+    let past = plan_move(db, Some(&tier), (s, "g"), StreamReset::Offset(51), None).await;
+    assert_eq!(past.unwrap_err().code, "offset_past_the_end");
+}
+
 async fn moves_by_age(db: &dyn SqlGateway, s: &str) {
     let (_dir, tier) = segments("age");
     fill(db, s, 20, 1_000).await;
@@ -211,6 +251,7 @@ async fn retention_spans_both_tiers(db: &dyn SqlGateway, s: &str) {
 
 async fn scenario(db: Arc<dyn SqlGateway>, tag: &str) {
     moves_by_count_and_reads_span(db.as_ref(), &format!("count-{tag}")).await;
+    a_group_moves_over_both(db.as_ref(), &format!("move-{tag}")).await;
     moves_by_age(db.as_ref(), &format!("age-{tag}")).await;
     a_crash_between_append_and_delete_leaves_no_duplicate(db.as_ref(), &format!("crash-{tag}"))
         .await;

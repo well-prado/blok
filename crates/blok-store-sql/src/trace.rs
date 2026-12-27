@@ -14,7 +14,7 @@ use async_trait::async_trait;
 use blok_domain::{BlokError, Span};
 use blok_engine::{
     DeletedRuns, ExternalSpan, PathStep, RunFacts, RunPage, RunRow, RunSearch, RunState,
-    TraceQuery, TraceRun, TraceSpan, TraceStore,
+    TraceQuery, TraceRun, TraceSpan, TraceStore, is_try,
 };
 use sqlx::AssertSqlSafe;
 use sqlx::{AnyConnection, Connection, Row};
@@ -197,7 +197,7 @@ impl SqlStore {
 
     /// Counts a run, and sees that the counts reach the database a few seconds later.
     fn count_run(&self, run: &TraceRun, left_out: bool) {
-        if self.traces.counts.add(run, left_out) {
+        if !is_try(&run.run_id) && self.traces.counts.add(run, left_out) {
             let store = self.clone();
             tokio::spawn(async move {
                 tokio::time::sleep(COUNTS_EVERY).await;

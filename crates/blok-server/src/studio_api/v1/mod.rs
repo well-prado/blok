@@ -4,14 +4,29 @@
 
 mod ai;
 mod check;
+mod connection_state;
+mod connection_test;
 pub mod connections;
+mod files;
 mod graph;
+mod history;
 mod links;
 mod live;
 mod nodes;
+mod notices;
+mod pauses;
+mod plans;
+mod queues;
 mod run;
 mod runs;
+mod schedules;
+mod search;
 mod steps;
+pub mod streams;
+mod test_case;
+mod tests;
+mod tries;
+mod words;
 
 use axum::extract::State;
 use axum::routing::{get, post};
@@ -33,14 +48,37 @@ pub fn router() -> Router<StudioState> {
         .route("/__blok/api/v1/runs/deletions", get(runs::deletions))
         .route("/__blok/api/v1/runs/:id", get(run::get_run))
         .merge(connections::router())
+        .merge(files::router())
+        .merge(history::router())
+        .merge(notices::router())
+        .merge(pauses::router())
+        .merge(plans::router())
+        .merge(queues::router())
+        .merge(streams::router())
+        .merge(tests::router())
+        .route("/__blok/api/v1/search", get(search::find))
+        .route("/__blok/api/v1/schedules", get(schedules::list))
         .route("/__blok/api/v1/workflows", get(graph::list))
         .route("/__blok/api/v1/workflows/*id", get(graph::get_workflow))
         .route("/__blok/api/v1/nodes", get(nodes::list))
         .route("/__blok/api/v1/nodes/*id", get(nodes::get_node))
         .route("/__blok/api/v1/check", post(check::draft))
+        .route("/__blok/api/v1/try", post(tries::try_out))
         .route("/__blok/api/v1/live", get(live::follow))
         .route("/__blok/api/v1/map", get(graph::map))
         .route("/__blok/api/v1/ai/usage", get(ai::usage))
+}
+
+/// What a caller may do here.
+fn can(state: &StudioState) -> Value {
+    json!({
+        "see": true,
+        "operate": state.journal.is_some(),
+        "seeValues": true,
+        "edit": state.files.is_some(),
+        "test": state.tests.is_some(),
+        "try": state.files.is_some() && state.trace_store.is_some(),
+    })
 }
 
 /// Which BLOK answers and what a caller may do here, so Studio turns the rest off with a reason
@@ -48,14 +86,10 @@ pub fn router() -> Router<StudioState> {
 async fn about(State(state): State<StudioState>) -> Json<Value> {
     Json(json!({
         "api": 1,
+        "app": state.app,
         "blok": env!("CARGO_PKG_VERSION"),
         "signIn": state.require_auth,
-        "can": {
-            "see": true,
-            "operate": state.journal.is_some(),
-            "seeValues": true,
-            "edit": false,
-        },
+        "can": can(&state),
         "keeps": {
             "history": state.trace_store.is_some(),
             "stepOutputs": if state.journal.is_some() { "durable" } else { "none" },

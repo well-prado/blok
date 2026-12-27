@@ -234,6 +234,16 @@ pub async fn assert_run_search_conformance<S: RunJournal + TraceStore>(store: &S
             store.save_whole_run(run.trace(), Vec::new()).await.unwrap();
         }
     }
+    // Somebody trying a workflow out: on no page, in no count, and with no number.
+    let tried = Known {
+        id: "try_find".to_owned(),
+        durable: false,
+        ..known(0)
+    };
+    store
+        .save_whole_run(tried.trace(), Vec::new())
+        .await
+        .unwrap();
     store.flush().await.unwrap();
     all.sort_by(|a, b| {
         let order = |run: &Known| (std::cmp::Reverse(run.at), !run.durable, run.id.clone());

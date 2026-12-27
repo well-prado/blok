@@ -191,15 +191,24 @@ pub(crate) fn verify_sha256(bytes: &[u8], sha_file: &str) -> Result<(), BlokErro
     Ok(())
 }
 
+/// The binary of `release`, whose SHA-256 is the one it was published with.
+pub(crate) async fn fetched(
+    client: &reqwest::Client,
+    release: &Release,
+) -> Result<Vec<u8>, BlokError> {
+    let binary = download(client, &release.binary_url).await?;
+    let sha = download(client, &release.sha_url).await?;
+    verify_sha256(&binary, &String::from_utf8_lossy(&sha))?;
+    Ok(binary)
+}
+
 /// Downloads `release`, checks it and puts it in place of the running `blokctl`. Returns the
 /// path of the installed binary.
 pub(crate) async fn install(
     client: &reqwest::Client,
     release: &Release,
 ) -> Result<PathBuf, BlokError> {
-    let binary = download(client, &release.binary_url).await?;
-    let sha = download(client, &release.sha_url).await?;
-    verify_sha256(&binary, &String::from_utf8_lossy(&sha))?;
+    let binary = fetched(client, release).await?;
     let exe = std::env::current_exe()
         .and_then(|p| p.canonicalize())
         .map_err(|e| BlokError::unexpected(format!("current blokctl path: {e}"), "cli.upgrade"))?;
@@ -237,13 +246,13 @@ pub(crate) fn replace_binary(exe: &Path, bytes: &[u8]) -> Result<(), BlokError> 
 }
 
 #[cfg(unix)]
-fn make_executable(path: &Path) -> std::io::Result<()> {
+pub(crate) fn make_executable(path: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
 }
 
 #[cfg(not(unix))]
-fn make_executable(_path: &Path) -> std::io::Result<()> {
+pub(crate) fn make_executable(_path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 

@@ -19,11 +19,13 @@ mod capabilities;
 pub mod commands;
 pub mod connection_store;
 mod contract_refs;
+mod draft;
 mod inside;
 pub mod isolation;
 mod isolation_imports;
 mod journal_key;
 mod json_lines;
+mod json_merge;
 mod mcp;
 mod node_types;
 pub mod project;
@@ -51,6 +53,7 @@ use crate::commands::cloud_database::DatabaseKind;
 use crate::commands::deploy::cmd_deploy_init;
 use crate::commands::deps::{cmd_deps_add, cmd_deps_lock, cmd_deps_ls};
 use crate::commands::dev::{DevOptions, ServeOptions, cmd_dev, cmd_serve};
+use crate::commands::live_report::Live;
 use crate::commands::migrate::{cmd_migrate_new, cmd_migrate_status, cmd_migrate_up};
 use crate::commands::monitor::{MonitorOptions, cmd_monitor};
 use crate::commands::node_catalog::{
@@ -240,6 +243,10 @@ pub enum Command {
         /// Print the report as JSON (`passed`, `failed`, `untested`, `files`).
         #[arg(long)]
         json: bool,
+        /// Print each result as a line of JSON as it comes, and the report in the last one
+        /// (`{"event": "end"}`): what Studio follows.
+        #[arg(long, conflicts_with = "json", conflicts_with = "builtin")]
+        live: bool,
         /// Run the cases the built-in standard library nodes carry (`crypto/hash@1`, ...) instead
         /// of the project's; needs no project.
         #[arg(long)]
@@ -267,7 +274,8 @@ pub enum Command {
         /// stopped, a step failing for good; fails when a run did not end once or ran a step twice.
         #[arg(long, value_name = "WORKFLOW_ID")]
         faults: Option<String>,
-        /// The workflow's input for `--faults` (JSON, its `request`: `{"body": {..}}`).
+        /// The workflow's input for `--faults` (JSON, its `request`: `{"body": {..}}`; `-` reads it
+        /// from stdin).
         #[arg(long, requires = "faults")]
         input: Option<String>,
         /// Run `--faults` as this signed-in subject (`${auth.subject}`), as `dev:<subject>` would.
@@ -284,6 +292,13 @@ pub enum Command {
         /// a weaker claim proves less).
         #[arg(long)]
         update: bool,
+        /// Print the report as JSON (`passed`, `failed`, `proofs`).
+        #[arg(long)]
+        json: bool,
+        /// Print each result as a line of JSON as it comes, and the report in the last one
+        /// (`{"event": "end"}`): what Studio follows.
+        #[arg(long, conflicts_with = "json")]
+        live: bool,
         /// A Postgres server (`postgres://user@host/db`) to run the benches on: each test file and
         /// property check gets a fresh database there, migrated, and dropped afterwards (the login
         /// needs CREATEDB). Defaults to `BLOK_TEST_DATABASE_URL`, else a fresh SQLite file each.
@@ -2118,13 +2133,8 @@ async fn dispatch_rerun(dir: &Path, command: Command) -> Result<String, BlokErro
     commands::rerun::cmd_rerun(dir, again, db.as_deref(), json).await
 }
 
-async fn dispatch_run(
-    dir: &Path,
-    command: Command,
-    probe: &dyn HostBinaryProbe,
-) -> Result<String, BlokError> {
+async fn dispatch_test(dir: &Path, command: Command) -> Result<String, BlokError> {
     match command {
-        command @ Command::Rerun { .. } => dispatch_rerun(dir, command).await,
         Command::Test {
             filters,
             json,
@@ -2137,17 +2147,20 @@ async fn dispatch_run(
             input,
             auth,
             db,
+            live,
             ..
         } => {
-            commands::fault_test::cmd_test_faults(
-                dir,
-                &workflow,
-                input.as_deref(),
-                auth.as_deref(),
-                json,
-                test_database(db).as_deref(),
-            )
-            .await
+            let live = Live::new(live);
+            let database = test_database(db);
+            let run = commands::fault_test::FaultRun {
+                workflow: &workflow,
+                input: input.as_deref(),
+                auth: auth.as_deref(),
+                as_json: json || live.is_on(),
+                database: database.as_deref(),
+                live,
+            };
+            live.end(commands::fault_test::cmd_test_faults(dir, run).await)
         }
         Command::Test {
             filters,
@@ -2158,18 +2171,34 @@ async fn dispatch_run(
             cases,
             db,
             junit,
+            live,
             ..
         } => {
-            commands::node_test::cmd_test_with(
+            let live = Live::new(live);
+            let database = test_database(db);
+            let extras = commands::node_test::TestExtras::workflows(junit).live(live);
+            let report = commands::node_test::cmd_test_with(
                 dir,
                 &filters,
-                json,
+                json || live.is_on(),
                 properties.then_some(PropertyRun { seed, cases }),
-                test_database(db).as_deref(),
-                &commands::node_test::TestExtras::workflows(junit),
-            )
-            .await
+                database.as_deref(),
+                &extras,
+            );
+            live.end(report.await)
         }
+        _ => Err(BlokError::unexpected("not a test command", "cli")),
+    }
+}
+
+async fn dispatch_run(
+    dir: &Path,
+    command: Command,
+    probe: &dyn HostBinaryProbe,
+) -> Result<String, BlokError> {
+    match command {
+        command @ Command::Rerun { .. } => dispatch_rerun(dir, command).await,
+        command @ Command::Test { .. } => dispatch_test(dir, command).await,
         Command::Run {
             id,
             input,
@@ -2180,8 +2209,20 @@ async fn dispatch_run(
         Command::Prove {
             filters,
             update,
+            json,
+            live,
             db,
-        } => commands::prove::cmd_prove(dir, &filters, update, test_database(db).as_deref()).await,
+        } => {
+            let live = Live::new(live);
+            let database = test_database(db);
+            let how = commands::prove::ProveHow {
+                update,
+                as_json: json || live.is_on(),
+                database: database.as_deref(),
+                live,
+            };
+            live.end(commands::prove::cmd_prove(dir, &filters, how).await)
+        }
         _ => Err(BlokError::unexpected("not a run command", "cli")),
     }
 }
