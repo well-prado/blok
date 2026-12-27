@@ -26,6 +26,8 @@ import { RecordPage } from "./settings/RecordPage";
 import { SettingsPage, type SettingsSearch } from "./settings/SettingsPage";
 import { Broken, Nowhere } from "./shell/Page";
 import { Shell } from "./shell/Shell";
+import { TablePage } from "./tables/TablePage";
+import { TablesPage } from "./tables/TablesPage";
 import { WorkflowPage, type WorkflowSearch } from "./workflow/WorkflowPage";
 
 const root = createRootRoute({ component: Shell, notFoundComponent: Nowhere, errorComponent: Broken });
@@ -123,6 +125,22 @@ const block = createRoute({
 	},
 });
 
+const tables = createRoute({
+	getParentRoute: () => root,
+	path: "/tables",
+	validateSearch: (raw: Record<string, unknown>): { q?: string } => ({ q: text(raw.q) }),
+	component: () => <TablesPage words={tables.useSearch().q ?? ""} />,
+});
+const table = createRoute({
+	getParentRoute: () => root,
+	path: "/tables/$name",
+	validateSearch: (raw: Record<string, unknown>): { columns?: true } => ({ columns: raw.columns === true || undefined }),
+	component: () => {
+		const { name } = table.useParams();
+		return <TablePage key={name} name={name} columns={!!table.useSearch().columns} />;
+	},
+});
+
 const panels = createRoute({ getParentRoute: () => root, path: "/panels", validateSearch: readBoardSearch, component: () => <BoardsPage search={panels.useSearch()} /> });
 const logs = createRoute({ getParentRoute: () => root, path: "/panels/logs", validateSearch: readLogSearch, component: () => <LogsPage search={logs.useSearch()} /> });
 const alerts = createRoute({ getParentRoute: () => root, path: "/panels/alerts", component: AlertsPage });
@@ -144,7 +162,7 @@ const editBlock = createRoute({
 });
 
 export const router = createRouter({
-	routeTree: root.addChildren([home, map, runs, compare, run, trace, connections, queues, queue, streams, schedules, settings, addresses, languages, keys, record, workflow, blocks, block, templates, newBlock, editBlock, panels, logs, alerts]),
+	routeTree: root.addChildren([home, map, runs, compare, run, trace, connections, queues, queue, streams, schedules, settings, addresses, languages, keys, record, workflow, blocks, block, templates, newBlock, editBlock, tables, table, panels, logs, alerts]),
 	basepath: HOME,
 	defaultErrorComponent: Broken,
 	defaultNotFoundComponent: Nowhere,

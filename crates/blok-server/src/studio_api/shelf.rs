@@ -2,7 +2,7 @@
 //! is written and what checked it, which connections are set, and the nodes the project could add.
 //! `blokctl` knows these from the project's folder; an app without it answers with less.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use blok_domain::{BlokError, NodeContract, Workflow};
@@ -25,6 +25,23 @@ pub trait Shelf: Send + Sync {
     /// The blocks, connectors and recipes there are, and which the project has.
     fn packs(&self) -> Value {
         Value::Null
+    }
+
+    /// Every table the project's migrations make, and the block whose migration it is.
+    fn tables_made(&self) -> BTreeMap<String, Option<String>> {
+        BTreeMap::new()
+    }
+
+    /// The SQL of a named query (`queries/<name>.sql`).
+    fn query(&self, name: &str) -> Option<String> {
+        let _ = name;
+        None
+    }
+
+    /// The code of a node's handler, where the project has it.
+    fn code_of(&self, node: &str) -> Option<String> {
+        let _ = node;
+        None
     }
 
     /// A BLOK release newer than this one, where the project can be upgraded; `None` too while

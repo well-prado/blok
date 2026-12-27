@@ -27,6 +27,7 @@ To act (stop, run again), open `/__blok/studio/#key=<key>` with the key of `samp
 | `src/workflow`, `src/runs`, `src/map`, `src/blocks`, `src/boards` | One folder for each area. `src/routes.tsx` lists the addresses. |
 | `src/connections` | What the app signs in to other services with: `api` (routes), `words` (states, labels and icons of a service), the page and its dialogs. A field's value never comes back, so a form only says which ones stay. |
 | `src/queues` | Queues and their dead letters, streams and the day of the clocks (`day`). One place of the sidebar, three addresses. |
+| `src/tables` | The app's tables: the list, the rows (`Grid`, `Cards` on a phone, `OpenRow`), the filter and the columns. What is asked of a table lives in the browser's history (`look`) and never in the address, since it may be a customer's e-mail; rows are read once, when asked, because each reading is recorded. |
 | `src/find`, `src/notices` | The search (Ctrl K) and the bell. An area adds what it can do to `DOINGS` in `find/rows.ts`, and the link of its notices to `notices/words.ts`. |
 | `src/settings` | Settings, addresses, languages, the upgrade, and on a server the keys and the record (`acts` puts words to each route of it: a new route that acts needs its line). |
 | `src/plans` | Anything that changes the project's files: a plan is shown (`PlanDialog`), applied, and can be undone. `useWrite` in `src/api/plans.ts` does it in one go for a file a screen edits itself. |

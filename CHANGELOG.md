@@ -11,6 +11,18 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **The app's tables in Studio (BLOK-452).** The new Tables area lists the tables of the app with how many rows each has and the workflows that write
+  and read it, then its rows: filters, order, a row open in place with its links to other tables, and on a phone. It only reads. The rows ask for a new
+  permission, `seeTables`, that no existing key has: `blokctl studio keys add --name Ana --can see,seeTables`. Columns that hold a password or a token
+  are hidden from everybody, a search stops after 2 seconds, and each reading is recorded with the columns it was filtered by. See
+  [Studio](docs/guides/studio.md) and [the Studio API](docs/guides/studio-api.md).
+
+### Fixed
+
+- In Studio, choosing from a list inside the filters of the runs no longer closes the filters.
+
 ## [3.0.0-beta.43] — 2026-12-27
 
 The new Studio, which opens with one command and writes, tries and tests workflows, AI agents as a step, `blokctl eval` for AI answers, and more of n8n brought over.

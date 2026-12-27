@@ -86,14 +86,27 @@ lasts 12 hours. A cancelled key stops at the next request, on every replica, wit
 | `seeValues` | The data too: what each step was given and returned, logs, dead letters. |
 | `operate` | Run again, stop, signal, pause, put a dead letter back. |
 | `edit` | Connections and dashboards. |
+| `seeTables` | The rows of the app's own tables, which hold its customers' data. |
 
-Without `--can` a key has all four, and only such a key makes and cancels others in Studio. None outlives the one that made it.
+Without `--can` a key has the first four, and only such a key makes and cancels others in Studio. `seeTables` is given by name, `--can
+see,seeTables`. A key made in Studio gets nothing the one that makes it lacks, and does not outlive it.
 
 Every action is recorded before it is done, with who did it and how it ended, and an action that cannot be recorded is not done.
 `GET /__blok/api/v1/audit` reads the record, which keeps 400 days. An action with no answer there is one whose server stopped halfway: look at what
 it was about. Ten wrong keys from one address in 15 minutes, and that address waits for the rest of them.
 
 A token with the scope `blok:studio` still opens Studio as before, for everything but the keys. See [Observability](observability.md).
+
+## The app's tables
+
+The Tables area shows the tables your migrations and blocks make: their columns, how many rows, and which workflows write and read each one. Every
+key sees that. The rows open with `seeTables`; on your computer `blokctl studio` always opens them.
+
+- **It only reads.** To change a row, write a workflow or a migration.
+- **Secrets never leave the server.** A column whose name says it holds one (`password`, `token`, `api_key`, what `"redact"` in `blok.json` adds) is
+  shown with a lock, and nobody can filter or order by it. Inside a JSON value the same names come as `[REDACTED]`.
+- **Every reading is recorded** with who did it, the table and the columns it was filtered by, never the values they looked for.
+- **It does not weigh on the app.** A page has 50 rows, and a search that takes more than 2 seconds stops.
 
 ## Studio in a process of its own
 

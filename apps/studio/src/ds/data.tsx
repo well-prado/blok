@@ -1,5 +1,5 @@
 import { Link, type LinkProps } from "@tanstack/react-router";
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import { Mark, Mono, type Tone, cx, tone } from "./basics";
 import { Silhouette, type Shape } from "./Silhouette";
 
@@ -45,6 +45,7 @@ export interface Column {
 	/** A track of the grid: `140px`, `minmax(0, 1fr)`. */
 	width: string;
 	align?: "left" | "right";
+	sort?: "ascending" | "descending";
 }
 
 export interface Row {
@@ -53,6 +54,8 @@ export interface Row {
 	selected?: boolean;
 	onPick?: () => void;
 	link?: Pick<LinkProps, "to" | "params" | "search">;
+	/** What an open row shows, under it. */
+	below?: ReactNode;
 }
 
 export function Table({ label, columns, rows, minWidth }: { label: string; columns: Column[]; rows: Row[]; minWidth?: number }) {
@@ -60,7 +63,7 @@ export function Table({ label, columns, rows, minWidth }: { label: string; colum
 	const line = (cells: ReactNode[], role: "cell" | "columnheader") =>
 		cells.map((cell, index) => (
 			// biome-ignore lint/suspicious/noArrayIndexKey: a cell is its column
-			<span key={index} role={role} className="cut" style={{ textAlign: columns[index]?.align ?? "left" }}>
+			<span key={index} role={role} aria-sort={role === "columnheader" ? columns[index]?.sort : undefined} className="cut" style={{ textAlign: columns[index]?.align ?? "left" }}>
 				{cell}
 			</span>
 		));
@@ -80,17 +83,19 @@ export function Table({ label, columns, rows, minWidth }: { label: string; colum
 							{line(row.cells, "cell")}
 						</Link>
 					) : (
-						<div
-							key={row.key}
-							{...shared}
-							className={cx(shared.className, row.onPick && "pick")}
-							tabIndex={row.onPick ? 0 : undefined}
-							aria-selected={row.onPick ? !!row.selected : undefined}
-							onClick={row.onPick}
-							onKeyDown={row.onPick && ((event) => event.key === "Enter" && row.onPick?.())}
-						>
-							{line(row.cells, "cell")}
-						</div>
+						<Fragment key={row.key}>
+							<div
+								{...shared}
+								className={cx(shared.className, row.onPick && "pick")}
+								tabIndex={row.onPick ? 0 : undefined}
+								aria-selected={row.onPick ? !!row.selected : undefined}
+								onClick={row.onPick}
+								onKeyDown={row.onPick && ((event) => event.key === "Enter" && event.target === event.currentTarget && row.onPick?.())}
+							>
+								{line(row.cells, "cell")}
+							</div>
+							{row.below}
+						</Fragment>
 					);
 				})}
 			</div>

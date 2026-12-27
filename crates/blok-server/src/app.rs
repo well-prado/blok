@@ -190,6 +190,7 @@ pub struct BlokServerBuilder {
     dashboards_dir: Option<PathBuf>,
     workflow_sources: Arc<crate::studio_api::WorkflowSources>,
     shelf: Option<Arc<dyn crate::studio_api::shelf::Shelf>>,
+    tables: Option<Arc<dyn blok_engine::table_look::TableLook>>,
     files: Option<Arc<dyn crate::studio_api::files::ProjectFiles>>,
     history: Option<Arc<dyn crate::studio_api::history::History>>,
     releases: Option<Arc<blok_engine::releases::Releases>>,
@@ -253,6 +254,7 @@ impl BlokServerBuilder {
             dashboards_dir: None,
             workflow_sources: Arc::default(),
             shelf: None,
+            tables: None,
             files: None,
             history: None,
             releases: None,
@@ -357,6 +359,13 @@ impl BlokServerBuilder {
     #[must_use]
     pub fn shelf(mut self, nodes: Arc<dyn crate::studio_api::shelf::Shelf>) -> Self {
         self.shelf = Some(nodes);
+        self
+    }
+
+    /// The app's own tables, for Studio's Tables screen.
+    #[must_use]
+    pub fn tables(mut self, tables: Arc<dyn blok_engine::table_look::TableLook>) -> Self {
+        self.tables = Some(tables);
         self
     }
 
@@ -981,6 +990,7 @@ impl BlokServerBuilder {
             realtime_hub: self.realtime_hub,
             workflow_sources: self.workflow_sources,
             shelf: self.shelf,
+            tables: self.tables,
             files: self.files,
             history: self.history,
             releases: self.releases,

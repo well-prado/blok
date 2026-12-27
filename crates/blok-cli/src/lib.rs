@@ -765,8 +765,9 @@ pub enum StudioKeyAction {
         /// Who uses it: what the record of actions says.
         #[arg(long)]
         name: String,
-        /// What it may do: `see`, `seeValues` (the data of the runs), `operate`, `edit`. Only a key
-        /// with all four manages keys in Studio.
+        /// What it may do: `see`, `seeValues` (the data of the runs), `operate`, `edit`, and
+        /// `seeTables` (the rows of the app's tables), which no key has unless you name it. Only a
+        /// key with the first four manages keys in Studio.
         #[arg(
             long,
             value_delimiter = ',',

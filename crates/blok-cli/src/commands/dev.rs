@@ -461,6 +461,7 @@ impl ServerParts {
                 .studio_access(Arc::clone(&self.stores.sql) as _)
                 .dashboards_dir(self.project_dir.join("dashboards"))
                 .shelf(Arc::clone(&self.shelf) as _)
+                .tables(Arc::clone(&self.stores.sql) as _)
                 .observability(self.observability());
         }
         if let Some(files) = &self.files {
