@@ -130,12 +130,17 @@ pub(super) fn translate(wf: &Workflow, node: &Node) -> Option<Start> {
     };
     let mut inputs = json!({ "body": "${request.body}" });
     let asks = app == "jotform" && node.param("resolveData") != &json!(false);
-    if asks {
+    let form = node.word("form");
+    let named = !form.is_empty() && !form.starts_with('=');
+    if asks && named {
         inputs["questions"] = json!("${questions.body.content}");
     }
     let mut made = start(None, "{}", inputs);
-    if asks {
-        questions(node, &mut made);
+    if asks && named {
+        questions(form, &mut made);
+    } else if asks {
+        made.missing
+            .push("the workflow does not say its \"form\"".to_owned());
     }
     let body = items(node, app);
     made.code.js.ours(&body, &super::service::helpers());
@@ -195,13 +200,7 @@ fn check(of: &Signed, path: &str) -> Vec<Value> {
 }
 
 /// Jotform's call names a question by its number: what each one asks comes from its API.
-fn questions(node: &Node, made: &mut Start) {
-    let form = node.word("form");
-    if form.is_empty() || form.starts_with('=') {
-        made.missing
-            .push("the workflow does not say its \"form\"".to_owned());
-        return;
-    }
+fn questions(form: &str, made: &mut Start) {
     made.before.push(json!({ "name": "questions", "node": "http/request@1",
         "connect": { "auth": "jotform-key" },
         "inputs": { "method": "GET", "url": format!("https://api.jotform.com/form/{form}/questions") } }));
@@ -312,4 +311,30 @@ fn notes(node: &Node, ask: &str, path: &str, signed: bool) -> Vec<String> {
     }
     all.push(LATER.to_owned());
     all
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use serde_json::json;
+
+    use super::super::export::read;
+    use super::translate;
+
+    #[test]
+    fn a_jotform_that_names_no_form_asks_for_no_questions() {
+        let of = |parameters: serde_json::Value| {
+            let export = json!({ "name": "t", "connections": {}, "nodes": [
+                { "name": "Sent", "type": "n8n-nodes-base.jotFormTrigger", "typeVersion": 1, "parameters": parameters }
+            ] });
+            let wf = read(&export, "t").unwrap();
+            translate(&wf, &wf.nodes[0]).unwrap()
+        };
+        let named = of(json!({ "form": "123" }));
+        assert_eq!((named.before.len(), named.missing.len()), (1, 0));
+        assert_eq!(named.inputs["questions"], "${questions.body.content}");
+        let empty = of(json!({}));
+        assert_eq!((empty.before.len(), empty.missing.len()), (0, 1));
+        assert!(empty.inputs.get("questions").is_none());
+    }
 }
