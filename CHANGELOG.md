@@ -62,6 +62,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **Studio no longer shows an optional connection as one to fill in (BLOK-704).** Connections, its number in the menu and the notices listed in red the
+  ones a workflow names and nobody gave, also when each node that takes them says `"optional": true`, as `jwt` and `totp-key` of `@blok/auth`.
 - **An image without Bun or Node.js no longer builds as if all was well (BLOK-680).** When `bun.sh` or `deb.nodesource.com` did not answer, the
   Dockerfile of `deploy init` went on, and the app failed only at start with `missing_host_runtime` (or ran on Debian's older Node.js). The build
   now tries the download again, then stops and names the site. The same goes for `blokctl dev --vm`.

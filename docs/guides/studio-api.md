@@ -500,7 +500,7 @@ A connection says:
 
 | Field | What it is |
 |---|---|
-| `state` | `ok`, `missing`, `refused`, or a state of an [account](connected-accounts.md#when-an-account-stops-working). |
+| `state` | `ok`, `missing` (a node needs it and nobody gave it; one that every node calls `optional` is not listed), `refused`, or a state of an [account](connected-accounts.md#when-an-account-stops-working). |
 | `asks` | The fields to fill in: `name`, `about`, `optional`, `secret` and whether one is `given`. |
 | `usedBy` | The workflows that name it. |
 | `refused` | `null`, or since when (`sinceAtMs`), the last time, the `code`, and in `stopped` each workflow and step it stopped, with the last run. |

@@ -89,7 +89,8 @@ fn project(root: &Path) {
             "input": { "type": "object", "additionalProperties": false },
             "output": { "type": "object", "additionalProperties": false, "required": ["cents"],
                 "properties": { "cents": { "type": "integer" } } },
-            "errors": ["unauthorized"], "effects": [], "connections": { "psp": { "provider": "psp" } } }),
+            "errors": ["unauthorized"], "effects": [], "connections": { "psp": { "provider": "psp" },
+                "vault": { "provider": "secret", "optional": true } } }),
     );
     write(root, "nodes/v1/psp/balance/balance.mjs", &json!(HANDLER));
     write(
@@ -97,7 +98,7 @@ fn project(root: &Path) {
         "workflows/v1/money/balance/balance.json",
         &json!({ "name": "money/balance", "version": "1.0.0", "description": "Says the balance.",
             "trigger": { "http": { "method": "GET", "path": "/balance", "errors": { "unauthorized": 502 } } },
-            "steps": [{ "name": "read", "node": "psp/balance@1", "inputs": {}, "connect": { "psp": "psp" } }],
+            "steps": [{ "name": "read", "node": "psp/balance@1", "inputs": {}, "connect": { "psp": "psp", "vault": "vault" } }],
             "result": "${read}" }),
     );
     // As `blokctl add connector psp` leaves it.
@@ -222,6 +223,12 @@ async fn a_connection_is_written_judged_tested_and_taken_away() {
     assert_eq!(ask("account")["optional"], true);
     let (status, body) = app.call("POST", "/psp/test", Value::Null).await;
     assert_eq!((status, &body["error"]), (409, &json!("no_test")), "{body}");
+    // What its node can go without is not missing.
+    let (status, body) = app.call("GET", "", Value::Null).await;
+    let names: Vec<&str> = (body["connections"].as_array().unwrap().iter())
+        .filter_map(|row| row["name"].as_str())
+        .collect();
+    assert_eq!((status, names), (200, vec!["psp"]), "{body}");
 
     // Only this dev's own Studio writes.
     let bad = json!({ "fields": { "apiKey": BAD, "base": service } });
