@@ -1,4 +1,5 @@
 import type { Definition } from "@/api/types";
+import { t } from "@/lib/lang";
 
 /** An entry of a workflow as its file writes it. */
 export type Written = Record<string, unknown>;
@@ -13,7 +14,7 @@ export interface Place {
 	index: number;
 }
 
-const isRecord = (value: unknown): value is Written => typeof value === "object" && value !== null && !Array.isArray(value);
+export const isRecord = (value: unknown): value is Written => typeof value === "object" && value !== null && !Array.isArray(value);
 const keysOf = (pointer: string) =>
 	pointer
 		.split("/")
@@ -136,7 +137,7 @@ export function namesOf(definition: Definition): Set<string> {
 /** `pix`, or `pix2` when there is one. */
 export function freeName(definition: Definition, wanted: string): string {
 	const names = namesOf(definition);
-	const base = wanted.replace(/[^\w-]+/g, "-").replace(/^-+|-+$/g, "") || "passo";
+	const base = wanted.replace(/[^\w-]+/g, "-").replace(/^-+|-+$/g, "") || t("passo");
 	for (let count = 1; ; count++) {
 		const name = count === 1 ? base : `${base}${count}`;
 		if (!names.has(name)) return name;
@@ -257,7 +258,7 @@ export const wrap = (definition: Definition, at: string): Changed =>
 		const [list, index] = cutLast(at);
 		const entries = get(copy, list) as List;
 		const entry = entries[Number(index)] as Written;
-		entries[Number(index)] = { transaction: typeof entry.name === "string" ? entry.name : "tudo", steps: [entry] };
+		entries[Number(index)] = { transaction: typeof entry.name === "string" ? entry.name : t("tudo"), steps: [entry] };
 		return entry;
 	});
 
@@ -317,12 +318,12 @@ export function differences(old: Definition, now: Definition): Difference[] {
 	/** Its own fields: a block inside it is told apart. */
 	const own = (entry: Written) => {
 		const { steps: _, parallel: __, conditions, ...rest } = entry;
-		return { ...rest, ...(Array.isArray(conditions) ? { regra: (conditions as List).map((branch) => branch.if ?? "senão") } : {}) };
+		return { ...rest, ...(Array.isArray(conditions) ? { regra: (conditions as List).map((branch) => branch.if ?? t("senão")) } : {}) };
 	};
 	const found: Difference[] = [];
 	const { steps: _, ...head } = now;
 	const { steps: __, ...oldHead } = old;
-	if (JSON.stringify(head) !== JSON.stringify(oldHead)) found.push({ at: "start:0", name: "início", how: "changed", ...firstChange(oldHead, head) });
+	if (JSON.stringify(head) !== JSON.stringify(oldHead)) found.push({ at: "start:0", name: t("início"), how: "changed", ...firstChange(oldHead, head) });
 	for (const [name, entry] of after) {
 		const was = before.get(name);
 		const at = pointerOf(now, entry);
@@ -334,7 +335,7 @@ export function differences(old: Definition, now: Definition): Difference[] {
 }
 
 function firstChange(old: unknown, now: unknown): { from?: string; to?: string } {
-	const say = (value: unknown) => (value === undefined ? "nada" : typeof value === "string" ? value : JSON.stringify(value));
+	const say = (value: unknown) => (value === undefined ? t("nada") : typeof value === "string" ? value : JSON.stringify(value));
 	if (isRecord(old) && isRecord(now)) {
 		const keys = [...new Set([...Object.keys(old), ...Object.keys(now)])].filter((key) => JSON.stringify(old[key]) !== JSON.stringify(now[key]));
 		const [key] = keys;

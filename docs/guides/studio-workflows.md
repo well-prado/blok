@@ -1,43 +1,57 @@
 # Working on a workflow in Studio
 
 See what a workflow does, change it, try it and save it, in the browser. What you save is the workflow's file in your project, the same one your
-editor opens. Start with [`blokctl studio`](studio.md). The screens are in Portuguese, so this page names each button as it is written there.
+editor opens. Start with [`blokctl studio`](studio.md). This page names each button
+as the screens in English do; they are [in Portuguese too](studio.md#the-language).
 
 | You want to | Go to |
 |---|---|
-| See what calls what | **Mapa**. Click a workflow to open it. |
-| See what happened | **Execuções**, in the bar for every workflow, or the tab of one. |
-| Change a workflow | Its tab **Editar**. |
-| Know that it holds | Its tab **Testes**. |
+| See what calls what | **Map**. Click a workflow to open it. |
+| See what happened | **Runs**, in the bar for every workflow, or the tab of one. |
+| Change a workflow | Its tab **Edit**. |
+| Know that it holds | Its tab **Tests**. |
 
 ## Read a run
 
 A run is drawn on its own workflow. Green ran, amber was undone, red failed, and blue shows where a value came from. Open a block to see what it was
-given (**Entrou**) and what it returned (**Saiu**), and play the run again from there with **Ver daqui**.
+given (**Input**) and what it returned (**Output**), and play the run again from there with **Watch from here**.
 
 Under `blokctl dev` every value is kept. A server keeps none unless you choose to: see [What the app keeps](studio-api.md#what-the-app-keeps).
 
 ## Change it
 
-**Bloco** adds one after the block that is open. Drag a block to another place in the flow, and open its menu to copy it, swap its Node, run another beside it or put it in a
-transaction. **Código** shows the JSON next to the canvas. The usual keys work: undo, redo, copy, paste, delete and save.
+**Block** adds one after the block that is open. Drag a block to another place in the flow, and open its menu to copy it, swap its Node, run another beside it or put it in a
+transaction. **Code** shows the JSON next to the canvas. The usual keys work: undo, redo, copy, paste, delete and save.
 
 Your work is kept as a draft while you go, so closing the tab loses nothing, and the app keeps running the saved version. Each change is checked as
 `blokctl check` does, and a block with a problem says so.
 
 Workflows written in Rust or TypeScript are shown and not edited.
 
+## Ask for it in words
+
+Put the key of your own AI account in **Settings**, under **AI for asking in words**: Claude, or any service with OpenAI's API, one on your computer
+included. Then **Ask** is next to **Code**, and **Ask in words** is on a new workflow. Without a key neither is there.
+
+Write what you want and press **Ask**. New blocks come dashed, a changed one says what changes, and a line says which ones leave. Write again
+to correct it, **Accept** to keep it in your draft, or **Discard**. Nothing is saved until you press **Save**, and undo takes it back.
+
+When the project lacks a Node for it, **Bring** shows what would come in, and the ask goes on after it.
+
+The AI gets your words and the names and contracts of the Nodes. The values written in the workflow, the runs and the secrets stay on your computer, so do not
+write a secret in the words. Your AI account pays for each ask.
+
 ## Try it before you save
 
-**Rodar** runs the draft with a request you write, a case of its tests or the last request it had, on the Nodes, the connections and the database of
-your `dev`. **Rodar até aqui**, in a block's menu, stops after that block.
+**Run** runs the draft with a request you write, a case of its tests or the last request it had, on the Nodes, the connections and the database of
+your `dev`. **Run up to here**, in a block's menu, stops after that block.
 
-When a block would charge a card, send a message or call another service, nothing runs and Studio lists what would happen. **Rodar assim mesmo** does it
+When a block would charge a card, send a message or call another service, nothing runs and Studio lists what would happen. **Run it anyway** does it
 for real.
 
 ## Save it, and take it to production
 
-**Salvar** lists what changes and writes the file. A workflow with an error is not saved: it stays a draft until you fix it.
+**Save** lists what changes and writes the file. A workflow with an error is not saved: it stays a draft until you fix it.
 
 Nothing you save reaches production by itself. It goes with your next commit, reviewed like any other change:
 
@@ -52,7 +66,7 @@ blokctl studio --port 3000 --no-open > studio.log 2>&1 &
 until grep -q 'Studio:  http' studio.log; do sleep 0.2; done
 ```
 
-These calls do what the screen does when you change the description of `hello` and press **Salvar**:
+These calls do what the screen does when you change the description of `hello` and press **Save**:
 
 ```bash guide-test
 KEY=$(jq -r .key .blok/studio.secret.json)
@@ -82,10 +96,10 @@ If your project deploys on every push to `main`, push a branch and open a pull r
 
 ## Test it
 
-**Testes** runs the workflow's cases as `blokctl test` does. **Novo teste** turns the last request, or one you write, into a case of `<name>.test.json`,
+**Tests** runs the workflow's cases as `blokctl test` does. **New test** turns the last request, or one you write, into a case of `<name>.test.json`,
 which goes to Git with the workflow. A secret of the request is never written there: Studio asks you for a made-up value.
 
-**Quando tudo dá errado** runs the workflow once for each fault: a crash before or after each block, a block called twice, a failure that has to be
+**When everything goes wrong** runs the workflow once for each fault: a crash before or after each block, a block called twice, a failure that has to be
 undone. A square in red is a block that did not keep its promise. It is `blokctl test --faults`.
 
 ```bash guide-test
@@ -113,12 +127,12 @@ git check-ignore .blok/studio.secret.json .blok/studio/drafts
 
 ## When something is in the way
 
-- **The tab says "Canvas" and not "Editar"**: you are on a server, which writes no files. Open the project on your computer.
-- **Nothing can be changed under "Editar"**: the workflow is written in Rust or TypeScript. Change it in your editor.
-- **"Ainda não dá para salvar"**: the list says what is wrong. **Ver no canvas** goes to the block.
-- **"O arquivo mudou fora daqui"**: your editor, or a `git pull`, changed the file while you had a draft. **Usar o do arquivo** drops your draft,
-  **Ficar com o meu** goes on with it.
-- **"Outra janela mudou isto"**: the same workflow is open in two windows. Choose which one goes on.
+- **The tab says "Canvas" and not "Edit"**: you are on a server, which writes no files. Open the project on your computer.
+- **Nothing can be changed under "Edit"**: the workflow is written in Rust or TypeScript. Change it in your editor.
+- **"It cannot be saved yet"**: the list says what is wrong. **See on the canvas** goes to the block.
+- **"The file changed elsewhere"**: your editor, or a `git pull`, changed the file while you had a draft. **Use the file** drops your draft,
+  **Keep mine** goes on with it.
+- **"Another window changed this"**: the same workflow is open in two windows. Choose which one goes on.
 - **A deleted workflow you want back**: copy it from `.blok/studio/trash/`, or from Git.
 - **A run shows no values**: the server keeps none. See [What the app keeps](studio-api.md#what-the-app-keeps).
 

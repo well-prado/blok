@@ -1,13 +1,16 @@
-# BLOK guides
+# All guides
 
 One guide per topic, for a developer building an app with BLOK 3 and `blokctl`.
 Each one says what the feature is for, the commands, the files they write, a
 complete example you can paste into a terminal, how to test it, and the
-mistakes to avoid. Start with [auth](auth.md) and [the project database](database.md);
+mistakes to avoid. Start with [writing a workflow](workflows.md) and [testing](testing.md);
 the others can be read in any order.
 
 | Guide | What it covers |
 |---|---|
+| [Writing a workflow](workflows.md) | Steps, templates, `if`, `each`, `parallel`, `transaction`, `catch`, `undo`, and a workflow as a step. |
+| [Ready parts](catalog.md) | Built-in nodes, blocks, connectors, recipes and blueprints: finding one, adding it, upgrading it. |
+| [Testing an app](testing.md) | `blokctl test` for nodes and routes, rules checked on generated inputs, crashes on purpose, CI. |
 | [Auth](auth.md) | `@blok/auth`: sign-up, login, tokens, protecting routes with `auth`, dev vs production tokens. |
 | [Users per tenant](auth-tenants.md) | `@blok/auth --with tenants`: the same e-mail in two shops, resellers or companies is two accounts. |
 | [The project database](database.md) | Migrations, `queries/` with `db/query@1` and `db/write@1`, `ctx.sql` in a node, `transaction` blocks. |
@@ -20,6 +23,7 @@ the others can be read in any order.
 | [Teams](teams.md) | `@blok/teams`: teams, members, per-team roles checked in SQL. |
 | [Billing and money](billing.md) | `@blok/billing`, idempotency keys, rate limits, integer cents, `ctx.stepKey` for payment providers. |
 | [One limit for a whole API](request-limits.md) | blok.json `rateLimits`: one allowance over many routes, by key, with `x-ratelimit-*` on each answer. |
+| [BLOK Cloud](blok-cloud.md) | `blokctl cloud deploy`: the hosted option, from the first deploy to domains, environments, rollbacks and backups. |
 | [Deploy](deploy.md) | `blokctl deploy init` for KEDA, Cloud Run, Fly.io, AWS Lambda, Azure, Docker Compose and `systemd`, with Studio beside the app; `blokctl serve` in production. |
 | [One server](vps.md) | A Linux machine with `systemd`, Postgres, HTTPS and a nightly backup you have restored. |
 | [Observability](observability.md) | `blokctl obs`: Prometheus metrics, JSON logs, OTLP traces, alerts, Grafana, `blokctl monitor`. |
@@ -50,6 +54,7 @@ the others can be read in any order.
 | [Long and binary bodies](streaming.md) | `lines` on an http trigger: an NDJSON body of any length, taken while it arrives; `${request.rawBase64}`. |
 | [Requests that talk both ways](two-way-requests.md) | `frames` on an http trigger: a client that keeps its request open and waits for the answer to each message. |
 | [Calling an outside service](outside-services.md) | `http/request@1`: a key in a header or in the address, downloading a file, sending files and forms. |
+| [Connections and secrets](connections.md) | `blokctl connection`: the keys your steps use, on your machine, in production and in tests, and how to change one without a restart. |
 | [Connected accounts](connected-accounts.md) | Gmail, Outlook, HubSpot and others by OAuth: sign in once, BLOK renews the token. |
 | [A connection for each customer](customer-connections.md) | `sealed`: customers connect their own Slack, Stripe or Google, and each call gets the right token. |
 | [Bringing workflows from n8n](import-n8n.md) | `blokctl import n8n`: an exported workflow becomes a BLOK one, with a report of what is missing. |

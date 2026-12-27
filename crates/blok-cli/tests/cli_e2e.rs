@@ -256,6 +256,20 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_and_openapi()
     )
     .await
     .unwrap();
+    // The new workflow is wired by the node's contract, and never written over.
+    let again = run_args(&dir, &["new", "workflow", "CalcEcho"], &probe)
+        .await
+        .unwrap_err();
+    assert_eq!(again.code, "workflow_already_exists");
+    let ignored = std::fs::read_to_string(dir.join(".gitignore")).unwrap();
+    for line in [".env", "node_modules/", ".blok/mail-outbox/"] {
+        assert!(ignored.lines().any(|l| l == line), "{line}: {ignored}");
+    }
+    let unknown = run_args(&dir, &["run", "echo"], &probe).await.unwrap_err();
+    assert!(
+        format!("{unknown:?}").contains("blokctl run calc/echo@1"),
+        "{unknown:?}"
+    );
     let py_run = run_args(
         &dir,
         &["run", "calc/echo@1", "--input", r#"{"v":42}"#],

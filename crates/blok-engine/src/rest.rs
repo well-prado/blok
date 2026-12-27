@@ -22,6 +22,12 @@ tokio::task_local! {
     static LOOKING: ();
 }
 
+const NEVER: u64 = u64::MAX;
+
+/// How long after a rest a connection may still turn out to have ended in it: a database that
+/// slept answers the old one only once it is awake.
+const LOSS_FOLLOWS: Duration = Duration::from_mins(1);
+
 /// Whether this process leaves its database alone, and when it last used it.
 #[derive(Debug)]
 pub struct Rest {
@@ -30,6 +36,8 @@ pub struct Rest {
     since: Instant,
     /// Milliseconds after `since`.
     last_use: AtomicU64,
+    /// When the last rest ended, in milliseconds after `since`; [`NEVER`] without one.
+    ended: AtomicU64,
     /// Holds a permit from the first use nobody waited for.
     heard: Notify,
     shared: AtomicBool,
@@ -42,6 +50,7 @@ impl Default for Rest {
             uses: AtomicU64::new(0),
             since: Instant::now(),
             last_use: AtomicU64::new(0),
+            ended: AtomicU64::new(NEVER),
             heard: Notify::new(),
             shared: AtomicBool::new(false),
         }
@@ -64,12 +73,14 @@ impl Rest {
 
     /// Ends a rest and starts the count of the next one over.
     pub fn wake(&self) {
-        let now = u64::try_from(self.since.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let now = self.now_ms();
         self.last_use.store(now, Ordering::Relaxed);
         // Counted before `resting` is read, as `begin` sets it before it reads the count: one of
         // the two sees the other.
         self.uses.fetch_add(1, Ordering::SeqCst);
         if *self.resting.borrow() {
+            // Before the rest is over for its readers: a loss they notice then is explained.
+            self.ended.store(now, Ordering::SeqCst);
             self.resting.send_replace(false);
         }
         self.heard.notify_one();
@@ -114,6 +125,25 @@ impl Rest {
 
     pub fn is_resting(&self) -> bool {
         *self.resting.borrow()
+    }
+
+    /// Whether a connection lost now is no news: the database ended it in a rest, this one or one
+    /// that ended moments ago (BLOK-604).
+    pub fn explains_a_loss(&self) -> bool {
+        self.ended_within(LOSS_FOLLOWS)
+    }
+
+    fn ended_within(&self, window: Duration) -> bool {
+        if self.is_resting() {
+            return true;
+        }
+        let ended = self.ended.load(Ordering::SeqCst);
+        let ago = Duration::from_millis(self.now_ms().saturating_sub(ended));
+        ended != NEVER && ago < window
+    }
+
+    fn now_ms(&self) -> u64 {
+        u64::try_from(self.since.elapsed().as_millis()).unwrap_or(NEVER)
     }
 
     /// Returns once the process does not rest.
@@ -165,6 +195,19 @@ mod tests {
         assert!(r.begin(r.uses()));
         r.used();
         assert!(!r.is_resting(), "a use ends it");
+    }
+
+    #[test]
+    fn a_rest_explains_a_loss_until_moments_after_it() {
+        let r = Rest::default();
+        r.used();
+        assert!(!r.explains_a_loss(), "it never rested");
+        assert!(r.begin(r.uses()));
+        assert!(r.explains_a_loss());
+        r.used();
+        assert!(!r.is_resting() && r.explains_a_loss());
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(!r.ended_within(Duration::from_millis(5)));
     }
 
     #[tokio::test]

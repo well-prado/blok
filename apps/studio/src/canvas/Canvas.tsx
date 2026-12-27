@@ -6,6 +6,7 @@ import type { Block, Graph } from "./graph";
 import { type Box, bounds, cut, drawn, layout, pointsOf } from "./layout";
 import { type Place, beside, samePlace } from "@/edit/change";
 import { Icon, cx } from "@/ds";
+import { t } from "@/lib/lang";
 import { type Play, lookAt, wireAt } from "./play";
 import { lineOf, previewOf } from "./preview";
 import { type Opened, heightOf, openSize, widthOf } from "./sizes";
@@ -36,7 +37,8 @@ export interface CanvasHandle {
 }
 
 export interface Sign {
-	color: "red" | "amber" | "data";
+	/** `ghost`: a block somebody still has to take. */
+	color: "red" | "amber" | "data" | "ghost";
 	text?: string;
 	/** The whole message. */
 	title?: string;
@@ -62,6 +64,8 @@ const CLOSE = 110;
 
 export interface CanvasProps {
 	tools?: Tools;
+	/** What the blocks say where nobody changes them. */
+	signs?: Map<string, Sign>;
 	graph: Graph;
 	/** A run on the blocks. Without `at` they show its results at rest. */
 	play: Play | null;
@@ -400,7 +404,7 @@ export function Canvas(p: CanvasProps) {
 					return (
 						from && (
 							<div key={`${wire.from}>${wire.to}:${wire.label}`} className="m cap lane" style={{ left: from.x + from.w / 2 + 12, top: lane - 24 }}>
-								{wire.label === "senão" || wire.label === "sim" ? wire.label : <span title={wire.label}>{wire.label.slice(0, 24)}</span>}
+								{wire.label === t("senão") || wire.label === t("sim") ? wire.label : <span title={wire.label}>{wire.label.slice(0, 24)}</span>}
 							</div>
 						)
 					);
@@ -411,7 +415,7 @@ export function Canvas(p: CanvasProps) {
 					const { look, part } = lookAt(play, block.id, at);
 					const record = play?.records.get(block.id);
 					const waits = block.kind === "wait" ? waitFace(record?.steps[0]?.untilMs, record?.startMs, now) : undefined;
-					const sign = p.tools?.signs.get(block.id);
+					const sign = (p.tools?.signs ?? p.signs)?.get(block.id);
 					return (
 						<div
 							key={block.id}
@@ -438,7 +442,7 @@ export function Canvas(p: CanvasProps) {
 								onHover={hover}
 							/>
 							{sign?.text && (
-								<div className="sign" title={sign.title}>
+								<div className={cx("sign", block.kind === "start" && "sign-low")} title={sign.title}>
 									<span className="cut">{sign.text}</span>
 								</div>
 							)}
@@ -451,8 +455,8 @@ export function Canvas(p: CanvasProps) {
 						type="button"
 						className={cx("spot", spot.end && "end", nearest && samePlace(nearest.place, spot.place) && "on")}
 						style={{ left: spot.x, top: spot.y }}
-						aria-label="Pôr um bloco aqui"
-						title="Pôr um bloco aqui"
+						aria-label={t("Pôr um bloco aqui")}
+						title={t("Pôr um bloco aqui")}
 						onPointerDown={(event) => event.stopPropagation()}
 						onClick={() => p.tools?.onPlace(spot.place)}
 					>
@@ -494,9 +498,9 @@ const short = (ms: number) => duration(ms).replace(/^(\d+ \S+) \d.*$/, "$1");
 function noteOf(look: string, record: { startMs: number; endMs: number; steps: { attempts: number; error?: string }[] } | undefined, block: Block): string | undefined {
 	if (!record || block.kind === "transaction") return undefined;
 	const tries = Math.max(1, ...record.steps.map((step) => step.attempts));
-	if (look === "undone") return "desfeito";
-	if (look === "undo") return "desfazendo";
-	if (look === "fail") return record.steps.some((step) => step.error) ? "falhou" : "não desfez";
-	if (look === "run") return tries > 1 ? `tentativa ${tries}` : undefined;
+	if (look === "undone") return t("desfeito");
+	if (look === "undo") return t("desfazendo");
+	if (look === "fail") return record.steps.some((step) => step.error) ? t("falhou") : t("não desfez");
+	if (look === "run") return tries > 1 ? t("tentativa {tries}", { tries }) : undefined;
 	return look === "done" || look === "idle" ? short(record.endMs - record.startMs) : undefined;
 }

@@ -1,14 +1,15 @@
+import { t } from "@/lib/lang";
 import { stepName } from "@/lib/names";
 import type { FaultResult } from "./api";
 
 /** The columns of the grid: what may go wrong at a step, in few words. */
 export const FAULTS = [
-	{ fault: "crashBefore", name: "cai antes" },
-	{ fault: "crashAfter", name: "cai depois" },
-	{ fault: "stepTwice", name: "chega 2 vezes" },
-	{ fault: "loseLease", name: "perde a vez" },
-	{ fault: "cancel", name: "é parado" },
-	{ fault: "fail", name: "falha" },
+	{ fault: "crashBefore", name: t("cai antes") },
+	{ fault: "crashAfter", name: t("cai depois") },
+	{ fault: "stepTwice", name: t("chega 2 vezes") },
+	{ fault: "loseLease", name: t("perde a vez") },
+	{ fault: "cancel", name: t("é parado") },
+	{ fault: "fail", name: t("falha") },
 ] as const;
 
 const PLANS: [RegExp, string][] = [
@@ -38,9 +39,9 @@ export function faultLines(results: FaultResult[]): FaultLine[] {
 		const step = result.step?.replace(/\[\d+\]$/, "");
 		// `undo:pix:devolver` undoes `pix`.
 		const undone = /(?:^|:)undo:([^:]+)/.exec(step ?? "")?.[1];
-		const name = undone ?? (step ? stepName(step) : `passo ${number}`);
+		const name = undone ?? (step ? stepName(step) : t("passo {number}", { number }));
 		const key = `${undo ? "undo" : "step"} ${undone ?? step ?? number}`;
-		const line = lines.get(key) ?? { key, name: undo ? `desfazer ${name}` : name, cells: new Map() };
+		const line = lines.get(key) ?? { key, name: undo ? t("desfazer {name}", { name }) : name, cells: new Map() };
 		// The same block for many items: one that broke says it for all.
 		const cell = undo ? "stepTwice" : fault;
 		if (!line.cells.get(cell)?.problems.length) line.cells.set(cell, result);

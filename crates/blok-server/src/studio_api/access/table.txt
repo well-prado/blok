@@ -7,6 +7,7 @@ DELETE /__blok/api/v1/keys/:id                                   all
 GET    /__blok/api/v1/audit                                      all
 GET    /__blok/api/v1/runs                                       see
 GET    /__blok/api/v1/runs/count                                 see
+GET    /__blok/api/v1/runs/schedules                             see
 GET    /__blok/api/v1/runs/compare                               see
 GET    /__blok/api/v1/runs/export                                see seeValues
 POST   /__blok/api/v1/runs/rerun                                 see operate
@@ -23,6 +24,10 @@ GET    /__blok/api/v1/nodes/*id                                  see
 GET    /__blok/api/v1/ai/usage                                   see
 GET    /__blok/api/v1/schedules                                  see
 POST   /__blok/api/v1/check                                      see
+GET    /__blok/api/v1/ai/key                                     see
+PUT    /__blok/api/v1/ai/key                                     see edit
+DELETE /__blok/api/v1/ai/key                                     see edit
+POST   /__blok/api/v1/ask                                        see edit
 POST   /__blok/api/v1/try                                        see seeValues edit
 GET    /__blok/api/v1/connections                                see
 GET    /__blok/api/v1/connections/:name                          see
@@ -55,6 +60,8 @@ GET    /__blok/api/v1/tables                                    see
 GET    /__blok/api/v1/tables/:table                             see
 POST   /__blok/api/v1/tables/:table/rows                        see seeTables
 POST   /__blok/api/v1/tables/:table/row                         see seeTables
+GET    /__blok/api/v1/queries                                   see
+POST   /__blok/api/v1/queries/check                             see
 GET    /__blok/api/v1/tests                                      see
 POST   /__blok/api/v1/tests                                      see seeValues edit
 POST   /__blok/api/v1/tests/cases                                see seeValues edit

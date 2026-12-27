@@ -294,13 +294,15 @@ pub(crate) struct ServerParts {
     /// Studio's catalog of blocks (BLOK-438).
     shelf: Arc<super::studio_shelf::ProjectShelf>,
     /// The workflow files Studio may edit (BLOK-442): under `dev` only.
-    files: Option<Arc<super::studio_files::Files>>,
+    pub(crate) files: Option<Arc<super::studio_files::Files>>,
     /// The tests Studio runs, where it may edit.
     tests: Option<Arc<super::studio_tests::Tests>>,
     app_name: String,
     settings: Arc<super::studio_settings::Settings>,
     /// What Studio brings into the project, where it may edit (BLOK-446).
     plans: Option<Arc<super::studio_plans::Plans>>,
+    /// Who writes a workflow asked for in words, where Studio may edit (BLOK-451).
+    assistant: Option<Arc<crate::assistant::OwnModel>>,
     /// The edge `serve` runs in front of the app (`blok.json` `"edge"`), for Studio's panel.
     edge: Option<Arc<super::edge::Edge>>,
     /// BLOK evaluates `alerts/rules.json` over the metrics the app keeps (CLOUD-16).
@@ -313,6 +315,7 @@ pub(crate) struct Alerting {
     metrics: Arc<MetricStore>,
     store: Arc<dyn blok_alerting::AlertStore>,
     journal: Arc<dyn RunJournal>,
+    fleet: Option<Arc<Fleet>>,
 }
 
 fn evaluates_alerts(project_dir: &Path, project: &BlokProjectConfig) -> bool {
@@ -376,10 +379,13 @@ impl ServerParts {
         };
         let settings = super::studio_settings::Settings::new(project_dir, database, edits);
         let plans = edits.then(|| Arc::new(super::studio_plans::Plans::new(project_dir)));
+        let assistant = edits.then(|| crate::assistant::OwnModel::new(project_dir));
+        let assistant = assistant.transpose()?.map(Arc::new);
         Ok(Self {
             app_name: project.name.clone(),
             settings: Arc::new(settings),
             plans,
+            assistant,
             shelf: Arc::new(shelf),
             files,
             tests,
@@ -440,6 +446,10 @@ impl ServerParts {
             metrics: self.obs.stores().metrics?,
             store: self.alert_store()?,
             journal: Arc::clone(&self.stores.journal),
+            fleet: self.surface.takes_asks().then(|| {
+                let me = Some(super::studio_asks::me());
+                Arc::new(self.fleet(me).for_alerts())
+            }),
         })
     }
 
@@ -513,6 +523,9 @@ impl ServerParts {
         }
         if let Some(plans) = &self.plans {
             builder = builder.plans(Arc::clone(plans) as _);
+        }
+        if let Some(assistant) = &self.assistant {
+            builder = builder.assistant(Arc::clone(assistant) as _);
         }
         builder = builder.settings(Arc::clone(&self.settings) as _);
         configure_web_options(builder, &self.project_dir)
@@ -649,7 +662,7 @@ pub async fn cmd_dev(
     // The OTLP-wrapped store, so a shutdown flush also sends what the exporter holds.
     let trace = Arc::clone(&parts.stores.trace);
     let readiness = parts.obs.readiness();
-    let files = parts.files.clone();
+    let (files, pages) = (parts.files.clone(), parts.files.clone());
     let dsn = parts.stores.listen_dsn.clone();
     let (alerting, stores) = (parts.alerting(), parts.obs.stores());
     let workers = SharedWorkers {
@@ -668,7 +681,7 @@ pub async fn cmd_dev(
     app.studio = files.map(|files| super::studio::Door { files, open });
     // Jobs another process puts on the same Postgres wake these workers too (BLOK-368).
     let _listen = wake_listen::start(dsn.as_deref(), opts.workers);
-    let client = super::client::start_dev(project_dir, opts.port);
+    let client = super::client::start_dev(project_dir, opts.port, pages.as_deref());
     let out = run_http_server(
         &opts.host,
         opts.port,
@@ -1560,6 +1573,7 @@ fn alert_loop(alerting: Alerting, app: &ServeApp) -> Result<AlertLoop, BlokError
         leases: Arc::clone(&app.leases),
         journal: alerting.journal,
         loaded: app.loaded.clone(),
+        fleet: alerting.fleet,
         owner: worker_id("blok-alerts"),
     })
 }

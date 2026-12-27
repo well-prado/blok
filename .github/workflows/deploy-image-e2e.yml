@@ -53,6 +53,9 @@ jobs:
     # must be no newer than theirs (Debian trixie 2.41, Ubuntu 24.04 2.39).
     runs-on: ubuntu-24.04
     timeout-minutes: 75
+    env:
+      # Maven Central answers bursts from shared runners with HTTP 429: ask Google's mirror of it.
+      BLOK_MAVEN_REPOSITORY: https://maven-central.storage-download.googleapis.com/maven2
     steps:
       - uses: actions/checkout@v4
       # The toolchain images (Swift, .NET SDK, JDK, Rust, Go, Dart) and their layers need
@@ -105,6 +108,12 @@ jobs:
         run: scripts/deploy-image-e2e/run.sh
       # The image of `--target aws-lambda`, on a read-only disk and driven by API Gateway events.
       - uses: oven-sh/setup-bun@v2
+      # The adapter's image, which Amazon's public registry refuses now and then (BLOK-665).
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/blok/images
+          key: blok-lambda-adapter-${{ hashFiles('crates/blok-cli/src/commands/deploy.rs') }}
+          restore-keys: blok-lambda-adapter-
       - name: Run the AWS Lambda image under AWS's emulator
         run: scripts/deploy-image-e2e/lambda.sh
       - uses: actions/cache/save@v6

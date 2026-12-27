@@ -22,13 +22,16 @@ echo "==> [2/8] Running strict Clippy (-D warnings)"
 cargo clippy $OFFLINE_FLAG --workspace --all-targets -- -D warnings
 
 echo "==> [3/8] Verifying Clean Architecture Ring 1 & Ring 2 purity and cargo-deny"
+# Read whole first: `cargo tree | grep -q` fails with pipefail when grep finds one and leaves early.
 for pkg in blok-domain blok-engine; do
-  if cargo tree $OFFLINE_FLAG -p "$pkg" -e normal | grep -Eiq "reqwest|axum|sqlx|wasmtime|tonic"; then
+  tree=$(cargo tree $OFFLINE_FLAG -p "$pkg" -e normal)
+  if grep -Eiq "reqwest|axum|sqlx|wasmtime|tonic" <<<"$tree"; then
     echo "ERROR: Infrastructure dependency leaked into $pkg!" >&2
     exit 1
   fi
 done
-if cargo tree $OFFLINE_FLAG -p blok-domain -e normal | grep -q "tokio"; then
+tree=$(cargo tree $OFFLINE_FLAG -p blok-domain -e normal)
+if grep -q "tokio" <<<"$tree"; then
   echo "ERROR: an async runtime leaked into blok-domain!" >&2
   exit 1
 fi

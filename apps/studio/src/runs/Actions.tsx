@@ -5,9 +5,10 @@ import { useCan, useRunAction } from "@/api/hooks";
 import type { Run, RunStep } from "@/api/types";
 import { isOpen } from "@/canvas/silhouette";
 import { Button, Dialog, Input } from "@/ds";
+import { t } from "@/lib/lang";
 import { useSay } from "@/shell/Toasts";
 
-export const runName = (run: { number?: number | null; id: string }) => (run.number ? `nº ${run.number}` : run.id.slice(-8));
+export const runName = (run: { number?: number | null; id: string }) => (run.number ? t("nº {number}", { number: run.number }) : run.id.slice(-8));
 
 type Asking = "cancel" | "abandon" | "signal" | "fill";
 
@@ -22,10 +23,10 @@ export function RunActions({ run, steps, before }: { run: Run; steps: RunStep[];
 	// One key while the run is on the page: pressing twice does not run it twice.
 	const [turn, setTurn] = useState(1);
 	const waits = steps.find((step) => step.state === "waiting" && step.event);
-	const failed = (error: unknown) => say({ text: error instanceof Error ? error.message : "Não deu certo", color: "red" });
+	const failed = (error: unknown) => say({ text: error instanceof Error ? error.message : t("Não deu certo"), color: "red" });
 
 	// The answer of a resumed run is the run's own, so its old error comes back when it stays as it was.
-	const again = (error: unknown) => (error instanceof ApiError && error.status > 0 ? say({ text: run.status === "stuck" ? "Ainda não desfez" : "Falhou de novo", color: "red" }) : failed(error));
+	const again = (error: unknown) => (error instanceof ApiError && error.status > 0 ? say({ text: run.status === "stuck" ? t("Ainda não desfez") : t("Falhou de novo"), color: "red" }) : failed(error));
 
 	const rerun = (fill?: Record<string, unknown>) =>
 		act.mutate(
@@ -45,7 +46,7 @@ export function RunActions({ run, steps, before }: { run: Run; steps: RunStep[];
 			},
 		);
 
-	const trace = <Button compact icon="bars" label="Ver o rastro" onClick={() => go({ to: "/runs/$id/trace", params: { id: run.id } })} />;
+	const trace = <Button compact icon="bars" label={t("Ver o rastro")} onClick={() => go({ to: "/runs/$id/trace", params: { id: run.id } })} />;
 	if (!can.operate) return trace;
 	const busy = act.isPending;
 	const open = isOpen(run.status);
@@ -53,32 +54,32 @@ export function RunActions({ run, steps, before }: { run: Run; steps: RunStep[];
 		<span className="bar" style={{ flexWrap: "nowrap" }}>
 			{waits?.event && (
 				<Button compact variant="secondary" icon="bolt" onClick={() => setAsking("signal")}>
-					Enviar evento
+					{t("Enviar evento")}
 				</Button>
 			)}
 			{(run.status === "retrying" || run.status === "stuck") && (
 				<Button compact variant="secondary" icon={run.status === "stuck" ? "undo" : "refresh"} disabled={busy} onClick={() => act.mutate({ do: "resume" }, { onError: again })}>
-					{run.status === "stuck" ? "Tentar desfazer" : "Tentar já"}
+					{run.status === "stuck" ? t("Tentar desfazer") : t("Tentar já")}
 				</Button>
 			)}
 			{open && run.durable && (
 				<Button compact variant="danger" icon="x" onClick={() => setAsking("cancel")}>
-					Parar
+					{t("Parar")}
 				</Button>
 			)}
 			{run.status === "stuck" && (
 				<Button compact variant="danger" icon="x" onClick={() => setAsking("abandon")}>
-					Abandonar
+					{t("Abandonar")}
 				</Button>
 			)}
 			{!open && run.durable && run.status !== "stuck" && (
 				<Button compact variant="secondary" icon="refresh" disabled={busy} onClick={() => rerun()}>
-					Rodar de novo
+					{t("Rodar de novo")}
 				</Button>
 			)}
 			{!open && before && (
 				<Button compact variant="secondary" icon="copy" onClick={() => go({ to: "/runs/compare", search: { a: run.id, b: before } })}>
-					Comparar
+					{t("Comparar")}
 				</Button>
 			)}
 			{trace}
@@ -93,7 +94,7 @@ export function RunActions({ run, steps, before }: { run: Run; steps: RunStep[];
 							{
 								onSuccess: () => {
 									setAsking(null);
-									say({ text: "Evento enviado" });
+									say({ text: t("Evento enviado") });
 								},
 								onError: failed,
 							},
@@ -103,15 +104,15 @@ export function RunActions({ run, steps, before }: { run: Run; steps: RunStep[];
 			)}
 			{(asking === "cancel" || asking === "abandon") && (
 				<Why
-					title={`${asking === "cancel" ? "Parar" : "Abandonar"} a ${runName(run)}?`}
-					text={asking === "cancel" ? "O que já foi feito é desfeito." : "O que não foi desfeito fica como está."}
-					action={asking === "cancel" ? "Parar" : "Abandonar"}
+					title={t("{what} a {name}?", { what: asking === "cancel" ? t("Parar") : t("Abandonar"), name: runName(run) })}
+					text={asking === "cancel" ? t("O que já foi feito é desfeito.") : t("O que não foi desfeito fica como está.")}
+					action={asking === "cancel" ? t("Parar") : t("Abandonar")}
 					busy={busy}
 					onClose={() => setAsking(null)}
 					onSend={(reason) => act.mutate({ do: asking, reason }, { onSuccess: () => setAsking(null), onError: failed })}
 				/>
 			)}
-			{asking === "fill" && <Fill title={`Rodar a ${runName(run)} de novo`} missing={missing} busy={busy} onClose={() => setAsking(null)} onSend={rerun} />}
+			{asking === "fill" && <Fill title={t("Rodar a {name} de novo", { name: runName(run) })} missing={missing} busy={busy} onClose={() => setAsking(null)} onSend={rerun} />}
 		</span>
 	);
 }
@@ -132,7 +133,7 @@ function Why(p: { title: string; text: string; action: string; busy: boolean; on
 			onSubmit={send}
 			actions={
 				<>
-					<Button onClick={p.onClose}>Cancelar</Button>
+					<Button onClick={p.onClose}>{t("Cancelar")}</Button>
 					<Button submit variant="danger" disabled={p.busy || !reason.trim()}>
 						{p.action}
 					</Button>
@@ -140,7 +141,7 @@ function Why(p: { title: string; text: string; action: string; busy: boolean; on
 			}
 		>
 			<p style={{ paddingBottom: 14 }}>{p.text}</p>
-			<Input label="Motivo" value={reason} onChange={setReason} mono={false} autoFocus />
+			<Input label={t("Motivo")} value={reason} onChange={setReason} mono={false} autoFocus />
 		</Dialog>
 	);
 }
@@ -156,19 +157,19 @@ function SendEvent(p: { event: string; busy: boolean; onClose: () => void; onSen
 	}, [text]);
 	return (
 		<Dialog
-			title={`Enviar ${p.event}`}
+			title={t("Enviar {event}", { event: p.event })}
 			onClose={p.onClose}
 			onSubmit={() => read && p.onSend(read.payload)}
 			actions={
 				<>
-					<Button onClick={p.onClose}>Cancelar</Button>
+					<Button onClick={p.onClose}>{t("Cancelar")}</Button>
 					<Button submit variant="primary" disabled={p.busy || !read}>
-						Enviar
+						{t("Enviar")}
 					</Button>
 				</>
 			}
 		>
-			<Input label="Dados em JSON" value={text} onChange={setText} multiline autoFocus error={read ? undefined : "Isto não é JSON"} />
+			<Input label={t("Dados em JSON")} value={text} onChange={setText} multiline autoFocus error={read ? undefined : t("Isto não é JSON")} />
 		</Dialog>
 	);
 }
@@ -183,14 +184,14 @@ function Fill(p: { title: string; missing: string[]; busy: boolean; onClose: () 
 			onSubmit={() => whole && p.onSend(values)}
 			actions={
 				<>
-					<Button onClick={p.onClose}>Cancelar</Button>
+					<Button onClick={p.onClose}>{t("Cancelar")}</Button>
 					<Button submit variant="primary" disabled={p.busy || !whole}>
-						Rodar
+						{t("Rodar")}
 					</Button>
 				</>
 			}
 		>
-			<p style={{ paddingBottom: 14 }}>O app não guarda segredos. Preencha de novo:</p>
+			<p style={{ paddingBottom: 14 }}>{t("O app não guarda segredos. Preencha de novo:")}</p>
 			<div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
 				{p.missing.map((name, index) => (
 					<Input key={name} label={name} type="password" value={values[name] ?? ""} onChange={(value) => setValues({ ...values, [name]: value })} autoFocus={index === 0} />

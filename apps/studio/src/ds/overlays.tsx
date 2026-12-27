@@ -1,3 +1,4 @@
+import { t } from "@/lib/lang";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Button, Mark, type Tone, cx } from "./basics";
@@ -123,7 +124,7 @@ export function Dialog(p: { title: string; width?: number; onClose: () => void; 
 			>
 				<div className="dlg-top">
 					<h2>{p.title}</h2>
-					<Button compact icon="x" label="Fechar" onClick={p.onClose} />
+					<Button compact icon="x" label={t("Fechar")} onClick={p.onClose} />
 				</div>
 				<div style={{ padding: "14px 20px 20px" }}>{p.children}</div>
 				{p.actions && <div className="dlg-end">{p.actions}</div>}

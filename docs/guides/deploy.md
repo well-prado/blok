@@ -16,7 +16,7 @@ the manifests of a platform that scales it down to zero when idle.
 | `systemd` | A machine of your own ([guide](vps.md)) | `deploy/systemd/blok-<app>.service` |
 
 Every target but `systemd` also writes `Dockerfile` and `.dockerignore`. BLOK Cloud, the
-hosted option, takes the same app with `blokctl cloud deploy`.
+hosted option, takes the same app with `blokctl cloud deploy` ([guide](blok-cloud.md)).
 
 ## What production needs
 
@@ -165,6 +165,7 @@ for target in keda cloudrun fly azure compose systemd; do
 done
 ls deploy/keda/studio/studio.yaml deploy/cloudrun/studio.yaml fly.studio.toml deploy/azure/studio.json
 grep 'profiles: \[studio\]' compose.yaml
+grep -x '.env' .gitignore
 blokctl edge --config deploy/systemd/edge.json --check
 ```
 

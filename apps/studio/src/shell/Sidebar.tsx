@@ -14,6 +14,7 @@ import { useFiles } from "@/edit/useFiles";
 import { useDoor } from "@/find/Doors";
 import { MOD } from "@/find/Shortcuts";
 import { title } from "@/lib/format";
+import { t } from "@/lib/lang";
 import { type Folder, split, tree } from "@/lib/names";
 import { useStored } from "@/lib/stored";
 import { Notices } from "@/notices/Notices";
@@ -48,7 +49,7 @@ function Glyph({ shape, live }: { shape: StartShape; live: boolean }) {
 	);
 }
 
-const NEWS: Record<News, string> = { failed: "Falhou", stuck: "Presa", running: "Rodando" };
+const NEWS: Record<News, string> = { failed: t("Falhou"), stuck: t("Presa"), running: t("Rodando") };
 
 function NewsMark({ news }: { news: News }) {
 	return (
@@ -86,10 +87,10 @@ export function Sidebar({ onClose }: { onClose?: () => void }) {
 	const signOut = useSignOut();
 	const name = about?.app ?? "Studio";
 	return (
-		<aside className={cx("sd gp", min && "min", onClose && "tc")} aria-label="Barra lateral">
+		<aside className={cx("sd gp", min && "min", onClose && "tc")} aria-label={t("Barra lateral")}>
 			<div className="sd-top">
 				{min ? (
-					<button type="button" className="sn" aria-label="Abrir a barra" onClick={() => setMin(false)}>
+					<button type="button" className="sn" aria-label={t("Abrir a barra")} onClick={() => setMin(false)}>
 						<Logo width={34} />
 					</button>
 				) : (
@@ -98,16 +99,16 @@ export function Sidebar({ onClose }: { onClose?: () => void }) {
 							<Logo width={34} />
 							<span className="cut">{name}</span>
 						</Link>
-						{onClose ? <SideButton icon="x" label="Fechar a barra" onClick={onClose} /> : <SideButton icon="side" label="Recolher a barra" onClick={() => setMin(true)} />}
+						{onClose ? <SideButton icon="x" label={t("Fechar a barra")} onClick={onClose} /> : <SideButton icon="side" label={t("Recolher a barra")} onClick={() => setMin(true)} />}
 					</>
 				)}
 			</div>
 			<div className="sd-find">
-				<button type="button" className="sn" aria-label="Buscar" title={min ? "Buscar" : undefined} onClick={() => door("find")}>
+				<button type="button" className="sn" aria-label={t("Buscar")} title={min ? t("Buscar") : undefined} onClick={() => door("find")}>
 					<Icon name="search" />
 					{!min && (
 						<>
-							<span className="nm">Buscar</span>
+							<span className="nm">{t("Buscar")}</span>
 							<Mono color="t3" size={12}>
 								{MOD} K
 							</Mono>
@@ -131,25 +132,25 @@ export function Sidebar({ onClose }: { onClose?: () => void }) {
 			{min ? <div style={{ flex: 1 }} /> : <Workflows path={path} />}
 			<PublishRow small={min} />
 			<div className="ft">
-				<Link to="/settings" className={cx("sb", path.startsWith("/settings") && "on")} aria-label="Ajustes" title="Ajustes">
+				<Link to="/settings" className={cx("sb", path.startsWith("/settings") && "on")} aria-label={t("Ajustes")} title={t("Ajustes")}>
 					<Icon name="gear" size={17} />
 				</Link>
 				<span className="ft-news">
 					<SideButton
 						icon="bell"
-						label={unread ? `Avisos, ${unread} sem ler` : "Avisos"}
+						label={unread ? t("Avisos, {unread} sem ler", { unread }) : t("Avisos|notices")}
 						onClick={(event) => setNotices(min ? { left: 72, bottom: 12 } : { left: event.currentTarget.getBoundingClientRect().left - 44, bottom: 64 })}
 					/>
 					{unread > 0 && <Mark color="red" size={7} />}
 				</span>
-				<SideButton icon="sun" label={theme === "dark" ? "Usar o tema claro" : "Usar o tema escuro"} onClick={turn} />
-				<SideButton icon="user" label="Sua conta" onClick={(event) => setAccount({ left: event.currentTarget.getBoundingClientRect().left, bottom: 64 })} />
+				<SideButton icon="sun" label={theme === "dark" ? t("Usar o tema claro") : t("Usar o tema escuro")} onClick={turn} />
+				<SideButton icon="user" label={t("Sua conta")} onClick={(event) => setAccount({ left: event.currentTarget.getBoundingClientRect().left, bottom: 64 })} />
 			</div>
 			{notices && <Notices at={notices} onClose={() => setNotices(null)} />}
 			{account && (
-				<Popover label="Sua conta" at={account} width={220} onClose={() => setAccount(null)}>
+				<Popover label={t("Sua conta")} at={account} width={220} onClose={() => setAccount(null)}>
 					<div style={{ padding: "8px 10px", fontSize: 13, lineHeight: "18px", color: "var(--t3)" }}>
-						{about?.can?.edit ? "Pode editar" : about?.can?.operate ? "Pode operar" : "Só vê"}
+						{about?.can?.edit ? t("Pode editar") : about?.can?.operate ? t("Pode operar") : t("Só vê")}
 						<br />
 						BLOK {about?.blok}
 					</div>
@@ -157,7 +158,7 @@ export function Sidebar({ onClose }: { onClose?: () => void }) {
 						<>
 							<Divider />
 							<MenuItem icon="out" onClick={signOut}>
-								Sair
+								{t("Sair|session")}
 							</MenuItem>
 						</>
 					)}
@@ -218,7 +219,7 @@ function Workflows({ path }: { path: string }) {
 		mutationFn: (workflow: WorkflowInfo) => v1<unknown>(`/pauses/${idPath(workflow.id)}`, { method: workflow.paused ? "DELETE" : "PUT" }),
 		onSuccess: (_, workflow) => {
 			for (const key of ["workflows", "workflow", "map"]) cache.invalidateQueries({ queryKey: [key] });
-			say({ text: workflow.paused ? "Voltou a rodar" : "Parado: nada novo começa" });
+			say({ text: workflow.paused ? t("Voltou a rodar") : t("Parado: nada novo começa") });
 		},
 		onError: (error) => say({ text: error.message, color: "red" }),
 	});
@@ -261,16 +262,16 @@ function Workflows({ path }: { path: string }) {
 						scale={1}
 						at={isError ? 1 : undefined}
 						state={isError ? "fail" : undefined}
-						title={isError ? "A lista não carregou" : "Nenhum workflow"}
+						title={isError ? t("A lista não carregou") : t("Nenhum workflow")}
 						action={
 							isError ? (
 								<Button variant="secondary" compact icon="refresh" onClick={() => refetch()}>
-									Tentar de novo
+									{t("Tentar de novo")}
 								</Button>
 							) : (
 								can.edit && (
 									<Button variant="secondary" compact icon="plus" onClick={() => files.ask({ what: "new", folder: "" })}>
-										Criar
+										{t("Criar")}
 									</Button>
 								)
 							)
@@ -327,7 +328,7 @@ function Workflows({ path }: { path: string }) {
 								{inside.total}
 							</Mono>
 						</button>
-						{can.edit && <SideButton icon="more" label={`Mais de ${title(inside.name)}`} className="mo" onClick={(event) => setMenu({ at: below(event.currentTarget, 220), folder: inside })} />}
+						{can.edit && <SideButton icon="more" label={t("Mais de {name}", { name: title(inside.name) })} className="mo" onClick={(event) => setMenu({ at: below(event.currentTarget, 220), folder: inside })} />}
 						</div>
 						{shown && <div className="sf">{list(inside)}</div>}
 					</div>
@@ -358,26 +359,26 @@ function Workflows({ path }: { path: string }) {
 	return (
 		<div className="sd-list scr">
 			{starred.length > 0 && (
-				<Section name="Favoritos">
+				<Section name={t("Favoritos")}>
 					<div className="fl">{starred.map(item)}</div>
 				</Section>
 			)}
 			<div {...into("")} style={{ minHeight: "60%" }}>
 			<Section
 				name="Workflows"
-				right={can.edit && <SideButton icon="plus" label="Criar" onClick={(event) => setMenu({ at: below(event.currentTarget, 220) })} />}
+				right={can.edit && <SideButton icon="plus" label={t("Criar")} onClick={(event) => setMenu({ at: below(event.currentTarget, 220) })} />}
 			>
 				{all.length > MANY && (
 					<div style={{ padding: "0 0 6px" }}>
-						<Search value={words} onChange={setWords} placeholder="Buscar workflow" width="100%" />
+						<Search value={words} onChange={setWords} placeholder={t("Buscar workflow")} width="100%" />
 					</div>
 				)}
 				{list(root)}
-				{!found.length && <div className="sn">Nada com esse nome</div>}
+				{!found.length && <div className="sn">{t("Nada com esse nome")}</div>}
 			</Section>
 			</div>
 			{menu && (
-				<Popover label={menu.workflow ? `Mais de ${split(menu.workflow.id).name}` : (menu.folder?.name ?? "Criar")} at={menu.at} width={220} onClose={() => setMenu(null)}>
+				<Popover label={menu.workflow ? t("Mais de {name}", { name: split(menu.workflow.id).name }) : (menu.folder?.name ?? t("Criar"))} at={menu.at} width={220} onClose={() => setMenu(null)}>
 					<div onClick={() => setMenu((now) => (now === menu ? null : now))}>{menu.workflow ? menu.moving ? places(menu.workflow) : actions(menu.workflow, menu.at) : menu.folder ? folderActions(menu.folder) : create()}</div>
 				</Popover>
 			)}
@@ -392,7 +393,7 @@ function Workflows({ path }: { path: string }) {
 					Workflow
 				</MenuItem>
 				<MenuItem icon="folder" onClick={() => files.ask({ what: "folder" })}>
-					Pasta
+					{t("Pasta")}
 				</MenuItem>
 			</>
 		);
@@ -402,14 +403,14 @@ function Workflows({ path }: { path: string }) {
 		return (
 			<>
 				<MenuItem icon="plus" onClick={() => files.ask({ what: "new", folder: folder.path })}>
-					Workflow aqui
+					{t("Workflow aqui")}
 				</MenuItem>
 				<MenuItem icon="edit" onClick={() => files.ask({ what: "renameFolder", folder: folder.path })}>
-					Mudar o nome
+					{t("Mudar o nome")}
 				</MenuItem>
 				<Divider />
 				<MenuItem icon="trash" danger onClick={() => files.ask({ what: "deleteFolder", folder: folder.path, total: folder.total })}>
-					Apagar
+					{t("Apagar")}
 				</MenuItem>
 			</>
 		);
@@ -419,7 +420,7 @@ function Workflows({ path }: { path: string }) {
 		const from = folderOf(workflow.id);
 		return ["", ...files.folders].map((folder) => (
 			<MenuItem key={folder} icon="folder" selected={folder === from} onClick={() => files.move(workflow, folder)}>
-				<span className="cut">{folder ? folder.split("/").map(title).join(" / ") : "Fora de pastas"}</span>
+				<span className="cut">{folder ? folder.split("/").map(title).join(" / ") : t("Fora de pastas")}</span>
 			</MenuItem>
 		));
 	}
@@ -430,23 +431,23 @@ function Workflows({ path }: { path: string }) {
 		return (
 			<>
 				<MenuItem icon="star" onClick={() => setStars(starredNow ? stars.filter((one) => one !== id) : [...stars, id])}>
-					{starredNow ? "Tirar dos favoritos" : "Favoritar"}
+					{starredNow ? t("Tirar dos favoritos") : t("Favoritar")}
 				</MenuItem>
 				{can.edit && (
 					<>
 						{can.try && (
 							<MenuItem icon="play" onClick={() => go({ to: "/w/$", params: { _splat: id }, search: { try: true } })}>
-								Rodar
+								{t("Rodar")}
 							</MenuItem>
 						)}
 						<MenuItem icon="edit" right={<Keys keys={["F2"]} />} onClick={() => files.ask({ what: "rename", workflow })}>
-							Mudar o nome
+							{t("Mudar o nome")}
 						</MenuItem>
 						<MenuItem icon="copy" onClick={() => files.copy(workflow)}>
-							Duplicar
+							{t("Duplicar")}
 						</MenuItem>
 						<MenuItem icon="folder" right={<Icon name="right" size={14} />} onClick={() => setTimeout(() => setMenu({ at, workflow, moving: true }))}>
-							Mover para
+							{t("Mover para")}
 						</MenuItem>
 					</>
 				)}
@@ -455,23 +456,23 @@ function Workflows({ path }: { path: string }) {
 						icon="file"
 						onClick={() =>
 							navigator.clipboard.writeText(file).then(
-								() => say({ text: "Caminho copiado" }),
-								() => say({ text: "O navegador não deixou copiar", color: "red" }),
+								() => say({ text: t("Caminho copiado") }),
+								() => say({ text: t("O navegador não deixou copiar"), color: "red" }),
 							)
 						}
 					>
-						Copiar o caminho
+						{t("Copiar o caminho")}
 					</MenuItem>
 				)}
 				{(can.edit || (can.operate && workflow.triggers.length > 0)) && <Divider />}
 				{can.operate && workflow.triggers.length > 0 && (
 					<MenuItem icon={workflow.paused ? "play" : "pause"} onClick={() => pause.mutate(workflow)}>
-						{workflow.paused ? "Voltar a rodar" : "Parar"}
+						{workflow.paused ? t("Voltar a rodar") : t("Parar")}
 					</MenuItem>
 				)}
 				{can.edit && (
 					<MenuItem icon="trash" danger onClick={() => files.ask({ what: "delete", workflow })}>
-						Apagar
+						{t("Apagar")}
 					</MenuItem>
 				)}
 			</>
@@ -481,9 +482,9 @@ function Workflows({ path }: { path: string }) {
 
 /** What waits to be published of a workflow. */
 const WAITS: Record<NonNullable<WorkflowInfo["waits"]>, [Tone, string]> = {
-	new: ["green", "Novo, por publicar"],
-	changed: ["data", "Mudou, por publicar"],
-	gone: ["red", "Sai quando publicar"],
+	new: ["green", t("Novo, por publicar")],
+	changed: ["data", t("Mudou, por publicar")],
+	gone: ["red", t("Sai quando publicar")],
 };
 
 interface ItemProps {
@@ -515,7 +516,7 @@ function Item({ workflow, news, on, onMore, onRename, onCarry }: ItemProps) {
 			</Link>
 			{workflow.draft && (
 				<Mono color="t3" size={12}>
-					rascunho
+					{t("rascunho")}
 				</Mono>
 			)}
 			{workflow.waits && (
@@ -524,7 +525,7 @@ function Item({ workflow, news, on, onMore, onRename, onCarry }: ItemProps) {
 				</span>
 			)}
 			{news && <NewsMark news={news} />}
-			<SideButton icon="more" label={`Mais de ${name}`} className="mo" onClick={(event) => onMore(event.currentTarget)} />
+			<SideButton icon="more" label={t("Mais de {name}", { name })} className="mo" onClick={(event) => onMore(event.currentTarget)} />
 		</div>
 	);
 }

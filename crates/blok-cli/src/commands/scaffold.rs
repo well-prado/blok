@@ -3,14 +3,19 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use blok_domain::{BlokError, EnabledRuntimeConfig, ErrorCategory, normalize_runtime_id};
+use blok_domain::{
+    BlokError, EnabledRuntimeConfig, ErrorCategory, NodeContract, normalize_runtime_id,
+};
 use blok_registry::validate_path_segment;
-use serde_json::json;
+use serde_json::{Value, json};
 
+use crate::commands::import_n8n::pretty;
 use crate::commands::node_test::starter_test;
 use crate::commands::scaffold_templates::render_node_template;
+use crate::commands::scaffold_workflow::{Wiring, step_name, wire};
 use crate::project::{
-    BlokProjectConfig, cli_io, load_project_units, sanitize_slug, write_dynamic_workflow_schema,
+    BlokProjectConfig, cli_io, load_project_units, sanitize_slug, with_system_contracts,
+    write_dynamic_workflow_schema,
 };
 
 const GROUPING_THRESHOLD: usize = 20;
@@ -48,10 +53,8 @@ pub fn cmd_new_node(project_dir: &Path, node_id: &str, runtime: &str) -> Result<
         "effects": [],
         "reuse": { "checked": [], "why": "" }
     });
-    let contract_json = serde_json::to_string_pretty(&contract_val)
-        .map_err(|e| BlokError::unexpected(e.to_string(), "cli.new"))?;
 
-    std::fs::write(&contract_path, format!("{contract_json}\n"))
+    std::fs::write(&contract_path, to_file_text(&contract_val))
         .map_err(|e| cli_io("write contract", &e))?;
     std::fs::write(&handler_path, rendered.source).map_err(|e| cli_io("write node handler", &e))?;
     let test_path = dir.join(format!("{stem}.test.json"));
@@ -180,34 +183,110 @@ pub fn cmd_new_workflow(
             "../../../.blok/project-workflow.schema.json",
         ),
     };
-    std::fs::create_dir_all(&wf_dir).map_err(|e| cli_io("mkdir workflows", &e))?;
     let wf_path = wf_dir.join(format!("{slug}.json"));
-
-    let wf_val = json!({
-        "$schema": schema_rel,
-        "name": name,
-        "description": format!("Workflow {name}."),
-        "version": "1.0.0",
-        "trigger": {
-            "http": {
-                "method": http_method,
-                "path": path,
-                "status": 200
-            }
-        },
-        "steps": [{
-            "name": "main",
-            "node": node_id,
-            "inputs": {}
-        }]
-    });
-    let wf_json = serde_json::to_string_pretty(&wf_val)
-        .map_err(|e| BlokError::unexpected(e.to_string(), "cli.new"))?;
-    std::fs::write(&wf_path, format!("{wf_json}\n")).map_err(|e| cli_io("write workflow", &e))?;
-    Ok(format!(
+    refuse_taken_workflow(&wf_path, name)?;
+    let own = load_project_units(project_dir)
+        .unwrap_or_default()
+        .contracts;
+    let contracts = with_system_contracts(&own);
+    let known = contracts.get(node_id);
+    let wired = known
+        .map(|c| wire(c, &http_method, &path, own.contains_key(node_id)))
+        .unwrap_or_default();
+    let left = inputs_left(known, &wired);
+    let wf_val = new_workflow_file(name, schema_rel, &http_method, &path, node_id, wired);
+    std::fs::create_dir_all(&wf_dir).map_err(|e| cli_io("mkdir workflows", &e))?;
+    std::fs::write(&wf_path, to_file_text(&wf_val)).map_err(|e| cli_io("write workflow", &e))?;
+    let mut out = format!(
         "Created workflow \"{name}\" ({http_method} {path}) at {}.\n",
         wf_path.display()
-    ))
+    );
+    if known.is_none() {
+        let _ = writeln!(
+            out,
+            "{node_id} is not a node of this project yet: create it (`blokctl new node {node_id}`) or name another in the step, then fill the step's `inputs`."
+        );
+    } else if !left.is_empty() {
+        let _ = writeln!(
+            out,
+            "Fill the step's `inputs`: {} needs {}.",
+            node_id,
+            left.join(", ")
+        );
+    }
+    Ok(out)
+}
+
+/// The inputs the node cannot do without that the new workflow leaves to its author.
+fn inputs_left(contract: Option<&NodeContract>, wired: &Wiring) -> Vec<String> {
+    let input = contract.and_then(|c| serde_json::to_value(&c.input).ok());
+    let required = input.as_ref().and_then(|i| i["required"].as_array());
+    required
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|name| !wired.inputs.contains_key(*name))
+        .map(|name| format!("\"{name}\""))
+        .collect()
+}
+
+/// A new workflow never takes the place of one that exists, in JSON or as code.
+fn refuse_taken_workflow(wf_path: &Path, name: &str) -> Result<(), BlokError> {
+    let taken = ["json", "ts", "rs"]
+        .map(|ext| wf_path.with_extension(ext))
+        .into_iter()
+        .find(|path| path.exists());
+    let Some(path) = taken else {
+        return Ok(());
+    };
+    Err(BlokError::new(
+        "workflow_already_exists",
+        format!(
+            "Cannot create workflow \"{name}\": {} already holds one.",
+            path.display()
+        ),
+        "cli.new",
+        ErrorCategory::Conflict,
+    )
+    .with_remediation("Pick another name or edit the existing workflow."))
+}
+
+/// The file of a new one-step workflow, wired to its node's contract when the project has it.
+fn new_workflow_file(
+    name: &str,
+    schema_rel: &str,
+    method: &str,
+    path: &str,
+    node_id: &str,
+    wired: Wiring,
+) -> Value {
+    let mut http = json!({ "method": method, "path": path, "status": 200 });
+    if let Some((field, schema)) = wired.request {
+        http[field] = schema;
+    }
+    if !wired.errors.is_empty() {
+        http["errors"] = Value::Object(wired.errors);
+    }
+    let mut step = json!({ "name": step_name(node_id), "node": node_id, "inputs": wired.inputs });
+    if !wired.connect.is_empty() {
+        step["connect"] = Value::Object(wired.connect);
+    }
+    json!({
+        "$schema": schema_rel,
+        "name": name,
+        "description": wired.description.unwrap_or_else(|| format!("Workflow {name}.")),
+        "version": "1.0.0",
+        "trigger": { "http": http },
+        "steps": [step]
+    })
+}
+
+/// A project file as a person writes it: the trigger before the steps, the input before the output.
+fn to_file_text(value: &Value) -> String {
+    let mut out = String::new();
+    pretty(value, 0, &mut out);
+    out.push('\n');
+    out
 }
 
 fn parse_workflow_name(raw: &str) -> Result<(Option<String>, String), BlokError> {

@@ -16,6 +16,10 @@ pub const ASK_TRIES: u32 = 3;
 pub const APP_SAYS_EVERY_MS: u64 = 30_000;
 pub const APP_BELIEVED_MS: u64 = 90_000;
 
+/// Who asks when nobody does: the alert rules, which must not keep an idle app's database awake
+/// (ADR 0078).
+pub const BY_ALERTS: &str = "blok:alerts";
+
 /// One request of Studio's API for the app to answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StudioAsk {

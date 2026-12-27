@@ -10,7 +10,7 @@
   <a href="https://discord.gg/uFs9bYwfM9"><img src="https://img.shields.io/discord/1317176082268426240?label=discord" alt="Discord"></a>
 </div>
 
-> **Beta.** BLOK 3 is in beta (`3.0.0-beta.43`). Until 1.0, contracts, workflows and commands may still change.
+> **Beta.** BLOK 3 is in beta (`3.0.0-beta.44`). Until 1.0, contracts, workflows and commands may still change.
 
 ## About BLOK
 
@@ -35,7 +35,7 @@ On macOS and Linux (x64 and arm64), the install script picks the right binary an
 curl -fsSL https://raw.githubusercontent.com/well-prado/blok/main/install.sh | sh
 ```
 
-It installs `blokctl` in `~/.local/bin`. Set `BLOK_INSTALL_DIR` to pick another folder, or `BLOK_VERSION=v3.0.0-beta.43` to pin a release. You can also use Homebrew:
+It installs `blokctl` in `~/.local/bin`. Set `BLOK_INSTALL_DIR` to pick another folder, or `BLOK_VERSION=v3.0.0-beta.44` to pin a release. You can also use Homebrew:
 
 ```bash
 brew install well-prado/tap/blokctl
@@ -76,7 +76,6 @@ Blok 3 server (dev) listening on http://127.0.0.1:3000
   Studio:  http://127.0.0.1:3000/__blok
   Health:  http://127.0.0.1:3000/health
   OpenAPI: http://127.0.0.1:3000/openapi.json
-  MCP:     http://127.0.0.1:3000/mcp
   Live:    ws://127.0.0.1:3000/__blok/realtime/ws/:channel (SSE: /__blok/realtime/sse/:channel)
 ```
 
@@ -105,16 +104,15 @@ The first run pulls `debian:trixie-slim`, installs the runtimes inside the VM an
 
 ## Your first node and workflow
 
-In another terminal, inside `my-app`, scaffold a node and a route that calls it:
+In another terminal, inside `my-app`, scaffold a node:
 
 ```bash
 blokctl new node math/add@1 --runtime runtime.nodejs
-blokctl new workflow add --node math/add@1
 ```
 
 ### The node
 
-A node is two files side by side. The contract, `nodes/v1/add/add.contract.json`, describes the node. Its output is closed, so the node can never return a field it did not declare:
+It writes three files in `nodes/v1/add/`, with a starter that echoes its input. Make them add two numbers. The contract, `add.contract.json`, describes the node. Its output is closed, so the node can never return a field it did not declare:
 
 ```json
 {
@@ -136,7 +134,7 @@ A node is two files side by side. The contract, `nodes/v1/add/add.contract.json`
 }
 ```
 
-The handler, `nodes/v1/add/add.mjs`, does the work:
+The handler, `add.mjs`, does the work:
 
 ```js
 export default async function execute(input) {
@@ -144,26 +142,51 @@ export default async function execute(input) {
 }
 ```
 
+And the test, `add.test.json`, says what must hold. `blokctl test` runs it:
+
+```json
+{
+  "node": "math/add@1",
+  "cases": [{ "name": "adds", "input": { "a": 2, "b": 3 }, "expect": { "output": { "sum": 5 } } }]
+}
+```
+
 ### The workflow
 
-The workflow, `workflows/v1/add/add.json`, turns the node into a route. The `mcp` trigger also offers it to AI agents as a tool at `POST /mcp`:
+A workflow turns the node into a route. `new workflow` wires it from the node's contract:
+
+```bash
+blokctl new workflow add --node math/add@1
+```
 
 ```json
 {
   "$schema": "../../../.blok/project-workflow.schema.json",
   "name": "add",
   "version": "1.0.0",
+  "description": "Adds two numbers.",
   "trigger": {
-    "http": { "method": "POST", "path": "/add" },
-    "mcp": { "tool": "add", "description": "Adds two numbers." }
+    "http": {
+      "method": "POST",
+      "path": "/add",
+      "status": 200,
+      "body": {
+        "type": "object",
+        "properties": { "a": { "type": "number" }, "b": { "type": "number" } },
+        "required": ["a", "b"],
+        "additionalProperties": false
+      }
+    }
   },
   "steps": [
-    { "name": "sum", "node": "math/add@1", "inputs": { "a": "${request.body.a}", "b": "${request.body.b}" } }
+    { "name": "add", "node": "math/add@1", "inputs": { "a": "${request.body.a}", "b": "${request.body.b}" } }
   ]
 }
 ```
 
-Check the project and call the route. The contract guards the node's input, so a bad request never reaches your code:
+Beside `"http"`, `"mcp": { "tool": "add", "description": "Adds two numbers." }` would also offer it to AI agents as a tool at `POST /mcp`.
+
+Check the project and call the route. A request the body schema refuses never reaches your code:
 
 ```bash
 blokctl check
@@ -173,7 +196,7 @@ curl -X POST http://127.0.0.1:3000/add -H 'content-type: application/json' -d '{
 # {"sum":5}
 
 curl -X POST http://127.0.0.1:3000/add -H 'content-type: application/json' -d '{"a": "two", "b": 3}'
-# 400 {"error":"invalid_input","message":"a: expected number, got string","node":"math/add@1"}
+# 422 {"error":"invalid_request","fields":{"a":"The a field expected number, got string."},"message":"..."}
 ```
 
 ### The same workflow, as code

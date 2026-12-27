@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use blok_domain::{BlokError, ErrorCategory};
+use blok_domain::{BlokError, ErrorCategory, NodeContract};
 use blok_registry::{
     BlockFile, BlockTemplate, BlokLockfile, LockedConnector, add_block, compute_digest,
     find_builtin_block, remove_block, upgrade_block,
@@ -29,9 +29,20 @@ pub(crate) fn fail(code: &str, message: String, category: ErrorCategory) -> Blok
     BlokError::new(code, message, "cli.catalog", category)
 }
 
+/// A clone in the temporary folder, deleted once nothing reads it (BLOK-595).
+pub(crate) struct Cloned(PathBuf);
+
+impl Drop for Cloned {
+    fn drop(&mut self) {
+        let _left = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// A catalog checked out on disk and its `index.json` entries.
 pub(crate) struct Catalog {
     pub(crate) root: PathBuf,
+    /// `root` when it was cloned for this command. A folder somebody named is never deleted.
+    cloned: Option<Cloned>,
     pub(crate) source: String,
     pub(crate) connectors: Vec<Value>,
     /// Workflows, queries and migrations that compose connectors and blocks into a feature.
@@ -50,11 +61,14 @@ impl Catalog {
             .map(str::to_owned)
             .or_else(|| std::env::var("BLOK_CATALOG").ok())
             .unwrap_or_else(|| DEFAULT_CATALOG.to_owned());
-        let root = if Path::new(&source).is_dir() {
-            PathBuf::from(&source)
+        let cloned = if Path::new(&source).is_dir() {
+            None
         } else {
-            clone(&source, tag)?
+            Some(clone(&source, tag)?)
         };
+        let root = cloned
+            .as_ref()
+            .map_or_else(|| PathBuf::from(&source), |cloned| cloned.0.clone());
         let unreadable = |why: String| {
             let msg = format!("{source} is not a BLOK catalog: {why}");
             fail("catalog_unreadable", msg, ErrorCategory::Configuration)
@@ -69,6 +83,7 @@ impl Catalog {
         };
         Ok(Self {
             root,
+            cloned,
             source,
             connectors: list("connectors"),
             recipes: list("recipes"),
@@ -218,7 +233,7 @@ pub(crate) fn text<'a>(entry: &'a Value, key: &str) -> &'a str {
     entry.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
-fn clone(url: &str, tag: Option<&str>) -> Result<PathBuf, BlokError> {
+fn clone(url: &str, tag: Option<&str>) -> Result<Cloned, BlokError> {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
@@ -230,8 +245,9 @@ fn clone(url: &str, tag: Option<&str>) -> Result<PathBuf, BlokError> {
     }
     // `blokctl mcp` speaks its protocol on this process's own stdin.
     git.stdin(std::process::Stdio::null());
-    let cloned = git.arg(url).arg(&dest).status().is_ok_and(|s| s.success());
-    if !cloned {
+    git.arg(url).arg(&dest);
+    let cloned = Cloned(dest);
+    if !git.status().is_ok_and(|s| s.success()) {
         let at = tag.map(|t| format!(" at tag {t}")).unwrap_or_default();
         return Err(fail(
             "catalog_unreachable",
@@ -241,7 +257,7 @@ fn clone(url: &str, tag: Option<&str>) -> Result<PathBuf, BlokError> {
             ErrorCategory::Dependency,
         ));
     }
-    Ok(dest)
+    Ok(cloned)
 }
 
 /// Every file under `dir`, named by its path from `base` with `/`.
@@ -633,7 +649,7 @@ fn finish(
     }
     let loaded = load_project_units(project_dir)?;
     let _ = write_dynamic_workflow_schema(project_dir, &loaded.contracts);
-    explain_connections(entry, out);
+    explain_connections(entry, &loaded.contracts, out);
     Ok(())
 }
 
@@ -727,8 +743,13 @@ pub(crate) fn add_packages(project_dir: &Path, entry: &Value) -> Result<Vec<Stri
     Ok(added)
 }
 
-/// How to give the connector its secrets: one connection per handle, bound in the step.
-pub(crate) fn explain_connections(entry: &Value, out: &mut String) {
+/// How to give the connector its secrets: one connection per handle, bound in the step. One that
+/// every node added leaves optional is said to be, since the nodes work without it.
+pub(crate) fn explain_connections(
+    entry: &Value,
+    contracts: &BTreeMap<String, NodeContract>,
+    out: &mut String,
+) {
     let Some(connections) = entry.get("connections").and_then(Value::as_object) else {
         return;
     };
@@ -741,9 +762,16 @@ pub(crate) fn explain_connections(entry: &Value, out: &mut String) {
             .filter(|(_, about)| !about.as_str().unwrap_or("").starts_with("Optional"))
             .map(|(field, _)| format!("--field {field}=..."))
             .collect();
+        let mut asks = contracts.values().filter_map(|c| c.connections.get(handle));
+        let optional = asks.clone().next().is_some() && asks.all(|needs| needs.optional);
         let _ = writeln!(
             out,
-            "Connection \"{handle}\": blokctl connection add {} --name {handle} {}\n  then bind it in the step: \"connect\": {{ \"{handle}\": \"{handle}\" }}",
+            "Connection \"{handle}\"{}: blokctl connection add {} --name {handle} {}\n  then bind it in the step: \"connect\": {{ \"{handle}\": \"{handle}\" }}",
+            if optional {
+                " (optional: it works without one)"
+            } else {
+                ""
+            },
             text(conn, "provider"),
             fields.join(" ")
         );
@@ -756,6 +784,8 @@ pub(crate) struct CatalogBlueprint {
     pub text: String,
     pub files: Option<PathBuf>,
     pub source: String,
+    /// Holds the clone `files` is in until the blueprint was read.
+    pub cloned: Option<Cloned>,
 }
 
 /// The catalog's blueprints (`index.json` `blueprints`) and where they came from.
@@ -782,5 +812,6 @@ pub(crate) fn catalog_blueprint(
         text,
         files,
         source: catalog.source,
+        cloned: catalog.cloned,
     })
 }

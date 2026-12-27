@@ -1,31 +1,32 @@
 import type { Language } from "@/api/plans";
 import type { NodeContract, Schema } from "@/api/types";
+import { t } from "@/lib/lang";
 import { typeWord } from "./words";
 
 /** A type as a person writes it, and its schema. */
 const WRITTEN: Record<string, Schema> = {
-	texto: { type: "string" },
-	número: { type: "number" },
-	inteiro: { type: "integer" },
-	"sim ou não": { type: "boolean" },
-	data: { type: "string", format: "date" },
-	"data e hora": { type: "string", format: "date-time" },
-	"e-mail": { type: "string", format: "email" },
-	endereço: { type: "string", format: "uri" },
+	[t("texto")]: { type: "string" },
+	[t("número")]: { type: "number" },
+	[t("inteiro")]: { type: "integer" },
+	[t("sim ou não")]: { type: "boolean" },
+	[t("data|day")]: { type: "string", format: "date" },
+	[t("data e hora")]: { type: "string", format: "date-time" },
+	[t("e-mail")]: { type: "string", format: "email" },
+	[t("endereço")]: { type: "string", format: "uri" },
 	id: { type: "string", format: "uuid" },
-	objeto: { type: "object" },
-	lista: { type: "array" },
-	"lista de textos": { type: "array", items: { type: "string" } },
-	"lista de números": { type: "array", items: { type: "number" } },
-	"lista de objetos": { type: "array", items: { type: "object" } },
-	"qualquer valor": {},
+	[t("objeto")]: { type: "object" },
+	[t("lista")]: { type: "array" },
+	[t("lista de textos")]: { type: "array", items: { type: "string" } },
+	[t("lista de números")]: { type: "array", items: { type: "number" } },
+	[t("lista de objetos")]: { type: "array", items: { type: "object" } },
+	[t("qualquer valor")]: {},
 };
 
 const flat = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().trim();
 const BY_WORD = new Map(Object.entries(WRITTEN).map(([word, schema]) => [flat(word), schema]));
 
 /** As the lists say it, but a whole number is told from any other. */
-const wordOf = (schema: Schema) => (schema.type === "integer" && !schema.enum && schema.const === undefined ? "inteiro" : typeWord(schema));
+const wordOf = (schema: Schema) => (schema.type === "integer" && !schema.enum && schema.const === undefined ? t("inteiro") : typeWord(schema));
 
 /** The fields of a schema, one in each line: `cliente: texto`, and `nota?: número` for one that may be left out. */
 export function portsText(schema: Schema | undefined): string {
@@ -41,12 +42,12 @@ export function readPorts(text: string, before: Schema | undefined): { schema: S
 	const required: string[] = [];
 	for (const line of text.split(/[\n,]/)) {
 		if (!line.trim()) continue;
-		const [, name, optional, word = "texto"] = /^\s*([\w$-]+)(\?)?\s*(?::\s*(.*?)\s*)?$/.exec(line) ?? [];
-		if (!name) return { error: `“${line.trim()}” não é um campo` };
-		if (name in properties) return { error: `${name} está duas vezes` };
+		const [, name, optional, word = t("texto")] = /^\s*([\w$-]+)(\?)?\s*(?::\s*(.*?)\s*)?$/.exec(line) ?? [];
+		if (!name) return { error: t("“{line}” não é um campo", { line: line.trim() }) };
+		if (name in properties) return { error: t("{name} está duas vezes", { name }) };
 		const old = before?.properties?.[name];
 		const schema = old && flat(wordOf(old)) === flat(word) ? old : BY_WORD.get(flat(word));
-		if (!schema) return { error: `“${word}” não é um tipo` };
+		if (!schema) return { error: t("“{word}” não é um tipo", { word }) };
 		properties[name] = schema;
 		if (!optional) required.push(name);
 	}
@@ -66,7 +67,7 @@ export function sample(schema: Schema | undefined): unknown {
 	const type = Array.isArray(schema.type) ? schema.type[0] : schema.type;
 	switch (type) {
 		case "string":
-			return { date: "2026-01-01", "date-time": "2026-01-01T00:00:00Z", email: "ana@exemplo.com", uri: "https://exemplo.com", uuid: "00000000-0000-4000-8000-000000000000" }[schema.format ?? ""] ?? "texto";
+			return { date: "2026-01-01", "date-time": "2026-01-01T00:00:00Z", email: "ana@example.com", uri: "https://example.com", uuid: "00000000-0000-4000-8000-000000000000" }[schema.format ?? ""] ?? t("texto");
 		case "number":
 		case "integer":
 			return (schema as { minimum?: number }).minimum ?? 1;

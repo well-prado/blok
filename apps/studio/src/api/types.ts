@@ -13,7 +13,7 @@ export interface About {
 	ticketsFrom?: string | null;
 	/** What the Studio inside a panel has of the app besides its database. */
 	shows?: { connections: boolean; panels: boolean } | null;
-	can?: Partial<Record<"see" | "operate" | "edit" | "build" | "publish" | "seeValues" | "seeTables" | "keys" | "test" | "try", boolean>>;
+	can?: Partial<Record<"see" | "operate" | "edit" | "build" | "publish" | "seeValues" | "seeTables" | "keys" | "test" | "try" | "ask", boolean>>;
 	keeps?: { history: boolean; stepOutputs: string; stepValues: string };
 }
 
@@ -59,6 +59,14 @@ export interface RunRow {
 	waitingUntilMs?: number | null;
 	retryAtMs?: number | null;
 	path?: { path: string; state: StepState }[];
+}
+
+/** What a schedule ran, joined: its newest run, and how many there were. */
+export interface ScheduleRuns {
+	run: RunRow;
+	window: "hour" | "day";
+	times: number;
+	failed: number;
 }
 
 export interface RunPage {
@@ -272,7 +280,8 @@ export interface NodeDetail extends NodeRow {
 	contract: NodeContract;
 	/** A step that calls it wants an undo. */
 	leavesAChange: boolean;
-	usedBy: { workflow: string; at: string; step: string }[];
+	/** `undo` names the nodes that take the step back. */
+	usedBy: { workflow: string; at: string; step: string; undo?: string[] }[];
 	facts?: {
 		file?: string;
 		handler?: string;

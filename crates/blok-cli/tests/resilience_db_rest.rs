@@ -97,6 +97,12 @@ async fn idle_project() -> (PathBuf, u64) {
     (dir, minute)
 }
 
+/// The database slept and woke: no lost connection to report (BLOK-604).
+fn lost_nothing(app: &Replica) {
+    let log = app.log();
+    assert!(!log.contains("lost its"), "{log}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs initdb/pg_ctl; run with --ignored (CI resilience step)"]
 async fn an_idle_app_lets_its_database_sleep_and_misses_nothing() {
@@ -174,6 +180,7 @@ async fn an_idle_app_lets_its_database_sleep_and_misses_nothing() {
     let late = charged_at(&db, "nightly", "first", 5).await - minute * 60_000;
     println!("RESULT db-rest cron late by {late} ms");
     assert!(late < 2_500, "the cron was {late} ms late");
+    lost_nothing(&app);
 }
 
 #[tokio::test(flavor = "multi_thread")]

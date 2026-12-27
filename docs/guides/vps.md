@@ -57,7 +57,7 @@ SELECT id, title FROM notes ORDER BY title
 ```json file=workflows/v1/create-note/create-note.json
 {
   "$schema": "../../../.blok/project-workflow.schema.json",
-  "name": "CreateNote",
+  "name": "create-note",
   "version": "1.0.0",
   "trigger": {
     "http": {
@@ -78,7 +78,7 @@ SELECT id, title FROM notes ORDER BY title
 ```json file=workflows/v1/list-notes/list-notes.json
 {
   "$schema": "../../../.blok/project-workflow.schema.json",
-  "name": "ListNotes",
+  "name": "list-notes",
   "version": "1.0.0",
   "trigger": { "http": { "method": "GET", "path": "/notes" } },
   "steps": [{ "name": "notes", "node": "db/query@1", "inputs": { "query": "list-notes" } }],

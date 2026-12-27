@@ -16,7 +16,7 @@ use crate::studio_api::StudioState;
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub(super) struct Ask {
-    /// The inputs only the person knows (`ask`), or others than the connector's.
+    /// The inputs only the person knows: the ones the connector lists in `ask`, no other.
     inputs: Map<String, Value>,
     /// Yes to what `needs_confirmation` said the call costs.
     confirm: bool,
@@ -69,10 +69,16 @@ fn told<'a>(
 /// The inputs of the call, once the person gave what is asked of them.
 fn inputs(test: &Value, ask: Ask) -> Result<Value, BlokError> {
     let mut inputs = test["inputs"].as_object().cloned().unwrap_or_default();
-    inputs.extend(ask.inputs);
     let asked = test["ask"].as_array().into_iter().flatten();
+    let asked: Vec<&str> = asked.filter_map(Value::as_str).collect();
+    // Any other would make the call something else than the harmless read its connector chose.
+    if let Some(name) = ask.inputs.keys().find(|n| !asked.contains(&n.as_str())) {
+        let why = format!("The test does not ask for \"{name}\": its connector fixed the rest.");
+        return Err(refuse("invalid_input", ErrorCategory::Validation, why));
+    }
+    inputs.extend(ask.inputs);
     let lacking: Vec<&str> = asked
-        .filter_map(Value::as_str)
+        .into_iter()
         .filter(|name| !inputs.contains_key(*name))
         .collect();
     if !lacking.is_empty() {
@@ -158,5 +164,19 @@ mod tests {
         );
         let sent = inputs(&test, ask(true)).unwrap();
         assert_eq!(sent, json!({ "range": "A1", "id": "s1" }));
+    }
+    #[test]
+    fn the_inputs_a_connector_fixed_stay_as_they_are() {
+        let test = json!({ "node": "turso/execute@1", "inputs": { "sql": "SELECT 1" }, "ask": ["id"], "why": "It only reads." });
+        for given in [
+            json!({ "id": "a", "sql": "DROP TABLE orders" }),
+            json!({ "id": "a", "url": "https://example.test" }),
+        ] {
+            let ask = Ask {
+                inputs: given.as_object().cloned().unwrap(),
+                confirm: true,
+            };
+            assert_eq!(inputs(&test, ask).unwrap_err().code, "invalid_input");
+        }
     }
 }

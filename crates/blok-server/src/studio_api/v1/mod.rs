@@ -3,6 +3,7 @@
 //! not keep is said (`kept: false`, `workflowFrom: "now"`), never guessed.
 
 mod ai;
+mod ask;
 mod check;
 mod connection_state;
 mod connection_test;
@@ -20,6 +21,7 @@ mod plans;
 mod publish;
 mod queues;
 mod run;
+mod run_schedules;
 mod runs;
 mod schedules;
 mod search;
@@ -47,6 +49,7 @@ pub fn router() -> Router<StudioState> {
         .route("/__blok/api/v1", get(about))
         .route("/__blok/api/v1/runs", get(runs::list))
         .route("/__blok/api/v1/runs/count", get(runs::count))
+        .route("/__blok/api/v1/runs/schedules", get(run_schedules::list))
         .route("/__blok/api/v1/runs/compare", get(runs::compare))
         .route("/__blok/api/v1/runs/export", get(runs::export))
         .route("/__blok/api/v1/runs/rerun", post(runs::rerun))
@@ -54,6 +57,7 @@ pub fn router() -> Router<StudioState> {
         .route("/__blok/api/v1/runs/delete", post(runs::delete))
         .route("/__blok/api/v1/runs/deletions", get(runs::deletions))
         .route("/__blok/api/v1/runs/:id", get(run::get_run))
+        .merge(ask::router())
         .merge(connections::router())
         .merge(files::router())
         .merge(history::router())
@@ -93,6 +97,7 @@ fn can(state: &StudioState, caller: Option<&Caller>) -> Value {
         "seeValues": values,
         "seeTables": may(Permission::SeeTables) && state.tables.is_some(),
         "edit": edit && state.files.is_some(),
+        "ask": edit && state.assistant.as_ref().is_some_and(|with| with.is_ready()),
         // The rest of the project: its blocks, settings, panels and what is brought into it.
         "build": edit && here,
         "test": edit && values && state.tests.is_some(),

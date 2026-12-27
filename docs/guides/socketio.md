@@ -218,9 +218,9 @@ other message reaches them as `message`. Here a route ends a job and tells whoev
 UPDATE jobs SET status = 'done' WHERE id = :id
 ```
 
-```json file=workflows/v1/finish/finish.json
+```json file=workflows/v1/jobs/finish/finish.json
 {
-  "$schema": "../../../.blok/project-workflow.schema.json",
+  "$schema": "../../../../.blok/project-workflow.schema.json",
   "name": "jobs/finish",
   "version": "1",
   "description": "Ends a job and tells the workers that follow it.",
