@@ -59,6 +59,9 @@ pub struct McpToolDef {
     pub rate_limit: Option<Arc<RateLimiter>>,
     #[serde(skip)]
     pub idempotent: bool,
+    /// The named server that has it; another one may have a tool with the same name.
+    #[serde(skip)]
+    pub server: Option<String>,
 }
 
 /// Configuration for `McpServer`.
@@ -431,6 +434,7 @@ fn tool_of(
         auth: mcp.auth.clone(),
         rate_limit,
         idempotent: mcp.idempotent,
+        server: mcp.server.clone(),
     })
 }
 
@@ -523,7 +527,11 @@ fn idempotent_run_id(
         .and_then(HeaderValue::first);
     let tenant = principal.and_then(|p| p.tenant_id.as_deref());
     let subject = principal.map(|p| p.subject.as_str());
-    let seed = json!([tool.name, tenant, subject, key, request.body]);
+    let name = match &tool.server {
+        Some(server) => format!("{server}/{}", tool.name),
+        None => tool.name.clone(),
+    };
+    let seed = json!([name, tenant, subject, key, request.body]);
     let digest = Sha256::digest(seed.to_string().as_bytes());
     let hex = digest
         .iter()

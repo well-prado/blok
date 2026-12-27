@@ -5,6 +5,7 @@
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -16,7 +17,7 @@ use clap::Parser;
 struct Served {
     child: Child,
     port: u16,
-    dir: std::path::PathBuf,
+    dir: PathBuf,
 }
 
 impl Drop for Served {
@@ -53,6 +54,21 @@ async fn serve(name: &str, mode: &str, delay: &str) -> Served {
     let probe = FakeBinaryProbe::new(HostOs::MacOs).with_binary("bun", "1.4.5");
     let cli = Cli::parse_from(["blokctl", "init", ".", "--runtimes", "runtime.bun"]);
     execute_cli(cli, &dir, &probe).await.unwrap();
+    let (child, port) = start(&dir, mode, delay);
+    let mut served = Served { child, port, dir };
+    let deadline = Instant::now() + Duration::from_mins(1);
+    while status(served.port, "/ready") != 200 {
+        assert!(Instant::now() < deadline, "{mode} did not start");
+        // Another process may have taken the port between the look and the start.
+        if served.child.try_wait().unwrap().is_some() {
+            (served.child, served.port) = start(&served.dir, mode, delay);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    served
+}
+
+fn start(dir: &Path, mode: &str, delay: &str) -> (Child, u16) {
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -60,7 +76,7 @@ async fn serve(name: &str, mode: &str, delay: &str) -> Served {
         .port();
     let child = Command::new(env!("CARGO_BIN_EXE_blokctl"))
         .arg("--cwd")
-        .arg(&dir)
+        .arg(dir)
         .args([mode, "--host", "127.0.0.1", "--memory"])
         .args(["--port", &port.to_string()])
         .env("BLOK_JWT_SECRET", "stop-test-secret-0123456789abcdef")
@@ -70,13 +86,7 @@ async fn serve(name: &str, mode: &str, delay: &str) -> Served {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let served = Served { child, port, dir };
-    let deadline = Instant::now() + Duration::from_mins(1);
-    while status(port, "/ready") != 200 {
-        assert!(Instant::now() < deadline, "serve did not start");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    served
+    (child, port)
 }
 
 fn signal(served: &Served, name: &str) {
