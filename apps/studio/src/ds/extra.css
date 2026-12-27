@@ -264,3 +264,10 @@ button.field:hover { background: var(--mb); }
 .start-list button:hover .i, .start-list button:focus-visible .i { color: var(--gink); }
 .sn-open { display: flex; align-items: center; gap: inherit; flex: 1; min-width: 0; height: 100%; text-align: left; }
 .sn-open > .nm { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fault-cell { display: grid; place-items: center; width: 100%; min-height: 20px; }
+button.fault-cell { height: 32px; border-radius: 8px; }
+button.fault-cell:hover { background: var(--mb); }
+.tr.pick { cursor: pointer; }
+.tr.pick:hover { background: var(--card2); }
+.tests-two { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 16px; align-items: start; }
+@media (max-width: 1180px) { .tests-two { grid-template-columns: minmax(0, 1fr); } }

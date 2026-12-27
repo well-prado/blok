@@ -21,15 +21,18 @@ import { RunActions, runName } from "@/runs/Actions";
 import { Timeline } from "@/runs/Timeline";
 import { useFilm } from "@/runs/useFilm";
 import { Header, Page, Trouble } from "@/shell/Page";
+import { TestsView } from "@/tests/TestsView";
 import { CODE_WIDTH, CodePanel } from "./CodePanel";
 
 export interface WorkflowSearch {
-	view?: "runs";
+	view?: "runs" | "tests";
 	run?: string;
 	block?: string;
 	code?: boolean;
 	/** Opened to run it. */
 	try?: boolean;
+	/** A test to run on the canvas. */
+	case?: string;
 }
 
 /** As many of its last runs as the strip shows. */
@@ -62,9 +65,10 @@ export function WorkflowPage({ id, search }: { id: string; search: WorkflowSearc
 			items={[
 				{ value: "canvas", text: can.edit ? "Editar" : "Canvas" },
 				{ value: "runs", text: "Execuções" },
+				...(can.edit ? [{ value: "tests", text: "Testes" }] : []),
 			]}
-			value={watching ? "runs" : "canvas"}
-			onChange={(view) => change({ view: view === "runs" ? "runs" : undefined, run: undefined, block: undefined })}
+			value={search.view ?? "canvas"}
+			onChange={(view) => change({ view: view === "runs" || view === "tests" ? view : undefined, run: undefined, block: undefined, case: undefined })}
 		/>
 	);
 	const header = (
@@ -79,6 +83,15 @@ export function WorkflowPage({ id, search }: { id: string; search: WorkflowSearc
 	// A run of a workflow that is not there any more still knows the version it ran.
 	const gone = detail.isError && watching && run.data?.workflow ? run.data.workflow : null;
 	if ((detail.isPending && !missing) || (watching && recent.isPending)) return <Page label={name}>{header}</Page>;
+	if (search.view === "tests" && can.edit) {
+		const http = detail.data?.definition.trigger?.http as { auth?: { mode?: string } } | undefined;
+		return (
+			<Page label={name}>
+				{header}
+				<TestsView id={id} last={run.data ?? null} hasRoute={!!http} signsIn={http?.auth?.mode === "required"} />
+			</Page>
+		);
+	}
 	if (editable && !watching) return <EditPage id={id} file={detail.data?.workflow.file ?? fileOf(id)} last={run.data ?? null} tabs={tabs} search={search} change={change} />;
 	if (!detail.data && !gone && !(editable && !runId)) {
 		if (watching && search.run && run.isPending) return <Page label={name}>{header}</Page>;

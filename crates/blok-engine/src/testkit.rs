@@ -47,6 +47,21 @@ pub enum FaultPlan {
     UndoTwice(usize),
 }
 
+impl FaultPlan {
+    /// The fault in one word, which step it is, and whether that counts the undo steps.
+    fn parts(self) -> (&'static str, usize, bool) {
+        match self {
+            Self::CrashBefore(k) => ("crashBefore", k, false),
+            Self::CrashAfter(k) => ("crashAfter", k, false),
+            Self::StepTwice(k) => ("stepTwice", k, false),
+            Self::LoseLease(k) => ("loseLease", k, false),
+            Self::Fail(k) => ("fail", k, false),
+            Self::Cancel(k) => ("cancel", k, false),
+            Self::UndoTwice(k) => ("undoTwice", k, true),
+        }
+    }
+}
+
 impl fmt::Display for FaultPlan {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (name, at) = match self {
@@ -67,6 +82,11 @@ impl fmt::Display for FaultPlan {
 #[serde(rename_all = "camelCase")]
 pub struct FaultOutcome {
     pub plan: String,
+    /// The plan's fault in one word, for a screen to say in its own: `crashBefore`.
+    pub fault: String,
+    /// The step the fault met, by its key in the run: `pay:charge`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
     pub run_id: String,
     pub status: String,
     pub problems: Vec<String>,
@@ -112,6 +132,10 @@ struct KitState {
     /// Steps with effects and undo steps reached in this execution, in order.
     reached: usize,
     undos_reached: usize,
+    /// The last step with effects of a clean run.
+    last: usize,
+    /// The step the plan is about, once reached.
+    met: Option<String>,
     fired: bool,
     /// The journal took the request to stop the run.
     stopped: bool,
@@ -266,6 +290,12 @@ impl FaultLayer {
             state.reached += 1;
             (state.reached, state.plan)
         };
+        let is_it = plan
+            .map(FaultPlan::parts)
+            .is_some_and(|(_, k, of_undo)| k == count && of_undo == undo);
+        if is_it && state.met.is_none() {
+            state.met = Some(step_key(&call.options));
+        }
         let act = match (plan, undo) {
             (Some(FaultPlan::CrashBefore(k)), false) if k == count => Act::CrashBefore,
             (Some(FaultPlan::CrashAfter(k)), false) if k == count => Act::CrashAfter,
@@ -279,13 +309,15 @@ impl FaultLayer {
                 Act::Cancel
             }
             (Some(FaultPlan::UndoTwice(k)), true) if k == count => Act::Twice,
+            // Undos only run when the run fails: its last step does.
+            (Some(FaultPlan::UndoTwice(_)), false) if count == state.last => Act::Fail,
             _ => Act::Pass,
         };
         let fails_for_good = matches!(act, Act::Fail);
         if matches!(act, Act::Pass) || (state.fired && !fails_for_good) {
             return Act::Pass;
         }
-        state.fired = true;
+        state.fired = state.fired || undo || !matches!(plan, Some(FaultPlan::UndoTwice(_)));
         act
     }
 }
@@ -409,6 +441,7 @@ pub async fn run_with_faults(
     for (n, plan) in plans.into_iter().enumerate() {
         let run_id = format!("{run_prefix}-{n}");
         kit.arm(Some(plan));
+        kit.state().last = report.steps;
         drive(kit, engine, workflow, input, &run_id).await?;
         let expected = match plan {
             FaultPlan::Fail(_) | FaultPlan::UndoTwice(_) => None,
@@ -555,6 +588,8 @@ async fn check(
     }
     Ok(FaultOutcome {
         plan: plan.to_string(),
+        fault: plan.parts().0.to_owned(),
+        step: kit.state().met.clone(),
         run_id: run_id.to_owned(),
         status: status.map_or("missing", RunStatus::as_str).to_owned(),
         problems,

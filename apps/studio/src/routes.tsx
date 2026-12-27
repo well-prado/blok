@@ -43,10 +43,11 @@ const workflow = createRoute({
 	getParentRoute: () => root,
 	path: "/w/$",
 	validateSearch: (raw: Record<string, unknown>): WorkflowSearch => ({
-		view: raw.view === "runs" ? "runs" : undefined,
+		view: raw.view === "runs" || raw.view === "tests" ? raw.view : undefined,
 		run: text(raw.run),
 		block: text(raw.block),
 		code: raw.code === true || undefined,
+		case: text(raw.case),
 		try: raw.try === true || undefined,
 	}),
 	component: () => {

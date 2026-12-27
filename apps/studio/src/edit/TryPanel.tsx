@@ -3,13 +3,14 @@ import { useState } from "react";
 import type { RunDetail } from "@/api/types";
 import { Button, Icon, Input, MenuItem, Mono } from "@/ds";
 import { ago } from "@/lib/format";
-import { type Try, edits } from "./api";
+import { tests } from "@/tests/api";
+import type { Try } from "./api";
 
 export type With = Pick<Try, "request" | "case" | "run">;
 
 /** What the draft runs with: the last real request, a test's, or one written here. */
 export function TryPanel({ workflow, last, onRun, onClose }: { workflow: string; last: RunDetail | null; onRun: (request: With) => void; onClose: () => void }) {
-	const cases = useQuery({ ...edits.tests(), retry: false }).data?.find((file) => file.id === workflow)?.cases ?? [];
+	const cases = useQuery({ ...tests.list(), retry: false }).data?.files.find((file) => file.id === workflow)?.cases ?? [];
 	const body = (last?.run.input.kept ? (last.run.input.value as { body?: unknown } | null)?.body : undefined) ?? {};
 	const [text, setText] = useState(() => JSON.stringify(body, null, 2));
 	const [error, setError] = useState<string>();
@@ -41,8 +42,8 @@ export function TryPanel({ workflow, last, onRun, onClose }: { workflow: string;
 					</MenuItem>
 				)}
 				{cases.map((one) => (
-					<MenuItem key={one.name} icon="check" selected={chosen === `case:${one.name}`} onClick={() => pick(`case:${one.name}`)}>
-						Teste: {one.name}
+					<MenuItem key={one} icon="check" selected={chosen === `case:${one}`} onClick={() => pick(`case:${one}`)}>
+						Teste: {one}
 					</MenuItem>
 				))}
 				<MenuItem icon="file" selected={chosen === "own"} onClick={() => pick("own", "{}")}>

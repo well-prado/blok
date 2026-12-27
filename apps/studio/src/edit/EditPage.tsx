@@ -136,6 +136,15 @@ export function EditPage({ id, file, last, tabs, search, change }: EditPageProps
 			say({ text: error.message, color: "red" });
 		},
 	});
+	// Sent here from the tests, to see where a case goes.
+	const { mutate: tryNow } = trying;
+	const [arrived] = useState(search.case);
+	const ready = !!definition;
+	useEffect(() => {
+		if (!ready || !arrived) return;
+		change({ case: undefined }, true);
+		tryNow({ case: arrived });
+	}, [ready, arrived, change, tryNow]);
 	const tryUntil = (block: Block | undefined) => {
 		if (!block?.path) return setRunning(true);
 		trying.mutate({ until: block.path, ...(last ? { run: last.run.id } : {}) });

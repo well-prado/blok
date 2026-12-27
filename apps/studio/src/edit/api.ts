@@ -61,12 +61,6 @@ export interface Schema {
 	[word: string]: unknown;
 }
 
-export interface TestFile {
-	id: string;
-	kind: "node" | "workflow";
-	cases: { name: string }[];
-}
-
 export interface DraftInfo {
 	file: string;
 	hash: string;
@@ -86,7 +80,6 @@ export const edits = {
 			placeholderData: keepPreviousData,
 		}),
 	node: (id: string) => queryOptions({ queryKey: ["node", id], queryFn: () => v1<NodeDetail>(`/nodes/${idPath(id)}`), staleTime: 30_000 }),
-	tests: () => queryOptions({ queryKey: ["tests"], queryFn: async () => (await v1<{ files: TestFile[] }>("/tests")).files, staleTime: 10_000 }),
 };
 
 const put = (path: string, body: unknown): Ask & { path: string } => ({ path, method: "PUT", body });
