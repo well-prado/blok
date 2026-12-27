@@ -28,7 +28,18 @@ interface Drawing {
 	points: Series["points"];
 }
 
-export function Board({ board, minutes, pick, onPick }: { board: BlokDashboard; minutes: number; pick: Record<string, string>; onPick: (pick: Record<string, string>) => void }) {
+interface BoardProps {
+	board: BlokDashboard;
+	minutes: number;
+	pick: Record<string, string>;
+	onPick?: (pick: Record<string, string>) => void;
+	/** Only the tiles, with nothing to choose. */
+	bare?: boolean;
+	/** What can be done with a tile, while the panel is being made. */
+	tools?: (tile: DashboardPanel, index: number) => ReactNode;
+}
+
+export function Board({ board, minutes, pick, onPick, bare, tools }: BoardProps) {
 	const seconds = minutes * 60;
 	const span = { seconds, step: stepFor(0, seconds, 120) };
 	const every = board.refresh === undefined ? 15_000 : refreshMs(board.refresh);
@@ -45,7 +56,7 @@ export function Board({ board, minutes, pick, onPick }: { board: BlokDashboard; 
 	const places = useMemo(() => resolveOverlaps(board.panels.map((panel) => panel.grid)), [board.panels]);
 	const seen = variables.map((one, index) => ({ one, index })).filter(({ one }) => one.type !== "constant");
 
-	if (!board.panels.length) {
+	if (!board.panels.length && !tools) {
 		return (
 			<div className="page-mid">
 				<Empty title="Nada para mostrar ainda" />
@@ -54,10 +65,10 @@ export function Board({ board, minutes, pick, onPick }: { board: BlokDashboard; 
 	}
 	return (
 		<>
-			{seen.length > 0 && (
+			{!bare && seen.length > 0 && (
 				<div className="bar">
 					{seen.map(({ one, index }) => (
-						<Choice key={one.name} label={one.label ?? one.name} value={chosen[index] ?? ""} options={choices(one, options[index]?.data ?? [])} onChange={(value) => onPick({ ...pick, [one.name]: value })} />
+						<Choice key={one.name} label={one.label ?? one.name} value={chosen[index] ?? ""} options={choices(one, options[index]?.data ?? [])} onChange={(value) => onPick?.({ ...pick, [one.name]: value })} />
 					))}
 				</div>
 			)}
@@ -66,7 +77,7 @@ export function Board({ board, minutes, pick, onPick }: { board: BlokDashboard; 
 					const place = places[index] ?? panel.grid;
 					return (
 						<div key={panel.id} className="board-tile" style={{ ...gridStyle(place), order: place.y * 24 + place.x }}>
-							<Panel title={panel.title}>
+							<Panel title={panel.title} right={tools?.(panel, index)}>
 								<div className="board-in" title={panel.description}>
 									<Inside panel={panel} span={span} fill={fill} every={every} />
 								</div>

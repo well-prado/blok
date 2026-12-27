@@ -79,8 +79,8 @@ const CONNECTOR: Record<string, string> = { ai: "IA", api: "API", apns: "APNs", 
 
 /** `google-sheets` as `Google Sheets`, `@blok/auth` as `Auth`. */
 export const connectorName = (name: string) =>
-	name
-		.replace(/^@[^/]+\//, "")
+	// A node brought by itself is known by its own id.
+	(name.startsWith("@") ? name.replace(/^@[^/]+\//, "") : (name.split("/")[0] ?? name))
 		.split(/[-_]/)
 		.map((word) => CONNECTOR[word] ?? title(word))
 		.join(" ");

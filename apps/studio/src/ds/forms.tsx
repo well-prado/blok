@@ -3,7 +3,7 @@ import { Icon, Mark, cx } from "./basics";
 import type { IconName } from "./icons";
 import { MenuItem, type Place, Popover, below } from "./overlays";
 
-export function Input(p: { label?: string; value: string; onChange: (value: string) => void; placeholder?: string; type?: string; mono?: boolean; error?: string; autoFocus?: boolean; multiline?: boolean }) {
+export function Input(p: { label?: string; value: string; onChange: (value: string) => void; placeholder?: string; type?: string; mono?: boolean; error?: string; autoFocus?: boolean; multiline?: boolean; rows?: number }) {
 	const id = useId();
 	const shared = {
 		className: cx("in", p.mono !== false && "m"),
@@ -17,7 +17,7 @@ export function Input(p: { label?: string; value: string; onChange: (value: stri
 		<label className="lab">
 			{p.label}
 			{p.multiline ? (
-				<textarea {...shared} rows={6} spellCheck={false} onChange={(event) => p.onChange(event.target.value)} />
+				<textarea {...shared} rows={p.rows ?? 6} spellCheck={false} onChange={(event) => p.onChange(event.target.value)} />
 			) : (
 				<input {...shared} type={p.type ?? "text"} spellCheck={false} onChange={(event) => p.onChange(event.target.value)} />
 			)}

@@ -1,5 +1,5 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useMemo } from "react";
 import { queries, useCan } from "@/api/hooks";
 import { useKnown } from "@/api/known";
@@ -12,6 +12,7 @@ import { count, duration } from "@/lib/format";
 import { split } from "@/lib/names";
 import { Header, Page, Trouble } from "@/shell/Page";
 import { Command } from "@/shell/copy";
+import { BringNode } from "@/plans/Bring";
 import { nodeName } from "./names";
 import { type Port, connectorName, effectWord, ports } from "./words";
 
@@ -20,10 +21,28 @@ const TRIES = 5;
 
 export function NodePage({ id }: { id: string }) {
 	const { data: node, error, isPending, refetch } = useQuery(nodeQueries.node(id));
+	const can = useCan();
+	const go = useNavigate();
 	const home = { text: "Blocos", link: { to: "/blocks", search: node ? shelfOf(node) : {} } } as const;
 	return (
 		<Page label="Bloco">
-			<Header path={[home]} title={node ? nodeName(node) : id} right={node?.add && <Command line={node.add} />} />
+			<Header path={[home]} title={node ? nodeName(node) : id} right={
+					node?.add ? (
+						can.edit ? (
+							<BringNode node={node} title={nodeName(node)} />
+						) : (
+							<Command line={node.add} />
+						)
+					) : (
+						node?.source.kind === "project" &&
+						can.edit &&
+						node.facts?.handler && (
+							<Button variant="secondary" icon="edit" onClick={() => go({ to: "/blocks/edit/$", params: { _splat: id } })}>
+								Editar
+							</Button>
+						)
+					)
+				} />
 			<div className="page-body scr">
 				{node ? <Sheet node={node} /> : isPending ? <Loading /> : <Trouble error={error} retry={refetch} shape="b" />}
 			</div>

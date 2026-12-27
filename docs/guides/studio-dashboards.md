@@ -7,6 +7,10 @@ BLOK overview, and a Grafana dashboard converts with `blokctl obs import-grafana
 Studio's Panels page (`/__blok/studio/panels`) opens on an overview of the app that needs no file,
 and lists the app's own dashboards beside it. Logs and alerts are its other two tabs.
 
+**Novo painel** and **Editar** make a dashboard on the page: lines, bars, numbers, runs and logs of what the app keeps, without
+a query to write, saved as the same file. The tab of alerts makes and changes the rules of `alerts/rules.json` the same way.
+Both need the right to edit: `blokctl dev`, not `serve`.
+
 ```bash guide-test
 blokctl init shop && cd shop
 blokctl obs add metrics                       # the counters the panels draw

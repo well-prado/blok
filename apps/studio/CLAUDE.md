@@ -23,7 +23,8 @@ To act (stop, run again), open `/__blok/studio/#key=<key>` with the key of `samp
 | `src/canvas` | A workflow drawn: `graph` (definition to blocks), `layout` (places and wires), `play` (a run as a film), `preview` (a value as a drawing), `silhouette` (a workflow in one line), `Canvas` and `BlockView`. |
 | `src/shell` | Sidebar, page header, errors, sign-in, toasts, "the app stopped". |
 | `src/workflow`, `src/runs`, `src/map`, `src/blocks`, `src/boards` | One folder for each area. `src/routes.tsx` lists the addresses. |
-| `src/lib` | Words for times, names and triggers. `dashboard/` reads a panel's file (grid, times, variables); `grafanaImport.ts` waits for the route that saves one (BLOK-450). |
+| `src/plans` | Anything that changes the project's files: a plan is shown (`PlanDialog`), applied, and can be undone. `useWrite` in `src/api/plans.ts` does it in one go for a file a screen edits itself. |
+| `src/lib` | Words for times, names and triggers. `dashboard/` reads a panel's file (grid, times, variables). |
 
 A new area: its folder, its routes in `src/routes.tsx`, and its line in `src/shell/areas.ts`. It is in the sidebar only when it works.
 
@@ -36,6 +37,7 @@ A new area: its folder, its routes in `src/routes.tsx`, and its line in `src/she
 - **What a run holds is somebody's data.** It is drawn as text, never as HTML or a link; an image only from a `data:` address.
 - **The API leads.** A field that is not there yet is optional in `types.ts` and the screen does without it. Ask for a missing
   route instead of working around it.
+- **A file is written over what was read.** Send the hash of the text that was opened, so that a change made elsewhere is never lost.
 - **Every screen has its states**: reading (a skeleton, not a spinner), empty, nothing found, refused, broken with one way on.
 - Buttons that act show only when `useCan()` says so. An action that cannot be taken back asks for a reason.
 - Motion respects `prefers-reduced-motion`, and everything a mouse does a keyboard does too.

@@ -43,6 +43,7 @@ export function Popover(p: { label: string; at: Place; width?: number; role?: "m
 		const key = (event: KeyboardEvent) => {
 			if (event.key === "Escape") {
 				event.stopPropagation();
+				event.preventDefault(); // or the dialog it is in would close too
 				close.current();
 			}
 			if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
@@ -67,15 +68,18 @@ export function Popover(p: { label: string; at: Place; width?: number; role?: "m
 		<div ref={box} className="pan app over scr" role={p.role ?? "menu"} aria-label={p.label} style={{ ...p.at, width: p.width ?? 240 }}>
 			{p.children}
 		</div>,
-		document.body,
+		// An open dialog covers whatever is outside it.
+		[...document.querySelectorAll("dialog[open]")].at(-1) ?? document.body,
 	);
 }
 
-/** Below an element, inside the window. */
+/** Below an element, or above it where there is more room, inside the window. */
 export function below(element: Element, width = 240, align: "left" | "right" = "left"): Place {
 	const box = element.getBoundingClientRect();
 	const left = align === "left" ? box.left : box.right - width;
-	return { left: Math.max(8, Math.min(left, innerWidth - width - 8)), top: box.bottom + 6 };
+	const side = { left: Math.max(8, Math.min(left, innerWidth - width - 8)) };
+	const under = innerHeight - box.bottom;
+	return under < 240 && box.top > under ? { ...side, bottom: innerHeight - box.top + 6 } : { ...side, top: box.bottom + 6 };
 }
 
 export function Dialog(p: { title: string; width?: number; onClose: () => void; children?: ReactNode; actions?: ReactNode; onSubmit?: () => void }) {

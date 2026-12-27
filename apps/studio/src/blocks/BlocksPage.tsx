@@ -9,6 +9,7 @@ import { Button, Cap, Caps, Chip, Empty, Mono, Search, Skeleton, Tabs } from "@/
 import { count } from "@/lib/format";
 import { Header, Page, Trouble } from "@/shell/Page";
 import { Command } from "@/shell/copy";
+import { BringPack } from "@/plans/Bring";
 import { nodeName } from "./names";
 import { connectorName, connectors, find } from "./words";
 
@@ -27,6 +28,23 @@ const TABS: { value: Shelf; text: string }[] = [
 	{ value: "catalog", text: "Catálogo" },
 ];
 
+/** Where blocks come from, and the ready workflows made with them. */
+export function ShelfTabs({ at, q }: { at: Shelf | "templates"; q?: string }) {
+	const go = useNavigate();
+	return (
+		<Tabs
+			label="De onde"
+			items={[...TABS, { value: "templates" as const, text: "Modelos" }]}
+			value={at}
+			onChange={(value) => {
+				const words = q || undefined;
+				if (value === "templates") go({ to: "/blocks/templates", search: { q: words }, replace: true });
+				else go({ to: "/blocks", search: { from: value === "app" ? undefined : value, q: words }, replace: true });
+			}}
+		/>
+	);
+}
+
 const KINDS: Record<Shelf, NodeKind[]> = { app: ["project"], builtin: ["builtin"], catalog: ["block", "catalog"] };
 
 export function readBlocksSearch(raw: Record<string, unknown>): BlocksSearch {
@@ -40,6 +58,7 @@ export function BlocksPage({ search }: { search: BlocksSearch }) {
 	const at = search.from ?? "app";
 	const shelf = useQuery(nodeQueries.shelf(KINDS[at]));
 	const change = (next: BlocksSearch) => go({ to: "/blocks", search: next, replace: true });
+	const can = useCan();
 	const words = search.q ?? "";
 	const waiting = shelf.isPending || (at === "catalog" && shelf.data?.catalog === "loading");
 	return (
@@ -47,10 +66,16 @@ export function BlocksPage({ search }: { search: BlocksSearch }) {
 			<Header title="Blocos" />
 			<div className="page-body scr">
 				<div className="bar">
-					<Tabs label="De onde" items={TABS} value={at} onChange={(value) => change({ from: value === "app" ? undefined : value, q: search.q })} />
+					<ShelfTabs at={at} q={search.q} />
 					{search.of && <Chip onRemove={() => change({ ...search, of: undefined })}>{connectorName(search.of)}</Chip>}
 					<span style={{ flex: 1 }} />
 					<Search value={words} onChange={(q) => change({ ...search, q: q || undefined })} placeholder="Buscar bloco" />
+					{search.of && <BringPack key={search.of} name={search.of} onDone={() => change({})} />}
+					{at === "app" && can.edit && (
+						<Button variant="primary" icon="plus" onClick={() => go({ to: "/blocks/new" })}>
+							Novo bloco
+						</Button>
+					)}
 				</div>
 				{shelf.isError && !shelf.data ? (
 					<Trouble error={shelf.error} retry={shelf.refetch} />
@@ -77,7 +102,7 @@ function Found({ at, nodes, search }: { at: Shelf; nodes: NodeRow[]; search: Blo
 	if (!found.length) {
 		return (
 			<div className="page-mid">
-				{words ? <Empty shape="bbb" title={`Nada com “${words}”`} action={at !== "catalog" && <InCatalog words={words} />} /> : <Empty shape="bbb" title="Nenhum bloco seu ainda" />}
+				{words ? <Empty shape="bbb" title={`Nada com “${words}”`} action={at !== "catalog" ? <InCatalog words={words} /> : can.edit && <WriteIt />} /> : <Empty shape="bbb" title="Nenhum bloco seu ainda" />}
 			</div>
 		);
 	}
@@ -119,6 +144,15 @@ function Found({ at, nodes, search }: { at: Shelf; nodes: NodeRow[]; search: Blo
 	);
 }
 
+function WriteIt() {
+	const go = useNavigate();
+	return (
+		<Button variant="primary" icon="plus" onClick={() => go({ to: "/blocks/new" })}>
+			Escrever esse bloco
+		</Button>
+	);
+}
+
 function InCatalog({ words }: { words: string }) {
 	const go = useNavigate();
 	return (
@@ -128,7 +162,7 @@ function InCatalog({ words }: { words: string }) {
 	);
 }
 
-function NoCatalog({ off, retry }: { off: boolean; retry: () => void }) {
+export function NoCatalog({ off, retry }: { off: boolean; retry: () => void }) {
 	return (
 		<div className="page-mid">
 			{off ? (

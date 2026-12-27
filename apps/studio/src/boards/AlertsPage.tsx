@@ -1,49 +1,43 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useCan } from "@/api/hooks";
+import { planQueries } from "@/api/plans";
 import { type AlertView, type Silence, observe, useSilence } from "@/api/observe";
+import { readJson } from "@/blocks/write";
 import { Button, type Column, Empty, MenuItem, Mono, type Place, Popover, type RunLook, Skeleton, Status, Table, below } from "@/ds";
 import { useNow } from "@/lib/clock";
 import { duration } from "@/lib/format";
 import { split } from "@/lib/names";
 import { Header, Page } from "@/shell/Page";
 import { useSay } from "@/shell/Toasts";
+import { AlertDialog } from "./AlertDialog";
+import { workflowIn } from "./measures";
 import { BoardBar, Missing } from "./parts";
+import { type Line, type RuleFile, linesOf, targetText, titleOf, whenOf } from "./rules";
 import { unitText } from "./series";
 
+const RULES = "alerts/rules.json";
+
 const COLUMNS: Column[] = [
+	{ name: "Alerta", width: "minmax(220px, 1.3fr)" },
+	{ name: "Agora", width: "minmax(150px, .9fr)" },
+	{ name: "Avisa quando", width: "minmax(170px, 1fr)" },
+	{ name: "Quem recebe", width: "minmax(140px, .9fr)" },
+	{ name: "", width: "160px", align: "right" },
+];
+
+/** Without the file of the rules, only what is wrong is known. */
+const BARE: Column[] = [
 	{ name: "Alerta", width: "minmax(220px, 1.3fr)" },
 	{ name: "Agora", width: "minmax(130px, .7fr)" },
 	{ name: "O que houve", width: "minmax(220px, 1.6fr)" },
 	{ name: "", width: "130px", align: "right" },
 ];
 
-/** What the rules `blokctl obs add alerting` writes are about, for a person. */
-const KNOWN: Record<string, string> = {
-	BlokWorkflowErrorRate: "Muitas falhas",
-	BlokWorkflowP99Latency: "Workflow lento",
-	BlokStepP99Latency: "Bloco lento",
-	BlokStepRetries: "Muitas tentativas",
-	BlokJournalDown: "Banco fora do ar",
-	BlokJournalLag: "Execuções atrasadas",
-	BlokOrphanedRuns: "Execuções abandonadas",
-	BlokStuckRunningRun: "Execução presa",
-	BlokDurableRunsRetrying: "Muitas execuções tentando",
-	BlokTargetDown: "App fora do ar",
-	BlokDbPoolSaturated: "Banco sem conexão livre",
-	BlokSqlP99Latency: "Banco lento",
-	BlokRunHistoryLost: "Histórico perdido",
-	BlokTraceWriterBacklog: "Histórico atrasado",
-	BlokOtlpSpansLost: "Rastros perdidos",
-};
-
 const LOOK: Record<AlertView["status"], RunLook> = { firing: "stuck", pending: "retry", silenced: "off", resolved: "ok" };
 const ORDER: AlertView["status"][] = ["firing", "pending", "silenced", "resolved"];
 
-export const titleOf = (alert: AlertView) => {
-	const name = alert.labels.alertname ?? alert.rule.split("/").pop() ?? alert.rule;
-	return KNOWN[name] ?? name.replace(/^Blok/, "").replace(/([a-z])([A-Z])/g, "$1 $2");
-};
+const nameIn = (alert: AlertView) => titleOf(alert.labels.alertname ?? alert.rule.split("/").pop() ?? alert.rule, alert.annotations);
 
 /** What the rule says, without the workflow's id: the line already has its name. */
 const whyOf = ({ annotations: { summary }, labels: { workflow } }: AlertView) => (workflow && summary?.startsWith(`${workflow}: `) ? summary.slice(workflow.length + 2) : summary);
@@ -81,12 +75,21 @@ export function AlertsPage() {
 	const silences = useQuery(observe.silences()).data ?? [];
 	const now = useNow(10_000);
 	const can = useCan();
-	const rows = shown(alerts.data?.alerts ?? [], silences);
+	const source = useQuery({ ...planQueries.source(RULES), retry: false }).data;
+	const file = readJson<RuleFile>(source?.text);
+	const [open, setOpen] = useState<Line | "new">();
+	const rows = linesOf(file, shown(alerts.data?.alerts ?? [], silences));
 	return (
 		<Page label="Alertas">
 			<Header title="Painéis" />
 			<div className="page-body scr">
-				<BoardBar at="/panels/alerts" />
+				<BoardBar at="/panels/alerts">
+					{can.edit && file && !alerts.isError && (
+						<Button variant="primary" icon="plus" onClick={() => setOpen("new")}>
+							Novo alerta
+						</Button>
+					)}
+				</BoardBar>
 				{alerts.isError && !alerts.data ? (
 					<Missing what="alerts" error={alerts.error} retry={alerts.refetch} />
 				) : alerts.isPending ? (
@@ -103,25 +106,45 @@ export function AlertsPage() {
 					<section className="gp runs-list alert-lines">
 						<Table
 							label="Alertas"
-							columns={COLUMNS}
-							minWidth={760}
-							rows={rows.map((alert) => ({
-								key: `${alert.rule}:${alert.status === "silenced" ? alert.silencedBy : ""}:${JSON.stringify(alert.labels)}`,
-								selected: alert.status === "firing",
-								cells: [
-									<Status key="name" look={LOOK[alert.status]}>
-										{titleOf(alert)}
-										{alert.labels.workflow && <span style={{ color: "var(--t3)" }}>{split(alert.labels.workflow).name}</span>}
-									</Status>,
-									<span key="now" style={{ color: `var(--${alert.status === "firing" ? "rtxt" : "t2"})` }}>
-										{said(alert, silences, now)}
-									</span>,
-									<span key="why" title={alert.annotations.description ?? alert.annotations.summary} style={{ color: "var(--t2)" }}>
-										{whyOf(alert) ?? (alert.value !== null && <Mono>{unitText(alert.value)}</Mono>)}
-									</span>,
-									can.operate && alert.status !== "resolved" ? <Quiet key="quiet" alert={alert} /> : "",
-								],
-							}))}
+							columns={file ? COLUMNS : BARE}
+							minWidth={file ? 940 : 760}
+							rows={rows.map((line) => {
+								const { alert, rule } = line;
+								const workflow = alert?.labels.workflow ?? (rule && workflowIn(rule.expr));
+								const quiet = can.operate && alert && alert.status !== "resolved" && <Quiet alert={alert} />;
+								return {
+									key: line.key,
+									selected: alert?.status === "firing",
+									cells: [
+										<Status key="name" look={alert ? LOOK[alert.status] : "ok"}>
+											{rule ? titleOf(rule.alert, rule.annotations) : alert && nameIn(alert)}
+											{workflow && <span style={{ color: "var(--t3)" }}>{split(workflow).name}</span>}
+										</Status>,
+										<span key="now" title={alert && whyOf(alert)} style={{ color: `var(--${alert?.status === "firing" ? "rtxt" : "t2"})` }}>
+											{alert ? said(alert, silences, now) : "tudo certo"}
+										</span>,
+										...(file
+											? [
+													<span key="when" style={{ color: "var(--t2)" }}>
+														{rule && whenOf(rule)}
+													</span>,
+													<span key="who" style={{ color: `var(--${line.notify.length ? "t2" : "t3"})` }}>
+														{rule && (line.notify.map(targetText).join(", ") || "ninguém")}
+													</span>,
+													<span key="do" className="row-do">
+														{quiet}
+														{can.edit && line.at && <Button compact icon="edit" label={`Mudar ${titleOf(rule?.alert ?? "", rule?.annotations)}`} onClick={() => setOpen(line)} />}
+													</span>,
+												]
+											: [
+													<span key="why" title={alert?.annotations.description ?? alert?.annotations.summary} style={{ color: "var(--t2)" }}>
+														{alert && (whyOf(alert) ?? (alert.value !== null && <Mono>{unitText(alert.value)}</Mono>))}
+													</span>,
+													quiet || "",
+												]),
+									],
+								};
+							})}
 						/>
 					</section>
 				) : (
@@ -130,6 +153,7 @@ export function AlertsPage() {
 					</div>
 				)}
 			</div>
+			{open && file && source && <AlertDialog source={source} file={file} line={open === "new" ? undefined : open} onClose={() => setOpen(undefined)} />}
 		</Page>
 	);
 }

@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { ApiError } from "@/api/client";
 import { type AlertView, type Silence, isOff, rangeOf, toSeries } from "@/api/observe";
 import { curve, roof } from "@/ds";
-import { shown, titleOf } from "./AlertsPage";
+import { shown } from "./AlertsPage";
+import { titleOf } from "./rules";
 import { barsOf } from "./LogsPage";
 import { readBoardSearch, readLogSearch } from "./search";
 import { change, filled, levelColor, nameOf, paint, ranked, unitText } from "./series";
@@ -124,6 +125,5 @@ it("keeps a silence in sight until it ends", () => {
 });
 
 it("names an alert for a person", () => {
-	const alert = (alertname: string) => ({ rule: `runs/${alertname}`, labels: { alertname } }) as unknown as AlertView;
-	expect([titleOf(alert("BlokWorkflowErrorRate")), titleOf(alert("PixLento"))]).toEqual(["Muitas falhas", "Pix Lento"]);
+	expect([titleOf("BlokWorkflowErrorRate"), titleOf("PixLento"), titleOf("X", { title: "Meu" })]).toEqual(["Muitas falhas", "Pix Lento", "Meu"]);
 });

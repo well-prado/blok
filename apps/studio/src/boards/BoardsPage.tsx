@@ -1,10 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { observe } from "@/api/observe";
-import { Choice } from "@/ds";
+import { useState } from "react";
+import { useCan } from "@/api/hooks";
+import { Button, Choice } from "@/ds";
 import { durationSeconds } from "@/lib/dashboard/timeRange";
 import { Header, Page, Trouble } from "@/shell/Page";
 import { Board } from "./Board";
+import { EditBoard, NewBoard } from "./EditBoard";
 import { Overview } from "./Overview";
 import { BoardBar, Range } from "./parts";
 import { type BoardSearch, RANGES } from "./search";
@@ -21,6 +24,18 @@ export function BoardsPage({ search }: { search: BoardSearch }) {
 	const board = useQuery({ ...observe.board(search.board ?? ""), enabled: !!search.board });
 	const change = (next: BoardSearch) => go({ to: "/panels", search: next, replace: true });
 	const last = search.last ?? (search.board ? rangeOfFile(board.data?.time?.from) : 1440);
+	const can = useCan();
+	const [adding, setAdding] = useState(false);
+	if (search.board && search.edit && can.edit) {
+		return (
+			<Page label="Montar painel">
+				<Header title="Painéis" />
+				<div className="page-body scr">
+					<EditBoard key={search.board} name={search.board} minutes={last} />
+				</div>
+			</Page>
+		);
+	}
 	return (
 		<Page label="Painéis">
 			<Header title="Painéis" />
@@ -35,7 +50,18 @@ export function BoardsPage({ search }: { search: BoardSearch }) {
 						/>
 					)}
 					<Range value={last} onChange={(minutes) => change({ ...search, last: minutes })} />
+					{can.edit && search.board && board.data && (
+						<Button variant="secondary" icon="edit" onClick={() => go({ to: "/panels", search: { board: search.board, edit: true } })}>
+							Editar
+						</Button>
+					)}
+					{can.edit && !search.board && (
+						<Button variant="primary" icon="plus" onClick={() => setAdding(true)}>
+							Novo painel
+						</Button>
+					)}
 				</BoardBar>
+				{adding && <NewBoard taken={boards.map((one) => one.name)} onClose={() => setAdding(false)} />}
 				{!search.board ? (
 					<Overview minutes={last} />
 				) : board.isError ? (

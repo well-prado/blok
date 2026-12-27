@@ -283,5 +283,5 @@ export interface TestRun {
 	failed: number;
 	total?: number | null;
 	/** What the terminal would print, line by line; the last one says why it could not run. */
-	events?: { event: string; message?: string }[];
+	events?: { event: string; message?: string; case?: { name: string; ok: boolean; message?: string; ms?: number } }[];
 }

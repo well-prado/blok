@@ -1,6 +1,9 @@
 import { createRootRoute, createRoute, createRouter, redirect } from "@tanstack/react-router";
 import { BlocksPage, readBlocksSearch } from "./blocks/BlocksPage";
 import { NodePage } from "./blocks/NodePage";
+import { EditNodePage } from "./blocks/EditNodePage";
+import { NewNodePage } from "./blocks/NewNodePage";
+import { TemplatesPage } from "./blocks/TemplatesPage";
 import { AlertsPage } from "./boards/AlertsPage";
 import { BoardsPage } from "./boards/BoardsPage";
 import { LogsPage } from "./boards/LogsPage";
@@ -80,8 +83,24 @@ const panels = createRoute({ getParentRoute: () => root, path: "/panels", valida
 const logs = createRoute({ getParentRoute: () => root, path: "/panels/logs", validateSearch: readLogSearch, component: () => <LogsPage search={logs.useSearch()} /> });
 const alerts = createRoute({ getParentRoute: () => root, path: "/panels/alerts", component: AlertsPage });
 
+const templates = createRoute({
+	getParentRoute: () => root,
+	path: "/blocks/templates",
+	validateSearch: (raw: Record<string, unknown>): { q?: string } => ({ q: text(raw.q) }),
+	component: () => <TemplatesPage words={templates.useSearch().q ?? ""} />,
+});
+const newBlock = createRoute({ getParentRoute: () => root, path: "/blocks/new", component: NewNodePage });
+const editBlock = createRoute({
+	getParentRoute: () => root,
+	path: "/blocks/edit/$",
+	component: () => {
+		const id = editBlock.useParams()._splat ?? "";
+		return <EditNodePage key={id} id={id} />;
+	},
+});
+
 export const router = createRouter({
-	routeTree: root.addChildren([home, map, runs, compare, run, trace, workflow, blocks, block, panels, logs, alerts]),
+	routeTree: root.addChildren([home, map, runs, compare, run, trace, workflow, blocks, block, templates, newBlock, editBlock, panels, logs, alerts]),
 	basepath: "/__blok/studio",
 	defaultErrorComponent: Broken,
 	defaultNotFoundComponent: Nowhere,

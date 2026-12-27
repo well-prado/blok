@@ -6,6 +6,7 @@ import { Empty, Lines, Panel, Rank, Skeleton, Stat } from "@/ds";
 import { promDuration } from "@/lib/dashboard/timeRange";
 import { count, duration } from "@/lib/format";
 import { split, stepName } from "@/lib/names";
+import { ENDED } from "./measures";
 import { Missing } from "./parts";
 import { change, filled, ranked } from "./series";
 
@@ -18,9 +19,6 @@ const EACH: Record<number, [seconds: number, said: string]> = {
 	10080: [21_600, "a cada 6 h"],
 	43200: [86_400, "por dia"],
 };
-
-/** A run that waits or tries again is counted once it ends. */
-const ENDED = 'code!~"workflow_suspended|run_retrying"';
 
 const PERCENT = new Intl.NumberFormat("pt-BR", { style: "percent", maximumFractionDigits: 1 });
 

@@ -4,6 +4,7 @@ export interface BoardSearch {
 	last?: number;
 	/** The variables of the panel that were changed. */
 	pick?: Record<string, string>;
+	edit?: true;
 }
 
 export interface LogSearch {
@@ -28,7 +29,7 @@ const range = (value: unknown) => (RANGES.some((one) => one.value === String(val
 
 export function readBoardSearch(raw: Record<string, unknown>): BoardSearch {
 	const pick = raw.pick && typeof raw.pick === "object" ? Object.entries(raw.pick).filter((one): one is [string, string] => typeof one[1] === "string") : [];
-	return { board: text(raw.board), last: range(raw.last), pick: pick.length ? Object.fromEntries(pick) : undefined };
+	return { board: text(raw.board), last: range(raw.last), pick: pick.length ? Object.fromEntries(pick) : undefined, edit: raw.edit === true || undefined };
 }
 
 export const readLogSearch = (raw: Record<string, unknown>): LogSearch => ({ q: text(raw.q), bad: raw.bad === true || undefined, live: raw.live === true || undefined, last: range(raw.last) });
