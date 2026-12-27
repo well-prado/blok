@@ -1,0 +1,149 @@
+import { describe, expect, it } from "vitest";
+import type { Definition, RunDetail, WorkflowInfo } from "@/api/types";
+import { entriesOf, infoOf } from "@/canvas/entries";
+import { buildGraph } from "@/canvas/graph";
+import { tree } from "@/lib/names";
+import { fileOf, idOf } from "./api";
+import { before, beside, copyAfter, differences, insert, move, remove, rename, unwrap, wrap } from "./change";
+import { diff, linesOf } from "./lines";
+import { blank, drafted, freeId, idFor, slug } from "./names";
+import { runOn } from "./runOn";
+import { readText, textOf } from "./useDraft";
+import { parsed, pathsIn, ruleOf, ruleText } from "./values";
+import { fixOf } from "./words";
+
+const step = (name: string, inputs: Record<string, unknown> = {}) => ({ name, node: "id/uuid@1", inputs });
+const flow = (...steps: unknown[]): Definition => ({ name: "pedidos/pagar", trigger: { http: { method: "POST", path: "/p" } }, steps });
+const names = (definition: Definition) => definition.steps.map((one) => (one as { name?: string }).name);
+
+describe("changing the blocks", () => {
+	it("puts a block in its place and says where it is", () => {
+		const made = insert(flow(step("a"), step("b")), beside("/steps/0", "after"), step("c"));
+		expect(names(made.definition)).toEqual(["a", "c", "b"]);
+		expect(made.at).toBe("/steps/1");
+	});
+
+	it("moves a block forward and back", () => {
+		const three = flow(step("a"), step("b"), step("c"));
+		expect(names(move(three, "/steps/0", { list: "/steps", index: 3 }).definition)).toEqual(["b", "c", "a"]);
+		expect(names(move(three, "/steps/2", { list: "/steps", index: 0 }).definition)).toEqual(["c", "a", "b"]);
+		expect(names(three)).toEqual(["a", "b", "c"]);
+	});
+
+	it("runs another block beside one, and tidies it when one is left", () => {
+		const both = insert(flow(step("a")), { list: "/steps/0/+beside", index: 1 }, step("b")).definition;
+		expect(both.steps).toEqual([{ parallel: [step("a"), step("b")] }]);
+		expect(remove(both, "/steps/0/parallel/1").steps).toEqual([step("a")]);
+	});
+
+	it("puts a step in a transaction and takes it out", () => {
+		const held = wrap(flow(step("a"), step("b")), "/steps/1");
+		expect(held.definition.steps[1]).toMatchObject({ transaction: expect.anything(), steps: [step("b")] });
+		expect(unwrap(held.definition, "/steps/1").steps).toEqual([step("a"), step("b")]);
+	});
+
+	it("renames a step where others read it, and only it", () => {
+		const read = flow(step("a"), step("b", { x: "${a.id} de ${ab.id}", y: "${a}" }));
+		const now = rename(read, "/steps/0", "novo");
+		expect(now.steps[1]).toMatchObject({ inputs: { x: "${novo.id} de ${ab.id}", y: "${novo}" } });
+	});
+
+	it("gives a copy a name of its own", () => {
+		expect(names(copyAfter(flow(step("a")), "/steps/0").definition)).toEqual(["a", "a2"]);
+	});
+
+	it("knows what ran before a block, on its own branch only", () => {
+		const branches = flow(step("a"), { conditions: [{ if: "${a.id} == 1", steps: [step("sim")] }, { else: [step("nao"), step("fim")] }] });
+		expect(before(branches, "/steps/1/conditions/1/else/1").map((one) => one.name)).toEqual(["a", "nao"]);
+	});
+
+	it("says what changed, block by block", () => {
+		const said = differences(flow(step("a", { x: 1 }), step("b")), flow(step("a", { x: 2 }), step("c")));
+		expect(said.map((one) => [one.how, one.name.split(".")[0]?.split(" ")[0]])).toEqual(expect.arrayContaining([["gone", "b"], ["new", "c"]]));
+		expect(said.some((one) => one.how === "changed" && one.name.startsWith("a"))).toBe(true);
+	});
+});
+
+describe("what a field holds", () => {
+	it("reads a number, a text and data as what they are", () => {
+		expect(parsed("12", ["integer"])).toBe(12);
+		expect(parsed("12", ["string"])).toBe("12");
+		expect(parsed("${a.id}", ["integer"])).toBe("${a.id}");
+		expect(parsed("", ["string"])).toBeUndefined();
+	});
+
+	it("reads a rule and writes the same one", () => {
+		const rule = ruleOf("${risco.score} < 70");
+		expect(rule).toMatchObject({ how: "<", right: "70" });
+		expect(rule && ruleText(rule)).toBe("${risco.score} < 70");
+		expect(ruleOf("${a} == 1 && ${b} == 2")).toBeNull();
+	});
+
+	it("lists the data of a value, with samples", () => {
+		expect(pathsIn({ rows: [{ id: 7 }] }, "a").find((one) => one.path === "a.rows.0.id")?.sample).toBe(7);
+	});
+
+	it("mends an error that has no answer", () => {
+		const problem = { code: "missing-status", severity: "error" as const, workflow: "", at: null, step: null, field: null, suggestion: null, message: 'step can fail with "sem_caixa", and the trigger gives that no status' };
+		expect((fixOf(problem, flow())?.definition.trigger.http as { errors: unknown }).errors).toMatchObject({ sem_caixa: expect.any(Number) });
+	});
+});
+
+describe("files", () => {
+	it("turns what was typed into a name", () => {
+		expect(slug(" Pagar com Pix! ")).toBe("pagar-com-pix");
+		expect(slug("Pedidos / Ação")).toBe("pedidos/acao");
+		expect(slug("../../etc")).toBe("etc");
+		expect(idFor("pedidos", "Novo")).toBe("workflows/pedidos/novo@1");
+	});
+
+	it("goes from an id to its file and back", () => {
+		for (const id of ["workflows/pedidos/pagar@1", "workflows/oi@2"]) expect(idOf(fileOf(id))).toBe(id);
+		expect(fileOf("workflows/a/b@1")).toBe("workflows/v1/a/b/b.json");
+		expect(blank("workflows/a/b@1").$schema).toBe("../../../../.blok/project-workflow.schema.json");
+	});
+
+	it("finds a free name", () => {
+		expect(freeId("workflows/a-copia@1", new Set(["workflows/a-copia@1"]))).toBe("workflows/a-copia-2@1");
+	});
+
+	it("lists what is only a draft, and not the drafts of files there are", () => {
+		const draft = (file: string, isNew: boolean) => ({ file, hash: "", fileChanged: false, new: isNew, savedAtMs: 0 });
+		const found = drafted([draft("workflows/v1/a/b/b.json", true), draft("workflows/v1/c/c.json", false), draft("workflows/v1/d/d.test.json", true)], []);
+		expect(found.map((one) => one.id)).toEqual(["workflows/a/b@1"]);
+	});
+
+	it("shows a folder that holds nothing yet", () => {
+		const root = tree([{ id: "workflows/a/b@1" } as WorkflowInfo], ["novo", "a"]);
+		expect(root.folders.map((one) => [one.path, one.total])).toEqual([["a", 1], ["novo", 0]]);
+		expect(root.total).toBe(1);
+	});
+
+	it("does not take a broken text for a workflow", () => {
+		expect(readText("{ nope")).toBeNull();
+		expect(readText(textOf(flow(step("a"))))).toEqual(flow(step("a")));
+	});
+});
+
+describe("the text", () => {
+	it("knows the lines of each block", () => {
+		const definition = flow(step("a"), step("b"));
+		const at = linesOf(definition).get("/steps/1");
+		const lines = JSON.stringify(definition, null, 2).split("\n").slice((at?.first ?? 0) - 1, at?.last);
+		expect(JSON.parse(lines.join("\n"))).toEqual(step("b"));
+	});
+
+	it("shows only what changed, with what is around", () => {
+		const lines = diff("a\nb\nc\nd\ne\nf\ng", "a\nb\nc\nX\ne\nf\ng", 1);
+		expect(lines.map((one) => `${one.change ?? " "}${one.text}`)).toEqual([" c", "-d", "+X", " e"]);
+		expect(diff("a", "a")).toEqual([]);
+	});
+});
+
+it("puts a run on blocks that moved since", () => {
+	const moved = flow(step("novo"), { conditions: [{ if: "${novo.id} == 1", steps: [step("pix")] }] });
+	const graph = buildGraph({ workflow: infoOf("workflows/a@1", moved), definition: moved, entries: entriesOf(moved) });
+	const own = [...graph.blocks.values()].find((block) => block.name === "pix")?.path;
+	const run = { run: {}, steps: [{ path: "pix", kind: "step" }, { path: "saiu", kind: "step" }] } as unknown as RunDetail;
+	expect(runOn(run, graph).steps.map((one) => one.path)).toEqual([own]);
+});

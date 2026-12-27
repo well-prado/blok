@@ -21,6 +21,7 @@ use blok_engine::{
     TraceRun, TraceStore,
 };
 use blok_server::BlokServerBuilder;
+use blok_server::studio_api::screens::Screens;
 use blok_store_memory::MemoryStore;
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -53,6 +54,7 @@ fn ping_workflow() -> Workflow {
                 frames: None,
                 max_body_bytes: None,
                 require_body: false,
+                from_any_site: false,
                 error_body: None,
                 live: None,
                 stream: None,
@@ -86,6 +88,7 @@ fn ping_workflow() -> Workflow {
             until: None,
             retries: None,
             deadline: None,
+            off: false,
             on_error: None,
             catch: None,
             undo: None,
@@ -166,7 +169,7 @@ async fn blok_server_enforces_runtime_readiness_and_serves_http_health_and_studi
 
     let server = BlokServerBuilder::new(engine, vec![("workflows/ping@1".to_owned(), wf)], shapes)
         .contracts(vec![contract])
-        .studio_dist_dir(studio_dist.clone())
+        .studio_screens(Screens::Folder(studio_dist.clone()))
         .project_runtimes(
             ProjectRuntimeConfig::default()
                 .with_default_runtime(RUNTIME_WASI)
@@ -198,7 +201,7 @@ async fn blok_server_enforces_runtime_readiness_and_serves_http_health_and_studi
     // Studio static SPA serving + path traversal rejection
     let spa = app
         .clone()
-        .oneshot(Request::get("/__blok").body(Body::empty()).unwrap())
+        .oneshot(Request::get("/__blok/studio").body(Body::empty()).unwrap())
         .await
         .unwrap();
     assert_eq!(spa.status(), StatusCode::OK);
@@ -210,7 +213,7 @@ async fn blok_server_enforces_runtime_readiness_and_serves_http_health_and_studi
     let asset = app
         .clone()
         .oneshot(
-            Request::get("/__blok/assets/app.js")
+            Request::get("/__blok/studio/assets/app.js")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -221,13 +224,13 @@ async fn blok_server_enforces_runtime_readiness_and_serves_http_health_and_studi
     let traversal = app
         .clone()
         .oneshot(
-            Request::get("/__blok/assets/..%2Findex.html")
+            Request::get("/__blok/studio/assets/..%2Findex.html")
                 .body(Body::empty())
                 .unwrap(),
         )
         .await
         .unwrap();
-    assert_eq!(traversal.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(traversal.status(), StatusCode::NOT_FOUND);
 
     // Studio API (`apps/studio` direct `/__blok/*` contract)
     let st_health = app

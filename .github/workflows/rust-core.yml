@@ -104,7 +104,7 @@ jobs:
           BLOK_TEST_POSTGRES_URL: postgres://blok:blok_ci_password@127.0.0.1:5432/blok_test
         run: |
           cargo test -p blok-store-sql -- --nocapture
-          cargo test -p blok-cli --test node_test_postgres_e2e --test blocks_checks_e2e -- --nocapture
+          cargo test -p blok-cli --test node_test_postgres_e2e --test blocks_checks_e2e --test pause_e2e --test channel_trigger_e2e --test live_routes_e2e --test studio_truth_e2e -- --nocapture
 
       # Real `blokctl serve --workers` replicas on a private Postgres the tests stop, start and
       # outlive (initdb/pg_ctl of the runner's PostgreSQL), with replicas killed by SIGKILL:
@@ -249,6 +249,9 @@ jobs:
 
       - name: ctx.log and ctx.metrics in the 13 languages (ADR 0072)
         run: cargo test -p blok-triggers --test polyglot_says -- --nocapture --test-threads=2
+
+      - name: A stopped run's step hears of it in the 13 languages (BLOK-463)
+        run: cargo test -p blok-triggers --test polyglot_stop -- --nocapture --test-threads=2
 
       - name: Third-party packages per language (ADR 0042, every polyglot_deps_<lang> test)
         run: cargo test -p blok-triggers --test 'polyglot_deps_*' -- --nocapture --test-threads=2

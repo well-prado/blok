@@ -1,0 +1,32 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "orders/look",
+  "description": "Shows what the bank did and what the background workflows heard.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "GET",
+      "path": "/orders/look"
+    }
+  },
+  "steps": [
+    {
+      "name": "bank",
+      "node": "db/query@1",
+      "inputs": {
+        "query": "orders/bank"
+      }
+    },
+    {
+      "name": "heard",
+      "node": "db/query@1",
+      "inputs": {
+        "query": "heard/all"
+      }
+    }
+  ],
+  "result": {
+    "bank": "${bank.rows}",
+    "heard": "${heard.rows}"
+  }
+}

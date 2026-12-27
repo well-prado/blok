@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use blok_domain::BlokError;
-use blok_engine::TraceRun;
+use blok_engine::{TraceRun, is_try};
 use sqlx::{AnyConnection, AssertSqlSafe, Connection, Row};
 
 use crate::store::{map_sql_err, to_i64};
@@ -90,7 +90,7 @@ async fn numbers<'a>(
     let mut seen = numbered(conn, &old).await?;
     let mut of: BTreeMap<&str, Vec<&Labelled>> = BTreeMap::new();
     for run in runs {
-        if !run.workflow_id.is_empty() && seen.insert(run.run_id.clone()) {
+        if !run.workflow_id.is_empty() && !is_try(&run.run_id) && seen.insert(run.run_id.clone()) {
             of.entry(&run.workflow_id).or_default().push(run);
         }
     }
@@ -145,6 +145,27 @@ pub(crate) async fn insert(
     conn: &mut AnyConnection,
     rows: &[TagRow<'_>],
 ) -> Result<(), sqlx::Error> {
+    let keep = "DO UPDATE SET durable = EXCLUDED.durable
+             WHERE blok_run_tags.durable < EXCLUDED.durable";
+    put(conn, rows, keep).await
+}
+
+/// The same, a value over the one the run has under its name.
+pub(crate) async fn replace(
+    conn: &mut AnyConnection,
+    rows: &[TagRow<'_>],
+) -> Result<(), sqlx::Error> {
+    let newest = "DO UPDATE SET value = EXCLUDED.value, durable = EXCLUDED.durable
+             WHERE blok_run_tags.value <> EXCLUDED.value
+                OR blok_run_tags.durable < EXCLUDED.durable";
+    put(conn, rows, newest).await
+}
+
+async fn put(
+    conn: &mut AnyConnection,
+    rows: &[TagRow<'_>],
+    on_conflict: &str,
+) -> Result<(), sqlx::Error> {
     for chunk in rows.chunks(ROWS_PER_STATEMENT) {
         let sql = format!(
             "INSERT INTO blok_run_tags (run_id, name, value, started_at_ms, durable)
@@ -155,8 +176,7 @@ pub(crate) async fn insert(
                 CASE WHEN EXISTS (SELECT 1 FROM blok_runs j WHERE j.run_id = v.column1)
                     THEN 1 ELSE 0 END
              FROM (VALUES {}) AS v WHERE true
-             ON CONFLICT (run_id, name) DO UPDATE SET durable = EXCLUDED.durable
-             WHERE blok_run_tags.durable < EXCLUDED.durable",
+             ON CONFLICT (run_id, name) {on_conflict}",
             placeholders(chunk.len(), 4)
         );
         let mut query = sqlx::query(AssertSqlSafe(sql)).persistent(false);

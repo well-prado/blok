@@ -43,8 +43,8 @@ fn queue_workflow(dir: &Path, version: &str) {
     workflow(dir, "work", &trigger, &steps, &json!({ "ok": true }));
 }
 
-fn project() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("blok-dev-workers-{}", std::process::id()));
+fn project(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("blok-dev-workers-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let init = Command::new(BIN)
@@ -191,7 +191,7 @@ impl Dev {
 
 #[tokio::test]
 async fn an_edited_queue_and_a_new_cron_run_without_a_restart() {
-    let dir = project();
+    let dir = project("reload");
     let mut dev = Dev::start(&dir).await;
     dev.add(0).await;
     dev.until_ran(&["v1"]).await;
@@ -239,5 +239,56 @@ async fn an_edited_queue_and_a_new_cron_run_without_a_restart() {
         "{stopped:?}\n{}",
         dev.log()
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// BLOK-500: a step that may write reads what another process just wrote to the dev database, each
+/// time, next to the workers and the journal on the same connection.
+#[tokio::test]
+async fn a_step_that_writes_reads_what_another_process_wrote() {
+    let dir = project("outside");
+    let contract = json!({ "id": "jobs/peek@1", "runtime": "runtime.nodejs", "effects": ["db"],
+        "input": { "type": "object", "additionalProperties": false, "properties": {} },
+        "output": { "type": "object", "additionalProperties": false, "required": ["by"],
+            "properties": { "by": { "type": "string" } } } });
+    write(
+        &dir,
+        "nodes/v1/peek/peek.contract.json",
+        &contract.to_string(),
+    );
+    write(
+        &dir,
+        "nodes/v1/peek/peek.mjs",
+        "export default async (_, ctx) => ({ by: (await ctx.sql('SELECT by_whom FROM ran WHERE id = 1')).rows[0].by_whom });",
+    );
+    let peek = |name: &str| json!({ "name": name, "node": "jobs/peek@1" });
+    workflow(
+        &dir,
+        "peek",
+        &json!({ "http": { "method": "GET", "path": "/peek" } }),
+        &json!([peek("first"), peek("then")]),
+        &json!({ "by": ["${first.by}", "${then.by}"] }),
+    );
+    let dev = Dev::start(&dir).await;
+    for n in 0..12 {
+        let by = format!("outside-{n}");
+        write(
+            &dir,
+            "seeds/ran.sql",
+            &format!("INSERT OR REPLACE INTO ran (id, by_whom) VALUES (1, '{by}');"),
+        );
+        let seeded = Command::new(BIN)
+            .arg("--cwd")
+            .arg(&dir)
+            .args(["db", "seed"])
+            .env_remove("DATABASE_URL")
+            .output()
+            .unwrap();
+        assert!(seeded.status.success(), "{seeded:?}");
+        let answer = dev.http.get(format!("{}/peek", dev.base)).send().await;
+        let body: Value = answer.unwrap().json().await.unwrap();
+        assert_eq!(body, json!({ "by": [by, by] }), "{}", dev.log());
+    }
+    drop(dev);
     let _ = std::fs::remove_dir_all(&dir);
 }

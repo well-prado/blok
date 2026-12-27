@@ -453,6 +453,28 @@ async fn a_key_is_swapped_without_a_restart(replicas: &[Server; 2], within: Dura
         .collect();
     assert_eq!(versions, BTreeSet::from([1, 2]), "{body}");
     assert!(body["reads"][0]["step"].is_string(), "{body}");
+    a_key_is_taken_away(replicas, within).await;
+}
+
+/// The new value stands on one replica and is gone from both once removed; its number goes on.
+async fn a_key_is_taken_away(replicas: &[Server; 2], within: Duration) {
+    let [a, b] = replicas;
+    let (status, body) = a.studio("DELETE", "/api", Value::Null).await;
+    assert_eq!((status, &body["error"]), (409, &json!("in_use")), "{body}");
+    assert_eq!(body["usedBy"], json!(["workflows/api/show@1"]));
+    let (status, body) = a.studio("DELETE", "/api?force=true", Value::Null).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(a.get("/api/show").await.0, 500);
+    let since = Instant::now();
+    while b.get("/api/show").await.0 == 200 {
+        assert!(since.elapsed() < within, "the other replica still has it");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let (_, body) = b.studio("GET", "/api", Value::Null).await;
+    assert_eq!(body["connection"]["state"], "missing", "{body}");
+    let again = json!({ "fields": { "apiKey": "sk_again_six" } });
+    let (_, body) = a.studio("PUT", "/api", again).await;
+    assert_eq!(body["version"], 3, "{body}");
 }
 
 async fn a_withdrawn_consent_shows(replicas: &[Server; 2], provider: &Shared) {
@@ -606,7 +628,7 @@ fn catalog(dir: &Path, url: &str) -> String {
     );
     let auth = json!({
         "type": "oauth2", "authorizeUrl": format!("{url}/authorize"), "tokenUrl": format!("{url}/token"),
-        "pkce": true, "refresh": "rotates", "expiresIn": LIFE,
+        "pkce": true, "refresh": "rotates", "callbackHost": "127.0.0.1", "expiresIn": LIFE,
         "scopes": { "mail/count@1": ["mail.read"], "mail/send@1": ["mail.send"] },
     });
     let connector = json!({
@@ -684,7 +706,8 @@ async fn the_terminal_connects_an_account_for_a_catalog_connector() {
     let (address, mut rest) = printed_url(&mut child);
     let sent = query_of(&address);
     assert_eq!(sent["scope"], "mail.read", "only what the app uses");
-    assert!(sent["redirect_uri"].starts_with(&format!("http://localhost:{port}/")));
+    // The connector says its provider refuses `localhost`, as Spotify does (BLOK-474).
+    assert!(sent["redirect_uri"].starts_with(&format!("http://127.0.0.1:{port}/")));
     pick(&sent["redirect_uri"], &sent["state"]).await;
     let out = child.wait_with_output().unwrap();
     let mut said = String::new();

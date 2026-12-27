@@ -774,6 +774,10 @@ async fn deploy_body(
     if let Some(text) = &client {
         texts.push((super::client_env::FILE, text));
     }
+    // The upload leaves `.git` behind: the app's history learns here who published it.
+    let made = super::releases::from_git(project_dir).unwrap_or_default();
+    let made = serde_json::to_string(&made).unwrap_or_default();
+    texts.push((super::releases::ABOUT_FILE, &made));
     if let Some(text) = slot["dockerfile"].as_str() {
         eprintln!("blok cloud: base images come from the panel's copies, not from Docker Hub");
         texts.push(("Dockerfile", text));
@@ -1152,12 +1156,14 @@ pub fn detection(dir: &Path, base_image: &str) -> Value {
         }
     };
     let (crons, stream_sources) = triggers(&project);
+    let polled_sources = polled_sources(&project);
     let (connections, accounts) = super::cloud_declared::declared(dir, &project);
     json!({
         "extensions": extensions,
         "migrations": migrations,
         "crons": crons,
         "stream_sources": stream_sources,
+        "polled_sources": polled_sources,
         "connections": connections,
         "accounts": accounts,
         "base_image": base_image,
@@ -1187,6 +1193,17 @@ fn triggers(project: &crate::project::LoadedProject) -> (Vec<Value>, Vec<String>
     crons.sort_by(|a, b| a.0.cmp(&b.0));
     let crons = crons.into_iter().map(|(_, entry)| entry).collect();
     (crons, sources.into_iter().collect())
+}
+
+/// The streams among those whose source says when to call it again: the app may sleep until then
+/// (BLOK-472).
+fn polled_sources(project: &crate::project::LoadedProject) -> std::collections::BTreeSet<&str> {
+    let streams = project.workflows.iter().filter_map(|(_, wf)| {
+        let stream = wf.trigger.as_ref()?.stream.as_ref()?;
+        let contract = project.contracts.get(&stream.source.as_ref()?.node)?;
+        contract.is_polled_source().then_some(stream.name.as_str())
+    });
+    streams.collect()
 }
 
 /// `owner/name` of a GitHub remote URL (https, ssh or scp-like), else None.
@@ -1462,9 +1479,23 @@ mod tests {
             json!({ "stream": { "name": "orders", "group": "g", "source": { "node": "rabbitmq/listen@1" } } }),
         );
         trigger("own", json!({ "stream": { "name": "own", "group": "g" } }));
+        trigger(
+            "news",
+            json!({ "stream": { "name": "news", "group": "g", "source": { "node": "feed/listen@1" } } }),
+        );
+        let feed = json!({
+            "id": "feed/listen@1", "effects": ["stream.source"], "input": { "type": "object" },
+            "output": { "type": "object", "properties": { "nextAt": { "type": "integer" } } }
+        });
+        let _ = std::fs::create_dir_all(dir.join("nodes/v1/feed"));
+        let _ = std::fs::write(
+            dir.join("nodes/v1/feed/feed.contract.json"),
+            feed.to_string(),
+        );
         let _ = std::fs::write(dir.join("blok.json"), r#"{ "name": "x", "blok": "3.0.0" }"#);
         let found = detection(&dir, "img:1");
-        assert_eq!(found["stream_sources"], json!(["orders"]));
+        assert_eq!(found["stream_sources"], json!(["news", "orders"]));
+        assert_eq!(found["polled_sources"], json!(["news"]));
         assert_eq!(
             found["crons"],
             json!([

@@ -1,0 +1,38 @@
+{
+  "$schema": "https://raw.githubusercontent.com/well-prado/blok/main/schemas/v1/blok.schema.json",
+  "name": "loja",
+  "version": "0.1.0",
+  "blok": "3.0.0-beta.42",
+  "runtimes": {
+    "enabled": {
+      "runtime.nodejs": {},
+      "runtime.bun": {}
+    }
+  },
+  "connections": {
+    "accounts": {
+      "planilhas": {
+        "client": "planilhas-app",
+        "authorizeUrl": "http://localhost:3999/entrar",
+        "tokenUrl": "http://localhost:3999/token",
+        "scopes": [
+          "planilhas"
+        ]
+      }
+    }
+  },
+  "budgets": {
+    "asaas": {
+      "limit": 25000,
+      "per": "24h"
+    }
+  },
+  "observability": {
+    "modules": [
+      "logging",
+      "metrics"
+    ],
+    "metricsBackend": "blok",
+    "loggingBackend": "blok"
+  }
+}

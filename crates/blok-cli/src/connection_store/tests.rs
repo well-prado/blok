@@ -420,6 +420,7 @@ async fn opened(
         env_store,
         sql: None,
         dev: false,
+        file: None,
     })
     .await
 }

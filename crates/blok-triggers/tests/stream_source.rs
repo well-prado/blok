@@ -11,7 +11,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use blok_domain::{BlokError, ErrorCategory, JsonSchema, NodeContract, StreamSource, StreamStart};
 use blok_engine::streams::{fetch, join_group, list};
-use blok_engine::streams_source::{SourceMessage, claim_source, deliver, sweep_read};
+use blok_engine::streams_source::{
+    SourceMessage, claim_source, deliver, forget_other_calls, sweep_read,
+};
 use blok_engine::{Engine, EngineBuilder, NodeContext, NodeHandler, SqlGateway};
 use blok_store_sql::SqlStore;
 use blok_triggers::{
@@ -108,7 +110,7 @@ async fn delivers_once_and_resumes(db: Arc<SqlStore>) {
     one.start().await.unwrap();
     for _ in 0..2 {
         let polled = one.poll().await.unwrap();
-        assert!(matches!(polled, SourcePoll::Ended { delivered: 2 }));
+        assert!(matches!(polled, SourcePoll::Ended { delivered: 2, .. }));
     }
     assert_eq!(values(&db).await, [json!(1), json!(2), json!(3)]);
 
@@ -136,6 +138,130 @@ async fn delivers_once_and_resumes(db: Arc<SqlStore>) {
     counts_failures(&db, &node, &two).await;
 }
 
+/// Says when to be called again, or fails.
+struct Feed {
+    contract: NodeContract,
+    calls: std::sync::atomic::AtomicU32,
+    next: Result<u64, u64>,
+}
+
+#[async_trait]
+impl NodeHandler for Feed {
+    fn contract(&self) -> &NodeContract {
+        &self.contract
+    }
+
+    async fn run(&self, _: Value, _: &NodeContext) -> Result<Value, BlokError> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        match self.next {
+            Ok(at) => Ok(json!({ "nextAt": at })),
+            Err(asked) => {
+                let down = ErrorCategory::Dependency;
+                let err = BlokError::new("upstream_unavailable", "later", "t/listen@1", down);
+                Err(err.with_retry_after_ms(asked))
+            }
+        }
+    }
+}
+
+fn feed(next: Result<u64, u64>) -> Arc<Feed> {
+    let mut contract = contract();
+    let output = json!({ "type": "object", "properties": { "nextAt": { "type": "integer" } } });
+    contract.output = serde_json::from_value(output).unwrap();
+    assert!(contract.is_polled_source());
+    Arc::new(Feed {
+        contract,
+        calls: std::sync::atomic::AtomicU32::new(0),
+        next,
+    })
+}
+
+fn calls(node: &Feed) -> u32 {
+    node.calls.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// BLOK-472: nobody calls a source that polls before the time it named, not even another process,
+/// and the app's next wake is that time.
+async fn is_called_when_it_said(db: Arc<SqlStore>) {
+    let far = 4_000_000_000_000;
+    let node = feed(Ok(far));
+    let handler = || Arc::clone(&node) as Arc<dyn NodeHandler>;
+    let one = worker(handler(), &db, "one");
+    one.start().await.unwrap();
+    is_due_before(&db, far).await;
+    for _ in 0..2 {
+        let polled = one.poll().await.unwrap();
+        assert!(
+            matches!(polled, SourcePoll::Ended { delivered: 0, next_at_ms: Some(at) } if at == far)
+        );
+    }
+    assert_eq!(calls(&node), 1);
+    assert_eq!(db.next_wake_ms().await.unwrap(), Some(far));
+    one.release().await.unwrap();
+    assert_eq!(
+        db.next_wake_ms().await.unwrap(),
+        Some(far),
+        "a stop keeps it"
+    );
+    let two = worker(handler(), &db, "two");
+    two.start().await.unwrap();
+    two.poll().await.unwrap();
+    assert_eq!(calls(&node), 1, "a new process called it early");
+    two.release().await.unwrap();
+
+    another_feed_is_looked_at_at_once(&db, &node).await;
+    a_failure_waits_as_asked(&db, far).await;
+}
+
+/// Stopped before its first call, the app is woken for it.
+async fn is_due_before(db: &Arc<SqlStore>, far: u64) {
+    let due = db.next_wake_ms().await.unwrap();
+    assert!(due.is_some_and(|at| at < far), "{due:?}");
+}
+
+async fn another_feed_is_looked_at_at_once(db: &Arc<SqlStore>, node: &Arc<Feed>) {
+    let mut other = source();
+    other.inputs = json!({ "url": "https://example.com/feed" });
+    let gateway = Arc::clone(db) as Arc<dyn SqlGateway>;
+    let stream = ("inbox".into(), 1, other);
+    let three = SourceWorker::new(
+        engine(Arc::clone(node) as Arc<dyn NodeHandler>),
+        gateway,
+        stream,
+        vec![],
+        "three",
+    );
+    three.poll().await.unwrap();
+    assert_eq!(calls(node), 2);
+    three.release().await.unwrap();
+}
+
+/// BLOK-472: one that fails is tried again after what the service asked, and the app may sleep until
+/// then.
+async fn a_failure_waits_as_asked(db: &Arc<SqlStore>, far: u64) {
+    let down = feed(Err(7_200_000));
+    let four = worker(Arc::clone(&down) as Arc<dyn NodeHandler>, db, "four");
+    let polled = four.poll().await.unwrap();
+    assert!(matches!(
+        polled,
+        SourcePoll::Failed {
+            attempts: 1,
+            retry_ms: 7_200_000,
+            ..
+        }
+    ));
+    let next = db.next_wake_ms().await.unwrap().unwrap();
+    assert!(next < far && next > 1_700_000_000_000, "{next}");
+
+    // A source nobody calls any more wakes nobody.
+    forget_other_calls(db.as_ref(), &["inbox"]).await.unwrap();
+    assert_eq!(db.next_wake_ms().await.unwrap(), Some(next));
+    forget_other_calls(db.as_ref(), &["elsewhere"])
+        .await
+        .unwrap();
+    assert_eq!(db.next_wake_ms().await.unwrap(), None);
+}
+
 /// Failures are counted and shown, and a call that ends well clears them.
 async fn counts_failures(db: &Arc<SqlStore>, node: &Broker, two: &SourceWorker) {
     *node.down.lock().unwrap() = true;
@@ -150,6 +276,7 @@ async fn counts_failures(db: &Arc<SqlStore>, node: &Broker, two: &SourceWorker) 
     two.poll().await.unwrap();
     let shown = list(db.as_ref()).await.unwrap().remove(0).source.unwrap();
     assert_eq!((shown.attempts, shown.last_error), (0, None));
+    two.release().await.unwrap();
 }
 
 #[tokio::test]
@@ -167,8 +294,14 @@ async fn what_a_source_delivers_is_stored_once_on_postgres() {
         .await
         .unwrap();
     let db = Arc::new(SqlStore::connect(scratch.url()).await.unwrap());
-    delivers_once_and_resumes(db).await;
+    delivers_once_and_resumes(Arc::clone(&db)).await;
+    is_called_when_it_said(db).await;
     scratch.drop_database().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_source_that_polls_is_called_when_it_said() {
+    is_called_when_it_said(Arc::new(SqlStore::in_memory_sqlite().await.unwrap())).await;
 }
 
 #[tokio::test]

@@ -11,18 +11,99 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+
 ### Added
 
-- **Files and keys of n8n's HTTP Request come over too (BLOK-495).** `blokctl import n8n` translates a file downloaded, sent as the body or in a form,
-  a key that goes in the address and Custom Auth, with `http/request@1`. A form field given twice is sent twice.
-- **More of n8n comes over (BLOK-485).** `blokctl import n8n` now translates loops drawn with arrows, data tables (as tables of the project, with
-  their migrations), Postgres and MySQL steps (values written into the SQL become parameters), forms (the page, its questions, files and last page)
-  and "send and wait for a response", which becomes `workflows/approvals/ask@1` with the block and the channel's recipe added to the app.
 - **Agents of n8n with tools and a memory come over (BLOK-541).** `blokctl import n8n` makes them a step of `@blok/agent`, and each tool a workflow whose
   `input` says what the model fills (`$fromAI`): services, HTTP Request, workflows, code, the calculator, another agent and MCP servers.
 - **Files that n8n kept on its disk, and its S3 steps, go to a bucket (BLOK-542)**, with the catalog's `s3/*` Nodes.
 - **A question to a whole Slack channel or Telegram group (BLOK-540).** An approver's address may be the channel's id: anybody in it answers, and the trail
   keeps who pressed. It needs the recipes `approvals-slack` or `approvals-telegram` 1.1.0.
+
+### Fixed
+
+- **Handlers that import `"../lib/client"` without its extension run on Node.js (BLOK-546)**, as they do on Bun. About twenty catalog connectors, Anthropic and
+  Gemini among them, failed at their first call in an app without `runtime.bun`. A Node that imports from `bun` now enables that runtime when it is added.
+- **What n8n's Extract from File gives (BLOK-542):** the file's content alone, unless the step keeps the item it came with.
+
+## [3.0.0-beta.43] — 2026-12-27
+
+The new Studio, which opens with one command and writes, tries and tests workflows, AI agents as a step, `blokctl eval` for AI answers, and more of n8n brought over.
+
+### Upgrade
+
+- `blokctl check` now fails on a workflow's `<name>.test.json` that `blokctl test` cannot run: one that does not read, names a workflow that does not
+  exist, or has cases for a workflow with no `http` trigger. The message says what to write.
+- A run stopped while its last step works now ends `cancelled` and undoes its steps. It used to end `completed` if that step finished.
+- `blokctl upgrade` also writes in `blok.lock` what the catalog says of each connector's connections, so Studio can ask for their fields and test
+  them. Commit the file.
+- Studio is at `/__blok/studio`; `/__blok` still leads there, and its files moved from `/__blok/assets` to `/__blok/studio/assets`. Only a proxy
+  rule that names the old path needs a change.
+- A script that changes a connection through the Studio API of `blokctl dev` now sends the Studio's key (`x-blok-studio-key`). `serve` is as it was.
+
+### Added
+
+- **One command opens Studio: `blokctl studio` (BLOK-433, BLOK-459).** It starts the app on a free port and opens the browser already signed in, or
+  joins the `blokctl dev` that runs in the folder; Ctrl-C stops everything. Studio's pages come inside `blokctl`, so a downloaded one needs neither
+  internet nor `--studio-dir`. `npx blokctl@next studio` does it with nothing installed, once the package is on npm. `blokctl dev --open`
+  opens it too. See the guide [Studio on your computer](docs/guides/studio.md).
+- **Keys for the Studio of a server (BLOK-454).** `blokctl studio keys add --name Ana --can see,operate --expires 90d` makes one, `ls` lists them and
+  `rm` cancels one, which stops at the next request on every replica, with the browsers signed in with it. Four permissions: `see`, `seeValues` (the
+  data of the runs), `operate` and `edit`; each route of Studio's API asks for its own, and a new route with none is refused to everybody. The
+  sign-in page trades the key for a cookie that scripts cannot read (`POST /__blok/api/v1/session`). Only hashes are kept. Every action is recorded
+  before it is done, with who did it: `GET /__blok/api/v1/audit`. `serve --studio` no longer needs `BLOK_JWT_SECRET`, and a token with the scope
+  `blok:studio` opens what it did. Host migration 38.
+- **Studio's API writes, tests and judges connections (BLOK-447).** `GET /__blok/api/v1/connections` says which fields each one needs, what is left
+  of its budget and, when a service refused its key, since when and which workflows stopped. The state comes from the engine's own calls and is the
+  same on every replica (host migration 35). `POST .../<name>/test` proves a key with the read its connector declares, `PUT` also writes the project's
+  file under `blokctl dev`, where the next step uses it with no restart, and `DELETE` names who uses a connection before taking it away. No answer
+  holds a value.
+- **Studio's API draws more without asking twice (BLOK-489, BLOK-520).** `/map` ties a workflow to the one whose `runs` trigger hears of its failures,
+  each workflow has a `shape`, `/api/v1` says the `app`'s name, a wait that ended says when it began and how long it took, and `include=path` says
+  which steps are waits.
+- **Studio's API brings new things into the project (BLOK-446).** `POST /__blok/api/v1/plans` makes a node, or adds one of the catalog, a connector, a
+  recipe or a block, and answers with each file it would change and what `blokctl check` says. `apply` writes them all or none, and `undo` puts them
+  back. It runs the terminal's own commands in a copy of the project. `/catalog` and `/languages` say what there is, and how to install a language.
+- **Studio's API searches everything and says what needs a look (BLOK-440).** `GET /__blok/api/v1/search` finds workflows, blocks, nodes, runs,
+  connections and actions at once. `GET /notices` lists stuck runs, refused connections, dead letters, late schedules, certificates near their end, new
+  releases and a newer BLOK, each gone with its problem and read by each person apart.
+- **Studio's API has the versions of the project (BLOK-449).** `GET /__blok/api/v1/history` lists the versions of a workflow with who made each, says
+  block by block what changed between two, and brings one back as a draft. They come from Git under `blokctl dev`. `serve` writes each published
+  project as a release in its database (host migration 36), with nothing secret in it, and `/releases` compares the whole project.
+- **A workflow can be paused (BLOK-448).** `PUT /__blok/api/v1/pauses/<workflow>` and its trigger starts nothing, on every replica and after a
+  restart, until `DELETE` resumes it: a route answers 503 `workflow_paused`, a cron does not fire, a queue and a stream keep what comes, and open
+  runs end. Each pause says who made it, when and why. See [Pausing a workflow](docs/guides/pausing.md).
+- **A step can be turned off (BLOK-448).** `"off": true` makes every run go past it. `blokctl check` refuses whatever still reads its output, and the
+  run shows it as not run.
+- **`POST /__blok/api/v1/check` warns of a tag no run will keep**, as `blokctl check` does.
+- **A workflow runs while it is still written: `POST /__blok/api/v1/try` (BLOK-444).** It takes a written request, a test case or a real run's; stops at a
+  step; takes a step's output from a person; and starts at a step with what an earlier run returned before it, calling none of those again. Before
+  a step that acts outside the app it says which and waits for a yes. No list or metric counts a try as a run.
+- **Studio runs the project's tests (BLOK-445).** `POST /__blok/api/v1/tests` runs the cases, the properties, the faults of a workflow or the proofs, with the
+  terminal's own results as they come, and stops them when asked. `POST /tests/cases` writes the last request of a route as a case of its test, with
+  no secret in the file. In the terminal, `blokctl test --live` and `blokctl prove --live` print each result as a line of JSON, `blokctl prove` has
+  `--json`, and `--faults` reads its `--input` from stdin with `-`.
+- **Studio's API writes workflows under `blokctl dev` (BLOK-442).** A changed field changes only that field in the file; drafts wait beside it; two
+  windows never undo each other; a moved workflow takes its test, its drawing and its callers along. Writing needs the key each start of `dev`
+  makes, and a server writes nothing.
+- **Studio's API has the queues, streams and schedules of the app (BLOK-439).** `GET /__blok/api/v1/streams` with each group's lag and failure,
+  its records, and `POST .../groups/<group>/move`, which says how many records run again before it moves anything; `/schedules` with the next times
+  of each cron, one that is late and the last run; `/dead-letters` of every queue. `blokctl stream reset` says those numbers too.
+- **How good is an AI step, and did the change help? (BLOK-425)** `blokctl eval <workflow>` asks a workflow the cases of its `<name>.eval.json` (or a CSV),
+  scores each answer (the same value, a close text, the right fields, the tools called, or a node or judge of yours), and shows the average, the
+  cost and what changed since the last round, which it keeps in `evals/`. It says what a round should cost before it spends, sends nothing
+  outside, and fails a build with `--min` and `--max-drop`. `--add-run <run id>` makes a case of a run the app kept. See the guide
+  [Is the AI step any good?](docs/guides/evaluating-ai.md) and ADR 0081.
+- **A route for what another site posts, such as a SAML answer (BLOK-477).** `"fromAnySite": true` on an `http` trigger takes the write whatever cookies
+  the browser sent along, which was refused with 403 `cross_origin_request`, and hides them from the run: `request.cookies` is empty, so nothing can sign
+  in by them. `blokctl check` refuses it next to `auth`. See "An answer another site posts" in `docs/guides/auth.md`.
+- **Accounts of services that refuse `localhost`, such as Spotify (BLOK-474).** `"callbackHost": "127.0.0.1"`, in the account or in its connector, sends
+  the person back to `http://127.0.0.1:<port>` on your machine.
+- **Files and keys of n8n's HTTP Request come over too (BLOK-495).** `blokctl import n8n` translates a file downloaded, sent as the body or in a form,
+  a key that goes in the address and Custom Auth, with `http/request@1`. A form field given twice is sent twice.
+- **More of n8n comes over (BLOK-485).** `blokctl import n8n` now translates loops drawn with arrows, data tables (as tables of the project, with
+  their migrations), Postgres and MySQL steps (values written into the SQL become parameters), forms (the page, its questions, files and last page)
+  and "send and wait for a response", which becomes `workflows/approvals/ask@1` with the block and the channel's recipe added to the app.
 - **One failed item does not stop the others (BLOK-486).** `"catch": { "as": "refused", "items": true }` on a step with `each` tries every item: null in
   place of the output of one that failed, and `${refused}` is the list of errors, each with its `index`. `until` may read the output of the item
   before.
@@ -30,17 +111,50 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `workflows/agents/answer@1` remembers the conversation and uses your workflows as tools, each `free`, `ask` (a person decides first, through `@blok/approvals`) or
   `never`. Guards, a number of turns and a cost stop it, and it says why. A crash repeats no tool that ended. See the guide [An AI agent](docs/guides/agents.md).
 - **An `each` that stops (BLOK-419).** `"until": "${look.done} == true"` runs the items one at a time, and none after the one for which it holds.
+- **A workflow that runs once for each published version (BLOK-473, ADR 0082).** `"trigger": { "release": {} }` runs under `serve --workers` when the app's files
+  changed, once for all the replicas, in the background, with retries and its place in Studio. See the guide [Once per published version](docs/guides/releases.md).
+- **A working step hears that its run was stopped (BLOK-463).** `ctx.signal` is an `AbortSignal`, and every other language has its form. A handler that looks ends in under a
+  second and returns what it did, which its `undo` gets. One that does not look works as before. See [Stopping a run](docs/guides/stopping-runs.md#a-step-that-stops-early).
+- **Tags from a step's output (BLOK-476).** `"tags": { "invoice": "${invoice.id}" }` is kept once the step ended, so a run that still works or waits is found by it.
+- **Routes and workers apart let their database sleep (BLOK-491).** With `BLOK_WORKERS_URL` and `BLOK_WORKERS_TOKEN`, `serve` tells its `serve --workers` of new work over HTTP. A job queued
+  while the database slept runs at once.
+- **A stream source that polls lets its app sleep (BLOK-472).** It returns `nextAt`, and the host counts that time in the wake it asks of the platform (`BLOK_WAKE_URL`). Host migration 37.
 - **A workflow without a trigger declares its `input` (BLOK-419),** checked where it is called, and `workflow/describe@1` answers what workflows take.
+- **A pull request from an agent's draft (BLOK-481).** `blokctl mcp pr <draft>` commits a proposed draft on top of the main branch of `origin`, pushes it as
+  `blok/<draft>` and opens the pull request with the agent's title, description and notes. Your folder and your branch stay as they are.
+- **`choose` shows only the items that fit (BLOK-523).** `"only": { "product": "harvest" }` in a connected account's `choose` leaves out the others.
 
 ### Fixed
 
-- **Handlers that import `"../lib/client"` without its extension run on Node.js (BLOK-546)**, as they do on Bun. About twenty catalog connectors, Anthropic and
-  Gemini among them, failed at their first call in an app without `runtime.bun`. A Node that imports from `bun` now enables that runtime when it is added.
-- **What n8n's Extract from File gives (BLOK-542):** the file's content alone, unless the step keeps the item it came with.
+- **`blokctl check` no longer warns about paths that do not exist (BLOK-521).** `no-undo` followed a step's `onError` into the steps after it, though
+  the run ends there. A `run/start@1` with `"wait": false` asked the route to map `child_failed`, and one that queues behind a busy key asked for
+  `run_key_busy`. A contract's `errorInputs` may now name an input with its value: `{ "run_key_busy": ["onBusy=fail"] }`.
+- **A statement through a connection pooler no longer fails after waiting 50 ms for a lock (BLOK-503).** BLOK asked Postgres what each statement returns on a
+  connection with a lock wait of 50 ms, set for the session. Behind a pooler in transaction mode (Neon's `-pooler` address, PgBouncer) that setting stayed on the server's
+  connection, and any statement of the app that got it next failed with "canceling statement due to lock timeout". The wait is now set for one transaction
+  only. A lock timeout is also a passing error, tried again in a durable run, and the counts of runs wait for their turn.
+- **`blokctl test --faults` runs the workflows a workflow starts (BLOK-488).** One with `run/start@1` and `wait` stayed `waiting`, and every plan came out
+  broken. The runs it starts are now driven, faulted and checked with it.
+- **A workflow test with the wrong `"workflow"` says the right one (BLOK-505)**, in `blokctl test` and in `blokctl check`, which said nothing of it.
+- **`blokctl dev` stops at once in a container of Kubernetes or Azure (BLOK-492).** It waited 5 s for a load balancer it does not have.
+- **`blokctl cloud run --help` names `blokctl connection` too (BLOK-498)**, which the panel already ran.
 - **A form's `done` that reads a field the answer does not have keeps the page's own words (BLOK-485),** instead of an empty title. A run that waits
   answers before it has the field.
 - **`blokctl run` works in an app with `@blok/approvals` (BLOK-537).** With no `--db` it refused the whole app, because `run/signal@1`, `run/start@1` and
   `run/cancel@1` act on runs kept in a database. The app loads now, and only a step that reaches one of them fails, saying what to do.
+- **Studio's run says what the engine did, proven in every state (BLOK-441).** A step that failed within a millisecond showed as running while its run waited to
+  try again, and an undo as fast as that as still going (BLOK-527). A step that starts another workflow showed twice, and as running while that one
+  waits (BLOK-528). Of two branches with a step of the same name, both showed as run (BLOK-525); each step now has `at`, its place in the workflow.
+- **A block an agent added in a draft can be upgraded (BLOK-450).** `blokctl mcp apply` left behind the copy its next upgrade joins your edits with, so
+  every file you had edited became a conflict.
+- **A run shows the undo of a step on that step, inside a block too (BLOK-519).** For a step in a decision, a transaction or a parallel, Studio's API
+  had it on a loose line with the short name of the step.
+- **A stream's group moved back runs its records again (BLOK-496).** After `blokctl stream reset --earliest`, a workflow that writes or sends
+  something passed the records by without doing it: each one found its old run, already finished. They are new runs now. Host migration 34.
+- **A scheduled workflow may read the time it was due (BLOK-504).** The host hands it `${request.params.scheduledAtMs}` and
+  `${request.params.timezone}`, and `blokctl check` refused both.
+- **`blokctl stream ls` counts the records in segment files in a group's lag (BLOK-494).** With `BLOK_STREAM_SEGMENTS_DIR`, a group far behind
+  looked nearly up to date. `stream reset` also refuses an offset past the end, which would skip records nobody wrote yet.
 - **A route whose account nobody connected says so (BLOK-499).** It answered 500 "The server could not complete the request.", like a defect of the
   app. `account_not_connected`, `account_needs_reconnect`, `account_refused` and `account_unavailable` now answer 503 with a sentence for the
   caller, or the status the trigger's `errors` gives them. The account's name and the command that connects it stay in the log. A step's

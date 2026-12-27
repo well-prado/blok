@@ -25,7 +25,7 @@ const DEAD_LIMIT: u32 = 50;
 /// The most dead letters one listing returns.
 const DEAD_MAX: u32 = 500;
 
-type Reply = (StatusCode, Json<Value>);
+pub(super) type Reply = (StatusCode, Json<Value>);
 
 pub fn router() -> Router<StudioState> {
     Router::new()
@@ -72,7 +72,7 @@ fn failed(err: &BlokError) -> Reply {
 }
 
 /// `GET /__blok/api/queues`: every queue that holds a message or that a workflow consumes.
-async fn list_queues(State(state): State<StudioState>) -> Reply {
+pub(super) async fn list_queues(State(state): State<StudioState>) -> Reply {
     let Some(store) = &state.dispatch_store else {
         return no_store();
     };
@@ -150,23 +150,28 @@ async fn rate(state: &StudioState, consumers: &[String], now: u64) -> Value {
 }
 
 #[derive(Debug, Deserialize)]
-struct DeadQuery {
+pub(super) struct DeadQuery {
     limit: Option<u32>,
 }
 
 /// `GET /__blok/api/queues/:queue/dead?limit=N`: its newest dead letters, redacted.
-async fn list_dead(
+pub(super) async fn list_dead(
     State(state): State<StudioState>,
     Path(queue): Path<String>,
     Query(q): Query<DeadQuery>,
 ) -> Reply {
+    dead_of(&state, Some(&queue), q.limit).await
+}
+
+/// The newest dead letters, redacted, of one queue or of all.
+pub(super) async fn dead_of(state: &StudioState, queue: Option<&str>, limit: Option<u32>) -> Reply {
     let Some(store) = &state.dispatch_store else {
         return no_store();
     };
-    let limit = q.limit.unwrap_or(DEAD_LIMIT).clamp(1, DEAD_MAX);
-    match store.dead_letters(Some(&queue), limit).await {
+    let limit = limit.unwrap_or(DEAD_LIMIT).clamp(1, DEAD_MAX);
+    match store.dead_letters(queue, limit).await {
         Ok(dead) => {
-            let rows: Vec<Value> = dead.iter().map(|d| dead_row(&state, d)).collect();
+            let rows: Vec<Value> = dead.iter().map(|d| dead_row(state, d)).collect();
             let mut body = json!({ "queue": queue, "dead": rows, "limit": limit });
             state.engine.redactor().redact(&mut body);
             (StatusCode::OK, Json(body))
@@ -183,6 +188,8 @@ fn dead_row(state: &StudioState, dead: &DeadLetter) -> Value {
     json!({
         "id": dead.item.id,
         "queue": dead.item.queue,
+        // The run its tries made, for `/v1/runs/<id>`.
+        "runId": format!("job:{}", dead.item.id),
         "reason": dead.reason.as_str(),
         "error": error,
         "attempts": dead.item.attempts,
@@ -204,7 +211,7 @@ struct RetryBody {
 
 /// `POST /__blok/api/queues/:queue/retry` with `{ids: [..]}` or `{all: true}`: each dead letter
 /// of the queue goes back on it as a new message (attempts 0, due now), as `blokctl queue retry`.
-async fn retry_dead(
+pub(super) async fn retry_dead(
     State(state): State<StudioState>,
     Path(queue): Path<String>,
     body: Bytes,

@@ -629,6 +629,18 @@ pub(crate) fn map_sql_err(op: &str, err: &sqlx::Error) -> BlokError {
     .with_retryable(is_passing(err))
 }
 
+/// Postgres: `lock_not_available`, past `lock_timeout`.
+pub(crate) const LOCK_TIMED_OUT: &str = "55P03";
+
+/// Whether another transaction was in the way of a statement that is fine by itself: it held a
+/// lock for longer than this connection waits, or the two were a deadlock.
+pub(crate) fn is_contended(err: &sqlx::Error) -> bool {
+    let code = err
+        .as_database_error()
+        .and_then(sqlx::error::DatabaseError::code);
+    code.is_some_and(|code| [LOCK_TIMED_OUT, "40P01"].contains(&code.as_ref()))
+}
+
 /// Whether `err` may pass on another try: the database was unreachable, busy, out of resources,
 /// or chose this transaction as a deadlock or serialization victim. A statement the database
 /// refuses (bad syntax, an unknown column or type, a value it cannot read) fails the same way on
@@ -651,9 +663,13 @@ pub(crate) fn is_passing(err: &sqlx::Error) -> bool {
 }
 
 /// A Postgres SQLSTATE in a passing class (08 connection, 40 transaction rollback, 53 resources,
-/// 57 operator intervention, 58 system), or a SQLite primary result code that is (BUSY, LOCKED,
-/// IOERR, FULL, CANTOPEN, PROTOCOL). A SQLSTATE has five characters; a SQLite code at most four.
+/// 57 operator intervention, 58 system) or a lock another transaction held for too long, or a
+/// SQLite primary result code that is (BUSY, LOCKED, IOERR, FULL, CANTOPEN, PROTOCOL). A SQLSTATE
+/// has five characters; a SQLite code at most four.
 fn passing_code(code: &str) -> bool {
+    if code == LOCK_TIMED_OUT {
+        return true;
+    }
     if code.len() != 5 {
         return code
             .parse::<u32>()
@@ -711,7 +727,9 @@ mod tests {
         assert!(is_passing(&sqlx::Error::PoolTimedOut));
         assert!(super::map_sql_err("acquire", &sqlx::Error::PoolTimedOut).retryable);
         assert!(!is_passing(&sqlx::Error::RowNotFound));
-        for code in ["08006", "40001", "40P01", "53300", "57P01", "5", "517", "6"] {
+        for code in [
+            "08006", "55P03", "40001", "40P01", "53300", "57P01", "5", "517", "6",
+        ] {
             assert!(passing_code(code), "{code}");
         }
         for code in ["42601", "42P01", "42703", "22P02", "23505", "1", "19"] {

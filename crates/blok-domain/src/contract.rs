@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::capability::CapabilityManifestV1;
+use crate::ir::OrderedInputs;
 use crate::property::NodeProperty;
 use crate::schema::JsonSchema;
 
@@ -50,7 +51,8 @@ pub struct NodeContract {
     pub error_meanings: BTreeMap<String, String>,
     /// Errors the node raises only when a step gives it one of these inputs, by code:
     /// `{ "unknown_timezone": ["timezone"] }`. `blokctl check` asks a route to map such an error
-    /// only for a step that sets one of them.
+    /// only for a step that sets one of them. `"onBusy=fail"` is the input with that value, its
+    /// schema's default when the step leaves it out.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub error_inputs: BTreeMap<String, Vec<String>>,
     #[serde(default)]
@@ -191,6 +193,9 @@ pub const KV_READ: &str = "kv.read";
 /// it gets `ctx.deliver`, runs outside any run, and is never a step.
 pub const STREAM_SOURCE: &str = "stream.source";
 
+/// The output field of a source that says when to call it again, in ms since 1970.
+pub const NEXT_AT: &str = "nextAt";
+
 impl NodeContract {
     /// Whether running this node can change something that must not be lost or repeated: any
     /// effect but `db.read`, `kv.read` and `db.touch` (and `stream.source`, which is no step).
@@ -215,6 +220,13 @@ impl NodeContract {
     /// Whether it listens to a broker for a stream (`stream.source`).
     pub fn is_stream_source(&self) -> bool {
         self.effects.iter().any(|e| e == STREAM_SOURCE)
+    }
+
+    /// Whether it asks its service every so often instead of listening: it returns when to be
+    /// called again, `nextAt` in its output (BLOK-472). The app may sleep until then.
+    pub fn is_polled_source(&self) -> bool {
+        let output = serde_json::to_value(&self.output).unwrap_or_default();
+        self.is_stream_source() && output["properties"].get(NEXT_AT).is_some()
     }
 
     /// Whether its `ctx.sql` may write the project database (`db` or `db.touch`).
@@ -452,6 +464,39 @@ pub struct Span {
     /// under that call even when the same workflow is called twice. None at the run's top level.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub within: Option<String>,
+    /// Which branch of each `conditions` block around the step was taken, outermost first: `1`,
+    /// `0.2`. Two branches may name a step alike, and `path` says the block, not the branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+}
+
+/// Whether a step with these `inputs` can fail with `code`, by its node's `errorInputs`;
+/// `sql_expect_failed` needs `expect` on any node (ADR 0027).
+pub(crate) fn step_raises(
+    code: &str,
+    error_inputs: &BTreeMap<String, Vec<String>>,
+    accepted: Option<&JsonSchema>,
+    inputs: &OrderedInputs,
+) -> bool {
+    let Some(causes) = error_inputs.get(code) else {
+        return code != "sql_expect_failed" || inputs.contains_key("expect");
+    };
+    causes.iter().any(|cause| {
+        let Some((input, wanted)) = cause.split_once('=') else {
+            return inputs.contains_key(cause);
+        };
+        let schema = accepted.and_then(|s| s.properties.as_ref()?.get(input));
+        let given = inputs
+            .iter()
+            .find(|(name, _)| *name == input)
+            .map(|(_, v)| v);
+        match given.or_else(|| schema.and_then(|s| s.default.as_ref())) {
+            // A template may read any value.
+            Some(Value::String(text)) => text == wanted || text.contains("${"),
+            Some(value) => serde_json::from_str::<Value>(wanted).is_ok_and(|w| w == *value),
+            None => false,
+        }
+    })
 }
 
 #[cfg(test)]

@@ -186,6 +186,15 @@ impl Worker {
         self.lines.send(line).map_err(|_| EXITED.to_owned())
     }
 
+    /// Request `id` need not go on (BLOK-463): its run was asked to stop, or nobody waits for it.
+    /// Only a worker that reads while its handlers run hears it; in the others a handler asks
+    /// (the `stopped` call).
+    fn tell_stop(&self, id: u64) {
+        if self.takes == Takes::Many {
+            let _ = self.send(&serde_json::json!({ "id": id, "stop": true }));
+        }
+    }
+
     /// Gives back the capacity `reserve` took, for a request that was never sent.
     fn release(&self, freed: &Notify) {
         self.running.fetch_sub(1, Ordering::AcqRel);
@@ -533,6 +542,7 @@ impl Drop for InFlight {
                 CallReply::refused(self.id, "cancelled", "the request was cancelled".into());
             let _ = self.worker.answer(&reply);
         }
+        self.worker.tell_stop(self.id);
         let (worker, id) = (Arc::clone(&self.worker), self.id);
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             worker.kill();
@@ -793,11 +803,21 @@ async fn serve(
     ctx: &NodeContext,
 ) -> Result<Result<Value, BlokError>, Unanswered> {
     let exited = || Unanswered::Lost(EXITED.to_owned());
+    let mut told = false;
     loop {
-        let frame = match frames.recv().await {
-            Some(frame) => frame?,
-            None => return Err(exited()),
+        let received = tokio::select! {
+            biased;
+            frame = frames.recv() => frame,
+            () = asked_to_stop(ctx), if !told => {
+                told = true;
+                in_flight.worker.tell_stop(in_flight.id);
+                continue;
+            }
         };
+        let Some(frame) = received else {
+            return Err(exited());
+        };
+        let frame = frame?;
         if frame.call.is_none() {
             return Ok(outcome(frame, ctx));
         }
@@ -813,5 +833,13 @@ async fn serve(
         };
         in_flight.worker.answer(&reply).map_err(Unanswered::Lost)?;
         in_flight.answering.store(false, Ordering::Release);
+    }
+}
+
+/// Ends once the run of `ctx` was asked to stop; never for a call no run can stop.
+async fn asked_to_stop(ctx: &NodeContext) {
+    match &ctx.stop {
+        Some(flag) => flag.raised().await,
+        None => std::future::pending().await,
     }
 }

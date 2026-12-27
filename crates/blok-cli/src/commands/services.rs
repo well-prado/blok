@@ -8,8 +8,10 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use blok_domain::{BlokError, ErrorCategory, Workflow};
+use blok_engine::HostBinaryProbe;
 use serde_json::Value;
 
+use super::dev::DevOptions;
 use crate::project::{BlokProjectConfig, ProjectService, service_url_var};
 
 /// A service of the project that lives in a folder of its own.
@@ -182,6 +184,27 @@ pub struct DevServicesOptions {
     pub port: u16,
     pub memory: bool,
     pub workers: bool,
+    /// Open the Studio of the first service in the browser; each one prints the link of its own.
+    pub open: bool,
+}
+
+/// `blokctl dev`: every service of a project of services (ADR 0038), else the app itself.
+pub(crate) async fn dev_project(
+    dir: &Path,
+    opts: &DevOptions,
+    probe: &dyn HostBinaryProbe,
+) -> Result<String, BlokError> {
+    let services = DevServicesOptions {
+        host: opts.host.clone(),
+        port: opts.port,
+        memory: opts.memory,
+        workers: opts.workers,
+        open: opts.open,
+    };
+    if let Some(out) = dev_services(dir, &services).await? {
+        return Ok(out);
+    }
+    super::dev::cmd_dev(dir, opts, probe).await
 }
 
 /// `blokctl dev` at a root with services: one `blokctl dev` per service, until Ctrl-C or until
@@ -219,6 +242,9 @@ pub async fn dev_services(
         }
         if opts.workers {
             cmd.arg("--workers");
+        }
+        if opts.open && children.is_empty() {
+            cmd.arg("--open");
         }
         if let Some(endpoint) = &tracing {
             cmd.env("BLOK_OBSERVABILITY", "tracing")

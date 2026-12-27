@@ -473,6 +473,40 @@ impl DbStore {
         Ok(())
     }
 
+    /// Takes connection `name` away: every version is wiped, audited, and none is served. A value
+    /// written later goes on from their numbers.
+    pub(crate) async fn remove(&self, name: &str, actor: &str) -> Result<(), BlokError> {
+        let held = self
+            .query(
+                "SELECT version FROM blok_secret_versions WHERE name = $1 AND state <> 'destroyed'
+                 ORDER BY version",
+                vec![json!(name)],
+            )
+            .await?;
+        if held.is_empty() {
+            let why = format!("The app's database has no connection \"{name}\".");
+            return Err(bad("not_found", why));
+        }
+        let now = now_ms();
+        let versions = held.iter().map(|row| int(row, "version"));
+        let rows = versions.map(|v| audit_row(now, "destroy", name, v, actor, None));
+        let before = || {
+            let mut wipe = stmt(
+                "UPDATE blok_secret_versions SET sealed = NULL, state = 'destroyed'
+                 WHERE name = $1 AND state <> 'destroyed'",
+                vec![json!(name)],
+            );
+            // One written meanwhile is nobody's to take away unseen.
+            wipe.expect = Some(SqlExpect {
+                rows: u64::try_from(held.len()).unwrap_or(u64::MAX),
+            });
+            vec![wipe]
+        };
+        self.append(Chain::Audit, rows.collect(), before).await?;
+        self.invalidate(name);
+        Ok(())
+    }
+
     /// Moves `retiring` versions past their grace period to `retired`, audited. Returns how many.
     pub(crate) async fn sweep(&self, actor: &str) -> Result<usize, BlokError> {
         let now = now_ms();

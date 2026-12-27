@@ -252,6 +252,7 @@ fn account() -> Value {
             "scopeSeparator": string("Between scopes: a space when unset, a comma for Slack and Shopify."),
             "pkce": boolean("Whether the sign-in uses PKCE S256 (default true)."),
             "clientAuth": { "enum": ["body", "basic"], "description": "Where the client's id and secret go in a token request: the form (default) or Authorization: Basic." },
+            "callbackHost": { "enum": ["localhost", "127.0.0.1"], "description": "This machine's name in the address a person comes back to while you develop: localhost (default), or 127.0.0.1 for a provider that refuses localhost, such as Spotify. A published app's address stays as it is." },
             "authorizeParams": texts("More parameters of the sign-in address, such as access_type: offline."),
             "tokenParams": texts("More parameters of every token request, such as audience."),
             "expiresIn": { "type": "integer", "minimum": 1, "description": "Seconds a token lasts, when the provider's answer does not say." },
@@ -264,7 +265,8 @@ fn account() -> Value {
                 json!({
                     "url": string("The list, asked with GET and the token as Authorization: Bearer; takes {field} as authorizeUrl does."),
                     "items": string("Where the answer keeps the list (data); the answer itself when unset."),
-                    "label": string("The path, in one of them, of the name the person knows it by.")
+                    "label": string("The path, in one of them, of the name the person knows it by."),
+                    "only": texts("The ones to show, by a path and the value it must have: { \"product\": \"harvest\" } leaves out the accounts of another product.")
                 }),
                 &["url", "label"],
             )

@@ -11,6 +11,7 @@ mod channel_trigger;
 pub mod checker;
 pub mod contract;
 pub mod cron;
+pub mod diff;
 pub mod error;
 pub mod expr;
 pub mod family;
@@ -32,6 +33,7 @@ mod problem;
 pub mod property;
 pub mod property_balance;
 pub mod property_gen;
+mod release_trigger;
 pub mod response;
 pub mod run_tags;
 mod run_timeout;
@@ -60,7 +62,7 @@ pub use checker::{
     unfit_socket_disconnect, unfit_socket_event, unfit_verifier,
 };
 pub use contract::{
-    AuthMode, AuthPolicy, ConnectionRequirement, DB_READ, DB_TOUCH, KV_READ, NodeContract,
+    AuthMode, AuthPolicy, ConnectionRequirement, DB_READ, DB_TOUCH, KV_READ, NEXT_AT, NodeContract,
     NodeProof, NodeUses, PROVERS, Principal, STREAM_SOURCE, Span, UnitKind, Verifier,
 };
 pub use cron::{
@@ -112,6 +114,7 @@ pub use property::{
 };
 pub use property_balance::{Balance, balance};
 pub use property_gen::{Rng, generate, shrink};
+pub use release_trigger::ReleaseTrigger;
 pub use response::{Cookie, HttpResponse, PageProps, SameSite};
 pub use run_timeout::{RunLimits, RunLimitsMs, RunTimeout};
 pub use runs_trigger::{FailureKind, RunsTrigger};
@@ -133,6 +136,7 @@ pub use sealed::Sealed;
 pub use shape::{ConnectionShape, FieldShape, NodeTypes, ObjectShape, Shape};
 pub use verify::{
     Finding, RULE_BLOCKED_STREAM, RULE_KEPT_WRITES, RULE_MONEY_GUARD, RULE_NO_UNDO,
-    RULE_UNREACHABLE, RULE_WAIT_FOREVER, verify_workflow, verify_workflows,
+    RULE_UNREACHABLE, RULE_WAIT_FOREVER, outside_effects, reads_only, verify_workflow,
+    verify_workflows,
 };
 pub use workflow_keys::{UnknownKey, unknown_keys};

@@ -84,11 +84,79 @@ async fn a_saga_keeps_its_promises_under_every_fault() {
         .filter(|o| !o.problems.is_empty())
         .collect();
     assert!(broken.is_empty(), "{broken:#?}");
+    // Each says its fault and the step it met.
+    let said = |o: &blok_engine::testkit::FaultOutcome| (o.fault.clone(), o.step.clone());
+    let met: Vec<_> = report.outcomes.iter().map(said).collect();
+    assert!(met.iter().all(|(_, step)| step.is_some()), "{met:?}");
+    let first = report.outcomes[0].step.clone();
+    assert_eq!(met[1], ("crashAfter".to_owned(), first), "{met:?}");
+    assert_ne!(met[0].1, met[6].1, "{met:?}");
+    assert_eq!(met[19].0, "undoTwice", "{met:?}");
+    assert!(met[19].1.as_ref().unwrap().contains("undo"), "{met:?}");
     let statuses: Vec<&str> = report.outcomes.iter().map(|o| o.status.as_str()).collect();
     assert!(statuses.contains(&"compensated"), "{statuses:?}");
     assert!(statuses.contains(&"completed"), "{statuses:?}");
     let stopped = statuses.iter().filter(|s| **s == "cancelled").count();
     assert_eq!(stopped, 3, "{statuses:?}");
+}
+
+/// BLOK-488: the runs a workflow starts and waits for run too, are faulted with it, and end.
+#[tokio::test]
+async fn a_workflow_that_starts_another_is_proven_with_it() {
+    let journal: Arc<dyn RunJournal> = Arc::new(MemoryStore::new());
+    let kit = FaultKit::new(Arc::clone(&journal), 1_000);
+    let workflow = |value: Value| serde_json::from_value(value).unwrap();
+    let engine = |wait: bool, child_waits: bool| {
+        let mut child = json!([
+            { "name": "hold", "node": "saga/hold@1",
+                "undo": [{ "name": "free", "node": "saga/free@1" }] },
+            { "name": "ship", "node": "saga/ship@1" }
+        ]);
+        if child_waits {
+            let signal = json!({ "name": "signed", "wait": { "event": "signed" } });
+            child.as_array_mut().unwrap().push(signal);
+        }
+        ["hold", "free", "ship", "note"]
+            .iter()
+            .fold(EngineBuilder::new(), |builder, name| {
+                builder.node(effect(&format!("saga/{name}@1")))
+            })
+            .workflow(
+                "workflows/parent@1",
+                workflow(json!({ "name": "Parent", "steps": [
+                    { "name": "start", "node": "run/start@1",
+                        "inputs": { "workflow": "workflows/child@1", "wait": wait } },
+                    { "name": "note", "node": "saga/note@1" }
+                ] })),
+            )
+            .workflow(
+                "workflows/child@1",
+                workflow(json!({ "name": "Child", "steps": child })),
+            )
+            .outer_layer(kit.outer())
+            .layer(kit.ledger())
+            .clock(kit.clock())
+            .journal(Arc::clone(&journal))
+            .build()
+            .unwrap()
+            .0
+    };
+    for (wait, child_waits, clean) in [
+        (true, false, "completed"),
+        (false, false, "completed"),
+        (true, true, "waiting"),
+    ] {
+        let prefix = format!("run-{wait}-{child_waits}");
+        let engine = engine(wait, child_waits);
+        let report = run_with_faults(&kit, &engine, "workflows/parent@1", &json!({}), &prefix)
+            .await
+            .unwrap();
+        assert_eq!(report.clean_status, clean, "{report:#?}");
+        // The start, the child's two steps and, once the child ended, the note.
+        let steps = if child_waits { 3 } else { 4 };
+        assert_eq!(report.steps, steps, "{report:#?}");
+        assert!(report.ok(), "{report:#?}");
+    }
 }
 
 /// A journal that never finds a stored step: every replay runs the steps again.

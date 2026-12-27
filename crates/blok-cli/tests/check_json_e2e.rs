@@ -167,6 +167,18 @@ async fn a_draft_is_checked_while_the_app_runs() {
         json!({ "ok": true, "workflow": "workflows/shop/w8@1", "problems": [] })
     );
 
+    // A tag no run would keep is only a warning.
+    let mut tagged = workflow(8);
+    tagged["tags"] = json!({ "card": "${request.body.cardNumber}" });
+    let said = draft(&file(8), &tagged).await;
+    assert_eq!(said["ok"], true, "{said:#}");
+    let tag = [
+        &said["problems"][0]["code"],
+        &said["problems"][0]["severity"],
+        &said["problems"][0]["field"],
+    ];
+    assert_eq!(tag, ["hidden-tag", "warning", "tags.card"], "{said:#}");
+
     // A problem of the draft, at its place.
     let mut wrong = workflow(8);
     wrong["steps"][2]["node"] = json!("data/mpa@1");

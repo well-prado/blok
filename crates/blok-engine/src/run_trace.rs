@@ -12,6 +12,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use blok_domain::{BlokError, Span};
 use serde_json::Value;
 
+use crate::engine::Given;
 use crate::kept_values::{Gathered, Keeping, StepValues};
 use crate::ports::{Clock, Logger, SpanSink, TraceRun, TraceSpan, TraceStore};
 use crate::telling::Measure;
@@ -24,6 +25,8 @@ pub(crate) type Recorded = (Span, u64, Option<Box<StepValues>>);
 pub(crate) struct Collected {
     spans: Vec<Recorded>,
     values: Option<Gathered>,
+    /// Somebody is trying the workflow out: no metric hears of it.
+    trial: bool,
 }
 
 type Collector = Arc<Mutex<Collected>>;
@@ -54,12 +57,15 @@ impl RunTraceSink {
 impl SpanSink for RunTraceSink {
     fn record(&self, span: Span) {
         let now = self.clock.now_ms();
-        let _ = RUN_COLLECTOR.try_with(|c| {
-            if let Ok(mut guard) = c.lock() {
+        let trial = RUN_COLLECTOR.try_with(|c| {
+            c.lock().is_ok_and(|mut guard| {
                 guard.spans.push((span.clone(), now, None));
-            }
+                guard.trial
+            })
         });
-        self.inner.record(span);
+        if !trial.unwrap_or_default() {
+            self.inner.record(span);
+        }
     }
 
     fn measure(&self, measure: Measure) -> Option<String> {
@@ -132,14 +138,26 @@ pub(crate) fn keep_ended(kept: Option<Box<StepValues>>, ended: Result<&Value, &B
     });
 }
 
+/// Keeps an output nobody called a node for, on the span just recorded for its step.
+pub(crate) fn keep_given(given: Given, output: &Value) {
+    let kept = gathering(|_| {
+        Box::new(StepValues {
+            given: Some(given),
+            ..StepValues::default()
+        })
+    });
+    keep_ended(kept, Ok(output));
+}
+
 /// Executes `fut` inside a fresh collector scope and returns its output plus collected spans.
-pub(crate) async fn collect_spans<F, T>(keeping: &Keeping, fut: F) -> (T, Collected)
+pub(crate) async fn collect_spans<F, T>(keeping: &Keeping, trial: bool, fut: F) -> (T, Collected)
 where
     F: std::future::Future<Output = T>,
 {
     let collector: Collector = Arc::new(Mutex::new(Collected {
         spans: Vec::new(),
         values: Gathered::new(keeping),
+        trial,
     }));
     let out = RUN_COLLECTOR.scope(Arc::clone(&collector), fut).await;
     let collected = collector
@@ -158,7 +176,7 @@ pub(crate) async fn persist_run(
     collected: Collected,
     whole: bool,
 ) {
-    let Collected { spans, values } = collected;
+    let Collected { spans, values, .. } = collected;
     let values = values.filter(|values| values.wants(run.error_code.as_deref()));
     let spans = spans
         .into_iter()

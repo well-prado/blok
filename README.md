@@ -10,7 +10,7 @@
   <a href="https://discord.gg/uFs9bYwfM9"><img src="https://img.shields.io/discord/1317176082268426240?label=discord" alt="Discord"></a>
 </div>
 
-> **Beta.** BLOK 3 is in beta (`3.0.0-beta.42`). Until 1.0, contracts, workflows and commands may still change.
+> **Beta.** BLOK 3 is in beta (`3.0.0-beta.43`). Until 1.0, contracts, workflows and commands may still change.
 
 ## About BLOK
 
@@ -35,7 +35,7 @@ On macOS and Linux (x64 and arm64), the install script picks the right binary an
 curl -fsSL https://raw.githubusercontent.com/well-prado/blok/main/install.sh | sh
 ```
 
-It installs `blokctl` in `~/.local/bin`. Set `BLOK_INSTALL_DIR` to pick another folder, or `BLOK_VERSION=v3.0.0-beta.42` to pin a release. You can also use Homebrew:
+It installs `blokctl` in `~/.local/bin`. Set `BLOK_INSTALL_DIR` to pick another folder, or `BLOK_VERSION=v3.0.0-beta.43` to pin a release. You can also use Homebrew:
 
 ```bash
 brew install well-prado/tap/blokctl
@@ -55,6 +55,9 @@ claude plugin install blok-3@blok
 ```
 
 Then ask Claude for the app, for example: *"Use the blok-3 plugin to create a BLOK app for a bakery's orders, with sign-in, run `blokctl check` and start it with `blokctl dev`."*
+
+The `blok-cloud` plugin lets Claude see your BLOK Cloud projects, deploys, logs and runs, and publish when you ask. You sign in through the browser and choose
+what it may do ([its README](plugins/blok-cloud/README.md)): `claude plugin install blok-cloud@blok`.
 
 ## Quickstart
 
@@ -84,7 +87,7 @@ curl -X POST http://127.0.0.1:3000/hello -H 'content-type: application/json' -d 
 # {"greeting":"Hello, world!"}
 ```
 
-Open Studio at http://127.0.0.1:3000/__blok to see that run, step by step. Leave the server running: it reloads on its own when you change `nodes/` or `workflows/`.
+Open the Studio link it prints to see that run, step by step (`blokctl studio` starts the app and opens it for you). Leave the server running: it reloads on its own when you change `nodes/` or `workflows/`.
 
 ## First run after clone
 

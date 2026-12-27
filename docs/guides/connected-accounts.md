@@ -27,6 +27,7 @@ their own, see [A connection for each customer](customer-connections.md).
 
    `--connector` reads from the catalog where Google signs people in, writes the account in blok.json with the scopes of the nodes your
    workflows use, and opens the browser. Name more than one (`--connector gmail --connector google-sheets`) for one account that does both.
+   `--no-sign-in` only writes the account, for somebody to sign in later, here or in [Studio](studio-api.md#bringing-something-new-into-the-project).
 
 `blokctl dev` may be running or not: when it is, it answers the browser; when it is not, the command does. `--port` says which port to
 use when yours is not 3000.
@@ -62,8 +63,11 @@ The connector fills this in. For a service the catalog does not have, write it b
   `{ "accessToken": "access_token", "realmId": "callback.realmId" }` for a value the service sends back with the person.
 - `{field}` or `{field:default}` in an address reads the client connection: Microsoft's is
   `https://login.microsoftonline.com/{tenant:common}/oauth2/v2.0/token`.
-- What the service does not tell (Xero's `tenantId`) stays in an ordinary connection with the account's name:
-  `blokctl connection add xero --name xero --field tenantId=...`. A node gets both together.
+- `"callbackHost": "127.0.0.1"` is for a service that refuses `localhost` in the address a person comes back to
+  (Spotify): on your machine the address is then `http://127.0.0.1:3000/.well-known/blok/oauth/callback`, which is
+  the one to register. The published app's address stays the same.
+- What the service does not tell (Harvest's `userAgent`, the name of your app) stays in an ordinary connection with the account's name:
+  `blokctl connection add harvest --name harvest --field userAgent=...`. A node gets both together.
 
 The other keys are in the [blok.json reference](../reference/blok-json.md).
 
@@ -103,6 +107,7 @@ Meta gives a token of about an hour, trades it for one of 60 days, and keeps eac
 - `choose` asks for a list with the token. When it has more than one item, BLOK shows the person a page with a button for each, and nothing
   is connected until they pick. `fields` reads what they picked as `chosen.<path>`; an item without one of those fields is left out. It works
   for any service that lists what a person may use, such as organizations. BLOK reads one page of the list, so ask for enough items.
+  `"only": { "product": "harvest" }` shows only the items with that value.
 - `renew` has the same shape as `exchange` and renews a token with itself, as Instagram does. BLOK asks at half the token's life. A token
   that ended cannot be renewed: an account nobody uses for that long, in an app without `serve --workers`, has to be connected again.
 - `values` gives fields that are the same for every token and are not secret, such as `{ "apiBase": "https://graph.instagram.com/v27.0" }`.

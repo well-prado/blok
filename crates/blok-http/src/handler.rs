@@ -144,6 +144,9 @@ pub struct HttpBinding {
     pub max_body_bytes: Option<u64>,
     /// Whether a request without a body is refused (`"requireBody"`).
     pub require_body: bool,
+    /// Whether a page of any site may write to it (`"fromAnySite"`, BLOK-477): the run then sees
+    /// nothing a browser sends by itself.
+    pub from_any_site: bool,
     /// The shape of the route's errors on the wire (`"errorBody"`, BLOK-276).
     pub error_body: Option<ErrorBody>,
     /// Answers as its channels speak (`"live"` on the trigger, ADR 0064).
@@ -364,6 +367,7 @@ pub fn http_binding(
         frames: http.frames.clone(),
         max_body_bytes: http.max_body_bytes,
         require_body: http.require_body,
+        from_any_site: http.from_any_site,
         error_body: http.error_body.clone(),
         live: http.live.clone(),
         stream: http.stream.clone(),
@@ -485,6 +489,17 @@ pub fn cross_site(request: &HttpRequest) -> bool {
     inertia::cross_origin(&as_write).is_some()
 }
 
+/// `request` without what a browser sends by itself, whoever's page asked it to: the cookies, and
+/// an `Authorization` that is no token a page wrote.
+fn without_ambient(request: &HttpRequest) -> HttpRequest {
+    let mut request = request.clone();
+    if bearer_token(&request).is_none() {
+        request.headers.remove("authorization");
+    }
+    request.headers.remove("cookie");
+    request
+}
+
 /// Runs the workflow behind one HTTP route and translates the outcome into status + JSON body.
 pub async fn answer(
     binding: &HttpBinding,
@@ -492,6 +507,8 @@ pub async fn answer(
     request: &HttpRequest,
     options: &AnswerOptions,
 ) -> HttpAnswer {
+    let hidden = binding.from_any_site.then(|| without_ambient(request));
+    let request = hidden.as_ref().unwrap_or(request);
     match &binding.form {
         // Boxed: a plain request does not carry the room of what it does not use.
         Some(form) if form::asks_page(request) => {
@@ -547,6 +564,15 @@ async fn form_to_fill(
     request: &HttpRequest,
     options: &AnswerOptions,
 ) -> HttpAnswer {
+    if let Some(paused) = paused(binding, engine, request, options).await {
+        let asked = Asked::of(options, None);
+        return finish_counted(
+            binding,
+            &request.headers,
+            form::no_form(form, paused),
+            asked,
+        );
+    }
     let payer = OnceLock::new();
     let signed_in = check_auth(binding, engine, request, options, &payer).await;
     let payer = payer.into_inner().or_else(|| {
@@ -748,6 +774,17 @@ fn log_refusal(binding: &HttpBinding, ans: &HttpAnswer, caller: Option<&String>,
     }
 }
 
+/// The answer of a route whose workflow is paused: nothing is counted, kept or started.
+async fn paused(
+    binding: &HttpBinding,
+    engine: &Engine,
+    request: &HttpRequest,
+    options: &AnswerOptions,
+) -> Option<HttpAnswer> {
+    let err = engine.refuse_paused(&binding.workflow_id).await.err()?;
+    Some(failed(binding, &err, request, options, &Value::Null))
+}
+
 /// [`answer`] without its log line; `seen` gets what the guards learn.
 async fn answer_checked(
     binding: &HttpBinding,
@@ -756,9 +793,14 @@ async fn answer_checked(
     options: &AnswerOptions,
     seen: &Seen,
 ) -> HttpAnswer {
+    if let Some(paused) = paused(binding, engine, request, options).await {
+        return paused;
+    }
     // A page app takes writes from its own pages, and from the sites the route names.
     let lets_in = |cors| cors::lets_in(cors, &request.headers);
-    let own_pages = options.inertia.is_some() && !binding.cors.as_ref().is_some_and(lets_in);
+    let own_pages = options.inertia.is_some()
+        && !binding.from_any_site
+        && !binding.cors.as_ref().is_some_and(lets_in);
     if (own_pages || signs_in_by_cookie(request))
         && let Some(refused) = inertia::cross_origin(request)
     {
@@ -1793,7 +1835,7 @@ fn default_http_status(code: &str) -> Option<u16> {
     match code {
         CODE_INVALID_INPUT => Some(400),
         CODE_NOT_IMPLEMENTED => Some(501),
-        CODE_WORKER_LOST => Some(503),
+        CODE_WORKER_LOST | blok_engine::CODE_WORKFLOW_PAUSED => Some(503),
         blok_domain::CODE_RUN_CANCELLED => Some(409),
         // A step past its contract's `timeoutMs`: the declared gateway timeout, never a bare 500.
         CODE_TIMEOUT | blok_domain::CODE_RUN_TIMEOUT => Some(504),
@@ -1834,6 +1876,7 @@ mod tests {
             frames: None,
             max_body_bytes: None,
             require_body: false,
+            from_any_site: false,
             error_body: None,
             refused: None,
             cors: None,

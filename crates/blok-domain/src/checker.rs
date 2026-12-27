@@ -12,7 +12,7 @@ use regex::Regex;
 use serde_json::{Map, Value};
 
 use crate::access::{ACCESS_STEP, access_step};
-use crate::contract::{AuthMode, ConnectionRequirement, NodeContract, Verifier};
+use crate::contract::{AuthMode, ConnectionRequirement, NodeContract, Verifier, step_raises};
 use crate::cron::{ScheduleError, next_run, parse_schedule, parse_time_zone};
 use crate::expr::{
     Condition, ConditionExpr, ConditionOp, ConditionRhs, TemplatePart, parse_condition,
@@ -288,13 +288,13 @@ fn check_called_requests(
 }
 
 /// What each trigger hands the workflow: an MCP call also brings its HTTP request's headers.
-fn given_by(trigger: &crate::ir::Trigger) -> [(&'static str, bool, &'static [&'static str]); 6] {
+fn given_by(trigger: &crate::ir::Trigger) -> [(&'static str, bool, &'static [&'static str]); 7] {
     let body_only: &'static [&'static str] = &["body"];
     [
         (
-            "a schedule, which hands it a body and nothing else",
+            "a schedule, which hands it a body and params (scheduledAtMs, timezone)",
             trigger.cron.is_some(),
-            body_only,
+            &["body", "params"],
         ),
         (
             "a queue message, which hands it a body and nothing else",
@@ -317,6 +317,11 @@ fn given_by(trigger: &crate::ir::Trigger) -> [(&'static str, bool, &'static [&'s
             body_only,
         ),
         (
+            "a new version of the app, which hands it a body and nothing else",
+            trigger.release.is_some(),
+            body_only,
+        ),
+        (
             "an agent calling it as a tool, which hands it a body and the request's headers and cookies",
             trigger.mcp.is_some(),
             &["body", "headers", "cookies", "method"],
@@ -332,6 +337,7 @@ fn only_http(trigger: &crate::ir::Trigger) -> bool {
         && trigger.stream.is_none()
         && trigger.channel.is_none()
         && trigger.runs.is_none()
+        && trigger.release.is_none()
 }
 
 /// The ids in `changed` that are workflows, and every workflow that calls one, transitively.
@@ -744,6 +750,8 @@ struct WorkflowChecker<'a> {
     context: Vec<ConditionExpr>,
     /// Steps every branch of a `conditions` block makes, with outputs that have nothing in common.
     mixed: BTreeSet<String>,
+    /// Steps that are turned off, whose output nothing may read.
+    off: BTreeSet<String>,
     /// Set while an object `result` is checked: its keys may read a skipped step.
     skip_ok: bool,
     /// The run's `timeout`, which no step's `deadline` or wait may pass.
@@ -790,6 +798,7 @@ impl<'a> WorkflowChecker<'a> {
             route_params,
             names: BTreeSet::new(),
             mixed: BTreeSet::new(),
+            off: BTreeSet::new(),
             fails: BTreeMap::new(),
             streams: false,
             returns: None,
@@ -896,12 +905,29 @@ impl<'a> WorkflowChecker<'a> {
             );
         }
         self.check_response(&visible);
+        self.check_late_tags(&visible);
         self.context.clear();
 
         self.check_http_trigger();
         self.check_non_http_triggers();
         self.check_verify(lookup);
         self.check_stream_source(lookup);
+    }
+
+    /// The tags that read a step (BLOK-476): the fields they read exist. A step in a branch is not
+    /// there for every run, and such a run goes without the tag.
+    fn check_late_tags(&mut self, visible: &Visible) {
+        for (name, template) in &self.workflow.tags {
+            let read = crate::run_tags::steps_read(template);
+            if read.is_empty() || read.iter().any(|step| !visible.contains_key(step)) {
+                continue;
+            }
+            let place = format!("tags.{name}");
+            let text = Value::String(template.clone());
+            self.skip_ok = true;
+            self.check_value(&text, None, visible, &At::new(&place, &place), LOOSE);
+            self.skip_ok = false;
+        }
     }
 
     /// What a live route's channels and first cursor read of the request and its access rule.
@@ -1395,6 +1421,11 @@ impl<'a> WorkflowChecker<'a> {
         lookup: &F,
     ) {
         let at = At::new(format!("step \"{}\"", step.name), "");
+        if step.off {
+            // What is in it is checked once it is on again.
+            self.turned_off(step);
+            return;
+        }
         if let Some(cond) = &step.condition {
             self.check_if(cond, visible, &at.on("if"));
         }
@@ -1442,16 +1473,7 @@ impl<'a> WorkflowChecker<'a> {
         let node_output = shape.and_then(|s| s.output);
         let output = item_output(step, node_output, given);
         self.check_until(step, inside, output.clone(), &at);
-        let holes = step.catch.as_ref().is_some_and(|catch| catch.items);
-        let result_shape = match (&step.each, output) {
-            (Some(_), Some(mut output)) if holes => {
-                crate::guard::add_null(&mut output);
-                Some(JsonSchema::array(output))
-            }
-            (Some(_), Some(output)) => Some(JsonSchema::array(output)),
-            (Some(_), None) => Some(JsonSchema::kind("array")),
-            (None, output) => output,
-        };
+        let result_shape = whole_output(step, output);
 
         if let Some(undo) = &step.undo {
             let mut undo_scope = visible.clone();
@@ -1463,6 +1485,13 @@ impl<'a> WorkflowChecker<'a> {
         }
         self.context.truncate(depth);
         self.remember_step(step, visible, result_shape);
+    }
+
+    fn turned_off(&mut self, step: &Step) {
+        self.off.insert(step.name.clone());
+        if let Some(catch) = &step.catch {
+            self.off.insert(catch.name.clone());
+        }
     }
 
     /// A node that listens to a broker never ends, so it is no step.
@@ -1484,11 +1513,8 @@ impl<'a> WorkflowChecker<'a> {
             if step.catch.as_ref().is_some_and(|catch| catch.takes(code)) {
                 continue;
             }
-            let raised = match found.error_inputs.get(code) {
-                Some(inputs) => inputs.iter().any(|input| step.inputs.contains_key(input)),
-                None => code != "sql_expect_failed" || step.inputs.contains_key("expect"),
-            };
-            if raised {
+            let accepted = found.input.as_ref();
+            if step_raises(code, &found.error_inputs, accepted, &step.inputs) {
                 self.fails
                     .entry(code.clone())
                     .or_insert_with(|| at.to_string());
@@ -2252,6 +2278,11 @@ impl<'a> WorkflowChecker<'a> {
             let line =
                 format!("{at}: {shown} has no single previous step here. Use the step's name.");
             self.tell(Code::UnknownReference, at, line);
+        } else if self.off.contains(root) {
+            let line = format!(
+                "{at}: {shown} reads step \"{root}\", which is turned off (\"off\": true) and returns nothing. Turn it on, or turn this off too."
+            );
+            self.tell(Code::StepOff, at, line);
         } else if self.mixed.contains(root) {
             let line = format!(
                 "{at}: {shown} reads step \"{root}\", whose outputs have different kinds (a list in one branch, an object in another). Give them one kind to read it after the block."
@@ -2672,6 +2703,10 @@ impl<'a> WorkflowChecker<'a> {
         if let Some(cors) = &http.cors {
             self.bad_trigger("trigger.http.cors", cors.problems());
         }
+        self.bad_trigger(
+            "trigger.http.fromAnySite",
+            crate::http_cors::any_site_problems(http),
+        );
         self.check_statuses(http);
         self.check_signature(http);
     }
@@ -2757,7 +2792,10 @@ impl<'a> WorkflowChecker<'a> {
         }
         if let Some(runs) = &trigger.runs {
             self.bad_trigger("trigger.runs", runs.problems());
-            self.check_failure_body(&needed);
+            self.check_host_body(&needed, "runs", &crate::RunsTrigger::sample());
+        }
+        if trigger.release.is_some() {
+            self.check_host_body(&needed, "release", &crate::ReleaseTrigger::sample());
         }
         if let Some(mcp) = &trigger.mcp {
             self.check_mcp_trigger(mcp);
@@ -2873,8 +2911,8 @@ impl<'a> WorkflowChecker<'a> {
 
     /// The body a `trigger` writes for its runs holds what the steps read.
     /// The body is the host's, so what the steps need has to be in it.
-    fn check_failure_body(&mut self, needed: &[Vec<String>]) {
-        let body = serde_json::json!({ "body": crate::RunsTrigger::sample() });
+    fn check_host_body(&mut self, needed: &[Vec<String>], trigger: &str, sample: &Value) {
+        let body = serde_json::json!({ "body": sample });
         let has: Vec<&String> = body["body"]
             .as_object()
             .into_iter()
@@ -2887,11 +2925,15 @@ impl<'a> WorkflowChecker<'a> {
             if dig_json(&body, path).is_none() {
                 let has: Vec<&str> = has.iter().map(|key| key.as_str()).collect();
                 let line = format!(
-                    "The body of a workflow with a runs trigger has no {}. It has {}.",
+                    "The body of a workflow with a {trigger} trigger has no {}. It has {}.",
                     path[1..].join("."),
                     has.join(", ")
                 );
-                self.tell(Code::RequestNotGiven, &At::field("trigger.runs"), line);
+                self.tell(
+                    Code::RequestNotGiven,
+                    &At::field(format!("trigger.{trigger}")),
+                    line,
+                );
             }
         }
     }
@@ -2947,6 +2989,24 @@ impl<'a> WorkflowChecker<'a> {
             streams: self.streams,
         }
     }
+}
+
+/// What a step leaves under its name, from the output of one call: a list when it has `each`, with
+/// null for an item its `catch` took.
+fn whole_output(step: &Step, output: Option<JsonSchema>) -> Option<JsonSchema> {
+    if step.each.is_none() {
+        return output;
+    }
+    let holes = step.catch.as_ref().is_some_and(|catch| catch.items);
+    Some(output.map_or_else(
+        || JsonSchema::kind("array"),
+        |mut output| {
+            if holes {
+                crate::guard::add_null(&mut output);
+            }
+            JsonSchema::array(output)
+        },
+    ))
 }
 
 /// What one item of a step gives: its node's output, or the inputs `given` to `data/map@1`, which returns

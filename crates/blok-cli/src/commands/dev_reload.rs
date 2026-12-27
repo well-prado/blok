@@ -9,7 +9,7 @@
 //!   With `--workers`, queues, crons, streams and channel triggers then run the new version; a job
 //!   in progress finishes on the old one.
 //! - A contract edit, a handler file added or removed, or an edit in `schemas/`, `queries/` or
-//!   `templates/` rebuilds the engine (so does a workflow edit after `blok.json`, `blok.lock`
+//!   `templates/`, or in `blok.json`, rebuilds the engine (so does a workflow edit after `blok.lock`
 //!   or the connections changed, or after a failed reload).
 //! - A failed build, check or `blokctl check` is printed and the previous version keeps serving.
 //!
@@ -54,6 +54,8 @@ const HOT_FILES: usize = 32;
 const WATCHED_ROOTS: [&str; 2] = ["nodes", "workflows"];
 /// What contracts `$ref` (`schemas/`) and system nodes read (`queries/`, `templates/`): every file.
 const DATA_ROOTS: [&str; 3] = ["schemas", "queries", "templates"];
+/// The project's settings: what the workflows run under is read from it with each engine.
+const SETTINGS_FILE: &str = "blok.json";
 const SKIPPED_DIRS: [&str; 4] = ["node_modules", "__pycache__", "target", "build"];
 /// With file events, how long the watcher waits for one before it scans anyway.
 const SAFETY_SCAN: Duration = Duration::from_secs(5);
@@ -157,6 +159,10 @@ fn scan(project_dir: &Path) -> Snapshot {
     }
     for root in DATA_ROOTS {
         walk(&project_dir.join(root), true, &mut files);
+    }
+    let settings = project_dir.join(SETTINGS_FILE);
+    if let Ok(meta) = std::fs::metadata(&settings) {
+        files.insert(settings, (meta.modified().ok(), meta.len()));
     }
     files
 }
@@ -263,7 +269,7 @@ fn plan(project_dir: &Path, changes: &[(PathBuf, Change)]) -> ReloadPlan {
     let mut plan = ReloadPlan::default();
     for (path, change) in changes {
         let rel = path.strip_prefix(project_dir).unwrap_or(path);
-        if DATA_ROOTS.iter().any(|dir| rel.starts_with(dir)) {
+        if DATA_ROOTS.iter().any(|dir| rel.starts_with(dir)) || rel == Path::new(SETTINGS_FILE) {
             plan.engine = true;
             continue;
         }

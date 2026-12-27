@@ -18,8 +18,8 @@ const LISTENERS: &str = "SELECT COUNT(*) FROM pg_stat_activity
     WHERE datname = current_database() AND query LIKE 'LISTEN \"blok_kv\"%'";
 
 /// The soonest retry, resume, `wait` timeout or step deadline of a run, failure to
-/// tell, and the soonest job of the
-/// queues in `$3` (a JSON list), as `next_wake_ms` has them.
+/// tell or call of a source that polls, and the soonest job of the queues in `$3` (a JSON list), as
+/// `next_wake_ms` has them.
 const NEXT_DUE: &str = "SELECT MIN(t) FROM (
         SELECT MIN(next_at_ms) AS t FROM blok_runs
          WHERE status IN ('running', 'waiting', 'unwinding') AND next_at_ms IS NOT NULL
@@ -28,6 +28,8 @@ const NEXT_DUE: &str = "SELECT MIN(t) FROM (
          WHERE d.alerted_at_ms IS NULL AND r.status IN ('running', 'waiting', 'queued', 'unwinding')
         UNION ALL
         SELECT MIN(due_at_ms) FROM blok_run_failures WHERE told_at_ms IS NULL
+        UNION ALL
+        SELECT MIN(next_at_ms) FROM blok_stream_sources
         UNION ALL
         SELECT MIN(CASE WHEN status = 'pending' THEN COALESCE(run_after_ms, created_at_ms)
                         ELSE lease_until_ms END)
@@ -89,5 +91,15 @@ impl SqlStore {
             .await
             .map(drop)
             .map_err(|e| map_sql_err("say_no_workers", &e))
+    }
+
+    /// Takes [`Self::say_no_workers`] back: the workers hear of this server another way (BLOK-491).
+    pub async fn workers_are_told(&self) -> Result<(), BlokError> {
+        sqlx::query("DELETE FROM blok_kv WHERE kv_key = $1")
+            .bind(NO_WORKERS_KEY)
+            .execute(&mut *self.conn().await?)
+            .await
+            .map(drop)
+            .map_err(|e| map_sql_err("workers_are_told", &e))
     }
 }

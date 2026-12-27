@@ -42,6 +42,15 @@ fn node(id: &str) -> Option<NodeContract> {
             "errors": ["unknown_timezone", "boom"],
             "errorInputs": { "unknown_timezone": ["timezone"] }
         }),
+        "t/start@1" => json!({
+            "id": id,
+            "input": { "type": "object", "additionalProperties": false, "properties": {
+                "wait": { "type": "boolean", "default": true },
+                "onBusy": { "type": "string", "default": "queue" } } },
+            "output": { "type": "object", "additionalProperties": false, "properties": {} },
+            "errors": ["busy", "child_failed"],
+            "errorInputs": { "busy": ["onBusy=fail"], "child_failed": ["wait=true"] }
+        }),
         "t/list@1" => json!({
             "id": id,
             "input": { "type": "object" },
@@ -200,6 +209,30 @@ fn a_step_answers_only_for_errors_its_inputs_can_raise() {
         given.len() == 1 && given[0].contains("\"unknown_timezone\""),
         "{given:?}"
     );
+}
+
+/// `"onBusy=fail"` in `errorInputs` is that input with that value (BLOK-521).
+#[test]
+fn an_error_may_need_an_input_with_one_value() {
+    let raised = |inputs: Value| {
+        let steps = json!([{ "name": "s", "node": "t/start@1", "inputs": inputs }]);
+        let found = problems(&steps).join("\n");
+        (
+            found.contains("\"busy\""),
+            found.contains("\"child_failed\""),
+        )
+    };
+    assert_eq!(
+        raised(json!({ "wait": false, "onBusy": "queue" })),
+        (false, false)
+    );
+    assert_eq!(raised(json!({})), (false, true), "the default waits");
+    assert_eq!(
+        raised(json!({ "wait": true, "onBusy": "fail" })),
+        (true, true)
+    );
+    let read = json!({ "wait": "${request.body.wait}", "onBusy": "${request.body.busy}" });
+    assert_eq!(raised(read), (true, true), "a template may read any value");
 }
 
 /// A later branch knows every earlier condition failed: `else` after `== null` proves the value
@@ -512,4 +545,27 @@ fn an_on_error_that_always_fails_leaves_only_its_own_code() {
     assert_eq!(ending(json!([either])), [false, true, true]);
     let half = json!({ "conditions": [{ "if": "${error.code} == \"x\"", "steps": [swap] }] });
     assert_eq!(ending(json!([half])), [true, true, false]);
+}
+
+/// BLOK-448: nothing reads a step that is turned off, not even to ask whether it ran, unless it
+/// is off too. What the step itself holds is not checked until it is on again.
+#[test]
+fn a_step_turned_off_is_read_by_nobody() {
+    let give = |off: bool| json!({ "name": "g", "node": "t/give@1", "inputs": {}, "off": off });
+    let take = |off: bool| json!({ "name": "t", "node": "t/tz@1", "off": off, "inputs": { "timezone": "${g.n}" } });
+    let only = json!({ "name": "t", "node": "t/list@1", "if": "${g.id} != null", "inputs": {} });
+    for reads in [take(false), only.clone()] {
+        let found = problems(&json!([give(true), reads]));
+        let said = |problem: &&String| problem.contains("reads step \"g\", which is turned off");
+        assert_eq!(found.iter().filter(said).count(), 1, "{found:?}");
+    }
+    let alone = json!({ "name": "a", "node": "t/list@1", "inputs": {} });
+    let unfinished = json!({ "name": "u", "node": "nobody/has-it@1", "off": true });
+    for fine in [
+        json!([give(true), take(true), alone]),
+        json!([unfinished, alone]),
+        json!([give(false), only]),
+    ] {
+        assert_eq!(problems(&fine), Vec::<String>::new(), "{fine}");
+    }
 }

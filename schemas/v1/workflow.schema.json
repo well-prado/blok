@@ -363,6 +363,11 @@
           "description": "The node to call (domain/name@1), or a workflow of this project (workflows/<name>@1): its steps run in this run, keyed under this step, and its result is the step's output.",
           "type": "string"
         },
+        "off": {
+          "default": false,
+          "description": "Turns the step off: every run goes past it, as past a step its if leaves out, and what it holds is not checked. blokctl check refuses anything that still reads its output.",
+          "type": "boolean"
+        },
         "onError": {
           "$ref": "#/$defs/entries",
           "description": "Entries that run once the step failed for good (after its last retry), before the run fails with the same error, or with the error of a fail entry among them. They read ${error.code}, ${error.message}, ${error.node}, ${error.retryAfterMs} (how long the service asked to wait, else null) and ${error.details} (what the node said besides, else null: http/request@1 gives the { status, body } it was answered)."
@@ -918,6 +923,10 @@
               ],
               "type": "object"
             },
+            "fromAnySite": {
+              "description": "Takes a write that a page of any other site sent, as a SAML provider sends its answer or a payment page its return: such a write is refused with 403 cross_origin_request when a cookie comes along. The run sees none of what a browser sends by itself: request.cookies is empty, and so are the Cookie header and an Authorization that is not Bearer. Anybody can send it anything, so the workflow must check what came (a signature, a state it gave out once). It goes with no auth.",
+              "type": "boolean"
+            },
             "idempotency": {
               "additionalProperties": false,
               "description": "Replays the first answer to a retry with the same Idempotency-Key header (ADR 0028). A route that moves money sets required.",
@@ -1368,6 +1377,12 @@
           ],
           "type": "object"
         },
+        "release": {
+          "additionalProperties": false,
+          "description": "Runs once for each version of the app that is published, under serve --workers (ADR 0082): on one replica, as a durable run, while the app already answers. A version is what the project's files say, so publishing the same files again, a restart and a rollback run nothing. It reads ${request.body}: { version, previous (null the first time) }.",
+          "properties": {},
+          "type": "object"
+        },
         "runs": {
           "additionalProperties": false,
           "description": "Runs when a run of another workflow fails for good, under serve --workers (ADR 0075). It reads ${request.body}: { runId, workflow, kind, step (null when none is known), error: { code, message, node }, startedAt, at, attempt, count (how many like it, of one minute, it speaks for) }. An answer below 500 to a caller who waits for it is no failure, and a run of a workflow with this trigger starts no other.",
@@ -1565,7 +1580,7 @@
       "additionalProperties": {
         "type": "string"
       },
-      "description": "What a run is about, so a person finds it by a value of the business: { \"order\": \"${request.body.orderId}\", \"customer\": \"${auth.subject}\" }. Read when the run starts, from request, auth and env only; kept as written for as long as the run, at most 200 characters each. One whose name or path blok.json \"redact\" hides is not kept.",
+      "description": "What a run is about, so a person finds it by a value of the business: { \"order\": \"${request.body.orderId}\", \"customer\": \"${auth.subject}\" }. One that reads request, auth and env is kept when the run starts, and one that reads a step or a wait (\"${order.id}\") once that ended; a run that skips the step goes without it. Kept as written for as long as the run, at most 200 characters each. One whose name or path blok.json \"redact\" hides is not kept.",
       "maxProperties": 8,
       "type": "object"
     },

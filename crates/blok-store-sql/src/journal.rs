@@ -1,6 +1,6 @@
 //! Port 1/6: `RunJournal` implementation over `SqlStore` (SQLite + PostgreSQL).
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use async_trait::async_trait;
 use blok_domain::{BlokError, FailureKind};
@@ -22,6 +22,20 @@ use crate::wake_send::RUNS;
 
 #[async_trait]
 impl RunJournal for SqlStore {
+    async fn tag_run(
+        &self,
+        run_id: &str,
+        tags: &BTreeMap<String, String>,
+    ) -> Result<(), BlokError> {
+        let rows: Vec<TagRow<'_>> = (tags.iter())
+            .map(|(name, value)| (run_id, &**name, &**value, 0))
+            .collect();
+        let mut conn = self.conn().await?;
+        run_labels::replace(&mut conn, &rows)
+            .await
+            .map_err(|e| map_sql_err("tag_run", &e))
+    }
+
     async fn start_run(&self, record: &RunRecord) -> Result<RunLease, BlokError> {
         // A resumed run takes the lease unless a live holder has it (the claim that resumed it).
         let free = "(blok_runs.lease_until_ms IS NULL OR blok_runs.lease_until_ms <= EXCLUDED.updated_at_ms)";
@@ -605,12 +619,15 @@ impl RunJournal for SqlStore {
 
     async fn list_events(&self, run_id: &str) -> Result<Vec<RunEvent>, BlokError> {
         let rows = sqlx::query(
-            "SELECT generation, step_key, kind, at_ms, detail FROM blok_run_events
-             WHERE run_id = $1
-             UNION ALL
-             SELECT generation, step_key, 'succeeded', at_ms, NULL FROM blok_run_steps
-             WHERE run_id = $1 AND at_ms IS NOT NULL
-             ORDER BY at_ms, generation",
+            "SELECT generation, step_key, kind, at_ms, detail FROM (
+                 SELECT generation, step_key, kind, at_ms, detail FROM blok_run_events
+                 WHERE run_id = $1
+                 UNION ALL
+                 SELECT generation, step_key, 'succeeded', at_ms, NULL FROM blok_run_steps
+                 WHERE run_id = $1 AND at_ms IS NOT NULL
+             ) AS events
+             ORDER BY at_ms, generation, CASE kind WHEN 'started' THEN 0 WHEN 'undo_started' THEN 2
+                 WHEN 'undo_finished' THEN 3 WHEN 'undo_failed' THEN 3 ELSE 1 END",
         )
         .bind(run_id)
         .fetch_all(&mut *self.conn().await?)

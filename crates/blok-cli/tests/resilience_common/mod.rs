@@ -323,13 +323,23 @@ impl Replica {
         env: &[(&str, &str)],
         args: &[&str],
     ) -> Self {
+        let args = [&["--workers", "--studio"], args].concat();
+        Self::serve(dir, dsn, port, env, &args).await
+    }
+
+    /// `blokctl serve` of the routes alone, whose workers are another process.
+    pub async fn start_routes(dir: &Path, dsn: &str, port: u16, env: &[(&str, &str)]) -> Self {
+        Self::serve(dir, dsn, port, env, &[]).await
+    }
+
+    async fn serve(dir: &Path, dsn: &str, port: u16, env: &[(&str, &str)], args: &[&str]) -> Self {
         let log = dir.join(format!("serve-{port}-{}.log", now_ms()));
         let child = Command::new(blokctl_bin())
             .envs(env.iter().copied())
             .arg("--cwd")
             .arg(dir)
             .args(["serve", "--host", "127.0.0.1", "--port", &port.to_string()])
-            .args(["--db", dsn, "--workers", "--studio"])
+            .args(["--db", dsn])
             .args(args)
             .env("BLOK_JWT_SECRET", SECRET)
             // The payment provider some scenarios call runs on this machine.

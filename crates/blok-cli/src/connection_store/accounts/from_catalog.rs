@@ -8,7 +8,7 @@ use blok_domain::BlokError;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use super::config::{AccountChoice, AccountConfig, ClientAuth, TokenTrade};
+use super::config::{AccountChoice, AccountConfig, CallbackHost, ClientAuth, TokenTrade};
 
 /// The scopes every Node needs, in `"scopes"`.
 const EVERY: &str = "*";
@@ -31,6 +31,8 @@ struct Described {
     pkce: Option<bool>,
     #[serde(default)]
     client_auth: ClientAuth,
+    #[serde(default)]
+    callback_host: Option<CallbackHost>,
     #[serde(default)]
     authorize_params: BTreeMap<String, String>,
     #[serde(default)]
@@ -57,6 +59,43 @@ fn invalid(message: String) -> BlokError {
 pub(crate) fn provider_of(connector: &Value) -> Option<&str> {
     let connections = connector.get("connections")?.as_object()?;
     connections.values().next()?.get("provider")?.as_str()
+}
+
+/// The fields the client connection of an account of `connector` holds, each with whether it may
+/// be left out: the OAuth client's own, and what the provider's addresses read from it
+/// (`{field}`, `{field:default}`). `None` when nobody signs in to the connector.
+pub(crate) fn client_fields(connector: &Value) -> Option<Vec<(String, bool)>> {
+    let auth = connector.get("auth")?;
+    if auth["type"] != "oauth2" {
+        return None;
+    }
+    let mut fields = vec![
+        ("clientId".to_owned(), false),
+        ("clientSecret".to_owned(), false),
+    ];
+    for address in ["authorizeUrl", "tokenUrl"] {
+        let parts = auth[address]
+            .as_str()
+            .unwrap_or_default()
+            .split('{')
+            .skip(1);
+        for part in parts.filter_map(|part| part.split_once('}').map(|(inside, _)| inside)) {
+            let (name, optional) = match part.split_once(':') {
+                Some((name, _)) => (name, true),
+                None => (part, false),
+            };
+            if !fields.iter().any(|(known, _)| known == name) {
+                fields.push((name.to_owned(), optional));
+            }
+        }
+    }
+    Some(fields)
+}
+
+/// The name of the client connection when nobody chose one.
+pub(crate) fn client_name(connector: &Value) -> String {
+    let own = connector["name"].as_str().unwrap_or_default();
+    format!("{}-app", provider_of(connector).unwrap_or(own))
 }
 
 /// The account `connector` describes, on the OAuth client `client`, for the Nodes `uses` tells.
@@ -89,6 +128,7 @@ pub(crate) fn account(
         scope_separator: auth.scope_separator,
         pkce: auth.pkce,
         client_auth: auth.client_auth,
+        callback_host: auth.callback_host,
         authorize_params: auth.authorize_params,
         token_params: auth.token_params,
         expires_in: auth.expires_in,
@@ -117,6 +157,7 @@ pub(crate) fn join(one: AccountConfig, other: AccountConfig) -> Result<AccountCo
     }
     let mut joined = one;
     let scopes: BTreeSet<String> = joined.scopes.drain(..).chain(other.scopes).collect();
+    joined.callback_host = joined.callback_host.or(other.callback_host);
     joined.scopes = scopes.into_iter().collect();
     joined.authorize_params.extend(other.authorize_params);
     joined.token_params.extend(other.token_params);
@@ -172,6 +213,23 @@ mod tests {
         let sheets = google("sheets", &json!({ "sheets/read@1": ["sheets"] }));
         let both = join(read, account(&sheets, "google-app", &|_| true).unwrap()).unwrap();
         assert_eq!(both.scopes, ["email", "mail.read", "sheets"]);
+    }
+
+    #[test]
+    fn the_client_connection_holds_what_the_addresses_read() {
+        let mut shop = google("shop", &json!({}));
+        shop["auth"]["authorizeUrl"] = json!("https://{shop}.example/{tenant:common}/auth");
+        shop["auth"]["tokenUrl"] = json!("https://{shop}.example/token");
+        let fields = client_fields(&shop).unwrap();
+        let fields: Vec<_> = fields
+            .iter()
+            .map(|(name, may)| (name.as_str(), *may))
+            .collect();
+        let own = [("clientId", false), ("clientSecret", false)];
+        assert_eq!(fields[..2], own);
+        assert_eq!(fields[2..], [("shop", false), ("tenant", true)]);
+        assert_eq!(client_name(&shop), "google-app");
+        assert_eq!(client_fields(&json!({ "auth": { "type": "key" } })), None);
     }
 
     #[test]

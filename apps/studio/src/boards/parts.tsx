@@ -1,0 +1,44 @@
+import { useNavigate } from "@tanstack/react-router";
+import type { ReactNode } from "react";
+import { isOff } from "@/api/observe";
+import { Choice, Empty, Tabs } from "@/ds";
+import { Trouble } from "@/shell/Page";
+import { Command } from "@/shell/copy";
+import { RANGES } from "./search";
+
+const PLACES = [
+	{ value: "/panels", text: "Painéis" },
+	{ value: "/panels/logs", text: "Logs" },
+	{ value: "/panels/alerts", text: "Alertas" },
+] as const;
+
+export function BoardBar({ at, children }: { at: (typeof PLACES)[number]["value"]; children?: ReactNode }) {
+	const go = useNavigate();
+	return (
+		<div className="bar">
+			<Tabs label="Ver" items={[...PLACES]} value={at} onChange={(to) => go({ to })} />
+			<span style={{ flex: 1 }} />
+			{children}
+		</div>
+	);
+}
+
+export function Range({ value, onChange }: { value: number; onChange: (minutes: number) => void }) {
+	return <Choice label="Período" icon="clock" width={150} value={String(value)} options={RANGES} onChange={(minutes) => onChange(Number(minutes))} />;
+}
+
+const OFF = {
+	metrics: { title: "Este app ainda não guarda números", line: "blokctl obs add metrics --backend blok" },
+	logs: { title: "Este app ainda não guarda logs", line: "blokctl obs add logging --backend blok" },
+	alerts: { title: "Este app ainda não avisa ninguém", line: "blokctl obs add alerting --backend blok --notify mail:voce@exemplo.com" },
+};
+
+/** Why there is nothing to see: the app does not keep it yet, or reading it failed. */
+export function Missing({ what, error, retry }: { what: keyof typeof OFF; error: unknown; retry: () => void }) {
+	if (!isOff(error)) return <Trouble error={error} retry={retry} />;
+	return (
+		<div className="page-mid">
+			<Empty title={OFF[what].title} action={<Command line={OFF[what].line} />} />
+		</div>
+	);
+}

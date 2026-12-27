@@ -46,7 +46,7 @@ fn status(port: u16, path: &str) -> u16 {
         .unwrap_or(0)
 }
 
-async fn serve(name: &str, delay: &str) -> Served {
+async fn serve(name: &str, mode: &str, delay: &str) -> Served {
     let dir = std::env::temp_dir().join(format!("blok-cli-stop-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -61,7 +61,7 @@ async fn serve(name: &str, delay: &str) -> Served {
     let child = Command::new(env!("CARGO_BIN_EXE_blokctl"))
         .arg("--cwd")
         .arg(&dir)
-        .args(["serve", "--host", "127.0.0.1", "--memory"])
+        .args([mode, "--host", "127.0.0.1", "--memory"])
         .args(["--port", &port.to_string()])
         .env("BLOK_JWT_SECRET", "stop-test-secret-0123456789abcdef")
         .env("BLOK_STOP_DELAY_SECONDS", delay)
@@ -99,7 +99,7 @@ async fn exited(served: &mut Served, since: Instant) -> Duration {
 
 #[tokio::test]
 async fn new_requests_are_answered_for_a_while_after_sigterm() {
-    let mut served = serve("term", "4").await;
+    let mut served = serve("term", "serve", "4").await;
     signal(&served, "-TERM");
     let sent = Instant::now();
     while sent.elapsed() < Duration::from_secs(3) {
@@ -113,7 +113,16 @@ async fn new_requests_are_answered_for_a_while_after_sigterm() {
 
 #[tokio::test]
 async fn ctrl_c_does_not_wait() {
-    let mut served = serve("int", "20").await;
+    let mut served = serve("int", "serve", "20").await;
     signal(&served, "-INT");
+    assert!(exited(&mut served, Instant::now()).await < Duration::from_secs(10));
+}
+
+/// No balancer sends requests to `dev`, which restarts often: it stops at once, in a container of
+/// Kubernetes or Azure too (BLOK-492).
+#[tokio::test]
+async fn dev_does_not_wait() {
+    let mut served = serve("dev", "dev", "20").await;
+    signal(&served, "-TERM");
     assert!(exited(&mut served, Instant::now()).await < Duration::from_secs(10));
 }

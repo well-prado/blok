@@ -61,7 +61,9 @@ kill %1
 ```
 
 - A workflow has up to 8 tags. A name starts with a letter and has letters, digits, `_` and `-`.
-- A tag reads the start of the run: `${request.*}`, `${auth.*}` and `${env.*}`. A step's output is not known yet.
+- A tag that reads `${request.*}`, `${auth.*}` and `${env.*}` is kept when the run starts.
+- A tag may read a step or a wait too: `"invoice": "${invoice.id}"`. It is kept once every step it reads ended, so a run that still works or
+  waits is found by it. A run that skipped the step goes without the tag, and so does one whose `transaction` block was rolled back.
 - A text, a number or a boolean is kept, up to 200 characters. A tag that reads nothing, a list or an object is left out of that run.
 - **A tag is stored in clear, and people see it.** One that reads a name of blok.json `"redact"`, or `password`, `token` and the like, is
   never written, and `blokctl check` says so. Use the order's number, not the customer's document.
@@ -77,7 +79,7 @@ kill %1
 | `status` | In one of these states, with commas: `status=failed,stuck`. They are the ones of [a run](studio-api.md#what-a-run-answers). |
 | `sinceMs`, `untilMs` | That started at or after, and before, a time in ms since 1970. |
 | `minMs` | That took at least this long, waits included. |
-| `startedBy` | Started by `http`, `cron`, `queue`, `stream`, `channel`, `mcp`, `run` (another run), `runs` (a workflow that hears of failed runs), `rerun` or `cli`. |
+| `startedBy` | Started by `http`, `cron`, `queue`, `stream`, `channel`, `mcp`, `run` (another run), `runs` (a workflow that hears of failed runs), `release` (a published version), `rerun` or `cli`. |
 | `subject` | Started by this person: the caller's `${auth.subject}`, or who asked to run it again. |
 | `parentRunId`, `retryOf` | That a run started, and that run it again. |
 | `errorCode` | That ended with this error code. |
@@ -85,7 +87,7 @@ kill %1
 | `q` | By number (`#2`), run id or the value of any tag: one box for a person to type in. |
 
 `limit` is 50, up to 100. For the next page send `next` back as `after`: a run that starts meanwhile neither repeats nor hides another.
-`include=path` adds the steps each run did, for a small drawing. `GET /runs/count` takes the same filters and says how many runs there are of each state.
+`include=path` adds the steps each run did, for a small drawing: `path`, `state` and `kind` (`step` or `wait`). `GET /runs/count` takes the same filters and says how many runs there are of each state.
 
 Each run has `id`, `workflow`, `status`, `number` (its place among the runs of its workflow), `startedAtMs`, `endedAtMs`, `durationMs`,
 `error`, `errorCode`, `startedBy`, `subject`, `tags`, `key`, `parentRunId`, `retryOf` and `traceId`.

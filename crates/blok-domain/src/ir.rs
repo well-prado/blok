@@ -202,6 +202,10 @@ pub struct HttpTrigger {
     /// both are read as `{}`, which a schema with no `required` field takes (BLOK-360).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub require_body: bool,
+    /// Takes a write from a page of any site, with whatever cookies came along, and hides from the
+    /// run all a browser sends by itself (BLOK-477): a SAML provider's answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_any_site: bool,
     /// Runs the workflow again each time a channel speaks, and streams what it finds or answers
     /// once there is something (ADR 0064).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -464,6 +468,8 @@ pub struct Trigger {
     pub channel: Option<crate::ChannelTrigger>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runs: Option<crate::RunsTrigger>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<crate::ReleaseTrigger>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mcp: Option<Box<McpTrigger>>,
 }
@@ -500,6 +506,10 @@ impl Catch {
 pub struct Step {
     pub name: String,
     pub node: String,
+    /// Turned off (BLOK-448): every run goes past it as past one its `if` leaves out, and nothing
+    /// may read what it would return.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub off: bool,
     #[serde(default, skip_serializing_if = "OrderedInputs::is_empty")]
     pub inputs: OrderedInputs,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

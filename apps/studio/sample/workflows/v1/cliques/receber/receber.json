@@ -1,0 +1,39 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "cliques/receber",
+  "description": "Keeps each click of the shop.",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/cliques",
+      "auth": {
+        "mode": "public"
+      },
+      "body": {
+        "type": "object",
+        "required": [
+          "produto"
+        ],
+        "properties": {
+          "produto": {
+            "type": "string"
+          }
+        }
+      },
+      "errors": {
+        "invalid_input": 422
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "guardar",
+      "node": "stream/append@1",
+      "inputs": {
+        "stream": "cliques",
+        "key": "${request.body.produto}",
+        "value": "${request.body}"
+      }
+    }
+  ]
+}
