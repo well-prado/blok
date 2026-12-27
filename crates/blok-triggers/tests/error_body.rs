@@ -175,6 +175,37 @@ async fn every_error_the_host_writes_has_the_shape_the_app_chose() {
     );
 }
 
+/// BLOK-636: what a browser opens gets a page, or is sent on.
+#[tokio::test]
+async fn a_text_goes_out_without_quotes_and_an_error_may_send_the_browser_on() {
+    let app = app(&json!({
+        "contentType": "text/html; charset=utf-8", "body": "<p>Não: ${message}</p>",
+        "codes": { "unauthenticated": {
+            "status": 303, "headers": { "location": "/login?why=${code}&returnTo=${path}" }
+        } }
+    }));
+    let send = |token: bool| {
+        let mut req = Request::builder().method("POST").uri("/api/v1/orgs?a=1");
+        if token {
+            req = req.header("authorization", "Bearer t");
+        }
+        let req = req.header("content-type", "application/json");
+        app.clone()
+            .oneshot(req.body(Body::from(r#"{"name":"a"}"#)).unwrap())
+    };
+    let res = send(true).await.unwrap();
+    assert_eq!(res.status(), 404);
+    let kinds: Vec<_> = res.headers().get_all("content-type").iter().collect();
+    assert_eq!(kinds, ["text/html; charset=utf-8"]);
+    let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(bytes, "<p>Não: Organization not found</p>".as_bytes());
+
+    let res = send(false).await.unwrap();
+    assert_eq!(res.status(), 303);
+    let to = "/login?why=unauthenticated&returnTo=%2Fapi%2Fv1%2Forgs%3Fa%3D1";
+    assert_eq!(res.headers()["location"], to);
+}
+
 #[tokio::test]
 async fn without_it_an_error_is_code_and_message() {
     let (status, out) = post(&app(&Value::Null), true, r#"{"name":"a"}"#).await;

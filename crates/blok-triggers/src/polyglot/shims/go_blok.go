@@ -15,9 +15,12 @@
 package blok
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 )
 
 // Error is a business error: its code must be declared in the node contract's "errors".
@@ -105,6 +108,70 @@ func CtxOf(ctx map[string]any) Ctx {
 	return c
 }
 
+// Int is a whole number the handler received (`blok.Int(input["cents"])`, a field of a row), and
+// whether it is one. A number of the input, ctx or a row is a float64, as in any Go map read from
+// JSON; a whole one past 2^53, which a float64 would round, is an int64. Int reads both.
+func Int(v any) (int64, bool) {
+	switch n := v.(type) {
+	case int64:
+		return n, true
+	case int:
+		return int64(n), true
+	case float64:
+		if n == math.Trunc(n) && math.Abs(n) <= maxExact {
+			return int64(n), true
+		}
+	}
+	return 0, false
+}
+
+// maxExact is 2^53: past it a float64 no longer holds every whole number.
+const maxExact = 1 << 53
+
+// Decode reads JSON for the worker, keeping each number as it was written when one of them is too
+// long for a float64: Exact then gives each its type.
+func Decode(raw []byte, into any) error {
+	reader := json.NewDecoder(bytes.NewReader(raw))
+	if longNumber(raw) {
+		reader.UseNumber()
+	}
+	return reader.Decode(into)
+}
+
+// longNumber is whether raw has 16 digits in a row, as every whole number past 2^53 does.
+func longNumber(raw []byte) bool {
+	run := 0
+	for _, b := range raw {
+		if b < '0' || b > '9' {
+			run = 0
+		} else if run++; run >= 16 {
+			return true
+		}
+	}
+	return false
+}
+
+// Exact replaces what Decode kept as written, inside v: float64, or int64 for a whole number past 2^53.
+func Exact(v any) any {
+	switch held := v.(type) {
+	case map[string]any:
+		for key, value := range held {
+			held[key] = Exact(value)
+		}
+	case []any:
+		for i, value := range held {
+			held[i] = Exact(value)
+		}
+	case json.Number:
+		if whole, err := held.Int64(); err == nil && (whole > maxExact || whole < -maxExact) {
+			return whole
+		}
+		float, _ := held.Float64()
+		return float
+	}
+	return v
+}
+
 func number(v any) int {
 	switch n := v.(type) {
 	case float64:
@@ -182,6 +249,67 @@ func (m Meter) Gauge(name string, value float64, labels ...Fields) { m.give("gau
 
 // Time puts a time, in milliseconds, in a histogram.
 func (m Meter) Time(name string, value float64, labels ...Fields) { m.give("time", name, value, labels) }
+
+// Store is the host's key-value store as this request sees it (ADR 0050).
+type Store struct{ ctx map[string]any }
+
+// Kv is the host's key-value store, for a node whose contract declares effects ["kv"] (["kv.read"]:
+// Get only): blok.Kv(ctx).Set("seen", map[string]any{"n": 1}, 60_000). A time to live is in milliseconds.
+func Kv(ctx map[string]any) Store { return Store{ctx} }
+
+func (s Store) call(op string, fields map[string]any, ttlMs []int64) (any, error) {
+	call, ok := s.ctx["kv"].(func(map[string]any) (any, error))
+	if !ok {
+		return nil, NewError("kv_unavailable", "ctx has no kv: pass the ctx the handler received")
+	}
+	fields["op"] = op
+	if len(ttlMs) > 0 {
+		if ttlMs[0] < 1 {
+			return nil, NewError("kv_invalid", "a time to live is at least 1 ms; leave it out for no expiry")
+		}
+		fields["ttlMs"] = ttlMs[0]
+	}
+	return call(fields)
+}
+
+func (s Store) number(op string, fields map[string]any, ttlMs []int64) (int64, error) {
+	v, err := s.call(op, fields, ttlMs)
+	n, _ := Int(v)
+	return n, err
+}
+
+// Get is the value of key, nil when it is absent or expired.
+func (s Store) Get(key string) (any, error) {
+	return s.call("get", map[string]any{"key": key}, nil)
+}
+
+// GetFresh is Get past the process's cache, straight from the table.
+func (s Store) GetFresh(key string) (any, error) {
+	return s.call("get", map[string]any{"key": key, "fresh": true}, nil)
+}
+
+// Set stores value, any JSON; with ttlMs it expires that many milliseconds from now.
+func (s Store) Set(key string, value any, ttlMs ...int64) error {
+	_, err := s.call("set", map[string]any{"key": key, "value": value}, ttlMs)
+	return err
+}
+
+// Delete removes key, present or not.
+func (s Store) Delete(key string) error {
+	_, err := s.call("del", map[string]any{"key": key}, nil)
+	return err
+}
+
+// Incr adds by to the whole number at key, 0 when absent, and returns the new one; ttlMs starts
+// with the counter.
+func (s Store) Incr(key string, by int64, ttlMs ...int64) (int64, error) {
+	return s.number("incr", map[string]any{"key": key, "by": by}, ttlMs)
+}
+
+// Publish sends payload to the realtime subscribers of channel and returns how many this replica has.
+func (s Store) Publish(channel string, payload any) (int64, error) {
+	return s.number("publish", map[string]any{"channel": channel, "payload": payload}, nil)
+}
 
 // Result is one statement's answer.
 type Result struct {

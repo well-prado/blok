@@ -1,4 +1,5 @@
-//! Studio Metadata API (`/__blok/{saved-filters,webhooks,dashboards}` & `/__blok/api/metadata/*`).
+//! Studio Metadata API (`/__blok/{saved-filters,webhooks,dashboards}` & `/__blok/api/metadata/*`):
+//! what people keep beside the app. What BLOK itself keeps in the same place has routes of its own.
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -8,6 +9,7 @@ use blok_engine::MetadataRecord;
 use serde_json::{Value, json};
 
 use crate::studio_api::StudioState;
+use crate::studio_api::v1::DELETIONS;
 
 pub fn router() -> Router<StudioState> {
     Router::new()
@@ -89,9 +91,24 @@ fn extract_record_key(body: &Value, fallback: &str) -> String {
         .map_or_else(|| fallback.to_owned(), ToOwned::to_owned)
 }
 
-fn require_store(
-    state: &StudioState,
-) -> Result<&dyn blok_engine::StudioMetadataStore, (StatusCode, Json<Value>)> {
+/// Whether BLOK keeps its own marks there: pauses, crons, releases, drafts, what each person read.
+/// They answer to other permissions than these routes ask for (BLOK-690).
+fn is_ours(namespace: &str) -> bool {
+    ["blok.", "studio-", DELETIONS]
+        .iter()
+        .any(|start| namespace.starts_with(start))
+}
+
+/// The store, for a namespace people may use.
+fn require_store<'a>(
+    state: &'a StudioState,
+    namespace: &str,
+) -> Result<&'a dyn blok_engine::StudioMetadataStore, (StatusCode, Json<Value>)> {
+    if is_ours(namespace) {
+        let message = "BLOK keeps its own marks there. Use the route of what you want to change.";
+        let body = json!({ "error": "reserved_namespace", "message": message });
+        return Err((StatusCode::FORBIDDEN, Json(body)));
+    }
     state.metadata_store.as_deref().ok_or_else(|| {
         (
             StatusCode::NOT_IMPLEMENTED,
@@ -111,7 +128,7 @@ async fn list_namespace(
     State(state): State<StudioState>,
     Path(namespace): Path<String>,
 ) -> (StatusCode, Json<Value>) {
-    let store = match require_store(&state) {
+    let store = match require_store(&state, &namespace) {
         Ok(s) => s,
         Err(resp) => return resp,
     };
@@ -125,7 +142,7 @@ async fn get_entry(
     State(state): State<StudioState>,
     Path((namespace, key)): Path<(String, String)>,
 ) -> (StatusCode, Json<Value>) {
-    let store = match require_store(&state) {
+    let store = match require_store(&state, &namespace) {
         Ok(s) => s,
         Err(resp) => return resp,
     };
@@ -141,7 +158,7 @@ async fn put_entry(
     Path((namespace, key)): Path<(String, String)>,
     Json(value): Json<Value>,
 ) -> (StatusCode, Json<Value>) {
-    let store = match require_store(&state) {
+    let store = match require_store(&state, &namespace) {
         Ok(s) => s,
         Err(resp) => return resp,
     };
@@ -161,7 +178,7 @@ async fn delete_entry(
     State(state): State<StudioState>,
     Path((namespace, key)): Path<(String, String)>,
 ) -> (StatusCode, Json<Value>) {
-    let store = match require_store(&state) {
+    let store = match require_store(&state, &namespace) {
         Ok(s) => s,
         Err(resp) => return resp,
     };

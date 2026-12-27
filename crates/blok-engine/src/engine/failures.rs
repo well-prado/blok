@@ -103,6 +103,29 @@ impl Engine {
         self.log_unnoted(run_id, noted.await);
     }
 
+    /// The log line of a run that failed in the background, where no caller hears of it: one
+    /// `run/start@1` started, or one that went on after a wait, a retry or a crash (BLOK-647).
+    pub(super) fn log_background(
+        &self,
+        (run_id, workflow): (&str, &str),
+        failed: &FailedStep,
+        err: &BlokError,
+    ) {
+        if err.stops_run() || err.cancels_run() || err.code == CODE_RUN_RETRYING {
+            return;
+        }
+        let step = Some(failed.get()).filter(|step| !step.is_empty());
+        let at = step.map_or_else(
+            || err.node.clone(),
+            |step| format!("step \"{step}\" ({})", err.node),
+        );
+        let message = without_secrets(&self.redactor.message(&err.message));
+        self.log.error(&format!(
+            "{workflow} failed with \"{}\" at {at}: {message} (run {run_id}, in the background)",
+            err.code
+        ));
+    }
+
     /// Notes the failure of a run that kept no journal.
     pub(super) async fn note_plain(&self, workflow: &str, options: &CallOptions, err: &BlokError) {
         let unfinished = err.stops_run() || err.cancels_run() || err.code == CODE_RUN_RETRYING;

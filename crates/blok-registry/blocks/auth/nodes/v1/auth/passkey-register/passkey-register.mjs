@@ -5,7 +5,7 @@
 // kept), the authenticator data (rpIdHash of the configured rpId, user present, and the attested
 // credential whose id is the one sent) and the COSE key (ES256, EdDSA or RS256 of 2048 bits or
 // more). Stores the credential id, the COSE key and the sign count.
-import { fail, nowSeconds, sha256 } from "../lib/lib.mjs";
+import { CLAIMED_JUST_NOW, claimedJustNow, fail, nowSeconds, sha256 } from "../lib/lib.mjs";
 import {
   FLAG_BS, FLAG_UV, b64url, checkAuthenticator, checkClientData, coseToKey, decodeCborAll, fromB64url,
   parseAuthenticatorData, parseOrFail, relyingParty,
@@ -37,6 +37,7 @@ export default async function execute(input, ctx) {
   if (credential.type !== "public-key" || typeof credential.id !== "string") fail("invalid_credential", "Not a public-key credential.");
   const clientData = checkClientData(response.clientDataJSON, "webauthn.create", origins);
   const now = nowSeconds(ctx);
+  if (await claimedJustNow(ctx, userId, now)) fail("invalid_challenge", CLAIMED_JUST_NOW);
   await spendChallenge(ctx, clientData.challenge, userId, now);
   const auth = readAttestation(response.attestationObject);
   checkAuthenticator(auth, rpId, input.requireUserVerification === true);

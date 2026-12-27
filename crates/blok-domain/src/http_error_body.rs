@@ -2,6 +2,7 @@
 //! the API of another server, whose clients read `{ "error": "Not found" }` and nothing else.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -91,6 +92,21 @@ pub struct RenderedError {
     pub content_type: Option<String>,
     pub headers: Vec<(String, String)>,
 }
+
+impl RenderedError {
+    /// The body as it is written when it is a text whose content type is not JSON: a page
+    /// (`text/html`) goes out without the quotes JSON puts around it.
+    #[must_use]
+    pub fn text(&self) -> Option<&str> {
+        let kind = self.content_type.as_deref()?.split(';').next()?.trim();
+        let kind = kind.to_ascii_lowercase();
+        let is_json = kind.ends_with("/json") || kind.ends_with("+json");
+        self.body.as_str().filter(|_| !is_json)
+    }
+}
+
+/// The statuses that send a browser on to the header `location`.
+const REDIRECTS: [u16; 5] = [301, 302, 303, 307, 308];
 
 /// blok.json `defaults.errorBody`: the shape of every route whose path starts with `prefix`; the
 /// longest prefix wins, and a route's own `errorBody` wins over all.
@@ -186,7 +202,14 @@ impl ErrorBody {
                 .or_else(|| self.content_type.clone()),
             headers: headers
                 .into_iter()
-                .filter_map(|(name, text)| Some((name, header_text(&fill_text(&text, &values))?)))
+                .filter_map(|(name, text)| {
+                    let value = if is_location(&name) {
+                        fill_text(&text, &in_address(&values))
+                    } else {
+                        fill_text(&text, &values)
+                    };
+                    Some((name, header_text(&value)?))
+                })
                 .collect(),
         }
     }
@@ -204,14 +227,53 @@ impl ErrorBody {
             if let Some(body) = &own.body {
                 unknown_names(body, &mut out);
             }
-            if own.status.is_some_and(|s| !(400..=599).contains(&s)) {
+            let Some(status) = own.status else { continue };
+            let goes_on = REDIRECTS.contains(&status);
+            if !goes_on && !(400..=599).contains(&status) {
                 out.push(format!(
-                    "errorBody gives \"{code}\" a status that is not from 400 to 599."
+                    "errorBody gives \"{code}\" a status that is not from 400 to 599, nor one that sends a browser on (303)."
+                ));
+            }
+            if goes_on
+                && !own
+                    .headers
+                    .keys()
+                    .chain(self.headers.keys())
+                    .any(|name| is_location(name))
+            {
+                out.push(format!(
+                    "errorBody gives \"{code}\" the status {status} and no header \"location\" to send the browser to."
                 ));
             }
         }
         out
     }
+}
+
+fn is_location(name: &str) -> bool {
+    name.eq_ignore_ascii_case("location")
+}
+
+/// `values` as they go in an address, `/login?returnTo=${path}`: percent-encoded, so none adds a
+/// parameter of its own or names another site.
+fn in_address(values: &Value) -> Value {
+    let encoded = |value: &Value| {
+        let text = header_text(value)?;
+        let mut out = String::with_capacity(text.len());
+        for byte in text.bytes() {
+            if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+                out.push(char::from(byte));
+            } else {
+                let _ = write!(out, "%{byte:02X}");
+            }
+        }
+        Some(out)
+    };
+    let fields = values.as_object().into_iter().flatten();
+    fields
+        .map(|(name, value)| (name.clone(), json!(encoded(value))))
+        .collect::<Map<_, _>>()
+        .into()
 }
 
 /// Adds the headers of `under` that `own` does not name, in any case.
@@ -366,6 +428,52 @@ mod tests {
         assert_eq!(
             sent(&to, 422, &fields, ErrorFacts::default()).1["details"],
             json!({ "a": "b" })
+        );
+    }
+
+    #[test]
+    fn a_text_goes_out_as_it_is_unless_it_is_json() {
+        let text = |kind: Option<&str>, body: Value| {
+            let to = shape(json!({ "contentType": kind, "body": body }));
+            let was = json!({ "error": "x", "message": "No" });
+            let out = to.render(400, &was, ErrorFacts::default());
+            out.text().map(str::to_owned)
+        };
+        let page = json!("<p>${message}</p>");
+        let sent = Some("<p>No</p>".to_owned());
+        assert_eq!(text(Some("text/html"), page.clone()), sent);
+        assert_eq!(text(Some("Text/HTML; charset=utf-8"), page.clone()), sent);
+        assert_eq!(text(Some("application/problem+json"), page.clone()), None);
+        assert_eq!(
+            text(Some("application/json; charset=utf-8"), page.clone()),
+            None
+        );
+        assert_eq!(text(None, page), None);
+        assert_eq!(text(Some("text/html"), json!({ "a": 1 })), None);
+    }
+
+    #[test]
+    fn an_error_may_send_the_browser_on() {
+        let to = shape(json!({ "codes": { "unauthenticated": {
+            "status": 303,
+            "headers": { "Location": "/login?why=${code}&returnTo=${path}" }
+        } } }));
+        assert_eq!(to.problems(), Vec::<String>::new());
+        let was = json!({ "error": "unauthenticated", "message": "m" });
+        let facts = ErrorFacts {
+            url: Some("/orders?page=2&x=//evil"),
+            ..ErrorFacts::default()
+        };
+        let out = to.render(401, &was, facts);
+        assert_eq!(out.status, 303);
+        let to_login = "/login?why=unauthenticated&returnTo=%2Forders%3Fpage%3D2%26x%3D%2F%2Fevil";
+        assert_eq!(out.headers, [("Location".to_owned(), to_login.to_owned())]);
+
+        let nowhere = shape(json!({ "codes": { "x": { "status": 303 }, "y": { "status": 200 } } }));
+        let said = nowhere.problems().join(" ");
+        assert!(
+            said.contains("no header \"location\"") && said.contains("\"y\""),
+            "{said}"
         );
     }
 

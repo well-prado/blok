@@ -11,7 +11,7 @@ use blok_domain::BlokError;
 use super::build::{self, Job, Step, Tree, path_str, read_handler};
 use super::deps::Plan;
 use super::deps::jvm::{self as jvm_deps, JARS_LOCK, Jar};
-use super::{PolyHandler, PolyLang, set_package, tool, types};
+use super::{PolyHandler, PolyLang, parts, set_package, tool, types};
 use crate::local_worker::WorkerLaunch;
 
 const JVM_WORKER: &str = include_str!("shims/BlokWorker.java");
@@ -49,7 +49,7 @@ pub(super) async fn java(
     javac_args.push("BlokWorker.java".to_owned());
     javac_args.extend(JVM_BLOK.map(|(path, _)| path.to_owned()));
     for (i, handler) in handlers.iter().enumerate() {
-        let package = java_handler(&mut tree, &mut javac_args, i, handler)?;
+        let package = java_handler(build_dir, &mut tree, &mut javac_args, i, handler)?;
         let _ = writeln!(
             registry,
             "{}\t{package}.BlokEntry",
@@ -73,6 +73,7 @@ pub(super) async fn java(
 /// Adds handler `i` to the tree with its generated types and entry (`h<i>.BlokEntry`, which runs
 /// its `execute`, typed or on maps); answers its package.
 fn java_handler(
+    build_dir: &Path,
     tree: &mut Tree,
     javac_args: &mut Vec<String>,
     i: usize,
@@ -91,7 +92,16 @@ fn java_handler(
         )
     })?;
     let package = format!("h{i}");
-    let typed = types::for_build(handler, &source);
+    let clause = format!("package {package};");
+    let beside = parts::of(build_dir, handler)?;
+    for part in &beside {
+        // A public class is in a file of its name, which the user's file already has.
+        let name = part.path.file_name().unwrap_or_default().to_string_lossy();
+        let rel = format!("src/{package}/{name}");
+        tree.handler_copy(rel.clone(), set_package(&part.source, &clause), &part.path);
+        javac_args.push(rel);
+    }
+    let typed = types::for_build(handler, &parts::joined(&source, &beside));
     let mut generated = typed.map_or_else(Vec::new, |t| types::type_files(lang, t, Some(&package)));
     generated.push((
         "BlokEntry.java".to_owned(),
@@ -103,11 +113,7 @@ fn java_handler(
         javac_args.push(rel);
     }
     let rel = format!("src/{package}/{class}.java");
-    tree.handler_copy(
-        rel.clone(),
-        set_package(&source, &format!("package {package};")),
-        &handler.path,
-    );
+    tree.handler_copy(rel.clone(), set_package(&source, &clause), &handler.path);
     javac_args.push(rel);
     Ok(package)
 }
@@ -124,12 +130,16 @@ pub(super) async fn kotlin(
     let jars = locked_jars(lang, build_dir, handlers, &mut tree).await?;
     for (i, handler) in handlers.iter().enumerate() {
         let source = read_handler(handler)?;
-        if let Some(types) = types::for_build(handler, &source) {
+        let beside = parts::of(build_dir, handler)?;
+        let clause = format!("package h{i}");
+        let rel = |stem: &str| format!("src/h{i}/own_{stem}.kt");
+        parts::copy_into(&mut tree, &beside, rel, |src| set_package(src, &clause));
+        if let Some(types) = types::for_build(handler, &parts::joined(&source, &beside)) {
             for (name, text) in types::type_files(lang, types, Some(&format!("h{i}"))) {
                 tree.file(format!("src/h{i}/{name}"), text);
             }
         }
-        let source = set_package(&source, &format!("package h{i}"));
+        let source = set_package(&source, &clause);
         tree.handler_copy(format!("src/h{i}/handler.kt"), source, &handler.path);
         let _ = writeln!(
             registry,
@@ -145,8 +155,16 @@ pub(super) async fn kotlin(
         clean: &["src", "classes"],
         artifact: gen_dir.join("classes/BlokWorker.class"),
     };
-    // The `blok` sources are read for the handlers' references; javac compiles them.
-    let mut kotlinc_args = compile_classpath(&jars);
+    let steps = kotlin_steps(&jars);
+    job.ensure(&tree, handlers, &steps).await?;
+    build::prune_generations(build_dir, &gen_dir);
+    let own = [job.path("classes")?, job.path("handlers.jar")?];
+    jvm_launch(&job, &own, &jars)
+}
+
+/// The `blok` sources are read for the handlers' references; javac compiles them.
+fn kotlin_steps(jars: &[Jar]) -> [Step; 2] {
+    let mut kotlinc_args = compile_classpath(jars);
     kotlinc_args.extend(
         [
             "src",
@@ -158,7 +176,7 @@ pub(super) async fn kotlin(
         ]
         .map(String::from),
     );
-    let steps = [
+    [
         Step::new(tool("kotlinc"), kotlinc_args),
         Step::new(
             tool("javac"),
@@ -174,11 +192,7 @@ pub(super) async fn kotlin(
                 JVM_BLOK[1].0,
             ],
         ),
-    ];
-    job.ensure(&tree, handlers, &steps).await?;
-    build::prune_generations(build_dir, &gen_dir);
-    let own = [job.path("classes")?, job.path("handlers.jar")?];
-    jvm_launch(&job, &own, &jars)
+    ]
 }
 
 /// The jars of the project's `locks/jvm/jars.lock` (ADR 0042), empty when the handlers declare no

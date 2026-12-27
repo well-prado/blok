@@ -30,6 +30,25 @@ Both read `BENCH_MESSAGES`, `BENCH_PRODUCERS`, `BENCH_CONSUMERS`, `BENCH_PAYLOAD
 (0 floods the queue; N paces the producers to N messages per second in total). Each prints one
 JSON line.
 
+## Results on 3.0.0-beta.43, 2026-12-27
+
+What an app runs, `blokctl serve --workers` (see [the real worker](#the-real-worker-blokctl-serve---workers-2026-12-21)), against RabbitMQ 4 with a
+quorum queue. A 4-vCPU cloud container (Xeon 2.30 GHz), Postgres 16, 4 producers, 8 consumers, 256 bytes, three runs each, one system at a time. 5,000 jobs at 500 a second for BLOK,
+10,000 in every other case:
+
+| Rate (msg/s) | RabbitMQ: p50 / p99 (ms) | `serve`: p50 / p99 (ms) |
+|---|---|---|
+| 500 | 1.1 to 1.2 / 1.9 to 2.1 | 1.8 to 2.0 / 3.6 to 4.5 |
+| 1,000 | 1.0 / 1.8 to 2.4 | 1.5 to 1.7 / 3.9 to 4.4 |
+| 2,000 | 1.0 / 2.0 to 2.5 | 2.8 to 4.0 / 25 to 35 |
+| flood | 3,989 to 4,083 msg/s | 2,367 to 2,607 msg/s |
+
+- **Throughput passes the bar:** 59% to 65% of RabbitMQ's.
+- **The p99 is about twice RabbitMQ's up to 1,000 msg/s, at the bar and not under it, and over ten times at 2,000.** RabbitMQ was faster here than on
+  2026-12-21, while BLOK stayed where it was.
+- The two do not do the same work: each BLOK job is a run with its record in Postgres, which a retry replays. The latency of BLOK ends when the
+  row says `completed`; RabbitMQ's when the consumer has the message.
+
 ## Results at full speed (closed loop), 2026-12-21
 
 The machine was a 4-vCPU cloud container. Postgres, RabbitMQ and the clients all ran on it. The

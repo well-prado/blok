@@ -250,7 +250,7 @@ async fn a_prefix_in_the_e_mail_becomes_the_tenant(label: &str, db: Option<Strin
     let db = Db::of(&dir, db).await;
     ok(&dir, &["migrate", "new", "shops"]).await;
     let shops = "CREATE TABLE shops (id TEXT PRIMARY KEY, host TEXT NOT NULL UNIQUE);";
-    std::fs::write(dir.join("migrations/0007_shops.sql"), shops).unwrap();
+    std::fs::write(dir.join("migrations/0008_shops.sql"), shops).unwrap();
     ok(&dir, &["migrate", "up", "--db", &db.url]).await;
     // `shop` is the start of `shop-a`: only the whole id before the `/` counts.
     db.sql("INSERT INTO shops VALUES ('shop', 'shop.example'), ('shop-a', 'A.example')")
@@ -262,7 +262,7 @@ async fn a_prefix_in_the_e_mail_becomes_the_tenant(label: &str, db: Option<Strin
 
     add(&dir, "tenants").await.unwrap();
     ok(&dir, &["migrate", "new", "tenants_from_prefix"]).await;
-    let file = dir.join("migrations/0011_tenants_from_prefix.sql");
+    let file = dir.join("migrations/0012_tenants_from_prefix.sql");
     assert!(file.exists(), "it runs after the block's migrations");
     std::fs::write(file, migration).unwrap();
     ok(&dir, &["migrate", "up", "--db", &db.url]).await;

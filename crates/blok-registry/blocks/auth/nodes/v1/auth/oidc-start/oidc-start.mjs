@@ -5,7 +5,7 @@
 // fields of the oidc connection), so the callback trades the code with the same one. Send the
 // browser to `url`.
 import { randomBytes } from "node:crypto";
-import { base64url, discover, fail, nowSeconds, oidcConfig, pkceChallenge, scopeOf, sha256 } from "../lib/lib.mjs";
+import { base64url, discover, fail, isLocalPath, nowSeconds, oidcConfig, pkceChallenge, scopeOf, sha256 } from "../lib/lib.mjs";
 
 const STATE_TTL_SECONDS = 10 * 60;
 
@@ -13,7 +13,7 @@ const STATE_TTL_SECONDS = 10 * 60;
 function localPath(value) {
   if (value == null || value === "") return null;
   const path = String(value);
-  if (!path.startsWith("/") || path.startsWith("//") || path.startsWith("/\\") || path.length > 512) {
+  if (!isLocalPath(path) || path.length > 512) {
     fail("invalid_input", "returnTo must be a path of this site, starting with a single /.");
   }
   return path;

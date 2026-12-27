@@ -280,11 +280,24 @@ fn min_interval(schedule: &str, tz: &str) -> Option<i64> {
     best.filter(|b| *b != i64::MAX)
 }
 
-/// Whether the app's workflows or client name the realtime endpoints.
+const REALTIME: &str = "__blok/realtime";
+
+/// Whether the app's workflows, client or own files in `public/` name the realtime endpoints. What
+/// the client's build put in `public/assets/` is not read: a library in it may only name them.
 fn uses_realtime(project_dir: &Path) -> bool {
-    ["workflows", "client/src", "nodes"]
-        .iter()
-        .any(|dir| mentions(&project_dir.join(dir), "__blok/realtime", 0))
+    let public = std::fs::read_dir(project_dir.join("public"));
+    let served = public.into_iter().flatten().flatten().any(|entry| {
+        let path = entry.path();
+        if path.is_dir() {
+            return entry.file_name() != "assets" && mentions(&path, REALTIME, 1);
+        }
+        std::fs::read_to_string(&path).is_ok_and(|text| text.contains(REALTIME))
+    });
+    let written = ["workflows", "client/src", "nodes"];
+    served
+        || written
+            .iter()
+            .any(|dir| mentions(&project_dir.join(dir), REALTIME, 0))
 }
 
 fn mentions(dir: &Path, needle: &str, depth: usize) -> bool {

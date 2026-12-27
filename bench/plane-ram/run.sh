@@ -17,7 +17,7 @@ if [ -z "${PLANE_APP:-}" ]; then
 	PLANE_APP="$OUT/plane-on-blok"
 	git clone -q --depth 1 https://github.com/well-prado/plane-on-blok "$PLANE_APP"
 fi
-mkdir -p "$PLANE_APP/schemas" # a port from before beta.23 has none, and the image copies it
+mkdir -p "$PLANE_APP"/{schemas,templates} # an older port has none, and the image copies them
 BLOK_VERSION="${BLOK_VERSION:-$(sed -n 's/.*"blok": *"\([^"]*\)".*/\1/p' "$PLANE_APP/blok.json" | head -1)}"
 export PLANE_APP BLOK_VERSION
 

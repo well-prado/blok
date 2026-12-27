@@ -22,6 +22,20 @@ scripts/bench/objects_bench.sh table     # the table; exits 1 when a case is und
 - **Versions:** MinIO is its community fork `pgsty/silo` RELEASE.2026-09-16 (minio/minio is no longer
   published), Garage v2.1.0.
 
+## Results on 3.0.0-beta.43, 2026-12-27
+
+A 4-vCPU cloud container (Xeon 2.30 GHz), two runs of 6 s a case for each server, the index in SQLite:
+
+| Case | MinIO | BLOK | BLOK / MinIO | Garage |
+|---|---|---|---|---|
+| put 10 MiB | 826 to 840 MiB/s | 738 to 748 MiB/s | **89%** | 77 to 79 MiB/s |
+| get 10 MiB | 4,554 to 4,615 MiB/s | 5,220 to 5,242 MiB/s | **114%** | 432 to 444 MiB/s |
+| put 4 KiB | 2,873 to 3,008 obj/s | 2,545 to 2,573 obj/s | **87%** | 357 to 365 obj/s |
+| get 4 KiB | 12,771 to 13,374 obj/s | 17,355 to 18,097 obj/s | **136%** | 703 to 705 obj/s |
+
+BLOK reads faster and writes slower than MinIO, over the bar of 70% in all four. The percentages are of the means. Garage synced
+both its metadata and its data here, which is not its default: without that it writes faster and promises less.
+
 ## Results, 2026-12-21
 
 A 4-vCPU cloud container (Xeon 2.10 GHz). MinIO and BLOK took turns, three runs each; the numbers are

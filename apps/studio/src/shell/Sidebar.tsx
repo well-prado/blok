@@ -6,10 +6,9 @@ import { queries, useAbout, useCan } from "@/api/hooks";
 import type { WorkflowInfo } from "@/api/types";
 import { Button, Divider, Empty, Icon, Keys, Logo, Mark, MenuItem, Mono, type Place, Popover, Search, Skeleton, below, cx, type Tone } from "@/ds";
 import { useBroken } from "@/connections/api";
-import { edits } from "@/edit/api";
-import { drafted, folderOf } from "@/edit/names";
+import { folderOf } from "@/edit/names";
 import { PublishRow } from "@/publish/PublishButton";
-import { useWaiting, withWaiting } from "@/publish/api";
+import { useAll } from "@/edit/useAll";
 import { useFiles } from "@/edit/useFiles";
 import { useDoor } from "@/find/Doors";
 import { MOD } from "@/find/Shortcuts";
@@ -189,11 +188,11 @@ function Section({ name, right, children }: { name: string; right?: ReactNode; c
 }
 
 function Workflows({ path }: { path: string }) {
-	const { data, isError, isPending, refetch } = useQuery(queries.workflows());
+	const { isError, isPending, refetch } = useQuery(queries.workflows());
 	const can = useCan();
 	const cache = useQueryClient();
 	const go = useNavigate();
-	const drafts = useQuery({ ...edits.drafts(), enabled: can.edit }).data;
+	const door = useDoor();
 	const recent = useQuery(queries.runs({ limit: 100 })).data?.runs;
 	const stuck = useQuery(queries.runs({ status: "stuck", limit: 100 }, 15_000)).data?.runs;
 	const news = useMemo(() => newsOf(recent ?? [], stuck ?? []), [recent, stuck]);
@@ -206,11 +205,7 @@ function Workflows({ path }: { path: string }) {
 	const carried = useRef<WorkflowInfo | null>(null);
 	const say = useSay();
 
-	const waiting = useWaiting();
-	const all = useMemo(() => {
-		const known = withWaiting(data ?? [], waiting);
-		return [...known, ...drafted(drafts ?? [], known)];
-	}, [data, drafts, waiting]);
+	const all = useAll();
 	const chosen = path.startsWith("/w/") ? decodeURIComponent(path.slice(3)) : undefined;
 	const found = words ? all.filter((one) => one.id.toLowerCase().includes(words.toLowerCase())) : all;
 	const root = useMemo(() => tree(found, words ? [] : made), [found, words, made]);
@@ -395,6 +390,11 @@ function Workflows({ path }: { path: string }) {
 				<MenuItem icon="folder" onClick={() => files.ask({ what: "folder" })}>
 					{t("Pasta")}
 				</MenuItem>
+				{can.edit && can.ask && (
+					<MenuItem icon="pen" onClick={() => door("ask")}>
+						{t("Pedir em palavras")}
+					</MenuItem>
+				)}
 			</>
 		);
 	}

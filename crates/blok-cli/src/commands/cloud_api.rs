@@ -619,13 +619,21 @@ pub async fn deploy_via_api(project_dir: &Path, opts: &ApiDeploy<'_>) -> Result<
 /// off, the version waits in the panel for somebody to promote it.
 fn deploy_outcome(done: &Value, app: &str, secs: u64, panel: &str) -> Result<String, BlokError> {
     let url = done["url"].as_str().unwrap_or_default();
+    // A plan that contradicts what the app's triggers call for: it deployed all the same (BLOK-687).
+    let warnings = done["execution"]["warnings"].as_array();
+    let notes: String = warnings
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .flat_map(|w| ["  Note:  ", w, "\n"])
+        .collect();
     match done["status"].as_str() {
         Some("live") => Ok(format!(
-            "Deployed {app} in {secs} s\n  URL:   {url}\n  Panel: {panel}\n"
+            "Deployed {app} in {secs} s\n  URL:   {url}\n  Panel: {panel}\n{notes}"
         )),
         Some("staged") => Ok(format!(
             "Built {app} in {secs} s. It is staged, not live: automatic promotion is off for this project\n  \
-             Promote it in the panel: {panel}\n"
+             Promote it in the panel: {panel}\n{notes}"
         )),
         _ => Err(cloud_error(deploy_failure(done))
             .with_remediation(format!("read it in the panel: {panel}"))),
@@ -1145,16 +1153,16 @@ pub fn detection(dir: &Path, base_image: &str) -> Value {
             .filter(|e| e.path().extension().is_some_and(|x| x == "sql"))
             .count()
     });
-    let project = match crate::project::load_project_units(dir) {
-        Ok(project) => project,
-        Err(err) => {
-            eprintln!(
-                "blok cloud: the panel will not know this app's crons, brokers and connections: {}",
-                err.message
-            );
-            crate::project::LoadedProject::default()
-        }
-    };
+    let loaded = crate::project::load_project_units(dir);
+    // Facts of an app that did not load would say it needs nothing: the panel gets none instead.
+    let facts = loaded.as_ref().ok().map(|p| execution_facts(dir, p));
+    let project = loaded.unwrap_or_else(|err| {
+        eprintln!(
+            "blok cloud: the panel will not know this app's crons, brokers and connections: {}",
+            err.message
+        );
+        crate::project::LoadedProject::default()
+    });
     let (crons, stream_sources) = triggers(&project);
     let polled_sources = polled_sources(&project);
     let (connections, accounts) = super::cloud_declared::declared(dir, &project);
@@ -1164,10 +1172,31 @@ pub fn detection(dir: &Path, base_image: &str) -> Value {
         "crons": crons,
         "stream_sources": stream_sources,
         "polled_sources": polled_sources,
+        "execution_facts": facts,
         "connections": connections,
         "accounts": accounts,
         "base_image": base_image,
         "source": "cli",
+    })
+}
+
+/// What the panel recommends an execution mode from (BLOK-687), as its own detection counts it for
+/// a repository: the rule itself stays in the panel, so an older `blokctl` follows a newer one.
+fn execution_facts(dir: &Path, project: &crate::project::LoadedProject) -> Value {
+    let profile = super::runtime_profile::profile(dir, project);
+    let triggers = project
+        .workflows
+        .iter()
+        .filter_map(|(_, wf)| wf.trigger.as_ref());
+    let queues = triggers.filter_map(|t| t.queue.as_ref());
+    let consumers: usize = queues.map(|q| q.concurrency.unwrap_or(1).max(1)).sum();
+    json!({
+        "http": profile.triggers.http,
+        "mcp": profile.triggers.mcp,
+        "queue": profile.triggers.queue,
+        "queue_consumers": consumers,
+        "min_cron_seconds": profile.min_cron_interval_seconds,
+        "realtime": profile.realtime,
     })
 }
 
@@ -1284,6 +1313,23 @@ mod tests {
         let text = staged.unwrap_or_else(|e| panic!("staged is no failure: {e}"));
         assert!(text.contains("not live") && text.contains(panel), "{text}");
         assert!(deploy_outcome(&json!({ "status": "superseded" }), "shop", 40, panel).is_err());
+    }
+
+    #[test]
+    fn a_deploy_says_when_its_plan_contradicts_its_triggers() {
+        let panel = "https://panel/deploys/dep_1";
+        let execution = json!({ "warnings": ["plan Hibernate, but this app is better split"] });
+        for status in ["live", "staged"] {
+            let done = json!({ "status": status, "execution": execution });
+            let text = deploy_outcome(&done, "shop", 40, panel).unwrap_or_default();
+            assert!(
+                text.ends_with("  Note:  plan Hibernate, but this app is better split\n"),
+                "{text}"
+            );
+            let plain = json!({ "status": status, "execution": null });
+            let text = deploy_outcome(&plain, "shop", 40, panel).unwrap_or_default();
+            assert!(!text.is_empty() && !text.contains("Note:"), "{text}");
+        }
     }
 
     #[test]
@@ -1503,6 +1549,49 @@ mod tests {
                 { "id": "workflows/nightly@1", "schedule": "0 3 * * *", "timezone": "America/Sao_Paulo" },
             ])
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn detection_sends_the_facts_an_execution_mode_is_recommended_from() {
+        let dir = std::env::temp_dir().join(format!("blokctl-facts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let write = |rel: &str, text: &str| {
+            let path = dir.join(rel);
+            let _ = std::fs::create_dir_all(path.parent().unwrap_or(&dir));
+            let _ = std::fs::write(path, text);
+        };
+        let trigger = |name: &str, trigger: Value| {
+            let wf = json!({ "name": name, "version": "1.0.0", "trigger": trigger, "steps": [] });
+            write(&format!("workflows/v1/{name}/{name}.json"), &wf.to_string());
+        };
+        write("blok.json", r#"{ "name": "x", "blok": "3.0.0" }"#);
+        write("public/assets/built.js", "/__blok/realtime/ws");
+        trigger(
+            "ping",
+            json!({ "http": { "method": "GET", "path": "/ping" } }),
+        );
+        trigger("tool", json!({ "mcp": { "description": "a tool" } }));
+        trigger(
+            "mail",
+            json!({ "queue": { "name": "mail", "concurrency": 3 } }),
+        );
+        trigger("jobs", json!({ "queue": { "name": "jobs" } }));
+        trigger("tick", json!({ "cron": { "schedule": "*/10 * * * *" } }));
+        let mut facts = json!({
+            "http": 1, "mcp": 1, "queue": 2, "queue_consumers": 4,
+            "min_cron_seconds": 600, "realtime": false,
+        });
+        assert_eq!(detection(&dir, "img:1")["execution_facts"], facts);
+        write(
+            "public/live.js",
+            "new WebSocket('/__blok/realtime/ws/room')",
+        );
+        facts["realtime"] = json!(true);
+        assert_eq!(detection(&dir, "img:1")["execution_facts"], facts);
+        // A folder that does not load says nothing, not that the app needs nothing.
+        write("workflows/v1/ping/ping.json", "{");
+        assert_eq!(detection(&dir, "img:1")["execution_facts"], Value::Null);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

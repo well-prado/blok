@@ -25,6 +25,21 @@ client and one call at a time.
 - Keys: 1,000 distinct keys for `get`/`set`, values of about 40 bytes of JSON; 100 counters for
   `incr`. The cache is filled once after the writes, so `get (cache)` measures hits.
 
+## Results on 3.0.0-beta.43, 2026-12-27
+
+A 4-vCPU cloud container (Xeon 2.30 GHz), Postgres 16, Redis 7.0 and the benchmark all on it. 8,000 calls per operation, three runs, from a node, in milliseconds:
+
+| Operation | BLOK on Postgres p50 / p99 | BLOK on SQLite p50 / p99 | Redis 7 p50 / p99 |
+|---|---|---|---|
+| `get`, from the cache | 0.07 / 0.12 | 0.07 / 0.11 to 0.12 | 0.04 / 0.07 |
+| `get`, from the table | 0.15 / 0.23 to 0.27 | 0.10 / 0.15 to 0.16 | (same read) |
+| `set` (with its commit) | 0.32 to 0.34 / **0.71 to 0.78** | 0.10 to 0.11 / 0.18 to 0.21 | 0.04 / 0.08 to 0.09 |
+| `incr` | 0.31 to 0.37 / 0.73 to 0.92 | 0.11 / 0.17 to 0.20 | 0.03 to 0.04 / 0.07 to 0.08 |
+
+**The bar of 1 ms holds for `get` and `set`, on Postgres too.** On 2026-12-21 `set` was over it; that was another machine, so part of the
+difference is the machine's. Redis is still about ten times faster on a write, and keeps nothing on disk here, while BLOK's
+`set` is a commit. beta.42 gave the same numbers.
+
 ## Results, 2026-12-21
 
 A 4-vCPU cloud container; Postgres 16 (`synchronous_commit = on`, `fsync = on`, default settings),

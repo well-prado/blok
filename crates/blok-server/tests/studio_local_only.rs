@@ -153,3 +153,30 @@ async fn a_name_the_developer_allows_and_the_apps_own_routes_pass() {
         StatusCode::OK
     );
 }
+
+/// Pausing a workflow, or clearing what others read, asks for more than these routes do (BLOK-690).
+#[tokio::test]
+async fn what_blok_keeps_is_not_reached_as_metadata() {
+    let app = app("");
+    let host = [("host", "localhost:3000")];
+    for namespace in [
+        "blok.pauses",
+        "blok.cron",
+        "studio-read-notices",
+        "studio-drafts",
+        "run-deletions",
+    ] {
+        let list = format!("/__blok/api/metadata/{namespace}");
+        let one = format!("{list}/any");
+        for (method, path) in [
+            ("GET", &list),
+            ("GET", &one),
+            ("PUT", &one),
+            ("DELETE", &one),
+        ] {
+            let got = status(&app, method, path, &host).await;
+            assert_eq!(got, StatusCode::FORBIDDEN, "{method} {path}");
+        }
+    }
+    assert_eq!(status(&app, "PUT", WRITE, &host).await, StatusCode::OK);
+}

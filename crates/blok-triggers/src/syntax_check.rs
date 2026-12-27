@@ -55,12 +55,9 @@ pub async fn check_handler_syntax(runtime_id: &str, path: &Path) -> Result<(), B
     let Some((program, args)) = syntax_check_command(runtime_id, path) else {
         return Ok(());
     };
-    let Ok(output) = Command::new(&program)
-        .args(&args)
-        .kill_on_drop(true)
-        .output()
-        .await
-    else {
+    let mut command = Command::new(&program);
+    crate::local_worker::speak_utf8(&mut command);
+    let Ok(output) = command.args(&args).kill_on_drop(true).output().await else {
         return Ok(());
     };
     if output.status.success() {

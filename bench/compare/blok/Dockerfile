@@ -1,4 +1,4 @@
-ARG BLOKCTL_IMAGE=ghcr.io/well-prado/blokctl:3.0.0-beta.43
+ARG BLOKCTL_IMAGE=ghcr.io/well-prado/blokctl:3.0.0-beta.44
 FROM ${BLOKCTL_IMAGE}
 WORKDIR /app
 COPY . .

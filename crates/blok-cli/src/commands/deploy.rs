@@ -718,10 +718,17 @@ fn packages_layer(lang: PolyLang) -> String {
 
 /// Base of the production image, and root of the `blokctl dev --vm` workers (ADR 0026).
 pub(crate) const BASE_IMAGE: &str = "debian:trixie-slim";
-const NODE_INSTALL: &str = "curl -fsSL https://deb.nodesource.com/setup_26.x | bash - \\\n\
+/// The installer is a file before it runs: piped into `bash`, a download that failed counted as an
+/// empty script that worked, and the image came out without the runtime (BLOK-680).
+const NODE_INSTALL: &str = "{ curl -fsSL --retry 3 -o /tmp/install-node.sh https://deb.nodesource.com/setup_26.x \\\n\
+    \t|| { echo 'Node.js is not in the image: its installer did not download from https://deb.nodesource.com. Build again once this machine reaches it.' >&2; exit 1; }; } \\\n\
+    \t&& bash /tmp/install-node.sh \\\n\
     \t&& apt-get install -y --no-install-recommends nodejs \\\n\
-    \t&& rm -rf /var/lib/apt/lists/*";
-const BUN_INSTALL: &str = "curl -fsSL https://bun.sh/install | BUN_INSTALL=/usr/local bash";
+    \t&& rm -rf /tmp/install-node.sh /var/lib/apt/lists/*";
+const BUN_INSTALL: &str = "{ curl -fsSL --retry 3 -o /tmp/install-bun.sh https://bun.sh/install \\\n\
+    \t|| { echo 'Bun is not in the image: its installer did not download from https://bun.sh. Build again once this machine reaches it.' >&2; exit 1; }; } \\\n\
+    \t&& BUN_INSTALL=/usr/local bash /tmp/install-bun.sh \\\n\
+    \t&& rm /tmp/install-bun.sh";
 
 /// The shell steps that install the JavaScript and Python run times of the final stage, in order:
 /// the Dockerfile runs each as a `RUN`, and `blokctl dev --vm` runs them in its VM (ADR 0026).
@@ -1427,6 +1434,73 @@ mod tests {
         assert!(df.contains("pip3 install --no-cache-dir"));
         assert!(df.contains("then npm ci --omit=dev;"), "{df}");
         assert!(df.contains("ARG BLOKCTL_IMAGE=blokctl:test\nFROM ${BLOKCTL_IMAGE} AS blok-bin"));
+    }
+
+    /// Runs an install step of the image with a `curl`, a `bash` and an `apt-get` that are not the
+    /// real ones: `curl` answers as `downloads` says, the others write their name in `ran`.
+    #[cfg(unix)]
+    fn install(step: &str, name: &str, downloads: bool) -> (bool, String, String) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("blok-install-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let at = dir.display().to_string();
+        let curl = if downloads {
+            "while [ \"$1\" != -o ]; do shift; done; : > \"$2\""
+        } else {
+            "echo 'curl: (6) Could not resolve host' >&2; exit 6"
+        };
+        let ran = |tool: &str| format!("echo {tool} >> {at}/ran");
+        for (tool, body) in [
+            ("curl", curl.to_owned()),
+            ("bash", ran("bash")),
+            ("apt-get", ran("apt-get")),
+        ] {
+            let file = dir.join(tool);
+            std::fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        // Its own folders, never this machine's.
+        let step = step
+            .replace("/tmp/", &format!("{at}/"))
+            .replace("/var/lib/apt/", &format!("{at}/apt/"));
+        let done = std::process::Command::new("/bin/sh")
+            .args(["-c", &step])
+            .env("PATH", format!("{at}:/usr/bin:/bin"))
+            .output()
+            .unwrap();
+        let ran = std::fs::read_to_string(dir.join("ran")).unwrap_or_default();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let said = String::from_utf8_lossy(&done.stderr).into_owned();
+        (done.status.success(), said, ran)
+    }
+
+    /// BLOK-680: with bun.sh out of reach the build passed, and the image had no Bun.
+    #[test]
+    #[cfg(unix)]
+    fn a_runtime_that_does_not_download_stops_the_build_and_says_why() {
+        let steps = runtime_steps(&runtimes(&[RUNTIME_NODEJS, RUNTIME_BUN]));
+        for (step, name, host, tools) in [
+            (
+                &steps[1],
+                "Node.js",
+                "deb.nodesource.com",
+                "bash\napt-get\n",
+            ),
+            (&steps[2], "Bun", "bun.sh", "bash\n"),
+        ] {
+            let (ok, said, ran) = install(step, name, false);
+            assert!(!ok, "{name}: {said}");
+            assert_eq!(ran, "", "{name}: nothing goes on without the download");
+            assert!(said.contains("Could not resolve host"), "{said}");
+            assert!(
+                said.contains(&format!("{name} is not in the image")) && said.contains(host),
+                "{said}"
+            );
+            let (ok, said, ran) = install(step, name, true);
+            assert!(ok, "{name}: {said}");
+            assert_eq!(ran, tools, "{name}");
+        }
     }
 
     /// A page app's client builds in its own stage, and only its `public/` output enters the image.

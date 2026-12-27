@@ -93,13 +93,75 @@ export async function userByEmail(ctx, email, scope) {
 /**
  * Makes the user of `email` with `passwordHash` unless one exists; answers the row and whether it
  * is new. Another replica may make the same e-mail at the same moment: both read the one row back.
+ * A password proves nothing about the e-mail, so that user is noted for claimEmail.
  */
 export async function createUser(ctx, email, passwordHash, adapter, scope) {
+  const id = newId("usr_");
   const { rowsAffected } = await ctx.sql(
     `INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at${scope.column}) VALUES ($1, $2, $3, $4, $5${scope.value(6)}) ON CONFLICT (${scope.unique("email")}) DO NOTHING`,
-    [newId("usr_"), email, passwordHash, adapter, new Date().toISOString(), ...scope.params],
+    [id, email, passwordHash, adapter, new Date().toISOString(), ...scope.params],
   );
-  return { user: await userByEmail(ctx, email, scope), created: rowsAffected === 1 };
+  const created = rowsAffected === 1;
+  if (created && passwordHash !== NO_PASSWORD) {
+    await ctx.sql("INSERT INTO blok_auth_unproven_emails (user_id, created_at) VALUES ($1, $2)", [id, nowSeconds(ctx)]);
+  }
+  return { user: await userByEmail(ctx, email, scope), created };
+}
+
+// ---- The first proof of an e-mail. Whoever signed up with a password may have typed the e-mail
+// of somebody else and waited: when its owner comes in by a code, a link or a provider, what was
+// opened before that moment stops working. ----
+
+const CLAIM_ENDS = [
+  "UPDATE blok_auth_refresh_tokens SET revoked_at = $2 WHERE user_id = $1 AND revoked_at IS NULL",
+  "UPDATE blok_auth_api_keys SET revoked_at = $2 WHERE user_id = $1 AND revoked_at IS NULL",
+  "UPDATE blok_oauth_refresh_tokens SET revoked_at = $2 WHERE user_id = $1 AND revoked_at IS NULL",
+];
+const CLAIM_DROPS = [
+  "DELETE FROM blok_auth_passkeys WHERE user_id = $1",
+  "DELETE FROM blok_auth_webauthn_challenges WHERE user_id = $1",
+  "DELETE FROM blok_auth_mfa_pending WHERE user_id = $1",
+  "DELETE FROM blok_auth_totp WHERE user_id = $1 AND confirmed_at IS NULL",
+  "DELETE FROM blok_oauth_codes WHERE user_id = $1",
+  "DELETE FROM blok_oauth_devices WHERE user_id = $1",
+];
+
+/**
+ * The person signing in just proved `user`'s e-mail. For a user who signed up with a password and
+ * never proved it, the password, sessions, API keys and passkeys from before end here, once. With
+ * a confirmed TOTP nothing changes: that second factor is asked of whoever comes in.
+ */
+export async function claimEmail(ctx, user, now) {
+  if (await confirmedTotp(ctx, user.id)) return;
+  const { rowsAffected } = await ctx.sql(
+    "UPDATE blok_auth_unproven_emails SET claimed_at = $1 WHERE user_id = $2 AND claimed_at IS NULL",
+    [now, user.id],
+  );
+  if (rowsAffected !== 1) return;
+  await ctx.sql([
+    { sql: "UPDATE blok_auth_users SET password_hash = $2 WHERE id = $1", params: [user.id, NO_PASSWORD] },
+    ...CLAIM_ENDS.map((sql) => ({ sql, params: [user.id, now] })),
+    ...CLAIM_DROPS.map((sql) => ({ sql, params: [user.id] })),
+  ]);
+}
+
+/**
+ * Whether the account was claimed so recently that an access token from before it may still work.
+ * Until those end, nothing that outlives them (an API key, a passkey, a second factor) is added.
+ */
+export async function claimedJustNow(ctx, userId, now) {
+  const { rows } = await ctx.sql(
+    "SELECT claimed_at FROM blok_auth_unproven_emails WHERE user_id = $1 AND claimed_at > $2",
+    [userId, now - ACCESS_TTL_SECONDS],
+  );
+  return rows.length > 0;
+}
+
+export const CLAIMED_JUST_NOW = "This account was just confirmed by e-mail; for its safety, try again in 15 minutes.";
+
+/** A path of this site (`/app?x=1`), never another origin (`//evil`, `https:`) or one a browser reads as such. */
+export function isLocalPath(path) {
+  return path.startsWith("/") && !/^\/[/\\]/.test(path) && !/[\u0000-\u001f\u007f]/.test(path);
 }
 
 // ---- Passwords (auth/verify-credentials@1 and @2): salted scrypt, compared in constant time ----

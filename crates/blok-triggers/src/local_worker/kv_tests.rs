@@ -1,4 +1,4 @@
-//! `ctx.kv` from real Node.js, Bun and Python workers (ADR 0050): every call over the worker
+//! `ctx.kv` from real Node.js, Bun and Python workers (ADR 0050; every language: `tests/polyglot_kv.rs`): every call over the worker
 //! protocol, on the host's store, and the gate on `effects`.
 
 use super::*;

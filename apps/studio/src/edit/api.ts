@@ -62,7 +62,7 @@ export interface NodeInfo {
 	icon: string | null;
 	description: string;
 	source: { kind: "project" | "builtin" | "block" | "catalog"; name?: string; version?: string };
-	connections: { handle: string; provider: string; connected: boolean }[];
+	connections: { handle: string; provider: string; /** The node runs without it. */ optional?: boolean; /** Null: nobody can say, without the folder of the project. */ connected: boolean | null }[];
 	effects: string[];
 	uses: number;
 	/** The command that adds one the project does not have. */

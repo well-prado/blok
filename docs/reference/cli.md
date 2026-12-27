@@ -123,15 +123,16 @@ Options every command takes:
   - [`blokctl cloud logout`](#blokctl-cloud-logout): Sign the CLI out of BLOK Cloud (ends the session in the panel too)
   - [`blokctl cloud whoami`](#blokctl-cloud-whoami): Print who the CLI is signed in as, and to which panel
   - [`blokctl cloud run`](#blokctl-cloud-run): Run one command against the published app, with its image, secrets and variables (`blokctl cloud run forge -- blokctl migrate status`); allowed: blokctl migrate, run, connection, check, doctor and openapi. Needs `blokctl cloud login` (or `BLOK_CLOUD_TOKEN`)
-  - [`blokctl cloud domains`](#blokctl-cloud-domains): The project's own domains, like `vercel domains`: `add` prints the DNS records to create (CNAME, or A for an apex such as example.com, and a TXT), the panel checks them every few minutes and issues the HTTPS certificate by itself. An apex needs Always-on; a subdomain works on Hibernate too where the panel's edge serves customer domains. Needs `blokctl cloud login`
+  - [`blokctl cloud domains`](#blokctl-cloud-domains): The project's own domains, like `vercel domains`: `add` prints the DNS records to create (a CNAME, or an A record for some root domains, and a TXT), the panel checks them every few minutes and issues the HTTPS certificate by itself. Any plan takes one, and a visit to it wakes an app that sleeps. A root domain (`example.com`) opens the app when its DNS is at Cloudflare; anywhere else it sends visitors to its `www`, which is added with it (`ls` shows the records of both). Needs `blokctl cloud login`
     - [`blokctl cloud domains ls`](#blokctl-cloud-domains-ls): List the project's domains, with the records of those not live yet (the default)
-    - [`blokctl cloud domains add`](#blokctl-cloud-domains-add): Add a domain (`app.example.com`, or an apex such as `example.com`) and print its DNS records
+    - [`blokctl cloud domains add`](#blokctl-cloud-domains-add): Add a domain (`app.example.com`, or a root domain such as `example.com`) and print its DNS records
     - [`blokctl cloud domains verify`](#blokctl-cloud-domains-verify): Check the domain's DNS records now (the panel also checks them every few minutes)
     - [`blokctl cloud domains rm`](#blokctl-cloud-domains-rm): Remove the domain from the app and delete its certificate
   - [`blokctl cloud hosts`](#blokctl-cloud-hosts): Machines you own that run BLOK apps (the `hosts` provider): `add` has the control plane install Podman, `WireGuard`, nftables, Caddy and `blokctl agent` over SSH; `ls`, `drain`, `rm`. Needs `blokctl cloud login` (or `BLOK_CLOUD_TOKEN`)
     - [`blokctl cloud hosts add`](#blokctl-cloud-hosts-add): Add a host: the control plane pins its SSH host key and installs it
     - [`blokctl cloud hosts ls`](#blokctl-cloud-hosts-ls): List the hosts and their state
     - [`blokctl cloud hosts drain`](#blokctl-cloud-hosts-drain): Stop placing instances on the host and move its instances away
+    - [`blokctl cloud hosts reboot`](#blokctl-cloud-hosts-reboot): Reboot a host whose update waits for it, such as a new kernel: its instances move away first, and a team's hosts go one at a time
     - [`blokctl cloud hosts rm`](#blokctl-cloud-hosts-rm): Remove the host (revokes its agent)
   - [`blokctl cloud scale`](#blokctl-cloud-scale): Instance bounds of an app on hosts: the control plane adds an instance when the mean requests in flight per instance passes the target by 20 %, removes one below half of it
   - [`blokctl cloud bootstrap`](#blokctl-cloud-bootstrap): BLOK Cloud hosting itself (CLOUD-56): runs the control-plane folder locally on `--db`, installs the first host through it, deploys the control plane there from `--image`, waits until it is healthy, then stops the local one (the host resumes its runs)
@@ -1633,7 +1634,7 @@ blokctl cloud run [OPTIONS] [NAME] -- <ARGV>...
 
 ## blokctl cloud domains
 
-The project's own domains, like `vercel domains`: `add` prints the DNS records to create (CNAME, or A for an apex such as example.com, and a TXT), the panel checks them every few minutes and issues the HTTPS certificate by itself. An apex needs Always-on; a subdomain works on Hibernate too where the panel's edge serves customer domains. Needs `blokctl cloud login`
+The project's own domains, like `vercel domains`: `add` prints the DNS records to create (a CNAME, or an A record for some root domains, and a TXT), the panel checks them every few minutes and issues the HTTPS certificate by itself. Any plan takes one, and a visit to it wakes an app that sleeps. A root domain (`example.com`) opens the app when its DNS is at Cloudflare; anywhere else it sends visitors to its `www`, which is added with it (`ls` shows the records of both). Needs `blokctl cloud login`
 
 ```text
 blokctl cloud domains [OPTIONS] [COMMAND]
@@ -1649,7 +1650,7 @@ blokctl cloud domains ls [OPTIONS]
 
 ## blokctl cloud domains add
 
-Add a domain (`app.example.com`, or an apex such as `example.com`) and print its DNS records
+Add a domain (`app.example.com`, or a root domain such as `example.com`) and print its DNS records
 
 ```text
 blokctl cloud domains add [OPTIONS] <HOST>
@@ -1735,6 +1736,22 @@ blokctl cloud hosts drain [OPTIONS] <ID>
 | Argument | Description |
 | --- | --- |
 | `<ID>` |  |
+| `--json` |  |
+
+## blokctl cloud hosts reboot
+
+Reboot a host whose update waits for it, such as a new kernel: its instances move away first, and a team's hosts go one at a time
+
+```text
+blokctl cloud hosts reboot [OPTIONS] [ID]
+```
+
+| Argument | Description |
+| --- | --- |
+| `[ID]` | The host's id. |
+| `--waiting` | Every ready host that waits for a reboot. |
+| `--allow-downtime` | Reboot even if no other host can take its apps: they stop until it is back. |
+| `--cancel` | Call off a reboot that has not begun. |
 | `--json` |  |
 
 ## blokctl cloud hosts rm

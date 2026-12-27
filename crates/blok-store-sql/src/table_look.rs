@@ -12,7 +12,9 @@ use blok_engine::table_look::{
 use blok_engine::{freeze, rest};
 use sqlx::postgres::{PgDatabaseError, PgErrorPosition};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
-use sqlx::{AnyConnection, AssertSqlSafe, ColumnIndex, Connection, Decode, Row, Type};
+use sqlx::{
+    AnyConnection, AssertSqlSafe, ColumnIndex, Connection, Decode, Executor, Row, SqlSafeStr, Type,
+};
 
 use crate::store::{Db, SqlStore, map_sql_err};
 
@@ -137,15 +139,16 @@ async fn prepared(conn: &mut AnyConnection, sql: &str) -> Result<(), sqlx::Error
     tx.rollback().await
 }
 
-/// The same for SQLite, on a connection that opens the file for reading.
+/// The same for SQLite, on a connection that opens the file for reading. It only prepares: a second
+/// statement in the text would run with `EXPLAIN` before it, and tell what it read (BLOK-692).
 async fn explained(file: &str, sql: &str) -> Result<(), sqlx::Error> {
     let options = SqliteConnectOptions::new()
         .filename(file)
         .read_only(true)
         .busy_timeout(CATALOG);
     let mut conn = SqliteConnection::connect_with(&options).await?;
-    let explain = sqlx::query(AssertSqlSafe(format!("EXPLAIN {sql}")));
-    let said = explain.fetch_all(&mut conn).await.map(|_| ());
+    let sql = AssertSqlSafe(sql.to_owned()).into_sql_str();
+    let said = conn.prepare(sql).await.map(|_| ());
     conn.close().await.ok();
     said
 }

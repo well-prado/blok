@@ -12,14 +12,15 @@ type To = Pick<LinkProps, "to" | "params" | "search">;
 
 export interface FoundRow {
 	key: string;
-	group: "found" | "go";
+	group: "found" | "go" | "ask";
 	icon: IconName;
 	text: string;
 	note?: string;
 	/** Drawn at the end of the row. */
 	workflow?: WorkflowInfo;
 	run?: RunRow;
-	link: To;
+	/** Where it goes. The row that asks in words has none. */
+	link?: To;
 }
 
 interface Doing {
@@ -78,4 +79,10 @@ export function rowsOf(typed: string, found: Found | undefined, workflows: Workf
 		if (words.every((word) => all.includes(word))) rows.push({ key: `go ${text}`, group: "go", icon, text, link });
 	}
 	return rows;
+}
+
+/** The last row, for whoever may ask in words: a change of the workflow on the page, or a new one. */
+export function askRow(typed: string, workflow: string | undefined): FoundRow {
+	const words = typed.trim();
+	return { key: "ask", group: "ask", icon: "pen", text: words ? t("Pedir em palavras: “{words}”", { words }) : t("Pedir em palavras"), note: workflow && split(workflow).name };
 }

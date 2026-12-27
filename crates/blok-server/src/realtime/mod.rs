@@ -135,6 +135,15 @@ impl Drop for PresenceGuard {
     }
 }
 
+/// Somebody listens here from now on: a process whose database others use too opens its `LISTEN`s
+/// again, or it would miss what they publish (BLOK-682). An open stream is work under way, so no
+/// rest starts before it ends.
+fn hears_others() {
+    if blok_engine::rest().is_shared() {
+        blok_engine::rest().wake();
+    }
+}
+
 impl RealtimeHub {
     pub fn new() -> Self {
         Self::default()
@@ -231,6 +240,7 @@ impl RealtimeHub {
             let rx = room.tx.subscribe();
             (rx, roster)
         };
+        hears_others();
         self.emit(None, joined);
 
         let guard = PresenceGuard {

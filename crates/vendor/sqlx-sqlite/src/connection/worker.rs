@@ -213,6 +213,11 @@ impl ConnectionWorker {
                         update_cached_statements_size(&conn, &shared.cached_statements_size);
                     }
                     Command::Begin { tx, statement } => {
+                        // BLOK patch (BLOK-694): whoever was to roll back what they gave up on
+                        // would have asked before this. One that saw it had ended asks nothing,
+                        // and this transaction's own rollback would be ignored in its place.
+                        ignore_next_start_rollback = false;
+
                         let mut depth = shared.transaction_depth.load(Ordering::Acquire);
 
                         if depth > 0 && !conn.handle.in_transaction() {
