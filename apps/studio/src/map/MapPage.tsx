@@ -8,6 +8,7 @@ import { drawRun, isOpen, shapeOf } from "@/canvas/silhouette";
 import { Button, Empty, type Fill, Mark, Mono, Panel, type Shape, Silhouette, Skeleton, Status, cx, silhouetteWidth } from "@/ds";
 import { count, title } from "@/lib/format";
 import { type Folder, allOf, folderAt, split, tree } from "@/lib/names";
+import { t } from "@/lib/lang";
 import { lookOf } from "@/lib/triggers";
 import { newsOf } from "@/shell/news";
 import { type Crumb, Header, Page, Trouble } from "@/shell/Page";
@@ -61,7 +62,7 @@ export function drawAll(workflows: WorkflowInfo[], known: Map<string, Known>, ru
 					...drawn,
 					scale: Math.min(SCALE, (workflows.length > MANY ? NARROW : WIDEST) / silhouetteWidth(drawn.shape)),
 					passed: !shown && last && last.startedAtMs > since ? last.id : undefined,
-					news: held ? "presa" : bad ? "falhou" : undefined,
+					news: held ? t("presa") : bad ? t("falhou") : undefined,
 				},
 			];
 		}),
@@ -90,28 +91,28 @@ export function MapPage({ folder }: { folder?: string }) {
 		return () => clearTimeout(due);
 	}, []);
 	return (
-		<Page label="Mapa">
+		<Page label={t("Mapa")}>
 			{map.isError && !workflows ? (
 				<>
-					<Header title="Mapa" />
+					<Header title={t("Mapa")} />
 					<Trouble error={map.error} retry={map.refetch} />
 				</>
 			) : !workflows || !(ready || late) ? (
 				<>
-					<Header title="Mapa" />
+					<Header title={t("Mapa")} />
 					<Loading />
 				</>
 			) : workflows.length ? (
 				<>
 					{!open && (phone ? <Groups workflows={workflows} known={known} runs={runs ?? NONE} stuck={stuck ?? NONE} /> : <Board workflows={workflows} links={map.data?.links ?? []} known={known} runs={runs ?? NONE} stuck={stuck ?? NONE} />)}
-					<Header title={folder && open ? title(open.name) : "Mapa"} path={folder && open ? crumbs(folder) : undefined} />
+					<Header title={folder && open ? title(open.name) : t("Mapa")} path={folder && open ? crumbs(folder) : undefined} />
 					{open && <Folders root={open} known={known} runs={runs ?? NONE} stuck={stuck ?? NONE} />}
 				</>
 			) : (
 				<>
-					<Header title="Mapa" />
+					<Header title={t("Mapa")} />
 					<div className="page-mid">
-						<Empty shape="hbbt" title="Nenhum workflow ainda" />
+						<Empty shape="hbbt" title={t("Nenhum workflow ainda")} />
 					</div>
 				</>
 			)}
@@ -122,7 +123,7 @@ export function MapPage({ folder }: { folder?: string }) {
 /** The way back from a folder: the map, and each folder around it. */
 export const crumbs = (folder: string): Crumb[] => {
 	const around = folder.split("/").slice(0, -1);
-	return [{ text: "Mapa", link: { to: "/map", search: {} } }, ...around.map((name, index) => ({ text: title(name), link: { to: "/map" as const, search: { folder: around.slice(0, index + 1).join("/") } } }))];
+	return [{ text: t("Mapa"), link: { to: "/map", search: {} } }, ...around.map((name, index) => ({ text: title(name), link: { to: "/map" as const, search: { folder: around.slice(0, index + 1).join("/") } } }))];
 };
 
 /** As many workflows as a folder's card draws. */
@@ -134,7 +135,7 @@ function Folders({ root, known, runs, stuck }: { root: Folder; known: Map<string
 	const drawn = useMemo(() => drawAll(allOf(root), known, runs, stuck, since), [root, known, runs, stuck, since]);
 	const draw = (id: string, name: string, widest: number, scale: number) => {
 		const one = drawn.get(id);
-		return one && <Silhouette key={one.passed} shape={one.shape} fills={one.fills} scale={Math.min(scale, widest / silhouetteWidth(one.shape))} label={`Caminho de ${name}`} />;
+		return one && <Silhouette key={one.passed} shape={one.shape} fills={one.fills} scale={Math.min(scale, widest / silhouetteWidth(one.shape))} label={t("Caminho de {name}", { name })} />;
 	};
 	return (
 		<div className="page-body scr">
@@ -147,7 +148,7 @@ function Folders({ root, known, runs, stuck }: { root: Folder; known: Map<string
 							<Link key={folder.path} to="/map" search={{ folder: folder.path }} className="gp hit map-card" aria-label={`${title(folder.name)}, ${folder.total}`}>
 								<span>
 									<b className="cut">{title(folder.name)}</b>
-									{bad.length > 0 && <Status look="fail">{bad.length === 1 ? "1 falhou" : `${bad.length} falharam`}</Status>}
+									{bad.length > 0 && <Status look="fail">{bad.length === 1 ? t("1 falhou") : t("{count} falharam", { count: bad.length })}</Status>}
 									<Mono color="t3">{count(folder.total)}</Mono>
 								</span>
 								<span className="map-some">{[...bad, ...all.filter((one) => !bad.includes(one))].slice(0, SOME).map((one) => <span key={one.id}>{draw(one.id, split(one.id).name, 300, 0.72)}</span>)}</span>
@@ -246,11 +247,11 @@ function Board({ workflows, links, known, runs, stuck }: { workflows: WorkflowIn
 											<div className="map-name" style={{ left: group.x + 24, top: row.y - 20 }}>
 												<div className="cut">{row.name}</div>
 												<div className="m cut" style={{ color: `var(--${one.news ? "rtxt" : "t3"})` }}>
-													{one.news ?? (info.paused ? "pausado" : lookOf(info.triggers[0]).short)}
+													{one.news ?? (info.paused ? t("pausado") : lookOf(info.triggers[0]).short)}
 												</div>
 											</div>
 											<div key={one.passed} className={cx("map-shape", one.passed && "pass")} style={{ left: row.x0, top: row.y - 16 * one.scale }}>
-												<Silhouette shape={one.shape} fills={one.fills} scale={one.scale} label={`Caminho de ${row.name}`} />
+												<Silhouette shape={one.shape} fills={one.fills} scale={one.scale} label={t("Caminho de {name}", { name: row.name })} />
 											</div>
 										</div>
 									);
@@ -269,9 +270,9 @@ function Board({ workflows, links, known, runs, stuck }: { workflows: WorkflowIn
 				<div className="toast-at" style={{ bottom: 24 }}>
 					<div className="pan toast" role="status" style={{ padding: "0 8px 0 18px" }}>
 						<Mark color="red" />
-						{failing === 1 ? "1 workflow falhando" : `${failing} workflows falhando`}
+						{failing === 1 ? t("1 workflow falhando") : t("{failing} workflows falhando", { failing })}
 						<Button variant="secondary" compact icon="right" onClick={() => go({ to: "/runs", search: { tab: "failed" } })}>
-							Ver
+							{t("Ver")}
 						</Button>
 					</div>
 				</div>
@@ -292,7 +293,7 @@ function Groups({ workflows, known, runs, stuck }: { workflows: WorkflowInfo[]; 
 	return (
 		<div className="page-body scr">
 			{[...groups].map(([folder, list]) => (
-				<Panel key={folder} title={folder || "Sem pasta"}>
+				<Panel key={folder} title={folder || t("Sem pasta")}>
 					{list.map((one) => {
 						const { name } = split(one.id);
 						const look = drawn.get(one.id);

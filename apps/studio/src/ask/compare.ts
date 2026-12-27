@@ -4,6 +4,7 @@ import type { Graph } from "@/canvas/graph";
 import type { Problem } from "@/edit/api";
 import { type Difference, type Written, differences } from "@/edit/change";
 import { say } from "@/edit/words";
+import { t } from "@/lib/lang";
 
 /** How a person writes an entry, from the top. */
 const ORDER = ["$schema", "name", "description", "version", "transaction", "node", "if", "each", "connect", "tags", "input", "trigger", "fail", "message", "inputs", "undo", "steps", "else", "result", "response"];
@@ -60,7 +61,7 @@ export function signsOf(graph: Graph, { all }: Compared, problems: Problem[]): M
 		const holder = drawnBy.get(at);
 		if (holder && sign.color === "ghost") {
 			// A transaction that is new too is a ghost already.
-			if (!signs.has(holder)) signs.set(holder, { color: "data", text: `entra ${graph.blocks.get(at)?.name ?? ""}` });
+			if (!signs.has(holder)) signs.set(holder, { color: "data", text: t("entra {name}", { name: graph.blocks.get(at)?.name ?? "" }) });
 			return;
 		}
 		for (const id of [holder ?? at, `${at}/if`]) if (graph.blocks.has(id)) signs.set(id, sign);
@@ -68,7 +69,7 @@ export function signsOf(graph: Graph, { all }: Compared, problems: Problem[]): M
 	for (const { at, how, from, to } of all) {
 		if (!at || how === "gone") continue;
 		if (how === "new") put(at, { color: "ghost" });
-		else put(at, { color: "data", text: from !== undefined && to !== undefined && !/^[[{]/.test(to) ? `${short(from)} → ${short(to)}` : "muda", title: from !== undefined ? `${from} → ${to}` : undefined });
+		else put(at, { color: "data", text: from !== undefined && to !== undefined && !/^[[{]/.test(to) ? `${short(from)} → ${short(to)}` : t("muda"), title: from !== undefined ? `${from} → ${to}` : undefined });
 	}
 	for (const problem of problems) {
 		if (problem.severity !== "error") continue;

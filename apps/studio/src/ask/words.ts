@@ -1,16 +1,17 @@
 import type { ApiError } from "@/api/client";
+import { t } from "@/lib/lang";
 
 const WORDS: Record<string, string> = {
-	no_ai_key: "Falta a chave da IA",
-	ai_key_refused: "A IA não aceitou a chave",
-	ai_model_unknown: "Sua conta não tem esse modelo",
-	ai_limit: "Sua conta de IA chegou ao limite",
-	ai_refused: "A IA não aceitou o pedido",
-	ai_unavailable: "A IA não respondeu",
-	ai_declined: "A IA não quis responder isso",
-	ai_too_long: "Grande demais: peça menos por vez",
-	already_asking: "Outra janela está pedindo",
-	offline: "O app não respondeu",
+	no_ai_key: t("Falta a chave da IA"),
+	ai_key_refused: t("A IA não aceitou a chave"),
+	ai_model_unknown: t("Sua conta não tem esse modelo"),
+	ai_limit: t("Sua conta de IA chegou ao limite"),
+	ai_refused: t("A IA não aceitou o pedido"),
+	ai_unavailable: t("A IA não respondeu"),
+	ai_declined: t("A IA não quis responder isso"),
+	ai_too_long: t("Grande demais: peça menos por vez"),
+	already_asking: t("Outra janela está pedindo"),
+	offline: t("O app não respondeu"),
 };
 
 /** Why nothing came. The model's own words, when it only talked. */
@@ -21,9 +22,9 @@ export const isOfTheAccount = (code: string) => ["no_ai_key", "ai_key_refused", 
 
 /** `invalid_ai_account`, by what the app says of it. */
 export function wrongAccount(message: string): string {
-	if (/model/i.test(message)) return "Escreva o nome do modelo";
-	if (/address/i.test(message)) return "O endereço começa com https://";
-	if (/The key has/.test(message)) return "A chave não pode ter espaço";
-	if (/key/i.test(message)) return "Cole a chave da sua conta";
+	if (/model/i.test(message)) return t("Escreva o nome do modelo");
+	if (/address/i.test(message)) return t("O endereço começa com https://");
+	if (/The key has/.test(message)) return t("A chave não pode ter espaço");
+	if (/key/i.test(message)) return t("Cole a chave da sua conta");
 	return message;
 }

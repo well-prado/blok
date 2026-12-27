@@ -1,5 +1,6 @@
 import type { Tone } from "@/ds";
 import { brief, count } from "@/lib/format";
+import { t } from "@/lib/lang";
 import type { DeadLetter, StreamGroup } from "./api";
 
 /** Whether somebody named it. BLOK's own ids say nothing to a person. */
@@ -9,7 +10,7 @@ export const hasName = ({ id }: Pick<DeadLetter, "id">) => !/(^|:)(run_|job_|cro
 export const jobName = (letter: Pick<DeadLetter, "id" | "payload">) => (hasName(letter) ? letter.id : brief(letter.payload));
 
 /** `3 mortos`. */
-export const deadWords = (many: number) => (many === 1 ? "1 morto" : `${count(many)} mortos`);
+export const deadWords = (many: number) => (many === 1 ? t("1 morto") : t("{count} mortos", { count: count(many) }));
 
 const PERCENT = 100;
 
@@ -19,7 +20,7 @@ export function progressOf({ lag, partitions }: StreamGroup): { offset: number; 
 	const head = partitions.reduce((sum, part) => sum + part.head, 0);
 	const percent = head ? Math.min(PERCENT, (offset / head) * PERCENT) : PERCENT;
 	const stopped = partitions.find((part) => part.error);
-	if (stopped) return { offset, percent, word: "parado", color: "red", why: stopped.error?.message ?? stopped.error?.code, runId: stopped.runId ?? undefined };
-	if (lag > 0 && !partitions.some((part) => part.worker)) return { offset, percent, word: "sem worker", color: "red" };
-	return { offset, percent, word: lag ? `${count(lag)} atrás` : "em dia", color: "green" };
+	if (stopped) return { offset, percent, word: t("parado"), color: "red", why: stopped.error?.message ?? stopped.error?.code, runId: stopped.runId ?? undefined };
+	if (lag > 0 && !partitions.some((part) => part.worker)) return { offset, percent, word: t("sem worker"), color: "red" };
+	return { offset, percent, word: lag ? t("{count} atrás", { count: count(lag) }) : t("em dia"), color: "green" };
 }

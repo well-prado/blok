@@ -1,4 +1,5 @@
 import type { Definition } from "@/api/types";
+import { t } from "@/lib/lang";
 import { type Written, change, isRecord } from "./change";
 
 /** What a request brings, as the start's `body` or `query` schema says it. */
@@ -13,15 +14,15 @@ export interface Field {
 }
 
 const TYPES: { value: string; text: string; schema: Written }[] = [
-	{ value: "text", text: "Texto", schema: { type: "string" } },
-	{ value: "number", text: "Número", schema: { type: "number" } },
-	{ value: "integer", text: "Número inteiro", schema: { type: "integer" } },
-	{ value: "boolean", text: "Sim ou não", schema: { type: "boolean" } },
-	{ value: "date", text: "Data", schema: { type: "string", format: "date" } },
-	{ value: "email", text: "E-mail", schema: { type: "string", format: "email" } },
-	{ value: "option", text: "Uma opção", schema: { type: "string", enum: [] } },
-	{ value: "list", text: "Lista", schema: { type: "array" } },
-	{ value: "group", text: "Grupo", schema: { type: "object", properties: {} } },
+	{ value: "text", text: t("Texto"), schema: { type: "string" } },
+	{ value: "number", text: t("Número"), schema: { type: "number" } },
+	{ value: "integer", text: t("Número inteiro"), schema: { type: "integer" } },
+	{ value: "boolean", text: t("Sim ou não"), schema: { type: "boolean" } },
+	{ value: "date", text: t("Data"), schema: { type: "string", format: "date" } },
+	{ value: "email", text: t("E-mail"), schema: { type: "string", format: "email" } },
+	{ value: "option", text: t("Uma opção"), schema: { type: "string", enum: [] } },
+	{ value: "list", text: t("Lista"), schema: { type: "array" } },
+	{ value: "group", text: t("Grupo"), schema: { type: "object", properties: {} } },
 ];
 
 /** An address has no lists and no groups. */
@@ -79,8 +80,8 @@ export interface FieldEdit {
 export function addField(definition: Definition, { kind, where, path }: FieldEdit): Definition {
 	return within(definition, kind, where, path, (group) => {
 		const all = group.properties as Written;
-		let name = "campo";
-		for (let count = 2; name in all; count++) name = `campo${count}`;
+		let name: string = t("campo");
+		for (let count = 2; name in all; count++) name = `${t("campo")}${count}`;
 		all[name] = { type: "string" };
 	});
 }

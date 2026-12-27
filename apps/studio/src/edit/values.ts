@@ -1,3 +1,5 @@
+import { t } from "@/lib/lang";
+
 /** Only one `${..}`, with nothing around it. */
 const ONLY = /^\$\{([^}]*)\}$/;
 
@@ -33,12 +35,12 @@ export interface Rule {
 }
 
 export const HOWS = [
-	{ value: "==", text: "igual a" },
-	{ value: "!=", text: "diferente de" },
-	{ value: "<", text: "menor que" },
-	{ value: "<=", text: "até" },
-	{ value: ">", text: "maior que" },
-	{ value: ">=", text: "a partir de" },
+	{ value: "==", text: t("igual a") },
+	{ value: "!=", text: t("diferente de") },
+	{ value: "<", text: t("menor que") },
+	{ value: "<=", text: t("até") },
+	{ value: ">", text: t("maior que") },
+	{ value: ">=", text: t("a partir de") },
 ];
 
 const RULE = /^\s*(\$\{[^}]*\})\s*(==|!=|<=|>=|<|>)\s*([^&|]+?)\s*$/;

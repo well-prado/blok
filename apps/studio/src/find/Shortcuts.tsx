@@ -1,27 +1,28 @@
 import { Dialog, Keys } from "@/ds";
+import { t } from "@/lib/lang";
 
 export const MOD = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl";
 
 /** Every key that does something. A screen that gains one adds it here. */
 const SHORTCUTS: { does: string; keys: string[] }[] = [
-	{ does: "Buscar", keys: [MOD, "K"] },
-	{ does: "Atalhos", keys: ["?"] },
-	{ does: "Andar na linha do tempo", keys: ["←", "→"] },
-	{ does: "Começo e fim", keys: ["Home", "End"] },
-	{ does: "Abrir bloco", keys: ["↵"] },
-	{ does: "Fechar", keys: ["esc"] },
-	{ does: "Novo workflow", keys: ["N"] },
-	{ does: "Mudar o nome", keys: ["F2"] },
-	{ does: "Guardar", keys: [MOD, "S"] },
-	{ does: "Desfazer", keys: [MOD, "Z"] },
-	{ does: "Copiar bloco", keys: [MOD, "C"] },
-	{ does: "Colar bloco", keys: [MOD, "V"] },
-	{ does: "Apagar bloco", keys: ["Del"] },
+	{ does: t("Buscar"), keys: [MOD, "K"] },
+	{ does: t("Atalhos"), keys: ["?"] },
+	{ does: t("Andar na linha do tempo"), keys: ["←", "→"] },
+	{ does: t("Começo e fim"), keys: ["Home", "End"] },
+	{ does: t("Abrir bloco"), keys: ["↵"] },
+	{ does: t("Fechar"), keys: ["esc"] },
+	{ does: t("Novo workflow"), keys: ["N"] },
+	{ does: t("Mudar o nome"), keys: ["F2"] },
+	{ does: t("Guardar"), keys: [MOD, "S"] },
+	{ does: t("Desfazer"), keys: [MOD, "Z"] },
+	{ does: t("Copiar bloco"), keys: [MOD, "C"] },
+	{ does: t("Colar bloco"), keys: [MOD, "V"] },
+	{ does: t("Apagar bloco"), keys: ["Del"] },
 ];
 
 export function Shortcuts({ onClose }: { onClose: () => void }) {
 	return (
-		<Dialog title="Atalhos" width={600} onClose={onClose}>
+		<Dialog title={t("Atalhos")} width={600} onClose={onClose}>
 			<div className="keys-list">
 				{SHORTCUTS.map(({ does, keys }) => (
 					<div key={does}>

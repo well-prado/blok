@@ -1,6 +1,7 @@
 import type { RunRow } from "@/api/types";
 import { LOOK, WORD } from "@/canvas/silhouette";
 import type { DayMark, Tone } from "@/ds";
+import { LOCALE, t } from "@/lib/lang";
 import type { Schedule } from "./api";
 
 export const DAY = 24 * 60 * 60 * 1000;
@@ -26,11 +27,11 @@ export function elsewhere({ next, timezone }: Schedule): string | undefined {
 	return timezone.split("/").pop()?.replaceAll("_", " ");
 }
 
-const CLOCK = new Intl.DateTimeFormat("pt-BR", { hour: "2-digit", minute: "2-digit" });
+const CLOCK = new Intl.DateTimeFormat(LOCALE, { hour: "2-digit", minute: "2-digit" });
 export const clock = (at: number) => CLOCK.format(at);
 
 const COLOR: Partial<Record<string, Tone>> = { ok: "green", run: "green", wait: "green", retry: "red", fail: "red", stuck: "red", undone: "amber" };
-const words = { ok: "concluída", run: "rodando", wait: "esperando", retry: "tentando", undone: "desfeita", fail: "falhou", stuck: "presa", off: "parada" };
+const words = { ok: t("concluída"), run: t("rodando"), wait: t("esperando"), retry: t("tentando"), undone: t("desfeita"), fail: t("falhou"), stuck: t("presa"), off: t("parada") };
 
 /** The marks of today: the runs that were, the one that is late, and the times to come. */
 export function marksOf(schedule: Schedule, runs: RunRow[], from: number): DayMark[] {
@@ -49,7 +50,7 @@ export function marksOf(schedule: Schedule, runs: RunRow[], from: number): DayMa
 				link: { to: "/w/$", params: { _splat: run.workflow }, search: { view: "runs", run: run.id } },
 			};
 		});
-	const late = schedule.late && today(schedule.late.unixMs) ? [{ key: "late", at: place(schedule.late.unixMs), color: "red" as Tone, title: `${clock(schedule.late.unixMs)}, não rodou` }] : [];
+	const late = schedule.late && today(schedule.late.unixMs) ? [{ key: "late", at: place(schedule.late.unixMs), color: "red" as Tone, title: t("{time}, não rodou", { time: clock(schedule.late.unixMs) }) }] : [];
 	const next = band ? [] : schedule.next.filter((one) => today(one.unixMs)).map((one): DayMark => ({ key: String(one.unixMs), at: place(one.unixMs), color: "port", title: clock(one.unixMs) }));
 	return [...been, ...late, ...next];
 }

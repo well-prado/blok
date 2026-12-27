@@ -2,6 +2,7 @@ import { useQueries } from "@tanstack/react-query";
 import { useMemo } from "react";
 import type { Definition, RunDetail } from "@/api/types";
 import { REDACTED } from "@/lib/format";
+import { t } from "@/lib/lang";
 import { stepName } from "@/lib/names";
 import type { DataGroup } from "./DataInput";
 import { edits } from "./api";
@@ -32,7 +33,7 @@ export function useData(definition: Definition | null, at: string | null, run: R
 		if (!definition || !at) return [];
 		const groups: DataGroup[] = [];
 		const own = at.startsWith("start:") ? undefined : entryAt(definition, entryOf(at));
-		if (own?.each) groups.push({ name: "Cada item", data: [{ path: "item", sample: undefined }] });
+		if (own?.each) groups.push({ name: t("Cada item"), data: [{ path: "item", sample: undefined }] });
 		for (const entry of earlier.toReversed()) {
 			const name = entry.name as string;
 			const step = run?.steps.find((one) => stepName(one.path) === name && one.output.kept);
@@ -44,8 +45,8 @@ export function useData(definition: Definition | null, at: string | null, run: R
 		const http = (definition.trigger?.http ?? {}) as Written;
 		const request = typed ?? requestOf(run?.run.input.kept ? run.run.input.value : null, http.body);
 		const data = pathsIn(request, "request").filter((one) => one.path !== "request");
-		groups.push({ name: "pedido", data: data.length ? data : [{ path: "request.body", sample: undefined }] });
-		if (((http.auth ?? {}) as Written).mode && ((http.auth ?? {}) as Written).mode !== "public") groups.push({ name: "quem chamou", data: [{ path: "auth.subject", sample: run?.run.subject ?? undefined }] });
+		groups.push({ name: t("pedido"), data: data.length ? data : [{ path: "request.body", sample: undefined }] });
+		if (((http.auth ?? {}) as Written).mode && ((http.auth ?? {}) as Written).mode !== "public") groups.push({ name: t("quem chamou"), data: [{ path: "auth.subject", sample: run?.run.subject ?? undefined }] });
 		return groups;
 	}, [definition, at, earlier, run, typed, ready]);
 }

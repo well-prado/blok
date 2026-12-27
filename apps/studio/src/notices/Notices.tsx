@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { Button, Mark, Mono, type Place, Popover, Skeleton, cx } from "@/ds";
 import { ago } from "@/lib/format";
+import { t } from "@/lib/lang";
 import { type Notice, useNotices, useRead } from "./api";
 import { say } from "./words";
 import "./notices.css";
@@ -11,12 +12,12 @@ export function Notices({ at, onClose }: { at: Place; onClose: () => void }) {
 	const all = list.data?.notices ?? [];
 	const blind = list.isError || !!list.data?.failed.length;
 	return (
-		<Popover label="Avisos" role="dialog" at={at} width={Math.min(360, innerWidth - 84)} onClose={onClose}>
+		<Popover label={t("Avisos|notices")} role="dialog" at={at} width={Math.min(360, innerWidth - 84)} onClose={onClose}>
 			<div className="nt-top">
-				<h2>Avisos</h2>
+				<h2>{t("Avisos|notices")}</h2>
 				{!!list.data?.unread && (
 					<Button compact disabled={read.isPending} onClick={() => read.mutate(undefined)}>
-						Marcar lidos
+						{t("Marcar lidos")}
 					</Button>
 				)}
 			</div>
@@ -41,13 +42,13 @@ export function Notices({ at, onClose }: { at: Place; onClose: () => void }) {
 					{blind && (
 						<div className="it nt" role="status">
 							<Mark color="amber" />
-							<span style={{ flex: 1 }}>Nem tudo pôde ser visto</span>
+							<span style={{ flex: 1 }}>{t("Nem tudo pôde ser visto")}</span>
 							<Button compact variant="secondary" onClick={() => list.refetch()}>
-								Tentar de novo
+								{t("Tentar de novo")}
 							</Button>
 						</div>
 					)}
-					{!all.length && !blind && <p className="nt-none">Tudo em dia</p>}
+					{!all.length && !blind && <p className="nt-none">{t("Tudo em dia")}</p>}
 				</>
 			)}
 		</Popover>

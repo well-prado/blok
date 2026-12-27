@@ -1,3 +1,4 @@
+import { t } from "@/lib/lang";
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Icon, Mark, cx } from "./basics";
 import type { IconName } from "./icons";
@@ -113,7 +114,7 @@ export function Choice(p: { label: string; value: string; options: Option[]; ico
 }
 
 export function Search(p: { value: string; onChange: (value: string) => void; placeholder?: string; width?: number | string; onKeyDown?: (event: KeyboardEvent) => void; autoFocus?: boolean }) {
-	const text = p.placeholder ?? "Buscar";
+	const text = p.placeholder ?? t("Buscar");
 	return (
 		<label style={{ position: "relative", display: "block", width: p.width ?? 260 }}>
 			<span style={{ position: "absolute", left: 12, top: 10, color: "var(--t3)", display: "flex" }}>
