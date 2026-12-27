@@ -66,6 +66,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **Routes and workers apart let their database sleep while both are up (BLOK-682).** With `BLOK_WORKERS_URL` it slept only once the server of the routes
+  had stopped, because each counted the other as a second user. Any number of servers of routes may now stay up beside one of workers.
 - In Studio, choosing from a list inside the filters of the runs no longer closes the filters.
 - **A first walk through the Studio with two real apps.** Building: blocks are found by their name in Portuguese, the most used come first, and
   "e-mail" finds "email"; the start of a route asks for the app's access rule, without which it could not be saved; the body typed in "Rodar com"

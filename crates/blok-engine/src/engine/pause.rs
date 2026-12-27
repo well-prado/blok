@@ -80,10 +80,10 @@ impl Pauses {
         (Arc::clone(&seen.pauses), age.map(|(at, _)| at.elapsed()))
     }
 
-    /// The pauses now. A database left alone is not asked: only this process is on it then.
+    /// The pauses now. A database left alone is not asked, unless others may be on it meanwhile.
     async fn now(&self) -> ById {
         let (pauses, age) = self.seen();
-        let rested = age.is_some() && rest().is_resting();
+        let rested = age.is_some() && rest().is_resting() && !rest().is_shared();
         if rested || age.is_some_and(|age| age < FRESH) {
             return pauses;
         }

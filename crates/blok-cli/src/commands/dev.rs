@@ -735,6 +735,7 @@ pub async fn cmd_serve(
     if opts.enable_studio {
         eprintln!("{STUDIO_MOVES}");
     }
+    super::workers_notice::share_the_database(opts.enable_workers);
     let stores = open_stores(project_dir, db.as_deref(), opts.memory, opts.enable_workers).await?;
     let store_label = serve_store_label(&stores, opts.memory);
     let surface = Surface::production(jwt_secret, opts.enable_studio, opts.memory)?;

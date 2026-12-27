@@ -50,7 +50,7 @@ else wrote while the database slept, like a row from `psql` or `blokctl rerun`; 
 **Routes and workers apart.** Give the server of the routes `BLOK_WORKERS_URL` (where the workers answer, on a private address) and both the same
 `BLOK_WORKERS_TOKEN` (a long random text). The routes then tell the workers when there is work, and both leave the database alone
 when there is none. A job queued while it sleeps runs at once. If a notice does not get through, the routes send it again every two seconds. Only if they
-end before one does, the job waits for the workers' own look, at most `BLOK_DB_REST`. One process of each: with two of either, the database stays awake.
+end before one does, the job waits for the workers' own look, at most `BLOK_DB_REST`. Any number of servers of routes may do this, up all the time or not, but one of workers: with two, the database stays awake.
 
 These keep the database awake: more than one replica, a `serve` apart from its `--workers` without those two variables, a `channel` trigger, a
 stream with a `source`, a cron every few minutes, and `observability.metrics` read by a scrape. During a rest `/ready` answers without asking
