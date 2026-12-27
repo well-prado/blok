@@ -3,8 +3,35 @@
 The same small API in BLOK, NestJS and Laravel, and the same durable workflow in BLOK, Temporal and
 Inngest: throughput, latency, memory and the code each one takes.
 
-In short: on a plain API BLOK answers 1.45 times as many reads and 1.27 times as many writes as NestJS, in
-a quarter of its memory, and it runs the durable workflow at more than ten times the rate of Temporal and Inngest.
+In short: BLOK answers more writes than NestJS (1.14 to 1.27 times) in a quarter of its memory, and it runs the durable workflow at ten
+or more times the rate of Temporal and Inngest. **On reads the winner depends on the machine:** BLOK gave 1.45 times NestJS's rate on
+an AMD EPYC runner and 0.91 of it on an older Intel Xeon.
+
+## Results on 3.0.0-beta.43, 2026-12-27
+
+A cloud container with 4 vCPUs of an Intel Xeon at 2.30 GHz and 15 GB, one contender at a time, 8 seconds a row. The versions of the others are those
+of the table below. BLOK and NestJS ran five times, taking turns, and the table has the median (in brackets, the lowest and highest); the others ran twice.
+
+| | BLOK | NestJS | Laravel |
+|---|---|---|---|
+| GET, 50 connections, requests/s | 17,347 (16,742 to 18,238) | **19,090** (16,072 to 19,846) | 1,604 to 1,711 |
+| GET, 50 connections, p50 / p99 (ms) | 2.8 / **5.5** | **2.5** / 5.9 | about 30 / 39 to 45 |
+| GET, 1 connection, requests/s | 4,866 (4,570 to 4,936) | 4,939 (4,833 to 5,348) | 690 to 776 |
+| POST, 50 connections, requests/s | **13,823** (13,162 to 14,066) | 12,161 (9,802 to 12,588) | 1,394 to 1,401 |
+| POST, 50 connections, p50 / p99 (ms) | **3.4** / 8.9 | 3.8 / 9.1 (once 79) | about 35 / 47 to 50 |
+| POST, 1 connection, requests/s | **3,030** (2,808 to 3,264) | 2,519 (2,171 to 3,159) | 580 to 619 |
+| Memory at rest / after the load (MiB) | **25 / 41** | 57 to 61 / 188 | 93 to 126 / 152 to 184 |
+
+| The durable workflow, two runs | BLOK | Temporal | Inngest |
+|---|---|---|---|
+| Burst of 2,000: settled a second | **557** | 27 to 28 | 54 to 55 |
+| Burst: request to settled, p50 / p99 (ms) | **75 / 99 to 107** | 33,434 to 33,804 / 61,663 to 63,731 | 18,109 to 19,597 / 34,699 to 35,541 |
+| 20 a second: request to settled, p50 / p99 (ms) | **26 / 39 to 40** | 300 to 305 / 483 to 539 | 237 to 245 / 402 to 408 |
+| Memory after the load (MiB) | **47 to 52** | 823 to 834 | 351 to 354 |
+
+- **On this processor NestJS reads about 10% faster at 50 connections**, on one Node.js process where BLOK has both CPUs. With one connection they are equal.
+- What [this does not say](#what-this-does-not-say) holds here too, above all that every engine runs with its defaults on two CPUs.
+- beta.42 gave the same as beta.43 ([release against release](beta-43.md)).
 
 ## Results, 2026-12-23
 

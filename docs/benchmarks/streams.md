@@ -32,6 +32,30 @@ BENCH_DSN=postgres://user@127.0.0.1:5432/db KAFKA_HOME=/path/to/kafka_2.13-3.9.1
 Without `KAFKA_HOME` (or `java`) the script measures BLOK alone, without docker it leaves
 Redpanda out, and without `BENCH_DSN` BLOK's database half runs on SQLite.
 
+## Results on 3.0.0-beta.43, 2026-12-27
+
+A 4-vCPU cloud container (Xeon 2.30 GHz); servers and clients all on it, Postgres 16, two runs of 1,000,000 records of 100 bytes:
+
+| Records a second | BLOK, in-process | Kafka 3.9.1 | Redpanda 25.1.1 |
+|---|---|---|---|
+| Write, no fsync | 3,198,000 to 3,264,000 | 610,000 to 611,000 | 839,000 to 863,000 |
+| Write, fsync | 1,772,000 to 1,871,000 | 587,000 | 689,000 to 788,000 |
+| Read, no fsync | 4,271,000 to 4,272,000 | 1,054,000 to 1,105,000 | 1,372,000 to 1,441,000 |
+| Read, fsync | 4,274,000 to 4,293,000 | 1,502,000 to 1,534,000 | 1,764,000 to 1,795,000 |
+
+**This table is about the file format, not about who is faster.** BLOK's side is a function call in one process; the others answer a client over
+TCP. What a producer of BLOK gets is this, through Postgres:
+
+| Path | Records a second | Of one Kafka producer with fsync |
+|---|---|---|
+| `stream/append@1`, one record a commit | 1,390 to 1,420 | 0.2% |
+| `stream/append-batch@1`, 1,000 a commit, one producer | 93,000 to 96,000 | 16% |
+| `tier_out` | 94,000 to 300,000 | |
+| `spanning_read` | 452,000 to 1,165,000 | |
+
+So **Kafka takes about six times what one BLOK producer writes.** Streams of BLOK are for an app that already has a Postgres and does not
+want a broker, below about 90,000 records a second. The last two rows were slower in the second run, on a database that had grown.
+
 ## Results, 2026-12-21
 
 A 4-vCPU cloud container; the servers, their clients and BLOK all ran on it. Ranges are over

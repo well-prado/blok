@@ -38,6 +38,20 @@ of the machine. The script exits 1 when the edge was measured and misses the bar
   2-3 (`BENCH_TARGET_CPUS`, `BENCH_CLIENT_CPUS`; set both empty to not pin), so the target under
   test gets the same two cores in every run and does not fight the load generator for them.
 
+## Results on 3.0.0-beta.43, 2026-12-27
+
+A 4-vCPU cloud container (Xeon 2.30 GHz), Caddy 2.11.9, two runs of 6 s a case for each:
+
+| Case | Caddy rps | Caddy p99 (ms) | Edge rps | Edge p99 (ms) | rps edge/Caddy |
+|---|---|---|---|---|---|
+| static h1 | 36,413 to 37,257 | 5.8 to 6.0 | 55,715 to 56,914 | 1.7 | 1.53 |
+| static h2 | 16,938 to 19,060 | 28 to 33 | 45,595 to 47,899 | 8.7 to 9.2 | 2.60 |
+| proxied h1 | 23,821 to 24,991 | 7.5 to 7.9 | 75,819 to 76,767 | 2.3 to 2.4 | 3.13 |
+| proxied h2 | 13,853 to 15,090 | 30 to 34 | 78,243 to 78,430 | 7.2 to 7.5 | 5.41 |
+
+The edge passes in all four cases. Compare ratios, not rates, with the runs below: the machine is another. Only the small static
+file and the 13-byte answer were timed; with large files the network is the limit before either server is.
+
 ## Results
 
 **The edge passes in all four cases** (2026-12-21): 1.0 to 3.1 times Caddy's requests per second,
