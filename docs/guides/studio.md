@@ -210,6 +210,8 @@ blokctl studio serve --tickets https://cloud.example.com --host 0.0.0.0 --port 4
 - **The panel takes somebody out at once** with `POST /revoke` on this service, `Authorization: Bearer <the secret>` and
   `{ "user_id", "project_ids"? }` (`who.id`; every project without the list). It ends their sessions and live views and answers `{ "ended": 2 }`.
   Call it after the change is saved: a ticket being traded meanwhile opens nothing. Without the call, what is open lasts until `ends_at`.
+- **An app shows once it wrote what it is**: `blokctl serve` writes its release in the database as it starts. One on a BLOK older than
+  3.0.0-beta.43 answers `studio_app_too_old`, and one that wrote no release yet `studio_not_published`; the page asks to publish it again.
 - **One project does not take the service from the others**: a person has 20 sessions at once (`who.id` says who), a project 200, and one more
   ends the oldest; a statement on a project's database stops after 15 seconds; a release over 8 MB of text is not shown (`release_too_large`).
 - **A project's owner cannot fill its memory** by writing in their tables. A value over 1 MB is dropped as it arrives and reads as too large, and

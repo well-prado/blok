@@ -50,6 +50,8 @@ const LIVE: &str = "/__blok/api/v1/live";
 const SESSION: &str = "/__blok/api/v1/session";
 const TICKET_BODY_MAX: usize = 4096;
 const REVOKE: &str = "/revoke";
+/// Why a project whose app wrote no release yet does not open.
+pub const NOT_PUBLISHED: &str = "studio_not_published";
 const REVOKE_BODY_MAX: usize = 1024 * 1024;
 /// The store's error for a statement that answered too much.
 const TOO_MUCH: &str = "answer_too_large";
@@ -564,7 +566,7 @@ fn no_grant(why: NoGrant, project: &str) -> Response {
 /// The code alone goes to the log: a driver's message may name the database.
 fn did_not_open(project: &str, err: &BlokError) -> Response {
     eprintln!("[blok-studio] {project} did not open: {}", err.code);
-    if err.code == "studio_app_too_old" {
+    if ["studio_app_too_old", NOT_PUBLISHED].contains(&err.code.as_str()) {
         return refuse(StatusCode::CONFLICT, &err.code, &err.message);
     }
     if [TOO_LARGE, TOO_MUCH].contains(&err.code.as_str()) {
