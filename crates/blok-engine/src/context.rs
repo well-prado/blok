@@ -53,6 +53,9 @@ pub struct NodeContext {
     pub now_ms: Option<u64>,
     /// Takes the metrics the node measures itself (`ctx.metrics`, ADR 0072).
     pub metrics: Arc<dyn SpanSink>,
+    /// Goes up once the node's run was asked to stop (BLOK-463): a node that looks at it may end
+    /// its work early. None where nothing can stop the run.
+    pub stop: Option<crate::StopFlag>,
 }
 
 impl std::fmt::Debug for NodeContext {
@@ -87,6 +90,7 @@ impl NodeContext {
             traceparent: None,
             now_ms: None,
             metrics: Arc::new(NoopSpanSink),
+            stop: None,
         }
     }
 
@@ -203,9 +207,11 @@ pub struct CallOptions {
     /// Who started the run and what it is about: a resumed run brings its own, and the engine
     /// reads a new one's from its workflow's `tags`.
     pub facts: Option<Arc<crate::run_search::RunFacts>>,
-    /// Raised by the run's watchdog once the run was asked to stop (BLOK-416): the next step fails
-    /// with `run_cancelled` before it starts. Undo steps do not carry it.
-    pub cancel_seen: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// The run's tags that wait for a step (BLOK-476). Undo steps and sub-workflows do not carry it.
+    pub late_tags: Option<Arc<crate::run_search::LateTags>>,
+    /// Raised once the run was asked to stop (BLOK-416): the next step fails with `run_cancelled`
+    /// before it starts, and the one that works sees it as `ctx.signal`. Undo steps do not carry it.
+    pub cancel_seen: Option<crate::StopFlag>,
     /// The age its journal gives a run that goes on; none, a new one.
     pub age: Option<Box<crate::engine::RunAge>>,
     /// Set by the engine when the workflow has a `timeout` (BLOK-421): the next step past it fails

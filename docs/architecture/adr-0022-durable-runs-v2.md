@@ -354,6 +354,15 @@ other's answer. The block keeps its own row as the truth: the signal only wakes 
 - `resume` of a run that timed out times out again, since its age is the same. `rerun` makes a new run with a new clock.
 - The conformance suite (`conformance/timeout.rs`) runs on memory, SQLite and Postgres.
 
+*A working step hears that its run was stopped (BLOK-463, 2026-12-27):* a handler that worked for ten minutes went on for ten minutes after the run was asked to stop.
+
+- **It is told, not cut.** `ctx.signal` in JavaScript, a `context.Context` in Go, a `CancellationToken` in C#, a question in the others (ADR 0019). A handler that does not look ends as
+  before, and what it returns is what its undo gets.
+- **At once in every replica.** The watchdog looks only a third of a lease later (10 s). The store that wrote the request now also tells the runs of its own process, and on Postgres every
+  replica, on the channel `ctx.kv` already listens to. A lost notice costs those 10 s and nothing else.
+- **A run stopped during its last step no longer completes.** That step may have ended early because of it, and half a result would have looked whole. It is undone and ends `cancelled`.
+- **A step that throws after the request** ends the run as `cancelled`, with no retry and no `onError`: whatever it says, it gave up because of the request.
+
 ## Not decided here
 
 - Whether `blok_run_events` replaces `blok_trace_spans` for Studio's timeline, or only feeds it.

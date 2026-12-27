@@ -16,12 +16,36 @@ pub(crate) enum Need {
     Keys,
 }
 
+/// What happens when an action is done twice, the app having died at the first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Again {
+    /// The same as once.
+    Same,
+    /// The same as once when both carry one `Idempotency-Key`.
+    SameWithKey,
+    /// Maybe something else (another run holds the key by now, another run failed), so it is not
+    /// done again.
+    Never,
+}
+
 pub(crate) struct Rule {
     pub method: &'static str,
     pub path: &'static str,
     pub need: Need,
     /// Whether it does something, so it goes in the record.
     pub acts: bool,
+    /// The app does it, not a Studio in a process of its own, which holds no worker, no
+    /// connection to the outside and no run.
+    pub in_app: Option<Again>,
+}
+
+impl Rule {
+    const fn in_app(self, again: Again) -> Self {
+        Self {
+            in_app: Some(again),
+            ..self
+        }
+    }
 }
 
 const SEE: Need = Need::All(&[See]);
@@ -37,6 +61,7 @@ const fn get(path: &'static str, need: Need) -> Rule {
         path,
         need,
         acts: false,
+        in_app: None,
     }
 }
 
@@ -46,6 +71,7 @@ const fn act(method: &'static str, path: &'static str, need: Need) -> Rule {
         path,
         need,
         acts: true,
+        in_app: None,
     }
 }
 
@@ -56,6 +82,7 @@ const fn ask(path: &'static str, need: Need) -> Rule {
         path,
         need,
         acts: false,
+        in_app: None,
     }
 }
 
@@ -67,6 +94,7 @@ pub(crate) const RULES: &[Rule] = &[
         path: "/__blok/api/v1/session",
         need: Need::Anyone,
         acts: false,
+        in_app: None,
     },
     get("/__blok/api/v1/keys", Need::Keys),
     act("POST", "/__blok/api/v1/keys", Need::Keys),
@@ -76,9 +104,9 @@ pub(crate) const RULES: &[Rule] = &[
     get("/__blok/api/v1/runs/count", SEE),
     get("/__blok/api/v1/runs/compare", Need::SeeWithoutData),
     get("/__blok/api/v1/runs/export", DATA),
-    act("POST", "/__blok/api/v1/runs/rerun", OPERATE),
+    act("POST", "/__blok/api/v1/runs/rerun", OPERATE).in_app(Again::Never),
     get("/__blok/api/v1/runs/rerun/:batch", Need::SeeWithoutData),
-    act("POST", "/__blok/api/v1/runs/delete", OPERATE),
+    act("POST", "/__blok/api/v1/runs/delete", OPERATE).in_app(Again::Never),
     get("/__blok/api/v1/runs/deletions", SEE),
     get("/__blok/api/v1/runs/:id", Need::SeeWithoutData),
     get("/__blok/api/v1/live", Need::SeeWithoutData),
@@ -99,7 +127,7 @@ pub(crate) const RULES: &[Rule] = &[
     get("/__blok/api/v1/connections/:name/reads", SEE),
     act("POST", "/__blok/api/v1/connections/:name/connect", EDIT),
     act("POST", "/__blok/api/v1/connections/:name/disconnect", EDIT),
-    act("POST", "/__blok/api/v1/connections/:name/test", EDIT),
+    act("POST", "/__blok/api/v1/connections/:name/test", EDIT).in_app(Again::Never),
     get("/__blok/api/v1/files/*file", SEE),
     act("PUT", "/__blok/api/v1/files/*file", EDIT),
     get("/__blok/api/v1/drafts", SEE),
@@ -109,11 +137,11 @@ pub(crate) const RULES: &[Rule] = &[
     get("/__blok/api/v1/layout/*file", SEE),
     act("PUT", "/__blok/api/v1/layout/*file", EDIT),
     get("/__blok/api/v1/pauses", SEE),
-    act("PUT", "/__blok/api/v1/pauses/*workflow", OPERATE),
-    act("DELETE", "/__blok/api/v1/pauses/*workflow", OPERATE),
+    act("PUT", "/__blok/api/v1/pauses/*workflow", OPERATE).in_app(Again::Same),
+    act("DELETE", "/__blok/api/v1/pauses/*workflow", OPERATE).in_app(Again::Same),
     get("/__blok/api/v1/queues", Need::SeeWithoutData),
     get("/__blok/api/v1/queues/:queue/dead", Need::SeeWithoutData),
-    act("POST", "/__blok/api/v1/queues/:queue/retry", OPERATE),
+    act("POST", "/__blok/api/v1/queues/:queue/retry", OPERATE).in_app(Again::Never),
     get("/__blok/api/v1/dead-letters", Need::SeeWithoutData),
     get("/__blok/api/v1/streams", Need::SeeWithoutData),
     get("/__blok/api/v1/streams/:stream/records", DATA),
@@ -121,7 +149,8 @@ pub(crate) const RULES: &[Rule] = &[
         "POST",
         "/__blok/api/v1/streams/:stream/groups/:group/move",
         OPERATE,
-    ),
+    )
+    .in_app(Again::Never),
     get("/__blok/api/v1/tests", SEE),
     act("POST", "/__blok/api/v1/tests", RUN_CODE),
     act("POST", "/__blok/api/v1/tests/cases", RUN_CODE),
@@ -165,21 +194,21 @@ pub(crate) const RULES: &[Rule] = &[
     get("/__blok/runs", DATA),
     get("/__blok/runs/:id", DATA),
     get("/__blok/runs/:id/spans", DATA),
-    act("POST", "/__blok/runs/:id/replay", OPERATE),
+    act("POST", "/__blok/runs/:id/replay", OPERATE).in_app(Again::Same),
     get("/__blok/api/runs", DATA),
     get("/__blok/api/runs/:id", DATA),
     get("/__blok/api/runs/:id/spans", DATA),
-    act("POST", "/__blok/api/runs/:id/resume", OPERATE),
-    act("POST", "/__blok/api/runs/:id/signals/:name", OPERATE),
-    act("POST", "/__blok/api/runs/:id/abandon", OPERATE),
-    act("POST", "/__blok/api/runs/:id/cancel", OPERATE),
-    act("POST", "/__blok/api/runs/:id/rerun", OPERATE),
-    act("POST", "/__blok/api/runs/rerun", OPERATE),
-    act("POST", "/__blok/api/keys/:key/signals/:name", OPERATE),
-    act("POST", "/__blok/api/keys/:key/cancel", OPERATE),
+    act("POST", "/__blok/api/runs/:id/resume", OPERATE).in_app(Again::Same),
+    act("POST", "/__blok/api/runs/:id/signals/:name", OPERATE).in_app(Again::SameWithKey),
+    act("POST", "/__blok/api/runs/:id/abandon", OPERATE).in_app(Again::Same),
+    act("POST", "/__blok/api/runs/:id/cancel", OPERATE).in_app(Again::Same),
+    act("POST", "/__blok/api/runs/:id/rerun", OPERATE).in_app(Again::SameWithKey),
+    act("POST", "/__blok/api/runs/rerun", OPERATE).in_app(Again::Never),
+    act("POST", "/__blok/api/keys/:key/signals/:name", OPERATE).in_app(Again::Never),
+    act("POST", "/__blok/api/keys/:key/cancel", OPERATE).in_app(Again::Never),
     get("/__blok/api/queues", SEE),
     get("/__blok/api/queues/:queue/dead", DATA),
-    act("POST", "/__blok/api/queues/:queue/retry", OPERATE),
+    act("POST", "/__blok/api/queues/:queue/retry", OPERATE).in_app(Again::Never),
     get("/__blok/api/metrics/query", SEE),
     get("/__blok/api/metrics/query_range", SEE),
     // A line of a log holds what the app wrote in it.
@@ -286,6 +315,18 @@ mod tests {
         );
         let gone: Vec<_> = rules.difference(&routes).collect();
         assert!(gone.is_empty(), "rules of no route: {gone:?}");
+    }
+
+    /// What only the app can do. A route that operates and is left out would act in Studio's own
+    /// process, where no worker runs.
+    #[test]
+    fn what_operates_is_done_by_the_app() {
+        for rule in RULES.iter().filter(|rule| rule.need == OPERATE) {
+            // The database is all they touch, and the app reads it at its next evaluation.
+            let silence = rule.path.starts_with("/__blok/api/alerts/silences");
+            assert_eq!(rule.in_app.is_none(), silence, "{}", rule.path);
+            assert!(rule.acts, "{}", rule.path);
+        }
     }
 
     #[test]

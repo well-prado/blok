@@ -3,6 +3,7 @@
 pub(super) const JS_WORKER_SCRIPT: &str = r#"
 import { AsyncLocalStorage } from "node:async_hooks";
 import { writeSync } from "node:fs";
+import * as nodeModule from "node:module";
 import readline from "node:readline";
 import { pathToFileURL } from "node:url";
 import { format, inspect } from "node:util";
@@ -15,6 +16,29 @@ const die = (err) => {
 };
 process.on("uncaughtException", die);
 process.on("unhandledRejection", die);
+
+// A node's `import "../lib/client"` names client.ts on Bun and nothing on Node.js: try the same
+// names there (BLOK-529). Any Node.js that runs TypeScript by itself has registerHooks.
+if (!process.versions.bun && nodeModule.registerHooks) {
+  const missing = ["ERR_MODULE_NOT_FOUND", "ERR_UNSUPPORTED_DIR_IMPORT"];
+  nodeModule.registerHooks({
+    resolve(specifier, context, next) {
+      try {
+        return next(specifier, context);
+      } catch (err) {
+        if (!missing.includes(err?.code) || !/^\.\.?(\/|$)/.test(specifier)) throw err;
+        for (const end of [".ts", ".mjs", ".js", "/index.ts", "/index.mjs", "/index.js"]) {
+          try {
+            return next(specifier + end, context);
+          } catch (other) {
+            if (!missing.includes(other?.code)) throw other;
+          }
+        }
+        throw err;
+      }
+    },
+  });
+}
 
 const protoWrite = process.stdout.write.bind(process.stdout);
 const frame = (obj) => protoWrite("\x1e" + JSON.stringify(obj) + "\n");
@@ -135,6 +159,22 @@ function callsFor(id) {
   return { sql, kv, deliver, write, settled: () => pending };
 }
 
+// ctx.signal (BLOK-463): aborts once the run was asked to stop, or nobody waits for the answer.
+// Made when a handler first reads it.
+const running = new Map();
+const stop = (request) => {
+  request.stopped = true;
+  const reason = new Error("The run was asked to stop.");
+  request.controller?.abort(Object.assign(reason, { name: "AbortError", code: "run_cancelled" }));
+};
+const signalOf = (request) => {
+  if (!request.controller) {
+    request.controller = new AbortController();
+    if (request.stopped) stop(request);
+  }
+  return request.controller.signal;
+};
+
 async function handle(req, request) {
   const { sql, kv, deliver, write, settled } = callsFor(req.id);
   try {
@@ -156,6 +196,9 @@ async function handle(req, request) {
       write: req.ctx.write ? write : undefined,
       log: logFor(req.id),
       metrics: metricsFor(req.id),
+      get signal() {
+        return signalOf(request);
+      },
     });
     await settled();
     flushPrint(request);
@@ -168,6 +211,8 @@ async function handle(req, request) {
     // A 429's Retry-After, set by the handler on the error it throws: the run waits that long.
     const wait = Number(err?.retryAfterMs);
     frame({ id: req.id, ok: false, code, message, retryAfterMs: wait > 0 ? wait : undefined, details: detailsOf(err) });
+  } finally {
+    running.delete(req.id);
   }
 }
 
@@ -181,13 +226,19 @@ for await (const line of rl) {
     frame({ ok: false, code: "node_runtime_error", message: `invalid request: ${err}` });
     continue;
   }
+  if (msg.stop) {
+    const request = running.get(msg.id);
+    if (request) stop(request);
+    continue;
+  }
   if (msg.module === undefined) {
     const resolve = replies.get(msg.id);
     replies.delete(msg.id);
     resolve?.(msg);
     continue;
   }
-  const request = { id: msg.id, printed: "" };
+  const request = { id: msg.id, printed: "", stopped: false, controller: undefined };
+  running.set(msg.id, request);
   saying.run(request, handle, msg, request);
 }
 "#;
@@ -367,6 +418,13 @@ def deliver(messages, cursor=None):
 def write(chunk):
     call({"call": "write", "chunk": chunk}, "write")
 
+# ctx["stopped"]() (BLOK-463): whether the run was asked to stop, or nobody waits for the answer.
+def stopped():
+    try:
+        return bool(call({"call": "stopped"}, "stopped").get("value"))
+    except Exception:
+        return True
+
 while True:
     line = sys.stdin.readline()
     if not line:
@@ -383,7 +441,7 @@ while True:
         if not callable(fn):
             frame({"ok": False, "code": "invalid_handler", "message": f"Module {req['module']} must define execute(input, ctx)."})
             continue
-        out = fn(req["input"], {**req["ctx"], "sql": sql, "kv": kv, "deliver": deliver, "write": write if req["ctx"].get("write") else None, "log": Log(request), "metrics": Metrics(request)})
+        out = fn(req["input"], {**req["ctx"], "sql": sql, "kv": kv, "stopped": stopped, "deliver": deliver, "write": write if req["ctx"].get("write") else None, "log": Log(request), "metrics": Metrics(request)})
         end_prints()
         frame({"ok": True, "output": out if out is not None else {}})
     except Exception as exc:

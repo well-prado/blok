@@ -310,9 +310,15 @@ impl Draft {
 
     /// The files the project changed since the draft was made, among the ones the draft changes.
     pub(crate) fn conflicts(&self, changes: &[Change]) -> Result<Vec<String>, BlokError> {
+        Self::conflicts_in(&self.project, changes)
+    }
+
+    /// The files that are not in `root` as they were when the draft was made, among the ones it
+    /// changes.
+    fn conflicts_in(root: &Path, changes: &[Change]) -> Result<Vec<String>, BlokError> {
         let mut found = Vec::new();
         for change in changes {
-            let now = content(&crate::inside::guard(&self.project, &change.path)?)?;
+            let now = content(&crate::inside::guard(root, &change.path)?)?;
             if now != change.before && now != change.after {
                 found.push(change.path.clone());
             }
@@ -322,20 +328,26 @@ impl Draft {
 
     /// Brings the draft's files into the project, all or none.
     pub(crate) fn apply(&self) -> Result<Vec<Change>, BlokError> {
+        self.write_to(&self.project, "the project")
+    }
+
+    /// Brings the draft's files into `root`, a checkout of the project the person knows as `place`,
+    /// all or none.
+    pub(crate) fn write_to(&self, root: &Path, place: &str) -> Result<Vec<Change>, BlokError> {
         let changes = self.changes()?;
-        let conflicts = self.conflicts(&changes)?;
+        let conflicts = Self::conflicts_in(root, &changes)?;
         if !conflicts.is_empty() {
             return Err(refused(
                 "draft_conflict",
                 format!(
-                    "These files changed in the project since the draft was made, so nothing was applied: {}. Take what you want by hand from {}, or ask the agent for a new draft.",
+                    "These files are not in {place} as they were when the draft was made, so nothing was changed: {}. Take what you want by hand from {}, or ask the agent for a new draft.",
                     conflicts.join(", "),
                     self.app().display()
                 ),
             ));
         }
         for change in &changes {
-            self.put(&change.path, change.after.as_deref())?;
+            put(root, &change.path, change.after.as_deref())?;
         }
         Ok(changes)
     }
@@ -344,37 +356,14 @@ impl Draft {
     /// keeps all of it as it is.
     pub(crate) fn undo(&self) -> Result<Result<Vec<Change>, Vec<String>>, BlokError> {
         let changes = self.changes()?;
-        let conflicts = self.conflicts(&changes)?;
+        let conflicts = Self::conflicts_in(&self.project, &changes)?;
         if !conflicts.is_empty() {
             return Ok(Err(conflicts));
         }
         for change in &changes {
-            self.put(&change.path, change.before.as_deref())?;
+            put(&self.project, &change.path, change.before.as_deref())?;
         }
         Ok(Ok(changes))
-    }
-
-    /// Makes the project's `path` hold `bytes`; `None`: there is no such file, nor the folders
-    /// only it was in.
-    fn put(&self, path: &str, bytes: Option<&[u8]>) -> Result<(), BlokError> {
-        let file = crate::inside::guard(&self.project, path)?;
-        if let Some(bytes) = bytes {
-            if let Some(parent) = file.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| cli_io("make a folder", &e))?;
-            }
-            return std::fs::write(&file, bytes).map_err(|e| cli_io("write a file", &e));
-        }
-        if file.exists() {
-            std::fs::remove_file(&file).map_err(|e| cli_io("delete a file", &e))?;
-        }
-        let folders = Path::new(path).ancestors().skip(1);
-        for folder in folders.filter(|folder| !folder.as_os_str().is_empty()) {
-            // Refused for one that holds something else.
-            if std::fs::remove_dir(self.project.join(folder)).is_err() {
-                break;
-            }
-        }
-        Ok(())
     }
 
     /// Keeps only the files the draft changes: the rest of the project is no longer needed once
@@ -537,4 +526,27 @@ fn ignored(root: &Path) -> BTreeSet<String> {
         .filter(|path| !path.is_empty())
         .map(|path| path.trim_end_matches('/').to_owned())
         .collect()
+}
+
+/// Makes `path` in `root` hold `bytes`; `None`: there is no such file, nor the folders
+/// only it was in.
+fn put(root: &Path, path: &str, bytes: Option<&[u8]>) -> Result<(), BlokError> {
+    let file = crate::inside::guard(root, path)?;
+    if let Some(bytes) = bytes {
+        if let Some(parent) = file.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| cli_io("make a folder", &e))?;
+        }
+        return std::fs::write(&file, bytes).map_err(|e| cli_io("write a file", &e));
+    }
+    if file.exists() {
+        std::fs::remove_file(&file).map_err(|e| cli_io("delete a file", &e))?;
+    }
+    let folders = Path::new(path).ancestors().skip(1);
+    for folder in folders.filter(|folder| !folder.as_os_str().is_empty()) {
+        // Refused for one that holds something else.
+        if std::fs::remove_dir(root.join(folder)).is_err() {
+            break;
+        }
+    }
+    Ok(())
 }

@@ -9,20 +9,26 @@ use std::path::{Path, PathBuf};
 use blok_domain::{BlokError, ErrorCategory};
 use serde_json::{Value, json};
 
-use super::catalog::{Catalog, add_packages, text};
+use super::catalog::{Catalog, add_packages, cmd_add_recipe, text};
+use super::marketplace::cmd_add_block;
 use super::node_catalog::add_from;
 use crate::project::BlokProjectConfig;
 
 mod ai;
+mod ask;
 mod called;
 mod export;
 mod flow;
+mod forms;
 mod http;
 mod js;
 mod made;
 mod own;
 mod report;
+mod rounds;
 mod service;
+mod sql;
+mod tables;
 mod triggers;
 
 use export::{Node, OnError, Workflow};
@@ -76,12 +82,14 @@ fn listen_to_failures(all: &mut [Workflow]) {
 }
 
 pub fn cmd_import_n8n(project_dir: &Path, ask: &ImportN8n<'_>) -> Result<String, BlokError> {
-    let mut config = BlokProjectConfig::load(project_dir)?;
+    BlokProjectConfig::load(project_dir)?;
     let mut all = read_all(ask.files)?;
     distinct_groups(&mut all);
     listen_to_failures(&mut all);
+    tables::name_them(&mut all);
     let index = called::Index::of(&all);
-    let done: Vec<Translated> = all.into_iter().map(|wf| translate(wf, &index)).collect();
+    let mut done: Vec<Translated> = all.into_iter().map(|wf| translate(wf, &index)).collect();
+    let tables = tables::gather(&mut done);
     for one in &done {
         refuse_to_overwrite(project_dir, &one.wf.slug, ask.force)?;
     }
@@ -103,7 +111,11 @@ pub fn cmd_import_n8n(project_dir: &Path, ask: &ImportN8n<'_>) -> Result<String,
         files.workflow(one)?;
     }
     files.shared(&done)?;
-    let added = add_nodes(project_dir, &done, catalog);
+    tables::write(&files, project_dir, &tables)?;
+    let mut added = add_nodes(project_dir, &done, catalog);
+    added.extend(add_channels(project_dir, &done, ask.from));
+    // A block or a recipe writes in blok.json too.
+    let mut config = BlokProjectConfig::load(project_dir)?;
     let codes = error_codes(project_dir, &done);
     configure(project_dir, &mut config, &reports, codes)?;
     for report in &mut reports {
@@ -249,14 +261,22 @@ fn one(wf: &Workflow, at: usize, index: &called::Index) -> Result<Made, String> 
             ..Made::default()
         });
     }
+    if ask::is_question(node) {
+        return ask::translate(node);
+    }
     if let Some(made) = own::translate(node) {
         return made;
     }
     if let Some(made) = ai::translate(wf, at) {
         return made;
     }
+    if let Some(made) = sql::translate(node) {
+        return made;
+    }
     match node.kind.as_str() {
+        "form" => forms::translate(node),
         "httpRequest" => http::translate(node),
+        "dataTable" => tables::translate(node),
         "executeWorkflow" => called::translate(wf, node, index),
         _ => service::translate(node)
             .unwrap_or_else(|| Err(format!("\"{}\" has no translation", node.kind))),
@@ -315,10 +335,13 @@ fn errors(node: &Node, made: &mut Made) {
         made.outputs.push("error".to_owned());
     }
     let goes_on = node.on_error != OnError::Stop;
-    let calls = matches!(made.shape, Shape::Service { .. });
     for code in made.codes_mut() {
         if goes_on {
             code.option("onError", "true");
+        }
+        // An output of its own for errors gives the item's fields too, which this step alone has.
+        if node.on_error == OnError::Output && code.make == "prepare" {
+            code.option("asked", "true");
         }
         if node.once && code.make != "results" {
             code.option("once", "true");
@@ -331,12 +354,13 @@ fn errors(node: &Node, made: &mut Made) {
         }
     }
     if let Shape::Service { call, .. } = &mut made.shape {
-        call.catches |= goes_on;
-    }
-    if goes_on && calls {
-        made.review.push(
-            "when the call for one item fails, the step's other items are not tried".to_owned(),
-        );
+        // A run cannot go on past a question whose workflow has an undo.
+        if goes_on && call.node == ask::ASK {
+            made.review
+                .push("a question that could not be asked ends the run".to_owned());
+        } else {
+            call.catches |= goes_on;
+        }
     }
 }
 
@@ -445,12 +469,7 @@ fn describe(one: &Translated, catalog: Option<&Catalog>) -> Report {
         }
         report.nodes.push(line);
     }
-    for back in &one.out.backs {
-        report.loops.push(format!(
-            "the line from \"{}\" back to \"{}\": a loop drawn with arrows. Loop Over Items is translated; write this one as a workflow that calls itself with run/start@1 or queue/enqueue@1",
-            back.from, back.to
-        ));
-    }
+    report.notes.extend(one.out.notes.iter().cloned());
     report.connections = needed(one, catalog);
     if one.wf.errors_to.is_some() {
         report.notes.push(
@@ -598,6 +617,7 @@ fn about_connection(handle: &str, catalog: Option<&Catalog>) -> (String, Vec<Str
                 vec!["user".to_owned(), "password".to_owned()],
             );
         }
+        "db" => return ("sql".to_owned(), vec!["url".to_owned()]),
         "custom" => return ("custom".to_owned(), vec!["value".to_owned()]),
         _ => {}
     }
@@ -669,6 +689,8 @@ impl Translated {
 
 /// The Nodes of the services table that come with BLOK.
 const BUILT_IN: &[&str] = &[
+    "db/query@1",
+    "db/write@1",
     "http/request@1",
     "run/start@1",
     "csv/parse@1",
@@ -788,6 +810,15 @@ impl<'a> Files<'a> {
             self.json(&format!("{folder}.contract.json"), &contract)?;
             self.write(&format!("{folder}.mjs"), &code.handler())?;
         }
+        for at in &one.out.placed {
+            if let Some(query) = &one.made[*at].query {
+                let slug = &one.wf.nodes[*at].slug;
+                self.write(
+                    &format!("queries/{group}/{slug}.sql"),
+                    &format!("{query}\n"),
+                )?;
+            }
+        }
         for extra in one.starts.iter().flat_map(|(_, s)| &s.extra) {
             let folder = format!("nodes/v1/{group}/{name}/{name}", name = extra.slug);
             self.json(&format!("{folder}.contract.json"), &extra.contract)?;
@@ -859,7 +890,14 @@ fn error_codes(dir: &Path, done: &[Translated]) -> BTreeSet<String> {
         .map(str::to_owned)
         .collect();
     let ready = blok_engine::system_contracts();
-    for id in done.iter().flat_map(Translated::called) {
+    let mut called: BTreeSet<String> = done.iter().flat_map(Translated::called).collect();
+    if called.contains(ask::ASK) {
+        // What the workflow that asks calls itself.
+        called.extend(
+            ["approvals/open@1", "approvals/close@1", "queue/enqueue@1"].map(str::to_owned),
+        );
+    }
+    for id in called {
         if let Some(node) = ready.iter().find(|n| n.id == id) {
             codes.extend(node.errors.iter().cloned());
             continue;
@@ -931,6 +969,48 @@ fn add_nodes(dir: &Path, done: &[Translated], catalog: Result<Catalog, BlokError
             && !dir.join(folder_of(&id)).exists()
         {
             notes.push(format!("{id} could not be added: {}", why.message));
+        }
+    }
+    notes
+}
+
+/// Brings what asks a person: the block @blok/approvals, and how each channel is told.
+fn add_channels(dir: &Path, done: &[Translated], from: Option<&str>) -> Vec<String> {
+    let all = done.iter().flat_map(|one| {
+        let placed = one.out.placed.iter();
+        placed.filter_map(|at| Some((one.made[*at].asks_on?, one.wf.nodes[*at].kind.as_str())))
+    });
+    let mut channels: BTreeMap<&str, &str> = BTreeMap::new();
+    for (channel, kind) in all {
+        channels.entry(channel).or_insert(kind);
+    }
+    let here = |slug: &str| dir.join(format!("blocks/{slug}.block.json")).exists();
+    let mut notes = Vec::new();
+    let mut said = |made: Result<String, BlokError>, command: &str| {
+        if let Err(why) = made {
+            notes.push(format!("`{command}` did not work: {}", why.message));
+        }
+    };
+    for (channel, kind) in channels {
+        if channel != "email" {
+            let recipe = format!("approvals-{channel}");
+            if !here(&recipe) {
+                let command = format!("blokctl add recipe {recipe}");
+                said(cmd_add_recipe(dir, &recipe, from, None, false), &command);
+            }
+            continue;
+        }
+        let adapter = if kind == "emailSend" {
+            "smtp"
+        } else {
+            "resend"
+        };
+        for (slug, adapter) in [("mail", adapter), ("approvals", "sql")] {
+            if !here(slug) {
+                let name = format!("@blok/{slug}");
+                let command = format!("blokctl add block {name} --db {adapter}");
+                said(cmd_add_block(dir, &name, adapter, false), &command);
+            }
         }
     }
     notes

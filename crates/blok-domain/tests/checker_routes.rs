@@ -88,6 +88,24 @@ fn a_wildcard_and_a_parameter_cannot_share_a_place() {
 }
 
 #[test]
+fn a_route_for_any_site_signs_nobody_in() {
+    let route = |method: &str, more: Value| {
+        let mut route = json!({ "method": method, "path": "/x", "fromAnySite": true });
+        let more = more.as_object().unwrap().clone();
+        route.as_object_mut().unwrap().extend(more);
+        check(&[route])
+    };
+    assert_eq!(route("POST", json!({})), "");
+    for wrong in [
+        json!({ "auth": { "mode": "optional" } }),
+        json!({ "idempotency": { "cookie": "sid" } }),
+    ] {
+        assert!(route("POST", wrong).contains("fromAnySite"));
+    }
+    assert!(route("GET", json!({})).contains("fromAnySite"));
+}
+
+#[test]
 fn a_required_body_needs_a_method_with_one() {
     let route = |method: &str| json!({ "method": method, "path": "/x", "requireBody": true });
     assert_eq!(check(&[route("POST")]), "");

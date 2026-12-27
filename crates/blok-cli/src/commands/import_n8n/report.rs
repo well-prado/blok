@@ -51,8 +51,6 @@ pub(super) struct Report {
     pub review: usize,
     pub missing: usize,
     pub nodes: Vec<Line>,
-    /// Lines the original draws back to an earlier node.
-    pub loops: Vec<String>,
     pub connections: Vec<Connection>,
     /// Ready connectors for services with no translation.
     pub suggestions: BTreeMap<String, Vec<String>>,
@@ -82,9 +80,8 @@ impl Report {
         if self.review > 0 {
             let _ = write!(out, ", {} to review", self.review);
         }
-        let missing = self.missing + self.loops.len();
-        if missing > 0 {
-            let _ = write!(out, ", {missing} missing");
+        if self.missing > 0 {
+            let _ = write!(out, ", {} missing", self.missing);
         }
         out.push('.');
         out
@@ -108,9 +105,6 @@ impl Report {
                 line.kind,
                 line.notes.join("; ")
             );
-        }
-        for line in &self.loops {
-            let _ = writeln!(out, "  MISSING {line}");
         }
         for line in self.nodes.iter().filter(|l| l.status == Status::Review) {
             let _ = writeln!(
@@ -140,12 +134,6 @@ impl Report {
             "Each of these steps is in the workflow and fails with `not_translated`. Write what it did, then take `pending` out of its options.",
             &missing,
         );
-        if !self.loops.is_empty() {
-            out.push_str("\n### Lines that go back\n\n");
-            for line in &self.loops {
-                let _ = writeln!(out, "- {line}");
-            }
-        }
         section(
             &mut out,
             "To review",

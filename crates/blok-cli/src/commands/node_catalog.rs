@@ -339,7 +339,11 @@ fn runtimes(entry: &Value, files: &[blok_registry::BlockFile]) -> Vec<String> {
         return vec![runtime.to_owned()];
     }
     let has = |ext: &str| files.iter().any(|f| f.relative_path.ends_with(ext));
-    let list: &[&str] = if has(".ts") {
+    let needs_bun =
+        |f: &blok_registry::BlockFile| crate::bun_only::needs_bun(&f.relative_path, &f.content);
+    let list: &[&str] = if files.iter().any(needs_bun) {
+        &["runtime.bun"]
+    } else if has(".ts") {
         &["runtime.bun", "runtime.nodejs"]
     } else if has(".mjs") || has(".js") {
         &["runtime.nodejs", "runtime.bun"]

@@ -13,7 +13,10 @@ on:
       - "crates/blok-cli/src/commands/build.rs"
       - "crates/blok-cli/src/commands/deps.rs"
       - "crates/blok-triggers/src/polyglot/**"
+      - "crates/blok-cli/src/commands/deploy_studio.rs"
+      - "crates/blok-cli/src/commands/studio_*.rs"
       - "scripts/deploy-image-e2e/**"
+      - "scripts/deploy-studio-e2e/**"
       - ".github/workflows/deploy-image-e2e.yml"
   workflow_dispatch:
 
@@ -25,6 +28,25 @@ permissions:
   contents: read
 
 jobs:
+  studio:
+    name: Studio beside the app, on each target
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.101.0
+      - uses: Swatinem/rust-cache@v2
+      - uses: oven-sh/setup-bun@v2
+      - name: Build Studio's screens
+        working-directory: apps/studio
+        run: bun install --frozen-lockfile && bun run build
+      - run: cargo build --locked -p blok-cli --bin blokctl
+        env:
+          BLOK_STUDIO_DIST: ../../apps/studio/dist
+      - run: BLOKCTL=target/debug/blokctl bun scripts/deploy-studio-e2e/run.ts
   image:
     name: Build and serve every language
     # The script puts a blokctl built here into the build stages' images: its glibc (2.39)

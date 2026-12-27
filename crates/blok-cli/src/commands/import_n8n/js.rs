@@ -342,13 +342,13 @@ impl Js {
     }
 }
 
-enum Part {
+pub(super) enum Part {
     Text(String),
     Code(String),
 }
 
 /// Splits a text in its `{{ }}` parts. A part ends at the first `}}` that leaves one expression.
-fn split(source: &str) -> Vec<Part> {
+pub(super) fn split(source: &str) -> Vec<Part> {
     let mut parts = Vec::new();
     let mut rest = source;
     while let Some(open) = rest.find("{{") {

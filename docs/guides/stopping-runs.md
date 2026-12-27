@@ -158,8 +158,9 @@ kill %1
 ## What stops, and when
 
 - **A run that waits, retries or stands in line** stops at once. With nothing to undo it is `cancelled` in the same call.
-- **A step that is working goes on to its end.** The next one does not start, in whichever replica the run is. BLOK does not cut a step
-  in half, since a charge cut in half may have gone through.
+- **A step that is working goes on to its end**, or [stops early if its handler looks](#a-step-that-stops-early). The next one does not start, in
+  whichever replica the run is. BLOK does not cut a step in half, since a charge cut in half may have gone through.
+- **A run stopped while its last step works** is undone and ends `cancelled` too.
 - **The runs it started stop too**, with the same reason. A child stopped alone fails the step that waits for it with `child_failed`.
 - **A `transaction` block** commits whole or not at all.
 - `onError` and `catch` do not run: nothing failed.
@@ -167,6 +168,45 @@ kill %1
 - An undo that fails leaves the run `stuck`, as after any failure.
 
 `"undo": false` (`--no-undo` in the terminal) keeps what the steps did.
+
+## A step that stops early
+
+A step that works for minutes (a long report, thousands of messages, an answer from a model) can hear that its run was stopped. In
+JavaScript and TypeScript `ctx.signal` is an `AbortSignal`. Look at it between two parts of the work:
+
+```js
+export default async function execute({ people }, ctx) {
+  let sent = 0;
+  for (const person of people) {
+    if (ctx.signal.aborted) break;
+    await fetch(ctx.connections.sms.url, { method: "POST", body: JSON.stringify(person) });
+    sent += 1;
+  }
+  return { sent };
+}
+```
+
+| Language | How a handler asks |
+|---|---|
+| JavaScript, TypeScript | `ctx.signal` |
+| Go | `blok.Context(ctx)`, a `context.Context`, or `blok.Stopped(ctx)` |
+| C# | `Blok.Stopping`, a `CancellationToken` |
+| Python | `ctx["stopped"]()` |
+| Ruby | `ctx["stopped"].call` |
+| PHP | `$ctx['stopped']()` |
+| Java, Kotlin | `Blok.stopped(ctx)` |
+| Elixir | `Blok.stopped?(ctx)` |
+| Rust | `stopped()` |
+| Swift | `stopped(ctx)` |
+| Dart | `await stopped(ctx)` |
+
+- **Return what was done.** The step's `undo` gets that output, so it knows what to take back. Throw only when nothing was done: a step that
+  fails has no `undo`.
+- Give `ctx.signal` itself only to a call that changes nothing, such as a slow download: `fetch(url, { signal: ctx.signal })`. A message that is cut while it is sent may have
+  been delivered, and nobody would know.
+- It says so in well under a second, also when another replica was asked. If that notice is lost, within ten seconds.
+- It also says so when nobody waits for the step any more: it passed its contract's `timeoutMs`, or its caller left.
+- A handler that does not look works as before. The undo steps never see it: they run to their end.
 
 ## The answers
 

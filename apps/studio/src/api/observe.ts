@@ -31,7 +31,8 @@ export function toSeries({ data }: Answer): Series[] {
 /** The app keeps no such thing: nobody turned it on, or its store is not open yet. */
 export const isOff = (error: unknown) => error instanceof ApiError && (error.status === 404 || error.status === 503);
 
-const noRetry = (tries: number, error: Error) => !isOff(error) && !(error instanceof ApiError && error.status === 422) && tries < 2;
+// A refusal stays one: only an app that failed is asked again.
+const noRetry = (tries: number, error: Error) => !isOff(error) && !(error instanceof ApiError && error.status < 500) && tries < 2;
 
 /** A range of time that ends now, in unix seconds, and how far apart its points are. */
 export interface Span {

@@ -261,7 +261,10 @@ fn done(form: &FormBinding, mut ans: HttpAnswer, texts: &Texts) -> HttpAnswer {
     }
     let plain = |text: &str| text.to_owned();
     let read = |text: Option<&String>, own: &str| {
-        text.map_or_else(|| own.to_owned(), |text| filled(text, &ans.body, plain))
+        // A run that goes on has no such field yet: the page keeps its own words.
+        let text = text.map(|text| filled(text, &ans.body, plain));
+        text.filter(|text| !text.trim().is_empty())
+            .unwrap_or_else(|| own.to_owned())
     };
     let (title, text) = (
         read(page.title.as_ref(), texts.done_title),

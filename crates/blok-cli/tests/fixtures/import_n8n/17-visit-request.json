@@ -1,0 +1,171 @@
+{
+  "id": "17visitrequestxx",
+  "name": "Visit request",
+  "nodes": [
+    {
+      "name": "Ask for a visit",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.3,
+      "parameters": {
+        "formTitle": "Visit us",
+        "formDescription": "We answer by e-mail.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Your name",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "How many people?",
+              "fieldType": "number"
+            },
+            {
+              "fieldLabel": "Lunch",
+              "fieldType": "dropdown",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "Yes"
+                  },
+                  {
+                    "option": "No"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "options": {
+          "path": "visit",
+          "buttonLabel": "Ask"
+        }
+      },
+      "webhookId": "visit",
+      "id": "00000000-0000-4000-8000-000000000000",
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "name": "May they come?",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "parameters": {
+        "operation": "sendAndWait",
+        "sendTo": "ana@example.com",
+        "subject": "=Visit of {{ $json['Your name'] }}",
+        "message": "=<p>{{ $json['How many people?'] }} people</p>",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        },
+        "options": {}
+      },
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "gmailcred0000001",
+          "name": "Ana"
+        }
+      },
+      "webhookId": "visit-ask",
+      "id": "00000000-0000-4000-8000-000000000001",
+      "position": [
+        200,
+        0
+      ]
+    },
+    {
+      "name": "Yes?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ctrue",
+              "leftValue": "={{ $json.data.approved }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "00000000-0000-4000-8000-000000000002",
+      "position": [
+        400,
+        0
+      ]
+    },
+    {
+      "name": "Tell the door",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:18888/messages",
+        "options": {},
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { to: 'door', text: $('Ask for a visit').item.json['Your name'] + ', ' + $('Ask for a visit').item.json['How many people?'], lunch: $('Ask for a visit').item.json.Lunch } }}"
+      },
+      "id": "00000000-0000-4000-8000-000000000003",
+      "position": [
+        600,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Ask for a visit": {
+      "main": [
+        [
+          {
+            "node": "May they come?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "May they come?": {
+      "main": [
+        [
+          {
+            "node": "Yes?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Yes?": {
+      "main": [
+        [
+          {
+            "node": "Tell the door",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": true
+}

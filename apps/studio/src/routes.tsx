@@ -9,6 +9,7 @@ import { BoardsPage } from "./boards/BoardsPage";
 import { LogsPage } from "./boards/LogsPage";
 import { readBoardSearch, readLogSearch } from "./boards/search";
 import { ConnectionsPage, type ConnectionsSearch } from "./connections/ConnectionsPage";
+import { HOME } from "./lib/here";
 import { MapPage } from "./map/MapPage";
 import { QueuePage } from "./queues/QueuePage";
 import { QueuesPage } from "./queues/QueuesPage";
@@ -144,7 +145,7 @@ const editBlock = createRoute({
 
 export const router = createRouter({
 	routeTree: root.addChildren([home, map, runs, compare, run, trace, connections, queues, queue, streams, schedules, settings, addresses, languages, keys, record, workflow, blocks, block, templates, newBlock, editBlock, panels, logs, alerts]),
-	basepath: "/__blok/studio",
+	basepath: HOME,
 	defaultErrorComponent: Broken,
 	defaultNotFoundComponent: Nowhere,
 });

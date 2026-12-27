@@ -111,7 +111,8 @@ pub fn apply_access(
         || trigger.queue.is_some()
         || trigger.stream.is_some()
         || trigger.channel.is_some()
-        || trigger.runs.is_some();
+        || trigger.runs.is_some()
+        || trigger.release.is_some();
     let mut named: Option<String> = None;
     for (kind, name) in [("http", http), ("mcp", mcp)] {
         match name {

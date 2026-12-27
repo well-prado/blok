@@ -32,6 +32,11 @@ pub(super) const ITEMS: &[&str] = &[
     "nested",
     "moment",
     "withoutKeys",
+    "sqlRows",
+    "sqlValues",
+    "filled",
+    "plainText",
+    "sentFile",
 ];
 /// And the ones files/services.mjs gives.
 pub(super) const SERVICES: &[&str] = &[
@@ -48,6 +53,8 @@ pub(super) const SERVICES: &[&str] = &[
     "shape",
     "inside",
     "answered",
+    "question",
+    "replied",
     "without",
 ];
 
@@ -79,6 +86,8 @@ pub(super) struct Code {
     pub input: Option<Vec<(&'static str, &'static str)>>,
     pub errors: Vec<&'static str>,
     pub about: String,
+    /// It reads or writes the project's database: the effect of its contract.
+    pub database: Option<&'static str>,
     /// Its options as a whole, in place of `options`.
     pub whole_options: Option<String>,
 }
@@ -122,6 +131,12 @@ pub(super) struct Made {
     pub missing: Vec<String>,
     /// What a person has to look at.
     pub review: Vec<String>,
+    /// The named query its call runs.
+    pub query: Option<String>,
+    /// How it asks a person: the channel of workflows/approvals/ask@1.
+    pub asks_on: Option<&'static str>,
+    /// The data table it works on.
+    pub table: Option<super::tables::Table>,
     /// How the report names what it became.
     pub became: String,
 }
@@ -225,14 +240,25 @@ impl Code {
             out.push_str("import { createRequire } from \"node:module\";\n");
         }
         let mut names = picked(ITEMS);
-        names.push(self.make.to_owned());
+        if self.database.is_none() {
+            names.push(self.make.to_owned());
+        }
         names.sort_unstable();
         names.dedup();
-        let _ = writeln!(
-            out,
-            "import {{ {} }} from \"../../n8n/lib/items.mjs\";",
-            names.join(", ")
-        );
+        if !names.is_empty() {
+            let _ = writeln!(
+                out,
+                "import {{ {} }} from \"../../n8n/lib/items.mjs\";",
+                names.join(", ")
+            );
+        }
+        if self.database.is_some() {
+            let _ = writeln!(
+                out,
+                "import {{ {} }} from \"../../n8n/tables/tables.mjs\";",
+                self.make
+            );
+        }
         let services = picked(SERVICES);
         if !services.is_empty() {
             let _ = writeln!(
@@ -265,7 +291,10 @@ impl Code {
         if self.js.uses_dates {
             modules.push("n8n/dates@1");
         }
-        let mut effects: Vec<&str> = Vec::new();
+        if self.database.is_some() {
+            modules.push("n8n/tables@1");
+        }
+        let mut effects: Vec<&str> = self.database.into_iter().collect();
         if self.js.keeps_state {
             effects.push("kv");
         }
@@ -281,16 +310,35 @@ impl Code {
             "effects": effects,
             "uses": { "modules": modules },
             "reuse": {
-                "checked": ["data/map@1", "data/filter@1", "http/request@1"],
-                "why": "It keeps what this step of the n8n workflow did with its list of items."
+                "checked": self.checked(),
+                "why": self.why()
             }
         });
         contract
     }
 
+    fn checked(&self) -> &'static [&'static str] {
+        match self.database {
+            Some(_) => &["db/query@1", "db/write@1"],
+            None => &["data/map@1", "data/filter@1", "http/request@1"],
+        }
+    }
+
+    fn why(&self) -> &'static str {
+        match self.database {
+            Some(_) => {
+                "It keeps what this step of the n8n workflow did with a data table: which columns and conditions there are comes with each item."
+            }
+            None => "It keeps what this step of the n8n workflow did with its list of items.",
+        }
+    }
+
     pub(super) fn errors(&self) -> Vec<&'static str> {
         let mut errors = self.errors.clone();
-        if !matches!(self.make, "results" | "start" | "answer" | "collected") {
+        if !matches!(
+            self.make,
+            "results" | "start" | "answer" | "collected" | "turns" | "taken" | "turn" | "ended"
+        ) {
             errors.push("expression_failed");
         }
         if self.options.iter().any(|(k, _)| *k == "pending") {

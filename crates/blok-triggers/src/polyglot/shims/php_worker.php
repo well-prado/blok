@@ -191,6 +191,14 @@ $blokSql = static function ($query, ?array $params = []) use ($blokProto) {
     return $batch ? $reply['results'] : $reply['results'][0];
 };
 
+// $ctx['stopped']() (BLOK-463): whether the run was asked to stop, or nobody waits for the answer.
+$blokStopped = static function () use ($blokProto): bool {
+    blok_frame($blokProto, ['call' => 'stopped']);
+    $line = fgets(STDIN);
+    $reply = $line === false ? [] : (json_decode($line, true) ?? []);
+    return empty($reply['ok']) || ($reply['value'] ?? true) === true;
+};
+
 $blokHandlers = [];
 while (($line = fgets(STDIN)) !== false) {
     $line = trim($line);
@@ -201,7 +209,7 @@ while (($line = fgets(STDIN)) !== false) {
         $req = json_decode($line, true, 512, JSON_THROW_ON_ERROR);
         $blokSaying->request = is_int($req['id'] ?? null) ? $req['id'] : null;
         $handler = blok_load($blokHandlers, (string) ($req['module'] ?? ''));
-        $out = $handler($req['input'] ?? [], ['sql' => $blokSql] + $blokSaid + ($req['ctx'] ?? []));
+        $out = $handler($req['input'] ?? [], ['sql' => $blokSql, 'stopped' => $blokStopped] + $blokSaid + ($req['ctx'] ?? []));
         if ($out === null || $out === []) {
             $out = new stdClass();
         }

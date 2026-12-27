@@ -8,7 +8,7 @@ use blok_domain::BlokError;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use super::config::{AccountChoice, AccountConfig, ClientAuth, TokenTrade};
+use super::config::{AccountChoice, AccountConfig, CallbackHost, ClientAuth, TokenTrade};
 
 /// The scopes every Node needs, in `"scopes"`.
 const EVERY: &str = "*";
@@ -31,6 +31,8 @@ struct Described {
     pkce: Option<bool>,
     #[serde(default)]
     client_auth: ClientAuth,
+    #[serde(default)]
+    callback_host: Option<CallbackHost>,
     #[serde(default)]
     authorize_params: BTreeMap<String, String>,
     #[serde(default)]
@@ -126,6 +128,7 @@ pub(crate) fn account(
         scope_separator: auth.scope_separator,
         pkce: auth.pkce,
         client_auth: auth.client_auth,
+        callback_host: auth.callback_host,
         authorize_params: auth.authorize_params,
         token_params: auth.token_params,
         expires_in: auth.expires_in,
@@ -154,6 +157,7 @@ pub(crate) fn join(one: AccountConfig, other: AccountConfig) -> Result<AccountCo
     }
     let mut joined = one;
     let scopes: BTreeSet<String> = joined.scopes.drain(..).chain(other.scopes).collect();
+    joined.callback_host = joined.callback_host.or(other.callback_host);
     joined.scopes = scopes.into_iter().collect();
     joined.authorize_params.extend(other.authorize_params);
     joined.token_params.extend(other.token_params);

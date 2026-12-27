@@ -103,6 +103,14 @@ let sqlCall: (Any, [Any]) throws -> Any = { query, params in
     return query is [[String: Any]] ? results : results[0]
 }
 
+/// What `stopped(ctx)` asks the host (BLOK-463): a call frame out, one reply line in.
+let stoppedCall: () -> Bool = {
+    writeFrame(["call": "stopped"])
+    guard let line = readLine(strippingNewline: true) else { return true }
+    let reply = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] ?? [:]
+    return reply["ok"] as? Bool != true || reply["value"] as? Bool == true
+}
+
 func handle(_ line: String, _ handlers: [String: BlokHandler]) -> [String: Any] {
     guard let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)),
           let req = object as? [String: Any] else {
@@ -115,6 +123,7 @@ func handle(_ line: String, _ handlers: [String: BlokHandler]) -> [String: Any] 
     do {
         var ctx = req["ctx"] as? [String: Any] ?? [:]
         ctx["sql"] = sqlCall
+        ctx["stopped"] = stoppedCall
         ctx["tell"] = tellFor(req["id"])
         let out = try handler(req["input"] as? [String: Any] ?? [:], ctx)
         if out is NSNull { return ["ok": true, "output": [String: Any]()] }

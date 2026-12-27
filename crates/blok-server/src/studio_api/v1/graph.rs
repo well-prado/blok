@@ -63,14 +63,9 @@ async fn paused(state: &StudioState) -> Vec<Pause> {
     state.engine.paused().await.unwrap_or_default()
 }
 
-/// What a list shows of a workflow. `file` and what comes of it are missing when no file is known,
-/// as for a workflow compiled into a Rust program.
-fn about(
-    state: &StudioState,
-    paused: &[Pause],
-    id: &str,
-    workflow: &Workflow,
-) -> Map<String, Value> {
+/// What a small drawing of a workflow takes, of one the app has or could have: its name, what starts
+/// it and its blocks.
+pub(crate) fn drawn(id: &str, workflow: &Workflow) -> Map<String, Value> {
     let mut out = Map::new();
     out.insert("id".into(), json!(id));
     out.insert("name".into(), json!(workflow.name));
@@ -86,6 +81,18 @@ fn about(
         .collect();
     out.insert("triggers".into(), json!(kinds));
     out.insert("shape".into(), json!(shape(&workflow.steps)));
+    out
+}
+
+/// What a list shows of a workflow. `file` and what comes of it are missing when no file is known,
+/// as for a workflow compiled into a Rust program.
+fn about(
+    state: &StudioState,
+    paused: &[Pause],
+    id: &str,
+    workflow: &Workflow,
+) -> Map<String, Value> {
+    let mut out = drawn(id, workflow);
     if let Some(pause) = paused.iter().find(|pause| pause.workflow == id) {
         let why = json!({ "by": pause.by, "reason": pause.reason, "sinceMs": pause.since_ms });
         out.insert("paused".into(), why);

@@ -803,6 +803,11 @@ fn check_error_inputs(contract: &NodeContract) -> Result<(), String> {
         }
         if let Some(input) = inputs
             .iter()
+            .map(|cause| {
+                cause
+                    .split_once('=')
+                    .map_or(cause.as_str(), |(input, _)| input)
+            })
             .find(|i| accepted.is_some_and(|p| !p.contains_key(*i)))
         {
             return Err(format!(

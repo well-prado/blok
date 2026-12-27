@@ -239,6 +239,18 @@ async fn one_page_is_taken_and_none_is_told() {
 }
 
 #[tokio::test]
+async fn only_the_items_that_fit_are_shown() {
+    let sql = database("acc-only").await;
+    let meta = meta(&["Bakery", "Shop"]).await;
+    let mut account = facebook(&meta);
+    account["choose"]["only"] = json!({ "name": "Shop" });
+    let accounts = on(&sql, account);
+    let (ended, _) = sign_in(&accounts).await;
+    assert_eq!((&ended.result, &ended.choose), (&Ok(()), &None));
+    assert_eq!(fields(&accounts).await["pageId"], "id-Shop");
+}
+
+#[tokio::test]
 async fn several_pages_wait_for_the_person() {
     let sql = database("acc-fb-many").await;
     let meta = meta(&["Bakery", "Shop"]).await;

@@ -279,6 +279,45 @@ impl RunRecord {
     pub const fn holds_business_key(&self) -> bool {
         self.run_key.is_some() && (self.parent_run_id.is_some() || self.retry_of.is_some())
     }
+
+    /// A run the host starts by itself, `by` a trigger, with this `request.body`: any worker may
+    /// claim it from `now`. Its tags are read from its input when it first runs.
+    pub(crate) fn from_host(
+        run_id: String,
+        workflow: &str,
+        by: &str,
+        body: &Value,
+        now: u64,
+    ) -> Self {
+        Self {
+            run_id,
+            workflow_id: workflow.to_owned(),
+            plan_hash: None,
+            status: RunStatus::Running,
+            input: serde_json::json!({ "body": body }),
+            auth: None,
+            output: None,
+            error: None,
+            wakeup_step_key: None,
+            wakeup_at_ms: None,
+            run_key: None,
+            parent_run_id: None,
+            retry_of: None,
+            abandoned: None,
+            cancel: None,
+            waited_ms: 0,
+            created_at_ms: now,
+            updated_at_ms: now,
+            facts: RunFacts {
+                started_by: Some(by.to_owned()),
+                ..RunFacts::default()
+            },
+            lease: RunLease {
+                next_at_ms: Some(now),
+                ..RunLease::default()
+            },
+        }
+    }
 }
 
 /// The run another one runs again, and who asked (BLOK-417).
@@ -684,6 +723,15 @@ pub trait RunJournal: Send + Sync {
         }
         self.start_run(record).await?;
         Ok(true)
+    }
+    /// Keeps tags a run got from a step that ended (BLOK-476), over the ones it has of the same
+    /// names: a step that ran again after a crash may have given another value.
+    async fn tag_run(
+        &self,
+        _run_id: &str,
+        _tags: &BTreeMap<String, String>,
+    ) -> Result<(), BlokError> {
+        Ok(())
     }
     async fn complete_run(
         &self,
@@ -1315,11 +1363,13 @@ pub struct TraceSpan {
 }
 
 /// Upper bounds of the duration buckets, in milliseconds: fine below 100 ms for p99 of fast
-/// steps, wide enough above for a PSP call that hangs for 30 s. `/metrics` and the table
-/// `blok_run_durations` use the same ones.
-pub const DURATION_BOUNDS_MS: [f64; 14] = [
-    1.0, 2.5, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1_000.0, 2_500.0, 5_000.0, 10_000.0,
-    30_000.0,
+/// steps, wide enough above for a PSP call that hangs for 30 s. From 250 ms to 5 s, where a limit
+/// on the p95 usually sits, no bound is more than half above the one before it: a percentile is
+/// spread evenly inside its bucket, and a wide one put it far too high (BLOK-526). `/metrics` and
+/// the table `blok_run_durations` use the same ones.
+pub const DURATION_BOUNDS_MS: [f64; 19] = [
+    1.0, 2.5, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 350.0, 500.0, 750.0, 1_000.0, 1_500.0, 2_000.0,
+    2_500.0, 3_500.0, 5_000.0, 10_000.0, 30_000.0,
 ];
 
 /// The bucket `ms` falls in: the first whose bound it does not pass, or the one after them all.

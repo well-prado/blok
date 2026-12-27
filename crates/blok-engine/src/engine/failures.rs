@@ -13,10 +13,9 @@ use super::Engine;
 use crate::context::CallOptions;
 use crate::deferred::DeferredJournal;
 use crate::ports::{
-    CODE_RUN_RETRYING, FailureEnd, NotedFailure, OverdueDeadline, RunFailure, RunJournal, RunLease,
+    CODE_RUN_RETRYING, FailureEnd, NotedFailure, OverdueDeadline, RunFailure, RunJournal,
     RunRecord, RunStatus,
 };
-use crate::run_search::RunFacts;
 use crate::run_trace::{next_run_id, without_secrets};
 
 /// After it told of a failure, a worker gathers the ones like it for this long.
@@ -312,35 +311,8 @@ fn telling(id: &str, failure: &RunFailure, count: usize, now: u64) -> RunRecord 
         "count": count,
     });
     let of = (&failure.run_id, failure.kind.as_str(), failure.at_ms);
-    RunRecord {
-        waited_ms: 0,
-        // Its tags are read from its input when it first runs.
-        facts: RunFacts {
-            started_by: Some("runs".to_owned()),
-            ..RunFacts::default()
-        },
-        run_id: format!("{TOLD}{}:{}:{}:{id}", of.0, of.1, of.2),
-        workflow_id: id.to_owned(),
-        plan_hash: None,
-        status: RunStatus::Running,
-        input: json!({ "body": body }),
-        auth: None,
-        output: None,
-        error: None,
-        wakeup_step_key: None,
-        wakeup_at_ms: None,
-        run_key: None,
-        parent_run_id: None,
-        retry_of: None,
-        abandoned: None,
-        cancel: None,
-        created_at_ms: now,
-        updated_at_ms: now,
-        lease: RunLease {
-            next_at_ms: Some(now),
-            ..RunLease::default()
-        },
-    }
+    let run_id = format!("{TOLD}{}:{}:{}:{id}", of.0, of.1, of.2);
+    RunRecord::from_host(run_id, id, "runs", &body, now)
 }
 
 fn iso(ms: u64) -> Value {

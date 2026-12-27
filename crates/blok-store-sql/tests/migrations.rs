@@ -57,6 +57,8 @@ const LEGACY: &[&str] = &[
     "DROP TABLE blok_studio_sessions",
     "DROP TABLE blok_studio_failures",
     "DROP TABLE blok_studio_acts",
+    "DROP TABLE blok_studio_asks",
+    "DROP TABLE blok_studio_apps",
     "DROP TABLE blok_locks",
     "DROP TABLE blok_limits",
     "DROP TABLE blok_once",
@@ -93,6 +95,7 @@ const LEGACY: &[&str] = &[
     "ALTER TABLE blok_trace_runs DROP COLUMN parent_span_id",
     "DROP TABLE blok_run_tags",
     "DROP TABLE blok_run_numbers",
+    "DROP TABLE blok_run_durations",
     "DROP INDEX blok_trace_runs_plain",
     "DROP INDEX blok_trace_runs_plain_of",
     "DROP INDEX blok_trace_runs_plain_failed",
@@ -111,6 +114,8 @@ const LEGACY: &[&str] = &[
          VALUES ('r1', 'orders/place@1', 'completed', '{}', 1, 1)",
 ];
 
+/// Turns a migrated database back into one written before migrations and before `auth_json`, with
+/// a run in it.
 async fn make_legacy(store: &SqlStore) {
     for sql in LEGACY {
         store.run(&[st(sql)]).await.unwrap();
@@ -119,6 +124,10 @@ async fn make_legacy(store: &SqlStore) {
 
 async fn assert_upgrades_keeping_rows(url: &str) {
     let first = SqlStore::connect(url).await.unwrap();
+    for column in ["next_at_ms", "next_for"] {
+        let sql = format!("ALTER TABLE blok_stream_sources DROP COLUMN {column}");
+        first.run(&[st(&sql)]).await.unwrap();
+    }
     make_legacy(&first).await;
     first.close().await;
 
@@ -171,7 +180,10 @@ async fn sqlite_records_each_host_migration_once() {
         { "scope": "host", "version": 34, "name": "stream_replays" },
         { "scope": "host", "version": 35, "name": "connection_refusals" },
         { "scope": "host", "version": 36, "name": "releases" },
-        { "scope": "host", "version": 38, "name": "studio_access" }
+        { "scope": "host", "version": 37, "name": "source_next_call" },
+        { "scope": "host", "version": 38, "name": "studio_access" },
+        { "scope": "host", "version": 39, "name": "run_durations_finer" },
+        { "scope": "host", "version": 40, "name": "studio_asks" }
     ]);
     assert_eq!(host_migrations(&store).await, expected);
     store.migrate().await.unwrap();

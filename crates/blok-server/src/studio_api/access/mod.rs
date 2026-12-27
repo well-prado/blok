@@ -22,7 +22,8 @@ use blok_engine::studio_access::{
 use blok_http::{HeaderValue, HttpRequest};
 use serde_json::{Value, json};
 
-use self::routes::{Need, Rule, rule};
+pub(crate) use self::routes::{Again, rule};
+use self::routes::{Need, Rule};
 use super::{STUDIO_SCOPE, StudioState};
 
 pub(crate) use self::data::without_data;
@@ -35,8 +36,10 @@ pub(crate) const SESSION_COOKIE: &str = "blok_studio_session";
 pub(crate) struct Caller {
     pub who: String,
     pub can: Vec<Permission>,
-    /// `None`: a token with the scope `blok:studio`.
+    /// `None`: a token with the scope `blok:studio`, or a session of a panel's ticket.
     pub key: Option<StudioKey>,
+    /// Until when, for a session of a panel's ticket.
+    pub until_ms: Option<u64>,
 }
 
 impl Caller {
@@ -44,6 +47,7 @@ impl Caller {
         Self {
             who: key.name.clone(),
             can: key.can.clone(),
+            until_ms: key.expires_at_ms,
             key: Some(key),
         }
     }
@@ -54,6 +58,7 @@ impl Caller {
             who: principal.subject.clone(),
             can: Permission::ALL.to_vec(),
             key: None,
+            until_ms: None,
         }
     }
 
@@ -106,7 +111,14 @@ pub(crate) async fn guard(
         let message = "No permission opens this route.";
         return refuse(StatusCode::FORBIDDEN, "forbidden", message);
     };
-    let caller = match caller(&state, &came_from(&req), &http).await {
+    let caller = if state.tickets_from.is_some() {
+        // The app's keys and tokens are of the app's own Studio; here only the gate lets in.
+        let given = req.extensions().get::<Caller>().cloned();
+        given.ok_or(Unknown::Stranger)
+    } else {
+        caller(&state, &came_from(&req), &http).await
+    };
+    let caller = match caller {
         Ok(caller) => Some(caller),
         Err(_) if rule.need == Need::Anyone => None,
         Err(why) => return unknown(&why),
@@ -174,7 +186,13 @@ async fn recorded(
     if let Err(err) = access.begin_act(&act).await {
         return unknown(&Unknown::Failed(err));
     }
-    let answer = next.run(req).await;
+    let (answer, ended) = match (&state.apart, rule.in_app) {
+        (Some(apart), Some(again)) => apart.ask_the_app(&act, again, req).await,
+        _ => (next.run(req).await, true),
+    };
+    if !ended {
+        return answer;
+    }
     // Without it the record says that nobody knows how it ended, which is so.
     if let Err(err) = access.end_act(&act.id, answer.status().as_u16()).await {
         eprintln!(
@@ -227,7 +245,7 @@ pub(crate) async fn used(access: &dyn StudioAccess, key: &StudioKey, now_ms: u64
     }
 }
 
-fn principal_of(caller: &Caller) -> Principal {
+pub(crate) fn principal_of(caller: &Caller) -> Principal {
     Principal {
         subject: caller.who.clone(),
         tenant_id: None,

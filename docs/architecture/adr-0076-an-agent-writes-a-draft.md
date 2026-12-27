@@ -15,7 +15,8 @@ those a server means deciding what a program that reads texts written by strange
   tells what changed and whether the project moved on. It is not a git branch, since a project may have no git, and a branch would touch the
   person's checkout.
 - **Applying is a command a person types, not a tool.** The rule does not depend on what the agent believes: nothing it can call applies,
-  publishes or deploys. `propose_change` records the digest of the files that passed `check` and the tests, and `apply` refuses others.
+  publishes or deploys. `blokctl mcp pr` is such a command too: it opens a pull request from a worktree of its own, on top of `origin`, so
+  the person's checkout is untouched there as well (BLOK-481). `propose_change` records the digest of the files that passed `check` and the tests, and `apply` refuses others.
 - **An agent writes data; code needs `--allow-code`.** A workflow, a query, a template and a test run under BLOK's rules. A handler runs with
   the person's rights. `blok.json`, `package.json`, `blok.lock` and existing migrations stay the person's.
 - **`check`, `test` and `run_workflow` run in a process of their own,** with an environment of a few named variables, no connection of the

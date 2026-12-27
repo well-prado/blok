@@ -45,7 +45,7 @@ fn workflow_properties() -> Value {
 fn tags() -> Value {
     let mut tags = map_of(
         json!({ "type": "string" }),
-        "What a run is about, so a person finds it by a value of the business: { \"order\": \"${request.body.orderId}\", \"customer\": \"${auth.subject}\" }. Read when the run starts, from request, auth and env only; kept as written for as long as the run, at most 200 characters each. One whose name or path blok.json \"redact\" hides is not kept.",
+        "What a run is about, so a person finds it by a value of the business: { \"order\": \"${request.body.orderId}\", \"customer\": \"${auth.subject}\" }. One that reads request, auth and env is kept when the run starts, and one that reads a step or a wait (\"${order.id}\") once that ended; a run that skips the step goes without it. Kept as written for as long as the run, at most 200 characters each. One whose name or path blok.json \"redact\" hides is not kept.",
     );
     tags["maxProperties"] = json!(crate::run_tags::MAX_TAGS);
     tags
@@ -105,13 +105,14 @@ fn step() -> Value {
             "if": string("Runs the step only when this condition holds (${a.b} == 1, &&, ||, !); otherwise it is skipped."),
             "each": string("Runs the step once for every item of this list (${request.body.items}), each reading ${item}; the output is the list of outputs."),
             "concurrency": { "type": "integer", "minimum": 0, "description": "With each: how many items run at once." },
-            "until": string("With each: a loop that stops once this holds (${turn.done} == true). It is read after each item, with ${item} and, under the step's own name, what that item answered. Items run one at a time, and the next starts only when the one before it ended, whatever it waited for."),
+            "until": string("With each: a loop that stops once this holds (${turn.done} == true). It is read after each item, with ${item} and, under the step's own name, what that item answered. The step's inputs read under that name what the item before answered, null for the first (a page's cursor). Items run one at a time, and the next starts only when the one before it ended, whatever it waited for."),
             "deadline": string("How long after the run reaches this step it should have finished (\"15m\", \"2h\", \"1d\"). A durable run past it records deadline_missed once (a log line and a run event), and the step's late end deadline_resolved."),
             "retries": { "type": "integer", "minimum": 0, "description": "How many times a durable run, a queue's job or a stream's record retries this step's retryable error, with a wait that grows each time. It takes the place of its node's contract retries (4 when it has none) and of the trigger's maxAttempts. 0 fails the run on the first error: an http route answers it at once instead of 202 retrying." },
             "onError": { "$ref": "#/$defs/entries", "description": "Entries that run once the step failed for good (after its last retry), before the run fails with the same error, or with the error of a fail entry among them. They read ${error.code}, ${error.message}, ${error.node}, ${error.retryAfterMs} (how long the service asked to wait, else null) and ${error.details} (what the node said besides, else null: http/request@1 gives the { status, body } it was answered)." },
             "catch": closed("Takes the step's failure as data, once it failed for good (after its last retry and its onError), and goes on with the run instead of failing it (a provider that refused a message). The step then reads as one its if skipped.", json!({
                 "as": string("The name the error has for the steps after it: ${refused.code}, ${refused.message}, ${refused.node}, ${refused.retryAfterMs} and ${refused.details}. It is null when the step succeeded, so the step's own output is read under \"if\": \"${refused} == null\"."),
-                "codes": { "type": "array", "items": { "type": "string" }, "description": "The error codes taken so; any other one fails the run. Every error of the step when absent." }
+                "codes": { "type": "array", "items": { "type": "string" }, "description": "The error codes taken so; any other one fails the run. Every error of the step when absent." },
+                "items": { "type": "boolean", "description": "With each: takes the failure of each item and goes on with the others. The step's output keeps the items' order, with null where one failed, and the name is the list of their errors (${refused.0.index}, .code, .message, .node, .retryAfterMs, .details), empty when every item worked. onError then runs only when the step fails the run." }
             }), &["as"]),
             "off": { "type": "boolean", "default": false, "description": "Turns the step off: every run goes past it, as past a step its if leaves out, and what it holds is not checked. blokctl check refuses anything that still reads its output." },
             "undo": { "$ref": "#/$defs/entries", "description": "Entries that undo the step's effect when a later step fails the run for good, last done first undone." },
@@ -225,6 +226,11 @@ fn trigger() -> Value {
                     "on": { "type": "array", "minItems": 1, "items": { "enum": ["failed", "stuck", "deadline_missed"] }, "description": "What starts it: failed (no try is left), stuck (an undo failed: a person has to look), deadline_missed (a step was not done by its deadline). failed and stuck when unset." },
                     "workflows": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 }, "description": "The workflows it hears about: names (billing/charge) or how they begin (billing/*). Every one when unset." }
                 }),
+                &[],
+            ),
+            "release": closed(
+                "Runs once for each version of the app that is published, under serve --workers (ADR 0082): on one replica, as a durable run, while the app already answers. A version is what the project's files say, so publishing the same files again, a restart and a rollback run nothing. It reads ${request.body}: { version, previous (null the first time) }.",
+                json!({}),
                 &[],
             ),
             "mcp": mcp_trigger()

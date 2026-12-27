@@ -92,6 +92,12 @@ public struct Metrics {
     }
 }
 
+/// Whether the run was asked to stop, or nobody waits for the answer (BLOK-463): a handler that works
+/// long asks between two parts of its work, and may end early.
+public func stopped(_ ctx: [String: Any]) -> Bool {
+    (ctx["stopped"] as? () -> Bool)?() ?? false
+}
+
 /// One statement's answer.
 public struct SqlResult {
     public let rows: [[String: Any]]

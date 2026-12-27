@@ -7,6 +7,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.BiFunction;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
@@ -66,6 +67,14 @@ public final class Blok {
     /** The app's own metrics, summed on the host: {@code Blok.metrics(ctx).count("orders_paid", 1, Map.of("plan", "pro"))}. */
     public static Metrics metrics(Map<String, ?> ctx) {
         return new Metrics(teller(ctx));
+    }
+
+    /**
+     * Whether the run was asked to stop, or nobody waits for the answer (BLOK-463): a handler that works
+     * long looks at it between two parts of its work, and may end early.
+     */
+    public static boolean stopped(Map<String, ?> ctx) {
+        return ctx != null && ctx.get("stopped") instanceof BooleanSupplier stopped && stopped.getAsBoolean();
     }
 
     public static final class Log {

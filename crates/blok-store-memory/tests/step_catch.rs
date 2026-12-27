@@ -311,3 +311,83 @@ fn the_check_knows_what_may_not_be_there() {
             .any(|p| p.contains("rolls the block back"))
     );
 }
+
+/// Sends to each of a list, and notes what came of it.
+fn sending_each(catch: &Value) -> Value {
+    json!({
+        "name": "send", "version": "1.0.0",
+        "steps": [
+            { "name": "list", "node": "data/map@1", "inputs": { "value": ["a", "b", "c"] } },
+            { "name": "send", "node": "ext/send@1", "each": "${list.value}", "catch": catch },
+            { "name": "told", "node": "ext/note@1", "each": "${refused}",
+              "inputs": { "which": "${item.index}", "why": "${item.code}", "status": "${item.details.status}" } }
+        ],
+        "result": { "sent": "${send}" }
+    })
+}
+
+/// An item that fails stops no other: each is tried, and its error says which one it was.
+#[tokio::test]
+async fn with_items_each_failure_is_taken_alone() {
+    let raw = sending_each(&json!({ "as": "refused", "items": true }));
+    let w = world(&["refused"], false, vec![("workflows/send@1", raw.clone())]).unwrap();
+    let sent = json!({ "sent": [null, { "id": "m1" }, { "id": "m1" }] });
+    assert_eq!(w.finish().await.unwrap(), sent);
+    assert_eq!(
+        w.seen(),
+        [json!({ "which": 0, "why": "refused", "status": 400 })]
+    );
+
+    let w = world(&[], false, vec![("workflows/send@1", raw)]).unwrap();
+    let all = json!({ "sent": [{ "id": "m1" }, { "id": "m1" }, { "id": "m1" }] });
+    assert_eq!(w.finish().await.unwrap(), all);
+    assert_eq!((w.sends(), w.seen().len()), (3, 0));
+}
+
+/// A passing error of one item is retried while the others are tried once; what was taken before
+/// the retry stays taken.
+#[tokio::test]
+async fn with_items_only_the_passing_failure_is_tried_again() {
+    let raw = sending_each(&json!({ "as": "refused", "items": true }));
+    let w = world(&["refused", "down"], true, vec![("workflows/send@1", raw)]).unwrap();
+    let sent = json!({ "sent": [null, { "id": "m1" }, { "id": "m1" }] });
+    assert_eq!(w.finish().await.unwrap(), sent);
+    assert_eq!(w.sends(), 4);
+    assert_eq!(w.seen().len(), 1);
+}
+
+/// A code the `catch` does not name fails the run, and starts no other item.
+#[tokio::test]
+async fn with_items_another_code_still_fails_the_run() {
+    let raw = sending_each(&json!({ "as": "refused", "codes": ["down"], "items": true }));
+    let w = world(&["refused"], false, vec![("workflows/send@1", raw)]).unwrap();
+    assert_eq!(w.finish().await.unwrap_err().code, "refused");
+    assert_eq!(w.sends(), 1);
+}
+
+#[test]
+fn the_check_knows_a_list_with_holes() {
+    let problems = |raw: Value| {
+        world(&[], false, vec![("workflows/send@1", raw)])
+            .err()
+            .unwrap_or_default()
+    };
+    let items = json!({ "as": "refused", "items": true });
+    let mut wf = sending_each(&items);
+    wf["result"] = json!({ "id": "${send.0.id}" });
+    let found = problems(wf);
+    assert!(found.iter().any(|p| p.contains("null")), "{found:?}");
+
+    let found = problems(sending(&items));
+    assert!(
+        found.iter().any(|p| p.contains("has no \"each\"")),
+        "{found:?}"
+    );
+    let mut wf = sending_each(&items);
+    wf["steps"][1]["until"] = json!("${send.id} == \"m1\"");
+    let found = problems(wf);
+    assert!(
+        found.iter().any(|p| p.contains("Leave one of the two out")),
+        "{found:?}"
+    );
+}
