@@ -70,7 +70,15 @@ pub(super) async fn draft(
 /// What the route answers for `text` as the project's `file`.
 pub(super) fn text(state: &StudioState, file: &str, text: &str) -> Value {
     let (file, text) = (file.to_owned(), text.to_owned());
-    check(state, &Ask { file, text })
+    let queries = Queries::new();
+    check(
+        state,
+        &Ask {
+            file,
+            text,
+            queries,
+        },
+    )
 }
 
 fn check(state: &StudioState, ask: &Ask) -> Value {
