@@ -139,4 +139,4 @@ pub use verify::{
     RULE_UNREACHABLE, RULE_WAIT_FOREVER, outside_effects, reads_only, verify_workflow,
     verify_workflows,
 };
-pub use workflow_keys::{UnknownKey, unknown_keys};
+pub use workflow_keys::{UnknownKey, nearest, unknown_keys};

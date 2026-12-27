@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import { ApiError } from "@/api/client";
 import { useCan } from "@/api/hooks";
 import { Button, Chip, Empty, Icon, Panel, type Place, Skeleton, Tabs, below } from "@/ds";
+import { t } from "@/lib/lang";
 import { Header, Page, Trouble } from "@/shell/Page";
 import { useSignOut } from "@/shell/SignIn";
 import { usePhone } from "@/shell/phone";
@@ -34,15 +35,15 @@ export function TablePage({ name, columns: at }: { name: string; columns: boolea
 	const openFilter = (column?: string) => button.current && setBox({ at: below(button.current, 340, "right"), column });
 	const busy = !at && opens && !!table.data;
 	return (
-		<Page label={`Tabela ${name}`}>
-			<Header path={[{ text: "Tabelas", link: { to: "/tables" } }]} title={name} />
+		<Page label={t("Tabela {name}", { name })}>
+			<Header path={[{ text: t("Tabelas"), link: { to: "/tables" } }]} title={name} />
 			<div className="page-body scr">
 				<div className="bar">
 					<Tabs
-						label="Parte"
+						label={t("Parte")}
 						items={[
-							{ value: "rows", text: "Linhas" },
-							{ value: "columns", text: "Colunas" },
+							{ value: "rows", text: t("Linhas") },
+							{ value: "columns", text: t("Colunas") },
 						]}
 						value={at ? "columns" : "rows"}
 						onChange={change}
@@ -62,10 +63,10 @@ export function TablePage({ name, columns: at }: { name: string; columns: boolea
 							<span style={{ flex: 1 }} />
 							<span ref={button}>
 								<Button variant="secondary" icon="filter" selected={!!box} onClick={() => openFilter()}>
-									Filtrar
+									{t("Filtrar")}
 								</Button>
 							</span>
-							<Button variant="secondary" icon="refresh" label="Ler de novo" onClick={() => cache.invalidateQueries({ queryKey: ["table-lines", name] })} />
+							<Button variant="secondary" icon="refresh" label={t("Ler de novo")} onClick={() => cache.invalidateQueries({ queryKey: ["table-lines", name] })} />
 						</>
 					)}
 				</div>
@@ -105,7 +106,7 @@ function Lines({ table, look, setLook, phone, onFilter, onUsers }: { table: Tabl
 	const key = table.columns.find((column) => column.key && !column.hidden);
 	const clear = filtered && (
 		<Button variant="secondary" icon="x" onClick={() => setLook({ order: look.order })}>
-			Tirar o filtro
+			{t("Tirar o filtro")}
 		</Button>
 	);
 	if (code === "table_too_slow" || code === "table_bad_value") {
@@ -115,12 +116,12 @@ function Lines({ table, look, setLook, phone, onFilter, onUsers }: { table: Tabl
 					shape="bbb"
 					state="fail"
 					at={1}
-					title={code === "table_too_slow" ? "A busca passou de 2 segundos e parou" : "A coluna não guarda esse valor"}
+					title={code === "table_too_slow" ? t("A busca passou de 2 segundos e parou") : t("A coluna não guarda esse valor")}
 					action={
 						<div className="tb-ways">
 							{key && !phone && (
 								<Button variant="secondary" icon="search" onClick={() => onFilter(key.name)}>
-									{`Procurar pelo ${key.name}`}
+									{t("Procurar pelo {name}", { name: key.name })}
 								</Button>
 							)}
 							{clear}
@@ -137,15 +138,15 @@ function Lines({ table, look, setLook, phone, onFilter, onUsers }: { table: Tabl
 		return (
 			<div className="page-mid">
 				{filtered ? (
-					<Empty shape="bbb" title="Nenhuma linha" action={clear} />
+					<Empty shape="bbb" title={t("Nenhuma linha")} action={clear} />
 				) : (
 					<Empty
 						shape="b"
-						title="Nenhuma linha ainda"
+						title={t("Nenhuma linha ainda")}
 						action={
 							table.writes.length > 0 && (
 								<Button variant="secondary" icon="flow" onClick={onUsers}>
-									Ver quem grava
+									{t("Ver quem grava")}
 								</Button>
 							)
 						}
@@ -157,11 +158,11 @@ function Lines({ table, look, setLook, phone, onFilter, onUsers }: { table: Tabl
 	const turn = (to: number) => setLook({ ...look, from: to || undefined });
 	const foot = (
 		<div className="tb-foot">
-			<span className="m">{rows.length ? pageText(lines.data) : "Acabaram as linhas"}</span>
+			<span className="m">{rows.length ? pageText(lines.data) : t("Acabaram as linhas")}</span>
 			{(from > 0 || more) && (
 				<span>
-					<Button icon="left" label="Página anterior" disabled={!from || lines.isFetching} onClick={() => turn(Math.max(0, from - PAGE))} />
-					<Button icon="right" label="Próxima página" disabled={!more || lines.isFetching} onClick={() => turn(from + PAGE)} />
+					<Button icon="left" label={t("Página anterior")} disabled={!from || lines.isFetching} onClick={() => turn(Math.max(0, from - PAGE))} />
+					<Button icon="right" label={t("Próxima página")} disabled={!more || lines.isFetching} onClick={() => turn(from + PAGE)} />
 				</span>
 			)}
 		</div>
@@ -187,12 +188,12 @@ function Closed({ onColumns }: { onColumns: () => void }) {
 				<span style={{ color: "var(--t3)", display: "flex" }}>
 					<Icon name="lock" size={44} />
 				</span>
-				<p>Sua chave não abre as linhas</p>
+				<p>{t("Sua chave não abre as linhas")}</p>
 				<div className="tb-ways">
 					<Button variant="secondary" icon="grid" onClick={onColumns}>
-						Ver as colunas
+						{t("Ver as colunas")}
 					</Button>
-					<Button onClick={out}>Trocar de chave</Button>
+					<Button onClick={out}>{t("Trocar de chave")}</Button>
 				</div>
 			</div>
 		</div>
@@ -202,7 +203,7 @@ function Closed({ onColumns }: { onColumns: () => void }) {
 function Reading() {
 	return (
 		<Panel>
-			<div role="status" aria-label="Lendo">
+			<div role="status" aria-label={t("Lendo")}>
 				{Array.from({ length: 9 }, (_, line) => (
 					<div key={`line ${line}`} className={line ? "tr tb-reading" : "tr th tb-reading"}>
 						{[44, 120, 70, 60, 110].map((width) => (

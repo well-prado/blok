@@ -270,6 +270,31 @@ pub(crate) fn seal_plans(
         .collect()
 }
 
+/// The ids of `workflows` whose every run is journaled, whoever starts it: what they change is
+/// more than one commit on the project database (ADR 0059). `native` are the engine's own nodes.
+#[must_use]
+pub fn journaled(
+    workflows: &[(String, Workflow)],
+    contracts: &BTreeMap<String, NodeContract>,
+    native: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let load = |(id, workflow): &(String, Workflow)| {
+        let loaded = LoadedWorkflow {
+            id: id.clone(),
+            workflow: workflow.clone(),
+            request_shape: None,
+        };
+        (id.clone(), loaded)
+    };
+    let does = |id: &str| {
+        let contract = contracts.get(id)?;
+        Some(Does::of(contract, native.contains(id)))
+    };
+    let plans = seal_plans(&workflows.iter().map(load).collect(), &does);
+    let kept = plans.into_iter().filter(|(_, p)| p.keeps == Keeps::Journal);
+    kept.map(|(id, _)| id).collect()
+}
+
 /// The ids of `workflows` the `roots` reach: themselves and every workflow their steps call,
 /// directly or through others (what their plans hold).
 pub(crate) fn reached(

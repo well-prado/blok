@@ -1,5 +1,6 @@
 import type { EntryView, RunStatus, StepState, WorkflowInfo } from "@/api/types";
 import type { Fill, RunLook, Shape } from "@/ds";
+import { t } from "@/lib/lang";
 import { letterOf, lookOf } from "@/lib/triggers";
 
 export const LOOK: Record<RunStatus, RunLook> = {
@@ -19,11 +20,11 @@ export const LOOK: Record<RunStatus, RunLook> = {
 
 /** The words of a state; the ones the look already says stay out. */
 export const WORD: Partial<Record<RunStatus, string>> = {
-	queued: "Na fila",
-	unwinding: "Desfazendo",
-	cancelled: "Cancelada",
-	abandoned: "Abandonada",
-	stopped: "Parada",
+	queued: t("Na fila"),
+	unwinding: t("Desfazendo"),
+	cancelled: t("Cancelada"),
+	abandoned: t("Abandonada"),
+	stopped: t("Parada"),
 };
 
 const OPEN: RunStatus[] = ["running", "queued", "waiting", "retrying", "unwinding"];

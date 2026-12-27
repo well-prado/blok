@@ -7,6 +7,7 @@ import { LOOK, WORD, drawRun } from "@/canvas/silhouette";
 import { lineOf } from "@/canvas/preview";
 import { Mono, Silhouette, Skeleton, Status, Table } from "@/ds";
 import { duration } from "@/lib/format";
+import { t } from "@/lib/lang";
 import { stepName } from "@/lib/names";
 import { Header, Page, Trouble } from "@/shell/Page";
 import { runName } from "./Actions";
@@ -22,8 +23,8 @@ export function rowsOf(steps: ComparedStep[]) {
 export function ComparePage({ a, b }: { a: string; b: string }) {
 	const compared = useQuery(queries.compare(a, b));
 	return (
-		<Page label="Comparar execuções">
-			<Header path={["Execuções"]} title="comparar" />
+		<Page label={t("Comparar execuções")}>
+			<Header path={[t("Execuções")]} title={t("comparar")} />
 			{compared.isError ? (
 				<Trouble error={compared.error} retry={compared.refetch} />
 			) : (
@@ -39,9 +40,9 @@ export function ComparePage({ a, b }: { a: string; b: string }) {
 }
 
 const COLUMNS = [
-	{ name: "Bloco", width: "minmax(0, 1fr)" },
-	{ name: "Saiu", width: "minmax(0, 1.5fr)" },
-	{ name: "Durou", width: "90px", align: "right" as const },
+	{ name: t("Bloco"), width: "minmax(0, 1fr)" },
+	{ name: t("Saiu"), width: "minmax(0, 1.5fr)" },
+	{ name: t("Durou"), width: "90px", align: "right" as const },
 ];
 
 function Side({ id, run, side, steps }: { id: string; run?: Run; side: "a" | "b"; steps?: ReturnType<typeof rowsOf> }) {
@@ -72,7 +73,7 @@ function Side({ id, run, side, steps }: { id: string; run?: Run; side: "a" | "b"
 				<Silhouette shape={shape} fills={fills} scale={1.2} />
 			</div>
 			<Table
-				label={`Blocos da ${runName(run)}`}
+				label={t("Blocos da {name}", { name: runName(run) })}
 				columns={COLUMNS}
 				rows={steps.map((step) => ({
 					key: step.path,
@@ -93,7 +94,7 @@ function Side({ id, run, side, steps }: { id: string; run?: Run; side: "a" | "b"
 }
 
 function outOf(path: string, side: ComparedStep["a"], detail: RunDetail | undefined): string {
-	if (!side || side.state === "not_run") return "não rodou";
+	if (!side || side.state === "not_run") return t("não rodou");
 	if (side.error) return side.error;
 	const steps = detail?.steps.filter((step) => step.path === path) ?? [];
 	if (steps[0]?.event) return steps[0].event;

@@ -3,6 +3,7 @@
 //! `seeTables`, never carry a secret, and each reading is recorded with what it looked for.
 
 mod hide;
+mod queries;
 mod usage;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -65,6 +66,8 @@ pub(super) fn router() -> Router<StudioState> {
         .route("/__blok/api/v1/tables/:table", get(one))
         .route("/__blok/api/v1/tables/:table/rows", post(rows))
         .route("/__blok/api/v1/tables/:table/row", post(row))
+        .route("/__blok/api/v1/queries", get(queries::list))
+        .route("/__blok/api/v1/queries/check", post(queries::check))
 }
 
 fn failed(err: &BlokError) -> Response {

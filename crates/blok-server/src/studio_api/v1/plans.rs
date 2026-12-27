@@ -2,6 +2,7 @@
 //! written (BLOK-446). `/catalog` is what there is to bring, `/languages` what a node may be
 //! written in here, `/source/<file>` a file as it is.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::extract::{Path, State};
@@ -13,6 +14,7 @@ use serde_json::{Value, json};
 
 use super::files::{Headers, Refused, Reply, may_act};
 use crate::studio_api::StudioState;
+use crate::studio_api::files::QueryText;
 use crate::studio_api::plans::{Ask, ProjectPlans};
 
 pub(super) fn router() -> Router<StudioState> {
@@ -115,7 +117,31 @@ async fn discard(
     sent(plans(&state)?.discard(id).await)
 }
 
+/// The queries where a save goes, when that is not the folder the app runs from.
+pub(super) async fn saved_queries(
+    state: &StudioState,
+) -> Result<Option<BTreeMap<String, QueryText>>, BlokError> {
+    let Some(files) = state.files.clone() else {
+        return Ok(None);
+    };
+    let read = tokio::task::spawn_blocking(move || files.queries()).await;
+    read.map_err(|e| BlokError::unexpected(e.to_string(), "studio.plans"))?
+}
+
 async fn source(State(state): State<StudioState>, Path(file): Path<String>) -> Reply {
+    if let Some(name) = file
+        .strip_prefix("queries/")
+        .and_then(|f| f.strip_suffix(".sql"))
+        && let Some(mut saved) = saved_queries(&state).await?
+    {
+        let one = saved.remove(name).ok_or_else(|| {
+            let why = format!("The project has no {file}.");
+            BlokError::new("not_found", why, "studio.plans", ErrorCategory::NotFound)
+        })?;
+        return Ok(Json(
+            json!({ "file": file, "hash": one.base, "text": one.text }),
+        ));
+    }
     sent(plans(&state)?.source(file).await)
 }
 

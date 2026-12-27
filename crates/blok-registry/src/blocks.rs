@@ -24,11 +24,11 @@ pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
     vec![
         auth_block_template("3.5.0"),
         billing_block_template("3.0.1"),
-        notifications_block_template("4.0.1"),
+        notifications_block_template("4.0.2"),
         storage_block_template("1.2.1"),
         queue_block_template("2.2.1"),
         mail_block_template("1.5.0"),
-        webhooks_block_template("3.1.1"),
+        webhooks_block_template("3.1.2"),
         teams_block_template("3.0.1"),
         ledger_block_template("1.1.1"),
         audit_block_template("1.1.1"),
@@ -1932,7 +1932,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("migrations")).unwrap();
         std::fs::write(dir.join("migrations/0001_app.sql"), "SELECT 1;\n").unwrap();
         let current = find_builtin_block("@blok/notifications").unwrap();
-        assert_eq!(current.version, "4.0.1");
+        assert_eq!(current.version, "4.0.2");
         let mut v3 = current.clone();
         v3.version = "3.0.0".to_owned();
         v3.files.retain(|f| V3.contains(&f.relative_path.as_str()));

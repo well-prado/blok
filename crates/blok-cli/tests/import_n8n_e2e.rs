@@ -240,7 +240,9 @@ impl Dev {
             .post(format!("{}{path}", self.base))
             .header("x-hub-signature-256", signature)
             .header("x-slack-signature", signature)
-            .header("x-slack-request-timestamp", "1");
+            .header("x-slack-request-timestamp", "1")
+            .header("typeform-signature", signature)
+            .header("stripe-signature", signature);
         let answer = call.json(body).send().await.unwrap();
         (answer.status().as_u16(), answer.json().await.unwrap())
     }
@@ -259,7 +261,7 @@ fn workflows(into: &Path, base: &str, all: bool) -> Vec<String> {
             continue;
         };
         // Each of these has a test of its own.
-        let apart = ["18-", "19-", "20-", "21-", "24-"];
+        let apart = ["18-", "19-", "20-", "21-", "24-", "27-", "28-"];
         let apart = apart.iter().any(|own| name.starts_with(own));
         if !apart && (all || !OUTSIDE.contains(&name)) {
             let text = std::fs::read_to_string(file.path()).unwrap();
@@ -879,7 +881,7 @@ async fn a_model_sorts_the_items_by_branch() {
     assert_eq!((status, &body), (200, &want), "{}", dev.said());
 }
 
-/// The three Nodes that check who called, in place of the catalog's: here `yes` is a signature.
+/// The Nodes that check who called, in place of the catalog's: here `yes` is a signature.
 fn own_guards(app: &Path) {
     let any = |names: &[&str]| -> Value {
         let fields = names.iter().map(|n| ((*n).to_owned(), json!({})));
@@ -905,7 +907,11 @@ fn own_guards(app: &Path) {
     };
     let status = "status: i.signature === 'yes' ? 'valid' : no()";
     let meta = ["signature", "body"];
-    node("whatsapp-cloud/verify-webhook", &meta, &["status"], status);
+    for id in ["whatsapp-cloud/verify-webhook", "typeform/verify-webhook"] {
+        node(id, &meta, &["status"], status);
+    }
+    let stripe = ["signature", "payload"];
+    node("stripe/verify-webhook", &stripe, &["status"], status);
     let answer = "$http: { status: 200, rawText: i.query['hub.challenge'] }";
     node(
         "whatsapp-cloud/confirm-webhook",
@@ -1001,6 +1007,68 @@ async fn a_message_starts_the_workflow_and_the_app_is_answered_at_once() {
     let to = |from: &str, text: &str| json!({ "from": from, "text": text });
     let want = [to("55", "Oi"), to("55", "Tudo bem?"), to("U1", "Any news?")];
     assert_eq!(told(&calls, 3).await, want, "{}", dev.said());
+}
+
+/// An answered form and a payment start the workflow by a signed call, with the item n8n made of
+/// each (BLOK-609).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_form_and_a_payment_start_the_workflow_by_a_signed_call() {
+    let (base, calls) = fake().await;
+    let app = alone("27-paid-or-asked", &base);
+    own_guards(&app);
+    connect(&app, "typeform", &["webhookSecret=x"]);
+    connect(&app, "stripe", &["webhookSecret=x"]);
+    ok(&app, &["check"]);
+    let dev = Dev::start(&app, &["--workers"]).await;
+    let send =
+        async |path: &str, signature: &str, body: Value| dev.signed(path, signature, &body).await;
+    let (typeform, stripe) = ("/typeform/paid-or-asked", "/stripe/paid-or-asked");
+    let field = |id: &str, title: &str| json!({ "id": id, "title": title, "type": "short_text" });
+    let said = |id: &str, text: &str| json!({ "type": "text", "text": text, "field": { "id": id, "type": "short_text" } });
+    let answered = json!({ "event_type": "form_response", "form_response": { "form_id": "F1",
+        "definition": { "fields": [field("a", "Your name?"), field("b", "What would you change?")] },
+        "answers": [said("a", "Ana"), said("b", "The colours")] } });
+    let paid = |kind: &str| json!({ "type": kind, "data": { "object": { "amount": 1250 } } });
+    let received = (200, json!({ "received": true }));
+    assert_eq!(send(typeform, "yes", answered.clone()).await, received);
+    assert_eq!(send(typeform, "no", answered).await.0, 401);
+    assert_eq!(
+        send(stripe, "yes", paid("charge.succeeded")).await,
+        received
+    );
+    // Taken, and nothing starts: the workflow did not ask for it.
+    assert_eq!(send(stripe, "yes", paid("charge.failed")).await, received);
+    let want = [
+        json!({ "from": "Ana", "text": "The colours" }),
+        json!({ "from": "Stripe", "text": 1250 }),
+    ];
+    assert_eq!(told(&calls, 2).await, want, "{}", dev.said());
+}
+
+/// A model that says what is on the photo it got, a line for each thing.
+const LOOKER: &str = r#"export default async ({ system, messages }) => {
+  const said = JSON.stringify(messages);
+  const all = ["data:image/png;base64,iVBORw0KGgo=", "What is on the shelf of Ana's?", "a list of 3 items"];
+  const lost = all.filter((part) => !said.includes(part));
+  if (system !== "Name only products" || lost.length) throw new Error(`Not there: ${lost} in ${system} ${said}`);
+  return { text: "Mugs\nTea towels\nHoney" };
+};
+"#;
+
+/// A photo goes to the model with the question, and its answer is an item for each line, as in n8n
+/// (BLOK-606).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_sees_a_photo_and_answers_with_a_list() {
+    let app = alone("28-shelf-photo", FAKE);
+    own_models(&app);
+    std::fs::write(app.join("nodes/v1/openai/chat/chat.mjs"), LOOKER).unwrap();
+    connect(&app, "openai", &["apiKey=fake"]);
+    ok(&app, &["check"]);
+    let dev = Dev::start(&app, &[]).await;
+    let given = json!({ "shop": "Ana's", "photo": "iVBORw0KGgo=" });
+    let (status, body) = dev.post("shelf-photo", &given).await;
+    let want = json!([{ "text": "Mugs" }, { "text": "Tea towels" }, { "text": "Honey" }]);
+    assert_eq!((status, &body), (200, &want), "{}", dev.said());
 }
 
 /// What has no translation stays in the app as a step that stops the run, named in the report.

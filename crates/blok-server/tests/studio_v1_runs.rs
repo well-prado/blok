@@ -95,7 +95,10 @@ fn bench() -> Bench {
     let workflows = workflows.into_iter().chain([("workflows/starts@1", start)]);
     let parsed: Vec<(String, Workflow)> = workflows
         .map(|(id, steps)| {
-            let wf = json!({ "name": id, "tags": tags, "steps": steps });
+            let mut wf = json!({ "name": id, "tags": tags, "steps": steps });
+            if id == "workflows/read@1" {
+                wf["trigger"] = json!({ "cron": { "schedule": "* * * * *" } });
+            }
             (id.to_owned(), serde_json::from_value(wf).unwrap())
         })
         .collect();
@@ -129,9 +132,13 @@ fn bench() -> Bench {
 
 impl Bench {
     async fn run(&self, id: &str, workflow: &str, body: Value) {
+        self.start("http", id, workflow, body).await;
+    }
+
+    async fn start(&self, by: &'static str, id: &str, workflow: &str, body: Value) {
         let options = CallOptions {
             run_id: Some(id.to_owned()),
-            started_by: Some("http"),
+            started_by: Some(by),
             ..CallOptions::default()
         };
         let request = json!({ "body": body });
@@ -236,6 +243,34 @@ async fn a_waiting_run_is_no_failure_anywhere() {
     assert_eq!(counts, json!({ "total": 4, "byStatus": by }));
     let (_, spans) = bench.get("/api/v1/runs/w1").await;
     assert_eq!(spans["run"]["status"], "waiting");
+}
+
+#[tokio::test]
+async fn the_runs_of_a_schedule_are_joined() {
+    let bench = filled().await;
+    let (_, none) = bench.get("/api/v1/runs/schedules").await;
+    assert_eq!(none, json!({ "schedules": [] }));
+    let read = "workflows/read@1";
+    bench.start("cron", "c1", read, json!({ "v": 1 })).await;
+    let (_, one) = bench.get("/api/v1/runs/schedules").await;
+    let said = |of: &Value| {
+        let of = &of["schedules"][0];
+        json!([of["run"]["id"], of["window"], of["times"], of["failed"]])
+    };
+    assert_eq!(said(&one), json!(["c1", "day", 1, 0]));
+    assert_eq!(one["schedules"][0]["run"]["path"][0]["path"], "say");
+    bench.start("cron", "c2", read, json!({ "v": "bad" })).await;
+    bench.start("cron", "c3", read, json!({ "v": 1 })).await;
+    let (_, more) = bench.get("/api/v1/runs/schedules?dayMs=0").await;
+    assert_eq!(said(&more), json!(["c3", "hour", 3, 1]));
+    assert_eq!(bench.get("/api/v1/runs/schedules?day=0").await.0, 400);
+
+    // The list beside it leaves them out, and nothing else.
+    let others = ["w1", "r1", "p2", "p1"];
+    assert_eq!(bench.ids("?startedBy=!cron").await, others);
+    assert_eq!(bench.ids("?startedBy=cron").await, ["c3", "c2", "c1"]);
+    let (status, _) = bench.get("/api/v1/runs?startedBy=!clock").await;
+    assert_eq!(status, 400);
 }
 
 #[tokio::test]

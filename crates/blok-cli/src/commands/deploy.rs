@@ -144,6 +144,10 @@ pub fn cmd_deploy_init(
         write_managed(project_dir, &rel, &content)?;
         written.push(rel);
     }
+    if matches!(target, DeployTarget::Compose) {
+        // compose.yaml says that Git never gets the file its passwords are in.
+        super::client::keep_from_git(project_dir, &[".env"])?;
+    }
     let json = serde_json::to_string_pretty(&settings)
         .map_err(|e| BlokError::unexpected(e.to_string(), "cli.deploy"))?;
     write_project_file(

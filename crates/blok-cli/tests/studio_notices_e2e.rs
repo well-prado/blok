@@ -177,4 +177,18 @@ async fn studio_tells_what_needs_a_look_until_it_is_dealt_with() {
     app.ask(Method::PUT, "/connections/bank", value).await;
     let left = app.notices(1).await;
     assert_eq!(left[0]["kind"], "blok");
+
+    // A file saved with an error says so here, not only in the terminal (BLOK-588).
+    let right = std::fs::read_to_string(app.root.join(FILE)).unwrap();
+    write(
+        &app.root,
+        FILE,
+        "{\n  \"name\": \"orders/tell\",\n  oops\n}",
+    );
+    let broken = app.notices(2).await;
+    assert_eq!(broken[0]["kind"], "not_reloaded", "{broken:#?}");
+    assert_eq!(broken[0]["to"]["file"], FILE, "{broken:#?}");
+    assert_eq!(broken[0]["to"]["line"], 3, "{broken:#?}");
+    write(&app.root, FILE, &right);
+    assert_eq!(app.notices(1).await[0]["kind"], "blok");
 }

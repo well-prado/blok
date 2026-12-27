@@ -1,44 +1,45 @@
 import type { NodeRow, Schema } from "@/api/types";
 import { title } from "@/lib/format";
+import { t } from "@/lib/lang";
 import { nodeName } from "./names";
 
 const TYPES: Record<string, string> = {
-	string: "texto",
-	integer: "número",
-	number: "número",
-	boolean: "sim ou não",
-	object: "objeto",
-	null: "vazio",
+	string: t("texto"),
+	integer: t("número"),
+	number: t("número"),
+	boolean: t("sim ou não"),
+	object: t("objeto"),
+	null: t("vazio"),
 };
 
-const PLURAL: Record<string, string> = { texto: "textos", número: "números", objeto: "objetos", data: "datas", endereço: "endereços", "e-mail": "e-mails", id: "ids" };
+const PLURAL: Record<string, string> = { [t("texto")]: t("textos"), [t("número")]: t("números"), [t("objeto")]: t("objetos"), [t("data|day")]: t("datas"), [t("endereço")]: t("endereços"), [t("e-mail")]: t("e-mails"), id: "ids" };
 
 const FORMATS: Record<string, string> = {
-	date: "data",
-	"date-time": "data e hora",
-	time: "hora",
-	email: "e-mail",
-	uri: "endereço",
-	url: "endereço",
+	date: t("data|day"),
+	"date-time": t("data e hora"),
+	time: t("hora"),
+	email: t("e-mail"),
+	uri: t("endereço"),
+	url: t("endereço"),
 	uuid: "id",
 };
 
 /** A field's type in a word or two. */
 export function typeWord(schema: Schema | undefined): string {
-	if (!schema) return "qualquer valor";
-	if (schema.enum) return schema.enum.length === 1 ? String(schema.enum[0]) : `${schema.enum.length} opções`;
+	if (!schema) return t("qualquer valor");
+	if (schema.enum) return schema.enum.length === 1 ? String(schema.enum[0]) : t("{count} opções", { count: schema.enum.length });
 	if (schema.const !== undefined) return String(schema.const);
 	const some = (schema.anyOf ?? schema.oneOf)?.filter((one) => one.type !== "null");
 	if (some?.length === 1) return typeWord(some[0]);
-	if (some?.length) return [...new Set(some.map(typeWord))].slice(0, 2).join(" ou ");
+	if (some?.length) return [...new Set(some.map(typeWord))].slice(0, 2).join(t(" ou "));
 	if (schema.format && FORMATS[schema.format]) return FORMATS[schema.format] ?? "";
 	const types = (Array.isArray(schema.type) ? schema.type : [schema.type ?? (schema.properties || schema.$ref ? "object" : "")]).filter((one) => one !== "null");
 	if (types.length === 1 && types[0] === "array") {
 		const inside = schema.items && typeWord(schema.items);
-		return inside && PLURAL[inside] ? `lista de ${PLURAL[inside]}` : "lista";
+		return inside && PLURAL[inside] ? t("lista de {value}", { value: PLURAL[inside] }) : t("lista");
 	}
-	const words = types.map((one) => TYPES[one] ?? (one === "array" ? "lista" : "")).filter(Boolean);
-	return [...new Set(words)].slice(0, 2).join(" ou ") || "qualquer valor";
+	const words = types.map((one) => TYPES[one] ?? (one === "array" ? t("lista") : "")).filter(Boolean);
+	return [...new Set(words)].slice(0, 2).join(t(" ou ")) || t("qualquer valor");
 }
 
 export interface Port {
@@ -56,26 +57,26 @@ export function ports(schema: Schema | undefined): Port[] {
 }
 
 const EFFECTS: Record<string, string> = {
-	db: "grava no banco",
-	"db.read": "lê o banco",
-	"db.touch": "marca no banco",
-	kv: "guarda um valor",
-	"kv.read": "lê um valor",
-	email: "manda e-mail",
-	sms: "manda SMS",
-	payment: "mexe com dinheiro",
-	money: "mexe com dinheiro",
-	network: "chama a internet",
-	"network.read": "lê da internet",
-	"http.read": "lê da internet",
-	http: "chama a internet",
-	queue: "põe na fila",
-	files: "grava arquivos",
+	db: t("grava no banco"),
+	"db.read": t("lê o banco"),
+	"db.touch": t("marca no banco"),
+	kv: t("guarda um valor"),
+	"kv.read": t("lê um valor"),
+	email: t("manda e-mail"),
+	sms: t("manda SMS"),
+	payment: t("mexe com dinheiro"),
+	money: t("mexe com dinheiro"),
+	network: t("chama a internet"),
+	"network.read": t("lê da internet"),
+	"http.read": t("lê da internet"),
+	http: t("chama a internet"),
+	queue: t("põe na fila"),
+	files: t("grava arquivos"),
 };
 
 export const effectWord = (effect: string) => EFFECTS[effect] ?? effect;
 
-const CONNECTOR: Record<string, string> = { ai: "IA", api: "API", apns: "APNs", aws: "AWS", iam: "IAM", kms: "KMS", imap: "IMAP", mysql: "MySQL", sftp: "SFTP", smtp: "SMTP", mongodb: "MongoDB", github: "GitHub", gitlab: "GitLab", openai: "OpenAI", hubspot: "HubSpot", whatsapp: "WhatsApp", mqtt: "MQTT", sql: "SQL", rss: "RSS", ssh: "SSH", pdf: "PDF", crm: "CRM", clickhouse: "ClickHouse", postgresql: "PostgreSQL", linkedin: "LinkedIn", youtube: "YouTube", paypal: "PayPal", sendgrid: "SendGrid", clickup: "ClickUp" };
+const CONNECTOR: Record<string, string> = { ai: t("IA"), api: "API", apns: "APNs", aws: "AWS", iam: "IAM", kms: "KMS", imap: "IMAP", mysql: "MySQL", sftp: "SFTP", smtp: "SMTP", mongodb: "MongoDB", github: "GitHub", gitlab: "GitLab", openai: "OpenAI", hubspot: "HubSpot", whatsapp: "WhatsApp", mqtt: "MQTT", sql: "SQL", rss: "RSS", ssh: "SSH", pdf: "PDF", crm: "CRM", clickhouse: "ClickHouse", postgresql: "PostgreSQL", linkedin: "LinkedIn", youtube: "YouTube", paypal: "PayPal", sendgrid: "SendGrid", clickup: "ClickUp" };
 
 /** `google-sheets` as `Google Sheets`, `@blok/auth` as `Auth`. */
 export const connectorName = (name: string) =>

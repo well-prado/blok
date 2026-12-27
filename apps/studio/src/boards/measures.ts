@@ -1,4 +1,5 @@
 import type { PanelQuery, PanelType } from "@/lib/dashboard/types";
+import { t } from "@/lib/lang";
 
 /** What a tile may show, or an alert may watch, without anybody writing a query. */
 export type Measure = "runs" | "failed" | "good" | "half" | "p95" | "retries";
@@ -19,15 +20,15 @@ interface About {
 }
 
 export const MEASURES: Record<Measure, About> = {
-	runs: { text: "Execuções", unit: "short", decimals: 0, by: ["", "workflow", "status"] },
-	failed: { text: "Falhas", unit: "short", decimals: 0, by: ["", "workflow"] },
-	good: { text: "Deram certo", unit: "percentunit", decimals: 1, by: ["", "workflow"] },
-	half: { text: "Metade em até", unit: "ms", by: ["", "workflow", "step"] },
-	p95: { text: "95% em até", unit: "ms", by: ["", "workflow", "step"] },
-	retries: { text: "Tentativas de novo", unit: "short", decimals: 0, by: ["", "workflow", "step"] },
+	runs: { text: t("Execuções"), unit: "short", decimals: 0, by: ["", "workflow", "status"] },
+	failed: { text: t("Falhas"), unit: "short", decimals: 0, by: ["", "workflow"] },
+	good: { text: t("Deram certo"), unit: "percentunit", decimals: 1, by: ["", "workflow"] },
+	half: { text: t("Metade em até"), unit: "ms", by: ["", "workflow", "step"] },
+	p95: { text: t("95% em até"), unit: "ms", by: ["", "workflow", "step"] },
+	retries: { text: t("Tentativas de novo"), unit: "short", decimals: 0, by: ["", "workflow", "step"] },
 };
 
-export const BY: Record<By, string> = { "": "nada", workflow: "workflow", status: "resultado", step: "bloco" };
+export const BY: Record<By, string> = { "": t("nada"), workflow: "workflow", status: t("resultado"), step: t("bloco") };
 
 /** A run that waits or tries again is counted once it ends. */
 export const ENDED = 'code!~"workflow_suspended|run_retrying"';

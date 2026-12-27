@@ -2,6 +2,8 @@
   "requests": [
     { "method": "GET", "path": "/", "status": 200, "contains": "BLOK documentation" },
     { "method": "GET", "path": "/docs/guides-auth", "status": 200, "contains": "auth" },
+    { "method": "GET", "path": "/docs/guides-connections", "status": 200, "contains": "Your code and your" },
+    { "method": "GET", "path": "/docs/guides-blok-cloud", "status": 200, "contains": "blokctl cloud deploy" },
     { "method": "GET", "path": "/docs/reference-cli", "status": 200, "contains": "blokctl check" },
     { "method": "GET", "path": "/docs/no-such-page", "status": 404 },
     { "method": "GET", "path": "/schemas/v1/workflow.schema.json", "status": 200, "json": { "$id": "https://raw.githubusercontent.com/well-prado/blok/main/schemas/v1/workflow.schema.json" } },

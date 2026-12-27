@@ -1,6 +1,7 @@
 import { type CSSProperties, type ReactNode, memo } from "react";
 import { Button, Code, Field, Icon, Mark, Tile, cx } from "@/ds";
 import { left } from "@/lib/format";
+import { t } from "@/lib/lang";
 import { type Block, refOf } from "./graph";
 import type { Look } from "./play";
 import { MOST_CELLS, type Preview } from "./preview";
@@ -123,7 +124,7 @@ export function PreviewView({ preview, look, part, wait }: { preview: Preview; l
 						})}
 					</div>
 					<div className="m" style={{ marginTop: 7, fontSize: 13, lineHeight: "18px", color: "var(--t2)" }}>
-						{Math.round(preview.done * (seen ? part : 0))} de {preview.total}
+						{Math.round(preview.done * (seen ? part : 0))} {t("de")} {preview.total}
 					</div>
 				</div>
 			);
@@ -140,8 +141,8 @@ export function PreviewView({ preview, look, part, wait }: { preview: Preview; l
 			);
 		}
 		case "wait": {
-			if (look === "done") return <Ring part={1} color="var(--green)">chegou</Ring>;
-			if (look === "fail") return <Ring part={1} color="var(--red)">venceu</Ring>;
+			if (look === "done") return <Ring part={1} color="var(--green)">{t("chegou")}</Ring>;
+			if (look === "fail") return <Ring part={1} color="var(--red)">{t("venceu")}</Ring>;
 			if (look === "run") return <Ring part={wait?.text ? wait.left : 1} color="var(--green)">{wait?.text}</Ring>;
 			return <Ring part={look === "idle" ? 0.82 : 0} color="var(--t3)" />;
 		}
@@ -256,6 +257,19 @@ function Head({ block, note, look, open }: { block: Block; note?: string; look: 
 function OpenView(p: BlockProps & { opened: Opened }) {
 	const { opened } = p;
 	const whole = opened.facts[opened.shown ?? -1];
+	if (opened.form?.whole) {
+		return (
+			<div className="bk open-block open-whole">
+				<div style={{ display: "flex", gap: 10 }}>
+					<div style={{ flex: 1, minWidth: 0 }}>
+						<Head {...p} open />
+					</div>
+					<Button compact icon="x" label={t("Fechar")} onClick={() => p.onToggle(null)} />
+				</div>
+				{opened.form.body}
+			</div>
+		);
+	}
 	return (
 		<div className="bk open-block">
 			<div style={{ flex: 1, minWidth: 0 }}>
@@ -282,14 +296,14 @@ function OpenView(p: BlockProps & { opened: Opened }) {
 			{opened.form ? (
 				<div className="facts" style={{ width: opened.form.w }}>
 					<div style={{ display: "flex", justifyContent: "flex-end", height: 32 }}>
-						<Button compact icon="x" label="Fechar" onClick={() => p.onToggle(null)} />
+						<Button compact icon="x" label={t("Fechar")} onClick={() => p.onToggle(null)} />
 					</div>
 					{opened.form.body}
 				</div>
 			) : (
 			<div className="facts" style={{ width: whole?.whole === undefined ? FACTS_WIDTH : FACTS_WIDTH + 84 }}>
 				<div style={{ display: "flex", justifyContent: "flex-end", height: 32 }}>
-					<Button compact icon="x" label="Fechar" onClick={() => p.onToggle(null)} />
+					<Button compact icon="x" label={t("Fechar")} onClick={() => p.onToggle(null)} />
 				</div>
 				<div className="facts-list scr" data-scroll style={{ maxHeight: factsHeight(opened.facts.length) }}>
 					{opened.facts.map((fact, index) => (
@@ -335,7 +349,7 @@ function TransactionView(p: BlockProps) {
 	return (
 		<>
 			<div className="cap" style={{ left: 0, maxWidth: 212 }}>
-				<div className="cut">{block.name === "transação" ? block.name : `transação ${block.name}`}</div>
+				<div className="cut">{block.name === t("transação") ? block.name : t("transação {name}", { name: block.name })}</div>
 			</div>
 			<div className="tray">
 				{inner && opened && <OpenView {...p} {...inner} opened={opened} />}
@@ -344,7 +358,7 @@ function TransactionView(p: BlockProps) {
 						key={line.block.id}
 						data-block={p.editing ? line.block.id : undefined}
 						type="button"
-						aria-label={`Abrir ${line.block.name}`}
+						aria-label={t("Abrir {name}", { name: line.block.name })}
 						className={cx("bk kd", LINE_CLASS[line.look])}
 						onClick={() => p.onToggle(line.block.id)}
 						onPointerEnter={() => p.onHover(line.block.id)}
@@ -358,7 +372,7 @@ function TransactionView(p: BlockProps) {
 							<div className="m node-ref cut">{line.block.ref}</div>
 							{line.text && (
 								<div className="m cut" style={{ marginTop: 4, fontSize: 14, lineHeight: "18px", opacity: line.look === "pend" || line.look === "skip" ? 0 : 1 }}>
-									{line.look === "undone" ? "desfeito" : line.text}
+									{line.look === "undone" ? t("desfeito") : line.text}
 								</div>
 							)}
 						</div>
@@ -398,11 +412,11 @@ export const BlockView = memo(function BlockView(p: BlockProps) {
 			<>
 				{block.when && (
 					<div className="m cap" style={{ left: 0, maxWidth: 220 }}>
-						<div className="cut">se {block.when}</div>
+						<div className="cut">{t("se")} {block.when}</div>
 					</div>
 				)}
 				<div className="bk" style={{ padding: 14 }}>
-					<Head block={block} look={look} note={block.off ? "desligado" : p.note} />
+					<Head block={block} look={look} note={block.off ? t("desligado") : p.note} />
 					{p.preview && (
 						<div style={{ marginTop: 14 }}>
 							<PreviewView preview={p.preview} look={look} part={p.part} wait={p.wait} />
@@ -425,7 +439,7 @@ export const BlockView = memo(function BlockView(p: BlockProps) {
 			className={cx(names, "n")}
 			role="button"
 			tabIndex={0}
-			aria-label={`Abrir ${block.name}`}
+			aria-label={t("Abrir {name}", { name: block.name })}
 			onPointerEnter={() => p.onHover(block.id)}
 			onPointerLeave={() => p.onHover(null)}
 			onClick={() => p.onToggle(block.id)}

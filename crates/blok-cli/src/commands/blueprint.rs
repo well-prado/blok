@@ -19,7 +19,7 @@ use serde_json::Value;
 use crate::commands::blueprint_pages::write_pages;
 use crate::commands::blueprint_resources::{Resource, validate_resources, write_resources};
 use crate::commands::catalog::{
-    catalog_blueprint, catalog_blueprints, cmd_add_connector, cmd_add_recipe,
+    Cloned, catalog_blueprint, catalog_blueprints, cmd_add_connector, cmd_add_recipe,
 };
 use crate::commands::client::cmd_add_spa;
 use crate::commands::deploy::cmd_deploy_init;
@@ -130,6 +130,8 @@ struct Resolved {
     text: String,
     files: Option<PathBuf>,
     source: String,
+    /// The clone `files` is in, which lives as long as this.
+    _cloned: Option<Cloned>,
 }
 
 /// A built-in blueprint by name, else the catalog's (`--from`, `BLOK_CATALOG`, the official one).
@@ -142,6 +144,7 @@ fn resolve(spec: &str, from: Option<&str>) -> Result<Resolved, BlokError> {
             text: (*text).to_owned(),
             files: None,
             source,
+            _cloned: None,
         });
     }
     let found = catalog_blueprint(from, spec)?;
@@ -150,6 +153,7 @@ fn resolve(spec: &str, from: Option<&str>) -> Result<Resolved, BlokError> {
         text: found.text,
         files: found.files,
         source: found.source,
+        _cloned: found.cloned,
     })
 }
 

@@ -105,7 +105,7 @@ measure() { # target
     sleep 0.2
   done
   curl -fsS --cacert "$WORK/ca.pem" --resolve "$HOST_APP:$HTTPS_PORT:127.0.0.1" "https://$HOST_APP:$HTTPS_PORT/hello" \
-    | grep -q 'Hello, edge' || { echo "$target did not come up (log below)" >&2; tail -n 30 "$WORK/target.log" >&2; exit 1; }
+    | grep 'Hello, edge' >/dev/null || { echo "$target did not come up (log below)" >&2; tail -n 30 "$WORK/target.log" >&2; exit 1; }
   printf 'case\trps\tp50_ms\tp99_ms\tsuccess\n' >"$tsv"
   for c in "${CASES[@]}"; do
     IFS='|' read -r name host path flags <<<"$c"

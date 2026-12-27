@@ -1,10 +1,11 @@
 //! The project's workflow files as Studio edits them (BLOK-442). `blokctl dev` has them; an app
 //! that runs what was deployed does not, since an edit gets there through Git.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use blok_domain::BlokError;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// A workflow file somebody writes, or its draft.
@@ -22,6 +23,19 @@ pub struct Written {
     /// Keep `text` to the byte. Otherwise only what it says differently is changed in the file.
     #[serde(default)]
     pub exact: bool,
+    /// The queries written with it, by name: `orders/one` for `queries/orders/one.sql`.
+    #[serde(default)]
+    pub queries: BTreeMap<String, QueryText>,
+}
+
+/// What the file of a query becomes.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueryText {
+    pub text: String,
+    /// The `hash` of the file this was made from; `null`: the query is new.
+    #[serde(default)]
+    pub base: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -50,7 +64,17 @@ pub struct Change {
     pub force: bool,
 }
 
-/// Every answer is what the route sends.
+/// An edit `blokctl dev` could not take: what was served before it still is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotReloaded {
+    /// The file at fault, from the project's folder, when the error tells which.
+    pub file: Option<String>,
+    pub line: Option<u32>,
+    pub message: String,
+    pub at_ms: u64,
+}
+
+/// Every answer is what the route sends, except where it says otherwise.
 pub trait ProjectFiles: Send + Sync {
     /// The same files, changed in the name of `who`. `None` where nobody is told apart.
     fn acting(&self, who: &str) -> Option<Arc<dyn ProjectFiles>> {
@@ -62,6 +86,11 @@ pub trait ProjectFiles: Send + Sync {
     fn stays_here(&self) -> bool {
         true
     }
+    /// The queries as they are where a save goes, each with the `base` to save it over, when that
+    /// is not the folder the app runs from. Not what a route sends.
+    fn queries(&self) -> Result<Option<BTreeMap<String, QueryText>>, BlokError> {
+        Ok(None)
+    }
     /// Whether `key` is the one made when this process started.
     fn allows(&self, key: &str) -> bool;
     /// Names this process to who knows its key, without telling the key.
@@ -71,6 +100,15 @@ pub trait ProjectFiles: Send + Sync {
     fn ticket(&self) -> Result<String, BlokError>;
     /// The key, for a ticket nobody used yet.
     fn redeem(&self, ticket: &str) -> Option<String>;
+    /// The edits that did not reload, until they do. Not what a route sends.
+    fn not_reloaded(&self) -> Vec<NotReloaded> {
+        Vec::new()
+    }
+    /// Why the pages' own dev server does not run, when the project has pages. Not what a route
+    /// sends.
+    fn client_off(&self) -> Option<String> {
+        None
+    }
     /// The file's text and hash, and its draft.
     fn open(&self, file: &str) -> Result<Value, BlokError>;
     fn save(&self, file: &str, written: &Written) -> Result<Value, BlokError>;

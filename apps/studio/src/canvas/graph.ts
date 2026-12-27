@@ -2,6 +2,7 @@ import type { EntryView, WorkflowDetail } from "@/api/types";
 import type { IconName } from "@/ds";
 import { ICONS as ICON_PATHS } from "@/ds/icons";
 import { duration } from "@/lib/format";
+import { t } from "@/lib/lang";
 import { family, stepName } from "@/lib/names";
 import { type StartLook, lookOf } from "@/lib/triggers";
 
@@ -148,7 +149,7 @@ export function buildGraph(detail: Pick<WorkflowDetail, "definition" | "entries"
 			when: typeof written.if === "string" ? plain(written.if) : undefined,
 			off: entry.off,
 			lines: entry.lines,
-			fields: [...(written.each == null ? [] : [["para cada", plain(written.each)] as [string, string]]), ...fieldsOf(written.inputs)],
+			fields: [...(written.each == null ? [] : [[t("para cada"), plain(written.each)] as [string, string]]), ...fieldsOf(written.inputs)],
 			undo,
 			reads: reads([written.inputs, written.if, written.each]),
 		});
@@ -160,13 +161,13 @@ export function buildGraph(detail: Pick<WorkflowDetail, "definition" | "entries"
 		const event = typeof how === "object" ? how?.event : undefined;
 		const time = typeof how === "object" ? (how?.timeout ?? how?.for ?? how?.until) : how;
 		const fields: [string, string][] = [];
-		if (event != null) fields.push(["evento", plain(event)]);
-		if (time != null) fields.push(["prazo", span(time)]);
+		if (event != null) fields.push([t("evento"), plain(event)]);
+		if (time != null) fields.push([t("prazo"), span(time)]);
 		return keep({
 			id: entry.at,
 			kind: "wait",
-			name: typeof written.name === "string" ? written.name : "espera",
-			ref: time == null ? "sem prazo" : span(time),
+			name: typeof written.name === "string" ? written.name : t("espera"),
+			ref: time == null ? t("sem prazo") : span(time),
 			icon: "clock",
 			path: entry.path,
 			lines: entry.lines,
@@ -176,7 +177,7 @@ export function buildGraph(detail: Pick<WorkflowDetail, "definition" | "entries"
 	};
 
 	const decision = (entry: EntryView, id: string, rule: unknown): Block =>
-		keep({ id, kind: "decision", name: plain(rule), ref: "", icon: "branch", lines: entry.lines, fields: [["regra", plain(rule)]], reads: reads(rule) });
+		keep({ id, kind: "decision", name: plain(rule), ref: "", icon: "branch", lines: entry.lines, fields: [[t("regra"), plain(rule)]], reads: reads(rule) });
 
 	const item = (entry: EntryView): Item => {
 		switch (entry.kind) {
@@ -186,7 +187,7 @@ export function buildGraph(detail: Pick<WorkflowDetail, "definition" | "entries"
 				const written = at(definition, entry.at);
 				const id = entry.at;
 				const steps = flatten(entry.entries ?? []).map((one) => (one.kind === "wait" ? wait(one) : step(one)));
-				const name = typeof written.transaction === "string" ? written.transaction : "transação";
+				const name = typeof written.transaction === "string" ? written.transaction : t("transação");
 				return { type: "block", block: keep({ id, kind: "transaction", name, ref: "", icon: "db", steps, fields: [], reads: [], lines: entry.lines }) };
 			}
 			case "conditions": {
@@ -194,12 +195,12 @@ export function buildGraph(detail: Pick<WorkflowDetail, "definition" | "entries"
 				const block = decision(entry, entry.at, branches[0]?.if ?? "");
 				const lanes: Lane[] = branches.map((branch, index) => ({
 					list: `${branch.at}/${branch.if ? "steps" : "else"}`,
-					label: index === 0 ? undefined : branch.if ? plain(branch.if) : "senão",
+					label: index === 0 ? undefined : branch.if ? plain(branch.if) : t("senão"),
 					items: (branch.entries ?? []).map(item),
 				}));
 				// Without an else the run goes on past the branches.
-				if (branches.every((branch) => branch.if)) lanes.push({ label: "senão", items: [], list: `${entry.at}/conditions/+else` });
-				block.exits = lanes.map((lane) => ({ on: lane.label ?? "sim", to: firstName(lane.items) }));
+				if (branches.every((branch) => branch.if)) lanes.push({ label: t("senão"), items: [], list: `${entry.at}/conditions/+else` });
+				block.exits = lanes.map((lane) => ({ on: lane.label ?? t("sim"), to: firstName(lane.items) }));
 				return { type: "fork", block, lanes };
 			}
 			case "parallel":
@@ -209,19 +210,19 @@ export function buildGraph(detail: Pick<WorkflowDetail, "definition" | "entries"
 				const block = keep({
 					id: entry.at,
 					kind: "fail",
-					name: plain(written.fail ?? "erro"),
-					ref: "erro",
+					name: plain(written.fail ?? t("erro")),
+					ref: t("erro"),
 					icon: "x",
 					lines: entry.lines,
-					fields: written.message == null ? [] : [["mensagem", plain(written.message)]],
+					fields: written.message == null ? [] : [[t("mensagem"), plain(written.message)]],
 					reads: [],
 				});
 				if (written.if == null) return { type: "block", block };
 				const rule = decision(entry, `${entry.at}/if`, written.if);
-				return { type: "fork", block: rule, lanes: [{ items: [] }, { label: "sim", items: [{ type: "block", block }] }] };
+				return { type: "fork", block: rule, lanes: [{ items: [] }, { label: t("sim"), items: [{ type: "block", block }] }] };
 			}
 			default:
-				if ("+new" in at(definition, entry.at)) return { type: "block", block: keep({ id: entry.at, kind: "new", name: "Novo bloco", ref: "", icon: "plus", fields: [], reads: [] }) };
+				if ("+new" in at(definition, entry.at)) return { type: "block", block: keep({ id: entry.at, kind: "new", name: t("Novo bloco"), ref: "", icon: "plus", fields: [], reads: [] }) };
 				return { type: "block", block: step(entry) };
 		}
 	};
@@ -239,7 +240,7 @@ export function buildGraph(detail: Pick<WorkflowDetail, "definition" | "entries"
 /** Where a way out goes. */
 function firstName(items: Sequence): string {
 	const [first] = items;
-	return !first ? "segue" : first.type === "block" ? first.block.name : (first.block?.name ?? "juntos");
+	return !first ? t("segue") : first.type === "block" ? first.block.name : (first.block?.name ?? t("juntos"));
 }
 
 /** The steps of blocks inside a transaction, which draws them one under the other. */

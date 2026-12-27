@@ -7,6 +7,7 @@ import type { NodeRow } from "@/api/types";
 import { iconFor, iconOf } from "@/canvas/graph";
 import { Button, Cap, CapGrid, Chip, Empty, Mono, Search, Skeleton, Tabs } from "@/ds";
 import { count } from "@/lib/format";
+import { t } from "@/lib/lang";
 import { Header, Page, Trouble } from "@/shell/Page";
 import { Command } from "@/shell/copy";
 import { BringPack } from "@/plans/Bring";
@@ -23,19 +24,19 @@ export interface BlocksSearch {
 }
 
 const TABS: { value: Shelf; text: string }[] = [
-	{ value: "app", text: "Do app" },
-	{ value: "builtin", text: "Prontos" },
-	{ value: "catalog", text: "Catálogo" },
+	{ value: "app", text: t("Do app") },
+	{ value: "builtin", text: t("Prontos") },
+	{ value: "catalog", text: t("Catálogo") },
 ];
 
 /** Where blocks come from, and the ready workflows made with them. */
 export function ShelfTabs({ at, q }: { at: Shelf | "templates"; q?: string }) {
 	const go = useNavigate();
 	const about = useAbout().data;
-	const tabs = [...TABS, { value: "templates" as const, text: "Modelos" }];
+	const tabs = [...TABS, { value: "templates" as const, text: t("Modelos") }];
 	return (
 		<Tabs
-			label="De onde"
+			label={t("De onde")}
 			items={about?.ticketsFrom ? tabs.slice(0, 2) : tabs}
 			value={at}
 			onChange={(value) => {
@@ -64,18 +65,18 @@ export function BlocksPage({ search }: { search: BlocksSearch }) {
 	const words = search.q ?? "";
 	const waiting = shelf.isPending || (at === "catalog" && shelf.data?.catalog === "loading");
 	return (
-		<Page label="Blocos">
-			<Header title="Blocos" />
+		<Page label={t("Blocos")}>
+			<Header title={t("Blocos")} />
 			<div className="page-body scr">
 				<div className="bar">
 					<ShelfTabs at={at} q={search.q} />
 					{search.of && <Chip onRemove={() => change({ ...search, of: undefined })}>{connectorName(search.of)}</Chip>}
 					<span style={{ flex: 1 }} />
-					<Search value={words} onChange={(q) => change({ ...search, q: q || undefined })} placeholder="Buscar bloco" />
+					<Search value={words} onChange={(q) => change({ ...search, q: q || undefined })} placeholder={t("Buscar bloco")} />
 					{search.of && <BringPack key={search.of} name={search.of} onDone={() => change({})} />}
 					{at === "app" && can.build && (
 						<Button variant="primary" icon="plus" onClick={() => go({ to: "/blocks/new" })}>
-							Novo bloco
+							{t("Novo bloco")}
 						</Button>
 					)}
 				</div>
@@ -104,7 +105,7 @@ function Found({ at, nodes, search }: { at: Shelf; nodes: NodeRow[]; search: Blo
 	if (!found.length) {
 		return (
 			<div className="page-mid">
-				{words ? <Empty shape="bbb" title={`Nada com “${words}”`} action={at !== "catalog" ? <InCatalog words={words} /> : can.build && <WriteIt />} /> : <Empty shape="bbb" title="Nenhum bloco seu ainda" />}
+				{words ? <Empty shape="bbb" title={t("Nada com “{words}”", { words })} action={at !== "catalog" ? <InCatalog words={words} /> : can.build && <WriteIt />} /> : <Empty shape="bbb" title={t("Nenhum bloco seu ainda")} />}
 			</div>
 		);
 	}
@@ -116,7 +117,7 @@ function Found({ at, nodes, search }: { at: Shelf; nodes: NodeRow[]; search: Blo
 						key={one.name}
 						icon={iconOf(`${one.name}/`)}
 						name={one.title}
-						sub={one.nodes.length === 1 ? "1 bloco" : `${count(one.nodes.length)} blocos`}
+						sub={one.nodes.length === 1 ? t("1 bloco") : t("{count} blocos", { count: count(one.nodes.length) })}
 						port="port"
 						link={{ to: "/blocks", search: { from: "catalog", of: one.name, q: search.q } }}
 					/>
@@ -137,7 +138,7 @@ function Found({ at, nodes, search }: { at: Shelf; nodes: NodeRow[]; search: Blo
 						sub={node.id}
 						about={node.description}
 						port={bad ? "red" : node.add || (mine && !node.uses) ? "port" : "green"}
-						right={bad ? <Mono color="rtxt" size={12}>teste falha</Mono> : node.uses ? <Mono color="t3" size={12}>{count(node.uses)}</Mono> : mine ? <Mono color="t3" size={12}>sem uso</Mono> : undefined}
+						right={bad ? <Mono color="rtxt" size={12}>{t("teste falha")}</Mono> : node.uses ? <Mono color="t3" size={12}>{count(node.uses)}</Mono> : mine ? <Mono color="t3" size={12}>{t("sem uso")}</Mono> : undefined}
 						link={{ to: "/blocks/node/$", params: { _splat: node.id } }}
 					/>
 				);
@@ -150,7 +151,7 @@ function WriteIt() {
 	const go = useNavigate();
 	return (
 		<Button variant="primary" icon="plus" onClick={() => go({ to: "/blocks/new" })}>
-			Escrever esse bloco
+			{t("Escrever esse bloco")}
 		</Button>
 	);
 }
@@ -159,7 +160,7 @@ function InCatalog({ words }: { words: string }) {
 	const go = useNavigate();
 	return (
 		<Button variant="secondary" icon="search" onClick={() => go({ to: "/blocks", search: { from: "catalog", q: words } })}>
-			Buscar no catálogo
+			{t("Buscar no catálogo")}
 		</Button>
 	);
 }
@@ -168,16 +169,16 @@ export function NoCatalog({ off, retry }: { off: boolean; retry: () => void }) {
 	return (
 		<div className="page-mid">
 			{off ? (
-				<Empty shape="bbb" title="O catálogo abre onde o app é escrito" action={<Command line="blokctl dev" />} />
+				<Empty shape="bbb" title={t("O catálogo abre onde o app é escrito")} action={<Command line="blokctl dev" />} />
 			) : (
 				<Empty
 					shape="bbb"
 					state="fail"
 					at={1}
-					title="O catálogo não respondeu"
+					title={t("O catálogo não respondeu")}
 					action={
 						<Button variant="secondary" icon="refresh" onClick={retry}>
-							Tentar de novo
+							{t("Tentar de novo")}
 						</Button>
 					}
 				/>
@@ -188,7 +189,7 @@ export function NoCatalog({ off, retry }: { off: boolean; retry: () => void }) {
 
 function Loading() {
 	return (
-		<CapGrid label="Lendo">
+		<CapGrid label={t("Lendo")}>
 			{Array.from({ length: 12 }, (_, index) => (
 				// biome-ignore lint/suspicious/noArrayIndexKey: shapes with no name of their own
 				<div key={index} className="gp" style={{ height: 64, borderRadius: 13, boxSizing: "border-box", padding: 12, display: "flex", alignItems: "center", gap: 12 }}>

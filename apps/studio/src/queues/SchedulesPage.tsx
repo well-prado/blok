@@ -4,6 +4,7 @@ import { queries } from "@/api/hooks";
 import { DayLine, Empty, Mono, Skeleton } from "@/ds";
 import { useNow } from "@/lib/clock";
 import { duration, moment } from "@/lib/format";
+import { LOCALE, t } from "@/lib/lang";
 import { split } from "@/lib/names";
 import { schedule as inWords } from "@/lib/triggers";
 import { Trouble } from "@/shell/Page";
@@ -12,7 +13,7 @@ import { DAY, clock, elsewhere, isBand, marksOf, midnight } from "./day";
 import { Places } from "./Places";
 
 const HOURS = [0, 3, 6, 9, 12, 15, 18, 21];
-const TODAY = new Intl.DateTimeFormat("pt-BR", { weekday: "long" });
+const TODAY = new Intl.DateTimeFormat(LOCALE, { weekday: "long" });
 const MINUTE = 60_000;
 
 export function SchedulesPage() {
@@ -48,7 +49,7 @@ export function SchedulesPage() {
 										</span>
 									))}
 								</span>
-								<span>Faltam</span>
+								<span>{t("Faltam")}</span>
 							</div>
 							{all.map((one, index) => (
 								<div key={one.workflow} className="tr">
@@ -72,7 +73,7 @@ export function SchedulesPage() {
 				</section>
 			) : (
 				<div className="page-mid">
-					<Empty shape="cbb" title="Nada na agenda" />
+					<Empty shape="cbb" title={t("Nada na agenda")} />
 				</div>
 			)}
 		</Places>
@@ -83,11 +84,11 @@ export function SchedulesPage() {
 function Next({ schedule, now, paused }: { schedule: Schedule; now: number; paused: boolean }) {
 	const at = schedule.next.find((one) => one.unixMs > now)?.unixMs;
 	const [text, trouble, why] = paused
-		? ["pausado", false, undefined]
+		? [t("pausado"), false, undefined]
 		: schedule.late
-			? ["atrasado", true, moment(schedule.late.unixMs)]
+			? [t("atrasado"), true, moment(schedule.late.unixMs)]
 			: !schedule.started
-				? ["sem worker", true, "Nenhum worker cuida da agenda"]
+				? [t("sem worker"), true, t("Nenhum worker cuida da agenda")]
 				: at
 					? [at - now < MINUTE ? "< 1 min" : duration(Math.ceil((at - now) / MINUTE) * MINUTE), false, moment(at)]
 					: ["", false, undefined];

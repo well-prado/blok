@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 
 use super::export::Node;
 use super::js::{Js, key, wrap};
-use super::made::{Arg, Call, Code, ITEMS, Made, SERVICES, Shape, with_params};
+use super::made::{Arg, Call, Code, ITEMS, Link, Made, SERVICES, Shape, with_params};
 
 #[derive(Debug, Deserialize)]
 pub(super) struct Entry {
@@ -45,9 +45,26 @@ pub(super) struct Entry {
     pub items: String,
     #[serde(default)]
     pub note: Option<String>,
+    /// More calls after the first one, each made from the answer before it.
+    #[serde(default)]
+    pub then: Vec<Next>,
     /// One call for all the items that arrived.
     #[serde(default)]
     pub once: bool,
+}
+
+/// One more call: `inputs` and `keep` are JavaScript about the answer before it (`out`) and what
+/// was kept (`input`).
+#[derive(Debug, Deserialize)]
+pub(super) struct Next {
+    pub name: String,
+    pub node: String,
+    #[serde(default)]
+    pub connections: Vec<String>,
+    pub fields: Vec<String>,
+    pub inputs: String,
+    #[serde(default)]
+    pub keep: Option<String>,
 }
 
 /// The table of services, read once.
@@ -95,7 +112,7 @@ fn fits(entry: &Entry, node: &Node) -> bool {
     })
 }
 
-fn made(entry: &Entry, node: &Node) -> Made {
+fn made(entry: &'static Entry, node: &Node) -> Made {
     let mut js = Js::default();
     let mut review = Vec::new();
     let params = Params {
@@ -130,10 +147,18 @@ fn made(entry: &Entry, node: &Node) -> Made {
         review.push(format!("not carried over: {}", left.join(", ")));
     }
     review.extend(entry.note.clone());
+    let first = call(&entry.node, &entry.fields, &entry.connections, node);
+    if entry.then.is_empty() {
+        return Made {
+            became: entry.node.clone(),
+            review,
+            ..service(prepare, first, results)
+        };
+    }
     Made {
-        became: entry.node.clone(),
+        became: format!("{}, {} calls", entry.node, entry.then.len() + 1),
         review,
-        ..service(prepare, call(entry, node), results)
+        ..several(prepare, first, &entry.then, results, node)
     }
 }
 
@@ -172,6 +197,51 @@ pub(super) fn results(items: String, js: Js) -> Code {
     )
 }
 
+/// A service that takes several calls, one after the other.
+fn several(prepare: Code, first: Call, more: &'static [Next], results: Code, node: &Node) -> Made {
+    let Shape::Service {
+        prepare,
+        call: mut now,
+        results,
+    } = service(prepare, first, results).shape
+    else {
+        return Made::default();
+    };
+    let mut links = Vec::new();
+    let mut name = "first";
+    for next in more {
+        let given = given(&next.inputs, next.keep.as_deref());
+        let mut js = Js::default();
+        js.ours(&given, &helpers());
+        let mut then = Code::new(
+            "onward",
+            vec![Arg::Plain(format!("(out, input) => ({given})"))],
+            js,
+        );
+        then.input = Some(vec![("results", "array"), ("sent", "object")]);
+        then.outputs.clone_from(&prepare.outputs);
+        links.push(Link {
+            name,
+            call: now,
+            part: None,
+            then,
+        });
+        now = call(&next.node, &next.fields, &next.connections, node);
+        name = &next.name;
+    }
+    links.push(Link {
+        name,
+        call: now,
+        part: None,
+        then: *results,
+    });
+    Made {
+        outputs: vec!["items".to_owned()],
+        shape: Shape::Chain { prepare, links },
+        ..Made::default()
+    }
+}
+
 /// The three steps of a service.
 pub(super) fn service(mut prepare: Code, call: Call, mut results: Code) -> Made {
     prepare.outputs = ["items", "kept", "parents", "failed"]
@@ -194,14 +264,14 @@ pub(super) fn service(mut prepare: Code, call: Call, mut results: Code) -> Made 
     }
 }
 
-fn call(entry: &Entry, node: &Node) -> Call {
-    let handles = entry.connections.iter().map(|one| {
+fn call(ready: &str, fields: &[String], connections: &[String], node: &Node) -> Call {
+    let handles = connections.iter().map(|one| {
         let (handle, name) = one.split_once('=').unwrap_or((one, one));
         (handle.to_owned(), name.to_owned())
     });
     Call {
-        node: entry.node.clone(),
-        fields: entry.fields.clone(),
+        node: ready.to_owned(),
+        fields: fields.to_vec(),
         connect: handles.collect(),
         retries: node.retries,
         catches: false,
@@ -342,10 +412,12 @@ mod tests {
     fn every_entry_of_the_table_reads_as_javascript() {
         assert!(entries().len() > 80);
         for e in entries() {
-            for code in [Some(&e.inputs), e.keep.as_ref(), Some(&e.items)]
-                .into_iter()
-                .flatten()
-            {
+            let next = e
+                .then
+                .iter()
+                .flat_map(|n| [Some(&n.inputs), n.keep.as_ref()]);
+            let own = [Some(&e.inputs), e.keep.as_ref(), Some(&e.items)];
+            for code in own.into_iter().chain(next).flatten() {
                 let read = script::expression(code);
                 assert!(read.is_ok(), "{} {code}: {read:?}", e.node);
             }

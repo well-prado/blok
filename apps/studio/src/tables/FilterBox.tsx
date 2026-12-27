@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { Button, Input, type Place, Popover, Select } from "@/ds";
+import { t } from "@/lib/lang";
 import type { Filter, Op, TableColumn } from "./api";
 import { OPS, opsFor, valued } from "./words";
 
 const TRUTH = [
-	{ value: "true", text: "sim" },
-	{ value: "false", text: "não" },
+	{ value: "true", text: t("sim") },
+	{ value: "false", text: t("não") },
 ];
 
 /** One more thing the rows must be. */
@@ -24,7 +25,7 @@ export function FilterBox({ at, columns, column: first, onClose, onAdd }: { at: 
 	const ready = !!column && !wrong && (!asks || value !== "");
 	const add = () => ready && onAdd({ column: name, op, value: asks ? (column?.kind === "number" ? value.trim().replace(",", ".") : value) : "" });
 	return (
-		<Popover label="Filtrar" role="dialog" at={at} width={340} onClose={onClose}>
+		<Popover label={t("Filtrar")} role="dialog" at={at} width={340} onClose={onClose}>
 			<form
 				className="filters"
 				onSubmit={(event) => {
@@ -32,13 +33,13 @@ export function FilterBox({ at, columns, column: first, onClose, onAdd }: { at: 
 					add();
 				}}
 			>
-				<Select label="Coluna" value={name} options={open.map((one) => ({ value: one.name, text: one.name }))} onChange={setName} />
-				<Select label="Condição" value={op} options={ops.map((one) => ({ value: one, text: OPS[one] }))} onChange={(next) => setOp(next as Op)} />
-				{asks && (column?.kind === "bool" ? <Select label="Valor" value={value} options={TRUTH} onChange={setTyped} /> : <Input label="Valor" value={typed} onChange={setTyped} error={wrong ? "Escreva um número" : undefined} />)}
+				<Select label={t("Coluna")} value={name} options={open.map((one) => ({ value: one.name, text: one.name }))} onChange={setName} />
+				<Select label={t("Condição")} value={op} options={ops.map((one) => ({ value: one, text: OPS[one] }))} onChange={(next) => setOp(next as Op)} />
+				{asks && (column?.kind === "bool" ? <Select label={t("Valor")} value={value} options={TRUTH} onChange={setTyped} /> : <Input label={t("Valor")} value={typed} onChange={setTyped} error={wrong ? t("Escreva um número") : undefined} />)}
 				<div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
-					<Button onClick={onClose}>Cancelar</Button>
+					<Button onClick={onClose}>{t("Cancelar")}</Button>
 					<Button submit variant="primary" disabled={!ready}>
-						Filtrar
+						{t("Filtrar")}
 					</Button>
 				</div>
 			</form>

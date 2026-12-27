@@ -1,4 +1,5 @@
 import { Button } from "@/ds";
+import { t } from "@/lib/lang";
 import { useSay } from "./Toasts";
 
 export function useCopy() {
@@ -6,7 +7,7 @@ export function useCopy() {
 	return (text: string, said: string) =>
 		navigator.clipboard.writeText(text).then(
 			() => say({ text: said }),
-			() => say({ text: "O navegador não deixou copiar", color: "red" }),
+			() => say({ text: t("O navegador não deixou copiar"), color: "red" }),
 		);
 }
 
@@ -14,7 +15,7 @@ export function useCopy() {
 export function Command({ line }: { line: string }) {
 	const copy = useCopy();
 	return (
-		<Button variant="secondary" icon="copy" onClick={() => copy(line, "Comando copiado")}>
+		<Button variant="secondary" icon="copy" onClick={() => copy(line, t("Comando copiado"))}>
 			<span className="m" style={{ fontSize: 13, fontWeight: 400 }}>
 				{line}
 			</span>

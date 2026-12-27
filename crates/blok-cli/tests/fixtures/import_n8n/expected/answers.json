@@ -820,5 +820,94 @@
    }
   ],
   "calls": []
+ },
+ {
+  "workflow": "25-price-changes",
+  "body": {
+   "old": [
+    {
+     "sku": "A1",
+     "price": 10
+    },
+    {
+     "sku": "B2",
+     "price": 4
+    },
+    {
+     "sku": "C3",
+     "price": 7
+    }
+   ],
+   "new": [
+    {
+     "sku": "A1",
+     "price": 12
+    },
+    {
+     "sku": "B2",
+     "price": 4
+    },
+    {
+     "sku": "D4",
+     "price": 9
+    }
+   ]
+  },
+  "status": 200,
+  "answer": [
+   {
+    "line": "C3 is gone"
+   },
+   {
+    "line": "A1 went from 10 to 12"
+   },
+   {
+    "line": "D4 arrived at 9"
+   }
+  ],
+  "calls": []
+ },
+ {
+  "workflow": "25-price-changes",
+  "body": {
+   "old": [
+    {
+     "sku": "A1",
+     "price": 10,
+     "seen": 1
+    },
+    {
+     "sku": "C3",
+     "price": 7
+    }
+   ],
+   "new": [
+    {
+     "sku": "A1",
+     "price": 12,
+     "seen": 2
+    },
+    {
+     "sku": "E5",
+     "price": 3
+    }
+   ]
+  },
+  "status": 200,
+  "answer": [
+   {
+    "line": "E5 arrived at 3"
+   }
+  ],
+  "calls": []
+ },
+ {
+  "workflow": "26-receipt",
+  "body": {
+   "text": "Paid: 12.50\nThank you, São Paulo!"
+  },
+  "status": 201,
+  "answer": "Paid: 12.50\nThank you, São Paulo!",
+  "calls": []
  }
 ]
