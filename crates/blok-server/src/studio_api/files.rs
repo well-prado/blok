@@ -1,6 +1,8 @@
 //! The project's workflow files as Studio edits them (BLOK-442). `blokctl dev` has them; an app
 //! that runs what was deployed does not, since an edit gets there through Git.
 
+use std::sync::Arc;
+
 use blok_domain::BlokError;
 use serde::Deserialize;
 use serde_json::Value;
@@ -50,6 +52,16 @@ pub struct Change {
 
 /// Every answer is what the route sends.
 pub trait ProjectFiles: Send + Sync {
+    /// The same files, changed in the name of `who`. `None` where nobody is told apart.
+    fn acting(&self, who: &str) -> Option<Arc<dyn ProjectFiles>> {
+        let _ = who;
+        None
+    }
+    /// Whether what is written stays on this computer, where a draft may also run. Otherwise it
+    /// goes to a repository others read (BLOK-458), and nothing of it runs here.
+    fn stays_here(&self) -> bool {
+        true
+    }
     /// Whether `key` is the one made when this process started.
     fn allows(&self, key: &str) -> bool;
     /// Names this process to who knows its key, without telling the key.

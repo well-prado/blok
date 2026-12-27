@@ -117,6 +117,15 @@ export function scope(run, at) {
     items: list,
     item: list[at],
     arrived: run.inputs[0],
+    $helpers: helpers(list),
+    // An agent's tool: what the model filled, and what of here a tool of the agent reads.
+    $fromAI: fromModel(input),
+    $fromAi: fromModel(input),
+    $fromai: fromModel(input),
+    handed: (whole, steps) => ({
+      ...(whole ? { items: [{ ...list[at], from: list[at]?.from ?? {} }] } : {}),
+      ...(Object.keys(steps).length ? { nodes: Object.fromEntries(Object.entries(steps).map(([name, slug]) => [slug, input.nodes?.[name] ?? null])) } : {}),
+    }),
     $itemIndex: at,
     $position: at,
     $runIndex: input.run ?? 0,
@@ -135,6 +144,8 @@ export function scope(run, at) {
     get $today() { return dates.DateTime.fromMillis(ctx.now ?? Date.now(), { zone }).startOf("day"); },
   };
 }
+
+const fromModel = (input) => (name, _about, _type, otherwise) => input.ai?.[String(name).replace(/[^\w-]/g, "_")] ?? otherwise;
 
 const outputsOf = (options) => options.outputs ?? ["items"];
 const nothing = (options) => Object.fromEntries(outputsOf(options).map((name) => [name, []]));
@@ -172,9 +183,14 @@ export function items(options, work) {
       made = { ...made, [outputsOf(options)[0]]: [{ json: {}, from: list[0]?.from }] };
     }
     const outputs = outputsOf(options).map((name, at) => [name, stamp(options.name, made[name] ?? [], at)]);
-    return { ...made, ...Object.fromEntries(outputs) };
+    return { ...made, ...Object.fromEntries(outputs), ...said(options, outputs) };
   };
 }
+
+/** What the model reads of a tool's items. */
+const said = (options, outputs) => (options.says ? { said: spoken(options, outputs.flatMap(([, list]) => list.map((item) => item.json))) } : {});
+/** A client of an MCP server reads one text. */
+const spoken = (options, value) => (!options.text || typeof value === "string" ? value : JSON.stringify(value ?? null));
 
 /** The item that says why another failed; an output of its own for errors gets its fields too. */
 export const refusal = (options, item, error) => ({ json: { ...(options.asked || outputsOf(options).includes("error") ? item.json : {}), error }, from: item.from });
@@ -726,6 +742,8 @@ export const code = (options, each, body) =>
 export const extend = (options, make) =>
   items(options, (run) => eachItem(run, (s, item) => {
     const made = make(s, item);
+    const keeps = (what) => options.keeps === "both" || options.keeps === what;
+    if (options.keeps) return { json: { ...(keeps("json") ? item.json : {}), ...made.json }, ...(keeps("binary") ? { binary: item.binary } : {}), from: item.from };
     return { json: { ...item.json, ...made.json }, binary: made.binary ? { ...item.binary, ...made.binary } : item.binary, from: item.from };
   }));
 
@@ -733,19 +751,32 @@ const quoted = (v) => (/[",\n\r]/.test(v) ? `"${v.replaceAll('"', '""')}"` : v);
 /** An object inside a row, as columns named by the path to each value. */
 const flattened = (o, under = "") =>
   Object.assign({}, ...Object.entries(o).map(([k, v]) => (isObject(v) ? flattened(v, `${under}${k}.`) : { [under + k]: v })));
+const columnsOf = (rows) => [...new Set(rows.flatMap((r) => Object.keys(r)))];
+/** Items as the rows of a spreadsheet, with its columns in the order they came. */
+export const sheet = (items) => {
+  const rows = items.map((i) => flattened(i.json));
+  return { rows, columns: columnsOf(rows) };
+};
+/** The rows of a file as items, with no empty cells; without a header, a list by place. */
+export const sheetItems = ({ rows, columns, sheet: workbook }, { header = true, empty, texts } = {}) =>
+  rows.map((r) => {
+    const cells = columns.map((c, at) => [header ? c : at, r[c] ?? ""]).map(([k, v]) => [k, texts ? written(v) : v]);
+    if (!header && workbook) return { row: cells.map(([, v]) => (empty || v !== "" ? v : null)) };
+    const row = Object.fromEntries(cells.filter(([, v]) => empty || v !== ""));
+    return header ? row : { row };
+  });
 const makers = {
   json: (list) => [JSON.stringify(list.map((i) => i.json)), "application/json", "json"],
   csv: (all) => {
-    const list = all.map((i) => ({ json: flattened(i.json) }));
-    const columns = [...new Set(list.flatMap((i) => Object.keys(i.json)))];
-    const lines = [columns, ...list.map((i) => columns.map((c) => i.json[c]))];
+    const { rows, columns } = sheet(all);
+    const lines = [columns, ...rows.map((r) => columns.map((c) => r[c]))];
     return [lines.map((l) => l.map((v) => quoted(typeof v === "boolean" ? String(v).toUpperCase() : written(v))).join(",")).join("\n"), "text/csv", "csv"];
   },
 };
 /** Convert to File: every item in one file, or a file for each. */
 export const toFile = (options, how, make) =>
   items(options, (run) => {
-    const name = (s, end) => written(make(s).name) || `File.${end}`;
+    const name = (s, end) => written(make(s).name) || `${how.name ?? "File"}.${end}`;
     if (makers[how.kind] && !how.each) {
       const [body, type, end] = makers[how.kind](run.list);
       return [{ json: {}, binary: { [how.as]: binary(Buffer.from(body).toString("base64"), type, name(scope(run, 0), end)) }, from: run.list[0].from }];
@@ -778,6 +809,67 @@ export const pause = (options, ms) =>
 /** The time a long wait ends, for the workflow's `wait`. */
 export const until = (options, make) =>
   items({ ...options, idle: { until: "" } }, (run) => ({ items: run.list, until: new Date(make(scope(run, 0), run.ctx.now ?? Date.now())).toISOString() }));
+
+/** A tool's own code: the model reads what it returns. `query` is the text it gave, or all its fields. */
+export const tool = (options, body) => async (input, ctx) => {
+  ready(options);
+  const list = flat(input.items).map(open);
+  const run = { options, input, ctx, inputs: [list], list, at: 0, state: {} };
+  const query = options.whole ? input.ai : input.ai?.input;
+  try {
+    return { said: spoken(options, plain(await zones.run(options.zone, () => body(Object.assign(scope(run, 0), { query }))))) };
+  } catch (error) {
+    throw known(error, "expression_failed");
+  }
+};
+
+/** The value of an expression with numbers, `+ - * / % ^`, brackets and the usual functions. */
+export const calculate = (source) => {
+  const wrong = () => fail("expression_failed", `"${source}" is not an expression with numbers.`);
+  const marks = String(source).replaceAll("**", "^").match(/\d+(?:\.\d+)?(?:e[+-]?\d+)?|\.\d+|[a-z]+\d*|[-+*/%^(),]|\S/gi) ?? [];
+  let at = 0;
+  const take = (mark) => marks[at] === mark && ++at > 0;
+  const names = { pi: Math.PI, e: Math.E };
+  const sum = () => {
+    let left = product();
+    for (;;) {
+      if (take("+")) left += product();
+      else if (take("-")) left -= product();
+      else return left;
+    }
+  };
+  const product = () => {
+    let left = sign();
+    for (;;) {
+      if (take("*")) left *= sign();
+      else if (take("/")) left /= sign();
+      else if (take("%")) left %= sign();
+      else return left;
+    }
+  };
+  const sign = () => (take("-") ? -sign() : take("+") ? sign() : power());
+  const power = () => {
+    const base = value();
+    return take("^") ? base ** sign() : base;
+  };
+  const inside = () => {
+    const list = [sum()];
+    while (take(",")) list.push(sum());
+    if (!take(")")) throw wrong();
+    return list;
+  };
+  const value = () => {
+    if (take("(")) return inside()[0];
+    const mark = (marks[at++] ?? "").toLowerCase();
+    if (/^[\d.]/.test(mark)) return Number(mark);
+    if (Object.hasOwn(names, mark)) return names[mark];
+    if (/^[a-z]+\d*$/.test(mark) && typeof Math[mark] === "function" && take("(")) return Math[mark](...inside());
+    throw wrong();
+  };
+  const made = sum();
+  if (at < marks.length || Number.isNaN(made)) throw wrong();
+  return String(Number(made.toPrecision(15)));
+};
 
 // ---------------------------------------------------------------- what starts a workflow
 
@@ -923,6 +1015,28 @@ const told = ({ code, message, details }) => ({
 });
 
 /** After it: the items n8n would have given, read from what the Node answered. */
+/** What a step makes of each item before it calls anything: `{ given, from }`. */
+export const each = async (options, input, ctx, make) => {
+  const list = flat(input.items).map(open);
+  const run = { options, input, ctx, inputs: [list], list: options.once ? list.slice(0, 1) : list, at: 0, state: {} };
+  if (run.list.length) ready(options);
+  const all = [];
+  for (const [at, item] of run.list.entries()) {
+    try {
+      all.push({ given: await zones.run(options.zone, () => make(scope(run, at))), from: plain(item.from) });
+    } catch (thrown) {
+      throw known(thrown, "expression_failed");
+    }
+  }
+  return all;
+};
+/** The items such a step ends with, and what a model reads of them when it is a tool. */
+export const ending = (options, list, heard) => {
+  const outputs = outputsOf(options);
+  const items = list.length || !options.always ? list : [{ json: {} }];
+  const all = outputs.map((name, at) => [name, stamp(options.name, at === 0 ? items : [], at)]);
+  return { ...Object.fromEntries(all), ...(options.says ? { said: spoken(options, plain(heard ?? list.map((item) => item.json))) } : {}) };
+};
 export const results = (options, read) => async (input) => {
   const { items: sent = [], kept = [], parents = [], failed = [] } = input.sent ?? {};
   const outputs = outputsOf(options);
@@ -945,21 +1059,24 @@ export const results = (options, read) => async (input) => {
     try {
       made = read(error ? { status, headers: {}, body } : answer, { ...kept[at], sent: sent[at] ?? {} });
     } catch (thrown) {
-      if (!options.onError) throw known(thrown, "call_failed");
+      if (!options.onError) throw fail("call_failed", thrown?.message ?? String(thrown));
       add(at, place, { json: { ...kept[at]?.asked, error: told(thrown) } }, parents[at]);
       continue;
     }
     const several = Array.isArray(made) ? made : [made];
     for (const [n, one] of several.entries()) {
-      const item = isObject(one) && (isObject(one.json) || one.binary) ? one : { json: isObject(one) ? one : { data: one } };
-      add(at, outputs[0], item, one?.from ?? parents[options.together && several.length === parents.length ? n : at]);
+      const whole = isObject(one) && (isObject(one.json) || one.binary || (Array.isArray(one.json) && Object.keys(one).length === 1));
+      const to = whole && Number.isInteger(one.to) ? one.to : undefined; // the branch a reader chose
+      const item = to !== undefined ? { json: one.json, ...(one.binary ? { binary: one.binary } : {}) } : whole ? one : { json: isObject(one) ? one : { data: one } };
+      add(at, outputs[to ?? 0], item, one?.from ?? parents[options.together && several.length === parents.length ? n : at]);
     }
   }
   if (options.otherwise && !rows.length && sent.length) add(0, outputs[0], { json: options.otherwise }, parents[0]);
   rows.sort((a, b) => a.at - b.at);
   const made = Object.fromEntries(outputs.map((name) => [name, rows.filter((row) => row.output === name).map((row) => row.item)]));
   if (options.always && parents.length && !Object.values(made).some((l) => l.length)) made[outputs[0]] = [{ json: {}, from: parents[0] }];
-  return Object.fromEntries(outputs.map((name, at) => [name, stamp(options.name, made[name] ?? [], at)]));
+  const all = outputs.map((name, at) => [name, stamp(options.name, made[name] ?? [], at)]);
+  return { ...Object.fromEntries(all), ...said(options, all) };
 };
 
 /** The whole answer of an HTTP call; a text comes under `data`. */
@@ -987,6 +1104,41 @@ export const file = (binary, name = "data") => {
 export const binary = (data, mimeType, fileName) => ({
   data, mimeType: mimeType || "application/octet-stream", ...(fileName ? { fileName } : {}), ...(fileName?.includes(".") ? { fileExtension: fileName.split(".").at(-1) } : {}),
 });
+const ENDINGS = {
+  txt: "text/plain", csv: "text/csv", html: "text/html", xml: "text/xml", md: "text/markdown", json: "application/json", pdf: "application/pdf", zip: "application/zip",
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml", mp3: "audio/mpeg", wav: "audio/wav", ogg: "audio/ogg", mp4: "video/mp4",
+};
+/** What n8n puts under `this.helpers` for a person's code: a file made, a file read, and a call. */
+const helpers = (list) => ({
+  prepareBinaryData: async (data, name, type) =>
+    binary(Buffer.from(data).toString("base64"), type || ENDINGS[name?.split(".").at(-1).toLowerCase()] || "text/plain", name),
+  getBinaryDataBuffer: async (at, name) => Buffer.from(file(list[at]?.binary, name).data, "base64"),
+  httpRequest: request,
+});
+async function request({ method = "GET", url, baseURL, qs, headers, body, json, encoding, returnFullResponse, ignoreHttpStatusErrors, timeout }) {
+  const to = new URL(url, baseURL);
+  for (const [name, value] of Object.entries(qs ?? {})) for (const one of [value].flat()) if (one !== undefined) to.searchParams.append(name, written(one));
+  const own = typeof body === "string" || body === undefined || body === null || Buffer.isBuffer(body) || body instanceof URLSearchParams || body instanceof FormData;
+  const typed = new Headers(headers);
+  if (!own && !typed.has("content-type")) typed.set("content-type", "application/json");
+  if (json && !typed.has("accept")) typed.set("accept", "application/json");
+  const form = typed.get("content-type")?.includes("x-www-form-urlencoded");
+  const sent = own ? body : form ? new URLSearchParams(body) : JSON.stringify(body);
+  const answer = await fetch(to, { method, headers: typed, body: sent ?? undefined, ...(timeout ? { signal: AbortSignal.timeout(timeout) } : {}) });
+  const bytes = Buffer.from(await answer.arrayBuffer());
+  const read = () => {
+    try {
+      return JSON.parse(bytes.toString());
+    } catch {
+      return bytes.toString();
+    }
+  };
+  const data = encoding === "arraybuffer" ? bytes : encoding === "text" ? bytes.toString() : read();
+  if (!answer.ok && !ignoreHttpStatusErrors) {
+    throw Object.assign(new Error(`Request failed with status code ${answer.status}`), { httpCode: String(answer.status), statusCode: answer.status, response: { status: answer.status, data, body: data } });
+  }
+  return returnFullResponse ? { body: data, headers: Object.fromEntries(answer.headers), statusCode: answer.status, statusMessage: answer.statusText } : data;
+}
 /** A file an item carries, as `http/request@1` sends it. */
 export const upload = (all, name) => {
   const { data, mimeType, fileName } = file(all, name || "data");

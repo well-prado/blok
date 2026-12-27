@@ -1,0 +1,116 @@
+{
+  "id": "20-shop-tools",
+  "name": "Shop tools",
+  "nodes": [
+    {
+      "id": "shop-tools",
+      "name": "Shop tools",
+      "type": "@n8n/n8n-nodes-langchain.mcpTrigger",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "authentication": "bearerAuth",
+        "path": "shop-tools"
+      },
+      "webhookId": "shop-tools",
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "shop-key",
+          "name": "Shop key"
+        }
+      }
+    },
+    {
+      "id": "order-status",
+      "name": "Order status",
+      "type": "n8n-nodes-base.httpRequestTool",
+      "typeVersion": 4.2,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {
+        "toolDescription": "Where an order is",
+        "url": "=http://127.0.0.1:18888/shop/orders/{{ $fromAI('order', 'The number of the order', 'number') }}",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "language",
+              "value": "={{ $fromAI('language', 'The language of the answer', 'string', 'en') }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "calculator",
+      "name": "Calculator",
+      "type": "@n8n/n8n-nodes-langchain.toolCalculator",
+      "typeVersion": 1,
+      "position": [
+        200,
+        200
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "delivery-days",
+      "name": "Delivery days",
+      "type": "@n8n/n8n-nodes-langchain.toolCode",
+      "typeVersion": 1.3,
+      "position": [
+        400,
+        200
+      ],
+      "parameters": {
+        "description": "How many days a delivery to a state takes",
+        "jsCode": "const days = { SP: 1, RJ: 2 };\nif (!days[query.state]) throw new Error(`No delivery to ${query.state}`);\nreturn `${days[query.state]} day(s)`;",
+        "specifyInputSchema": true,
+        "schemaType": "fromJson",
+        "jsonSchemaExample": "{ \"state\": \"SP\" }"
+      }
+    }
+  ],
+  "connections": {
+    "Order status": {
+      "ai_tool": [
+        [
+          {
+            "node": "Shop tools",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calculator": {
+      "ai_tool": [
+        [
+          {
+            "node": "Shop tools",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Delivery days": {
+      "ai_tool": [
+        [
+          {
+            "node": "Shop tools",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {}
+}

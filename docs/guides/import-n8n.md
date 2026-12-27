@@ -90,6 +90,7 @@ The first line says how much was translated: `92% translated: 23 of 25 nodes, 4 
 |---|---|
 | Webhook, Chat, Telegram | An `http` trigger. The webhook keeps its path under `/webhook/`. |
 | Form | A route under `/form/` with a [page of its own](forms.md): the same questions, choices and files. The form's last page (a text, a page of HTML, an address or a file) is the route's answer. |
+| WhatsApp Trigger, Slack Trigger | A route, `/whatsapp/<workflow>` or `/slack/<workflow>`, that checks the signature, answers at once and starts the workflow as a run of its own, for the same messages as in n8n. Give Meta or Slack that address; the app runs with `--workers`. A call with a bad signature gets a 401. |
 | Send and wait for a response, by Gmail, Outlook, SMTP, Telegram, Slack or WhatsApp | [`workflows/approvals/ask@1`](approvals.md), with the block and the channel's recipe added to the app. The run sleeps until the person approves, writes or fills the form, or the time ends. |
 | Schedule, Cron, Interval | A `cron` trigger, in the workflow's time zone. |
 | Error Trigger | A [`runs` trigger](failed-runs.md) for the workflows of the same import that named it for their errors, or for every one. |
@@ -102,13 +103,22 @@ The first line says how much was translated: `92% translated: 23 of 25 nodes, 4 
 | Postgres | A query in `queries/<workflow>/`, run by `db/query@1` or `db/write@1` on the connection `postgres`. Values written into the SQL become parameters. |
 | MySQL | The catalog's `mysql/query@1` and `mysql/execute@1`. |
 | Wait | A short one holds the step; a long one is a `wait`, which survives a restart. |
-| Code | A handler with the same JavaScript, marked for review. |
+| Markdown, XML, HTML, dates and spreadsheets | A handler for the texts and dates; `xlsx/read@1`, `xlsx/write@1` and `csv/parse@1` for the files. |
+| Code | A handler with the same JavaScript, marked for review. Of `this.helpers`, it has the files and `httpRequest`. |
 | HTTP Request | [`http/request@1`](outside-services.md), with the files it downloads or sends. A key in the address goes in the connection, as `queryAuth`. |
-| Slack, Telegram, WhatsApp, Gmail, Google Sheets, Drive, Docs and Calendar, Notion, Airtable, HubSpot, GitHub, Supabase, Discord, X, LinkedIn, Todoist, Twilio, Redis, WordPress, RSS, e-mail | The catalog's Node, between a step that prepares its input and one that reads its answer. |
+| An Agent with tools or a memory | A step that calls `workflows/agents/answer@1` of [`@blok/agent`](agents.md), with the block added to the app. Each tool is a workflow of its own, whose `input` says what the model fills (`$fromAI`): any service above, HTTP Request, a workflow, code, the calculator, Think, Wikipedia, another agent, or the tools of an MCP server. The conversation is kept in the project's database. |
+| Vector stores: Supabase, Qdrant, Pinecone, Postgres (pgvector) and Simple Vector Store | Steps that cut the texts, make their vectors (OpenAI, Gemini, Mistral, Azure OpenAI or Ollama) and write or search the store. A store given to an agent, Answer questions with a vector store, and the Question and Answer Chain become the same steps, with the model's answer at the end. The Simple Vector Store, which n8n kept in its memory, is the table `n8n_vectors` of the project's database. |
+| MCP Server Trigger | An [MCP server](mcp.md) of the app, in blok.json `mcp.servers`, at the address n8n used under `/mcp/`, with the same Bearer token or key. Each tool that hangs from it is a workflow with an `mcp` trigger. |
+| Files on disk, and S3 | The catalog's `s3/*` Nodes, on the bucket of the connection `s3`: `blokctl objects serve` is [one of your own](objects.md). |
+| Slack, Telegram, WhatsApp, Gmail, Google Sheets, Drive, Docs and Calendar, Notion, Airtable, HubSpot, GitHub, Supabase, Discord, X, LinkedIn, Todoist, Twilio, Redis, WordPress, YouTube, Reddit, Jira, ClickUp, monday.com, RSS, e-mail | The catalog's Node, between a step that prepares its input and one that reads its answer. |
+| OpenWeatherMap, Facebook Graph API, Perplexity, Apify | The same HTTP call, made by `http/request@1`, with the key in a connection. |
+| Text Classifier, Sentiment Analysis | The connector's chat Node with a JSON schema; each item leaves by the branch of its answer. |
+| Summarization Chain | One call with the whole text. |
+| OpenAI's images and sound: generate or analyze an image, transcribe, make speech | The catalog's Node, with the file on the item. |
 | Basic LLM Chain, Information Extractor, a plain Agent, OpenAI, Gemini, Anthropic | The connector's chat Node, with a JSON schema when the answer has a shape. |
 
-These are always in **Missing**: agents with tools or memory ([`@blok/agent`](agents.md) is the ready block), Python code, SQL put together while the
-workflow runs, the pages of a form after the first, and a question asked of a whole Slack channel.
+These are always in **Missing**: Python code, SQL put together while the workflow runs, other vector stores (MongoDB Atlas, Weaviate, Milvus), the pages of a form after the first, and
+files on disk read by a pattern.
 
 ## Before you publish
 
@@ -127,7 +137,22 @@ workflow runs, the pages of a form after the first, and a question asked of a wh
 - **A database of the app's own needs no connection.** When the Postgres that n8n used becomes the app's, take `"connect": { "db": "postgres" }` out of
   the steps.
 - **A count from Postgres is a number here**, where n8n gives `"3"`, a text.
-- **Only the person asked can answer.** In n8n whoever has the message can. Give a chat or an address of one person, not of a group. Waiting needs
-  `blokctl serve --workers`, and the links need `BLOK_PUBLIC_APP_URL`.
+- **Who may answer a question.** A question to a person takes only that person's answer. One to a Slack channel (by its id) or a Telegram group takes the
+  answer of anybody in it. Waiting needs `blokctl serve --workers`, and the links need `BLOK_PUBLIC_APP_URL`.
+- **A vector store must be there before.** n8n made the Qdrant collection or the Postgres table at the first text; make it once, with the size of the
+  model's vectors. The texts n8n already put there are found as they are, by the same model.
+- **The Simple Vector Store keeps its texts.** n8n lost them at each restart. A workflow that writes the same ones every day needs **Clear Store** on, or
+  they are there twice. It reads every text of the store at each search: for more than a few thousand, use Postgres or Qdrant.
+- **An agent with tools answers later.** Each tool is a run of its own, so a route that waits for the agent answers 202 with the `runId`, and the app needs
+  `--workers`. Answer the person from the workflow (a message on Telegram, an e-mail), or read the run. A conversation starts empty here.
+- **An app's agents share one provider.** The report names an agent whose model was of another.
+- **A long text is summarized in one call.** n8n cut it in pieces, summarized each and then the summaries. Today's models read the whole text; when yours does
+  not, cut it with `text/chunk@1` and repeat the call with `each`.
+- **An MCP client of the old address.** The first version of n8n's MCP Server Trigger spoke SSE at `/mcp/<path>/sse`. BLOK speaks Streamable HTTP, so
+  give the clients `/mcp/<path>`. A wrong key gets 401 here, where n8n said 403.
+- **Two questions at once in one conversation**: the second gets `busy`. n8n let them run together, each without the other's answer.
 - **Fields lose their order between steps.** JSON has none, so a CSV made from data that came in a request has its columns in alphabetical order.
+- **A spreadsheet of an unknown kind is read as `.xlsx`.** n8n's old Spreadsheet File found out the kind by itself. When yours is a CSV, call `csv/parse@1`
+  instead. A file it wrote as an old `.xls` is an `.xlsx` here.
+- **Dates before version 2 are in UTC**, as they were in n8n, whatever the workflow's time zone is.
 - **A CSV read back is cleaner here.** n8n leaves an invisible mark in the name of the first column of the files it makes; BLOK does not.

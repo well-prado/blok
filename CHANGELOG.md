@@ -11,8 +11,29 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **Agents of n8n with tools and a memory come over (BLOK-541).** `blokctl import n8n` makes them a step of `@blok/agent`, and each tool a workflow whose
+  `input` says what the model fills (`$fromAI`): services, HTTP Request, workflows, code, the calculator, another agent and MCP servers.
+- **Vector stores of n8n come over (BLOK-551)**: Supabase, Qdrant, Pinecone, Postgres and the Simple Vector Store, as a step, as an agent's tool and
+  behind a chain that answers from documents, with their loaders, splitters, models of vectors and Cohere's reranker. Qdrant needs the catalog's
+  connector 0.2.0.
+- **An MCP server of n8n comes over (BLOK-561)**, at the same path and with the same token, with a workflow for each of its tools.
+- **More steps of n8n come over**: Text Classifier, Sentiment Analysis and Summarization Chain (BLOK-562), OpenAI's images and sound (BLOK-559), and ClickUp,
+  Jira, monday.com, YouTube, Reddit, OpenWeatherMap, Facebook Graph API, Perplexity, Apify, Discord by webhook, WhatsApp templates and more of Notion (BLOK-560).
+- **Texts, spreadsheets and dates of n8n come over (BLOK-563)**: HTML to Markdown, XML both ways, HTML tables, Excel files written and read, the old
+  Spreadsheet File, and Date & Time in both of its versions.
+- **A Code step of n8n keeps `this.helpers` (BLOK-564)** for the files it makes and reads and for `httpRequest`.
+- **A workflow of n8n that starts with a message on WhatsApp or in Slack comes over (BLOK-565)**: a route that checks who called and answers at once, and the
+  work as a run of its own.
+- **Files that n8n kept on its disk, and its S3 steps, go to a bucket (BLOK-542)**, with the catalog's `s3/*` Nodes.
+- **A question to a whole Slack channel or Telegram group (BLOK-540).** An approver's address may be the channel's id: anybody in it answers, and the trail
+  keeps who pressed. It needs the recipes `approvals-slack` or `approvals-telegram` 1.1.0.
+
 ### Fixed
 
+- **Two MCP servers of one app may each have a tool with the same name (BLOK-597).** `blokctl check` refused it, though each server lists only its own.
+- **What n8n's Extract from File gives (BLOK-542):** the file's content alone, unless the step keeps the item it came with.
 - **A cron that only reads no longer loses its turn when a deploy stops its worker (BLOK-603).** A platform may stop every process of a container at
   once. The tick then ended as `worker_lost`, was logged as a failure and nothing ran it again. It now runs once more, on a fresh worker. A cron
   with effects is a durable run, which was already handed to the next replica.
@@ -56,9 +77,14 @@ The new Studio, which opens with one command and writes, tries and tests workflo
   Host migration 40.
 - **One Studio for every project of a panel: `blokctl studio serve --tickets <panel>` (BLOK-547).** Made for BLOK Cloud: each project opens at
   `/<project id>/` inside the panel, with a ticket that works once and for a minute, and no key to type. A session reaches one project, may do what the
-  panel says (never edit) and ends when it says, with its live views. Workflows come from the project's last release, no table of the project is
+  panel says and ends when it says, with its live views. Workflows come from the project's last release, no table of the project is
   migrated, and database addresses and journal keys stay in memory and out of the log. `GET /__blok/api/v1` says `ticketsFrom` and
   `who.expiresInMs` there. The app needs this release or a newer one.
+- **Workflows of a published app are edited in Studio, through Git (BLOK-458, CLOUD-513).** With `"studio": { "git": { "repository": "owner/name" } }` in
+  blok.json and a token in the connection `studio-git`, `blokctl studio serve` saves each change as a commit on `blok-studio/<branch>`, and the button
+  Publicar shows what waits, with its problems and the repository's tests, and opens a pull request or joins it. A protected branch takes only a pull
+  request, and nothing is ever forced. New routes `/__blok/api/v1/publish`. A panel gives the repository and a short token with its ticket (`git`), and
+  then may give `edit`.
 - **`blokctl deploy init --studio` writes a Studio that is off or asleep until you want it (BLOK-455).** On KEDA, Cloud Run, Fly and Azure it is a
   second service from the app's image that goes to zero, on `compose` a profile, on `systemd` a unit. The app's own files do not change. Two new
   targets: `compose` (the app and its Postgres on one machine) and `systemd` (a machine of your own, with BLOK's edge for `studio.<domain>`).

@@ -233,7 +233,8 @@ workflows that call it are checked on the nodes, queries and templates of the ap
 ## Writing a workflow
 
 Only `blokctl dev` writes, and only for who has its key: each start makes a new one in `.blok/studio.secret.json`, sent in the header
-`x-blok-studio-key`. An app under `serve` answers `read_only`, since a workflow reaches it through Git.
+`x-blok-studio-key`. An app under `serve` answers `read_only`, since a workflow reaches it through Git. `blokctl studio serve` writes in the
+project's repository instead, when it knows it: see [Publishing](#publishing-what-was-saved).
 
 | Route | What it does |
 |---|---|
@@ -318,6 +319,25 @@ what to know first in `said`, and each file.
 | `blok` | The release `running`, the one the `project` is on, and the `newest`, when it is known and newer. |
 | `database`, `workers`, `journalSealed` | `sqlite`, `postgres` or `memory`; whether queues, crons and retries run here; whether the journal is sealed. |
 | `alwaysHidden` | The names hidden from logs and Studio, before the ones in `redact`. |
+
+## Publishing what was saved
+
+Where Studio is a process of its own and [knows the project's repository](studio.md#editing-a-published-app), the routes above write a commit on the
+branch `blok-studio/<branch>` (the answer says which in `commit`). `can.publish` is then true, and `can.build` and `can.try` are false: only workflows
+are edited there.
+
+| Route | What it does |
+|---|---|
+| `GET /publish` | What waits: `head` (null when nothing does), `files`, `commits`, `problems`, the repository's `tests`, the open `pull`, `conflict`, and the `ways` it may be published. |
+| `GET /publish/files/<file>` | One file `before` and `after`, and its `diff`. |
+| `POST /publish` | `{ "head", "how"?: "pull_request" or "merge", "message"?, "anyway"? }`. Without `how`, as the project says. |
+| `DELETE /publish?head=<head>` | Goes back to what is deployed, with one more commit, and closes the pull request. |
+
+- **`head` is what you looked at.** If somebody saved since, the answer is `409 head_changed` and nothing was published.
+- **`409 not_ready`** refuses a merge while a workflow has an error or the tests failed or still run; `"anyway": true` goes on. A pull request is never
+  refused for that.
+- `409 branch_protected` and `only_pull_requests` ask for a pull request, `publish_conflict` says that the deployed branch changed in the same place,
+  and `502 git_away` or `git_refused` that GitHub did not answer or did not take the token.
 
 ## The versions of a workflow
 

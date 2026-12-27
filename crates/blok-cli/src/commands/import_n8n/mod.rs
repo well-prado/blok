@@ -14,6 +14,7 @@ use super::marketplace::cmd_add_block;
 use super::node_catalog::add_from;
 use crate::project::BlokProjectConfig;
 
+mod agents;
 mod ai;
 mod ask;
 mod called;
@@ -23,13 +24,18 @@ mod forms;
 mod http;
 mod js;
 mod made;
+mod messages;
 mod own;
 mod report;
 mod rounds;
 mod service;
+mod sorts;
 mod sql;
 mod tables;
+mod texts;
+mod tools;
 mod triggers;
+mod vectors;
 
 use export::{Node, OnError, Workflow};
 use flow::{Flow, Output};
@@ -39,6 +45,8 @@ use triggers::Start;
 
 const ITEMS_FILE: &str = include_str!("files/items.mjs");
 const SERVICES_FILE: &str = include_str!("files/services.mjs");
+const TEXTS_FILE: &str = include_str!("files/texts.mjs");
+const VECTORS_FILE: &str = include_str!("files/vectors.mjs");
 const DATES_FILE: &str = include_str!("files/dates.mjs");
 
 fn fail(code: &str, message: String) -> BlokError {
@@ -90,6 +98,7 @@ pub fn cmd_import_n8n(project_dir: &Path, ask: &ImportN8n<'_>) -> Result<String,
     let index = called::Index::of(&all);
     let mut done: Vec<Translated> = all.into_iter().map(|wf| translate(wf, &index)).collect();
     let tables = tables::gather(&mut done);
+    let provider = one_provider(&mut done);
     for one in &done {
         refuse_to_overwrite(project_dir, &one.wf.slug, ask.force)?;
     }
@@ -106,14 +115,17 @@ pub fn cmd_import_n8n(project_dir: &Path, ask: &ImportN8n<'_>) -> Result<String,
         .iter()
         .map(|one| describe(one, catalog.as_ref().ok()))
         .collect();
+    add_servers(project_dir, &done)?;
     let files = Files::new(project_dir);
     for one in &done {
         files.workflow(one)?;
     }
     files.shared(&done)?;
     tables::write(&files, project_dir, &tables)?;
+    vectors::migrate(&files, project_dir, &done)?;
     let mut added = add_nodes(project_dir, &done, catalog);
     added.extend(add_channels(project_dir, &done, ask.from));
+    added.extend(add_agent(project_dir, provider));
     // A block or a recipe writes in blok.json too.
     let mut config = BlokProjectConfig::load(project_dir)?;
     let codes = error_codes(project_dir, &done);
@@ -201,6 +213,7 @@ fn translate(wf: Workflow, index: &called::Index) -> Translated {
     for (at, start) in &starts {
         flow.trigger(*at, start, starts.len() > 1);
     }
+    flow.tools();
     let out = std::mem::take(&mut flow.out);
     // What was only found missing while the steps were put together stops the run too.
     for one in &mut made {
@@ -261,13 +274,27 @@ fn one(wf: &Workflow, at: usize, index: &called::Index) -> Result<Made, String> 
             ..Made::default()
         });
     }
+    if wf.is_tool(at) {
+        return Ok(tools::translate(wf, at, index));
+    }
+    if let Some(made) = vectors::translate(wf, at) {
+        return made;
+    }
+    if let Some(made) = ai::translate(wf, at, index) {
+        return made;
+    }
+    of_kind(wf, node, index)
+}
+
+/// What a node does, by its type.
+fn of_kind(wf: &Workflow, node: &Node, index: &called::Index) -> Result<Made, String> {
     if ask::is_question(node) {
         return ask::translate(node);
     }
     if let Some(made) = own::translate(node) {
         return made;
     }
-    if let Some(made) = ai::translate(wf, at) {
+    if let Some(made) = texts::translate(node) {
         return made;
     }
     if let Some(made) = sql::translate(node) {
@@ -290,13 +317,19 @@ fn finished(wf: &Workflow, at: usize, made: Result<Made, String>) -> Made {
     for code in made.codes_mut() {
         code.js.find_steps(|name| wf.find(name).is_some());
     }
+    let filled = |c: &&Code| c.js.scope.contains("$fromAI");
+    if made.tool.is_none() && made.codes().iter().any(filled) {
+        made.missing
+            .push("$fromAI, which only the tool of an agent has".to_owned());
+    }
+    let is_server = made.tool.as_ref().is_some_and(|t| t.server.is_some());
     if !made.missing.is_empty() && matches!(made.shape, Shape::Skip) {
         let mut code = Code::new("pass", Vec::new(), js::Js::default());
         code.outputs = left_through(wf, at);
         made.outputs.clone_from(&code.outputs);
         made.shape = Shape::Step(Box::new(code));
     }
-    if matches!(made.shape, Shape::Skip) && wf.is_read(&node.name) {
+    if matches!(made.shape, Shape::Skip) && wf.is_read(&node.name) && !is_server {
         let mut code = Code::new("pass", Vec::new(), js::Js::default());
         code.outputs = vec!["items".to_owned()];
         made.shape = Shape::Step(Box::new(code));
@@ -304,10 +337,11 @@ fn finished(wf: &Workflow, at: usize, made: Result<Made, String>) -> Made {
     if matches!(made.shape, Shape::Skip) {
         made.outputs = vec!["items".to_owned()];
     }
+    tools::says(&mut made, wf.served_by(at).is_some());
     errors(node, &mut made);
     let outputs = made.outputs.clone();
     for code in made.codes_mut() {
-        if code.make != "prepare" {
+        if !code.goes_on() {
             code.outputs.clone_from(&outputs);
         }
         named(code, wf, node);
@@ -336,17 +370,17 @@ fn errors(node: &Node, made: &mut Made) {
     }
     let goes_on = node.on_error != OnError::Stop;
     for code in made.codes_mut() {
-        if goes_on {
+        if goes_on && !code.uses_vectors() {
             code.option("onError", "true");
         }
         // An output of its own for errors gives the item's fields too, which this step alone has.
         if node.on_error == OnError::Output && code.make == "prepare" {
             code.option("asked", "true");
         }
-        if node.once && code.make != "results" {
+        if node.once && !matches!(code.make, "results") {
             code.option("once", "true");
         }
-        if node.always && code.make != "prepare" {
+        if node.always && !code.goes_on() {
             code.option("always", "true");
         }
         if code.js.keeps_state {
@@ -361,6 +395,11 @@ fn errors(node: &Node, made: &mut Made) {
         } else {
             call.catches |= goes_on;
         }
+    }
+    if goes_on && matches!(made.shape, Shape::Chain { .. }) {
+        made.review.push(
+            "in n8n the workflow went on after an error of this step: here the run fails, once its calls were tried again".to_owned(),
+        );
     }
 }
 
@@ -431,12 +470,13 @@ fn say_missing(made: &mut Made) {
 fn connections(wf: &Workflow, made: &mut [Made]) {
     let mut names: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (node, one) in wf.nodes.iter().zip(made.iter_mut()) {
-        let Shape::Service { call, .. } = &mut one.shape else {
-            continue;
-        };
-        let owner = wf.model_of(node).unwrap_or(node);
-        let label = owner.credentials.first().map_or("", |(_, name)| name);
-        for (handle, name) in &mut call.connect {
+        let model = wf.model_of(node).unwrap_or(node);
+        let all = one.calls_mut().into_iter().flat_map(|(call, part)| {
+            let owner = part.map_or(model, |at| &wf.nodes[at]);
+            let label = owner.credentials.first().map_or("", |(_, name)| name);
+            call.connect.iter_mut().map(move |one| (label, one))
+        });
+        for (label, (handle, name)) in all {
             if handle == "auth" {
                 continue;
             }
@@ -495,19 +535,32 @@ fn line(one: &Translated, at: usize) -> Line {
         let carried = |owner: &usize| {
             one.out.placed.contains(owner)
                 && one.made[*owner].missing.is_empty()
-                && ai::is_carried(&node.kind)
+                && if !one.made[*owner].parts.is_empty() {
+                    one.made[*owner].parts.contains(&at)
+                } else if one.made[*owner].agent.is_some() {
+                    agents::is_carried(&node.kind)
+                        || (node.kind.starts_with("outputParser") && ai::is_carried(&node.kind))
+                } else {
+                    ai::is_carried(&node.kind)
+                }
         };
         let names: Vec<&str> = owners
             .iter()
             .map(|o| one.wf.nodes[*o].name.as_str())
             .collect();
         became = format!("part of \"{}\"", names.join("\", \""));
-        if !owners
+        if made.tool.is_some() && one.out.placed.contains(&at) {
+            became = format!("a tool of \"{}\"", names.join("\", \""));
+            if !made.became.is_empty() {
+                became = format!("{became}: {}", made.became);
+            }
+            (status, notes) = state(&made.missing, &made.review);
+        } else if !owners
             .iter()
             .any(|o| one.out.placed.contains(o) || !one.wf.owners(*o).is_empty())
         {
             status = Status::NotUsed;
-        } else if !owners.iter().all(carried) {
+        } else if !one.holders(at).iter().all(carried) {
             status = Status::Missing;
             notes.push(format!("it hangs from \"{}\"", names.join("\", \"")));
         }
@@ -564,7 +617,10 @@ fn needed(one: &Translated, catalog: Option<&Catalog>) -> Vec<Connection> {
     let mut all: BTreeMap<String, Connection> = BTreeMap::new();
     let mut need = |handle: &str, name: &str, was: Option<&str>| {
         let entry = all.entry(name.to_owned()).or_insert_with(|| {
-            let (provider, fields) = about_connection(handle, catalog);
+            let (provider, mut fields) = about_connection(handle, catalog);
+            if name == "openweather-key" {
+                fields = vec!["appid".to_owned()]; // the name of the key in the address
+            }
             connection(name, &provider, fields)
         });
         if let Some(was) = was.filter(|w| !entry.was.iter().any(|k| k == w)) {
@@ -572,9 +628,25 @@ fn needed(one: &Translated, catalog: Option<&Catalog>) -> Vec<Connection> {
         }
     };
     for at in &one.out.placed {
-        if let Shape::Service { call, .. } = &one.made[*at].shape {
+        let made = &one.made[*at];
+        if let Some(server) = made.tool.as_ref().and_then(|t| t.server.as_ref()) {
+            need("mcp", &server.connection, None);
+        }
+        if let Some(provider) = made.agent {
+            let model = one.wf.model_of(&one.wf.nodes[*at]);
+            let was = model.and_then(|m| m.credentials.first());
+            need(
+                provider.name,
+                provider.name,
+                was.map(|(_, name)| name.as_str()),
+            );
+        }
+        for (call, part) in made.calls() {
             let node = &one.wf.nodes[*at];
-            let owner = one.wf.model_of(node).unwrap_or(node);
+            let owner = match part {
+                Some(part) => &one.wf.nodes[part],
+                None => one.wf.model_of(node).unwrap_or(node),
+            };
             let was = owner.credentials.first().map(|(_, name)| name.as_str());
             let in_address = call.fields.iter().any(|f| f == "queryAuth");
             for (handle, name) in &call.connect {
@@ -656,10 +728,36 @@ impl Translated {
                     all.insert(format!("{slug}-in"), (**prepare).clone());
                     all.insert(slug.clone(), (**results).clone());
                 }
+                Shape::Chain { prepare, links } => {
+                    all.insert(format!("{slug}-in"), (**prepare).clone());
+                    for (at, link) in links.iter().enumerate() {
+                        let last = at + 1 == links.len();
+                        all.insert(flow::link_name(slug, link, last), link.then.clone());
+                    }
+                }
                 Shape::Skip | Shape::Loop { .. } => {}
             }
         }
         all
+    }
+
+    /// The steps a part hangs from, through other parts.
+    fn holders(&self, part: usize) -> Vec<usize> {
+        let mut seen = BTreeSet::new();
+        let mut open = self.wf.owners(part);
+        let mut out = Vec::new();
+        while let Some(at) = open.pop() {
+            if !seen.insert(at) {
+                continue;
+            }
+            let above = self.wf.owners(at);
+            if self.out.placed.contains(&at) || above.is_empty() {
+                out.push(at);
+            } else {
+                open.extend(above);
+            }
+        }
+        out
     }
 
     fn env(&self) -> BTreeSet<String> {
@@ -678,8 +776,15 @@ impl Translated {
     fn called(&self) -> BTreeSet<String> {
         let mut all: BTreeSet<String> = BTreeSet::new();
         for at in &self.out.placed {
-            if let Shape::Service { call, .. } = &self.made[*at].shape {
-                all.insert(call.node.clone());
+            let calls = self.made[*at].calls();
+            all.extend(calls.into_iter().map(|(call, _)| call.node.clone()));
+            if let Some(provider) = self.made[*at].agent {
+                all.insert(provider.node.to_owned());
+                all.insert(agents::ANSWER.to_owned());
+            }
+            let tool = self.made[*at].tool.as_ref();
+            if tool.is_some_and(|t| t.server.is_some()) {
+                all.extend(["mcp/list-tools@1", "mcp/call-tool@1"].map(str::to_owned));
             }
         }
         all.extend(self.starts.iter().flat_map(|(_, s)| s.nodes.clone()));
@@ -695,6 +800,7 @@ const BUILT_IN: &[&str] = &[
     "run/start@1",
     "csv/parse@1",
     "xlsx/read@1",
+    "xlsx/write@1",
     "markdown/render@1",
 ];
 
@@ -854,6 +960,29 @@ impl<'a> Files<'a> {
                 }),
             )?;
         }
+        if uses(Code::uses_texts) {
+            self.module(
+                "texts",
+                "texts.mjs",
+                TEXTS_FILE,
+                &json!({
+                    "id": "n8n/texts@1",
+                    "description": "HTML as Markdown or a table, XML read and written, and n8n's dates."
+                }),
+            )?;
+        }
+        if uses(Code::uses_vectors) {
+            self.module(
+                "vectors",
+                "vectors.mjs",
+                VECTORS_FILE,
+                &json!({
+                    "id": "n8n/vectors@1",
+                    "description": "Texts in pieces, their vectors, and the stores that keep them.",
+                    "uses": { "modules": ["n8n/lib@1"] }
+                }),
+            )?;
+        }
         if uses(|code| code.js.uses_dates) {
             self.module(
                 "dates",
@@ -897,6 +1026,9 @@ fn error_codes(dir: &Path, done: &[Translated]) -> BTreeSet<String> {
             ["approvals/open@1", "approvals/close@1", "queue/enqueue@1"].map(str::to_owned),
         );
     }
+    if called.contains(agents::ANSWER) {
+        called.extend(agents::INSIDE.iter().map(|id| (*id).to_owned()));
+    }
     for id in called {
         if let Some(node) = ready.iter().find(|n| n.id == id) {
             codes.extend(node.errors.iter().cloned());
@@ -913,6 +1045,33 @@ fn error_codes(dir: &Path, done: &[Translated]) -> BTreeSet<String> {
         codes.extend(errors.filter_map(Value::as_str).map(str::to_owned));
     }
     codes
+}
+
+/// The MCP servers, in blok.json. Before any block is added: that loads the project, whose tools
+/// name them.
+fn add_servers(dir: &Path, done: &[Translated]) -> Result<(), BlokError> {
+    let mut config = BlokProjectConfig::load(dir)?;
+    let before = config.clone();
+    for (_, start) in done.iter().flat_map(|one| &one.starts) {
+        let Some((name, server)) = &start.server else {
+            continue;
+        };
+        let mut server: blok_domain::McpServerConfig = serde_json::from_value(server.clone())
+            .map_err(|why| fail("mcp_server_not_written", why.to_string()))?;
+        let others = config
+            .mcp
+            .servers
+            .iter()
+            .filter(|(other, _)| *other != name);
+        if others.clone().any(|(_, other)| other.path == server.path) {
+            server.path = Some(format!("/mcp/{name}"));
+        }
+        config.mcp.servers.insert(name.clone(), server);
+    }
+    if config != before {
+        config.save(dir)?;
+    }
+    Ok(())
 }
 
 /// The runtime and the environment names the steps need, in blok.json.
@@ -1014,6 +1173,41 @@ fn add_channels(dir: &Path, done: &[Translated], from: Option<&str>) -> Vec<Stri
         }
     }
     notes
+}
+
+/// The provider the agents of this import answer through: `@blok/agent` has one, so an agent of
+/// another one says so.
+fn one_provider(done: &mut [Translated]) -> Option<agents::Provider> {
+    let mut all: BTreeMap<&str, (usize, agents::Provider)> = BTreeMap::new();
+    for one in done.iter() {
+        for provider in one.out.placed.iter().filter_map(|at| one.made[*at].agent) {
+            all.entry(provider.name).or_insert((0, provider)).0 += 1;
+        }
+    }
+    let (_, most) = all.into_values().max_by_key(|(times, _)| *times)?;
+    for made in done.iter_mut().flat_map(|one| &mut one.made) {
+        if let Some(own) = made.agent.filter(|own| *own != most) {
+            made.review.push(format!(
+                "its model was {}'s, and @blok/agent answers through one provider, here {}: change the model, or the node of the step `reply` in workflows/agents/turn",
+                own.name, most.name
+            ));
+        }
+    }
+    Some(most)
+}
+
+fn add_agent(dir: &Path, provider: Option<agents::Provider>) -> Vec<String> {
+    let here = dir.join("blocks/agent.block.json").exists();
+    let Some(provider) = provider.filter(|_| !here) else {
+        return Vec::new();
+    };
+    match cmd_add_block(dir, "@blok/agent", provider.name, false) {
+        Ok(_) => Vec::new(),
+        Err(why) => vec![format!(
+            "`blokctl add block @blok/agent --db {}` did not work: {}",
+            provider.name, why.message
+        )],
+    }
 }
 
 fn folder_of(id: &str) -> String {
