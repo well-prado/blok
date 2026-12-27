@@ -16,11 +16,27 @@ use super::usage::{Touched, source, touched};
 use super::{Tables, failed};
 use crate::studio_api::StudioState;
 use crate::studio_api::v1::links::each_step;
+use crate::studio_api::v1::plans::saved_queries;
 
 /// The queries there are, with the tables each touches and the workflows that run it.
 pub(super) async fn list(State(state): State<StudioState>) -> Response {
-    let Some(shelf) = state.shelf.clone() else {
-        return Json(json!({ "queries": [] })).into_response();
+    let texts: BTreeMap<String, String> = match saved_queries(&state).await {
+        Ok(Some(saved)) => saved
+            .into_iter()
+            .map(|(name, one)| (name, one.text))
+            .collect(),
+        Ok(None) => {
+            let Some(shelf) = state.shelf.clone() else {
+                return Json(json!({ "queries": [] })).into_response();
+            };
+            let names = shelf.queries().into_iter();
+            let text = |name: String| {
+                let sql = shelf.query(&name).unwrap_or_default();
+                (name, sql)
+            };
+            names.map(text).collect()
+        }
+        Err(err) => return failed(&err),
     };
     // Without a database the queries are still there to choose from.
     let tables = Tables::read(&state).await;
@@ -36,8 +52,7 @@ pub(super) async fn list(State(state): State<StudioState>) -> Response {
             }
         });
     }
-    let queries = shelf.queries().into_iter().map(|name| {
-        let sql = shelf.query(&name).unwrap_or_default();
+    let queries = texts.into_iter().map(|(name, sql)| {
         let Touched { writes, reads } = touched(&sql, &names);
         json!({
             "file": format!("queries/{name}.sql"),

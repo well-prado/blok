@@ -2,6 +2,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError } from "@/api/client";
+import { useCan } from "@/api/hooks";
 import type { RunDetail } from "@/api/types";
 import { Canvas, type CanvasHandle, type Insets, type Sign, type Tools } from "@/canvas/Canvas";
 import { entriesOf, infoOf } from "@/canvas/entries";
@@ -12,6 +13,7 @@ import type { Opened } from "@/canvas/sizes";
 import { Button, Divider, Keys, MenuItem, type Place as At, Popover, Toast, cx } from "@/ds";
 import { title } from "@/lib/format";
 import { split } from "@/lib/names";
+import { PublishButton } from "@/publish/PublishButton";
 import { useFilm } from "@/runs/useFilm";
 import { Header, Page, Trouble } from "@/shell/Page";
 import { useSay } from "@/shell/Toasts";
@@ -62,6 +64,7 @@ export function EditPage({ id, file, last, tabs, search, change, served }: EditP
 	const [picking, setPicking] = useState<Picking | null>(null);
 	const [menu, setMenu] = useState<{ id: string; at: At } | null>(null);
 	const [dialog, setDialog] = useState<"save" | "blocked" | null>(null);
+	const can = useCan();
 	const [running, setRunning] = useState(!!search.try);
 	const [hovered, setHovered] = useState<string | null>(null);
 	const [zoom, setZoom] = useState(100);
@@ -269,9 +272,15 @@ export function EditPage({ id, file, last, tabs, search, change, served }: EditP
 			middle={tabs}
 			right={
 				definition && (
-					<Button variant={work.dirty ? "primary" : "secondary"} disabled={!work.dirty} onClick={askSave}>
-						{work.dirty ? "Salvar" : "Salvo"}
-					</Button>
+					<>
+						{work.dirty ? (
+							<Button variant="primary" onClick={askSave}>
+								Salvar
+							</Button>
+						) : (
+							<PublishButton otherwise={<Button disabled variant="secondary">Salvo</Button>} />
+						)}
+					</>
 				)
 			}
 		/>
@@ -337,7 +346,7 @@ export function EditPage({ id, file, last, tabs, search, change, served }: EditP
 					step={run?.steps.find((one) => one.path === block.path)}
 					tried={!!tried}
 					onChange={work.change}
-					onTry={() => tryUntil(block)}
+					onTry={can.try ? () => tryUntil(block) : undefined}
 					trying={trying.isPending}
 					onPickUndo={() => setPicking({ undoOf: entryOf(block.id) })}
 				/>
@@ -362,7 +371,7 @@ export function EditPage({ id, file, last, tabs, search, change, served }: EditP
 						definition={definition}
 						groups={groups}
 						onChange={work.change}
-						onTry={block.kind === "step" ? () => tryUntil(block) : undefined}
+						onTry={can.try && block.kind === "step" ? () => tryUntil(block) : undefined}
 						trying={trying.isPending}
 						onPickUndo={() => setPicking({ undoOf: entryOf(block.id) })}
 					/>
@@ -415,7 +424,8 @@ export function EditPage({ id, file, last, tabs, search, change, served }: EditP
 			{code && <CodePanel workflow={infoOf(id, definition)} definition={definition} draft={work.text()} blocks={blocks} lit={graph.blocks.get(hovered ?? openId ?? "")} onPick={open} onHover={setHovered} />}
 			{header}
 			<div className="foot foot-mid" style={{ gap: 12 }}>
-				{running && <TryPanel
+				{running && can.try && (
+					<TryPanel
 						workflow={id}
 						last={last}
 						typed={typed}
@@ -424,8 +434,9 @@ export function EditPage({ id, file, last, tabs, search, change, served }: EditP
 							setTyped(what.request ? { body: what.request.body } : null);
 							trying.mutate(what);
 						}}
-					/>}
-				{!running && !picking && definition.steps.length > 0 && work.checked && problems.length > 0 && (
+					/>
+				)}
+				{!(running && can.try) && !picking && definition.steps.length > 0 && work.checked && problems.length > 0 && (
 					<Toast
 						color={errors.length ? "red" : "amber"}
 						action={
@@ -445,9 +456,11 @@ export function EditPage({ id, file, last, tabs, search, change, served }: EditP
 					</Toast>
 				)}
 				<div className="pan dock" role="toolbar" aria-label="Canvas">
-					<Button variant="primary" icon="play" disabled={trying.isPending || !definition.steps.length} onClick={() => setRunning(!running)}>
-						{trying.isPending ? "Rodando" : "Rodar"}
-					</Button>
+					{can.try && (
+						<Button variant="primary" icon="play" disabled={trying.isPending || !definition.steps.length} onClick={() => setRunning(!running)}>
+							{trying.isPending ? "Rodando" : "Rodar"}
+						</Button>
+					)}
 					<Button icon="plus" onClick={addAtEnd}>
 						Bloco
 					</Button>
@@ -474,7 +487,7 @@ export function EditPage({ id, file, last, tabs, search, change, served }: EditP
 							Abrir
 						</MenuItem>
 					)}
-					{chosen.path && chosen.kind === "step" && (
+					{can.try && chosen.path && chosen.kind === "step" && (
 						<MenuItem icon="play" onClick={from(() => tryUntil(chosen))}>
 							Rodar até aqui
 						</MenuItem>

@@ -144,13 +144,48 @@ impl ProjectShelf {
     }
 }
 
+/// The workflow `text` would be as the file `file` of the project in `dir`.
+pub(crate) fn draft_in(
+    dir: &Path,
+    file: &str,
+    text: &str,
+    nodes: &[String],
+) -> Result<Draft, BlokError> {
+    let refuse = |why: &str| BlokError::invalid_input(format!("{file}: {why}"), "studio.draft");
+    let mut parts = Path::new(file).components();
+    let inside = parts
+        .clone()
+        .all(|part| matches!(part, Component::Normal(_)));
+    if !inside || parts.next() != Some(Component::Normal("workflows".as_ref())) {
+        return Err(refuse("a workflow's file is in the workflows/ folder."));
+    }
+    let mut reader = WorkflowReader::new(dir, nodes.iter());
+    for id in nodes.iter().filter(|id| id.starts_with("workflows/")) {
+        reader.add_workflow(id);
+    }
+    let read = reader.read_text(&dir.join(file), text)?;
+    let (id, workflow) = read.ok_or_else(|| refuse("it holds no workflow."))?;
+    let source = reader.sources().get(&id).cloned();
+    let source = source.ok_or_else(|| refuse("it holds no workflow."))?;
+    let project = BlokProjectConfig::load(dir).ok();
+    let mode = project.as_ref().and_then(|p| p.verify).unwrap_or_default();
+    let accepts = project.and_then(|mut p| p.verify_allow.remove(&id));
+    Ok(Draft {
+        accepts: (mode != IsolationMode::Off).then(|| accepts.unwrap_or_default()),
+        strict: mode == IsolationMode::Strict,
+        id,
+        workflow,
+        source,
+    })
+}
+
 impl Shelf for ProjectShelf {
-    fn connected(&self) -> BTreeSet<String> {
+    fn connected(&self) -> Option<BTreeSet<String>> {
         // A connections file that cannot be read stops the app itself, which says why.
         let store = load_secret_store(&self.dir, self.jwt_secret.as_deref()).unwrap_or_default();
         let file = ConnectionSecretsFile::load_or_default(&self.dir).unwrap_or_default();
         let providers = file.connections.into_values().map(|c| c.provider);
-        store.names().map(str::to_owned).chain(providers).collect()
+        Some(store.names().map(str::to_owned).chain(providers).collect())
     }
 
     /// Asks in the background: the first look says nothing, and an unreachable GitHub says
@@ -294,32 +329,7 @@ impl Shelf for ProjectShelf {
     }
 
     fn draft(&self, file: &str, text: &str, nodes: &[String]) -> Result<Draft, BlokError> {
-        let refuse = |why: &str| BlokError::invalid_input(format!("{file}: {why}"), "studio.draft");
-        let mut parts = Path::new(file).components();
-        let inside = parts
-            .clone()
-            .all(|part| matches!(part, Component::Normal(_)));
-        if !inside || parts.next() != Some(Component::Normal("workflows".as_ref())) {
-            return Err(refuse("a workflow's file is in the workflows/ folder."));
-        }
-        let mut reader = WorkflowReader::new(&self.dir, nodes.iter());
-        for id in nodes.iter().filter(|id| id.starts_with("workflows/")) {
-            reader.add_workflow(id);
-        }
-        let read = reader.read_text(&self.dir.join(file), text)?;
-        let (id, workflow) = read.ok_or_else(|| refuse("it holds no workflow."))?;
-        let source = reader.sources().get(&id).cloned();
-        let source = source.ok_or_else(|| refuse("it holds no workflow."))?;
-        let project = BlokProjectConfig::load(&self.dir).ok();
-        let mode = project.as_ref().and_then(|p| p.verify).unwrap_or_default();
-        let accepts = project.and_then(|mut p| p.verify_allow.remove(&id));
-        Ok(Draft {
-            accepts: (mode != IsolationMode::Off).then(|| accepts.unwrap_or_default()),
-            strict: mode == IsolationMode::Strict,
-            id,
-            workflow,
-            source,
-        })
+        draft_in(&self.dir, file, text, nodes)
     }
 
     fn facts(&self, id: &str) -> Facts {

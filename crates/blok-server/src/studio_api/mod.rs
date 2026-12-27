@@ -11,6 +11,7 @@ pub mod history;
 pub mod metadata;
 pub mod observability;
 pub mod plans;
+pub mod publish;
 pub mod queues;
 mod run_filter;
 pub mod runs;
@@ -95,6 +96,8 @@ pub struct StudioState {
     pub shelf: Option<Arc<dyn shelf::Shelf>>,
     /// The project's workflow files, where they may be edited (`blokctl dev`).
     pub files: Option<Arc<dyn files::ProjectFiles>>,
+    /// The way of what was saved to the branch that is deployed (BLOK-458).
+    pub publisher: Option<Arc<dyn publish::Publisher>>,
     /// The versions of each workflow: Git's, or the published releases'.
     pub history: Option<Arc<dyn history::History>>,
     /// The project at each release `serve` wrote (BLOK-449).

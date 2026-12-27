@@ -238,6 +238,7 @@ export function useDraft(file: string | undefined, on: boolean): DraftWork {
 		cache.invalidateQueries({ queryKey: ["queries"] });
 		cache.invalidateQueries({ queryKey: ["source"] });
 		cache.invalidateQueries({ queryKey: ["edit", "drafts"] });
+		cache.invalidateQueries({ queryKey: ["publish"] });
 		// `blokctl dev` loads the new version a moment after the file changed.
 		for (const wait of [0, 700, 2000]) setTimeout(() => ["workflows", "workflow", "map"].forEach((key) => cache.invalidateQueries({ queryKey: [key] })), wait);
 		return true;

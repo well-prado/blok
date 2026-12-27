@@ -79,6 +79,10 @@ pub(super) async fn try_out(
     Json(ask): Json<Ask>,
 ) -> Result<Response, Refused> {
     may_act(&state, &headers)?;
+    if !files(&state)?.stays_here() {
+        let why = "This app runs what was deployed. Try the draft with blokctl dev, or publish it for the tests of its repository.";
+        return Err(refuse("read_only", ErrorCategory::Configuration, why).into());
+    }
     if state.trace_store.is_none() {
         let why = "This app keeps no history of runs, where a try shows its steps.";
         return Err(refuse("no_history", ErrorCategory::Configuration, why).into());

@@ -132,9 +132,11 @@ export function QueryBlock(p: Props) {
 				{making !== null ? (
 					<Button onClick={() => setMaking(null)}>Cancelar</Button>
 				) : (
-					<Button variant="secondary" icon="play" disabled={p.trying || !name || !!problem} onClick={p.onTry}>
-						{p.trying ? "Testando" : "Testar"}
-					</Button>
+					p.onTry && (
+						<Button variant="secondary" icon="play" disabled={p.trying || !name || !!problem} onClick={p.onTry}>
+							{p.trying ? "Testando" : "Testar"}
+						</Button>
+					)
 				)}
 			</div>
 		</div>

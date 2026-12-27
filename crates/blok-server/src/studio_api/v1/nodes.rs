@@ -50,7 +50,7 @@ pub(super) async fn list(
         return (StatusCode::BAD_REQUEST, Json(body));
     }
     let shelf = on_shelf(&state, |shelf| (shelf.connected(), shelf.offers())).await;
-    let (connected, offers) = shelf.map_or((None, Offers::default()), |(c, o)| (Some(c), o));
+    let (connected, offers) = shelf.unwrap_or_default();
     let connected = with_stored(&state, connected).await;
     let words = words(ask.q.as_deref());
     let mut hits: Vec<(usize, usize, Known<'_>)> = every(&state, &offers)
@@ -103,7 +103,7 @@ pub(super) async fn get_node(
         (connected, offers, shelf.facts(&wanted))
     };
     let (connected, offers, facts) = match on_shelf(&state, of_shelf).await {
-        Some((connected, offers, facts)) => (Some(connected), offers, Some(facts)),
+        Some((connected, offers, facts)) => (connected, offers, Some(facts)),
         None => (None, Offers::default(), None),
     };
     let connected = with_stored(&state, connected).await;

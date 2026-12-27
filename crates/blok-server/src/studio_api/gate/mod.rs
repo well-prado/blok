@@ -24,7 +24,7 @@ use serde_json::json;
 use tower::ServiceExt as _;
 
 use self::panel::NoGrant;
-pub use self::panel::{Grant, Panel};
+pub use self::panel::{GitToken, Grant, GrantedGit, Panel};
 pub use self::sessions::{OpensProjects, ProjectStudio};
 use self::sessions::{Session, Sessions, hash_of};
 use super::access::sign_in::is_this_machine;

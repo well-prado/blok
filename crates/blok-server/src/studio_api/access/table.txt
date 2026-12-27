@@ -86,6 +86,10 @@ GET    /__blok/api/v1/source/*file                               see
 GET    /__blok/api/v1/settings                                   see
 GET    /__blok/api/v1/catalog                                    see
 GET    /__blok/api/v1/languages                                  see
+GET    /__blok/api/v1/publish                                    see
+POST   /__blok/api/v1/publish                                    see edit
+DELETE /__blok/api/v1/publish                                    see edit
+GET    /__blok/api/v1/publish/files/*file                        see
 GET    /__blok/health                                            see
 GET    /__blok/workflows                                         see
 GET    /__blok/workflows/:name                                   see
