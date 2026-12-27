@@ -29,6 +29,7 @@ the others can be read in any order.
 | [Building with an AI agent](building-with-agents.md) | `blokctl mcp`: an agent without a terminal writes a workflow in a draft, tests it and fixes a failed run; you apply it. |
 | [Realtime](realtime.md) | WebSocket and SSE channels, presence, and a node that decides who may use each channel. |
 | [Routes that answer as things happen](live-routes.md) | `live` on an http trigger: a stream or a long poll that moves when a channel speaks; `realtime/publish@1`. |
+| [Studio on your computer](studio.md) | `npx blokctl studio`: one command starts the app and opens its Studio in the browser. |
 | [The Studio API](studio-api.md) | `/__blok/api/v1`: one run on its own workflow, each step with its state and output, for a screen or a script of yours. |
 | [Answers that arrive in pieces](streamed-answers.md) | `stream` on an http trigger: a node sends its text while it still writes it, with `ctx.write`. |
 | [Background work that starts at once](channel-triggers.md) | `channel` trigger: a workflow that runs a few milliseconds after a commit tells its channel. |

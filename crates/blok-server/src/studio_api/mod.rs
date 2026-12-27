@@ -10,6 +10,7 @@ pub mod queues;
 mod run_filter;
 pub mod runs;
 pub mod runtimes;
+pub mod screens;
 pub mod shelf;
 pub mod static_ui;
 pub mod tests;
@@ -75,7 +76,8 @@ pub struct StudioState {
     /// What the workflows were checked into, to check an edit of one without the others.
     pub shapes: Arc<BTreeMap<String, WorkflowShape>>,
     pub contracts: Arc<Vec<NodeContract>>,
-    pub studio_dist_dir: Option<PathBuf>,
+    /// Studio's own pages.
+    pub screens: screens::Screens,
     /// The app's `dashboards/` folder, served read-only at `/__blok/api/dashboards`.
     pub dashboards_dir: Option<PathBuf>,
     /// Says when the process is closing, so a live view ends instead of holding it open.
@@ -129,6 +131,7 @@ impl std::fmt::Debug for StudioState {
 pub fn studio_router(state: StudioState) -> Router {
     let require_auth = state.require_auth;
     let auth_state = state.clone();
+    let screens = screens::router().with_state(state.clone());
     let router = Router::new()
         .merge(catalog::router())
         .merge(runs::router())
@@ -139,16 +142,16 @@ pub fn studio_router(state: StudioState) -> Router {
         .merge(edge::router())
         .merge(observability::router())
         .merge(v1::router())
-        .merge(static_ui::router())
         .with_state(state);
-    if require_auth {
+    let router = if require_auth {
         router.layer(middleware::from_fn_with_state(
             auth_state,
             require_studio_auth,
         ))
     } else {
         router
-    }
+    };
+    router.merge(screens)
 }
 
 async fn require_studio_auth(

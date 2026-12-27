@@ -67,6 +67,7 @@ Options every command takes:
 - [`blokctl prove`](#blokctl-prove): Check every proved node (contract "proof", ADR 0043): run its prover on its spec in a fresh folder, accept only theorems resting on the prover's own axioms, check its properties on the handler, and write the receipt to blok.lock
 - [`blokctl run`](#blokctl-run): Execute a node or workflow locally after verifying host runtime readiness
 - [`blokctl dev`](#blokctl-dev): Start the local Blok 3 development server (HTTP triggers, `OpenAPI`, MCP, Studio UI, SQLite persistence)
+- [`blokctl studio`](#blokctl-studio): Open this project's Studio in the browser: joins the `blokctl dev` that runs in the folder, or starts one on a free port, which Ctrl-C stops
 - [`blokctl serve`](#blokctl-serve): Start the production / serverless Blok 3 HTTP server (HS256 JWT auth, `PORT` env, `SIGTERM` graceful drain)
 - [`blokctl edge`](#blokctl-edge): BLOK's own edge for several apps on one machine: TLS by SNI, routes by host to each app's upstreams (and static folders), :80 redirected to https. The file is watched and swapped without a restart (an invalid one is refused and the current one kept); a second `blokctl edge` can start on the same ports while this one drains (SIGTERM)
 - [`blokctl migrate`](#blokctl-migrate): Apply and inspect the project's SQL migrations (`migrations/NNNN_name.sql`)
@@ -874,6 +875,20 @@ blokctl dev [OPTIONS]
 | `--studio-dir <STUDIO_DIR>` | Optional path to built `apps/studio/dist` static SPA directory. |
 | `--vm` | Run every language's workers in a microVM built like the production image, compiled ones built on their production build image (ADR 0026; macOS on Apple Silicon and Linux; libkrun is downloaded once) |
 | `--workers` | Run queued jobs, crons and durable retries, as `serve --workers` does. They run the workflows dev booted with: restart dev after editing a queue or cron workflow. |
+| `--open` | Open Studio in the browser once the app listens. |
+
+## blokctl studio
+
+Open this project's Studio in the browser: joins the `blokctl dev` that runs in the folder, or starts one on a free port, which Ctrl-C stops
+
+```text
+blokctl studio [OPTIONS]
+```
+
+| Argument | Description |
+| --- | --- |
+| `--port <PORT>` | The port to start on (default: the first free one from 3000) |
+| `--no-open` | Only print the link. |
 
 ## blokctl serve
 

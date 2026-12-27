@@ -1,22 +1,10 @@
-//! Safe static asset server for `apps/studio/dist` mounted under `/__blok`.
+//! An app's own static files (`public/`), and what serving files safely takes.
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use axum::Router;
-use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
-
-use crate::studio_api::StudioState;
-
-pub fn router() -> Router<StudioState> {
-    Router::new()
-        .route("/__blok", get(serve_index))
-        .route("/__blok/", get(serve_index))
-        .route("/__blok/assets/*path", get(serve_asset))
-}
 
 /// Serves static assets and SPA `index.html` fallback from a project's `public/` directory.
 /// Never shadows API/system prefixes (`/api`, `/__blok`, `/mcp`, `/metrics`, `/openapi.json`, `/health`).
@@ -194,7 +182,7 @@ fn is_non_spa_prefix(path: &str) -> bool {
         || path == "/health"
 }
 
-async fn resolve_contained_file(root: PathBuf, rel: PathBuf) -> Option<PathBuf> {
+pub(super) async fn resolve_contained_file(root: PathBuf, rel: PathBuf) -> Option<PathBuf> {
     let full = root.join(rel);
     tokio::task::spawn_blocking(move || {
         let root_canon = std::fs::canonicalize(&root).ok()?;
@@ -206,42 +194,7 @@ async fn resolve_contained_file(root: PathBuf, rel: PathBuf) -> Option<PathBuf> 
     .flatten()
 }
 
-async fn serve_index(State(state): State<StudioState>) -> Response {
-    if let Some(dir) = &state.studio_dist_dir {
-        let index = dir.join("index.html");
-        if index.is_file() {
-            return serve_file(&index).await;
-        }
-    }
-    (
-        StatusCode::OK,
-        [(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("text/html; charset=utf-8"),
-        )],
-        "<!doctype html><html><body><h1>Blok 3 Studio API</h1><p>Build <code>apps/studio</code> and pass <code>--studio-dir apps/studio/dist</code> to serve the Studio SPA.</p></body></html>",
-    )
-        .into_response()
-}
-
-async fn serve_asset(
-    State(state): State<StudioState>,
-    AxumPath(rel_path): AxumPath<String>,
-) -> Response {
-    let Some(dir) = &state.studio_dist_dir else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let Some(safe_rel) = sanitize_rel_path(&rel_path) else {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
-    let assets_root = dir.join("assets");
-    match resolve_contained_file(assets_root, safe_rel).await {
-        Some(path) => serve_file(&path).await,
-        None => StatusCode::NOT_FOUND.into_response(),
-    }
-}
-
-fn sanitize_rel_path(raw: &str) -> Option<PathBuf> {
+pub(super) fn sanitize_rel_path(raw: &str) -> Option<PathBuf> {
     let mut clean = PathBuf::new();
     for comp in Path::new(raw).components() {
         match comp {
@@ -251,10 +204,6 @@ fn sanitize_rel_path(raw: &str) -> Option<PathBuf> {
         }
     }
     Some(clean)
-}
-
-async fn serve_file(path: &Path) -> Response {
-    serve_file_for(path, &HeaderMap::new()).await
 }
 
 /// A file with its `ETag` (CLOUD-45): `If-None-Match` that names it gets `304`, and a single
@@ -303,7 +252,7 @@ async fn serve_file_for(path: &Path, headers: &HeaderMap) -> Response {
 }
 
 /// A strong validator from the content: the first 16 hex digits of its SHA-256, quoted.
-fn etag_of(bytes: &[u8]) -> String {
+pub(super) fn etag_of(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(bytes);
     let hex = digest.iter().take(8).fold(String::new(), |mut out, b| {
@@ -315,7 +264,7 @@ fn etag_of(bytes: &[u8]) -> String {
 }
 
 /// `If-None-Match` names this version (`*`, or the tag, weak or strong: a weak comparison).
-fn if_none_match(headers: &HeaderMap, etag: &str) -> bool {
+pub(super) fn if_none_match(headers: &HeaderMap, etag: &str) -> bool {
     headers
         .get_all(header::IF_NONE_MATCH)
         .iter()
@@ -378,7 +327,7 @@ fn asked_range(headers: &HeaderMap, etag: &str, len: usize) -> Asked {
 /// A file whose name carries its content hash (`index-B_4Xvezc.js`, as Vite writes it under
 /// `assets/`) never changes: a CDN and the browser keep it a year, so an app that sleeps
 /// (scale to zero) is not woken for it. Anything else is checked again on every use.
-fn cache_control_for(path: &Path) -> HeaderValue {
+pub(super) fn cache_control_for(path: &Path) -> HeaderValue {
     if is_hashed_asset(path) {
         HeaderValue::from_static("public, max-age=31536000, immutable")
     } else {
@@ -414,7 +363,7 @@ fn is_hashed_asset(path: &Path) -> bool {
             .any(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
 }
 
-fn mime_for_path(path: &Path) -> &'static str {
+pub(super) fn mime_for_path(path: &Path) -> &'static str {
     match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
         "html" => "text/html; charset=utf-8",
         "js" | "mjs" => "application/javascript; charset=utf-8",

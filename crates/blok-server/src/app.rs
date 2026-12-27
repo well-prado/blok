@@ -36,6 +36,7 @@ use crate::realtime::{
     Beat, ChannelRules, RealtimeHub, RealtimeRouterConfig, SocketIo, SocketIoConfig,
     realtime_router, socketio_router,
 };
+use crate::studio_api::screens::Screens;
 use crate::studio_api::static_ui::{page_errors, serve_public_spa};
 use crate::studio_api::v1::connections::ConnectionsPanel;
 use crate::studio_api::{StudioState, studio_router};
@@ -176,7 +177,7 @@ pub struct BlokServerBuilder {
     workflows: Arc<Vec<(String, Workflow)>>,
     contracts: Arc<Vec<NodeContract>>,
     shapes: Arc<BTreeMap<String, WorkflowShape>>,
-    studio_dist_dir: Option<PathBuf>,
+    screens: Screens,
     dashboards_dir: Option<PathBuf>,
     workflow_sources: Arc<crate::studio_api::WorkflowSources>,
     shelf: Option<Arc<dyn crate::studio_api::shelf::Shelf>>,
@@ -230,7 +231,7 @@ impl BlokServerBuilder {
             workflows: workflows.into(),
             contracts: Arc::default(),
             shapes: shapes.into(),
-            studio_dist_dir: None,
+            screens: Screens::default(),
             dashboards_dir: None,
             workflow_sources: Arc::default(),
             shelf: None,
@@ -292,8 +293,9 @@ impl BlokServerBuilder {
         self
     }
 
-    pub fn studio_dist_dir(mut self, dir: PathBuf) -> Self {
-        self.studio_dist_dir = Some(dir);
+    /// Studio's own pages: the ones packed in the binary, or a build in a folder.
+    pub fn studio_screens(mut self, screens: Screens) -> Self {
+        self.screens = screens;
         self
     }
 
@@ -841,7 +843,7 @@ impl BlokServerBuilder {
             workflows: self.workflows,
             shapes: self.shapes,
             contracts: self.contracts,
-            studio_dist_dir: self.studio_dist_dir,
+            screens: self.screens,
             dashboards_dir: self.dashboards_dir,
             realtime_hub: self.realtime_hub,
             workflow_sources: self.workflow_sources,

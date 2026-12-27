@@ -186,3 +186,18 @@ together has to know the engine's step keys, and shows a waiting run as a failed
   unclaimed instead of failing it.
 - **A resumed cron starts from now.** Its mark moves before the pause ends, so no replica finds an old tick to make up for.
 - **Nothing may read a step that is off, not even with `!= null`.** A run would go on with a null nobody meant.
+
+## Addendum: how Studio is opened (BLOK-433, BLOK-459)
+
+- **Its pages come inside `blokctl`.** `crates/blok-cli/build.rs` packs `apps/studio/dist`, each file in gzip, which is also how most browsers
+  take it. A build without them works, and the page says what is missing; the release sets `BLOK_STUDIO_DIST`, which makes them required.
+- **Everything of the page is under `/__blok/studio/`.** A path there that names no file is a page of the app, so a link to a run opens; a missing
+  file under `assets/` is a 404. `/__blok` redirects there. The page answers before any sign-in, since it holds nothing of the app and is what
+  asks for one, and its policy lets it load and call only its own origin.
+- **`blokctl studio` hands the key over with a ticket.** Any user of the machine can list the arguments of a process, and the browser's hold the
+  address it opens. So the address has a ticket, good once and for a minute, which answers a redirect to `/__blok/studio#key=..`; what
+  follows `#` is not sent to a server.
+- **It joins a running `dev` only after that one proves who it is.** `.blok/studio.secret.json` outlives a `dev` that was killed, and another
+  program may hold its port. `GET /api/v1` answers `instance`, a hash of the key; the command compares it before it sends the key.
+- **On npm it is a binary for each platform and a launcher.** No script runs at install and nothing is downloaded from elsewhere, so a locked-down
+  network and `--ignore-scripts` both work.

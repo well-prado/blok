@@ -7,7 +7,7 @@ mod check;
 mod connection_state;
 mod connection_test;
 pub mod connections;
-mod files;
+pub(super) mod files;
 mod graph;
 mod links;
 mod live;
@@ -63,9 +63,12 @@ pub fn router() -> Router<StudioState> {
 /// Which BLOK answers and what a caller may do here, so Studio turns the rest off with a reason
 /// instead of failing at the click.
 async fn about(State(state): State<StudioState>) -> Json<Value> {
+    // `blokctl` finds the `dev` of a folder by it.
+    let instance = state.files.as_ref().map(|files| files.instance());
     Json(json!({
         "api": 1,
         "blok": env!("CARGO_PKG_VERSION"),
+        "instance": instance,
         "signIn": state.require_auth,
         "can": {
             "see": true,
