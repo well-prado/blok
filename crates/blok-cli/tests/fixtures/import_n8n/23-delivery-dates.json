@@ -1,0 +1,211 @@
+{
+  "id": "23-delivery-dates",
+  "name": "Delivery dates",
+  "nodes": [
+    {
+      "id": "webhook",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "delivery-dates",
+        "responseMode": "lastNode",
+        "responseData": "allEntries",
+        "options": {}
+      },
+      "webhookId": "delivery-dates"
+    },
+    {
+      "id": "each-order",
+      "name": "Each order",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        200,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "body.orders",
+        "options": {}
+      }
+    },
+    {
+      "id": "due",
+      "name": "Due",
+      "type": "n8n-nodes-base.dateTime",
+      "typeVersion": 1,
+      "position": [
+        400,
+        0
+      ],
+      "parameters": {
+        "action": "calculate",
+        "value": "={{ $json.placed }}",
+        "operation": "add",
+        "duration": "={{ $json.days }}",
+        "timeUnit": "days",
+        "dataPropertyName": "due",
+        "options": {}
+      }
+    },
+    {
+      "id": "in-words",
+      "name": "In words",
+      "type": "n8n-nodes-base.dateTime",
+      "typeVersion": 1,
+      "position": [
+        600,
+        0
+      ],
+      "parameters": {
+        "value": "={{ $json.due }}",
+        "custom": true,
+        "toFormat": "dddd, MMMM Do YYYY, HH:mm",
+        "dataPropertyName": "words",
+        "options": {
+          "toTimezone": "America/Sao_Paulo"
+        }
+      }
+    },
+    {
+      "id": "day-it-was-placed",
+      "name": "Day it was placed",
+      "type": "n8n-nodes-base.dateTime",
+      "typeVersion": 2,
+      "position": [
+        800,
+        0
+      ],
+      "parameters": {
+        "operation": "formatDate",
+        "date": "={{ $json.placed }}",
+        "format": "custom",
+        "customFormat": "dd/MM/yyyy",
+        "outputFieldName": "day",
+        "options": {
+          "timezone": true,
+          "includeInputFields": true
+        }
+      }
+    },
+    {
+      "id": "week-it-is-due",
+      "name": "Week it is due",
+      "type": "n8n-nodes-base.dateTime",
+      "typeVersion": 2,
+      "position": [
+        1000,
+        0
+      ],
+      "parameters": {
+        "operation": "roundDate",
+        "date": "={{ $json.due }}",
+        "toNearest": "week",
+        "outputFieldName": "week",
+        "options": {
+          "includeInputFields": true
+        }
+      }
+    },
+    {
+      "id": "how-long",
+      "name": "How long",
+      "type": "n8n-nodes-base.dateTime",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "operation": "getTimeBetweenDates",
+        "startDate": "={{ $json.placed }}",
+        "endDate": "={{ $json.due }}",
+        "units": [
+          "week",
+          "day"
+        ],
+        "outputFieldName": "wait",
+        "options": {
+          "includeInputFields": true
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Each order",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Each order": {
+      "main": [
+        [
+          {
+            "node": "Due",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Due": {
+      "main": [
+        [
+          {
+            "node": "In words",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "In words": {
+      "main": [
+        [
+          {
+            "node": "Day it was placed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Day it was placed": {
+      "main": [
+        [
+          {
+            "node": "Week it is due",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Week it is due": {
+      "main": [
+        [
+          {
+            "node": "How long",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "timezone": "America/Sao_Paulo"
+  }
+}

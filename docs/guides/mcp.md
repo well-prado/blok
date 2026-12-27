@@ -24,7 +24,7 @@ contracts' validation, and idempotency for tools that move money.
 
 | Field | Meaning |
 |---|---|
-| `tool` | The tool's name; by default taken from the workflow id (`workflows/convert-money@1` is `convert_money`). |
+| `tool` | The tool's name, one of its own in its server; by default taken from the workflow id (`workflows/convert-money@1` is `convert_money`). |
 | `description` | What the agent reads to decide when to call it. Write it for a reader who sees nothing else. |
 | `title` | The tool's name for people. |
 | `annotations` | Hints a client uses to decide when to ask the person: `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`. They guard nothing. |

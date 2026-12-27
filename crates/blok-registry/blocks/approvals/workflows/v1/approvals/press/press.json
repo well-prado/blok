@@ -1,7 +1,7 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
   "name": "approvals/press",
-  "description": "Takes a button pressed on Slack, Telegram or WhatsApp ({{ADAPTER}}), wakes the run that waits, and answers { text, settled }: what to write in place of the buttons, and whether the question is over. Called by a webhook's workflow once it checked the service's signature, with { id, via, address, decision }: address is who pressed, as the service says it.",
+  "description": "Takes a button pressed on Slack, Telegram or WhatsApp ({{ADAPTER}}), wakes the run that waits, and answers { text, settled }: what to write in place of the buttons, and whether the question is over. Called by a webhook's workflow once it checked the service's signature, with { id, via, address, place?, decision }: address is who pressed and place the channel or group it happened in, as the service says them.",
   "version": "1.0.0",
   "steps": [
     {
@@ -11,6 +11,7 @@
         "id": "${request.body.id}",
         "via": "${request.body.via}",
         "address": "${request.body.address}",
+        "place": "${request.body.place}",
         "decision": "${request.body.decision}"
       },
       "catch": {

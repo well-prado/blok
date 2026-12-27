@@ -23,6 +23,7 @@ const OUTSIDE: &[&str] = &[
     "08-dates-and-texts",
     "10-feed-to-telegram",
     "12-triage-with-ai",
+    "23-delivery-dates",
 ];
 
 fn fixtures() -> PathBuf {
@@ -89,6 +90,9 @@ async fn service(State(calls): State<Calls>, method: Method, uri: Uri, body: Byt
 }
 
 fn answer(path: &str, query: &str, body: &Value, nth: usize) -> (u16, Value) {
+    if let Some(order) = path.strip_prefix("/shop/orders/") {
+        return (200, json!({ "order": order, "where": "on its way" }));
+    }
     match path {
         "/crm/leads" => (201, json!({ "id": 77, "email": body["email"] })),
         "/tickets" => (200, json!({ "id": 5, "team": body["team"] })),
@@ -130,8 +134,35 @@ fn answer(path: &str, query: &str, body: &Value, nth: usize) -> (u16, Value) {
     }
 }
 
+/// A model that uses each tool once, then says what they gave and how many questions it read.
+fn assistant(body: &Value) -> Value {
+    let all = body["messages"].as_array().unwrap();
+    let asked = |m: &&Value| m["role"] == "user";
+    let from = all.iter().rposition(|m| m["role"] == "user").unwrap();
+    let call = |name: &str, args: Value| {
+        json!({ "id": name, "type": "function",
+            "function": { "name": name, "arguments": args.to_string() } })
+    };
+    if from + 1 == all.len() {
+        return json!({ "role": "assistant", "content": null, "tool_calls": [
+            call("Order_status", json!({ "order": 1042 })),
+            call("Calculator", json!({ "input": "2*(3+4)" })),
+            call("Shout", json!({ "input": "thanks" }))
+        ] });
+    }
+    let read = all[from..].iter().filter(|m| m["role"] == "tool");
+    let read: Vec<&str> = read.filter_map(|m| m["content"].as_str()).collect();
+    let count = all.iter().filter(asked).count();
+    json!({ "role": "assistant", "content": format!("{} | {count} asked", read.join(" | ")) })
+}
+
 /// A model that finds "nothing works" urgent.
 fn model(body: &Value) -> Value {
+    if body["tools"].is_array() {
+        return json!({ "id": "c", "object": "chat.completion", "created": 1, "model": "gpt-4o-mini",
+            "choices": [{ "index": 0, "finish_reason": "stop", "message": assistant(body) }],
+            "usage": { "prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2 } });
+    }
     let found = if body.to_string().contains("nothing works") {
         json!({ "urgency": "high", "summary": "All is down" })
     } else {
@@ -202,6 +233,17 @@ impl Dev {
         let read = serde_json::from_str(&text);
         (status, read.unwrap_or(Value::String(text)))
     }
+
+    /// A call of Slack or of Meta, with its signature.
+    async fn signed(&self, path: &str, signature: &str, body: &Value) -> (u16, Value) {
+        let call = client()
+            .post(format!("{}{path}", self.base))
+            .header("x-hub-signature-256", signature)
+            .header("x-slack-signature", signature)
+            .header("x-slack-request-timestamp", "1");
+        let answer = call.json(body).send().await.unwrap();
+        (answer.status().as_u16(), answer.json().await.unwrap())
+    }
 }
 
 fn client() -> reqwest::Client {
@@ -216,7 +258,10 @@ fn workflows(into: &Path, base: &str, all: bool) -> Vec<String> {
         let Some(name) = name.strip_suffix(".json") else {
             continue;
         };
-        if all || !OUTSIDE.contains(&name) {
+        // Each of these has a test of its own.
+        let apart = ["18-", "19-", "20-", "21-", "24-"];
+        let apart = apart.iter().any(|own| name.starts_with(own));
+        if !apart && (all || !OUTSIDE.contains(&name)) {
             let text = std::fs::read_to_string(file.path()).unwrap();
             let text = text.replace(FAKE, base);
             std::fs::write(into.join(format!("{name}.json")), text).unwrap();
@@ -536,6 +581,426 @@ async fn a_form_is_a_page_and_a_question_waits_for_its_answer() {
     assert_eq!(calls.len(), 1, "{calls:?}\n{}", dev.said());
     let want = json!({ "to": "door", "text": "Rui, 3", "lunch": "Yes" });
     assert_eq!(calls[0]["body"], want);
+}
+
+/// A new app with the assistant imported, its tools beside it.
+fn assistant_app(label: &str, base: &str, from: &str) -> PathBuf {
+    let given = fresh_dir(&format!("files-{label}"));
+    let export = std::fs::read_to_string(fixtures().join("18-shop-assistant.json")).unwrap();
+    let file = given.join("shop.json");
+    std::fs::write(&file, export.replace(FAKE, base)).unwrap();
+    let app = fresh_dir(label);
+    ok(&app, &["init", "."]);
+    let args = ["import", "n8n", file.to_str().unwrap(), "--from", from];
+    let report = ok(&app, &args);
+    assert!(report.contains("100% translated"), "{report}");
+    app
+}
+
+/// Each tool of an agent is a workflow that says what the model fills (BLOK-541).
+#[test]
+fn an_agent_s_tools_are_workflows_with_an_input() {
+    let bare = fresh_dir("shop-no-catalog");
+    let app = assistant_app("shop-tools", FAKE, bare.to_str().unwrap());
+    assert!(app.join("blocks/agent.block.json").exists());
+    let of = |tool: &str| -> Value {
+        let path = format!("workflows/v1/shop-assistant/{tool}/{tool}.json");
+        serde_json::from_str(&std::fs::read_to_string(app.join(path)).unwrap()).unwrap()
+    };
+    let status = of("order-status");
+    assert_eq!(status["description"], "Where an order is");
+    let order = &status["input"]["properties"]["order"];
+    let want = json!({ "type": "number", "description": "The number of the order" });
+    assert_eq!(*order, want);
+    assert_eq!(status["input"]["required"], json!(["order"]));
+    assert!(status["trigger"].is_null());
+    assert_eq!(of("shout")["input"]["required"], json!(["input"]));
+}
+
+/// The agent answers with its tools and remembers the conversation, as it did in n8n (BLOK-541).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_uses_its_tools_and_remembers() {
+    let Ok(catalog) = std::env::var("BLOK_TEST_CATALOG") else {
+        return;
+    };
+    let (base, calls) = fake().await;
+    let app = assistant_app("shop-asked", &base, &catalog);
+    let openai = format!("apiBase={base}/v1");
+    connect(&app, "openai", &["apiKey=fake", &openai]);
+    ok(&app, &["check"]);
+    let dev = Dev::start(&app, &["--workers"]).await;
+    for asked in 1..=2 {
+        let question = json!({ "who": "ana", "question": "Where is 1042?" });
+        let (status, run) = dev.post("shop-assistant", &question).await;
+        assert_eq!(status, 202, "{run}\n{}", dev.said());
+        let body = ended(&dev, run["runId"].as_str().unwrap()).await;
+        let reply = format!(
+            "[{{\"order\":\"1042\",\"where\":\"on its way\"}}] | 14 | THANKS! | {asked} asked"
+        );
+        assert_eq!(body, json!({ "reply": reply, "to": "ana" }));
+    }
+    let calls = calls.lock().unwrap().clone();
+    let looked = calls.iter().filter(|c| c.to_string().contains("who=ana"));
+    assert_eq!(looked.count(), 2, "{calls:?}");
+}
+
+/// What a run's route would have answered, once it ended.
+async fn ended(dev: &Dev, run: &str) -> Value {
+    let url = format!("{}/__blok/api/runs/{run}", dev.base);
+    for _ in 0..200 {
+        let seen = client().get(&url).send().await.unwrap();
+        let seen: Value = seen.json().await.unwrap();
+        let seen = seen.get("run").unwrap_or(&seen);
+        if seen["status"] == "completed" {
+            return seen["output"]["$http"]["body"].clone();
+        }
+        assert_ne!(seen["status"], "failed", "{seen}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("{run} did not end:\n{}", dev.said());
+}
+
+/// A model of vectors and one that answers, in place of the catalog's: a word is one of 16 numbers,
+/// and the answer is what the model was told.
+fn own_models(app: &Path) {
+    let node = |name: &str, input: Value, output: Value, code: &str| {
+        let dir = app.join("nodes/v1/openai").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let closed = |fields: Value| json!({ "type": "object", "properties": fields, "additionalProperties": false });
+        let contract = json!({
+            "id": format!("openai/{name}@1"), "description": "For this test.",
+            "input": closed(input), "output": closed(output), "errors": [], "effects": [],
+            "connections": { "openai": { "provider": "openai" } }
+        });
+        std::fs::write(
+            dir.join(format!("{name}.contract.json")),
+            contract.to_string(),
+        )
+        .unwrap();
+        std::fs::write(dir.join(format!("{name}.mjs")), code).unwrap();
+    };
+    let (text, list) = (json!({ "type": "string" }), json!({ "type": "array" }));
+    node(
+        "embed",
+        json!({ "model": text, "inputs": list }),
+        json!({ "vectors": { "type": "array", "items": { "type": "array", "items": { "type": "number" } } } }),
+        r"const vector = (text) => {
+  const v = Array(16).fill(0.01);
+  for (const word of text.toLowerCase().match(/[a-z0-9]+/g) ?? []) {
+    let h = 7;
+    for (const c of word) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+    v[h % 16] += 1;
+  }
+  const size = Math.hypot(...v);
+  return v.map((x) => Number((x / size).toFixed(6)));
+};
+export default async ({ inputs }) => ({ vectors: inputs.map(vector) });
+",
+    );
+    node(
+        "chat",
+        json!({ "model": text, "system": text, "messages": list, "temperature": { "type": "number" } }),
+        json!({ "text": text }),
+        "export default async ({ system, messages }) => ({ text: `${system} | ${messages[0].content}` });\n",
+    );
+}
+
+/// Texts are cut, kept, found and answered from as in n8n, whose memory is a table here (BLOK-551).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_library_finds_its_texts_by_their_meaning() {
+    let app = fresh_dir("library");
+    ok(&app, &["init", "."]);
+    let bare = fresh_dir("library-no-catalog");
+    let file = fixtures().join("19-library.json");
+    let (file, bare) = (file.to_str().unwrap(), bare.to_str().unwrap());
+    let args = ["import", "n8n", file, "--from", bare];
+    let report = ok(&app, &args);
+    assert!(report.contains("100% translated"), "{report}");
+    own_models(&app);
+    connect(&app, "openai", &["apiKey=fake"]);
+    ok(&app, &["check"]);
+    let dev = Dev::start(&app, &[]).await;
+
+    // What the real n8n answered.
+    let keep = json!({ "pages": [
+        { "title": "Opening hours", "text": "The library opens at nine.\n\nOn Sundays it opens at noon and closes at five in the afternoon." },
+        { "title": "Loans", "text": "A book may be kept for three weeks.\nA film may be kept for two days." }
+    ] });
+    let piece = |title: &str, line: u8, text: &str| json!({ "title": title, "lines": { "from": line, "to": line }, "text": text });
+    let (hours, loans) = ("Opening hours", "Loans");
+    let kept = json!([
+        piece(hours, 1, "The library opens at nine."),
+        piece(
+            hours,
+            3,
+            "On Sundays it opens at noon and closes at five in the"
+        ),
+        piece(hours, 3, "and closes at five in the afternoon."),
+        piece(loans, 1, "A book may be kept for three weeks."),
+        piece(loans, 2, "A film may be kept for two days."),
+    ]);
+    let (status, body) = dev.post("library/keep", &keep).await;
+    assert_eq!((status, &body), (200, &kept), "{}", dev.said());
+
+    let about = json!({ "about": "when does it open on Sundays" });
+    let found = json!([
+        { "title": hours, "text": "On Sundays it opens at noon and closes at five in the", "score": 0.4919 },
+        { "title": hours, "text": "and closes at five in the afternoon.", "score": 0.3634 }
+    ]);
+    let (status, body) = dev.post("library/find", &about).await;
+    assert_eq!((status, &body), (200, &found), "{}", dev.said());
+
+    let question = "How long may a film be kept?";
+    let told = "Answer from these pages only:\nA film may be kept for two days.";
+    let (status, body) = dev
+        .post("library/ask", &json!({ "question": question }))
+        .await;
+    let answer = json!([{ "response": format!("{told} | {question}") }]);
+    assert_eq!((status, &body), (200, &answer), "{}", dev.said());
+}
+
+/// A new app with one of the workflows, brought with no catalog.
+fn alone(name: &str, base: &str) -> PathBuf {
+    let given = fresh_dir(&format!("files-{name}"));
+    let export = std::fs::read_to_string(fixtures().join(format!("{name}.json"))).unwrap();
+    let file = given.join("one.json");
+    std::fs::write(&file, export.replace(FAKE, base)).unwrap();
+    let app = fresh_dir(name);
+    ok(&app, &["init", "."]);
+    let (file, empty) = (file.to_str().unwrap(), given.to_str().unwrap());
+    let report = ok(&app, &["import", "n8n", file, "--from", empty]);
+    assert!(report.contains("100% translated"), "{report}");
+    app
+}
+
+/// An MCP server is one of the app, on the same path and with the same key, and each tool a
+/// workflow (BLOK-561). The texts are the real n8n's.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_mcp_server_keeps_its_address_its_key_and_its_tools() {
+    let (base, _) = fake().await;
+    let app = alone("20-shop-tools", &base);
+    let add = ["connection", "add", "custom", "--name", "shop-key"];
+    ok(&app, &[&add[..], &["--field", "value=s3cret"]].concat());
+    ok(&app, &["check"]);
+    let dev = Dev::start(&app, &[]).await;
+    let url = format!("{}/mcp/shop-tools", dev.base);
+    let ask = async |key: &str, method: &str, params: Value| -> (u16, Value) {
+        let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
+        let sent = client().post(&url).bearer_auth(key).json(&body).send();
+        let res = sent.await.unwrap();
+        (res.status().as_u16(), res.json().await.unwrap())
+    };
+    assert_eq!(ask("wrong", "tools/list", json!({})).await.0, 401);
+    let (_, listed) = ask("s3cret", "tools/list", json!({})).await;
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    let find = |name: &str| tools.iter().find(|t| t["name"] == name).unwrap();
+    assert_eq!(tools.len(), 3, "{listed}");
+    assert_eq!(
+        find("Order_status")["inputSchema"],
+        json!({ "type": "object", "required": ["order"], "properties": {
+            "order": { "type": "number", "description": "The number of the order" },
+            "language": { "type": "string", "description": "The language of the answer", "default": "en" }
+        } })
+    );
+    let days = "How many days a delivery to a state takes";
+    assert_eq!(find("Delivery_days")["description"], days);
+    for (name, given, want, refused) in [
+        (
+            "Order_status",
+            json!({ "order": 1042 }),
+            r#"[{"order":"1042","where":"on its way"}]"#,
+            false,
+        ),
+        ("Calculator", json!({ "input": "2*(3+4)" }), "14", false),
+        ("Delivery_days", json!({ "state": "SP" }), "1 day(s)", false),
+        (
+            "Delivery_days",
+            json!({ "state": "AM" }),
+            "No delivery to AM",
+            true,
+        ),
+    ] {
+        let call = json!({ "name": name, "arguments": given });
+        let (_, said) = ask("s3cret", "tools/call", call).await;
+        let said = &said["result"];
+        let text = said["content"][0]["text"].as_str().unwrap();
+        assert_eq!(said["isError"], refused, "{said}\n{}", dev.said());
+        assert!(
+            if refused {
+                text.contains(want)
+            } else {
+                text == want
+            },
+            "{said}"
+        );
+    }
+}
+
+/// A model that reads a review: what it is about, and how the person feels.
+const READER: &str = r#"export default async ({ messages }) => {
+  const text = messages.at(-1).content;
+  const has = (word) => text.includes(word);
+  const about = has("expensive") ? ["Price"] : has("colours") ? [] : ["Delivery"];
+  const said = { categories: about,
+    sentiment: has("never") ? "Negative" : has("a day") ? "Positive" : "Neutral", strength: 0.8, confidence: 0.9 };
+  return { text: JSON.stringify(said) };
+};
+"#;
+
+/// A model sorts the items: each goes on by the branch of its answer, as in n8n (BLOK-562).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_sorts_the_items_by_branch() {
+    let app = alone("21-sort-the-reviews", FAKE);
+    own_models(&app);
+    let chat = app.join("nodes/v1/openai/chat");
+    std::fs::write(chat.join("chat.mjs"), READER).unwrap();
+    let contract = chat.join("chat.contract.json");
+    let text = std::fs::read_to_string(&contract).unwrap();
+    let mut read: Value = serde_json::from_str(&text).unwrap();
+    read["input"]["properties"]["schema"] = json!({ "type": "object" });
+    std::fs::write(&contract, read.to_string()).unwrap();
+    connect(&app, "openai", &["apiKey=fake"]);
+    ok(&app, &["check"]);
+    let dev = Dev::start(&app, &[]).await;
+    let review = |name: &str, text: &str| json!({ "name": name, "text": text });
+    let given = json!({ "reviews": [
+        review("Ana", "It came in a day."), review("Bia", "It never came."), review("Caio", "Too expensive."),
+        review("Duda", "Nice colours."), review("Eva", "It came.")
+    ] });
+    let (status, body) = dev.post("sort-the-reviews", &given).await;
+    let to = |desk: &str, note: &str| json!({ "desk": desk, "note": note });
+    // Eva's is neutral, and nothing hangs from that branch.
+    let want = json!([
+        to("delivery", "Thanks, Ana"),
+        to("delivery", "Sorry, Bia: Negative"),
+        to("price", "Caio: Too expensive."),
+        to("other", "Duda"),
+    ]);
+    assert_eq!((status, &body), (200, &want), "{}", dev.said());
+}
+
+/// The three Nodes that check who called, in place of the catalog's: here `yes` is a signature.
+fn own_guards(app: &Path) {
+    let any = |names: &[&str]| -> Value {
+        let fields = names.iter().map(|n| ((*n).to_owned(), json!({})));
+        json!({ "type": "object", "properties": fields.collect::<serde_json::Map<_, _>>(),
+            "additionalProperties": false })
+    };
+    let node = |id: &str, input: &[&str], output: &[&str], code: &str| {
+        let (family, name) = id.split_once('/').unwrap();
+        let dir = app.join("nodes/v1").join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let contract = json!({
+            "id": format!("{id}@1"), "description": "For this test.", "input": any(input), "output": any(output),
+            "errors": [if id.contains("confirm") { "forbidden" } else { "invalid_signature" }], "effects": [],
+            "connections": { family.split('-').next().unwrap(): { "provider": family } }
+        });
+        let file = |end: &str| dir.join(format!("{name}.{end}"));
+        std::fs::write(file("contract.json"), contract.to_string()).unwrap();
+        let code = format!(
+            "const no = () => {{ throw Object.assign(new Error('no'), {{ code: 'invalid_signature' }}); }};\n\
+             export default async (i) => ({{ {code} }});\n"
+        );
+        std::fs::write(file("mjs"), code).unwrap();
+    };
+    let status = "status: i.signature === 'yes' ? 'valid' : no()";
+    let meta = ["signature", "body"];
+    node("whatsapp-cloud/verify-webhook", &meta, &["status"], status);
+    let answer = "$http: { status: 200, rawText: i.query['hub.challenge'] }";
+    node(
+        "whatsapp-cloud/confirm-webhook",
+        &["query"],
+        &["$http"],
+        answer,
+    );
+    let asked = ["signature", "body", "timestamp"];
+    let heard = "event: i.signature === 'yes' ? JSON.parse(i.body) : no(), challenge: JSON.parse(i.body).challenge ?? null";
+    node(
+        "slack/verify-webhook",
+        &asked,
+        &["event", "challenge"],
+        heard,
+    );
+}
+
+/// What Meta sends for some changes.
+fn changes(all: Vec<Value>) -> Value {
+    let change = |value| json!({ "value": value, "field": "messages" });
+    let all: Vec<Value> = all.into_iter().map(change).collect();
+    json!({ "object": "whatsapp_business_account", "entry": [{ "id": "1", "changes": all }] })
+}
+
+/// The bodies of the calls, once there are so many of them.
+async fn told(calls: &Calls, many: usize) -> Vec<Value> {
+    let read = || -> Vec<Value> {
+        let calls = calls.lock().unwrap();
+        calls.iter().map(|c| c["body"].clone()).collect()
+    };
+    for _ in 0..100 {
+        if read().len() >= many {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let mut told = read();
+    told.sort_by_key(ToString::to_string);
+    told
+}
+
+/// A message on `WhatsApp` or in a Slack channel starts the workflow, for the messages n8n took
+/// (BLOK-565).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_starts_the_workflow_and_the_app_is_answered_at_once() {
+    let (base, calls) = fake().await;
+    let app = alone("24-shop-messages", &base);
+    own_guards(&app);
+    let named = ["connection", "add", "whatsapp-cloud", "--name", "whatsapp"];
+    ok(&app, &[&named[..], &["--field", "appSecret=x"]].concat());
+    connect(&app, "slack", &["signingSecret=x"]);
+    ok(&app, &["check"]);
+    let dev = Dev::start(&app, &["--workers"]).await;
+    let send =
+        async |path: &str, signature: &str, body: Value| dev.signed(path, signature, &body).await;
+    let (whatsapp, slack) = ("/whatsapp/shop-messages", "/slack/shop-messages");
+    let said = |text: &str| json!({ "messages": [{ "from": "55", "type": "text", "text": { "body": text } }] });
+    let read = json!({ "statuses": [{ "id": "1", "status": "read" }] });
+    let received = (200, json!({ "received": true }));
+    let two = changes(vec![said("Oi"), said("Tudo bem?")]);
+    assert_eq!(send(whatsapp, "yes", two).await, received);
+    assert_eq!(send(whatsapp, "yes", changes(vec![read])).await, received);
+    let stranger = send(whatsapp, "no", changes(vec![said("Let me in")])).await;
+    assert_eq!(stranger.0, 401);
+    let asks = format!("{}{whatsapp}?hub.mode=subscribe&hub.challenge=77", dev.base);
+    let confirmed = client().get(asks).send().await.unwrap();
+    assert_eq!(confirmed.text().await.unwrap(), "77");
+
+    let event = |channel: &str, user: &str, text: &str| {
+        json!({ "type": "event_callback",
+            "event": { "type": "message", "channel": channel, "user": user, "text": text } })
+    };
+    let fine = (200, json!({ "challenge": null }));
+    assert_eq!(
+        send(slack, "yes", event("C2", "U1", "Elsewhere")).await,
+        fine
+    );
+    assert_eq!(
+        send(slack, "yes", event("C1", "UBOT", "Its own")).await,
+        fine
+    );
+    assert_eq!(
+        send(slack, "yes", event("C1", "U1", "Any news?")).await,
+        fine
+    );
+    assert_eq!(send(slack, "no", event("C1", "U1", "Forged")).await.0, 401);
+    let first = json!({ "type": "url_verification", "challenge": "abc" });
+    assert_eq!(
+        send(slack, "yes", first).await,
+        (200, json!({ "challenge": "abc" }))
+    );
+
+    let to = |from: &str, text: &str| json!({ "from": from, "text": text });
+    let want = [to("55", "Oi"), to("55", "Tudo bem?"), to("U1", "Any news?")];
+    assert_eq!(told(&calls, 3).await, want, "{}", dev.said());
 }
 
 /// What has no translation stays in the app as a step that stops the run, named in the report.
