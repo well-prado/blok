@@ -34,6 +34,9 @@ const SCOPE: &[&str] = &[
     "$getWorkflowStaticData",
     "$now",
     "$today",
+    "$fromAI",
+    "$fromAi",
+    "$fromai",
 ];
 const DATES: &[&str] = &["DateTime", "Duration", "Interval"];
 /// n8n's own methods, which a value here does not have.

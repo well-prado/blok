@@ -14,6 +14,7 @@ use super::marketplace::cmd_add_block;
 use super::node_catalog::add_from;
 use crate::project::BlokProjectConfig;
 
+mod agents;
 mod ai;
 mod ask;
 mod called;
@@ -29,6 +30,7 @@ mod rounds;
 mod service;
 mod sql;
 mod tables;
+mod tools;
 mod triggers;
 
 use export::{Node, OnError, Workflow};
@@ -90,6 +92,7 @@ pub fn cmd_import_n8n(project_dir: &Path, ask: &ImportN8n<'_>) -> Result<String,
     let index = called::Index::of(&all);
     let mut done: Vec<Translated> = all.into_iter().map(|wf| translate(wf, &index)).collect();
     let tables = tables::gather(&mut done);
+    let provider = one_provider(&mut done);
     for one in &done {
         refuse_to_overwrite(project_dir, &one.wf.slug, ask.force)?;
     }
@@ -114,6 +117,7 @@ pub fn cmd_import_n8n(project_dir: &Path, ask: &ImportN8n<'_>) -> Result<String,
     tables::write(&files, project_dir, &tables)?;
     let mut added = add_nodes(project_dir, &done, catalog);
     added.extend(add_channels(project_dir, &done, ask.from));
+    added.extend(add_agent(project_dir, provider));
     // A block or a recipe writes in blok.json too.
     let mut config = BlokProjectConfig::load(project_dir)?;
     let codes = error_codes(project_dir, &done);
@@ -201,6 +205,7 @@ fn translate(wf: Workflow, index: &called::Index) -> Translated {
     for (at, start) in &starts {
         flow.trigger(*at, start, starts.len() > 1);
     }
+    flow.tools();
     let out = std::mem::take(&mut flow.out);
     // What was only found missing while the steps were put together stops the run too.
     for one in &mut made {
@@ -261,13 +266,21 @@ fn one(wf: &Workflow, at: usize, index: &called::Index) -> Result<Made, String> 
             ..Made::default()
         });
     }
+    if wf.is_tool(at) {
+        return Ok(tools::translate(wf, at, index));
+    }
+    if let Some(made) = ai::translate(wf, at, index) {
+        return made;
+    }
+    of_kind(wf, node, index)
+}
+
+/// What a node does, by its type.
+fn of_kind(wf: &Workflow, node: &Node, index: &called::Index) -> Result<Made, String> {
     if ask::is_question(node) {
         return ask::translate(node);
     }
     if let Some(made) = own::translate(node) {
-        return made;
-    }
-    if let Some(made) = ai::translate(wf, at) {
         return made;
     }
     if let Some(made) = sql::translate(node) {
@@ -290,13 +303,19 @@ fn finished(wf: &Workflow, at: usize, made: Result<Made, String>) -> Made {
     for code in made.codes_mut() {
         code.js.find_steps(|name| wf.find(name).is_some());
     }
+    let filled = |c: &&Code| c.js.scope.contains("$fromAI");
+    if made.tool.is_none() && made.codes().iter().any(filled) {
+        made.missing
+            .push("$fromAI, which only the tool of an agent has".to_owned());
+    }
+    let is_server = made.tool.as_ref().is_some_and(|t| t.server.is_some());
     if !made.missing.is_empty() && matches!(made.shape, Shape::Skip) {
         let mut code = Code::new("pass", Vec::new(), js::Js::default());
         code.outputs = left_through(wf, at);
         made.outputs.clone_from(&code.outputs);
         made.shape = Shape::Step(Box::new(code));
     }
-    if matches!(made.shape, Shape::Skip) && wf.is_read(&node.name) {
+    if matches!(made.shape, Shape::Skip) && wf.is_read(&node.name) && !is_server {
         let mut code = Code::new("pass", Vec::new(), js::Js::default());
         code.outputs = vec!["items".to_owned()];
         made.shape = Shape::Step(Box::new(code));
@@ -304,6 +323,7 @@ fn finished(wf: &Workflow, at: usize, made: Result<Made, String>) -> Made {
     if matches!(made.shape, Shape::Skip) {
         made.outputs = vec!["items".to_owned()];
     }
+    tools::says(&mut made);
     errors(node, &mut made);
     let outputs = made.outputs.clone();
     for code in made.codes_mut() {
@@ -495,14 +515,25 @@ fn line(one: &Translated, at: usize) -> Line {
         let carried = |owner: &usize| {
             one.out.placed.contains(owner)
                 && one.made[*owner].missing.is_empty()
-                && ai::is_carried(&node.kind)
+                && if one.made[*owner].agent.is_some() {
+                    agents::is_carried(&node.kind)
+                        || (node.kind.starts_with("outputParser") && ai::is_carried(&node.kind))
+                } else {
+                    ai::is_carried(&node.kind)
+                }
         };
         let names: Vec<&str> = owners
             .iter()
             .map(|o| one.wf.nodes[*o].name.as_str())
             .collect();
         became = format!("part of \"{}\"", names.join("\", \""));
-        if !owners
+        if made.tool.is_some() && one.out.placed.contains(&at) {
+            became = format!("a tool of \"{}\"", names.join("\", \""));
+            if !made.became.is_empty() {
+                became = format!("{became}: {}", made.became);
+            }
+            (status, notes) = state(&made.missing, &made.review);
+        } else if !owners
             .iter()
             .any(|o| one.out.placed.contains(o) || !one.wf.owners(*o).is_empty())
         {
@@ -572,7 +603,20 @@ fn needed(one: &Translated, catalog: Option<&Catalog>) -> Vec<Connection> {
         }
     };
     for at in &one.out.placed {
-        if let Shape::Service { call, .. } = &one.made[*at].shape {
+        let made = &one.made[*at];
+        if let Some(server) = made.tool.as_ref().and_then(|t| t.server.as_ref()) {
+            need("mcp", &server.connection, None);
+        }
+        if let Some(provider) = made.agent {
+            let model = one.wf.model_of(&one.wf.nodes[*at]);
+            let was = model.and_then(|m| m.credentials.first());
+            need(
+                provider.name,
+                provider.name,
+                was.map(|(_, name)| name.as_str()),
+            );
+        }
+        if let Shape::Service { call, .. } = &made.shape {
             let node = &one.wf.nodes[*at];
             let owner = one.wf.model_of(node).unwrap_or(node);
             let was = owner.credentials.first().map(|(_, name)| name.as_str());
@@ -680,6 +724,14 @@ impl Translated {
         for at in &self.out.placed {
             if let Shape::Service { call, .. } = &self.made[*at].shape {
                 all.insert(call.node.clone());
+            }
+            if let Some(provider) = self.made[*at].agent {
+                all.insert(provider.node.to_owned());
+                all.insert(agents::ANSWER.to_owned());
+            }
+            let tool = self.made[*at].tool.as_ref();
+            if tool.is_some_and(|t| t.server.is_some()) {
+                all.extend(["mcp/list-tools@1", "mcp/call-tool@1"].map(str::to_owned));
             }
         }
         all.extend(self.starts.iter().flat_map(|(_, s)| s.nodes.clone()));
@@ -897,6 +949,9 @@ fn error_codes(dir: &Path, done: &[Translated]) -> BTreeSet<String> {
             ["approvals/open@1", "approvals/close@1", "queue/enqueue@1"].map(str::to_owned),
         );
     }
+    if called.contains(agents::ANSWER) {
+        called.extend(agents::INSIDE.iter().map(|id| (*id).to_owned()));
+    }
     for id in called {
         if let Some(node) = ready.iter().find(|n| n.id == id) {
             codes.extend(node.errors.iter().cloned());
@@ -1014,6 +1069,41 @@ fn add_channels(dir: &Path, done: &[Translated], from: Option<&str>) -> Vec<Stri
         }
     }
     notes
+}
+
+/// The provider the agents of this import answer through: `@blok/agent` has one, so an agent of
+/// another one says so.
+fn one_provider(done: &mut [Translated]) -> Option<agents::Provider> {
+    let mut all: BTreeMap<&str, (usize, agents::Provider)> = BTreeMap::new();
+    for one in done.iter() {
+        for provider in one.out.placed.iter().filter_map(|at| one.made[*at].agent) {
+            all.entry(provider.name).or_insert((0, provider)).0 += 1;
+        }
+    }
+    let (_, most) = all.into_values().max_by_key(|(times, _)| *times)?;
+    for made in done.iter_mut().flat_map(|one| &mut one.made) {
+        if let Some(own) = made.agent.filter(|own| *own != most) {
+            made.review.push(format!(
+                "its model was {}'s, and @blok/agent answers through one provider, here {}: change the model, or the node of the step `reply` in workflows/agents/turn",
+                own.name, most.name
+            ));
+        }
+    }
+    Some(most)
+}
+
+fn add_agent(dir: &Path, provider: Option<agents::Provider>) -> Vec<String> {
+    let here = dir.join("blocks/agent.block.json").exists();
+    let Some(provider) = provider.filter(|_| !here) else {
+        return Vec::new();
+    };
+    match cmd_add_block(dir, "@blok/agent", provider.name, false) {
+        Ok(_) => Vec::new(),
+        Err(why) => vec![format!(
+            "`blokctl add block @blok/agent --db {}` did not work: {}",
+            provider.name, why.message
+        )],
+    }
 }
 
 fn folder_of(id: &str) -> String {

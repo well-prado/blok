@@ -37,6 +37,7 @@ pub(super) const ITEMS: &[&str] = &[
     "filled",
     "plainText",
     "sentFile",
+    "calculate",
 ];
 /// And the ones files/services.mjs gives.
 pub(super) const SERVICES: &[&str] = &[
@@ -56,6 +57,10 @@ pub(super) const SERVICES: &[&str] = &[
     "question",
     "replied",
     "without",
+    "asking",
+    "spoken",
+    "place",
+    "stored",
 ];
 
 /// An argument of the shared function that makes a handler.
@@ -135,6 +140,10 @@ pub(super) struct Made {
     pub query: Option<String>,
     /// How it asks a person: the channel of workflows/approvals/ask@1.
     pub asks_on: Option<&'static str>,
+    /// The provider of the agent it is.
+    pub agent: Option<super::agents::Provider>,
+    /// The tool of an agent it is.
+    pub tool: Option<super::tools::Tool>,
     /// The data table it works on.
     pub table: Option<super::tables::Table>,
     /// How the report names what it became.
@@ -365,6 +374,9 @@ impl Code {
         }
         if !self.js.env.is_empty() {
             all["env"] = json!({ "type": "object" });
+        }
+        if self.js.scope.contains("$fromAI") || self.make == "tool" {
+            all["ai"] = json!({ "type": "object" });
         }
         if self.js.scope.contains("$runIndex") {
             all["run"] = json!({ "type": "integer" });

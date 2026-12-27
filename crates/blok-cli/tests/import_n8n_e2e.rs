@@ -89,6 +89,9 @@ async fn service(State(calls): State<Calls>, method: Method, uri: Uri, body: Byt
 }
 
 fn answer(path: &str, query: &str, body: &Value, nth: usize) -> (u16, Value) {
+    if let Some(order) = path.strip_prefix("/shop/orders/") {
+        return (200, json!({ "order": order, "where": "on its way" }));
+    }
     match path {
         "/crm/leads" => (201, json!({ "id": 77, "email": body["email"] })),
         "/tickets" => (200, json!({ "id": 5, "team": body["team"] })),
@@ -130,8 +133,35 @@ fn answer(path: &str, query: &str, body: &Value, nth: usize) -> (u16, Value) {
     }
 }
 
+/// A model that uses each tool once, then says what they gave and how many questions it read.
+fn assistant(body: &Value) -> Value {
+    let all = body["messages"].as_array().unwrap();
+    let asked = |m: &&Value| m["role"] == "user";
+    let from = all.iter().rposition(|m| m["role"] == "user").unwrap();
+    let call = |name: &str, args: Value| {
+        json!({ "id": name, "type": "function",
+            "function": { "name": name, "arguments": args.to_string() } })
+    };
+    if from + 1 == all.len() {
+        return json!({ "role": "assistant", "content": null, "tool_calls": [
+            call("Order_status", json!({ "order": 1042 })),
+            call("Calculator", json!({ "input": "2*(3+4)" })),
+            call("Shout", json!({ "input": "thanks" }))
+        ] });
+    }
+    let read = all[from..].iter().filter(|m| m["role"] == "tool");
+    let read: Vec<&str> = read.filter_map(|m| m["content"].as_str()).collect();
+    let count = all.iter().filter(asked).count();
+    json!({ "role": "assistant", "content": format!("{} | {count} asked", read.join(" | ")) })
+}
+
 /// A model that finds "nothing works" urgent.
 fn model(body: &Value) -> Value {
+    if body["tools"].is_array() {
+        return json!({ "id": "c", "object": "chat.completion", "created": 1, "model": "gpt-4o-mini",
+            "choices": [{ "index": 0, "finish_reason": "stop", "message": assistant(body) }],
+            "usage": { "prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2 } });
+    }
     let found = if body.to_string().contains("nothing works") {
         json!({ "urgency": "high", "summary": "All is down" })
     } else {
@@ -216,7 +246,8 @@ fn workflows(into: &Path, base: &str, all: bool) -> Vec<String> {
         let Some(name) = name.strip_suffix(".json") else {
             continue;
         };
-        if all || !OUTSIDE.contains(&name) {
+        // The assistant's answer comes after its run: it has a test of its own.
+        if name != "18-shop-assistant" && (all || !OUTSIDE.contains(&name)) {
             let text = std::fs::read_to_string(file.path()).unwrap();
             let text = text.replace(FAKE, base);
             std::fs::write(into.join(format!("{name}.json")), text).unwrap();
@@ -536,6 +567,83 @@ async fn a_form_is_a_page_and_a_question_waits_for_its_answer() {
     assert_eq!(calls.len(), 1, "{calls:?}\n{}", dev.said());
     let want = json!({ "to": "door", "text": "Rui, 3", "lunch": "Yes" });
     assert_eq!(calls[0]["body"], want);
+}
+
+/// A new app with the assistant imported, its tools beside it.
+fn assistant_app(base: &str, from: &str) -> PathBuf {
+    let given = fresh_dir("files-shop");
+    let export = std::fs::read_to_string(fixtures().join("18-shop-assistant.json")).unwrap();
+    let file = given.join("shop.json");
+    std::fs::write(&file, export.replace(FAKE, base)).unwrap();
+    let app = fresh_dir("shop");
+    ok(&app, &["init", "."]);
+    let args = ["import", "n8n", file.to_str().unwrap(), "--from", from];
+    let report = ok(&app, &args);
+    assert!(report.contains("100% translated"), "{report}");
+    app
+}
+
+/// Each tool of an agent is a workflow that says what the model fills (BLOK-541).
+#[test]
+fn an_agent_s_tools_are_workflows_with_an_input() {
+    let bare = fresh_dir("shop-no-catalog");
+    let app = assistant_app(FAKE, bare.to_str().unwrap());
+    assert!(app.join("blocks/agent.block.json").exists());
+    let of = |tool: &str| -> Value {
+        let path = format!("workflows/v1/shop-assistant/{tool}/{tool}.json");
+        serde_json::from_str(&std::fs::read_to_string(app.join(path)).unwrap()).unwrap()
+    };
+    let status = of("order-status");
+    assert_eq!(status["description"], "Where an order is");
+    let order = &status["input"]["properties"]["order"];
+    let want = json!({ "type": "number", "description": "The number of the order" });
+    assert_eq!(*order, want);
+    assert_eq!(status["input"]["required"], json!(["order"]));
+    assert!(status["trigger"].is_null());
+    assert_eq!(of("shout")["input"]["required"], json!(["input"]));
+}
+
+/// The agent answers with its tools and remembers the conversation, as it did in n8n (BLOK-541).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_uses_its_tools_and_remembers() {
+    let Ok(catalog) = std::env::var("BLOK_TEST_CATALOG") else {
+        return;
+    };
+    let (base, calls) = fake().await;
+    let app = assistant_app(&base, &catalog);
+    let openai = format!("apiBase={base}/v1");
+    connect(&app, "openai", &["apiKey=fake", &openai]);
+    ok(&app, &["check"]);
+    let dev = Dev::start(&app, &["--workers"]).await;
+    for asked in 1..=2 {
+        let question = json!({ "who": "ana", "question": "Where is 1042?" });
+        let (status, run) = dev.post("shop-assistant", &question).await;
+        assert_eq!(status, 202, "{run}\n{}", dev.said());
+        let body = ended(&dev, run["runId"].as_str().unwrap()).await;
+        let reply = format!(
+            "[{{\"order\":\"1042\",\"where\":\"on its way\"}}] | 14 | THANKS! | {asked} asked"
+        );
+        assert_eq!(body, json!({ "reply": reply, "to": "ana" }));
+    }
+    let calls = calls.lock().unwrap().clone();
+    let looked = calls.iter().filter(|c| c.to_string().contains("who=ana"));
+    assert_eq!(looked.count(), 2, "{calls:?}");
+}
+
+/// What a run's route would have answered, once it ended.
+async fn ended(dev: &Dev, run: &str) -> Value {
+    let url = format!("{}/__blok/api/runs/{run}", dev.base);
+    for _ in 0..200 {
+        let seen = client().get(&url).send().await.unwrap();
+        let seen: Value = seen.json().await.unwrap();
+        let seen = seen.get("run").unwrap_or(&seen);
+        if seen["status"] == "completed" {
+            return seen["output"]["$http"]["body"].clone();
+        }
+        assert_ne!(seen["status"], "failed", "{seen}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("{run} did not end:\n{}", dev.said());
 }
 
 /// What has no translation stays in the app as a step that stops the run, named in the report.

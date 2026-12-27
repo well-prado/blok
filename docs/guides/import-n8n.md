@@ -104,11 +104,13 @@ The first line says how much was translated: `92% translated: 23 of 25 nodes, 4 
 | Wait | A short one holds the step; a long one is a `wait`, which survives a restart. |
 | Code | A handler with the same JavaScript, marked for review. |
 | HTTP Request | [`http/request@1`](outside-services.md), with the files it downloads or sends. A key in the address goes in the connection, as `queryAuth`. |
+| An Agent with tools or a memory | A step that calls `workflows/agents/answer@1` of [`@blok/agent`](agents.md), with the block added to the app. Each tool is a workflow of its own, whose `input` says what the model fills (`$fromAI`): any service above, HTTP Request, a workflow, code, the calculator, Think, Wikipedia, another agent, or the tools of an MCP server. The conversation is kept in the project's database. |
+| Files on disk, and S3 | The catalog's `s3/*` Nodes, on the bucket of the connection `s3`: `blokctl objects serve` is [one of your own](objects.md). |
 | Slack, Telegram, WhatsApp, Gmail, Google Sheets, Drive, Docs and Calendar, Notion, Airtable, HubSpot, GitHub, Supabase, Discord, X, LinkedIn, Todoist, Twilio, Redis, WordPress, RSS, e-mail | The catalog's Node, between a step that prepares its input and one that reads its answer. |
 | Basic LLM Chain, Information Extractor, a plain Agent, OpenAI, Gemini, Anthropic | The connector's chat Node, with a JSON schema when the answer has a shape. |
 
-These are always in **Missing**: agents with tools or memory ([`@blok/agent`](agents.md) is the ready block), Python code, SQL put together while the
-workflow runs, the pages of a form after the first, and a question asked of a whole Slack channel.
+These are always in **Missing**: Python code, SQL put together while the workflow runs, vector stores as a tool, the pages of a form after the first, and
+files on disk read by a pattern.
 
 ## Before you publish
 
@@ -127,7 +129,11 @@ workflow runs, the pages of a form after the first, and a question asked of a wh
 - **A database of the app's own needs no connection.** When the Postgres that n8n used becomes the app's, take `"connect": { "db": "postgres" }` out of
   the steps.
 - **A count from Postgres is a number here**, where n8n gives `"3"`, a text.
-- **Only the person asked can answer.** In n8n whoever has the message can. Give a chat or an address of one person, not of a group. Waiting needs
-  `blokctl serve --workers`, and the links need `BLOK_PUBLIC_APP_URL`.
+- **Who may answer a question.** A question to a person takes only that person's answer. One to a Slack channel (by its id) or a Telegram group takes the
+  answer of anybody in it. Waiting needs `blokctl serve --workers`, and the links need `BLOK_PUBLIC_APP_URL`.
+- **An agent with tools answers later.** Each tool is a run of its own, so a route that waits for the agent answers 202 with the `runId`, and the app needs
+  `--workers`. Answer the person from the workflow (a message on Telegram, an e-mail), or read the run. A conversation starts empty here.
+- **An app's agents share one provider.** The report names an agent whose model was of another.
+- **Two questions at once in one conversation**: the second gets `busy`. n8n let them run together, each without the other's answer.
 - **Fields lose their order between steps.** JSON has none, so a CSV made from data that came in a request has its columns in alphabetical order.
 - **A CSV read back is cleaner here.** n8n leaves an invisible mark in the name of the first column of the files it makes; BLOK does not.

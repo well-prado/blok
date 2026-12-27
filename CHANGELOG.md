@@ -18,6 +18,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **More of n8n comes over (BLOK-485).** `blokctl import n8n` now translates loops drawn with arrows, data tables (as tables of the project, with
   their migrations), Postgres and MySQL steps (values written into the SQL become parameters), forms (the page, its questions, files and last page)
   and "send and wait for a response", which becomes `workflows/approvals/ask@1` with the block and the channel's recipe added to the app.
+- **Agents of n8n with tools and a memory come over (BLOK-541).** `blokctl import n8n` makes them a step of `@blok/agent`, and each tool a workflow whose
+  `input` says what the model fills (`$fromAI`): services, HTTP Request, workflows, code, the calculator, another agent and MCP servers.
+- **Files that n8n kept on its disk, and its S3 steps, go to a bucket (BLOK-542)**, with the catalog's `s3/*` Nodes.
+- **A question to a whole Slack channel or Telegram group (BLOK-540).** An approver's address may be the channel's id: anybody in it answers, and the trail
+  keeps who pressed. It needs the recipes `approvals-slack` or `approvals-telegram` 1.1.0.
 - **One failed item does not stop the others (BLOK-486).** `"catch": { "as": "refused", "items": true }` on a step with `each` tries every item: null in
   place of the output of one that failed, and `${refused}` is the list of errors, each with its `index`. `until` may read the output of the item
   before.
@@ -29,6 +34,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **Handlers that import `"../lib/client"` without its extension run on Node.js (BLOK-546)**, as they do on Bun. About twenty catalog connectors, Anthropic and
+  Gemini among them, failed at their first call in an app without `runtime.bun`. A Node that imports from `bun` now enables that runtime when it is added.
+- **What n8n's Extract from File gives (BLOK-542):** the file's content alone, unless the step keeps the item it came with.
 - **A form's `done` that reads a field the answer does not have keeps the page's own words (BLOK-485),** instead of an empty title. A run that waits
   answers before it has the field.
 - **`blokctl run` works in an app with `@blok/approvals` (BLOK-537).** With no `--db` it refused the whole app, because `run/signal@1`, `run/start@1` and

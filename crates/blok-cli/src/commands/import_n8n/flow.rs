@@ -42,6 +42,8 @@ pub(super) struct Space {
     /// What gets to an input of a node from outside the file.
     pub given: HashMap<(usize, usize), String>,
     pub in_loop: bool,
+    /// What the model filled, in the workflow of an agent's tool.
+    pub ai: Option<Value>,
     /// Whether the file is a turn of a loop drawn with arrows: one starts when the last ended.
     pub in_turn: bool,
     /// The nodes of the file around it whose items it reads.
@@ -396,7 +398,12 @@ impl<'a> Flow<'a> {
     }
 
     fn place(&mut self, at: usize, space: &mut Space, inside: &HashMap<usize, usize>) {
-        let mut inputs = self.arrives(at, space, inside);
+        let inputs = self.arrives(at, space, inside);
+        self.put(at, inputs, space);
+    }
+
+    /// Writes a node's steps, which get these items.
+    pub(super) fn put(&mut self, at: usize, mut inputs: Vec<Vec<String>>, space: &mut Space) {
         let slug = self.slug(at).to_owned();
         let shape = self.made[at].shape.clone();
         let outputs = self.made[at].outputs.clone();
@@ -512,6 +519,10 @@ impl<'a> Flow<'a> {
             let of = |name: &String| (name.clone(), json!(format!("${{env.{name}}}")));
             let all: serde_json::Map<String, Value> = code.js.env.iter().map(of).collect();
             given["env"] = Value::Object(all);
+        }
+        let filled = code.make == "tool" || code.js.scope.contains("$fromAI");
+        if let Some(ai) = space.ai.as_ref().filter(|_| filled) {
+            given["ai"] = ai.clone();
         }
         if space.in_loop && code.js.scope.contains("$runIndex") {
             given["run"] = json!("${request.body.run}");

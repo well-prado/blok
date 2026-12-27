@@ -45,6 +45,13 @@ const PICKERS: &[&str] = &["resource", "operation", "authentication"];
 pub(super) fn translate(node: &Node) -> Option<Result<Made, String>> {
     let mut of_kind = entries().iter().filter(|e| e.kind == node.kind).peekable();
     of_kind.peek()?;
+    let pattern = |c: char| matches!(c, '*' | '?' | '{' | '[');
+    let path = node.word("fileSelector");
+    if node.kind == "readWriteFile" && !path.starts_with('=') && path.contains(pattern) {
+        return Some(Err(
+            "it reads every file that fits a pattern: list them with s3/list-objects@1 and read each one with s3/get-object@1".to_owned(),
+        ));
+    }
     let found = of_kind.find(|e| fits(e, node));
     Some(found.map(|e| made(e, node)).ok_or_else(|| {
         let of = [node.word("resource"), node.word("operation")];

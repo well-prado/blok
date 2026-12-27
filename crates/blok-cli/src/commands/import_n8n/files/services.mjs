@@ -116,6 +116,48 @@ export const answered = (out, wrapped) => {
   return wrapped ? found.items : found;
 };
 
+// Files: what n8n kept on its own disk is in a bucket.
+/** The key of a file, from the path it had on the disk. */
+export const place = (path) => written(path).replaceAll("\\", "/").replace(/^[a-z]:/i, "").replace(/^\/home\/node\/\.n8n-files\//, "").replace(/^(\.?\/)+/, "");
+const TYPES = {
+  txt: "text/plain", csv: "text/csv", html: "text/html", htm: "text/html", md: "text/markdown", xml: "application/xml", json: "application/json", pdf: "application/pdf",
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml", mp3: "audio/mpeg", ogg: "audio/ogg", wav: "audio/wav",
+  mp4: "video/mp4", mov: "video/quicktime", webm: "video/webm", zip: "application/zip",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+};
+/** The item of a file read from the bucket. */
+export const stored = (out, { as, name, type }) => {
+  const ending = name.includes(".") ? name.split(".").at(-1).toLowerCase() : undefined;
+  const mimeType = type ?? TYPES[ending] ?? "application/octet-stream";
+  const units = ["B", "kB", "MB", "GB"];
+  const unit = out.size < 1 ? 0 : Math.min(3, Math.floor(Math.log10(out.size) / 3));
+  const fileSize = `${Number((out.size / 1000 ** unit).toPrecision(3))} ${units[unit]}`;
+  const about = { mimeType, fileType: mimeType.match(/^(image|audio|video)|(json|pdf|html)$|^(text)/)?.[0], fileName: name, fileExtension: ending, fileSize };
+  return { json: about, binary: { [as || "data"]: { data: out.base64, ...about } } };
+};
+
+// An agent: n8n's node as an input of workflows/agents/answer@1.
+/** `session` is the conversation's key, and `window` how many of the exchanges before it the model reads. */
+export const asking = (p) => {
+  const { system, messages } = conversation(p.messages);
+  if ("session" in p && isNothing(p.session)) throw Object.assign(new Error("There is no session id: the memory needs one for each conversation."), { code: "expression_failed" });
+  const shape = p.schema ? `Answer with JSON alone, no other text, which fits this JSON Schema: ${JSON.stringify(p.schema)}` : "";
+  return {
+    agent: p.agent.slice(0, 100),
+    ...("session" in p ? { conversation: `${p.agent}:${written(p.session).trim()}`.slice(0, 200), memory: Math.min(100, Number(p.window) + 1) } : {}),
+    text: messages.at(-1).content,
+    instructions: [system ?? "You are a helpful assistant", shape].filter(Boolean).join("\n\n"),
+    model: p.model, tools: p.tools, maxTurns: p.maxTurns, maxTokens: p.maxTokens,
+  };
+};
+const isNothing = (value) => written(value).trim() === "";
+/** What the agent said. */
+export const spoken = ({ outcome, text, reason }) => {
+  if (outcome === "answered") return text;
+  if (outcome === "too_many_turns") return "Agent stopped due to max iterations.";
+  throw Object.assign(new Error(reason ?? `The agent ended with "${outcome}".`), { code: "call_failed" });
+};
+
 // Asking a person: n8n's "send and wait" as an input of workflows/approvals/ask@1.
 const UNITS = { minutes: "m", hours: "h", days: "d" };
 const KINDS = { textarea: "textarea", email: "email", number: "number", date: "date", dropdown: "select", radio: "select" };

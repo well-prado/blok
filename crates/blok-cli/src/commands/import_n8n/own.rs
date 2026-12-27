@@ -930,5 +930,14 @@ fn from_file(node: &Node) -> Option<Translated> {
     let mut js = Js::default();
     js.ours(&source, ITEMS);
     let body = format!("{{ json: {{ {}: {source} }} }}", key(&or("destinationKey")));
-    Some(Ok(extend(body, js)))
+    let mut made = extend(body, js);
+    // The file's content alone, unless the node keeps what arrived.
+    let keeps = match node.word("options.keepSource") {
+        "" => "none",
+        keeps => keeps,
+    };
+    for code in made.codes_mut() {
+        code.option("keeps", &literal(keeps));
+    }
+    Some(Ok(made))
 }

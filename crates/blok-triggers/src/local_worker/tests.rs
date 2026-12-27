@@ -215,6 +215,24 @@ async fn a_string_holding_unicode_line_separators_reaches_a_node_handler_whole()
     assert_eq!(out.unwrap()["text"], text);
 }
 
+/// BLOK-546: TypeScript leaves the extension of an import out, which Bun takes and Node.js did not.
+#[tokio::test]
+async fn an_import_without_its_extension_finds_the_file_on_node() {
+    script("bare", "lib.ts", "export const kind: string = \"found\";\n");
+    let path = script(
+        "bare",
+        "main.ts",
+        "import { kind } from \"./lib\";\nexport default async () => ({ kind });\n",
+    );
+    let worker =
+        PersistentLocalWorker::with_pool_size(Arc::new(LocalWorkerKind::NodeJs.launch()), 1);
+    let out = call(&worker, &path, json!({}), &ctx_with(None)).await;
+    assert_eq!(out.unwrap()["kind"], "found");
+    let path = script("bare", "lost.mjs", "import \"./nowhere\";\n");
+    let err = call(&worker, &path, json!({}), &ctx_with(None)).await;
+    assert!(err.unwrap_err().message.contains("nowhere"));
+}
+
 /// BLOK-262: the wait a handler puts on the error it throws (a 429's Retry-After) reaches the
 /// host with a retryable error, in JavaScript and in Python; any other value is left out.
 #[tokio::test]

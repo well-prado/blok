@@ -117,6 +117,14 @@ export function scope(run, at) {
     items: list,
     item: list[at],
     arrived: run.inputs[0],
+    // An agent's tool: what the model filled, and what of here a tool of the agent reads.
+    $fromAI: fromModel(input),
+    $fromAi: fromModel(input),
+    $fromai: fromModel(input),
+    handed: (whole, steps) => ({
+      ...(whole ? { items: [{ ...list[at], from: list[at]?.from ?? {} }] } : {}),
+      ...(Object.keys(steps).length ? { nodes: Object.fromEntries(Object.entries(steps).map(([name, slug]) => [slug, input.nodes?.[name] ?? null])) } : {}),
+    }),
     $itemIndex: at,
     $position: at,
     $runIndex: input.run ?? 0,
@@ -135,6 +143,8 @@ export function scope(run, at) {
     get $today() { return dates.DateTime.fromMillis(ctx.now ?? Date.now(), { zone }).startOf("day"); },
   };
 }
+
+const fromModel = (input) => (name, _about, _type, otherwise) => input.ai?.[String(name).replace(/[^\w-]/g, "_")] ?? otherwise;
 
 const outputsOf = (options) => options.outputs ?? ["items"];
 const nothing = (options) => Object.fromEntries(outputsOf(options).map((name) => [name, []]));
@@ -172,9 +182,12 @@ export function items(options, work) {
       made = { ...made, [outputsOf(options)[0]]: [{ json: {}, from: list[0]?.from }] };
     }
     const outputs = outputsOf(options).map((name, at) => [name, stamp(options.name, made[name] ?? [], at)]);
-    return { ...made, ...Object.fromEntries(outputs) };
+    return { ...made, ...Object.fromEntries(outputs), ...said(options, outputs) };
   };
 }
+
+/** What the model reads of a tool's items. */
+const said = (options, outputs) => (options.says ? { said: outputs.flatMap(([, list]) => list.map((item) => item.json)) } : {});
 
 /** The item that says why another failed; an output of its own for errors gets its fields too. */
 export const refusal = (options, item, error) => ({ json: { ...(options.asked || outputsOf(options).includes("error") ? item.json : {}), error }, from: item.from });
@@ -726,6 +739,8 @@ export const code = (options, each, body) =>
 export const extend = (options, make) =>
   items(options, (run) => eachItem(run, (s, item) => {
     const made = make(s, item);
+    const keeps = (what) => options.keeps === "both" || options.keeps === what;
+    if (options.keeps) return { json: { ...(keeps("json") ? item.json : {}), ...made.json }, ...(keeps("binary") ? { binary: item.binary } : {}), from: item.from };
     return { json: { ...item.json, ...made.json }, binary: made.binary ? { ...item.binary, ...made.binary } : item.binary, from: item.from };
   }));
 
@@ -778,6 +793,67 @@ export const pause = (options, ms) =>
 /** The time a long wait ends, for the workflow's `wait`. */
 export const until = (options, make) =>
   items({ ...options, idle: { until: "" } }, (run) => ({ items: run.list, until: new Date(make(scope(run, 0), run.ctx.now ?? Date.now())).toISOString() }));
+
+/** A tool's own code: the model reads what it returns. `query` is the text it gave, or all its fields. */
+export const tool = (options, body) => async (input, ctx) => {
+  ready(options);
+  const list = flat(input.items).map(open);
+  const run = { options, input, ctx, inputs: [list], list, at: 0, state: {} };
+  const query = options.whole ? input.ai : input.ai?.input;
+  try {
+    return { said: plain(await zones.run(options.zone, () => body(Object.assign(scope(run, 0), { query })))) };
+  } catch (error) {
+    throw known(error, "expression_failed");
+  }
+};
+
+/** The value of an expression with numbers, `+ - * / % ^`, brackets and the usual functions. */
+export const calculate = (source) => {
+  const wrong = () => fail("expression_failed", `"${source}" is not an expression with numbers.`);
+  const marks = String(source).replaceAll("**", "^").match(/\d+(?:\.\d+)?(?:e[+-]?\d+)?|\.\d+|[a-z]+\d*|[-+*/%^(),]|\S/gi) ?? [];
+  let at = 0;
+  const take = (mark) => marks[at] === mark && ++at > 0;
+  const names = { pi: Math.PI, e: Math.E };
+  const sum = () => {
+    let left = product();
+    for (;;) {
+      if (take("+")) left += product();
+      else if (take("-")) left -= product();
+      else return left;
+    }
+  };
+  const product = () => {
+    let left = sign();
+    for (;;) {
+      if (take("*")) left *= sign();
+      else if (take("/")) left /= sign();
+      else if (take("%")) left %= sign();
+      else return left;
+    }
+  };
+  const sign = () => (take("-") ? -sign() : take("+") ? sign() : power());
+  const power = () => {
+    const base = value();
+    return take("^") ? base ** sign() : base;
+  };
+  const inside = () => {
+    const list = [sum()];
+    while (take(",")) list.push(sum());
+    if (!take(")")) throw wrong();
+    return list;
+  };
+  const value = () => {
+    if (take("(")) return inside()[0];
+    const mark = (marks[at++] ?? "").toLowerCase();
+    if (/^[\d.]/.test(mark)) return Number(mark);
+    if (Object.hasOwn(names, mark)) return names[mark];
+    if (/^[a-z]+\d*$/.test(mark) && typeof Math[mark] === "function" && take("(")) return Math[mark](...inside());
+    throw wrong();
+  };
+  const made = sum();
+  if (at < marks.length || Number.isNaN(made)) throw wrong();
+  return String(Number(made.toPrecision(15)));
+};
 
 // ---------------------------------------------------------------- what starts a workflow
 
@@ -959,7 +1035,8 @@ export const results = (options, read) => async (input) => {
   rows.sort((a, b) => a.at - b.at);
   const made = Object.fromEntries(outputs.map((name) => [name, rows.filter((row) => row.output === name).map((row) => row.item)]));
   if (options.always && parents.length && !Object.values(made).some((l) => l.length)) made[outputs[0]] = [{ json: {}, from: parents[0] }];
-  return Object.fromEntries(outputs.map((name, at) => [name, stamp(options.name, made[name] ?? [], at)]));
+  const all = outputs.map((name, at) => [name, stamp(options.name, made[name] ?? [], at)]);
+  return { ...Object.fromEntries(all), ...said(options, all) };
 };
 
 /** The whole answer of an HTTP call; a text comes under `data`. */

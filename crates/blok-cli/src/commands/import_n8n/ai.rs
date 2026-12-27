@@ -1,15 +1,16 @@
 //! The steps that ask a model. n8n hangs the model, the shape of the answer, the memory and the
 //! tools on them; here the model and the shape join the step, which calls one chat Node of the
-//! catalog. A memory or a tool has no fair translation yet, so the step says so.
+//! catalog. One with a memory or tools is an agent (agents.rs).
 use serde_json::Value;
 
+use super::called::Index;
 use super::export::{Node, Workflow};
 use super::js::{Js, literal, wrap};
 use super::made::{Arg, Call, Code, Made};
 use super::service::{given, helpers, picked, results, service};
 
 /// n8n's model part or node, the catalog's Node and its connection.
-const MODELS: &[(&str, &str, &str)] = &[
+pub(super) const MODELS: &[(&str, &str, &str)] = &[
     ("lmChatOpenAi", "openai/chat@1", "openai"),
     ("openAi", "openai/chat@1", "openai"),
     ("lmChatGoogleGemini", "gemini/generate@1", "gemini"),
@@ -33,16 +34,23 @@ const MODELS: &[(&str, &str, &str)] = &[
 /// The most tokens Claude may write when the workflow does not say: its Node always wants one.
 const MAX_TOKENS: &str = "4096";
 
-pub(super) fn translate(wf: &Workflow, at: usize) -> Option<Result<Made, String>> {
+pub(super) fn translate(wf: &Workflow, at: usize, index: &Index) -> Option<Result<Made, String>> {
     let node = &wf.nodes[at];
     if !node.package.contains("langchain") {
         return None;
     }
     Some(match node.kind.as_str() {
+        "agent" if has(wf, at, "ai_tool") || has(wf, at, "ai_memory") => {
+            super::agents::translate(wf, at, index)
+        }
         "chainLlm" | "agent" | "informationExtractor" => chain(wf, at),
         "openAi" | "googleGemini" | "anthropic" => alone(node),
         _ => return None,
     })
+}
+
+fn has(wf: &Workflow, at: usize, role: &str) -> bool {
+    wf.parts_of(at).contains_key(role)
 }
 
 /// Whether a part has its work done by the step it hangs from.
@@ -57,13 +65,13 @@ struct Ask {
     schema: Option<String>,
 }
 
-struct Model<'a> {
-    node: &'static str,
-    handle: &'static str,
-    of: &'a Node,
+pub(super) struct Model<'a> {
+    pub node: &'static str,
+    pub handle: &'static str,
+    pub of: &'a Node,
 }
 
-fn model(node: &Node) -> Result<Model<'_>, String> {
+pub(super) fn model(node: &Node) -> Result<Model<'_>, String> {
     let found = MODELS.iter().find(|(kind, ..)| *kind == node.kind);
     let (_, name, handle) =
         found.ok_or_else(|| format!("the model \"{}\" has no Node in the catalog", node.kind))?;
@@ -77,15 +85,6 @@ fn model(node: &Node) -> Result<Model<'_>, String> {
 fn chain(wf: &Workflow, at: usize) -> Result<Made, String> {
     let node = &wf.nodes[at];
     let parts = wf.parts_of(at);
-    if parts.contains_key("ai_tool") {
-        return Err(
-            "an agent that uses tools: BLOK's agent block is not ready yet, and the recipe ai-agent of the catalog does it with one workflow for each tool"
-                .to_owned(),
-        );
-    }
-    if parts.contains_key("ai_memory") {
-        return Err("an agent that remembers the conversation: keep its messages in a table and send them with the question".to_owned());
-    }
     let models = parts.get("ai_languageModel");
     let first = models
         .and_then(|m| m.first())
@@ -170,7 +169,7 @@ fn asked(
     }
 }
 
-fn model_name(node: &Node, js: &mut Js, review: &mut Vec<String>) -> String {
+pub(super) fn model_name(node: &Node, js: &mut Js, review: &mut Vec<String>) -> String {
     let given = ["modelId", "model", "modelName"]
         .iter()
         .map(|name| node.param(name))
@@ -202,7 +201,7 @@ fn message(role: &str, content: &str) -> String {
 }
 
 /// The messages of a chain, an agent or an extractor, in order.
-fn messages(node: &Node, js: &mut Js) -> Result<Vec<String>, String> {
+pub(super) fn messages(node: &Node, js: &mut Js) -> Result<Vec<String>, String> {
     let mut all = Vec::new();
     if node.kind == "informationExtractor" {
         let system = match node.param("options.systemPromptTemplate") {
@@ -242,10 +241,10 @@ fn messages(node: &Node, js: &mut Js) -> Result<Vec<String>, String> {
 }
 
 /// The schema, and whether the answer is a list or a single value, kept inside an object.
-type Shape = (Option<String>, bool);
+pub(super) type Shape = (Option<String>, bool);
 
 /// The schema of a structured answer.
-fn parsed(wf: &Workflow, parser: usize, js: &mut Js) -> Result<Shape, String> {
+pub(super) fn parsed(wf: &Workflow, parser: usize, js: &mut Js) -> Result<Shape, String> {
     let node = &wf.nodes[parser];
     match node.kind.as_str() {
         "outputParserAutofixing" => {

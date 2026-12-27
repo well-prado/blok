@@ -3,6 +3,7 @@
 pub(super) const JS_WORKER_SCRIPT: &str = r#"
 import { AsyncLocalStorage } from "node:async_hooks";
 import { writeSync } from "node:fs";
+import * as modules from "node:module";
 import readline from "node:readline";
 import { pathToFileURL } from "node:url";
 import { format, inspect } from "node:util";
@@ -15,6 +16,23 @@ const die = (err) => {
 };
 process.on("uncaughtException", die);
 process.on("unhandledRejection", die);
+
+// Node.js finds "../lib/client" as Bun does: TypeScript leaves the extension out.
+if (!process.versions.bun) modules.registerHooks?.({
+  resolve(name, context, next) {
+    try {
+      return next(name, context);
+    } catch (err) {
+      if (err?.code !== "ERR_MODULE_NOT_FOUND" || !/^\.{1,2}\//.test(name)) throw err;
+      for (const ending of [".ts", ".mjs", ".js"]) {
+        try {
+          return next(name + ending, context);
+        } catch {}
+      }
+      throw err;
+    }
+  },
+});
 
 const protoWrite = process.stdout.write.bind(process.stdout);
 const frame = (obj) => protoWrite("\x1e" + JSON.stringify(obj) + "\n");
