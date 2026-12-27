@@ -22,6 +22,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 ### Fixed
 
 - In Studio, choosing from a list inside the filters of the runs no longer closes the filters.
+- **A first walk through the Studio with two real apps.** Building: blocks are found by their name in Portuguese, the most used come first, and
+  "e-mail" finds "email"; the start of a route asks for the app's access rule, without which it could not be saved; the body typed in "Rodar com"
+  feeds the next blocks and tries; trying a draft with a mistake shows the mistake; a swapped block takes its new name; a common error gets its own
+  status (`invalid_input` 400, `rate_limited` 429) instead of 502. Running: a new workflow shows its runs at once, and a run refused before its first
+  step says why. Big apps: Tables opens in half a second instead of three, the map uses the width of the screen, the search says the folder of each
+  workflow, and queues with dead jobs come first, with a word when no worker runs here.
+- `blokctl studio` takes `--db` and `--workers`, as `blokctl dev` does.
+- Starting on SQLite no longer lists `.postgres.sql` migrations as applied: it says how many did nothing there. `blokctl runtime list` no longer takes
+  an address in `JAVA_TOOL_OPTIONS` for the version of Java.
 
 ## [3.0.0-beta.43] — 2026-12-27
 

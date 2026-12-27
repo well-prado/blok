@@ -72,7 +72,7 @@ use crate::commands::runtime::{
     cmd_doctor, cmd_init, cmd_runtime_add, cmd_runtime_list, cmd_runtime_remove,
 };
 use crate::commands::scaffold::{cmd_new_node, cmd_new_workflow};
-use crate::commands::studio::cmd_studio;
+use crate::commands::studio::{StudioStart, cmd_studio};
 use crate::commands::upgrade::{UpgradeOptions, cmd_upgrade};
 use crate::commands::workflow::{
     cmd_add_block_with, cmd_blocks_list, cmd_check, cmd_connection_add, cmd_connection_list,
@@ -404,12 +404,8 @@ pub enum Command {
     Studio {
         #[command(subcommand)]
         action: Option<StudioAction>,
-        /// The port to start on (default: the first free one from 3000).
-        #[arg(long)]
-        port: Option<u16>,
-        /// Only print the link.
-        #[arg(long)]
-        no_open: bool,
+        #[command(flatten)]
+        start: StudioStart,
     },
     /// Start the production / serverless Blok 3 HTTP server (HS256 JWT auth, `PORT` env, `SIGTERM` graceful drain).
     Serve {
@@ -2209,7 +2205,7 @@ async fn dispatch_server(
             action: Some(action),
             ..
         } => dispatch_studio(dir, action).await,
-        Command::Studio { port, no_open, .. } => cmd_studio(dir, port, !no_open, probe).await,
+        Command::Studio { start, .. } => cmd_studio(dir, start, probe).await,
         Command::Serve {
             host,
             port,

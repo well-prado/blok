@@ -921,6 +921,8 @@ blokctl studio [OPTIONS]
 | Argument | Description |
 | --- | --- |
 | `--port <PORT>` | The port to start on (default: the first free one from 3000) |
+| `--db <DB>` | PostgreSQL or SQLite URL of the app it starts (defaults to `.blok/dev.sqlite`) |
+| `--workers` | The app it starts also runs queued jobs, crons and durable retries, as `dev --workers`. |
 | `--no-open` | Only print the link. |
 
 ## blokctl studio serve

@@ -85,15 +85,19 @@ impl ProjectShelf {
     }
 
     /// The contract of `id` in the project's folder.
-    fn contract_of(&self, id: &str) -> Option<PathBuf> {
+    fn contracts(&self) -> Vec<PathBuf> {
         let mut files = Vec::new();
         for (folder, suffix) in [
             ("nodes", ".contract.json"),
             (".blok/packages", "contract.json"),
         ] {
-            collect_files_with_suffix(&self.dir.join(folder), suffix, &mut files).ok()?;
+            let _ = collect_files_with_suffix(&self.dir.join(folder), suffix, &mut files);
         }
-        files.into_iter().find(|path| {
+        files
+    }
+
+    fn contract_of(&self, id: &str) -> Option<PathBuf> {
+        self.contracts().into_iter().find(|path| {
             let text = std::fs::read_to_string(path).unwrap_or_default();
             serde_json::from_str::<Value>(&text).is_ok_and(|contract| contract["id"] == id)
         })
@@ -243,9 +247,17 @@ impl Shelf for ProjectShelf {
         inside.then(|| std::fs::read_to_string(path).ok())?
     }
 
-    fn code_of(&self, node: &str) -> Option<String> {
-        let contract = self.contract_of(node)?;
-        std::fs::read_to_string(handler_files(&contract).first()?).ok()
+    fn code_of(&self, nodes: &BTreeSet<&str>) -> BTreeMap<String, String> {
+        // One look at the contracts for all of them: an app has hundreds.
+        let contracts = self.contracts().into_iter();
+        let code = contracts.filter_map(|path| {
+            let text = std::fs::read_to_string(&path).ok()?;
+            let contract: Value = serde_json::from_str(&text).ok()?;
+            let id = contract["id"].as_str().filter(|id| nodes.contains(id))?;
+            let code = std::fs::read_to_string(handler_files(&path).first()?).ok()?;
+            Some((id.to_owned(), code))
+        });
+        code.collect()
     }
 
     fn offers(&self) -> Offers {

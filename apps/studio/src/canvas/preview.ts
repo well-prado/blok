@@ -1,6 +1,6 @@
 import type { Block } from "./graph";
 import type { Record as Ran } from "./play";
-import { brief, count } from "@/lib/format";
+import { REDACTED, brief, count } from "@/lib/format";
 
 /** What a block shows of its result, by the shape of the value: the same drawing for the same thing. */
 export type Preview =
@@ -56,6 +56,7 @@ function rowsOf(list: unknown[]): [string, string][] {
 export function ofValue(value: unknown): Preview | null {
 	if (value == null) return null;
 	if (typeof value === "number") return { kind: "number", value: count(value), unit: "" };
+	if (value === REDACTED) return { kind: "rows", rows: [["valor", "escondido"]] };
 	if (typeof value === "string") return IMAGE.test(value) ? { kind: "image", src: value } : value ? { kind: "text", text: value } : null;
 	if (Array.isArray(value)) return value.length ? { kind: "rows", rows: rowsOf(value) } : null;
 	if (!isItem(value)) return null;

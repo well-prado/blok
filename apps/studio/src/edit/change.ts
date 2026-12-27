@@ -343,3 +343,12 @@ function firstChange(old: unknown, now: unknown): { from?: string; to?: string }
 	}
 	return { from: say(old), to: say(now) };
 }
+
+/** The name of a step that got another node: the new node's, where the old one was only its node's and nobody reads it. */
+export function nameAfter(definition: Definition, old: Written, now: Written): unknown {
+	const { name } = old;
+	const given = String(old.node).split("/").pop()?.split("@")[0] ?? "";
+	const plain = typeof name === "string" && (name === given || (name.startsWith(`${given}-`) && /^\d+$/.test(name.slice(given.length + 1))));
+	const read = JSON.stringify(definition).match(/\$\{[^}]*\}/g)?.some((one) => one.split(/[^\w-]+/).includes(String(name)));
+	return plain && !read ? now.name : name;
+}

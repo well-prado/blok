@@ -29,6 +29,7 @@ kill %1 && wait %1
 | You want | Do this |
 |---|---|
 | Another port | `blokctl studio --port 4000`. Without it, the first free one from 3000 on. |
+| Another database, or the jobs running too | `blokctl studio --db postgres://user@localhost/shop --workers`, as `blokctl dev` takes them. An app that already runs keeps its own. |
 | The link instead of a browser | `blokctl studio --no-open`, or `BROWSER=none`. Over SSH, and on a Linux with no desktop, it only prints the link. |
 | Another browser | `BROWSER=firefox blokctl studio`. |
 | Studio beside a `dev` you start yourself | `blokctl dev --open`. |

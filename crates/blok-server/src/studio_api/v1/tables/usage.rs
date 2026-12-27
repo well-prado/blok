@@ -35,6 +35,7 @@ impl Usage {
             return usage;
         };
         let tables: BTreeSet<&str> = tables.collect();
+        let code = shelf.code_of(&nodes_of(workflows));
         // A query or a handler many steps use is read once.
         let mut known: BTreeMap<(bool, &str), Touched> = BTreeMap::new();
         for (id, workflow) in workflows {
@@ -43,12 +44,9 @@ impl Usage {
                     return;
                 };
                 let touched = known.entry((is_query, name)).or_insert_with(|| {
-                    let text = if is_query {
-                        shelf.query(name)
-                    } else {
-                        shelf.code_of(name)
-                    };
-                    touched(&text.unwrap_or_default(), &tables)
+                    let sql = is_query.then(|| shelf.query(name)).flatten();
+                    let text = sql.as_ref().or_else(|| code.get(name));
+                    touched(text.map_or("", String::as_str), &tables)
                 });
                 add(&mut usage.writes, &touched.writes, id);
                 add(&mut usage.reads, &touched.reads, id);
@@ -64,6 +62,19 @@ impl Usage {
     pub(super) fn reads(&self, table: &str) -> Vec<&String> {
         self.reads.get(table).into_iter().flatten().collect()
     }
+}
+
+/// The nodes whose code the workflows run.
+fn nodes_of(workflows: &[(String, Workflow)]) -> BTreeSet<&str> {
+    let mut nodes = BTreeSet::new();
+    for (_, workflow) in workflows {
+        each_step(&workflow.steps, "/steps", &mut |step, _| {
+            if let Some((false, node)) = source(step) {
+                nodes.insert(node);
+            }
+        });
+    }
+    nodes
 }
 
 fn add(by_table: &mut ByTable, tables: &BTreeSet<String>, workflow: &str) {

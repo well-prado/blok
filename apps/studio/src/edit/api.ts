@@ -69,6 +69,17 @@ export interface DraftInfo {
 	savedAtMs: number;
 }
 
+export interface Rule {
+	name: string;
+	/** An open rule checks nobody, and says why. */
+	open?: string;
+}
+
+export function rulesOf(text: string): Rule[] {
+	const { access } = JSON.parse(text) as { access?: Record<string, { open?: string }> };
+	return Object.entries(access ?? {}).map(([name, rule]) => ({ name, open: rule.open }));
+}
+
 export const edits = {
 	file: (file: string) => queryOptions({ queryKey: ["edit", "file", file], queryFn: () => v1<OpenFile>(`/files/${idPath(file)}`), refetchInterval: 5_000, staleTime: 0 }),
 	drafts: () => queryOptions({ queryKey: ["edit", "drafts"], queryFn: async () => (await v1<{ drafts: DraftInfo[] }>("/drafts")).drafts, refetchInterval: 15_000 }),
@@ -78,6 +89,14 @@ export const edits = {
 			queryFn: () => v1<{ nodes: NodeInfo[]; total: number; catalog: string }>("/nodes", { query: { q: words, limit: 40 } }),
 			staleTime: 30_000,
 			placeholderData: keepPreviousData,
+		}),
+	/** The app's access rules (blok.json), which each of its routes has to name one of. */
+	rules: () =>
+		queryOptions({
+			queryKey: ["edit", "rules"],
+			queryFn: async () => rulesOf((await v1<{ text: string }>("/source/blok.json")).text),
+			staleTime: 30_000,
+			retry: false,
 		}),
 	node: (id: string) => queryOptions({ queryKey: ["node", id], queryFn: () => v1<NodeDetail>(`/nodes/${idPath(id)}`), staleTime: 30_000 }),
 };

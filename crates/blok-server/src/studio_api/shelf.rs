@@ -38,10 +38,10 @@ pub trait Shelf: Send + Sync {
         None
     }
 
-    /// The code of a node's handler, where the project has it.
-    fn code_of(&self, node: &str) -> Option<String> {
-        let _ = node;
-        None
+    /// The code of the handlers of these nodes, by node: of those the project has.
+    fn code_of(&self, nodes: &BTreeSet<&str>) -> BTreeMap<String, String> {
+        let _ = nodes;
+        BTreeMap::new()
     }
 
     /// A BLOK release newer than this one, where the project can be upgraded; `None` too while
