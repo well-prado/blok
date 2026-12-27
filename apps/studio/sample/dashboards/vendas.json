@@ -1,0 +1,29 @@
+{
+	"$schema": "../.blok/dashboard.schema.json",
+	"title": "Vendas",
+	"refresh": "10s",
+	"time": { "from": "now-1h", "to": "now" },
+	"variables": [{ "name": "workflow", "label": "Workflow", "type": "query", "query": "label_values(blok_workflow_runs_total, workflow)", "includeAll": true }],
+	"panels": [
+		{
+			"id": 1,
+			"title": "Deram certo",
+			"type": "gauge",
+			"unit": "percentunit",
+			"decimals": 0,
+			"thresholds": [{ "value": null, "color": "red" }, { "value": 0.5, "color": "orange" }, { "value": 0.9, "color": "green" }],
+			"queries": [{ "expr": "sum(increase(blok_workflow_runs_total{status=\"ok\",workflow=~\"$workflow\"}[$__range])) / sum(increase(blok_workflow_runs_total{workflow=~\"$workflow\"}[$__range]))" }],
+			"grid": { "x": 0, "y": 0, "w": 6, "h": 7 }
+		},
+		{
+			"id": 2,
+			"title": "Quanto demora",
+			"type": "timeseries",
+			"unit": "ms",
+			"queries": [{ "expr": "histogram_quantile(0.5, sum by (le, workflow) (rate(blok_workflow_duration_ms_bucket{workflow=~\"$workflow\"}[$__rate_interval])))", "legend": "{{workflow}}" }],
+			"grid": { "x": 6, "y": 0, "w": 18, "h": 7 }
+		},
+		{ "id": 3, "title": "Linhas de log", "type": "timeseries", "queries": [{ "expr": "" }], "options": { "source": "logs", "by": "level" }, "grid": { "x": 0, "y": 7, "w": 12, "h": 8 } },
+		{ "id": 4, "title": "Falharam", "type": "runs", "options": { "status": "failed", "limit": 10 }, "grid": { "x": 12, "y": 7, "w": 12, "h": 8 } }
+	]
+}

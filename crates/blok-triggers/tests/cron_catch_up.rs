@@ -90,6 +90,11 @@ fn at(day: u32, hour: u32) -> u64 {
 }
 
 fn engine(ticks: &Arc<Mutex<Vec<u64>>>) -> Arc<Engine> {
+    engine_on(ticks, &Arc::new(MemoryStore::new()), 0)
+}
+
+/// An engine whose pauses are in `store`, on a clock that stands at `now`.
+fn engine_on(ticks: &Arc<Mutex<Vec<u64>>>, store: &Arc<MemoryStore>, now: u64) -> Arc<Engine> {
     let inp = BTreeMap::from([("at".to_owned(), JsonSchema::kind("integer"))]);
     let out = BTreeMap::from([("ok".to_owned(), JsonSchema::kind("boolean"))]);
     let contract = NodeContract::new(
@@ -99,11 +104,14 @@ fn engine(ticks: &Arc<Mutex<Vec<u64>>>) -> Arc<Engine> {
     );
     let wf: Workflow = serde_json::from_value(json!({
         "name": "settle",
+        "trigger": { "cron": { "schedule": "0 2 * * *", "timezone": "UTC" } },
         "steps": [{ "name": "run", "node": "pay/settle@1",
                     "inputs": { "at": "${request.params.scheduledAtMs}" } }]
     }))
     .unwrap();
     let (engine, _) = EngineBuilder::new()
+        .clock(Arc::new(FixedClock::new(now)))
+        .pauses(Arc::clone(store) as Arc<dyn StudioMetadataStore>)
         .node(Arc::new(Settle {
             contract,
             ticks: Arc::clone(ticks),
@@ -276,4 +284,42 @@ async fn a_seconds_schedule_fires_four_times_a_minute_across_two_replicas() {
         [CronTickOutcome::Executed { fire_at_ms, .. }] if *fire_at_ms == later - 7_000
     ));
     assert!(started.elapsed() < std::time::Duration::from_secs(5));
+}
+
+/// BLOK-448: a paused cron fires on no replica, and once resumed it does not make up for the
+/// ticks of meanwhile, on a replica that was up all along nor on one that starts then.
+#[tokio::test]
+async fn a_paused_cron_fires_nothing_and_does_not_catch_up() {
+    let ticks = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::new(MemoryStore::new());
+    let settle = "workflows/settle@1";
+    let scheduler = |engine: &Arc<Engine>, name: &str, booted: u64| {
+        let job = CronJob::parse(settle, "0 2 * * *", Some("UTC"), None, 86_400_000).unwrap();
+        CronScheduler::new(
+            Arc::clone(engine),
+            Arc::clone(&store) as Arc<dyn ConcurrencyLeaseStore>,
+            Arc::new(FixedClock::new(booted)) as Arc<dyn Clock>,
+            name,
+            vec![job],
+        )
+        .with_marks(Arc::clone(&store) as Arc<dyn StudioMetadataStore>)
+    };
+    let engine = engine_on(&ticks, &store, at(3, 12));
+    let up = scheduler(&engine, "up", at(1, 1));
+    assert_eq!(up.tick(at(1, 2)).await.unwrap().len(), 1);
+
+    let pause = engine.pause(settle, Some("ana".to_owned()), None).await;
+    assert_eq!(pause.unwrap().by.as_deref(), Some("ana"));
+    assert!(up.tick(at(2, 2)).await.unwrap().is_empty());
+    let other = engine_on(&ticks, &store, at(2, 3));
+    let other = scheduler(&other, "other", at(2, 3));
+    assert!(other.tick(at(3, 2)).await.unwrap().is_empty());
+
+    // Resumed on the 3rd at 12:00.
+    assert!(engine.resume(settle).await.unwrap());
+    assert!(up.tick(at(3, 13)).await.unwrap().is_empty());
+    let started = scheduler(&engine, "started", at(3, 13));
+    assert!(started.tick(at(3, 13)).await.unwrap().is_empty());
+    assert_eq!(up.tick(at(4, 2)).await.unwrap().len(), 1);
+    assert_eq!(ticks.lock().unwrap().len(), 2);
 }

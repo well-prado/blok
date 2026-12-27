@@ -56,6 +56,9 @@ claude plugin install blok-3@blok
 
 Then ask Claude for the app, for example: *"Use the blok-3 plugin to create a BLOK app for a bakery's orders, with sign-in, run `blokctl check` and start it with `blokctl dev`."*
 
+The `blok-cloud` plugin lets Claude see your BLOK Cloud projects, deploys, logs and runs, and publish when you ask. You sign in through the browser and choose
+what it may do ([its README](plugins/blok-cloud/README.md)): `claude plugin install blok-cloud@blok`.
+
 ## Quickstart
 
 Create a project and start the development server. This starter uses Node.js:
@@ -84,7 +87,7 @@ curl -X POST http://127.0.0.1:3000/hello -H 'content-type: application/json' -d 
 # {"greeting":"Hello, world!"}
 ```
 
-Open Studio at http://127.0.0.1:3000/__blok to see that run, step by step. Leave the server running: it reloads on its own when you change `nodes/` or `workflows/`.
+Open the Studio link it prints to see that run, step by step (`blokctl studio` starts the app and opens it for you). Leave the server running: it reloads on its own when you change `nodes/` or `workflows/`.
 
 ## First run after clone
 

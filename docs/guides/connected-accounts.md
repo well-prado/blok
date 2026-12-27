@@ -27,6 +27,7 @@ their own, see [A connection for each customer](customer-connections.md).
 
    `--connector` reads from the catalog where Google signs people in, writes the account in blok.json with the scopes of the nodes your
    workflows use, and opens the browser. Name more than one (`--connector gmail --connector google-sheets`) for one account that does both.
+   `--no-sign-in` only writes the account, for somebody to sign in later, here or in [Studio](studio-api.md#bringing-something-new-into-the-project).
 
 `blokctl dev` may be running or not: when it is, it answers the browser; when it is not, the command does. `--port` says which port to
 use when yours is not 3000.

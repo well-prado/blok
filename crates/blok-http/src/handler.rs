@@ -547,6 +547,15 @@ async fn form_to_fill(
     request: &HttpRequest,
     options: &AnswerOptions,
 ) -> HttpAnswer {
+    if let Some(paused) = paused(binding, engine, request, options).await {
+        let asked = Asked::of(options, None);
+        return finish_counted(
+            binding,
+            &request.headers,
+            form::no_form(form, paused),
+            asked,
+        );
+    }
     let payer = OnceLock::new();
     let signed_in = check_auth(binding, engine, request, options, &payer).await;
     let payer = payer.into_inner().or_else(|| {
@@ -748,6 +757,17 @@ fn log_refusal(binding: &HttpBinding, ans: &HttpAnswer, caller: Option<&String>,
     }
 }
 
+/// The answer of a route whose workflow is paused: nothing is counted, kept or started.
+async fn paused(
+    binding: &HttpBinding,
+    engine: &Engine,
+    request: &HttpRequest,
+    options: &AnswerOptions,
+) -> Option<HttpAnswer> {
+    let err = engine.refuse_paused(&binding.workflow_id).await.err()?;
+    Some(failed(binding, &err, request, options, &Value::Null))
+}
+
 /// [`answer`] without its log line; `seen` gets what the guards learn.
 async fn answer_checked(
     binding: &HttpBinding,
@@ -756,6 +776,9 @@ async fn answer_checked(
     options: &AnswerOptions,
     seen: &Seen,
 ) -> HttpAnswer {
+    if let Some(paused) = paused(binding, engine, request, options).await {
+        return paused;
+    }
     // A page app takes writes from its own pages, and from the sites the route names.
     let lets_in = |cors| cors::lets_in(cors, &request.headers);
     let own_pages = options.inertia.is_some() && !binding.cors.as_ref().is_some_and(lets_in);
@@ -1793,7 +1816,7 @@ fn default_http_status(code: &str) -> Option<u16> {
     match code {
         CODE_INVALID_INPUT => Some(400),
         CODE_NOT_IMPLEMENTED => Some(501),
-        CODE_WORKER_LOST => Some(503),
+        CODE_WORKER_LOST | blok_engine::CODE_WORKFLOW_PAUSED => Some(503),
         blok_domain::CODE_RUN_CANCELLED => Some(409),
         // A step past its contract's `timeoutMs`: the declared gateway timeout, never a bare 500.
         CODE_TIMEOUT | blok_domain::CODE_RUN_TIMEOUT => Some(504),

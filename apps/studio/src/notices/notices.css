@@ -1,0 +1,6 @@
+.nt-top { display: flex; align-items: center; justify-content: space-between; min-height: 40px; padding: 0 4px 0 10px; }
+.nt-top h2 { font-size: 15px; line-height: 20px; font-weight: 500; }
+.nt { min-height: 48px; }
+.nt.read { color: var(--t3); }
+.nt-none { padding: 36px 10px; text-align: center; font-size: 15px; }
+div.nt:hover { background: none; }

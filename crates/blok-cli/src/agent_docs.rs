@@ -121,6 +121,8 @@ blokctl doctor --reuse     # Reuse lint: fails while a custom node duplicates a 
 blokctl doctor --workflows # Workflow lint: fails on a workflow copied for one more route, a name that is not its path or ends in a number, no description, a write with no `body` schema
 blokctl openapi            # Preview OpenAPI 3.1 spec
 blokctl dev --port 3000    # Local dev: HTTP + OpenAPI + MCP + Studio (/__blok) + SQLite (.blok/dev.sqlite); hot-reloads nodes/, workflows/ (an edited workflow alone, with the ones that call it), schemas/, queries/ + templates/
+blokctl studio              # Opens the project's Studio in the browser, on the running dev or one it starts; a person changes, tries and tests workflows there, and it saves the same JSON files you edit: read a file again before you change it
+blokctl studio keys add --name Ana --can see,operate --db postgres://..  # A key for the Studio of a server (`serve --studio`), shown once; `see`, `seeValues`, `operate`, `edit`; `keys ls|rm <id>` (a cancelled one stops at once); every action is recorded, GET /__blok/api/v1/audit
 blokctl dev --vm           # Same, with every language's workers in a microVM built like the production image (macOS on Apple Silicon or Linux; fetches libkrun once)
 blokctl dev --workers      # Same, and runs queued jobs, crons and durable retries (as serve --workers)
 blokctl serve --port 8080  # Production/Serverless: JWT with exp (BLOK_JWT_SECRET or BLOK_JWT_JWKS_URL), DATABASE_URL, SIGTERM drain, /ready
@@ -161,6 +163,7 @@ blokctl test [<node id or path>...] [--json]             # Run every node's own 
 blokctl test --junit out/junit.xml                       # Also each workflow's <wf>.test.json (request -> status/body/rows through the router); JUnit for CI
 blokctl test --properties [--seed N] [--cases N]       # Check contract "properties" on generated inputs; a breaking input is shrunk (ADR 0040)
 blokctl test --faults <workflow id> --input '{"body":{..}}' [--auth <subject>]  # Run one workflow under every fault (crash before/after each step with effects, a step or undo delivered twice, a lost lease, the run stopped, a failure) on its real nodes; with the connections and setup of its `<wf>.test.json`; fails if a run did not end once or ran a step twice (CLOUD-37); a clean run that fails runs no plan and fails
+blokctl eval <workflow> [--yes|--max-cost M] [--min 0.9] [--max-drop 0.05] [--only name] [--add-run <run id>]  # Scores an AI workflow on the cases of its <wf>.eval.json (metrics equal, similar, fields, called, or a node/judge answering {score, why}), says the cost first, compares with the last round kept in evals/ (docs/guides/evaluating-ai.md, ADR 0081)
 blokctl test --db postgres://user@host/db                # Benches on Postgres (also `prove --db`, or BLOK_TEST_DATABASE_URL): a fresh database per file, migrated, dropped after; for Postgres-only migrations
 blokctl prove [<node>...] [--update]                    # Check a node's Lean proof (contract "proof", spec in its proofs/): no hole, no axiom of its own, properties hold; receipt in blok.lock (ADR 0043)
 blokctl new workflow <name|group/name> --method POST --path /<route> --node <domain/name@1>
@@ -172,6 +175,7 @@ blokctl upgrade --check   # A newer BLOK release, what it changes here and what 
 blokctl doctor --reuse [--min <percent>] [--json]        # Reuse lint: custom nodes a built-in, block or catalog node already covers; --min fails below that share of ready-made steps
 blokctl doctor --workflows                               # Workflow lint: copies made for one more route, unclear names, no description, a write with no `body` schema
 blokctl dev --port 3000                                  # Local dev + Studio (/__blok) + SQLite
+blokctl studio                                           # Opens the project's Studio in the browser
 blokctl serve --port 8080                                # Production/Serverless (BLOK_JWT_SECRET, DATABASE_URL, SIGTERM)
 blokctl migrate new <name> && blokctl migrate up|status  # App tables in migrations/NNNN_<name>.sql
 blokctl deps add <node id> <package>[@version] && blokctl deps lock|ls  # Go/Rust/Ruby/PHP/Java/Kotlin/Elixir/C#/Dart/Swift packages: uses.packages in the contract, locks in locks/<lang>/ (ADR 0042)

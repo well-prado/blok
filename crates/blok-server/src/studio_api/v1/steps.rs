@@ -7,8 +7,8 @@ use std::ops::Bound::{Included, Unbounded};
 use blok_domain::error::CODE_WORKFLOW_SUSPENDED;
 use blok_domain::{Branch, Entry, Step, Workflow};
 use blok_engine::{
-    CODE_WAIT_TIMEOUT, MAX_WORKFLOW_DEPTH, RunEvent, RunEventKind, RunPlan, Signal, StepValues,
-    TraceSpan,
+    CODE_WAIT_TIMEOUT, Given, MAX_WORKFLOW_DEPTH, RunEvent, RunEventKind, RunPlan, Signal,
+    StepValues, TraceSpan,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -23,6 +23,8 @@ const CAUGHT: &str = "~caught";
 const TIMED_OUT: &str = ":timed-out";
 /// The journal's mark of a committed `transaction` block; no step.
 const COMMITTED: &str = "__committed";
+/// Where a `run/start@1` step waits for its child: a row of the engine's, not a step.
+const CHILD: &str = ".child";
 
 /// All that is known about a run's steps.
 pub(super) struct Facts<'a> {
@@ -49,6 +51,8 @@ pub(super) struct Facts<'a> {
 enum What<'a> {
     Step {
         node: Option<&'a str>,
+        /// The run's workflow had it turned off.
+        off: bool,
     },
     Wait {
         event: Option<&'a str>,
@@ -74,12 +78,19 @@ pub(super) enum StepState {
 #[serde(rename_all = "camelCase")]
 pub(super) struct StepView {
     /// Its place in the run, the same on every replay: `charge`, `pay:charge`, `fan[1]`.
-    path: String,
-    /// `step`, `wait` or, inside another step's undo, `undo`.
-    kind: &'static str,
+    pub(super) path: String,
+    /// Its JSON pointer in the definition of its workflow, as in `/workflows/:id`: two branches
+    /// may hold steps of one `path`. The steps of an undo have none.
     #[serde(skip_serializing_if = "Option::is_none")]
-    node: Option<String>,
-    state: StepState,
+    at: Option<String>,
+    /// `step`, `wait` or, inside another step's undo, `undo`.
+    pub(super) kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) node: Option<String>,
+    pub(super) state: StepState,
+    /// It did not run because the workflow has it turned off.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    off: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     started_at_ms: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -93,10 +104,14 @@ pub(super) struct StepView {
     /// Its `catch` took the error and the run went on.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     caught: bool,
+    /// Its node was not called: a try took its output from a person (`pinned`), from an earlier
+    /// run (`earlier`), or did not wait (`skipped`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    given: Option<Given>,
     /// `{ kept, value?, why? }`: what it was given.
     input: Value,
     /// The same, of what it returned; of an event wait, `{ payload, at }` of its signal.
-    output: Value,
+    pub(super) output: Value,
     /// When a wait is due; without it, it waits for its event alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     until_ms: Option<u64>,
@@ -109,6 +124,21 @@ pub(super) struct StepView {
     /// The run its `run/start@1` started.
     #[serde(skip_serializing_if = "Option::is_none")]
     child_run_id: Option<String>,
+}
+
+impl StepView {
+    /// What is known under its path is of another branch's step.
+    fn pass_by(&mut self) {
+        self.state = StepState::NotRun;
+        self.attempts = 0;
+        self.child_run_id = None;
+    }
+
+    /// A wait that began and ended at `end`: a signal sent before the run came to it ends it at once.
+    fn until(&mut self, end: Option<u64>) {
+        let took = self.started_at_ms.zip(end);
+        self.duration_ms = took.map(|(start, end)| (ms(end) - start).max(0.0));
+    }
 }
 
 /// What was recorded under one step path.
@@ -133,7 +163,11 @@ pub(super) fn view(facts: &Facts<'_>) -> (Vec<StepView>, bool) {
         steps: Vec::new(),
     };
     if let Some(root) = facts.workflow(facts.root) {
-        walk.entries(&root.steps, "", 0);
+        let at = At {
+            pointer: "/steps",
+            ..At::default()
+        };
+        walk.entries(&root.steps, at, 0);
     }
     walk.others();
     let more = walk.steps.len() > MAX_STEPS;
@@ -150,7 +184,7 @@ fn records<'a>(facts: &Facts<'a>) -> BTreeMap<&'a str, Record<'a>> {
         }
         match key.strip_suffix(CAUGHT) {
             Some(step) => found.entry(step).or_default().caught = true,
-            None if key.ends_with(COMMITTED) => {}
+            None if key.ends_with(COMMITTED) || key.ends_with(CHILD) => {}
             None => found.entry(key).or_default().output = Some(output),
         }
     }
@@ -173,6 +207,21 @@ fn records<'a>(facts: &Facts<'a>) -> BTreeMap<&'a str, Record<'a>> {
     found
 }
 
+/// Where an entry, or a list of them, is.
+#[derive(Clone, Copy, Default)]
+struct At<'p> {
+    /// What the paths of its steps begin with, blocks included: `pay:c1`.
+    prefix: &'p str,
+    /// The same without the blocks, `pay`: the engine names an undo by the step alone.
+    call: &'p str,
+    /// Its JSON pointer in its workflow's definition, the name `/workflows/:id` gives its block.
+    pointer: &'p str,
+    /// How many `conditions` blocks it is in.
+    nested: usize,
+    /// It is in a branch the run did not take, though the one it took has steps of these names.
+    passed_by: bool,
+}
+
 struct Walk<'a, 'f> {
     facts: &'f Facts<'a>,
     records: BTreeMap<&'a str, Record<'a>>,
@@ -181,51 +230,98 @@ struct Walk<'a, 'f> {
 }
 
 impl<'a> Walk<'a, '_> {
-    fn entries(&mut self, entries: &'a [Entry], prefix: &str, depth: u32) {
+    fn entries(&mut self, entries: &'a [Entry], at: At<'_>, depth: u32) {
         for (idx, entry) in entries.iter().enumerate() {
-            self.entry(entry, idx, prefix, depth);
+            let pointer = format!("{}/{idx}", at.pointer);
+            let at = At {
+                pointer: &pointer,
+                ..at
+            };
+            self.entry(entry, idx, at, depth);
         }
     }
 
     /// The engine's own step keys: a block adds its kind and position to the ones inside it
     /// (`c3:yes`), and a branch of a `parallel` takes its position, except a block's in a plan
     /// without `branch_keys`.
-    fn entry(&mut self, entry: &'a Entry, idx: usize, prefix: &str, depth: u32) {
+    fn entry(&mut self, entry: &'a Entry, idx: usize, at: At<'_>, depth: u32) {
         match entry {
-            Entry::Conditions { conditions } => {
-                let inside = join(prefix, &format!("c{idx}"));
-                for branch in conditions {
-                    let (Branch::If { steps, .. } | Branch::Else { steps }) = branch;
-                    self.entries(steps, &inside, depth);
-                }
-            }
+            Entry::Conditions { conditions } => self.conditions(conditions, idx, at, depth),
             Entry::Parallel { parallel } => {
-                let inside = join(prefix, &format!("p{idx}"));
+                let inside = join(at.prefix, &format!("p{idx}"));
                 let own = self.facts.plan.is_some_and(RunPlan::branch_keys);
                 for (branch, one) in parallel.iter().enumerate() {
                     let positioned = own || matches!(one, Entry::Wait(_));
                     let idx = if positioned { branch } else { 0 };
-                    self.entry(one, idx, &inside, depth);
+                    let pointer = format!("{}/parallel/{branch}", at.pointer);
+                    let at = At {
+                        prefix: &inside,
+                        pointer: &pointer,
+                        ..at
+                    };
+                    self.entry(one, idx, at, depth);
                 }
             }
             Entry::Transaction(block) => {
-                self.entries(&block.steps, &join(prefix, &format!("t{idx}")), depth);
+                let at = At {
+                    prefix: &join(at.prefix, &format!("t{idx}")),
+                    pointer: &format!("{}/steps", at.pointer),
+                    ..at
+                };
+                self.entries(&block.steps, at, depth);
             }
             Entry::Wait(wait) => {
                 let name = wait.name.clone().unwrap_or_else(|| format!("__wait:{idx}"));
                 let event = wait.wait.event.as_deref();
-                self.push(&join(prefix, &name), What::Wait { event });
+                self.push(&join(at.prefix, &name), What::Wait { event }, at);
             }
-            Entry::Step(step) => self.step(step, prefix, depth),
+            Entry::Step(step) => self.step(step, at, depth),
             Entry::Fail(_) => {}
         }
     }
 
+    /// Each branch of a block: their steps have one prefix, so where two branches name a step
+    /// alike, what ran is the taken branch's.
+    fn conditions(&mut self, branches: &'a [Branch], idx: usize, at: At<'_>, depth: u32) {
+        let inside = join(at.prefix, &format!("c{idx}"));
+        let taken = self.taken(&inside, at.nested);
+        for (branch, one) in branches.iter().enumerate() {
+            let (steps, key) = match one {
+                Branch::If { steps, .. } => (steps, "steps"),
+                Branch::Else { steps } => (steps, "else"),
+            };
+            let at = At {
+                prefix: &inside,
+                pointer: &format!("{}/conditions/{branch}/{key}", at.pointer),
+                nested: at.nested + 1,
+                passed_by: at.passed_by || taken.is_some_and(|taken| taken != branch),
+                ..at
+            };
+            self.entries(steps, at, depth);
+        }
+    }
+
+    /// The branch the run took in the block at `inside`, as the spans of the steps in it say; none
+    /// when no step in it left a span (a wait alone, or a run from before BLOK said it).
+    fn taken(&self, inside: &str, nested: usize) -> Option<usize> {
+        let open = format!("{inside}:");
+        let from = self
+            .records
+            .range::<str, _>((Included(open.as_str()), Unbounded));
+        let mut spans = from
+            .take_while(|(key, _)| key.starts_with(&open))
+            .flat_map(|(_, record)| &record.spans);
+        spans.find_map(|span| {
+            let taken = span.span.branch.as_deref()?;
+            taken.split('.').nth(nested)?.parse().ok()
+        })
+    }
+
     /// A step, each item of its `each`, the steps of the workflow it calls, and its `onError`.
-    fn step(&mut self, step: &'a Step, prefix: &str, depth: u32) {
-        let own = join(prefix, &step.name);
+    fn step(&mut self, step: &'a Step, at: At<'_>, depth: u32) {
+        let own = join(at.prefix, &step.name);
         let mut paths = vec![own.clone()];
-        if step.each.is_some() {
+        if step.each.is_some() && !at.passed_by {
             let items = self.items(&own);
             if !items.is_empty() {
                 paths = items;
@@ -239,15 +335,44 @@ impl<'a> Walk<'a, '_> {
                 &path,
                 What::Step {
                     node: Some(&step.node),
+                    off: step.off,
                 },
+                at,
             );
+            if ran {
+                self.undone(&path, &join(at.call, &step.name));
+            }
             let called = self.facts.workflow(&step.node);
             if let Some(called) = called.filter(|_| ran && depth < MAX_WORKFLOW_DEPTH) {
-                self.entries(&called.steps, &path, depth + 1);
+                let inside = At {
+                    prefix: &path,
+                    call: &path,
+                    pointer: "/steps",
+                    ..at
+                };
+                self.entries(&called.steps, inside, depth + 1);
             }
         }
         if let Some(on_error) = &step.on_error {
-            self.entries(on_error, prefix, depth);
+            let at = At {
+                pointer: &format!("{}/onError", at.pointer),
+                ..at
+            };
+            self.entries(on_error, at, depth);
+        }
+    }
+
+    /// Gives the step at `path`, the last one pushed, the undo recorded under `named`, when a block
+    /// around it tells the two apart, or it is an item of an `each`, which is undone once, as a whole.
+    fn undone(&mut self, path: &str, named: &str) {
+        let recorded = self.records.get_key_value(named);
+        let Some((key, record)) = recorded.filter(|_| path != named) else {
+            return;
+        };
+        let undo = record.events.iter().rev().find_map(|e| undo(e.kind));
+        if let Some(step) = self.steps.last_mut().filter(|_| undo.is_some()) {
+            step.undo = undo;
+            self.seen.insert(key);
         }
     }
 
@@ -264,7 +389,17 @@ impl<'a> Walk<'a, '_> {
     }
 
     /// Adds the step at `path`; whether anything was recorded of it or of a step inside it.
-    fn push(&mut self, path: &str, what: What<'_>) -> bool {
+    fn push(&mut self, path: &str, what: What<'_>, at: At<'_>) -> bool {
+        let pointer = Some(at.pointer.to_owned());
+        if at.passed_by {
+            let mut step = self.facts.step(path, what, &Record::default(), false);
+            step.pass_by();
+            self.steps.push(StepView {
+                at: pointer,
+                ..step
+            });
+            return false;
+        }
         let record = self.records.get_key_value(path);
         if let Some((key, _)) = record {
             self.seen.insert(key);
@@ -280,7 +415,10 @@ impl<'a> Walk<'a, '_> {
         let found = record.map_or(&empty, |(_, record)| record);
         let step = self.facts.step(path, what, found, within);
         let ran = step.state != StepState::NotRun;
-        self.steps.push(step);
+        self.steps.push(StepView {
+            at: pointer,
+            ..step
+        });
         ran
     }
 
@@ -292,7 +430,10 @@ impl<'a> Walk<'a, '_> {
                 let what = if in_undo {
                     What::Undo
                 } else {
-                    What::Step { node: None }
+                    What::Step {
+                        node: None,
+                        off: false,
+                    }
                 };
                 let step = self.facts.step(path, what, record, false);
                 self.steps.push(step);
@@ -310,21 +451,27 @@ impl<'a> Facts<'a> {
         let span = telling(&record.spans);
         let values = values_of(&record.spans, span);
         let (kind, node) = match what {
-            What::Step { node } => ("step", node),
+            What::Step { node, .. } => ("step", node),
             What::Wait { .. } => ("wait", None),
             What::Undo => ("undo", None),
         };
-        let node = node.or_else(|| span.map(|s| s.span.id.as_str()));
+        let node = match what {
+            What::Wait { .. } => None,
+            _ => node.or_else(|| span.map(|s| s.span.id.as_str())),
+        };
         let mut view = StepView {
             path: path.to_owned(),
+            at: None,
             kind,
             node: node.map(str::to_owned),
             state: self.state(path, record, span, within),
+            off: matches!(what, What::Step { off: true, .. }),
             started_at_ms: started(record),
             duration_ms: duration(record, span),
             attempts: attempts(record, span),
             error: None,
             caught: record.caught,
+            given: values.and_then(|v| v.given),
             input: of_values(values, |v| v.input.as_ref()),
             output: match record.output {
                 Some(output) => kept(Some(output.clone())),
@@ -386,7 +533,7 @@ impl<'a> Facts<'a> {
     fn waits_in(&self, path: &str) -> bool {
         self.waiting_at.is_some_and(|at| {
             let rest = at.strip_prefix(path);
-            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
+            rest.is_some_and(|rest| rest.is_empty() || rest == CHILD || rest.starts_with(':'))
         })
     }
 
@@ -394,17 +541,21 @@ impl<'a> Facts<'a> {
     /// signal was taken in its name, and its output is that signal.
     fn wait(&self, event: Option<&str>, record: &Record<'_>, view: &mut StepView) {
         view.attempts = 1;
-        view.output = kept(None);
         view.event = event.map(str::to_owned);
+        // Only a try leaves a wait without a row.
         let Some(row) = record.output else {
             return;
         };
+        // The row was written as the wait began.
+        view.started_at_ms = record.finished_at_ms.map(ms);
+        view.output = kept(None);
         view.until_ms = row.get("until").and_then(Value::as_u64);
         if let Some((_, signal)) = self.signals.iter().find(|(key, _)| *key == view.path) {
             view.state = StepState::Succeeded;
             view.output = kept(Some(
                 json!({ "payload": signal.payload, "at": signal.at_ms, "timedOut": false }),
             ));
+            view.until(Some(signal.at_ms));
             return;
         }
         if let Some(late) = record.timed_out {
@@ -412,6 +563,7 @@ impl<'a> Facts<'a> {
             view.output = kept(Some(
                 json!({ "payload": null, "at": late["at"], "timedOut": true }),
             ));
+            view.until(late["at"].as_u64());
             return;
         }
         let due = view.until_ms.is_some_and(|at| at <= self.now_ms);
@@ -426,6 +578,9 @@ impl<'a> Facts<'a> {
         };
         if view.state == StepState::Failed {
             view.error = Some(CODE_WAIT_TIMEOUT.to_owned());
+        }
+        if matches!(view.state, StepState::Failed | StepState::Succeeded) {
+            view.until(view.until_ms);
         }
     }
 }

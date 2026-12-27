@@ -4,9 +4,9 @@
 //! `mcp pr`.
 //!
 //! `server.rs` speaks the protocol, `tools.rs` runs the tools (described in `tools.json`),
-//! `draft.rs` and `policy.rs` hold what may be written, `pull.rs` opens the pull request, `child.rs` runs `blokctl` in a draft with
-//! none of this process's environment, `answer.rs` is the request a tool sends to a workflow and
-//! `runs.rs` reads the runs of an app.
+//! `crate::draft` holds what may be written, `pull.rs` opens the pull request, `child.rs` runs
+//! `blokctl` in a draft with none of this process's environment, `answer.rs` is the request a tool
+//! sends to a workflow and `runs.rs` reads the runs of an app.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -16,17 +16,14 @@ use blok_domain::BlokError;
 use crate::McpAction;
 
 mod answer;
-mod child;
-mod diff;
-mod draft;
+pub(crate) mod child;
 mod guide;
-mod policy;
 mod pull;
-mod runs;
+pub(crate) mod runs;
 mod server;
 mod tools;
 
-use draft::{Draft, Proposed, digest, refused};
+use crate::draft::{self, Draft, Proposed, digest, refused};
 
 /// What a tool answers, or the error an agent reads.
 type Answer = Result<String, BlokError>;

@@ -49,6 +49,10 @@ pub struct LockedConnector {
     pub version: String,
     pub source: String,
     pub integrity: Sha256Digest,
+    /// What the catalog says of its connections, for the Studio: each handle's `provider` and
+    /// `fields`, and `test`, the read that proves one works.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<serde_json::Value>,
 }
 
 /// The receipt `blokctl prove` writes for a proved node (ADR 0043): which prover accepted which

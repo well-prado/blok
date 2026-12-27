@@ -64,9 +64,15 @@ Options every command takes:
   - [`blokctl connection destroy`](#blokctl-connection-destroy): `db` connection store: wipes the ciphertext of a version that is not active (the row and its audit stay)
   - [`blokctl connection audit`](#blokctl-connection-audit): `db` connection store: the audited writes and the read log (who resolved which version, from which run and step); `--verify` checks both hash chains and fails when one is broken
 - [`blokctl test`](#blokctl-test): Run the tests each node carries beside its contract (`<name>.test.json`), in every language
+- [`blokctl eval`](#blokctl-eval): Ask a workflow every case of its `<name>.eval.json`, score the answers and compare them with the last round kept in `evals/` (BLOK-425)
 - [`blokctl prove`](#blokctl-prove): Check every proved node (contract "proof", ADR 0043): run its prover on its spec in a fresh folder, accept only theorems resting on the prover's own axioms, check its properties on the handler, and write the receipt to blok.lock
 - [`blokctl run`](#blokctl-run): Execute a node or workflow locally after verifying host runtime readiness
 - [`blokctl dev`](#blokctl-dev): Start the local Blok 3 development server (HTTP triggers, `OpenAPI`, MCP, Studio UI, SQLite persistence)
+- [`blokctl studio`](#blokctl-studio): Open this project's Studio in the browser: joins the `blokctl dev` that runs in the folder, or starts one on a free port, which Ctrl-C stops. `studio keys` makes the keys that open the Studio of a server
+  - [`blokctl studio keys`](#blokctl-studio-keys): The keys that open the Studio of a server (`blokctl serve --studio`), kept in the app's database
+    - [`blokctl studio keys add`](#blokctl-studio-keys-add): Make a key. It is printed once and kept only as a hash
+    - [`blokctl studio keys ls`](#blokctl-studio-keys-ls): Every key: what it may do, until when, and when it was last used
+    - [`blokctl studio keys rm`](#blokctl-studio-keys-rm): Cancel a key. It stops at once, with every browser signed in with it
 - [`blokctl serve`](#blokctl-serve): Start the production / serverless Blok 3 HTTP server (HS256 JWT auth, `PORT` env, `SIGTERM` graceful drain)
 - [`blokctl edge`](#blokctl-edge): BLOK's own edge for several apps on one machine: TLS by SNI, routes by host to each app's upstreams (and static folders), :80 redirected to https. The file is watched and swapped without a restart (an invalid one is refused and the current one kept); a second `blokctl edge` can start on the same ports while this one drains (SIGTERM)
 - [`blokctl migrate`](#blokctl-migrate): Apply and inspect the project's SQL migrations (`migrations/NNNN_name.sql`)
@@ -705,6 +711,7 @@ blokctl connection connect [OPTIONS] <NAME>
 | `--db <DB>` | PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`) |
 | `--by <BY>` | Who connects it, for the audit (default `cli:$USER`) |
 | `--no-open` | Print the sign-in address without opening the browser. |
+| `--no-sign-in` | Only write the account in blok.json (`--connector`); somebody signs in later, here or in Studio. |
 
 ## blokctl connection disconnect
 
@@ -815,6 +822,7 @@ blokctl test [OPTIONS] [FILTERS]...
 | --- | --- |
 | `[FILTERS]` | Only nodes whose id or test file path contains one of these (all when none) |
 | `--json` | Print the report as JSON (`passed`, `failed`, `untested`, `files`) |
+| `--live` | Print each result as a line of JSON as it comes, and the report in the last one (`{"event": "end"}`): what Studio follows. |
 | `--builtin` | Run the cases the built-in standard library nodes carry (`crypto/hash@1`, ...) instead of the project's; needs no project. |
 | `--properties` | Also check every contract `properties` entry against inputs generated from its input schema, shrinking a breaking input to the smallest one (ADR 0040) |
 | `--seed <SEED>` | The seed generated inputs come from (`--properties`); the same seed gives the same inputs. Default: `1`. |
@@ -822,8 +830,32 @@ blokctl test [OPTIONS] [FILTERS]...
 | `--db <DB>` | A Postgres server (`postgres://user@host/db`) to run the benches on: each test file and property check gets a fresh database there, migrated, and dropped afterwards (the login needs CREATEDB). Defaults to `BLOK_TEST_DATABASE_URL`, else a fresh SQLite file each. |
 | `--junit <JUNIT>` | Also write the report as `JUnit` XML to this file (CI), passed or failed. |
 | `--faults <WORKFLOW_ID>` | Run this workflow under every fault of the fault kit instead (CLOUD-37): a crash before and after each step with effects, a step or an undo delivered twice, a lost lease, the run stopped, a step failing for good; fails when a run did not end once or ran a step twice. |
-| `--input <INPUT>` | The workflow's input for `--faults` (JSON, its `request`: `{"body": {..}}`) |
+| `--input <INPUT>` | The workflow's input for `--faults` (JSON, its `request`: `{"body": {..}}`; `-` reads it from stdin) |
 | `--auth <SUBJECT>` | Run `--faults` as this signed-in subject (`${auth.subject}`), as `dev:<subject>` would. |
+
+## blokctl eval
+
+Ask a workflow every case of its `<name>.eval.json`, score the answers and compare them with the last round kept in `evals/` (BLOK-425)
+
+```text
+blokctl eval [OPTIONS] <WORKFLOW>
+```
+
+| Argument | Description |
+| --- | --- |
+| `<WORKFLOW>` | The workflow (`workflows/ai/classify@1`, or `ai/classify`) |
+| `--only <ONLY>` | Only the cases with this in their name; the round is not kept. |
+| `--yes` | Do not ask before spending. |
+| `--max-cost <MONEY>` | Start no more cases once this much was spent (in the currency of blok.json `ai.prices`); agrees to spend up to there. |
+| `--min <SCORE>` | Fail when a metric averages less than this (0 to 1) |
+| `--max-drop <SCORE>` | Fail when a metric fell more than this since the round before (0 to 1) |
+| `--against <ROUND>` | The round to compare with, by its file's name in `evals/`; the newest when absent. |
+| `--no-save` | Do not keep the round. |
+| `--parallel <PARALLEL>` | How many cases are asked at once. Default: `4`. |
+| `--json` |  |
+| `--db <DB>` | A Postgres server for the round's throwaway database, as for `blokctl test`. |
+| `--add-run <RUN_ID>` | Do not run: add this run of the app to the cases. |
+| `--app <APP>` | The app that kept the run of `--add-run` (`BLOK_STUDIO_TOKEN` signs in to a served one) Default: `http://127.0.0.1:3000`. |
 
 ## blokctl prove
 
@@ -837,6 +869,8 @@ blokctl prove [OPTIONS] [FILTERS]...
 | --- | --- |
 | `[FILTERS]` | Only nodes whose id contains one of these (all proved nodes when none) |
 | `--update` | Accept a spec or a theorem list that changed since the receipt (review the change first: a weaker claim proves less) |
+| `--json` | Print the report as JSON (`passed`, `failed`, `proofs`) |
+| `--live` | Print each result as a line of JSON as it comes, and the report in the last one (`{"event": "end"}`): what Studio follows. |
 | `--db <DB>` | A Postgres server (`postgres://user@host/db`) to run the benches on: each test file and property check gets a fresh database there, migrated, and dropped afterwards (the login needs CREATEDB). Defaults to `BLOK_TEST_DATABASE_URL`, else a fresh SQLite file each. |
 
 ## blokctl run
@@ -872,6 +906,71 @@ blokctl dev [OPTIONS]
 | `--studio-dir <STUDIO_DIR>` | Optional path to built `apps/studio/dist` static SPA directory. |
 | `--vm` | Run every language's workers in a microVM built like the production image, compiled ones built on their production build image (ADR 0026; macOS on Apple Silicon and Linux; libkrun is downloaded once) |
 | `--workers` | Run queued jobs, crons and durable retries, as `serve --workers` does. They run the workflows dev booted with: restart dev after editing a queue or cron workflow. |
+| `--open` | Open Studio in the browser once the app listens. |
+
+## blokctl studio
+
+Open this project's Studio in the browser: joins the `blokctl dev` that runs in the folder, or starts one on a free port, which Ctrl-C stops. `studio keys` makes the keys that open the Studio of a server
+
+```text
+blokctl studio [OPTIONS]
+       blokctl studio <COMMAND>
+```
+
+| Argument | Description |
+| --- | --- |
+| `--port <PORT>` | The port to start on (default: the first free one from 3000) |
+| `--no-open` | Only print the link. |
+
+## blokctl studio keys
+
+The keys that open the Studio of a server (`blokctl serve --studio`), kept in the app's database
+
+```text
+blokctl studio keys [OPTIONS] <COMMAND>
+```
+
+## blokctl studio keys add
+
+Make a key. It is printed once and kept only as a hash
+
+```text
+blokctl studio keys add [OPTIONS] --name <NAME>
+```
+
+| Argument | Description |
+| --- | --- |
+| `--name <NAME>` | Who uses it: what the record of actions says. Required. |
+| `--can <CAN>` | What it may do: `see`, `seeValues` (the data of the runs), `operate`, `edit`. Only a key with all four manages keys in Studio. Default: `see,seeValues,operate,edit`. |
+| `--expires <EXPIRES>` | How long it lasts, such as `30d` or `12h`, or `never`. Default: `90d`. |
+| `--db <DB>` | PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`) |
+| `--json` |  |
+
+## blokctl studio keys ls
+
+Every key: what it may do, until when, and when it was last used
+
+```text
+blokctl studio keys ls [OPTIONS]
+```
+
+| Argument | Description |
+| --- | --- |
+| `--db <DB>` | PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`) |
+| `--json` |  |
+
+## blokctl studio keys rm
+
+Cancel a key. It stops at once, with every browser signed in with it
+
+```text
+blokctl studio keys rm [OPTIONS] <ID>
+```
+
+| Argument | Description |
+| --- | --- |
+| `<ID>` |  |
+| `--db <DB>` | PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`) |
 
 ## blokctl serve
 

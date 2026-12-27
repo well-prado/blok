@@ -33,14 +33,15 @@ use async_trait::async_trait;
 use blok_domain::{BlokError, DB_READ, DB_TOUCH, ErrorCategory, NodeContract};
 use blok_engine::streams_source::{MessageSink, SourceFeed, SourceMessage};
 use blok_engine::{
-    CallOptions, EngineBuilder, MemorySecretStore, Pieces, RunJournal, SqlGateway, SqlStatement,
-    StreamOut,
+    CallOptions, EngineBuilder, MemorySecretStore, Pieces, RunJournal, SecretStore, SqlGateway,
+    SqlStatement, StreamOut,
 };
 use blok_store_sql::{ScratchDatabase, SqlStore};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::commands::engine_loader::{SharedWorkers, assemble_engine};
+use crate::commands::live_report::Live;
 use crate::commands::node_properties::{PropertyRun, check_properties};
 use crate::project::{BlokProjectConfig, cli_io, load_project_units};
 
@@ -271,6 +272,8 @@ pub struct TestExtras {
     pub workflows: bool,
     /// Write the report as `JUnit` XML here (CI), passed or not.
     pub junit: Option<PathBuf>,
+    /// Tell each result as it comes (`--live`).
+    pub live: Live,
 }
 
 impl TestExtras {
@@ -279,7 +282,14 @@ impl TestExtras {
         Self {
             workflows: true,
             junit,
+            live: Live::new(false),
         }
+    }
+
+    #[must_use]
+    pub const fn live(mut self, live: Live) -> Self {
+        self.live = live;
+        self
     }
 }
 
@@ -328,7 +338,20 @@ pub async fn cmd_test_with(
         project: &project,
         workers: &workers,
         database,
+        live: extras.live,
+        secrets: None,
     };
+    if extras.live.is_on() {
+        let total = cases_ahead(
+            &site,
+            &loaded,
+            filters,
+            &targets,
+            properties.is_some(),
+            extras.workflows,
+        );
+        extras.live.tell("start", json!({ "total": total }));
+    }
     run_node_files(&site, &loaded, targets, properties, &mut report).await?;
     if extras.workflows {
         run_workflow_files(&site, &loaded, filters, &mut report).await?;
@@ -338,6 +361,31 @@ pub async fn cmd_test_with(
     }
     crate::commands::test_record::write(project_dir, &loaded, &report);
     finish(&report, as_json)
+}
+
+/// How many results the run will tell, for its progress. A file that does not read counts none:
+/// the run says why when it comes to it.
+fn cases_ahead(
+    site: &BenchSite<'_>,
+    loaded: &crate::project::LoadedProject,
+    filters: &[String],
+    targets: &[(String, Option<PathBuf>, String)],
+    properties: bool,
+    workflows: bool,
+) -> usize {
+    use crate::commands::workflow_test::{read_workflow_test, workflow_tests};
+    let nodes = targets.iter().map(|(id, path, _)| {
+        let file = path.as_deref().and_then(|path| read_test_file(path).ok());
+        let contract = loaded.contracts.get(id).filter(|_| properties);
+        file.map_or(0, |file| file.cases.len()) + contract.map_or(0, |c| c.properties.len())
+    });
+    let routes = workflow_tests(loaded).into_iter().filter(|(id, path)| {
+        let shown = display_path(site.dir, path);
+        workflows
+            && (filters.is_empty() || filters.iter().any(|f| id.contains(f) || shown.contains(f)))
+    });
+    let routes = routes.filter_map(|(_, path)| read_workflow_test(&path).ok());
+    nodes.sum::<usize>() + routes.map(|file| file.cases.len()).sum::<usize>()
 }
 
 /// Runs each node's test file (and, with `properties`, its property checks).
@@ -353,6 +401,7 @@ async fn run_node_files(
             Some(path) => read_test_file(path)?,
             None => NodeTestFile::default(),
         };
+        site.live.tell("file", json!({ "node": id, "path": shown }));
         // Lives until the file's cases and properties are done.
         let (file, _fake_http) = crate::commands::node_test_http::with_fake_http(file).await?;
         let mut file_report = if test_path.is_some() {
@@ -371,7 +420,11 @@ async fn run_node_files(
             && !contract.properties.is_empty()
         {
             let checked = run_properties(site, contract, &file, run);
-            file_report.cases.extend(checked.await);
+            let checked = checked.await;
+            for case in &checked {
+                site.tell_case(&id, &file_report.path, case);
+            }
+            file_report.cases.extend(checked);
         }
         report.add(file_report);
     }
@@ -391,6 +444,7 @@ async fn run_workflow_files(
         if !(filters.is_empty() || filters.iter().any(|f| id.contains(f) || shown.contains(f))) {
             continue;
         }
+        site.live.tell("file", json!({ "node": id, "path": shown }));
         // Lives until the file's cases are done.
         let (file, _fake_http) =
             crate::commands::node_test_http::with_fake_http(read_workflow_test(&path)?).await?;
@@ -454,6 +508,8 @@ async fn run_builtin_files(scratch: &Path, filters: &[String]) -> Result<TestRep
         project: &project,
         workers: &workers,
         database: None,
+        live: Live::default(),
+        secrets: None,
     };
     let mut report = TestReport::default();
     for (name, raw) in blok_engine::system_node_tests() {
@@ -588,7 +644,8 @@ fn finish(report: &TestReport, as_json: bool) -> Result<String, BlokError> {
         ),
         SCOPE,
         ErrorCategory::Validation,
-    ))
+    )
+    .with_details(json!(report)))
 }
 
 fn display_path(project_dir: &Path, path: &Path) -> String {
@@ -612,22 +669,29 @@ pub(crate) async fn run_test_file(
         Ok(bench) if node == contract_id => {
             let mut cases = Vec::new();
             for (index, case) in file.cases.iter().enumerate() {
-                cases.push(bench.run_case(&node, file, index, case).await);
+                let report = bench.run_case(&node, file, index, case).await;
+                site.tell_case(&node, &path, &report);
+                cases.push(report);
             }
             bench.close().await;
             cases
         }
         Ok(bench) => {
             bench.close().await;
-            vec![failed_start(
-                started,
-                format!("the file names {node}, but the contract beside it is {contract_id}"),
-            )]
+            site.not_started(
+                &node,
+                &path,
+                failed_start(
+                    started,
+                    format!("the file names {node}, but the contract beside it is {contract_id}"),
+                ),
+            )
         }
-        Err(err) => vec![failed_start(
-            started,
-            format!("[{}] {}", err.code, err.message),
-        )],
+        Err(err) => site.not_started(
+            &node,
+            &path,
+            failed_start(started, format!("[{}] {}", err.code, err.message)),
+        ),
     };
     FileReport { path, node, cases }
 }
@@ -650,6 +714,22 @@ pub(crate) struct BenchSite<'a> {
     pub(crate) project: &'a BlokProjectConfig,
     pub(crate) workers: &'a SharedWorkers,
     pub(crate) database: Option<&'a str>,
+    pub(crate) live: Live,
+    /// The connections to lend in place of the file's made-up ones (`blokctl eval`).
+    pub(crate) secrets: Option<Arc<dyn SecretStore>>,
+}
+
+impl BenchSite<'_> {
+    pub(crate) fn tell_case(&self, node: &str, path: &str, case: &CaseReport) {
+        let facts = json!({ "node": node, "path": path, "case": case });
+        self.live.tell("case", facts);
+    }
+
+    /// The one result of a file that could not start.
+    pub(crate) fn not_started(&self, node: &str, path: &str, why: CaseReport) -> Vec<CaseReport> {
+        self.tell_case(node, path, &why);
+        vec![why]
+    }
 }
 
 /// A bench's own database: a SQLite file, or a scratch Postgres database.
@@ -755,7 +835,10 @@ impl TestBench {
             site.dir,
             site.project,
             builder,
-            Arc::new(test_secrets(file)),
+            match &site.secrets {
+                Some(own) => Arc::clone(own),
+                None => Arc::new(test_secrets(file)),
+            },
             site.workers,
             crate::commands::contained::outbound(file)?,
         )

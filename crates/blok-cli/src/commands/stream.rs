@@ -9,7 +9,8 @@ use std::path::Path;
 
 use blok_domain::{BlokError, parse_rfc3339_ms};
 use blok_engine::SqlGateway;
-use blok_engine::streams::{StreamReset, StreamState, list, reset, tail};
+use blok_engine::streams::{StreamReset, StreamState, tail};
+use blok_engine::streams_move::{apply_move, list_spanning, plan_move};
 use blok_engine::streams_tier::{SegmentTier, TierStats};
 use blok_store_sql::SegmentStore;
 use serde_json::json;
@@ -26,7 +27,9 @@ pub async fn cmd_stream_ls(
     as_json: bool,
 ) -> Result<String, BlokError> {
     let (store, label) = open(project_dir, db).await?;
-    let streams = list(&store as &dyn SqlGateway).await;
+    let tier = segments();
+    let tier = tier.as_ref().map(|t| t as &dyn SegmentTier);
+    let streams = list_spanning(&store as &dyn SqlGateway, tier).await;
     store.close().await;
     let streams = streams?;
     let tiers = segment_stats(&streams)?;
@@ -54,7 +57,7 @@ pub async fn cmd_stream_ls(
 }
 
 /// The segment tier named by `BLOK_STREAM_SEGMENTS_DIR`, opened to read only.
-fn segments() -> Option<SegmentStore> {
+pub(crate) fn segments() -> Option<SegmentStore> {
     let dir = std::env::var_os("BLOK_STREAM_SEGMENTS_DIR").filter(|d| !d.is_empty())?;
     Some(SegmentStore::open_read_only(std::path::PathBuf::from(dir)))
 }
@@ -73,28 +76,6 @@ fn segment_stats(streams: &[StreamState]) -> Result<Option<TierByStream>, BlokEr
         by.insert(s.name.clone(), parts);
     }
     Ok(Some(by))
-}
-
-/// A reset to a time, per partition: the segment tier's first record at or after it when the
-/// tier holds one, else the database's.
-async fn reset_to_time(
-    db: &dyn SqlGateway,
-    (stream, group): (&str, &str),
-    (at, partition): (u64, Option<u32>),
-    now: u64,
-) -> Result<u64, BlokError> {
-    let Some(tier) = segments() else {
-        return reset(db, (stream, group), StreamReset::Time(at), partition, now).await;
-    };
-    let count = blok_engine::streams_tier::partitions(db, stream).await?;
-    let mut moved = 0;
-    for p in (0..count).filter(|p| partition.is_none_or(|only| only == *p)) {
-        let to = tier
-            .offset_at_time(stream, p, at)?
-            .map_or(StreamReset::Time(at), StreamReset::Offset);
-        moved += reset(db, (stream, group), to, Some(p), now).await?;
-    }
-    Ok(moved)
 }
 
 fn render_streams(label: &str, streams: &[StreamState]) -> String {
@@ -227,13 +208,17 @@ pub async fn cmd_stream_reset(
     let (store, label) = open(project_dir, db).await?;
     let now = super::queue::now_ms();
     let db = &store as &dyn SqlGateway;
-    let moved = match to {
-        StreamReset::Time(at) => reset_to_time(db, (stream, group), (at, partition), now).await,
-        _ => reset(db, (stream, group), to, partition, now).await,
+    let tier = segments();
+    let tier = tier.as_ref().map(|t| t as &dyn SegmentTier);
+    let done = async {
+        let moves = plan_move(db, tier, (stream, group), to, partition).await?;
+        apply_move(db, (stream, group), &moves, now).await?;
+        Ok::<_, BlokError>(moves)
     };
+    let done = done.await;
     store.close().await;
-    let moved = moved?;
-    if moved == 0 {
+    let moves = done?;
+    if moves.is_empty() {
         return Err(BlokError::invalid_input(
             format!(
                 "Group \"{group}\" of stream \"{stream}\" has no offset{} ({label}); it gets one when its workflow's worker starts (serve --workers).",
@@ -242,7 +227,10 @@ pub async fn cmd_stream_reset(
             "cli.stream",
         ));
     }
+    let count = moves.len();
+    let again: u64 = moves.iter().map(|m| m.again).sum();
+    let skips: u64 = moves.iter().map(|m| m.skips).sum();
     Ok(format!(
-        "Moved group \"{group}\" of stream \"{stream}\" in {moved} partition(s) ({label}); its workers read from there at their next poll, and the record in flight, if any, may still finish.\n"
+        "Moved group \"{group}\" of stream \"{stream}\" in {count} partition(s) ({label}): {again} record(s) run again, {skips} skipped. Its workers read from there at their next poll, and the record in flight, if any, may still finish.\n"
     ))
 }

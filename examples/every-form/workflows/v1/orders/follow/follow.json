@@ -1,0 +1,31 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "orders/follow",
+  "description": "Follows the orders stream.",
+  "version": "1.0.0",
+  "trigger": {
+    "stream": {
+      "name": "orders",
+      "group": "follow",
+      "maxAttempts": 3
+    }
+  },
+  "steps": [
+    {
+      "name": "id",
+      "node": "id/uuid@1"
+    },
+    {
+      "name": "heard",
+      "node": "db/write@1",
+      "inputs": {
+        "query": "heard/add",
+        "params": {
+          "id": "${id.id}",
+          "who": "orders/follow",
+          "what": "${request.body.id}"
+        }
+      }
+    }
+  ]
+}

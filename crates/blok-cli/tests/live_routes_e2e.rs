@@ -391,13 +391,18 @@ async fn on_postgres_a_write_on_another_replica_is_heard() {
         eprintln!("skipped: no BLOK_TEST_POSTGRES_URL");
         return;
     };
+    let name = format!("blok_live_{}", std::process::id());
+    let own = blok_store_sql::ScratchDatabase::create(&admin, &name)
+        .await
+        .unwrap();
     let dir = project("pg").await;
-    let mut reader = Server::start(&dir, &admin, "reader").await;
-    let writer = Server::start(&dir, &admin, "writer").await;
+    let mut reader = Server::start(&dir, own.url(), "reader").await;
+    let writer = Server::start(&dir, own.url(), "writer").await;
     // LISTEN starts right after boot.
     tokio::time::sleep(Duration::from_millis(500)).await;
     holds(&mut reader, &writer).await;
     let _ = std::fs::remove_dir_all(&dir);
+    own.drop_database().await.unwrap();
 }
 
 async fn belongs_to_the_app(reader: &Server) {

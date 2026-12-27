@@ -10,9 +10,9 @@ use std::process::{Command, Stdio};
 use blok_domain::BlokError;
 use serde_json::{Value, json};
 
-use super::draft::{Draft, Proposed, refused};
 use super::shown;
 use crate::commands::cloud_api::github_repo;
+use crate::draft::{Draft, Proposed, refused};
 use crate::project::cli_io;
 
 /// What the person typed.

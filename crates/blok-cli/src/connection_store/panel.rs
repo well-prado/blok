@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use blok_domain::BlokError;
-use blok_server::studio_api::v1::connections::{Connecting, ConnectionsPanel, SignedIn};
+use blok_server::studio_api::v1::connections::{Connecting, ConnectionsPanel, NewValue, SignedIn};
 use serde_json::{Map, Value, json};
 
 use super::Connections;
@@ -15,6 +15,8 @@ use crate::project::ConnectionStoreKind;
 
 /// How long the version before keeps being accepted after a change on the screen.
 const GRACE_MS: i64 = 24 * 60 * 60 * 1_000;
+/// A value shorter than this (`eu`, `true`) is no secret, and hiding it would spoil the text.
+const SHORT: usize = 6;
 
 impl Connections {
     /// The store with the read log and the audit, when the project keeps one.
@@ -44,6 +46,12 @@ impl Connections {
         })
     }
 
+    /// The project's own file, when that is where its connections live and it is edited here.
+    fn own_file(&self) -> Option<&super::env_file::EnvFile> {
+        let own = self.kind == ConnectionStoreKind::Env;
+        self.file.as_deref().filter(|_| own)
+    }
+
     fn is_account(&self, name: &str) -> bool {
         self.accounts.as_ref().is_some_and(|a| a.has(name))
     }
@@ -51,12 +59,13 @@ impl Connections {
     /// Every connection the app has, by name.
     pub(crate) async fn list(&self) -> Result<Vec<Value>, BlokError> {
         let mut found: BTreeMap<String, Value> = BTreeMap::new();
-        for (name, fields) in &self.env_fields {
+        let env = self.file.as_ref().map(|file| file.now().field_names());
+        for (name, fields) in env.unwrap_or_else(|| self.env.field_names()) {
             let row = json!({
                 "name": name, "kind": "fields", "source": "env", "state": "ok",
                 "stateSinceAtMs": null, "version": null, "fields": fields,
             });
-            found.insert(name.clone(), row);
+            found.insert(name, row);
         }
         if let Some(db) = &self.db {
             for name in db.names().await? {
@@ -111,7 +120,7 @@ fn read_row(row: &Map<String, Value>) -> Value {
 #[async_trait]
 impl ConnectionsPanel for Connections {
     fn can_write(&self) -> bool {
-        self.db.is_some()
+        self.db.is_some() || self.own_file().is_some()
     }
 
     fn can_connect(&self) -> bool {
@@ -161,20 +170,56 @@ impl ConnectionsPanel for Connections {
         Ok(rows.iter().map(read_row).collect())
     }
 
+    fn known(&self, provider: &str) -> Option<Value> {
+        self.known.get(provider).cloned()
+    }
+
+    fn hide(&self, name: &str, text: &str) -> String {
+        let held = self.store.resolve_connection(name).unwrap_or_default();
+        // The longest first: one value may be the start of another.
+        let mut values: Vec<String> = held.into_values().filter(|v| v.len() >= SHORT).collect();
+        values.sort_by_key(|value| std::cmp::Reverse(value.len()));
+        let hidden = |text: String, value: &String| text.replace(value.as_str(), "[hidden]");
+        values.iter().fold(text.to_owned(), hidden)
+    }
+
     async fn write(
         &self,
         name: &str,
-        fields: Map<String, Value>,
+        value: NewValue,
         actor: &str,
-    ) -> Result<i64, BlokError> {
+    ) -> Result<Option<i64>, BlokError> {
         if self.is_account(name) {
             let why =
                 format!("\"{name}\" is an account: connect it instead of writing its fields.");
             return Err(bad("conflict", why));
         }
-        self.versioned()?
-            .rotate(name, &fields, actor, GRACE_MS)
-            .await
+        if let Some(file) = self.own_file() {
+            return file.write(name, &value).map(|()| None);
+        }
+        let db = self.versioned()?;
+        let held = if value.keep.is_empty() {
+            BTreeMap::new()
+        } else {
+            let current = db.current(name).await?;
+            current.map(|c| c.fields).unwrap_or_default()
+        };
+        let whole = value.over(&held)?.into_iter();
+        let fields = whole.map(|(name, value)| (name, json!(value))).collect();
+        db.rotate(name, &fields, actor, GRACE_MS).await.map(Some)
+    }
+
+    async fn remove(&self, name: &str, actor: &str) -> Result<(), BlokError> {
+        if self.is_account(name) {
+            let why = format!(
+                "\"{name}\" is an account of blok.json: disconnect it, or take it out of the file."
+            );
+            return Err(bad("conflict", why));
+        }
+        match self.own_file() {
+            Some(file) => file.remove(name),
+            None => self.versioned()?.remove(name, actor).await,
+        }
     }
 
     async fn connect(

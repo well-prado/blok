@@ -1,0 +1,110 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "orders/pay",
+  "description": "Charges an order and, when asked, waits for the parcel or takes it all back.",
+  "version": "1.0.0",
+  "tags": {
+    "order": "${request.body.id}"
+  },
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/orders/pay",
+      "errors": {
+        "refused": 402,
+        "out_of_stock": 409,
+        "away": 503
+      },
+      "body": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "bank": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "slow",
+              "refused",
+              "away"
+            ],
+            "default": "ok"
+          },
+          "then": {
+            "type": "string",
+            "enum": [
+              "done",
+              "wait",
+              "undo"
+            ],
+            "default": "done"
+          },
+          "brokenRefund": {
+            "type": "boolean",
+            "default": false
+          }
+        }
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "charged",
+      "node": "bank/charge@1",
+      "inputs": {
+        "order": "${request.body.id}",
+        "how": "${request.body.bank}"
+      },
+      "undo": [
+        {
+          "name": "refunded",
+          "node": "bank/refund@1",
+          "inputs": {
+            "order": "${request.body.id}",
+            "broken": "${request.body.brokenRefund}"
+          }
+        }
+      ]
+    },
+    {
+      "fail": "out_of_stock",
+      "if": "${request.body.then} == \"undo\"",
+      "message": "Order ${request.body.id} is out of stock."
+    },
+    {
+      "conditions": [
+        {
+          "if": "${request.body.then} == \"wait\"",
+          "steps": [
+            {
+              "name": "parcel",
+              "wait": {
+                "event": "delivered",
+                "timeout": "1h"
+              }
+            }
+          ]
+        },
+        {
+          "else": [
+            {
+              "name": "kept",
+              "node": "data/map@1",
+              "inputs": {
+                "order": "${request.body.id}"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "result": {
+    "charge": "${charged.charge}"
+  }
+}
