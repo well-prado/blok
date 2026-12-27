@@ -64,6 +64,8 @@ The new Studio, which opens with one command and writes, tries and tests workflo
 - **Studio's API brings new things into the project (BLOK-446).** `POST /__blok/api/v1/plans` makes a node, or adds one of the catalog, a connector, a
   recipe or a block, and answers with each file it would change and what `blokctl check` says. `apply` writes them all or none, and `undo` puts them
   back. It runs the terminal's own commands in a copy of the project. `/catalog` and `/languages` say what there is, and how to install a language.
+- **A recipe shows its blocks before you add it (BLOK-543).** In Studio each recipe of the catalog is drawn from its own workflows, under a title the
+  catalog gives by language. `GET /__blok/api/v1/catalog` answers them as `titles` and `workflows`.
 - **Studio's API searches everything and says what needs a look (BLOK-440).** `GET /__blok/api/v1/search` finds workflows, blocks, nodes, runs,
   connections and actions at once. `GET /notices` lists stuck runs, refused connections, dead letters, late schedules, certificates near their end, new
   releases and a newer BLOK, each gone with its problem and read by each person apart.

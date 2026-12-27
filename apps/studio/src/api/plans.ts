@@ -1,5 +1,6 @@
 import { queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
 import { ApiError, idPath, v1 } from "./client";
+import type { WorkflowInfo } from "./types";
 
 /** What a plan is asked to do (docs/guides/studio-api.md, "Bringing something new into the project"). */
 export type PlanAsk =
@@ -68,7 +69,8 @@ export interface Shelf {
 	catalog: "loading" | "ready" | "unreachable" | "off";
 	blocks: (Pack & { adapters: string[]; with: { name: string; description: string }[] })[];
 	connectors: Pack[];
-	recipes: (Pack & { blocks: string[]; connectors: string[] })[];
+	/** `titles`: by language. `workflows`: what each brings, to draw. An older app says neither. */
+	recipes: (Pack & { blocks: string[]; connectors: string[]; titles?: Record<string, string> | null; workflows?: WorkflowInfo[] | null })[];
 }
 
 export interface Language {

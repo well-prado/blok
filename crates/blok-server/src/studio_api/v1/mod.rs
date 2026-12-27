@@ -8,7 +8,7 @@ mod connection_state;
 mod connection_test;
 pub mod connections;
 pub(super) mod files;
-mod graph;
+pub(crate) mod graph;
 mod history;
 mod keys;
 mod links;

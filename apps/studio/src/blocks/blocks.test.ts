@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { NodeRow } from "@/api/types";
 import { readBlocksSearch } from "./BlocksPage";
+import { drawnOf, findRecipes, titleOf } from "./TemplatesPage";
 import { connectorName, connectors, find, ports, typeWord } from "./words";
 
 const node = (id: string, more: Partial<NodeRow> = {}) => ({ id, title: id.split("/")[1]?.split("@")[0] ?? id, family: id.split("/")[0], description: "", uses: 0, source: { kind: "catalog", name: id.split("/")[0] }, ...more }) as NodeRow;
@@ -49,5 +50,19 @@ describe("the catalog", () => {
 	it("is the only tab with a connector in the address", () => {
 		expect(readBlocksSearch({ from: "builtin", of: "slack" })).toEqual({ from: "builtin" });
 		expect(readBlocksSearch({ from: "catalog", of: "slack", q: "a" })).toEqual({ from: "catalog", of: "slack", q: "a" });
+	});
+});
+
+describe("a ready workflow", () => {
+	const recipe = (more: object) => ({ name: "pix-checkout", title: null, description: "", version: "1.0.0", has: null, blocks: [], connectors: [], ...more });
+	it("goes by its title in Portuguese, then by the catalog's, then by its name", () => {
+		expect([titleOf(recipe({ title: "Charge with Pix", titles: { "pt-BR": "Cobrar com Pix" } })), titleOf(recipe({ title: "Charge with Pix", titles: {} })), titleOf(recipe({}))]).toEqual(["Cobrar com Pix", "Charge with Pix", connectorName("pix-checkout")]);
+		expect(findRecipes([recipe({ titles: { "pt-BR": "Cobrança que repete" } })], "cobranca")).toHaveLength(1);
+	});
+	it("draws its two longest workflows, and none where the app does not say", () => {
+		const workflow = (name: string, kind: string, shape: string) => ({ id: name, name, description: null, version: null, triggers: [{ kind, of: "" }], shape });
+		const drawn = drawnOf(recipe({ workflows: [workflow("a", "http", "b"), workflow("b", "cron", "bdbw"), workflow("c", "queue", "bb")] }));
+		expect(drawn).toEqual([{ name: "b", shape: "cbdbw" }, { name: "c", shape: "qbb" }]);
+		expect(drawnOf(recipe({}))).toEqual([]);
 	});
 });

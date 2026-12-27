@@ -334,6 +334,7 @@ button.field:hover { background: var(--mb); }
 .model:disabled { opacity: 1; }
 .model > .mark { position: absolute; }
 .model-uses { display: flex; gap: 6px; }
+.model-shapes { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; max-width: 100%; min-height: 32px; }
 .model-name { display: flex; flex-direction: column; gap: 2px; font-size: 16px; line-height: 22px; font-weight: 500; }
 .model-name .m { font-weight: 400; }
 
