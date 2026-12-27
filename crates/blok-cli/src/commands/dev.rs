@@ -262,6 +262,8 @@ pub(crate) struct ServerParts {
     files: Option<Arc<super::studio_files::Files>>,
     /// The tests Studio runs, where it may edit.
     tests: Option<Arc<super::studio_tests::Tests>>,
+    /// What Studio brings into the project, where it may edit (BLOK-446).
+    plans: Option<Arc<super::studio_plans::Plans>>,
     /// The edge `serve` runs in front of the app (`blok.json` `"edge"`), for Studio's panel.
     edge: Option<Arc<super::edge::Edge>>,
     /// BLOK evaluates `alerts/rules.json` over the metrics the app keeps (CLOUD-16).
@@ -330,7 +332,9 @@ impl ServerParts {
         let files = edits.then(|| super::studio_files::Files::start(project_dir));
         let files = files.transpose()?.map(Arc::new);
         let tests = edits.then(|| Arc::new(super::studio_tests::Tests::new(project_dir)));
+        let plans = edits.then(|| Arc::new(super::studio_plans::Plans::new(project_dir)));
         Ok(Self {
+            plans,
             shelf: Arc::new(shelf),
             files,
             tests,
@@ -423,6 +427,9 @@ impl ServerParts {
         }
         if let Some(tests) = &self.tests {
             builder = builder.tests(Arc::clone(tests) as _);
+        }
+        if let Some(plans) = &self.plans {
+            builder = builder.plans(Arc::clone(plans) as _);
         }
         configure_web_options(builder, &self.project_dir)
     }

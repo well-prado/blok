@@ -15,6 +15,7 @@ mod live;
 mod nodes;
 mod notices;
 mod pauses;
+mod plans;
 mod queues;
 mod run;
 mod runs;
@@ -51,6 +52,7 @@ pub fn router() -> Router<StudioState> {
         .merge(history::router())
         .merge(notices::router())
         .merge(pauses::router())
+        .merge(plans::router())
         .merge(queues::router())
         .merge(streams::router())
         .merge(tests::router())

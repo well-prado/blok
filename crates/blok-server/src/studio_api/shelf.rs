@@ -22,6 +22,11 @@ pub trait Shelf: Send + Sync {
     /// What is known of a node the app has.
     fn facts(&self, id: &str) -> Facts;
 
+    /// The blocks, connectors and recipes there are, and which the project has.
+    fn packs(&self) -> Value {
+        Value::Null
+    }
+
     /// A BLOK release newer than this one, where the project can be upgraded; `None` too while
     /// nobody knows.
     fn newer_blok(&self) -> Option<String> {

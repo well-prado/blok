@@ -245,6 +245,40 @@ Only `blokctl dev` writes, and only for who has its key: each start makes a new 
 - **A delete is refused with `in_use`** while others call it, unless you send `"force": true`. The files go to `.blok/studio/trash/`.
 - Only JSON workflows are written. Check a draft with `POST /check` before you save it: `dev` keeps the last app that loaded.
 
+## Bringing something new into the project
+
+A new node, one of the catalog, a connector, a recipe, a block: each is a **plan** first. The terminal's own command runs in a copy of the project,
+so what the terminal refuses is refused here with the same code and words. Only `blokctl dev` makes plans, and `POST` and `DELETE` need its key.
+
+| Route | What it does |
+|---|---|
+| `GET /catalog` | The `blocks` (with `adapters` and the parts of `with`), `connectors` and `recipes` there are. `has` is the version the project has. |
+| `GET /languages` | Each language a node may be written in, whether it is `ready` here, and `installInstruction` for what is missing. |
+| `POST /plans` | Makes a plan. Nothing in the project changes. |
+| `GET /plans`, `GET /plans/<id>` | The last 20, and one with its `files`, what the command `said` and what `blokctl check` says of the result (`check`). |
+| `GET /plans/<id>/files/<file>` | One file of it: `before`, `after` and the `diff`. |
+| `POST /plans/<id>/apply` | Writes all its files, or none. |
+| `POST /plans/<id>/undo` | Puts all of them back as they were, or none. |
+| `DELETE /plans/<id>` | Forgets it. An applied one stays in the project and cannot be undone any more. |
+| `GET /source/<file>` | The `text` and `hash` of a file of the project, to edit it. One that holds secrets does not exist here. |
+
+```json
+{ "do": "newNode", "node": "loyalty/points@1", "runtime": "nodejs" }
+{ "do": "addNode", "node": "text/slugify@1" }
+{ "do": "addConnector", "name": "slack" }
+{ "do": "addRecipe", "name": "crud-api" }
+{ "do": "addBlock", "name": "@blok/auth", "adapter": "sql", "with": ["magic-link"] }
+{ "do": "write", "files": { "nodes/v1/points/points.mjs": { "text": "...", "base": "<the hash you opened>" } } }
+```
+
+- **`write` is for a node's contract, code and test**, queries, templates, schemas and migrations that are new. `null` in place of a file deletes it.
+  `blok.json`, `blok.lock` and secrets are refused with `not_writable` or `invalid_input`.
+- **`409 changed`**: a file changed since the plan, or since you opened it. `files` (or `file`) names it, and nothing was written.
+- **`from`** on a file says which connector or node it came from, as it was published. Without it, somebody wrote or changed it.
+- **`resetDatabase`** after an undo: a migration of the plan ran already in the dev database. `blokctl db reset` makes it again without the table.
+- **`installPackages`**: the plan changed `package.json`, so run the install of your package manager.
+- **`access`** goes in a recipe or a block when the project has access rules, as `--access` does in the terminal.
+
 ## The versions of a workflow
 
 Under `blokctl dev` they are the commits that changed its file. Under `serve` they are releases: when a server starts with another project than the

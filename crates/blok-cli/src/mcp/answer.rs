@@ -9,12 +9,12 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use super::Answer;
-use super::draft::refused;
 use crate::commands::node_test::{BenchSite, SetupStatement, test_workers};
 use crate::commands::node_test_http::{FakeResponse, with_fake_http};
 use crate::commands::workflow_test::{
     TestRequest, WorkflowTestCase, WorkflowTestFile, answer_once,
 };
+use crate::draft::refused;
 use crate::project::{BlokProjectConfig, cli_io};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

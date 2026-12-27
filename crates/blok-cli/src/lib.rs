@@ -19,6 +19,7 @@ mod capabilities;
 pub mod commands;
 pub mod connection_store;
 mod contract_refs;
+mod draft;
 mod inside;
 pub mod isolation;
 mod isolation_imports;

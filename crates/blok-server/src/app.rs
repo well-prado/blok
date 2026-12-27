@@ -184,6 +184,7 @@ pub struct BlokServerBuilder {
     history: Option<Arc<dyn crate::studio_api::history::History>>,
     releases: Option<Arc<blok_engine::releases::Releases>>,
     tests: Option<Arc<dyn crate::studio_api::tests::ProjectTests>>,
+    plans: Option<Arc<dyn crate::studio_api::plans::ProjectPlans>>,
     public_dir: Option<PathBuf>,
     cors_origins: Vec<String>,
     env: BTreeMap<String, String>,
@@ -240,6 +241,7 @@ impl BlokServerBuilder {
             history: None,
             releases: None,
             tests: None,
+            plans: None,
             public_dir: None,
             cors_origins: Vec::new(),
             env: BTreeMap::new(),
@@ -340,6 +342,13 @@ impl BlokServerBuilder {
     #[must_use]
     pub fn files(mut self, files: Arc<dyn crate::studio_api::files::ProjectFiles>) -> Self {
         self.files = Some(files);
+        self
+    }
+
+    /// What Studio brings into the project.
+    #[must_use]
+    pub fn plans(mut self, plans: Arc<dyn crate::studio_api::plans::ProjectPlans>) -> Self {
+        self.plans = Some(plans);
         self
     }
 
@@ -869,6 +878,7 @@ impl BlokServerBuilder {
             history: self.history,
             releases: self.releases,
             tests: self.tests,
+            plans: self.plans,
             clock: self.clock,
             trace_store: self.trace_store,
             metadata_store: self.metadata_store,

@@ -4,8 +4,8 @@
 use std::fmt::Write as _;
 
 use super::Answer;
-use super::draft::refused;
 use crate::agent_docs::PROJECT_AGENTS_MD;
+use crate::draft::refused;
 
 const FIRST: &str = "\
 How to build here:

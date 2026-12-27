@@ -14,7 +14,7 @@ use blok_registry::{
 use blok_server::studio_api::shelf::{
     CatalogState, Checked, Draft, Facts, Offer, Offers, Shelf, Source, Tests,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::commands::catalog::{Catalog, text};
 use crate::commands::engine_loader::load_secret_store;
@@ -45,8 +45,8 @@ enum Fetched {
     #[default]
     Never,
     Loading,
-    /// The blocks' nodes, then the catalog's.
-    Ready(Arc<Vec<Offer>>),
+    /// The blocks' nodes, then the catalog's; and its connectors and recipes.
+    Ready(Arc<Vec<Offer>>, Arc<Value>),
     Failed(Instant),
 }
 
@@ -166,6 +166,52 @@ impl Shelf for ProjectShelf {
         newer.map(ToString::to_string)
     }
 
+    fn packs(&self) -> Value {
+        // It says where the catalog is, and fetches it the first time.
+        let state = self.offers().catalog;
+        let packs = match &*locked(&self.fetched) {
+            Fetched::Ready(_, packs) => Arc::clone(packs),
+            _ => Arc::default(),
+        };
+        let has = |slug: &str| {
+            let manifest = self.dir.join(format!("blocks/{slug}.block.json"));
+            let manifest = BlockInstallManifest::load(&manifest).ok()?;
+            Some(manifest.version)
+        };
+        let of = |kind: &str, prefix: &str| -> Vec<Value> {
+            let entries = packs[kind].as_array().into_iter().flatten();
+            entries
+                .map(|entry| {
+                    let slug = format!("{prefix}{}", text(entry, "name"));
+                    json!({
+                        "name": entry["name"], "version": entry["version"],
+                        "title": entry["title"], "description": entry["description"],
+                        "category": entry["category"], "icon": entry["icon"],
+                        "keywords": entry["keywords"], "nodes": entry["nodes"],
+                        "blocks": entry["blocks"], "connectors": entry["connectors"],
+                        "has": has(&slug),
+                    })
+                })
+                .collect()
+        };
+        let blocks = builtin_block_catalog();
+        let blocks = blocks.iter().map(|block| {
+            let parts = blok_registry::block_features(&block.slug).iter();
+            let parts =
+                parts.map(|part| json!({ "name": part.name, "description": part.description }));
+            json!({
+                "name": block.name, "version": block.version, "description": block.description,
+                "adapters": block.supported_adapters, "with": parts.collect::<Vec<_>>(),
+                "has": has(&block.slug),
+            })
+        });
+        json!({
+            "blocks": blocks.collect::<Vec<_>>(),
+            "connectors": of("connectors", ""), "recipes": of("recipes", "recipe-"),
+            "catalog": state,
+        })
+    }
+
     fn offers(&self) -> Offers {
         if !self.adds {
             return Offers::default();
@@ -176,7 +222,7 @@ impl Shelf for ProjectShelf {
             catalog,
         };
         match &*fetched {
-            Fetched::Ready(nodes) => Offers {
+            Fetched::Ready(nodes, _) => Offers {
                 nodes: Arc::clone(nodes),
                 catalog: CatalogState::Ready,
             },
@@ -263,10 +309,11 @@ fn fetch() -> Fetched {
     let offers = crate::commands::node_catalog::offers(&catalog);
     let nodes = offers.iter().filter_map(of_catalog);
     let nodes = BLOCKS.iter().cloned().chain(nodes).collect();
+    let packs = json!({ "connectors": catalog.connectors, "recipes": catalog.recipes });
     if catalog.root != Path::new(&catalog.source) {
         let _left = std::fs::remove_dir_all(&catalog.root);
     }
-    Fetched::Ready(Arc::new(nodes))
+    Fetched::Ready(Arc::new(nodes), Arc::new(packs))
 }
 
 /// `None` for an entry this BLOK cannot read, which `blokctl node add` would refuse too.

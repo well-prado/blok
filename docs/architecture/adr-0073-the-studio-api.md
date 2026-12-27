@@ -211,3 +211,15 @@ together has to know the engine's step keys, and shows a waiting run as a failed
 - **Only `blokctl dev` asks GitHub for the newest BLOK**, twice a day at most and only while Studio is open. A published app calls nobody.
 - **The search reads what is loaded.** Workflows, blocks and nodes are in memory; runs go through the index of tags and ids, never through what they did.
 - **An action is an id.** Studio knows what each one opens and says it in the person's language; the server says which ones are allowed.
+
+## Addendum: bringing something new (BLOK-446)
+
+- **Studio runs the terminal's command, in a copy.** `blokctl` is started again inside `.blok/studio/plans/<id>/`, with none of the app's environment.
+  A second way of adding a package would be a second place to forget a check of integrity or provenance.
+- **The plan is the difference between the copy and the project**, the drafts of ADR 0076 with another folder. So it is right for any command, and
+  what a person sees is what is written: applying writes those bytes, and runs nothing again.
+- **All or none, both ways.** Applying and undoing refuse when any of the files is not as the plan left it, and name it.
+- **An undo is about files.** The dev database ran the migration already; the answer says so, and `blokctl db reset` is the way back.
+- **A person may write code, an agent may not without `--allow-code`.** The rules of which files exist for Studio are the same for both.
+- **A server has none of it** (`read_only`): a new node reaches production through Git.
+- **None of these routes answers what a customer sent.** They read files of the project.
