@@ -18,6 +18,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **About 140 more operations of services, SQL Server and older ways of writing an expression come over from n8n (BLOK-685)**: Salesforce, Pipedrive, Zendesk, Stripe,
   SendGrid, Brevo, NocoDB, Asana, Linear, GitLab, Mattermost, Dropbox, Box, Elasticsearch, FTP servers that speak SFTP and others; `$item(0).$node["Step"]` and
   `$jmespath`; a batch with every item; and a schedule whose hour is written as an expression.
+- **`blokctl cloud deploy` from a checkout of GitLab, Bitbucket or GitHub Enterprise links the project to it (CLOUD-630)**, as it does at GitHub, when the team
+  connected that server in the panel: every push to the default branch then deploys. Only the address of `origin` is sent, without its user, password or token.
 
 ### Fixed
 
