@@ -609,7 +609,10 @@ fn needed(one: &Translated, catalog: Option<&Catalog>) -> Vec<Connection> {
     let mut all: BTreeMap<String, Connection> = BTreeMap::new();
     let mut need = |handle: &str, name: &str, was: Option<&str>| {
         let entry = all.entry(name.to_owned()).or_insert_with(|| {
-            let (provider, fields) = about_connection(handle, catalog);
+            let (provider, mut fields) = about_connection(handle, catalog);
+            if name == "openweather-key" {
+                fields = vec!["appid".to_owned()]; // the name of the key in the address
+            }
             connection(name, &provider, fields)
         });
         if let Some(was) = was.filter(|w| !entry.was.iter().any(|k| k == w)) {

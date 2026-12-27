@@ -44,6 +44,7 @@ pub(super) fn translate(wf: &Workflow, at: usize, index: &Index) -> Option<Resul
             super::agents::translate(wf, at, index)
         }
         "chainLlm" | "agent" | "informationExtractor" => chain(wf, at),
+        "openAi" if matches!(node.word("resource"), "image" | "audio") => return None,
         "openAi" | "googleGemini" | "anthropic" => alone(node),
         _ => return None,
     })

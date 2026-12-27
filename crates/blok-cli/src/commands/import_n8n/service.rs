@@ -17,7 +17,21 @@ pub(super) struct Entry {
     /// The parameters that pick this entry: one of the values, null when the field is absent.
     #[serde(default)]
     pub when: Map<String, Value>,
+    /// A word of the package the node comes in, when two packages name a node alike.
+    #[serde(default)]
+    pub package: Option<String>,
+    /// The versions of the node it is for: from `since` on, and before `until`.
+    #[serde(default)]
+    pub since: Option<f64>,
+    #[serde(default)]
+    pub until: Option<f64>,
+    /// Parameters that must be filled in, and ones that must not.
+    #[serde(default)]
+    pub only: Vec<String>,
+    #[serde(default)]
+    pub without: Vec<String>,
     pub node: String,
+    /// The Node's handles, each with a connection of its own name; `handle=name` gives another.
     #[serde(default)]
     pub connections: Vec<String>,
     /// The parameters it carries over; the others go in the report.
@@ -43,7 +57,7 @@ pub(super) fn entries() -> &'static [Entry] {
 const PICKERS: &[&str] = &["resource", "operation", "authentication"];
 
 pub(super) fn translate(node: &Node) -> Option<Result<Made, String>> {
-    let mut of_kind = entries().iter().filter(|e| e.kind == node.kind).peekable();
+    let mut of_kind = entries().iter().filter(|e| names(e, node)).peekable();
     of_kind.peek()?;
     let pattern = |c: char| matches!(c, '*' | '?' | '{' | '[');
     let path = node.word("fileSelector");
@@ -60,7 +74,18 @@ pub(super) fn translate(node: &Node) -> Option<Result<Made, String>> {
     }))
 }
 
+fn names(entry: &Entry, node: &Node) -> bool {
+    let package = entry.package.as_ref();
+    entry.kind == node.kind && package.is_none_or(|word| node.package.contains(word))
+}
+
 fn fits(entry: &Entry, node: &Node) -> bool {
+    let of_age = entry.since.is_none_or(|v| node.version >= v)
+        && entry.until.is_none_or(|v| node.version < v);
+    let empty = |path: &String| is_nothing(node.param(path));
+    if !of_age || entry.only.iter().any(empty) || !entry.without.iter().all(empty) {
+        return false;
+    }
     entry.when.iter().all(|(path, values)| {
         let given = node.param(path);
         values.as_array().is_some_and(|all| all.contains(given))
@@ -163,11 +188,14 @@ pub(super) fn service(mut prepare: Code, call: Call, mut results: Code) -> Made 
 }
 
 fn call(entry: &Entry, node: &Node) -> Call {
-    let handles = entry.connections.iter();
+    let handles = entry.connections.iter().map(|one| {
+        let (handle, name) = one.split_once('=').unwrap_or((one, one));
+        (handle.to_owned(), name.to_owned())
+    });
     Call {
         node: entry.node.clone(),
         fields: entry.fields.clone(),
-        connect: handles.map(|h| (h.clone(), h.clone())).collect(),
+        connect: handles.collect(),
         retries: node.retries,
         catches: false,
     }
@@ -262,6 +290,11 @@ pub(super) fn picked(name: &str, value: &Value, js: &mut Js, notes: &mut Vec<Str
             }
             None => js.value(given),
         };
+    }
+    // Jira's node keeps a number for these, and its API here takes the name.
+    let named = matches!(name, "issueType" | "statusId");
+    if let (true, Some(label)) = (named, value["cachedResultName"].as_str()) {
+        return js.value(&Value::String(label.to_owned()));
     }
     let code = js.value(given);
     if mode == "url" {

@@ -1049,7 +1049,8 @@ export const results = (options, read) => async (input) => {
     }
     const several = Array.isArray(made) ? made : [made];
     for (const [n, one] of several.entries()) {
-      const item = isObject(one) && (isObject(one.json) || one.binary) ? one : { json: isObject(one) ? one : { data: one } };
+      const whole = isObject(one) && (isObject(one.json) || one.binary || (Array.isArray(one.json) && Object.keys(one).length === 1));
+      const item = whole ? one : { json: isObject(one) ? one : { data: one } };
       add(at, outputs[0], item, one?.from ?? parents[options.together && several.length === parents.length ? n : at]);
     }
   }

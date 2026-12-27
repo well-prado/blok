@@ -1,6 +1,6 @@
 // What the steps that call a service need to turn n8n's own fields into a Node's input.
 // Written by `blokctl import n8n`; it is yours to change.
-import { filled, json, list, plainText, typed, written } from "../lib/items.mjs";
+import { file, filled, json, list, plainText, typed, upload, written } from "../lib/items.mjs";
 
 /** The row a "map each column" field makes: the columns written there, or the item itself. */
 export const row = (columns, item) =>
@@ -134,6 +134,69 @@ export const stored = (out, { as, name, type }) => {
   const fileSize = `${Number((out.size / 1000 ** unit).toPrecision(3))} ${units[unit]}`;
   const about = { mimeType, fileType: mimeType.match(/^(image|audio|video)|(json|pdf|html)$|^(text)/)?.[0], fileName: name, fileExtension: ending, fileSize };
   return { json: about, binary: { [as || "data"]: { data: out.base64, ...about } } };
+};
+/** How many bytes a file in base64 has. */
+export const bytes = (base64) => Buffer.byteLength(base64, "base64");
+
+/** An object without its empty fields. */
+export const present = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== null && v !== ""));
+/** A moment, from a text, a number of milliseconds or a date. */
+export const instant = (v) => {
+  const at = new Date(typeof v === "number" || /^\d{11,}$/.test(v) ? Number(v) : written(v));
+  if (Number.isNaN(at.getTime())) throw Object.assign(new Error(`"${written(v)}" is not a date.`), { code: "expression_failed" });
+  return at;
+};
+
+/** The type of a recording, when its file says one of sound or video. */
+export const sound = (f) => (/^(audio|video)\//.test(f.mimeType ?? "") ? f.mimeType : undefined);
+/** Its name, when it ends as a file's does: the service reads the format there. */
+export const soundName = (f) => (/^[^/\\]{1,200}\.[A-Za-z0-9]{2,5}$/.test(f.fileName ?? "") ? f.fileName : undefined);
+/** The images a question to a model is about: by address, or files of the item. */
+export const pictures = (p, binary) =>
+  p.inputType === "base64"
+    ? list(p.binaryPropertyName || "data").map((name) => ({ contentBase64: file(binary, name).data, contentType: file(binary, name).mimeType }))
+    : list(p.imageUrls).map((url) => ({ url }));
+
+/** A call of Facebook's Graph API. */
+export const graph = (p, binary) => {
+  const { fields, queryParameters, queryParametersJson } = p.options ?? {};
+  const named = (fields?.field ?? []).map((f) => f.name).join(",");
+  const query = {
+    ...(named ? { fields: named } : {}),
+    ...Object.fromEntries((queryParameters?.parameter ?? []).map((one) => [one.name, written(one.value)])),
+    ...(queryParametersJson ? json(queryParametersJson, "The query") : {}),
+  };
+  const parts = [p.graphApiVersion, p.node, p.edge].map((part) => written(part).trim().replace(/^\/+|\/+$/g, "")).filter(Boolean);
+  // "photo:data" sends the file "data" as the field "photo".
+  const [field, name] = written(p.binaryPropertyName || "data").split(":");
+  return {
+    method: p.httpRequestMethod ?? "GET", url: `https://${p.hostUrl ?? "graph.facebook.com"}/${parts.join("/")}`, query,
+    ...(p.sendBinaryData ? { form: { [name ? field : "file"]: upload(binary, name ?? field) } } : {}),
+  };
+};
+const PERPLEXITY = { frequencyPenalty: "frequency_penalty", maxTokens: "max_tokens", presencePenalty: "presence_penalty", returnImages: "return_images", returnRelatedQuestions: "return_related_questions", searchRecency: "search_recency_filter", temperature: "temperature", topK: "top_k", topP: "top_p" };
+/** The options of a question to Perplexity, as its API names them. */
+export const perplexed = (options) => Object.fromEntries(Object.entries(options ?? {}).filter(([name]) => PERPLEXITY[name]).map(([name, v]) => [PERPLEXITY[name], v]));
+
+/** What fills in a template of WhatsApp. */
+export const templated = (ui) => {
+  const said = (one) => (one.type && one.type !== "text" ? one : { type: "text", text: written(one.text) });
+  const all = (ui?.component ?? []).map((c) => {
+    const type = c.type ?? "body";
+    const given = (c.bodyParameters ?? c.headerParameters ?? c.buttonParameters)?.parameter;
+    return { type, ...(type === "button" ? { sub_type: c.sub_type, index: written(c.index ?? 0) } : {}), parameters: [given ?? []].flat().map(said) };
+  });
+  return all.length ? all : undefined;
+};
+/** Notion's blocks from n8n's list of them. */
+export const blocks = (ui) => {
+  const all = (ui?.blockValues ?? []).map((b) => {
+    const type = b.type ?? "paragraph";
+    if (type === "image") return { type, image: { type: "external", external: { url: b.url } } };
+    const said = b.richText ? (b.text?.text ?? []).map((t) => ({ type: "text", text: { content: written(t.text).slice(0, 2000) } })) : plain(b.textContent ?? b.title);
+    return { type, [type]: { rich_text: said, ...(type === "to_do" ? { checked: b.checked === true } : {}) } };
+  });
+  return all.length ? all : undefined;
 };
 
 // An agent: n8n's node as an input of workflows/agents/answer@1.

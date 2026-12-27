@@ -61,6 +61,16 @@ pub(super) const SERVICES: &[&str] = &[
     "spoken",
     "place",
     "stored",
+    "bytes",
+    "present",
+    "instant",
+    "sound",
+    "soundName",
+    "pictures",
+    "graph",
+    "perplexed",
+    "templated",
+    "blocks",
 ];
 
 /// The functions of files/vectors.mjs.
