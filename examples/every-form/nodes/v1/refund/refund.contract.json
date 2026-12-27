@@ -1,0 +1,52 @@
+{
+  "id": "bank/refund@1",
+  "description": "Gives back what an order was charged.",
+  "input": {
+    "type": "object",
+    "required": [
+      "order"
+    ],
+    "properties": {
+      "order": {
+        "type": "string",
+        "minLength": 1
+      },
+      "broken": {
+        "type": "boolean"
+      }
+    },
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "required": [
+      "refunded"
+    ],
+    "properties": {
+      "refunded": {
+        "type": "string"
+      }
+    },
+    "additionalProperties": false
+  },
+  "effects": [
+    "payment",
+    "db"
+  ],
+  "errors": [
+    "refund_refused"
+  ],
+  "properties": [
+    {
+      "name": "names the order it refunded",
+      "holds": "output.refunded == input.order"
+    }
+  ],
+  "reuse": {
+    "checked": [
+      "http/request@1",
+      "db/write@1"
+    ],
+    "why": "Plays a bank that answers, refuses, is away or breaks on demand, with no network."
+  }
+}

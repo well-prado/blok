@@ -176,6 +176,8 @@ pub struct CallOptions {
     /// The step path of the sub-workflow call this call runs inside (ADR 0035); its spans carry
     /// it as `within`, so a trace nests them under that call. None at the run's top level.
     pub within: Option<String>,
+    /// The branches taken to get to this call (`Span::branch`), set by the engine.
+    pub branch: Option<Arc<str>>,
     /// Set by the engine on a sub-workflow call: where its finished steps' undos go, for the
     /// calling step to take on (ADR 0035).
     pub sub_undos: Option<crate::engine::SubUndos>,

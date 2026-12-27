@@ -389,7 +389,7 @@ async fn a_step_inside_a_block_says_its_own_undo() {
     assert_eq!(
         shown,
         [
-            "c0:pay succeeded failed",
+            "c0:pay not_run -",
             "c0:pay succeeded failed",
             "t1:keep succeeded done",
             "c2:call succeeded -",
@@ -482,6 +482,38 @@ async fn steps_inside_blocks_are_found_under_the_engines_own_keys() {
     {
         assert!(states[at].ends_with(state), "{states:?}");
     }
+}
+
+/// BLOK-525: two branches may name a step alike, and the journal knows them by one key.
+#[tokio::test]
+async fn a_branch_not_taken_did_not_run_though_its_steps_share_their_names() {
+    let is = |turn: u32| format!("${{request.body.turn}} == {turn}");
+    let inner = |v: &str| {
+        json!({ "conditions": [
+            { "if": is(9), "steps": [act("pay", &json!("no"))] },
+            { "else": [act("pay", &json!(v))] }
+        ] })
+    };
+    let outer = json!({ "conditions": [
+        { "if": is(0), "steps": [inner("first")] },
+        { "if": is(1), "steps": [inner("second")] },
+        { "else": [act("only", &json!("last"))] }
+    ] });
+    let bench = bench(&[(ROOT, json!([outer]))]);
+    let request = json!({ "body": { "turn": 1 } });
+    bench.run_with("r1", request).await.unwrap();
+    assert_eq!(*bench.notes.lock().unwrap(), ["second"]);
+    let answer = bench.view("r1").await;
+    let steps = answer["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 5, "{answer}");
+    let ran: Vec<&Value> = steps.iter().filter(|s| s["state"] != "not_run").collect();
+    assert_eq!(ran.len(), 1, "{answer}");
+    let at = "/steps/0/conditions/1/steps/0/conditions/1/else/0";
+    assert_eq!(
+        (&ran[0]["at"], &ran[0]["path"]),
+        (&json!(at), &json!("c0:c0:pay"))
+    );
+    assert_eq!(ran[0]["output"]["value"]["v"], "second");
 }
 
 #[tokio::test]

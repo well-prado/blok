@@ -1,0 +1,209 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "orders/place",
+  "description": "Takes an order through every form a workflow can have.",
+  "version": "1.0.0",
+  "tags": {
+    "order": "${request.body.id}"
+  },
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/orders",
+      "status": 201,
+      "errors": {
+        "away": 503,
+        "child_failed": 502,
+        "invalid_input": 400
+      },
+      "body": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": [
+              "box",
+              "label"
+            ]
+          },
+          "tries": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "default": [
+              1,
+              2,
+              3
+            ]
+          },
+          "invoice": {
+            "type": "string",
+            "enum": [
+              "done",
+              "wait",
+              "undo"
+            ],
+            "default": "done"
+          }
+        }
+      }
+    }
+  },
+  "steps": [
+    {
+      "transaction": "write",
+      "steps": [
+        {
+          "name": "added",
+          "node": "db/write@1",
+          "inputs": {
+            "query": "orders/add",
+            "params": {
+              "id": "${request.body.id}"
+            }
+          }
+        },
+        {
+          "name": "queued",
+          "node": "queue/enqueue@1",
+          "inputs": {
+            "queue": "pack",
+            "payload": {
+              "id": "${request.body.id}"
+            }
+          }
+        },
+        {
+          "name": "told",
+          "node": "stream/append@1",
+          "inputs": {
+            "stream": "orders",
+            "key": "${request.body.id}",
+            "value": {
+              "id": "${request.body.id}"
+            }
+          }
+        },
+        {
+          "name": "called",
+          "node": "realtime/publish@1",
+          "inputs": {
+            "channel": "orders"
+          }
+        }
+      ]
+    },
+    {
+      "parallel": [
+        {
+          "name": "left",
+          "node": "data/map@1",
+          "inputs": {
+            "side": "left"
+          }
+        },
+        {
+          "name": "right",
+          "node": "data/map@1",
+          "inputs": {
+            "side": "right"
+          }
+        }
+      ]
+    },
+    {
+      "name": "parts",
+      "node": "data/map@1",
+      "each": "${request.body.parts}",
+      "concurrency": 2,
+      "inputs": {
+        "part": "${item}"
+      }
+    },
+    {
+      "name": "looked",
+      "node": "data/map@1",
+      "each": "${request.body.tries}",
+      "until": "${looked.turn} == 2",
+      "inputs": {
+        "turn": "${item}"
+      }
+    },
+    {
+      "name": "voucher",
+      "node": "bank/charge@1",
+      "inputs": {
+        "order": "${request.body.id}:voucher",
+        "how": "refused"
+      },
+      "catch": {
+        "as": "noVoucher",
+        "codes": [
+          "refused"
+        ]
+      },
+      "onError": [
+        {
+          "name": "noted",
+          "node": "data/map@1",
+          "inputs": {
+            "why": "${error.code}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "gift",
+      "node": "data/map@1",
+      "if": "${noVoucher} == null",
+      "inputs": {
+        "gift": true
+      }
+    },
+    {
+      "name": "survey",
+      "node": "data/map@1",
+      "off": true,
+      "inputs": {
+        "ask": "how was it"
+      }
+    },
+    {
+      "name": "shipped",
+      "node": "workflows/orders/ship@1",
+      "inputs": {
+        "order": "${request.body.id}"
+      }
+    },
+    {
+      "name": "invoice",
+      "node": "run/start@1",
+      "deadline": "10m",
+      "inputs": {
+        "workflow": "workflows/orders/pay@1",
+        "wait": true,
+        "input": {
+          "id": "${request.body.id}:invoice",
+          "bank": "ok",
+          "then": "${request.body.invoice}",
+          "brokenRefund": false
+        }
+      }
+    }
+  ],
+  "result": {
+    "id": "${request.body.id}",
+    "invoice": "${invoice.status}"
+  }
+}

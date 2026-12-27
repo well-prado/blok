@@ -328,6 +328,7 @@ impl Engine {
             error: None,
             path: Some(path.to_owned()),
             within: options.within.clone(),
+            branch: options.branch.as_deref().map(str::to_owned),
         });
         keep_given(given, value);
     }

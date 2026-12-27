@@ -1,0 +1,46 @@
+{
+  "node": "bank/charge@1",
+  "cases": [
+    {
+      "name": "charges",
+      "input": {
+        "order": "a"
+      },
+      "expect": {
+        "output": {
+          "charge": "charge:a"
+        },
+        "sql": [
+          {
+            "sql": "SELECT did FROM bank WHERE order_id = 'a'",
+            "rows": [
+              {
+                "did": "charged"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "is refused",
+      "input": {
+        "order": "a",
+        "how": "refused"
+      },
+      "expect": {
+        "error": "refused"
+      }
+    },
+    {
+      "name": "does not answer",
+      "input": {
+        "order": "a",
+        "how": "away"
+      },
+      "expect": {
+        "error": "away"
+      }
+    }
+  ]
+}

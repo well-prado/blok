@@ -203,6 +203,7 @@ impl StepLayer for SpanLayer {
             None => key.clone(),
         });
         let within = req.options.within.clone();
+        let branch = req.options.branch.as_deref().map(str::to_owned);
         let kept = keep_input(&req.input);
         let root = req.options.plan.as_ref().map(|plan| plan.root().to_owned());
         let subject = Subject::new(req.options.run_id.clone(), root.unwrap_or_default());
@@ -227,6 +228,7 @@ impl StepLayer for SpanLayer {
                 error: None,
                 path,
                 within,
+                branch,
             }),
             Err(failure) => self.sink.record(Span {
                 id,
@@ -240,6 +242,7 @@ impl StepLayer for SpanLayer {
                 error: Some(failure.error.code.clone()),
                 path,
                 within,
+                branch,
             }),
         }
         let ended = result.as_ref();

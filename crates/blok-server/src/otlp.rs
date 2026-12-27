@@ -679,6 +679,7 @@ mod tests {
                 error: None,
                 path: None,
                 within: None,
+                branch: None,
             },
             recorded_at_ms: 1_000,
         }
