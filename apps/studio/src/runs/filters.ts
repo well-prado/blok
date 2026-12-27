@@ -1,6 +1,7 @@
 import type { Query } from "@/api/client";
 import type { RunRow, RunStatus, ScheduleRuns, WorkflowInfo } from "@/api/types";
 import { count, duration } from "@/lib/format";
+import { t } from "@/lib/lang";
 import { split } from "@/lib/names";
 import { lookOf } from "@/lib/triggers";
 
@@ -25,24 +26,24 @@ const STATES: Record<Tab, RunStatus[]> = {
 };
 
 export const PERIODS = [
-	{ value: "60", text: "Última hora" },
-	{ value: "1440", text: "Últimas 24 horas" },
-	{ value: "10080", text: "Últimos 7 dias" },
-	{ value: "43200", text: "Últimos 30 dias" },
+	{ value: "60", text: t("Última hora") },
+	{ value: "1440", text: t("Últimas 24 horas") },
+	{ value: "10080", text: t("Últimos 7 dias") },
+	{ value: "43200", text: t("Últimos 30 dias") },
 ];
 
 export const TIMES = [1000, 10_000, 60_000, 600_000, 3_600_000].map((ms) => ({ value: String(ms), text: duration(ms) }));
 
 export const STARTERS = [
-	{ value: "http", text: "Requisição" },
-	{ value: "cron", text: "Agenda" },
-	{ value: "queue", text: "Fila" },
+	{ value: "http", text: t("Requisição") },
+	{ value: "cron", text: t("Agenda") },
+	{ value: "queue", text: t("Fila") },
 	{ value: "stream", text: "Stream" },
-	{ value: "channel", text: "Canal" },
-	{ value: "mcp", text: "Ferramenta" },
-	{ value: "run", text: "Outra execução" },
-	{ value: "runs", text: "Falha de outra" },
-	{ value: "rerun", text: "Rodada de novo" },
+	{ value: "channel", text: t("Canal") },
+	{ value: "mcp", text: t("Ferramenta") },
+	{ value: "run", text: t("Outra execução") },
+	{ value: "runs", text: t("Falha de outra") },
+	{ value: "rerun", text: t("Rodada de novo") },
 	{ value: "cli", text: "Terminal" },
 ];
 
@@ -65,7 +66,7 @@ export function chips(search: RunsSearch): { key: keyof RunsSearch; text: string
 	const all: { key: keyof RunsSearch; text?: string }[] = [
 		{ key: "workflow", text: search.workflow && split(search.workflow).name },
 		{ key: "last", text: word(PERIODS, search.last) },
-		{ key: "min", text: search.min ? `Mais de ${duration(search.min)}` : undefined },
+		{ key: "min", text: search.min ? t("Mais de {time}", { time: duration(search.min) }) : undefined },
 		{ key: "by", text: word(STARTERS, search.by) },
 	];
 	return all.filter((one): one is { key: keyof RunsSearch; text: string } => !!one.text);
@@ -115,8 +116,8 @@ export function together(runs: RunRow[], schedules: ScheduleRuns[], more: boolea
 
 /** `3.600 vezes na última hora, 2 falharam`. */
 export function timesOf({ times, window, failed }: ScheduleRuns): string {
-	const wrong = failed ? `, ${count(failed)} ${failed === 1 ? "falhou" : "falharam"}` : "";
-	return `${count(times)} vezes ${window === "hour" ? "na última hora" : "hoje"}${wrong}`;
+	const wrong = failed ? `, ${count(failed)} ${failed === 1 ? t("falhou") : t("falharam")}` : "";
+	return (window === "hour" ? t("{count} vezes na última hora", { count: count(times) }) : t("{count} vezes hoje", { count: count(times) })) + wrong;
 }
 
 /** A cell of a sheet. One that a spreadsheet would run as a formula stays text. */

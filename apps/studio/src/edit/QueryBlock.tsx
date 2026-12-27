@@ -7,6 +7,7 @@ import { shapeOf } from "@/canvas/silhouette";
 import { Button, Divider, Editor, Empty, Icon, Input, Mark, MenuItem, Mono, type Place, Popover, Search, Silhouette, Skeleton, below } from "@/ds";
 import { plain } from "@/find/rows";
 import { count, duration } from "@/lib/format";
+import { t } from "@/lib/lang";
 import { split } from "@/lib/names";
 import { tableQueries } from "@/tables/api";
 import { rowsText } from "@/tables/words";
@@ -63,7 +64,7 @@ export function QueryBlock(p: Props) {
 		setMaking(null);
 		p.onChange(withQuery(p.definition, at, made, pick(params, paramsOf(sql))), undefined, { ...p.written, [made]: { text: sql, base: null } });
 	};
-	const start = () => setMaking(freeQuery([split(p.workflow).folders[0], String(entry.name ?? "consulta")].filter(Boolean).join("/"), taken));
+	const start = () => setMaking(freeQuery([split(p.workflow).folders[0], String(entry.name ?? t("consulta"))].filter(Boolean).join("/"), taken));
 	const others = (list?.find((one) => one.name === name)?.usedBy ?? []).filter((id) => id !== p.workflow);
 	const copyOf = () => {
 		const made = freeQuery(name, taken);
@@ -85,7 +86,7 @@ export function QueryBlock(p: Props) {
 			<Skeleton width="100%" height={150} radius={11} />
 		) : (
 			<div className="well" style={{ flex: 1, display: "grid", placeItems: "center" }}>
-				<Empty shape="hb" scale={0.9} title={file.isError ? "A consulta não abriu" : `${name} não existe`} action={file.isError ? <Button variant="secondary" compact icon="refresh" onClick={() => file.refetch()}>Tentar de novo</Button> : <Button variant="secondary" compact icon="edit" onClick={() => make(name, "")}>Escrever</Button>} />
+				<Empty shape="hb" scale={0.9} title={file.isError ? t("A consulta não abriu") : t("{name} não existe", { name })} action={file.isError ? <Button variant="secondary" compact icon="refresh" onClick={() => file.refetch()}>{t("Tentar de novo")}</Button> : <Button variant="secondary" compact icon="edit" onClick={() => make(name, "")}>{t("Escrever")}</Button>} />
 			</div>
 		);
 	} else {
@@ -104,7 +105,7 @@ export function QueryBlock(p: Props) {
 			<div className="form">
 				<div className="form-list scr" data-scroll>
 					{making !== null ? (
-						<Input label="Nome" value={making} onChange={setMaking} error={taken(making) ? "Já existe" : goodName(making) ? undefined : "Só letras, números, - e /"} />
+						<Input label={t("Nome")} value={making} onChange={setMaking} error={taken(making) ? t("Já existe") : goodName(making) ? undefined : t("Só letras, números, - e /")} />
 					) : (
 						<>
 							<QuerySelect name={name} list={list ?? []} written={p.written} onChoose={choose} onNew={start} />
@@ -119,9 +120,9 @@ export function QueryBlock(p: Props) {
 							))}
 							{writes(entry) && name && (
 								<Input
-									label="Linhas que mudam"
+									label={t("Linhas que mudam")}
 									value={inputs.expect === undefined ? "" : String(inputs.expect)}
-									placeholder="qualquer"
+									placeholder={t("qualquer")}
 									onChange={(rows) => /^\d*$/.test(rows) && p.onChange(write(p.definition, at, ["inputs", "expect"], rows === "" ? undefined : Number(rows)), `${at} expect`)}
 								/>
 							)}
@@ -130,11 +131,11 @@ export function QueryBlock(p: Props) {
 					)}
 				</div>
 				{making !== null ? (
-					<Button onClick={() => setMaking(null)}>Cancelar</Button>
+					<Button onClick={() => setMaking(null)}>{t("Cancelar")}</Button>
 				) : (
 					p.onTry && (
 						<Button variant="secondary" icon="play" disabled={p.trying || !name || !!problem} onClick={p.onTry}>
-							{p.trying ? "Testando" : "Testar"}
+							{p.trying ? t("Testando") : t("Testar")}
 						</Button>
 					)
 				)}
@@ -169,17 +170,17 @@ function Sql({ name, text, problem, onChange }: { name: string; text: string; pr
 	);
 	const lines = Math.min(10, Math.max(6, paint.length));
 	return (
-		<Editor label={`Consulta ${name}`} value={text} onChange={onChange} paint={paint} error={problem?.line ? [problem.line] : []} minLines={6} height={lines * 22 + 20} look="well sql" />
+		<Editor label={t("Consulta {name}", { name })} value={text} onChange={onChange} paint={paint} error={problem?.line ? [problem.line] : []} minLines={6} height={lines * 22 + 20} look="well sql" />
 	);
 }
 
 /** In our words where they are ours to say, else in the database's. */
 export function wrongText(problem: QueryProblem): string {
 	const { kind, name, table } = problem;
-	if (kind === "column" && name) return table ? `A tabela ${table} não tem ${name}` : `Nenhuma tabela aqui tem ${name}`;
-	if (kind === "table" && name) return `Não existe a tabela ${name}`;
-	if (kind === "syntax") return name ? `Não se entende perto de ${name}` : "A consulta não terminou";
-	if (kind === "dollar") return "Um valor se escreve :nome, e não $1";
+	if (kind === "column" && name) return table ? t("A tabela {table} não tem {name}", { table, name }) : t("Nenhuma tabela aqui tem {name}", { name });
+	if (kind === "table" && name) return t("Não existe a tabela {name}", { name });
+	if (kind === "syntax") return name ? t("Não se entende perto de {name}", { name }) : t("A consulta não terminou");
+	if (kind === "dollar") return t("Um valor se escreve :nome, e não $1");
 	return problem.message;
 }
 
@@ -193,7 +194,7 @@ function Wrong({ problem, text, onFix }: { problem: QueryProblem; text: string; 
 			</span>
 			{name && suggestion && (
 				<Button variant="secondary" compact onClick={() => onFix(mended(text, problem.line ?? null, name, suggestion))}>
-					Usar {suggestion}
+					{t("Usar {name}", { name: suggestion })}
 				</Button>
 			)}
 		</div>
@@ -207,9 +208,9 @@ function UsedBy({ others, onCopy }: { others: string[]; onCopy: () => void }) {
 		<div className="said-box">
 			<div className="said">
 				<Mark color="amber" />
-				<span className="grow">Muda também em {others.length === 1 ? "1 workflow" : `${others.length} workflows`}</span>
+				<span className="grow">{others.length === 1 ? t("Muda também em 1 workflow") : t("Muda também em {count} workflows", { count: others.length })}</span>
 				<Button variant="secondary" compact icon="copy" onClick={onCopy}>
-					Fazer uma cópia
+					{t("Fazer uma cópia")}
 				</Button>
 			</div>
 			<div style={{ display: "flex", gap: "12px 22px", flexWrap: "wrap", paddingLeft: 19 }}>
@@ -219,7 +220,7 @@ function UsedBy({ others, onCopy }: { others: string[]; onCopy: () => void }) {
 						{split(one.id).name}
 					</span>
 				))}
-				{others.length > 4 && <Mono color="t3">mais {others.length - 4}</Mono>}
+				{others.length > 4 && <Mono color="t3">{t("mais {rest}", { rest: others.length - 4 })}</Mono>}
 			</div>
 		</div>
 	);
@@ -235,7 +236,7 @@ function Brought({ step }: { step: RunStep }) {
 		return (
 			<div className="said" role="alert">
 				<Mark color="red" />
-				<span className="grow">{step.message ?? step.error ?? "Falhou"}</span>
+				<span className="grow">{step.message ?? step.error ?? t("Falhou")}</span>
 			</div>
 		);
 	}
@@ -243,12 +244,12 @@ function Brought({ step }: { step: RunStep }) {
 	const rows = output.rows.filter((row): row is Written => typeof row === "object" && row !== null);
 	const columns = Object.keys(rows[0] ?? {});
 	const many = rows.length || !output.rowsAffected ? rows.length : output.rowsAffected;
-	const said = `${count(many)} ${many === 1 ? "linha" : "linhas"}${step.durationMs === undefined ? "" : `, ${duration(step.durationMs)}`}`;
+	const said = `${count(many)} ${many === 1 ? t("linha|table") : t("linhas|table")}${step.durationMs === undefined ? "" : `, ${duration(step.durationMs)}`}`;
 	return (
 		<div style={{ display: "flex", flexDirection: "column", minHeight: 0 }}>
 			<div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", minHeight: 28 }}>
 				<Mono color="t3" size={12.5}>
-					Resultado
+					{t("Resultado")}
 				</Mono>
 				<Mono color="t3" size={12.5}>
 					{said}
@@ -295,19 +296,19 @@ function QuerySelect(p: { name: string; list: QueryInfo[]; written: QueryEdits; 
 	const found = p.list.filter(has);
 	return (
 		<div className="lab">
-			<span>Consulta</span>
-			<button type="button" className="in" aria-haspopup="menu" aria-expanded={!!at} aria-label={`Consulta: ${p.name || "escolher"}`} onClick={(event) => setAt(below(event.currentTarget, 330, "right"))} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+			<span>{t("Consulta")}</span>
+			<button type="button" className="in" aria-haspopup="menu" aria-expanded={!!at} aria-label={t("Consulta: {name}", { name: p.name || t("escolher") })} onClick={(event) => setAt(below(event.currentTarget, 330, "right"))} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
 				<span className={p.name ? "m cut" : "cut"} style={p.name ? { fontSize: 13 } : { color: "var(--t3)" }} title={p.name}>
-					{p.name || "Escolher"}
+					{p.name || t("Escolher")}
 				</span>
 				<span style={{ color: "var(--t3)", display: "flex" }}>
 					<Icon name="down" />
 				</span>
 			</button>
 			{at && (
-				<Popover label="Consulta" at={at} width={330} onClose={close}>
+				<Popover label={t("Consulta")} at={at} width={330} onClose={close}>
 					<div style={{ paddingBottom: 6 }}>
-						<Search value={words} onChange={setWords} placeholder="Buscar consulta" width="100%" autoFocus />
+						<Search value={words} onChange={setWords} placeholder={t("Buscar consulta")} width="100%" autoFocus />
 					</div>
 					<MenuItem
 						icon="plus"
@@ -316,11 +317,11 @@ function QuerySelect(p: { name: string; list: QueryInfo[]; written: QueryEdits; 
 							p.onNew();
 						}}
 					>
-						Escrever uma consulta
+						{t("Escrever uma consulta")}
 					</MenuItem>
 					{(fresh.length > 0 || found.length > 0) && <Divider />}
 					{fresh.map(([name]) => (
-						<Row key={name} name={name} sub="nova" on={name === p.name} onClick={() => { close(); p.onChoose(name); }} />
+						<Row key={name} name={name} sub={t("nova")} on={name === p.name} onClick={() => { close(); p.onChoose(name); }} />
 					))}
 					{found.slice(0, 60).map((one) => (
 						<Row key={one.name} name={one.name} sub={one.writes[0] ?? one.reads[0] ?? ""} on={one.name === p.name} onClick={() => { close(); p.onChoose(one); }} />
@@ -356,8 +357,8 @@ function TablePick({ write: writing, here, off, onText }: { write: boolean; here
 			{here && !list.isError && (
 				<>
 					<div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-						<span style={{ fontSize: 15, lineHeight: "20px", fontWeight: 500 }}>{writing ? "Gravar em qual tabela?" : "Ler qual tabela?"}</span>
-						<Search value={words} onChange={setWords} placeholder="Buscar tabela" width={200} />
+						<span style={{ fontSize: 15, lineHeight: "20px", fontWeight: 500 }}>{writing ? t("Gravar em qual tabela?") : t("Ler qual tabela?")}</span>
+						<Search value={words} onChange={setWords} placeholder={t("Buscar tabela")} width={200} />
 					</div>
 					<div className="tables-pick scr" data-scroll>
 						{list.isPending && [0, 1, 2, 3].map((index) => <Skeleton key={index} width="100%" height={56} radius={12} />)}
@@ -374,7 +375,7 @@ function TablePick({ write: writing, here, off, onText }: { write: boolean; here
 						))}
 						{!list.isPending && !found.length && (
 							<div style={{ gridColumn: "1 / -1" }}>
-								<Empty shape="hb" scale={0.9} title={words ? "Nenhuma com esse nome" : "O app não tem tabelas"} />
+								<Empty shape="hb" scale={0.9} title={words ? t("Nenhuma com esse nome") : t("O app não tem tabelas")} />
 							</div>
 						)}
 					</div>
@@ -382,7 +383,7 @@ function TablePick({ write: writing, here, off, onText }: { write: boolean; here
 			)}
 			<div style={{ marginTop: "auto" }}>
 				<Button icon="code" disabled={busy || off} onClick={() => onText("")}>
-					Começar em branco
+					{t("Começar em branco")}
 				</Button>
 			</div>
 		</>

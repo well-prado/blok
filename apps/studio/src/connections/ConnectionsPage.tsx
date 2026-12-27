@@ -2,6 +2,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { useCan } from "@/api/hooks";
 import { Button, Cap, CapGrid, Empty, Search, Skeleton } from "@/ds";
+import { t } from "@/lib/lang";
 import { Header, Page, Trouble } from "@/shell/Page";
 import { useSay } from "@/shell/Toasts";
 import { type Connection, type Service, useAccountOf, useAsked, useConnections } from "./api";
@@ -38,33 +39,33 @@ export function ConnectionsPage({ search }: { search: ConnectionsSearch }) {
 	};
 	const add = can.write && (
 		<Button variant="primary" icon="plus" onClick={() => setMaking({ step: "choose" })}>
-			Conectar
+			{t("Conectar")}
 		</Button>
 	);
 
 	return (
-		<Page label="Conexões">
-			<Header title="Conexões" />
+		<Page label={t("Conexões")}>
+			<Header title={t("Conexões")} />
 			<div className="page-body scr">
 				{list.isError && !list.data ? (
 					<Trouble error={list.error} retry={list.refetch} />
 				) : list.data && !all.length ? (
 					<div className="page-mid">
-						<Empty shape="bb" title="Nada conectado" action={add} />
+						<Empty shape="bb" title={t("Nada conectado")} action={add} />
 					</div>
 				) : (
 					<>
 						<div className="bar">
-							<Search value={words} onChange={setWords} placeholder="Buscar conexão" />
+							<Search value={words} onChange={setWords} placeholder={t("Buscar conexão")} />
 							<span style={{ flex: 1 }} />
 							{add}
 						</div>
 						{list.data && !shown.length ? (
 							<div className="page-mid">
-								<Empty shape="bb" title="Nenhuma com esse nome" action={<Button onClick={() => setWords("")}>Limpar busca</Button>} />
+								<Empty shape="bb" title={t("Nenhuma com esse nome")} action={<Button onClick={() => setWords("")}>{t("Limpar busca")}</Button>} />
 							</div>
 						) : (
-							<CapGrid label="Conexões">
+							<CapGrid label={t("Conexões")}>
 								{list.data
 									? shown.map((one) => <Card key={one.name} connection={one} />)
 									: [1, 2, 3, 4, 5, 6].map((one) => <Skeleton key={one} width="100%" height={64} radius={13} />)}
@@ -107,14 +108,14 @@ function New({ service, taken, onClose, onDone }: { service: Service | null; tak
 	}
 	return (
 		<ConnectionForm
-			title={service ? serviceName(service.name) : "Outro serviço"}
+			title={service ? serviceName(service.name) : t("Outro serviço")}
 			name={service ? freeName(service.name, taken) : ""}
 			isNew
 			taken={taken}
 			asks={asks}
 			onClose={onClose}
 			onDone={(name) => {
-				say({ text: `${name} guardada` });
+				say({ text: t("{name} guardada", { name }) });
 				onDone(name);
 			}}
 		/>

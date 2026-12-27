@@ -1,6 +1,7 @@
 import { type ReactNode, useState } from "react";
 import type { Definition } from "@/api/types";
 import { Button, Icon, MenuItem, type Place, Popover, Switch, below } from "@/ds";
+import { t } from "@/lib/lang";
 import { type Written, isRecord } from "./change";
 import { type Field, type FieldEdit, type Where, addField, bringFields, fieldsIn, needField, optionsField, removeField, renameField, typeField, typesFor, whereOf } from "./fields";
 import { type FormProps, StartForm } from "./forms";
@@ -43,11 +44,11 @@ export function StartBlock({ start, brought, ...p }: Props) {
 	const act = (first: boolean) => (
 		<div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
 			<Button variant={first ? "primary" : "secondary"} icon="plus" onClick={() => add([])}>
-				Campo
+				{t("Campo")}
 			</Button>
 			{bring && (
 				<Button icon="clock" onClick={bring}>
-					Tirar da última chamada
+					{t("Tirar da última chamada")}
 				</Button>
 			)}
 		</div>
@@ -58,13 +59,13 @@ export function StartBlock({ start, brought, ...p }: Props) {
 		main = (
 			<div className="well start-none">
 				<Icon name="code" size={28} />
-				<span className="m cut">{file ?? "Escrito no código"}</span>
+				<span className="m cut">{file ?? t("Escrito no código")}</span>
 			</div>
 		);
 	} else if (!fields.length) {
 		main = (
 			<div className="well start-none">
-				<span style={{ fontSize: 16, lineHeight: "20px", fontWeight: 500, color: "var(--t1)" }}>O que vem no pedido?</span>
+				<span style={{ fontSize: 16, lineHeight: "20px", fontWeight: 500, color: "var(--t1)" }}>{t("O que vem no pedido?")}</span>
 				{act(true)}
 			</div>
 		);
@@ -72,9 +73,9 @@ export function StartBlock({ start, brought, ...p }: Props) {
 		main = (
 			<>
 				<div className="field-row field-head">
-					<span>Campo</span>
-					<span>Tipo</span>
-					<span style={{ textAlign: "center" }}>Obrigatório</span>
+					<span>{t("Campo")}</span>
+					<span>{t("Tipo")}</span>
+					<span style={{ textAlign: "center" }}>{t("Obrigatório")}</span>
 					<span />
 				</div>
 				<div className="field-rows scr" data-scroll>
@@ -112,20 +113,20 @@ function Rows(p: RowsProps) {
 			// biome-ignore lint/suspicious/noArrayIndexKey: a field keeps its row while its name changes
 			<div key={index} className="field-one" style={{ paddingLeft: edit.path.length ? 22 : 0 }}>
 				<div className="field-row">
-					<Name name={field.name} taken={p.fields.map((one) => one.name)} fresh={mine && index === p.fields.length - 1 && /^campo\d*$/.test(field.name)} onName={(name) => p.onChange(renameField(definition, edit, field.name, name))} />
+					<Name name={field.name} taken={p.fields.map((one) => one.name)} fresh={mine && index === p.fields.length - 1 && field.name.replace(/\d*$/, "") === t("campo")} onName={(name) => p.onChange(renameField(definition, edit, field.name, name))} />
 					<TypeSelect field={field} where={edit.where} onType={(type) => type !== field.type && p.onChange(typeField(definition, edit, field.name, type))} />
 					<span style={{ display: "flex", justifyContent: "center" }}>
-						<Switch label={`Obrigatório: ${key}`} checked={field.needed} onChange={(on) => p.onChange(needField(definition, edit, field.name, on))} />
+						<Switch label={t("Obrigatório: {key}", { key })} checked={field.needed} onChange={(on) => p.onChange(needField(definition, edit, field.name, on))} />
 					</span>
-					<Button compact icon="x" label={`Tirar ${key}`} onClick={() => p.onChange(removeField(definition, edit, field.name))} />
+					<Button compact icon="x" label={t("Tirar {name}", { name: key })} onClick={() => p.onChange(removeField(definition, edit, field.name))} />
 				</div>
-				{field.options && <Options key={key} options={field.options} label={`Opções de ${key}`} onText={(text) => p.onChange(optionsField(definition, edit, field.name, text), `options ${key}`)} />}
+				{field.options && <Options key={key} options={field.options} label={t("Opções de {key}", { key })} onText={(text) => p.onChange(optionsField(definition, edit, field.name, text), `options ${key}`)} />}
 				{field.fields && (
 					<>
 						<Rows {...p} fields={field.fields} edit={{ ...edit, path }} />
 						<div style={{ paddingLeft: 22 }}>
 							<Button compact icon="plus" onClick={() => p.onAdd(path)}>
-								{`Campo em ${field.name}`}
+								{t("Campo em {name}", { name: field.name })}
 							</Button>
 						</div>
 					</>
@@ -146,7 +147,7 @@ function Name({ name, taken, fresh, onName }: { name: string; taken: string[]; f
 	return (
 		<input
 			className="in m"
-			aria-label="Nome do campo"
+			aria-label={t("Nome do campo")}
 			aria-invalid={wrong || undefined}
 			value={text ?? name}
 			// biome-ignore lint/a11y/noAutofocus: the person just asked for this field
@@ -165,15 +166,15 @@ function Name({ name, taken, fresh, onName }: { name: string; taken: string[]; f
 function TypeSelect({ field, where, onType }: { field: Field; where: Where; onType: (type: string) => void }) {
 	const [at, setAt] = useState<Place | null>(null);
 	const types = typesFor(where);
-	const text = types.find(({ value }) => value === field.type)?.text ?? "Outro";
+	const text = types.find(({ value }) => value === field.type)?.text ?? t("Outro");
 	return (
 		<>
-			<button type="button" className="in field-type" aria-haspopup="menu" aria-expanded={!!at} aria-label={`Tipo de ${field.name}: ${text}`} onClick={(event) => setAt(below(event.currentTarget, 168))}>
+			<button type="button" className="in field-type" aria-haspopup="menu" aria-expanded={!!at} aria-label={t("Tipo de {name}: {text}", { name: field.name, text })} onClick={(event) => setAt(below(event.currentTarget, 168))}>
 				<span className="cut">{text}</span>
 				<Icon name="down" size={14} />
 			</button>
 			{at && (
-				<Popover label="Tipo" at={at} width={168} onClose={() => setAt(null)}>
+				<Popover label={t("Tipo")} at={at} width={168} onClose={() => setAt(null)}>
 					{types.map(({ value, text }) => (
 						<MenuItem
 							key={value}
@@ -199,7 +200,7 @@ function Options({ options, label, onText }: { options: unknown[]; label: string
 			className="in m field-options"
 			aria-label={label}
 			aria-invalid={!options.length || undefined}
-			placeholder="novo, pago, enviado"
+			placeholder={t("novo, pago, enviado")}
 			value={text}
 			onChange={(event) => {
 				setText(event.target.value);

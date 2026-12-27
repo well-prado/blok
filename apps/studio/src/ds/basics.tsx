@@ -1,3 +1,4 @@
+import { t } from "@/lib/lang";
 import type { CSSProperties, MouseEvent, ReactNode } from "react";
 import { ICONS, type IconName } from "./icons";
 
@@ -109,7 +110,7 @@ export function Button({ variant = "quiet", icon, children, label, compact, sele
 
 export function Chip({ children, onRemove }: { children: string; onRemove: () => void }) {
 	return (
-		<button type="button" className="b so" aria-label={`Tirar ${children}`} onClick={onRemove} style={{ height: 32, padding: "0 10px" }}>
+		<button type="button" className="b so" aria-label={t("Tirar {children}", { children })} onClick={onRemove} style={{ height: 32, padding: "0 10px" }}>
 			{children}
 			<Icon name="x" size={13} />
 		</button>

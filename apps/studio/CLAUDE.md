@@ -40,7 +40,10 @@ A new area: its folder, its routes in `src/routes.tsx`, and its line in `src/she
 ## Rules
 
 - **Shape says what a block is, colour says what happened.** Green ran, amber was undone, red failed, blue is where data came from.
-- **Few words.** Portuguese, short, no sentence under a title, no word the drawing already says. Code, comments and names are in English.
+- **Two languages.** Every text goes through `t("texto", { values })` of `src/lib/lang.ts`: the Portuguese is in the code, the English is its line in
+  `src/lib/en.ts`. A word with two meanings takes a mark after a bar (`"Sair|session"`), which nobody sees. A number or a name goes in as a value,
+  never glued to the text. `src/lib/lang.test.ts` fails on a text outside `t`, one without English and a line nobody uses. Tests run in Portuguese.
+- **Few words.** Short, no sentence under a title, no word the drawing already says. Code, comments and names are in English.
 - **Nothing from outside.** No font, script or image from another address, and no inline script: the page runs under
   `script-src 'self'; connect-src 'self'; font-src 'self'; img-src 'self' data:`.
 - **What a run holds is somebody's data.** It is drawn as text, never as HTML or a link; an image only from a `data:` address.

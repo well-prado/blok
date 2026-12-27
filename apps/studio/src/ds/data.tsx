@@ -1,3 +1,4 @@
+import { t } from "@/lib/lang";
 import { Link, type LinkProps } from "@tanstack/react-router";
 import { Fragment, type ReactNode } from "react";
 import { Mark, Mono, type Tone, cx, tone } from "./basics";
@@ -6,14 +7,14 @@ import { Silhouette, type Shape } from "./Silhouette";
 export type RunLook = "ok" | "run" | "wait" | "retry" | "undone" | "fail" | "stuck" | "off";
 
 const LOOK: Record<RunLook, [mark: Tone, text: Tone, word: string]> = {
-	ok: ["green", "t1", "Concluída"],
-	run: ["green", "t1", "Rodando"],
-	wait: ["port", "t1", "Esperando"],
-	retry: ["red", "t1", "Tentando"],
-	undone: ["amber", "atxt", "Desfeita"],
-	fail: ["red", "rtxt", "Falhou"],
-	stuck: ["red", "rtxt", "Presa"],
-	off: ["port", "t3", "Parada"],
+	ok: ["green", "t1", t("Concluída")],
+	run: ["green", "t1", t("Rodando")],
+	wait: ["port", "t1", t("Esperando")],
+	retry: ["red", "t1", t("Tentando")],
+	undone: ["amber", "atxt", t("Desfeita")],
+	fail: ["red", "rtxt", t("Falhou")],
+	stuck: ["red", "rtxt", t("Presa")],
+	off: ["port", "t3", t("Parada")],
 };
 
 export function Status({ look, children }: { look: RunLook; children?: ReactNode }) {

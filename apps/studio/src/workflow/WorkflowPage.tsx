@@ -17,6 +17,7 @@ import { fileOf } from "@/edit/api";
 import { Button, Empty, Mark, Mono, Status, Tabs, Toast, cx, tone } from "@/ds";
 import { useNow } from "@/lib/clock";
 import { ago, brief, duration, moment, title } from "@/lib/format";
+import { t } from "@/lib/lang";
 import { split } from "@/lib/names";
 import { RunActions, runName } from "@/runs/Actions";
 import { useNotices } from "@/notices/api";
@@ -68,11 +69,11 @@ export function WorkflowPage({ id, search }: { id: string; search: WorkflowSearc
 	const trouble = useNotices().data?.notices.find((one) => one.kind === "not_reloaded" && !!one.to.file && one.to.file === detail.data?.workflow.file);
 	const tabs = (
 		<Tabs
-			label="Partes do workflow"
+			label={t("Partes do workflow")}
 			items={[
-				{ value: "canvas", text: phone ? "Blocos" : can.edit ? "Editar" : "Canvas" },
-				{ value: "runs", text: "Execuções" },
-				...(can.test ? [{ value: "tests", text: "Testes" }] : []),
+				{ value: "canvas", text: phone ? t("Blocos") : can.edit ? t("Editar") : "Canvas" },
+				{ value: "runs", text: t("Execuções") },
+				...(can.test ? [{ value: "tests", text: t("Testes") }] : []),
 			]}
 			value={search.view ?? "canvas"}
 			onChange={(view) => change({ view: view === "runs" || view === "tests" ? view : undefined, run: undefined, block: undefined, case: undefined })}
@@ -123,7 +124,7 @@ export function WorkflowPage({ id, search }: { id: string; search: WorkflowSearc
 			<Page label={name}>
 				{header}
 				<div className="page-mid">
-					<Empty shape="hbbb" title="Nada rodou ainda" />
+					<Empty shape="hbbb" title={t("Nada rodou ainda")} />
 				</div>
 			</Page>
 		);
@@ -196,15 +197,15 @@ function Board({ loaded, run, watching, runs, search, change, wrong }: BoardProp
 				const from = play?.tracks.get(block.id)?.start ?? 0;
 				const child = record.steps.find((step) => step.childRunId)?.childRunId;
 				const action: Opened["action"] = child
-					? { icon: "right", text: "Abrir execução", run: () => go({ to: "/runs/$id", params: { id: child } }) }
-					: { icon: "play", text: "Ver daqui", run: () => playFrom(from) };
+					? { icon: "right", text: t("Abrir execução"), run: () => go({ to: "/runs/$id", params: { id: child } }) }
+					: { icon: "play", text: t("Ver daqui"), run: () => playFrom(from) };
 				return { facts: ranFacts(block, record.steps, graph.blocks), action };
 			}
 			const facts: Fact[] = block.fields.map(([label, text]) => ({ label, text, fromData: readsData(block, text) }));
-			if (block.when) facts.unshift({ label: "só se", text: block.when });
-			if (block.undo) facts.push({ label: "para desfazer", text: block.undo });
+			if (block.when) facts.unshift({ label: t("só se"), text: block.when });
+			if (block.undo) facts.push({ label: t("para desfazer"), text: block.undo });
 			const calls = block.calls;
-			return { facts, action: calls ? { icon: "right", text: "Abrir workflow", run: () => go({ to: "/w/$", params: { _splat: calls } }) } : undefined };
+			return { facts, action: calls ? { icon: "right", text: t("Abrir workflow"), run: () => go({ to: "/w/$", params: { _splat: calls } }) } : undefined };
 		},
 		[play, watching, graph, go, playFrom],
 	);
@@ -253,24 +254,25 @@ function Board({ loaded, run, watching, runs, search, change, wrong }: BoardProp
 								action={
 									!code && (
 										<Button compact variant="secondary" icon="code" onClick={() => change({ code: true }, true)}>
-											Ver o erro
+											{t("Ver o erro")}
 										</Button>
 									)
 								}
 							>
-								{!code && `O arquivo tem um erro${wrong.line ? ` na linha ${wrong.line}` : ""}. `}Segue no ar o de antes
+								{!code && `${wrong.line ? t("O arquivo tem um erro na linha {line}", { line: wrong.line }) : t("O arquivo tem um erro")}. `}
+								{t("Segue no ar o de antes")}
 							</Toast>
 						)}
 						<div className="pan dock" role="toolbar" aria-label="Canvas">
 							<Button icon="code" selected={code} onClick={() => change({ code: code ? undefined : true }, true)}>
-								Código
+								{t("Código")}
 							</Button>
 							<span className="dock-sep" />
-							<Button icon="minus" label="Afastar" onClick={() => handle.current?.zoom(0.8)} />
-							<button type="button" className="m b" title="Ver tudo" onClick={() => handle.current?.fit()} style={{ width: 60, padding: 0, fontSize: 13, fontWeight: 400 }}>
+							<Button icon="minus" label={t("Afastar")} onClick={() => handle.current?.zoom(0.8)} />
+							<button type="button" className="m b" title={t("Ver tudo")} onClick={() => handle.current?.fit()} style={{ width: 60, padding: 0, fontSize: 13, fontWeight: 400 }}>
 								{zoom}%
 							</button>
-							<Button icon="plus" label="Aproximar" onClick={() => handle.current?.zoom(1.25)} />
+							<Button icon="plus" label={t("Aproximar")} onClick={() => handle.current?.zoom(1.25)} />
 						</div>
 					</div>
 				)
@@ -286,26 +288,26 @@ function ranFacts(block: Block, steps: RunDetail["steps"], blocks: Map<string, B
 	const [step] = steps;
 	if (!step) return [];
 	const kept = (label: string, value: { kept: boolean; value?: unknown; why?: string; hidden?: boolean }): Fact => {
-		if (value.hidden) return { label, text: "sua chave não deixa ver" };
-		if (!value.kept) return { label, text: value.why === "too_large" ? "grande demais" : value.why === "sealed" ? "cifrado com outra chave" : "não guardado" };
+		if (value.hidden) return { label, text: t("sua chave não deixa ver") };
+		if (!value.kept) return { label, text: value.why === "too_large" ? t("grande demais") : value.why === "sealed" ? t("cifrado com outra chave") : t("não guardado") };
 		return { label, text: brief(value.value), whole: value.value ?? null };
 	};
 	if (block.kind === "wait") {
 		return [
-			{ label: "Esperava", text: step.event ?? "o tempo passar" },
-			step.state === "waiting" ? { label: "Chegou", text: "nada ainda" } : kept("Chegou", { ...step.output, value: (step.output.value as { payload?: unknown } | null)?.payload ?? step.output.value }),
-			{ label: "Prazo", text: step.untilMs ? moment(step.untilMs) : "sem prazo" },
+			{ label: t("Esperava"), text: step.event ?? t("o tempo passar") },
+			step.state === "waiting" ? { label: t("Chegou"), text: t("nada ainda") } : kept(t("Chegou"), { ...step.output, value: (step.output.value as { payload?: unknown } | null)?.payload ?? step.output.value }),
+			{ label: t("Prazo"), text: step.untilMs ? moment(step.untilMs) : t("sem prazo") },
 		];
 	}
 	const facts: Fact[] = [];
 	const many = steps.length > 1;
 	const input = many ? { kept: steps.every((one) => one.input.kept), value: steps.map((one) => one.input.value) } : step.input;
-	facts.push({ ...kept("Entrou", input), fromData: block.reads.some((id) => blocks.has(id)) });
-	if (step.error && !many) facts.push({ label: "Erro", text: step.error, whole: step.message ? { code: step.error, message: step.message } : undefined });
-	else facts.push(kept("Saiu", many ? { kept: steps.every((one) => one.output.kept), value: steps.map((one) => one.output.value) } : step.output));
-	if (many) facts.push({ label: "Vezes", text: String(steps.length) });
-	else facts.push({ label: "Tentativas", text: String(step.attempts) });
-	if (block.undo) facts.push({ label: "Para desfazer", text: block.undo });
+	facts.push({ ...kept(t("Entrou"), input), fromData: block.reads.some((id) => blocks.has(id)) });
+	if (step.error && !many) facts.push({ label: t("Erro"), text: step.error, whole: step.message ? { code: step.error, message: step.message } : undefined });
+	else facts.push(kept(t("Saiu"), many ? { kept: steps.every((one) => one.output.kept), value: steps.map((one) => one.output.value) } : step.output));
+	if (many) facts.push({ label: t("Vezes"), text: String(steps.length) });
+	else facts.push({ label: t("Tentativas"), text: String(step.attempts) });
+	if (block.undo) facts.push({ label: t("Para desfazer"), text: block.undo });
 	return facts;
 }
 
@@ -315,7 +317,7 @@ function RunName({ run: detail, now, old }: { run: RunDetail; now: number; old: 
 	const { run } = detail;
 	const waits = detail.steps.find((step) => step.state === "waiting");
 	const look = LOOK[run.status];
-	const words = run.status === "waiting" && waits?.event ? `Esperando ${waits.event}` : run.status === "retrying" ? "Tentando de novo" : WORD[run.status];
+	const words = run.status === "waiting" && waits?.event ? t("Esperando {event}", { event: waits.event }) : run.status === "retrying" ? t("Tentando de novo") : WORD[run.status];
 	// No block says it when the run ended before any of them: a field the request did not bring.
 	const why = look === "fail" && !detail.steps.some((step) => step.state === "failed") ? (run.message ?? run.error) : undefined;
 	const time = run.durationMs ?? Math.max(0, now - run.startedAtMs);
@@ -338,7 +340,7 @@ function RunName({ run: detail, now, old }: { run: RunDetail; now: number; old: 
 			{old && (
 				<span className="tl-old">
 					<Mark color="amber" size={7} />
-					versão anterior
+					{t("versão anterior")}
 				</span>
 			)}
 		</>
@@ -350,7 +352,7 @@ const STRIP_COLOR: Record<string, string> = { ok: "runbar", run: "green", wait: 
 function RunStrip({ runs, value, onChange }: { runs: RunRow[]; value: string; onChange: (id: string) => void }): ReactNode {
 	const longest = Math.max(1, ...runs.map((run) => Math.log10(1 + (run.durationMs ?? 0))));
 	return (
-		<div role="group" aria-label="Últimas execuções" className="strip">
+		<div role="group" aria-label={t("Últimas execuções")} className="strip">
 			{runs.toReversed().map((run) => {
 				const look = LOOK[run.status];
 				const text = `${runName(run)}, ${ago(run.startedAtMs)}`;

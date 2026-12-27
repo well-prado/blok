@@ -2,6 +2,7 @@ import type { Point, Series, Span } from "@/api/observe";
 import { stepFor } from "@/lib/dashboard/timeRange";
 import type { Threshold } from "@/lib/dashboard/types";
 import { duration } from "@/lib/format";
+import { LOCALE, t } from "@/lib/lang";
 import { split } from "@/lib/names";
 
 export interface Drawn {
@@ -21,12 +22,12 @@ const said = (value: string) => (value.startsWith("workflows/") ? split(value).n
 
 /** A series' name: the query's `{{label}}` line, or the values of its labels. */
 export function nameOf(labels: Record<string, string>, legend?: string): string {
-	if (legend) return legend.replace(/\{\{\s*([\w.]+)\s*\}\}/g, (_, label: string) => said(labels[label] ?? "")).trim() || "tudo";
+	if (legend) return legend.replace(/\{\{\s*([\w.]+)\s*\}\}/g, (_, label: string) => said(labels[label] ?? "")).trim() || t("tudo");
 	return (
 		Object.entries(labels)
 			.filter(([name]) => name !== "__name__")
 			.map(([, value]) => said(value))
-			.join(" ") || "tudo"
+			.join(" ") || t("tudo")
 	);
 }
 
@@ -66,8 +67,8 @@ export function filled(points: Point[], span: Span, end: number): Point[] {
 	});
 }
 
-const NUMBER = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 2 });
-const SHORT = new Intl.NumberFormat("pt-BR", { notation: "compact", maximumFractionDigits: 1 });
+const NUMBER = new Intl.NumberFormat(LOCALE, { maximumFractionDigits: 2 });
+const SHORT = new Intl.NumberFormat(LOCALE, { notation: "compact", maximumFractionDigits: 1 });
 const BYTES = ["B", "KB", "MB", "GB", "TB"];
 
 function bytes(value: number, base: number): string {
@@ -77,8 +78,8 @@ function bytes(value: number, base: number): string {
 
 /** A value with its unit, by the unit's Grafana name. */
 export function unitText(value: number, unit?: string, decimals?: number): string {
-	if (!Number.isFinite(value)) return "sem valor";
-	const number = (one: number) => (decimals === undefined ? NUMBER.format(one) : one.toLocaleString("pt-BR", { minimumFractionDigits: decimals, maximumFractionDigits: decimals }));
+	if (!Number.isFinite(value)) return t("sem valor");
+	const number = (one: number) => (decimals === undefined ? NUMBER.format(one) : one.toLocaleString(LOCALE, { minimumFractionDigits: decimals, maximumFractionDigits: decimals }));
 	switch (unit) {
 		case undefined:
 		case "":
@@ -133,5 +134,5 @@ export const ranked = (series: Series[]) =>
 export function change(now: number, before: number | undefined): string | undefined {
 	if (!before || !Number.isFinite(before) || !Number.isFinite(now)) return undefined;
 	const by = Math.round(((now - before) / before) * 100);
-	return by === 0 ? "igual" : `${by > 0 ? "+" : ""}${NUMBER.format(by)}%`;
+	return by === 0 ? t("igual") : `${by > 0 ? "+" : ""}${NUMBER.format(by)}%`;
 }

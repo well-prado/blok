@@ -4,6 +4,7 @@ import { idPath, v1 } from "@/api/client";
 import type { Definition, WorkflowInfo } from "@/api/types";
 import type { Block } from "@/canvas/graph";
 import { Code, Skeleton } from "@/ds";
+import { t } from "@/lib/lang";
 
 export const CODE_WIDTH = 424;
 
@@ -41,7 +42,7 @@ export function CodePanel({ workflow, definition, blocks, lit, draft, wrong, onP
 		return holding.sort((a, b) => size(a) - size(b))[0];
 	};
 	return (
-		<section ref={box} className="pan code-panel" aria-label="Código" onPointerMove={(event) => onHover(at(event.target)?.id ?? null)} onPointerLeave={() => onHover(null)} onClick={(event) => {
+		<section ref={box} className="pan code-panel" aria-label={t("Código")} onPointerMove={(event) => onHover(at(event.target)?.id ?? null)} onPointerLeave={() => onHover(null)} onClick={(event) => {
 			const block = at(event.target);
 			if (block && !getSelection()?.toString()) onPick(block.id);
 		}}>

@@ -3,6 +3,7 @@ import { useCan } from "@/api/hooks";
 import { Button, Code, type Column, Empty, Mono, Panel, Pieces, Skeleton, Status, Table } from "@/ds";
 import { useNow } from "@/lib/clock";
 import { ago, moment } from "@/lib/format";
+import { t } from "@/lib/lang";
 import { Header, Page, Trouble } from "@/shell/Page";
 import { useSay } from "@/shell/Toasts";
 import { DEAD_MOST, type DeadLetter, useDeadLetters, useQueues, useRetry } from "./api";
@@ -11,10 +12,10 @@ import { deadWords, hasName, jobName } from "./words";
 import "./queues.css";
 
 const COLUMNS: Column[] = [
-	{ name: "Trabalho", width: "minmax(160px, 1fr)" },
-	{ name: "Erro", width: "minmax(160px, 1.4fr)" },
-	{ name: "Tentativas", width: "90px", align: "right" },
-	{ name: "Morreu", width: "90px", align: "right" },
+	{ name: t("Trabalho"), width: "minmax(160px, 1fr)" },
+	{ name: t("Erro"), width: "minmax(160px, 1.4fr)" },
+	{ name: t("Tentativas"), width: "90px", align: "right" },
+	{ name: t("Morreu"), width: "90px", align: "right" },
 	{ name: "", width: "120px", align: "right" },
 ];
 
@@ -32,7 +33,7 @@ export function QueuePage({ name, letter }: { name: string; letter?: string }) {
 	const many = Math.max(queue?.dead ?? 0, letters.length);
 
 	const again = (which: { ids: string[] } | { all: true }) =>
-		retry.mutate(which, { onSuccess: () => say({ text: "all" in which ? "Rodando todos de novo" : "Rodando de novo" }), onError: (error) => say({ text: error.message, color: "red" }) });
+		retry.mutate(which, { onSuccess: () => say({ text: "all" in which ? t("Rodando todos de novo") : t("Rodando de novo") }), onError: (error) => say({ text: error.message, color: "red" }) });
 
 	const rows = letters.map((one) => ({
 		key: one.id,
@@ -43,7 +44,7 @@ export function QueuePage({ name, letter }: { name: string; letter?: string }) {
 				<Mono color="t1">{jobName(one)}</Mono>
 			</span>,
 			<span key="error" title={one.error?.code}>
-				<Mono color="rtxt">{one.error?.message ?? one.error?.code ?? "sem erro guardado"}</Mono>
+				<Mono color="rtxt">{one.error?.message ?? one.error?.code ?? t("sem erro guardado")}</Mono>
 			</span>,
 			<Mono key="tries">{one.attempts}</Mono>,
 			<span key="when" title={moment(one.deadAtMs)}>
@@ -62,7 +63,7 @@ export function QueuePage({ name, letter }: { name: string; letter?: string }) {
 						again({ ids: [one.id] });
 					}}
 				>
-					De novo
+					{t("De novo")}
 				</Button>
 			),
 		],
@@ -70,23 +71,23 @@ export function QueuePage({ name, letter }: { name: string; letter?: string }) {
 
 	const missing = queues.data && !queue;
 	return (
-		<Page label={`Fila ${name}`}>
-			<Header path={["Filas"]} title={name} />
+		<Page label={t("Fila {name}", { name })}>
+			<Header path={[t("Filas")]} title={name} />
 			<div className="page-body scr">
 				{(dead.isError && !dead.data) || (queues.isError && !queues.data) ? (
 					<Trouble error={dead.error ?? queues.error} retry={() => Promise.all([dead.refetch(), queues.refetch()])} shape="qbb" />
 				) : missing ? (
 					<div className="page-mid">
-						<Empty shape="qbb" title="Esta fila não existe" />
+						<Empty shape="qbb" title={t("Esta fila não existe")} />
 					</div>
 				) : (
 					<>
 						<div className="bar">
-							{queue ? <Status look={many ? "fail" : "ok"}>{many ? deadWords(many) : "Nenhum morto"}</Status> : <Skeleton width={90} />}
+							{queue ? <Status look={many ? "fail" : "ok"}>{many ? deadWords(many) : t("Nenhum morto")}</Status> : <Skeleton width={90} />}
 							<span style={{ flex: 1 }} />
 							{can.operate && letters.length > 0 && (
 								<Button variant="primary" icon="refresh" disabled={retry.isPending} onClick={() => again({ all: true })}>
-									Rodar todos de novo
+									{t("Rodar todos de novo")}
 								</Button>
 							)}
 						</div>
@@ -98,8 +99,8 @@ export function QueuePage({ name, letter }: { name: string; letter?: string }) {
 						)}
 						{letters.length > 0 && (
 							<section className="gp runs-list">
-								<Table label="Mortos" columns={COLUMNS} rows={rows} minWidth={760} />
-								{many > DEAD_MOST && <p className="qu-more">Os {DEAD_MOST} mais novos</p>}
+								<Table label={t("Mortos")} columns={COLUMNS} rows={rows} minWidth={760} />
+								{many > DEAD_MOST && <p className="qu-more">{t("Os")} {DEAD_MOST} {t("mais novos")}</p>}
 							</section>
 						)}
 						{open && <Letter letter={open} />}
@@ -116,10 +117,10 @@ function Letter({ letter }: { letter: DeadLetter }) {
 	const lines = (JSON.stringify(letter.payload, null, 2) ?? "null").split("\n").map((text) => ({ text }));
 	return (
 		<Panel
-			title={hasName(letter) ? letter.id : "Dados"}
+			title={hasName(letter) ? letter.id : t("Dados")}
 			right={
 				<Button compact variant="secondary" icon="play" onClick={() => go({ to: "/runs/$id", params: { id: letter.runId } })}>
-					Ver execução
+					{t("Ver execução")}
 				</Button>
 			}
 		>

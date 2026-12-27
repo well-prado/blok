@@ -1,5 +1,6 @@
 import type { Definition } from "@/api/types";
 import { Button, Icon, type IconName } from "@/ds";
+import { t } from "@/lib/lang";
 import { split } from "@/lib/names";
 
 interface Start {
@@ -12,19 +13,19 @@ interface Start {
 const last = (name: string) => split(name).name;
 
 const STARTS: Start[] = [
-	{ icon: "bolt", title: "Pedido HTTP", trigger: (name) => ({ http: { method: "POST", path: `/${name}`, auth: { mode: "public" } } }) },
-	{ icon: "clock", title: "Horário", trigger: () => ({ cron: { schedule: "0 9 * * *" } }) },
-	{ icon: "bars", title: "Fila", trigger: (name) => ({ queue: { name: last(name), deadLetter: true } }) },
+	{ icon: "bolt", title: t("Pedido HTTP"), trigger: (name) => ({ http: { method: "POST", path: `/${name}`, auth: { mode: "public" } } }) },
+	{ icon: "clock", title: t("Horário"), trigger: () => ({ cron: { schedule: "0 9 * * *" } }) },
+	{ icon: "bars", title: t("Fila"), trigger: (name) => ({ queue: { name: last(name), deadLetter: true } }) },
 	{ icon: "stream", title: "Stream", trigger: (name) => ({ stream: { name: last(name), group: "studio", maxAttempts: 5 } }) },
-	{ icon: "bell", title: "Canal", trigger: (name) => ({ channel: { on: [last(name)] } }) },
-	{ icon: "tool", title: "Ferramenta", trigger: () => ({ mcp: { description: "", auth: { mode: "required" } } }) },
-	{ icon: "flow", title: "Outro workflow", trigger: () => ({}), more: { input: { type: "object", properties: {} } } },
+	{ icon: "bell", title: t("Canal"), trigger: (name) => ({ channel: { on: [last(name)] } }) },
+	{ icon: "tool", title: t("Ferramenta"), trigger: () => ({ mcp: { description: "", auth: { mode: "required" } } }) },
+	{ icon: "flow", title: t("Outro workflow"), trigger: () => ({}), more: { input: { type: "object", properties: {} } } },
 ];
 
 export function StartChoice({ name, onChoose, onAsk }: { name: string; onChoose: (trigger: Definition["trigger"], more?: Partial<Definition>) => void; onAsk?: () => void }) {
 	return (
 		<div className="page-mid start-choice">
-			<h2>O que faz começar?</h2>
+			<h2>{t("O que faz começar?")}</h2>
 			<div className="start-list">
 				{STARTS.map((one) => (
 					<button key={one.title} type="button" onClick={() => onChoose(one.trigger(name), one.more)}>
@@ -40,7 +41,7 @@ export function StartChoice({ name, onChoose, onAsk }: { name: string; onChoose:
 			</div>
 			{onAsk && (
 				<Button variant="secondary" icon="pen" onClick={onAsk}>
-					Pedir em palavras
+					{t("Pedir em palavras")}
 				</Button>
 			)}
 		</div>

@@ -8,6 +8,7 @@ import { namedHere, nodeName } from "@/blocks/names";
 import { Button, Empty, Icon, type IconName, Search, Skeleton, Tile, cx } from "@/ds";
 import { plain } from "@/find/rows";
 import { title } from "@/lib/format";
+import { t } from "@/lib/lang";
 import { family, split } from "@/lib/names";
 import { useSay } from "@/shell/Toasts";
 import { type NodeDetail, type NodeInfo, type Schema, edits } from "./api";
@@ -29,16 +30,16 @@ interface Choice {
 
 /** What BLOK itself does, without a node. */
 const FLOW: Choice[] = [
-	{ id: "+if", icon: "branch", title: "Regra", sub: "se, senão", words: "regra se senão if condição decisão", make: () => ({ conditions: [{ if: "", steps: [] }] }) },
-	{ id: "+wait", icon: "clock", title: "Espera", sub: "evento ou tempo", words: "espera esperar evento tempo wait aguardar", make: (d) => ({ name: freeName(d, "espera"), wait: { event: "resposta", timeout: "1d" } }) },
-	{ id: "+fail", icon: "x", title: "Parar com erro", sub: "erro", words: "parar erro falhar fail recusar", make: () => ({ fail: "recusado", message: "Não deu para seguir" }) },
+	{ id: "+if", icon: "branch", title: t("Regra"), sub: t("se, senão"), words: t("regra se senão if condição decisão"), make: () => ({ conditions: [{ if: "", steps: [] }] }) },
+	{ id: "+wait", icon: "clock", title: t("Espera"), sub: t("evento ou tempo"), words: t("espera esperar evento tempo wait aguardar"), make: (d) => ({ name: freeName(d, t("espera")), wait: { event: t("resposta"), timeout: "1d" } }) },
+	{ id: "+fail", icon: "x", title: t("Parar com erro"), sub: t("erro"), words: t("parar erro falhar fail recusar"), make: () => ({ fail: t("recusado"), message: t("Não deu para seguir") }) },
 ];
 
 /** The first ones, before a person writes a word. */
 const FIRST = ["db/query@1", "db/write@1", "http/request@1", "queue/enqueue@1", "render/template@1", "data/map@1"];
 
 /** Clearer here than the names of the blocks' page, where the family stands beside each. */
-const FIRST_NAMES: Record<string, string> = { "db/query@1": "Ler do banco", "db/write@1": "Gravar no banco", "http/request@1": "Pedido HTTP" };
+const FIRST_NAMES: Record<string, string> = { "db/query@1": t("Ler do banco"), "db/write@1": t("Gravar no banco"), "http/request@1": t("Pedido HTTP") };
 const nameOf = (id: string, own = id) => FIRST_NAMES[id] ?? title(nodeName({ id, title: own }));
 
 /** The fields a node cannot do without, empty: the check then says which are missing. */
@@ -64,7 +65,7 @@ function choiceOf(node: NodeInfo): Choice {
 		id: node.id,
 		icon: iconOf(node.id),
 		title: nameOf(node.id, node.title),
-		sub: node.add ? "fora do projeto" : missing ? `falta ${missing.provider}` : node.family,
+		sub: node.add ? t("fora do projeto") : missing ? t("falta {provider}", { provider: missing.provider }) : node.family,
 		words: "",
 		lacks: node.add ? "add" : missing?.provider,
 		add: node.add,
@@ -91,7 +92,7 @@ export function Picker({ definition, own, only, onChoose, onClose }: { definitio
 		const calls = (low ? (workflows ?? []) : [])
 			.filter((one) => one.id !== own && one.id.toLowerCase().includes(low))
 			.slice(0, 6)
-			.map((one): Choice => ({ id: one.id, icon: "flow", title: split(one.id).name, sub: `workflow de ${family(one.id)}`, words: "", make: (d) => stepOf(d, one.id) }));
+			.map((one): Choice => ({ id: one.id, icon: "flow", title: split(one.id).name, sub: t("workflow de {value}", { value: family(one.id) }), words: "", make: (d) => stepOf(d, one.id) }));
 		const listed = nodes.map(choiceOf);
 		const extra = named.filter((id) => !nodes.some((node) => node.id === id)).map((id): Choice => ({ id, icon: iconOf(id), title: nameOf(id), sub: family(id), words: "", make: (d) => stepOf(d, id) }));
 		if (!low) {
@@ -108,7 +109,7 @@ export function Picker({ definition, own, only, onChoose, onClose }: { definitio
 	const choose = async (choice: Choice) => {
 		if (choice.add) {
 			navigator.clipboard.writeText(choice.add).then(
-				() => say({ text: "Comando para trazer o bloco copiado" }),
+				() => say({ text: t("Comando para trazer o bloco copiado") }),
 				() => say({ text: choice.add }),
 			);
 			return;
@@ -117,7 +118,7 @@ export function Picker({ definition, own, only, onChoose, onClose }: { definitio
 		onChoose(await choice.make(definition));
 	};
 	return (
-		<section className="pan picker" aria-label="Escolher um bloco">
+		<section className="pan picker" aria-label={t("Escolher um bloco")}>
 			<div style={{ display: "flex", gap: 8 }}>
 				<Search
 					value={words}
@@ -133,7 +134,7 @@ export function Picker({ definition, own, only, onChoose, onClose }: { definitio
 						if (event.key === "Enter" && first && asked === words.trim() && !found.isPlaceholderData) choose(first);
 					}}
 				/>
-				<Button icon="x" label="Fechar" onClick={onClose} />
+				<Button icon="x" label={t("Fechar")} onClick={onClose} />
 			</div>
 			<div className="picker-list scr" data-scroll>
 				{found.isPending && !choices.length && [0, 1, 2, 3].map((index) => <Skeleton key={index} width="100%" height={60} radius={12} />)}
@@ -152,10 +153,10 @@ export function Picker({ definition, own, only, onChoose, onClose }: { definitio
 					</button>
 				))}
 			</div>
-			{!found.isPending && !choices.length && <Empty shape="hb" scale={0.9} title="Nenhum bloco com esse nome" />}
+			{!found.isPending && !choices.length && <Empty shape="hb" scale={0.9} title={t("Nenhum bloco com esse nome")} />}
 			{found.data?.catalog === "loading" && asked && (
 				<span style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 13, color: "var(--t3)" }}>
-					<Icon name="refresh" size={14} /> Lendo o catálogo
+					<Icon name="refresh" size={14} /> {t("Lendo o catálogo")}
 				</span>
 			)}
 		</section>

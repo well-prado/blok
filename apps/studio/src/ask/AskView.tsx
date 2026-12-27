@@ -9,6 +9,7 @@ import { type Block, buildGraph } from "@/canvas/graph";
 import type { Opened } from "@/canvas/sizes";
 import { Button, Icon, Toast } from "@/ds";
 import { textOf } from "@/edit/useDraft";
+import { t } from "@/lib/lang";
 import { PlanDialog } from "@/plans/PlanDialog";
 import { Page } from "@/shell/Page";
 import { type Needs, type Proposal, askFor } from "./api";
@@ -71,7 +72,7 @@ export function AskView(p: { id: string; name: string; file: string; definition:
 	const compared = useMemo(() => compare(definition, drawn), [definition, drawn]);
 	const signs = useMemo(() => signsOf(graph, compared, proposal?.problems ?? []), [graph, compared, proposal]);
 	const opened = (block: Block): Opened => ({
-		facts: [...(block.when ? [{ label: "só se", text: block.when }] : []), ...block.fields.map(([label, text]) => ({ label, text })), ...(block.undo ? [{ label: "para desfazer", text: block.undo }] : [])],
+		facts: [...(block.when ? [{ label: t("só se"), text: block.when }] : []), ...block.fields.map(([label, text]) => ({ label, text })), ...(block.undo ? [{ label: t("para desfazer"), text: block.undo }] : [])],
 	});
 
 	const submit = () => {
@@ -95,7 +96,7 @@ export function AskView(p: { id: string; name: string; file: string; definition:
 						action={
 							isOfTheAccount(error.code) && (
 								<Button compact variant="secondary" onClick={() => go({ to: "/settings" })}>
-									Ajustes
+									{t("Ajustes")}
 								</Button>
 							)
 						}
@@ -110,16 +111,16 @@ export function AskView(p: { id: string; name: string; file: string; definition:
 						color="amber"
 						action={
 							<Button compact variant="secondary" icon="plus" onClick={() => setBringing(true)}>
-								Trazer
+								{t("Trazer")}
 							</Button>
 						}
 					>
-						Falta <span className="m">{needs.name}</span>
+						{t("Falta")} <span className="m">{needs.name}</span>
 					</Toast>
 				)}
 				{isAnswered && !asking.isPending && compared.gone.length > 0 && (
 					<Toast color="red">
-						<span className="ask-said">{`${compared.gone.length === 1 ? "Sai" : "Saem"} ${compared.gone.join(", ")}`}</span>
+						<span className="ask-said">{`${compared.gone.length === 1 ? t("Sai|removes") : t("Saem")} ${compared.gone.join(", ")}`}</span>
 					</Toast>
 				)}
 				<form
@@ -139,8 +140,8 @@ export function AskView(p: { id: string; name: string; file: string; definition:
 					</span>
 					<input
 						ref={field}
-						aria-label="Pedir em palavras"
-						placeholder={isBlank ? "Quando chegar um pedido, avise no Slack" : "O que muda?"}
+						aria-label={t("Pedir em palavras")}
+						placeholder={isBlank ? t("Quando chegar um pedido, avise no Slack") : t("O que muda?")}
 						value={words}
 						maxLength={4000}
 						// biome-ignore lint/a11y/noAutofocus: it was opened to write in
@@ -151,20 +152,20 @@ export function AskView(p: { id: string; name: string; file: string; definition:
 					{asking.isPending ? (
 						<>
 							<span role="status" className="ask-wait">
-								Pensando
+								{t("Pensando")}
 							</span>
-							<Button onClick={halt}>Parar</Button>
+							<Button onClick={halt}>{t("Parar")}</Button>
 						</>
 					) : (
 						<>
-							<Button onClick={p.onClose}>{proposal ? "Descartar" : "Cancelar"}</Button>
+							<Button onClick={p.onClose}>{proposal ? t("Descartar") : t("Cancelar")}</Button>
 							{isAnswered ? (
 								<Button submit variant="primary" icon="check" disabled={isSame}>
-									{isSame ? "Nada muda" : compared.adds ? `Aceitar ${compared.adds === 1 ? "1 bloco" : `${compared.adds} blocos`}` : "Aceitar"}
+									{isSame ? t("Nada muda") : compared.adds ? t("Aceitar {what}", { what: compared.adds === 1 ? t("1 bloco") : t("{adds} blocos", { adds: compared.adds }) }) : t("Aceitar")}
 								</Button>
 							) : (
 								<Button submit variant="primary" disabled={!asked}>
-									Pedir
+									{t("Pedir")}
 								</Button>
 							)}
 						</>
@@ -173,7 +174,7 @@ export function AskView(p: { id: string; name: string; file: string; definition:
 			</div>
 			{bringing && answer?.needs && (
 				<PlanDialog
-					title={`Trazer ${answer.needs.name}`}
+					title={t("Trazer {name}", { name: answer.needs.name })}
 					ask={answer.needs.kind === "connector" ? { do: "addConnector", name: answer.needs.name } : { do: "addNode", node: answer.needs.name }}
 					onClose={() => setBringing(false)}
 					onDone={() => {

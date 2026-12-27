@@ -1,3 +1,4 @@
+import { LOCALE, t } from "@/lib/lang";
 import { type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject, useId, useLayoutEffect, useRef, useState } from "react";
 
 /** A line of a chart: points are `[unix seconds, value]`. */
@@ -7,9 +8,9 @@ export interface ChartLine {
 	points: [at: number, value: number][];
 }
 
-const HOUR = new Intl.DateTimeFormat("pt-BR", { hour: "2-digit", minute: "2-digit" });
-const DAY = new Intl.DateTimeFormat("pt-BR", { day: "numeric", month: "short" });
-const FULL = new Intl.DateTimeFormat("pt-BR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+const HOUR = new Intl.DateTimeFormat(LOCALE, { hour: "2-digit", minute: "2-digit" });
+const DAY = new Intl.DateTimeFormat(LOCALE, { day: "numeric", month: "short" });
+const FULL = new Intl.DateTimeFormat(LOCALE, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 
 const clean = (text: string) => text.replaceAll(" de ", " ").replaceAll(".", "");
 export const chartTime = (at: number, wide: boolean) => clean((wide ? DAY : HOUR).format(at * 1000));
@@ -171,7 +172,7 @@ export function Lines(p: { label: string; lines: ChartLine[]; start: number; end
 			</div>
 			<div className="chart-axis m" aria-hidden="true">
 				{Array.from({ length: marks }, (_, index) => (
-					<span key={index}>{index === marks - 1 ? "agora" : chartTime(p.start + ((p.end - p.start) * index) / (marks - 1), wide)}</span>
+					<span key={index}>{index === marks - 1 ? t("agora") : chartTime(p.start + ((p.end - p.start) * index) / (marks - 1), wide)}</span>
 				))}
 			</div>
 			{p.lines.length > 1 && <Legend lines={p.lines} />}
@@ -194,7 +195,7 @@ function Legend({ lines }: { lines: ChartLine[] }) {
 			{rest > 0 && (
 				<span className="chart-row">
 					<i style={{ background: "var(--port)" }} />
-					{named.length ? `mais ${rest}` : `${rest} linhas`}
+					{named.length ? t("mais {rest}", { rest }) : t("{rest} linhas", { rest })}
 				</span>
 			)}
 		</div>

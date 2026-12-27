@@ -22,6 +22,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **Studio in English and Portuguese (BLOK-634).** It follows the browser's language, English when that is neither, and Settings has the choice. A test
+  keeps every text in both. See [Studio](docs/guides/studio.md#the-language).
 - **Ask for a workflow in words, in Studio (BLOK-451).** Say what you want ("when an order arrives, tell the team in Slack") and the blocks appear dashed
   over the drawing, already checked. They stay only if you accept them, and you still save. It uses your own AI account (Claude, or any service with OpenAI's
   API, one on your machine included), set in the settings; without a key the button is not there. The model is told names and contracts of nodes, never
@@ -33,14 +35,14 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   are hidden from everybody, a search stops after 2 seconds, and each reading is recorded with the columns it was filtered by. See
   [Studio](docs/guides/studio.md) and [the Studio API](docs/guides/studio-api.md).
 - **A query is written inside its block (BLOK-586).** A database block picks a query, or starts a new one from a table; what the database refuses is
-  said under its line, with the name that was meant; "Testar" runs it before it is a file, and it is saved with the workflow. A query that others
+  said under its line, with the name that was meant; "Test" runs it before it is a file, and it is saved with the workflow. A query that others
   run says so. New routes: `GET /queries`, `POST /queries/check`.
 - The start of a route lists the fields of its request, to add, rename and require without writing a schema (BLOK-587).
 - A run kept as a test can hold the route to its status and to the fields of its answer you choose (BLOK-590).
 - The map of an app with more than 60 workflows is of its folders, each opening in place (BLOK-591).
 - **Workflows of a published app are edited in Studio, through Git (BLOK-458, CLOUD-513).** With `"studio": { "git": { "repository": "owner/name" } }` in
   blok.json and a token in the connection `studio-git`, `blokctl studio serve` saves each change as a commit on `blok-studio/<branch>`, and the button
-  Publicar shows what waits, with its problems and the repository's tests, and opens a pull request or joins it. A protected branch takes only a pull
+  Publish shows what waits, with its problems and the repository's tests, and opens a pull request or joins it. A protected branch takes only a pull
   request, and nothing is ever forced. New routes `/__blok/api/v1/publish`. A panel gives the repository and a short token with its ticket (`git`), and
   then may give `edit`.
 - **The Studio inside a panel holds up better against its own guests.** A security review of `studio serve --tickets` found no way from one project
@@ -113,7 +115,7 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   a notice opens the code at the wrong line.
 - In an app of hundreds of workflows, Studio's map asked for each one of them, and the search waited behind them (BLOK-593): it now reads only the
   ones with a run to draw, and a node's page none.
-- In Studio, what the check finds is said in Portuguese under its block, with the whole message one press away (BLOK-592), and the list of data no
+- In Studio, what the check finds is said in few words under its block, with the whole message one press away (BLOK-592), and the list of data no
   longer covers the field it fills, nor spells out `[REDACTED]` letter by letter (BLOK-594).
 - The commands that read a catalog delete the clone they made in the temporary folder, 70 MB each (BLOK-595).
 - **Two MCP servers of one app may each have a tool with the same name (BLOK-597).** `blokctl check` refused it, though each server lists only its own.

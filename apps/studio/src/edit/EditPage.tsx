@@ -13,6 +13,7 @@ import { playOf } from "@/canvas/play";
 import type { Opened } from "@/canvas/sizes";
 import { Button, Divider, Keys, MenuItem, type Place as At, Popover, Toast, cx } from "@/ds";
 import { title } from "@/lib/format";
+import { t } from "@/lib/lang";
 import { split } from "@/lib/names";
 import { PublishButton } from "@/publish/PublishButton";
 import { useFilm } from "@/runs/useFilm";
@@ -135,9 +136,9 @@ export function EditPage({ id, file, last, tabs, search, change, served }: EditP
 			setRunning(false);
 			setTried({ run: answer, of: work.text() });
 			const why = answer.stopped?.why;
-			if (why === "event") say({ text: `Parou esperando ${answer.stopped?.at.split(":").pop()}` });
-			if (why === "secret") say({ text: "Parou: um passo lê um segredo que o pedido não tem mais", color: "amber" });
-			if (answer.run.status === "failed" || answer.run.status === "compensated") say({ text: answer.run.error ?? "Falhou", color: "red" });
+			if (why === "event") say({ text: t("Parou esperando {value}", { value: answer.stopped?.at.split(":").pop() }) });
+			if (why === "secret") say({ text: t("Parou: um passo lê um segredo que o pedido não tem mais"), color: "amber" });
+			if (answer.run.status === "failed" || answer.run.status === "compensated") say({ text: answer.run.error ?? t("Falhou"), color: "red" });
 		},
 		onError: (error, what) => {
 			if (error.code === "needs_confirmation") {
@@ -195,21 +196,21 @@ export function EditPage({ id, file, last, tabs, search, change, served }: EditP
 		mutationFn: work.save,
 		onSuccess: (done) => {
 			setDialog(null);
-			if (done) say({ text: "Salvo" });
+			if (done) say({ text: t("Salvo") });
 		},
-		onError: (error) => say({ text: error instanceof Error ? error.message : "Não salvou", color: "red" }),
+		onError: (error) => say({ text: error instanceof Error ? error.message : t("Não salvou"), color: "red" }),
 	});
 
 	const takeOut = (at: string) => {
 		if (!definition) return;
 		work.change(remove(definition, at));
 		change({ block: undefined }, true);
-		say({ text: "Bloco tirado", action: <Button compact variant="secondary" icon="undo" onClick={work.undo}>Voltar</Button> });
+		say({ text: t("Bloco tirado"), action: <Button compact variant="secondary" icon="undo" onClick={work.undo}>{t("Voltar|undo")}</Button> });
 	};
 	const copy = (at: string) => {
 		if (!definition) return;
 		sessionStorage.setItem(COPIED, JSON.stringify(entryAt(definition, entryOf(at))));
-		say({ text: "Copiado" });
+		say({ text: t("Copiado") });
 	};
 	const paste = (place?: Place) => {
 		const text = sessionStorage.getItem(COPIED);
@@ -279,10 +280,10 @@ export function EditPage({ id, file, last, tabs, search, change, served }: EditP
 					<>
 						{work.dirty ? (
 							<Button variant="primary" onClick={askSave}>
-								Salvar
+								{t("Salvar")}
 							</Button>
 						) : (
-							<PublishButton otherwise={<Button disabled variant="secondary">Salvo</Button>} />
+							<PublishButton otherwise={<Button disabled variant="secondary">{t("Salvo")}</Button>} />
 						)}
 					</>
 				)
@@ -302,7 +303,7 @@ export function EditPage({ id, file, last, tabs, search, change, served }: EditP
 		return (
 			<Page label={name}>
 				{header}
-				<Trouble error={new ApiError(422, "broken", "O arquivo não é um JSON válido")} retry={() => location.reload()} />
+				<Trouble error={new ApiError(422, "broken", t("O arquivo não é um JSON válido"))} retry={() => location.reload()} />
 			</Page>
 		);
 	}
@@ -352,7 +353,7 @@ export function EditPage({ id, file, last, tabs, search, change, served }: EditP
 				if ("place" in picking) return put(insert(definition, picking.place, entry));
 				if ("undoOf" in picking) {
 					const step = entryAt(definition, picking.undoOf);
-					const made = { ...entry, name: `desfazer-${String(step.name ?? "passo")}` };
+					const made = { ...entry, name: t("desfazer-{name}", { name: String(step.name ?? t("passo")) }) };
 					return put({ definition: write(definition, picking.undoOf, ["undo"], [made]), at: picking.undoOf });
 				}
 				const old = entryAt(definition, picking.swap);
@@ -474,97 +475,97 @@ export function EditPage({ id, file, last, tabs, search, change, served }: EditP
 									</Button>
 								)}
 								<Button compact variant="secondary" icon="right" onClick={next}>
-									{seen === null ? "Ver" : "Próximo"}
+									{seen === null ? t("Ver") : t("Próximo")}
 								</Button>
 							</span>
 						}
 					>
-						{current ? <span className="cut" style={{ maxWidth: 360 }} title={current.message}>{inWords(current)}</span> : [some(errors.length, "erro", "erros"), some(problems.length - errors.length, "aviso", "avisos")].filter(Boolean).join(", ")}
+						{current ? <span className="cut" style={{ maxWidth: 360 }} title={current.message}>{inWords(current)}</span> : [some(errors.length, t("erro"), t("erros")), some(problems.length - errors.length, t("aviso"), t("avisos"))].filter(Boolean).join(", ")}
 					</Toast>
 				)}
 				<div className="pan dock" role="toolbar" aria-label="Canvas">
 					{can.try && (
 						<Button variant="primary" icon="play" disabled={trying.isPending || !definition.steps.length} onClick={() => setRunning(!running)}>
-							{trying.isPending ? "Rodando" : "Rodar"}
+							{trying.isPending ? t("Rodando") : t("Rodar")}
 						</Button>
 					)}
 					<Button icon="plus" onClick={addAtEnd}>
-						Bloco
+						{t("Bloco")}
 					</Button>
 					<Button icon="code" selected={code} onClick={() => change({ code: code ? undefined : true }, true)}>
-						Código
+						{t("Código")}
 					</Button>
 					{askInWords && (
 						<Button icon="pen" onClick={askInWords}>
-							Pedir
+							{t("Pedir")}
 						</Button>
 					)}
 					<span className="dock-sep" />
-					<Button icon="undo" label="Voltar" disabled={!work.canUndo} onClick={work.undo} />
+					<Button icon="undo" label={t("Voltar|undo")} disabled={!work.canUndo} onClick={work.undo} />
 					<span style={{ display: "flex", transform: "scaleX(-1)" }}>
-						<Button icon="undo" label="Refazer" disabled={!work.canRedo} onClick={work.redo} />
+						<Button icon="undo" label={t("Refazer")} disabled={!work.canRedo} onClick={work.redo} />
 					</span>
 					<span className="dock-sep" />
-					<Button icon="minus" label="Afastar" onClick={() => handle.current?.zoom(0.8)} />
-					<button type="button" className={cx("m b")} title="Ver tudo" onClick={() => handle.current?.fit()} style={{ width: 60, padding: 0, fontSize: 13, fontWeight: 400 }}>
+					<Button icon="minus" label={t("Afastar")} onClick={() => handle.current?.zoom(0.8)} />
+					<button type="button" className={cx("m b")} title={t("Ver tudo")} onClick={() => handle.current?.fit()} style={{ width: 60, padding: 0, fontSize: 13, fontWeight: 400 }}>
 						{zoom}%
 					</button>
-					<Button icon="plus" label="Aproximar" onClick={() => handle.current?.zoom(1.25)} />
+					<Button icon="plus" label={t("Aproximar")} onClick={() => handle.current?.zoom(1.25)} />
 				</div>
 			</div>
 			{menu && chosen && (
-				<Popover label={`Mais de ${chosen.name}`} at={menu.at} width={240} onClose={() => setMenu(null)}>
+				<Popover label={t("Mais de {name}", { name: chosen.name })} at={menu.at} width={240} onClose={() => setMenu(null)}>
 					{chosen.kind !== "transaction" && (
 						<MenuItem icon="edit" onClick={from(() => open(menu.id))} right={<Keys keys={["↵"]} />}>
-							Abrir
+							{t("Abrir")}
 						</MenuItem>
 					)}
 					{can.try && chosen.path && chosen.kind === "step" && (
 						<MenuItem icon="play" onClick={from(() => tryUntil(chosen))}>
-							Rodar até aqui
+							{t("Rodar até aqui")}
 						</MenuItem>
 					)}
 					<MenuItem icon="copy" onClick={from(() => copy(menu.id))} right={<Keys keys={[CTRL, "C"]} />}>
-						Copiar
+						{t("Copiar")}
 					</MenuItem>
 					<MenuItem icon="copy" onClick={from(() => put(copyAfter(definition, menu.id), false))}>
-						Duplicar
+						{t("Duplicar")}
 					</MenuItem>
 					{chosenKind === "step" && (
 						<>
 							<MenuItem icon="refresh" onClick={from(() => setPicking({ swap: menu.id }))}>
-								Trocar por outro
+								{t("Trocar por outro")}
 							</MenuItem>
 							<MenuItem icon="flow" onClick={from(() => setPicking({ place: { list: `${menu.id}/+beside`, index: 1 } }))}>
-								Rodar outro junto
+								{t("Rodar outro junto")}
 							</MenuItem>
 							{!menu.id.includes("/steps/", 1) || !isInTransaction(definition, menu.id) ? (
 								<MenuItem icon="lock" onClick={from(() => put(wrap(definition, menu.id), false))}>
-									Pôr em transação
+									{t("Pôr em transação")}
 								</MenuItem>
 							) : null}
 							<MenuItem icon="minus" onClick={from(() => work.change(write(definition, menu.id, ["off"], chosen.off ? undefined : true)))}>
-								{chosen.off ? "Ligar" : "Desligar"}
+								{chosen.off ? t("Ligar") : t("Desligar")}
 							</MenuItem>
 						</>
 					)}
 					{chosenKind === "transaction" && (
 						<MenuItem icon="lock" onClick={from(() => work.change(unwrap(definition, menu.id)))}>
-							Desfazer a transação
+							{t("Desfazer a transação")}
 						</MenuItem>
 					)}
 					<Divider />
 					<MenuItem icon="code" onClick={from(() => change({ code: true, block: chosen.kind === "transaction" ? undefined : menu.id }, true))}>
-						Ver código
+						{t("Ver código")}
 					</MenuItem>
 					{chosen.calls && (
 						<MenuItem icon="right" onClick={from(() => go({ to: "/w/$", params: { _splat: chosen.calls ?? "" } }))}>
-							Abrir workflow
+							{t("Abrir workflow")}
 						</MenuItem>
 					)}
 					<Divider />
 					<MenuItem icon="trash" danger onClick={from(() => takeOut(menu.id))} right={<Keys keys={["⌫"]} />}>
-						Tirar
+						{t("Tirar")}
 					</MenuItem>
 				</Popover>
 			)}

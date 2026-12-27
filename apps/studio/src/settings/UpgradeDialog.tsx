@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ApiError } from "@/api/client";
 import { type Plan, type PlanFile, applyPlan, dropPlan, makePlan, planText, useProjectChange, writePlanFile } from "@/api/plans";
 import { Button, Code, Dialog, Mark, Mono, Skeleton, Status } from "@/ds";
+import { t } from "@/lib/lang";
 import { useSay } from "@/shell/Toasts";
 
 /** Shows what a newer BLOK changes in the project, and does it once the person agrees. */
@@ -30,7 +31,7 @@ export function UpgradeDialog({ from, onClose }: { from: string; onClose: () => 
 		plan &&
 		apply.mutate(plan.id, {
 			onSuccess: ({ blokctl }) => {
-				say(blokctl && !blokctl.installed ? { text: "Rode blokctl upgrade no terminal", color: "amber" } : { text: "Atualizado. Reinicie o blokctl dev" });
+				say(blokctl && !blokctl.installed ? { text: t("Rode blokctl upgrade no terminal"), color: "amber" } : { text: t("Atualizado. Reinicie o blokctl dev") });
 				onClose();
 			},
 		});
@@ -39,28 +40,28 @@ export function UpgradeDialog({ from, onClose }: { from: string; onClose: () => 
 	const error: ApiError | null = (newest ? null : make.error) ?? apply.error;
 	if (newest) {
 		return (
-			<Dialog title="Atualizar o BLOK" onClose={close}>
-				<Status look="ok">Já está na versão mais nova</Status>
+			<Dialog title={t("Atualizar o BLOK")} onClose={close}>
+				<Status look="ok">{t("Já está na versão mais nova")}</Status>
 			</Dialog>
 		);
 	}
 	return (
 		<Dialog
-			title={plan?.release ? `${short(from)} para ${short(plan.release)}` : "Atualizar o BLOK"}
+			title={plan?.release ? t("{value} para {value2}", { value: short(from), value2: short(plan.release) }) : t("Atualizar o BLOK")}
 			width={560}
 			onClose={close}
 			onSubmit={() => plan && !open.length && !apply.isPending && send()}
 			actions={
 				<>
-					<Button onClick={close}>Agora não</Button>
+					<Button onClick={close}>{t("Agora não")}</Button>
 					<Button submit variant="primary" disabled={!plan || open.length > 0 || apply.isPending}>
-						Atualizar
+						{t("Atualizar")}
 					</Button>
 				</>
 			}
 		>
 			{make.isPending || make.isIdle ? (
-				<div className="st-form" role="status" aria-label="Preparando">
+				<div className="st-form" role="status" aria-label={t("Preparando")}>
 					{[260, 200, 300].map((width) => (
 						<Skeleton key={width} width={width} height={14} />
 					))}
@@ -75,7 +76,7 @@ export function UpgradeDialog({ from, onClose }: { from: string; onClose: () => 
 							</span>
 							{file.conflict ? (
 								<Button compact variant="secondary" onClick={() => setChoosing(file)}>
-									Escolher
+									{t("Escolher")}
 								</Button>
 							) : (
 								<Mono color="t3">{`+${file.lines.added} -${file.lines.removed}`}</Mono>
@@ -87,7 +88,7 @@ export function UpgradeDialog({ from, onClose }: { from: string; onClose: () => 
 			{broken.length > 0 && (
 				<p role="alert" className="err">
 					<Mark color="red" />
-					{broken.length === 1 ? broken[0]?.message : `${broken.length} erros aparecem depois`}
+					{broken.length === 1 ? broken[0]?.message : t("{count} erros aparecem depois", { count: broken.length })}
 				</p>
 			)}
 			{error && (
@@ -113,7 +114,7 @@ function Choose({ plan, file, onDone }: { plan: Plan; file: PlanFile; onDone: (n
 			<div className="bar">
 				{title}
 				<Button compact variant="secondary" disabled={write.isPending} onClick={() => write.mutate(chosen, { onSuccess: onDone })}>
-					Ficar com esta
+					{t("Ficar com esta")}
 				</Button>
 			</div>
 			<Code lines={marked(chosen, other)} />
@@ -123,8 +124,8 @@ function Choose({ plan, file, onDone }: { plan: Plan; file: PlanFile; onDone: (n
 		<Dialog title={file.file} width={1040} onClose={() => onDone()}>
 			{sides ? (
 				<div className="st-sides">
-					{side("Sua", sides.mine, sides.theirs)}
-					{side("Do BLOK", sides.theirs, sides.mine)}
+					{side(t("Sua"), sides.mine, sides.theirs)}
+					{side(t("Do BLOK"), sides.theirs, sides.mine)}
 				</div>
 			) : (
 				!error && <Skeleton width="100%" height={240} radius={12} />
