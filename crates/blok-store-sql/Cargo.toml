@@ -33,8 +33,9 @@ sqlx-core = { workspace = true, features = ["offline"] }
 # describes `queries/*.sql` to type `db/query@1` rows (ADR 0046, BLOK-211).
 sqlx-postgres = { version = "0.9", default-features = false, features = ["offline"] }
 sqlx-sqlite = { version = "0.9", default-features = false, features = ["offline"] }
-tokio.workspace = true
+tokio = { workspace = true, features = ["net"] }
 
 [dev-dependencies]
 blok-store-memory = { workspace = true, features = ["conformance"] }
 chrono.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

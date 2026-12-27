@@ -17,6 +17,16 @@ fn refusal(code: &str) -> Vec<u8> {
     out
 }
 
+/// The next client that says something: boot first knocks, and leaves without a word (BLOK-695).
+async fn client(listener: &TcpListener) -> TcpStream {
+    loop {
+        let (socket, _) = listener.accept().await.unwrap();
+        if socket.peek(&mut [0_u8; 1]).await.is_ok_and(|n| n > 0) {
+            return socket;
+        }
+    }
+}
+
 async fn answer(mut socket: TcpStream, reply: &[u8]) {
     let mut startup = [0_u8; 1024];
     let _ = socket.read(&mut startup).await;
@@ -38,9 +48,9 @@ async fn waits_while_the_server_starts() {
     let server = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(1500)).await;
         let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
-        let (socket, _) = listener.accept().await.unwrap();
+        let socket = client(&listener).await;
         answer(socket, &refusal("57P03")).await;
-        let (socket, _) = listener.accept().await.unwrap();
+        let socket = client(&listener).await;
         // AuthenticationOk, ReadyForQuery.
         answer(socket, b"R\0\0\0\x08\0\0\0\0Z\0\0\0\x05I").await;
     });
@@ -55,7 +65,7 @@ async fn a_refused_password_fails_at_once() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let server = tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
+        let socket = client(&listener).await;
         answer(socket, &refusal("28P01")).await;
     });
     let began = Instant::now();
