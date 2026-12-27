@@ -296,7 +296,10 @@ mod tests {
     /// An edge on `plan` with one request waiting at its shut gate.
     async fn holding(plan: &GatePlan) -> Result<(Gates, JoinHandle<bool>), Failure> {
         let gates = Gates::default();
-        assert!(gates.apply(std::slice::from_ref(plan), DRAIN).is_empty());
+        assert_eq!(
+            gates.apply(std::slice::from_ref(plan), DRAIN),
+            Vec::<String>::new()
+        );
         let listen = plan.listen.to_string();
         let asked = tokio::spawn(async move { healthy(&listen, DRAIN * 2).await });
         assert_eq!(gates.held(DRAIN).await, [plan.listen.to_string()]);
@@ -310,7 +313,10 @@ mod tests {
         let plan = plan(instance)?;
         let (old, asked) = holding(&plan).await?;
         let next = Gates::default();
-        assert!(next.apply(std::slice::from_ref(&plan), DRAIN).is_empty());
+        assert_eq!(
+            next.apply(std::slice::from_ref(&plan), DRAIN),
+            Vec::<String>::new()
+        );
         let agent = async {
             let held = next.held(DRAIN).await;
             assert_eq!(held, [plan.listen.to_string()], "the agent is told");
@@ -330,7 +336,10 @@ mod tests {
         let plan = plan(instance)?;
         let up = instance_up(instance).await?;
         let gates = Gates::default();
-        assert!(gates.apply(std::slice::from_ref(&plan), DRAIN).is_empty());
+        assert_eq!(
+            gates.apply(std::slice::from_ref(&plan), DRAIN),
+            Vec::<String>::new()
+        );
         let gate = gates.told(plan.listen).ok_or("no gate")?;
         let asked = tokio::spawn({
             let gate = gate.clone();
