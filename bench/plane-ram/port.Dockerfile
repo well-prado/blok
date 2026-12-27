@@ -17,6 +17,7 @@ COPY --chown=blok:blok migrations migrations
 COPY --chown=blok:blok nodes nodes
 COPY --chown=blok:blok queries queries
 COPY --chown=blok:blok schemas schemas
+COPY --chown=blok:blok templates templates
 COPY --chown=blok:blok workflows workflows
 USER blok
 ENV PORT=8080

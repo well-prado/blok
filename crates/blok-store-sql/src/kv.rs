@@ -27,6 +27,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{Value, json};
 use sqlx::{AnyConnection, AssertSqlSafe};
 
+use crate::pause_news::PAUSES_KIND;
 use crate::realtime::{Heard, hear};
 use crate::store::{SqlStore, now_ms, to_i64};
 
@@ -376,6 +377,7 @@ impl SqlKv {
             return;
         }
         match kind {
+            PAUSES_KIND => self.store.pause_news.heard(),
             "k" => self.cache.drop_key(rest),
             "s" => blok_engine::stops().raise(rest),
             "p" => self.hand_over(rest),
@@ -542,6 +544,7 @@ async fn listen_loop(kv: Weak<SqlKv>, dsn: String) {
         };
         let _open = freeze().keep_open();
         this.cache.reset(Some(thaws));
+        this.store.pause_news.listens(true);
         drop(this);
         loop {
             let heard = hear(&mut listener, &mut phase).await;
@@ -551,6 +554,7 @@ async fn listen_loop(kv: Weak<SqlKv>, dsn: String) {
             match heard {
                 Heard::Note(note) => this.heard(note.payload()).await,
                 Heard::Frozen => {
+                    this.store.pause_news.listens(false);
                     this.cache.reset(None);
                     break;
                 }
@@ -560,6 +564,7 @@ async fn listen_loop(kv: Weak<SqlKv>, dsn: String) {
                             "blok: LISTEN {KV_CHANNEL} lost its connection ({err}); the kv cache is off until it is back"
                         );
                     }
+                    this.store.pause_news.listens(false);
                     this.cache.reset(None);
                     break;
                 }

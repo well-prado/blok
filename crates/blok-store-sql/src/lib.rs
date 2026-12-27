@@ -35,6 +35,7 @@ mod leases;
 mod metadata;
 mod objects;
 mod outside_spans;
+mod pause_news;
 mod realtime;
 mod rest_look;
 mod retention;

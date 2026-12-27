@@ -64,6 +64,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **An HTTP Request of n8n with pages lost all but the first one (BLOK-683)**, and the report did not say so: import again a workflow that has one.
 - **A Python handler may import a file beside it and a shared module (BLOK-676)**: `from .rates import RATE`, `from ..lib import money`. `blokctl check` took
   them, but the run failed with "attempted relative import with no known parent package".
+### Fixed
+
+- **The first request after a quiet moment no longer waits for the paused workflows (BLOK-673).** Since beta.43 a request that came more than 2 seconds
+  after the last one asked the database for them first, one round trip more. A replica now hears of a pause as it is made, so it also holds on the
+  others within milliseconds instead of 2 seconds.
+- **`bench/hardening/run.sh big` runs again (BLOK-674)**: it nested 20 workflows where BLOK takes 16, and timed requests in steps of 50 ms.
 
 ## [3.0.0-beta.44] — 2026-12-27
 

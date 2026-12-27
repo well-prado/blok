@@ -1494,7 +1494,6 @@ pub trait StudioMetadataStore: Send + Sync {
     async fn get(&self, namespace: &str, key: &str) -> Result<Option<MetadataRecord>, BlokError>;
     async fn list(&self, namespace: &str) -> Result<Vec<MetadataRecord>, BlokError>;
     async fn delete(&self, namespace: &str, key: &str) -> Result<bool, BlokError>;
-
     /// Writes `record` over one that still has the value `was`; whether it did.
     async fn replace(&self, was: &Value, record: &MetadataRecord) -> Result<bool, BlokError> {
         let now = self.get(&record.namespace, &record.key).await?;
@@ -1509,6 +1508,12 @@ pub trait StudioMetadataStore: Send + Sync {
     /// that is where this store keeps its records.
     fn replacing(&self, was: &Value, record: &MetadataRecord) -> Option<SqlStatement> {
         let _ = (was, record);
+        None
+    }
+
+    /// A number that changes each time a workflow is paused or resumed on any replica, or `None`
+    /// while this process cannot be sure to hear of it.
+    fn pauses_heard(&self) -> Option<u64> {
         None
     }
 }

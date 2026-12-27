@@ -70,7 +70,11 @@ impl SqlStore {
             }
             false
         };
-        Ok(tokio::time::timeout(within, echo).await.unwrap_or(false))
+        let heard = tokio::time::timeout(within, echo).await.unwrap_or(false);
+        if heard {
+            self.pause_news.prove();
+        }
+        Ok(heard)
     }
 }
 
