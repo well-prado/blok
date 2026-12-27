@@ -69,6 +69,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **Guides for what had none (BLOK-649)**: writing a workflow, testing, ready parts and upgrades, connections and secrets, and BLOK Cloud. The
   documentation site has a search, a menu by subject, a dark mode, a layout for phones and links to each section.
 
+- **`http/request@1` takes a connected account as its `auth` (BLOK-611).** The account's token goes as `Authorization: Bearer`, renewed by BLOK, and its
+  other fields stay out of the request.
+- **163 more operations of services of n8n come over (BLOK-605)**: Outlook, Teams, Excel, Google Analytics, Contacts, Slides and Tasks, Shopify, WooCommerce,
+  QuickBooks, MongoDB, Trello, Baserow, Spotify and others, Edit Image, and a post with a picture on LinkedIn.
+- **A workflow of n8n that starts with a call of a service comes over (BLOK-609)**: GitHub, Shopify, Calendly, ClickUp, Linear, Typeform, Stripe and HubSpot,
+  with the signature checked, and Jotform, Pipedrive, Postmark and Gumroad; Google Calendar and Outlook are listened to.
+- **What n8n saw in past runs, two lists side by side, and zips (BLOK-607)**: Remove Duplicates over its past runs, Compare Datasets, Rename Keys and Compression.
+- **A photo in the question to a model, Ollama, and answers read as a list come over (BLOK-606)**, and so does a file as the answer to a webhook (BLOK-608).
+
 ### Fixed
 
 - In Studio, choosing from a list inside the filters of the runs no longer closes the filters.

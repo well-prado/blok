@@ -21,8 +21,10 @@ mod called;
 mod export;
 mod flow;
 mod forms;
+mod hooks;
 mod http;
 mod js;
+mod lists;
 mod made;
 mod messages;
 mod own;
@@ -47,6 +49,7 @@ const ITEMS_FILE: &str = include_str!("files/items.mjs");
 const SERVICES_FILE: &str = include_str!("files/services.mjs");
 const TEXTS_FILE: &str = include_str!("files/texts.mjs");
 const VECTORS_FILE: &str = include_str!("files/vectors.mjs");
+const LISTS_FILE: &str = include_str!("files/lists.mjs");
 const DATES_FILE: &str = include_str!("files/dates.mjs");
 
 fn fail(code: &str, message: String) -> BlokError {
@@ -123,6 +126,7 @@ pub fn cmd_import_n8n(project_dir: &Path, ask: &ImportN8n<'_>) -> Result<String,
     files.shared(&done)?;
     tables::write(&files, project_dir, &tables)?;
     vectors::migrate(&files, project_dir, &done)?;
+    lists::migrate(&files, project_dir, &done)?;
     let mut added = add_nodes(project_dir, &done, catalog);
     added.extend(add_channels(project_dir, &done, ask.from));
     added.extend(add_agent(project_dir, provider));
@@ -291,6 +295,9 @@ fn of_kind(wf: &Workflow, node: &Node, index: &called::Index) -> Result<Made, St
     if ask::is_question(node) {
         return ask::translate(node);
     }
+    if let Some(made) = lists::translate(node) {
+        return made;
+    }
     if let Some(made) = own::translate(node) {
         return made;
     }
@@ -377,7 +384,7 @@ fn errors(node: &Node, made: &mut Made) {
         if node.on_error == OnError::Output && code.make == "prepare" {
             code.option("asked", "true");
         }
-        if node.once && !matches!(code.make, "results") {
+        if node.once && !matches!(code.make, "results" | "onward") {
             code.option("once", "true");
         }
         if node.always && !code.goes_on() {
@@ -407,7 +414,8 @@ fn errors(node: &Node, made: &mut Made) {
 fn named(code: &mut Code, wf: &Workflow, node: &Node) {
     let mut options = vec![("name", js::literal(&node.name))];
     let scope = |name: &str| code.js.scope.contains(name);
-    if scope("$workflow") || code.js.keeps_state {
+    let remembers = matches!(code.make, "unseen" | "forgotten");
+    if scope("$workflow") || code.js.keeps_state || remembers {
         let id = if wf.id.is_empty() { &wf.slug } else { &wf.id };
         let parts = [js::literal(id), js::literal(&wf.name)];
         options.push((
@@ -427,7 +435,7 @@ fn named(code: &mut Code, wf: &Workflow, node: &Node) {
             options.push(("input", js::literal(&wf.nodes[link.from].name)));
         }
     }
-    if code.outputs != ["items"] && !matches!(code.make, "prepare" | "start") {
+    if code.outputs != ["items"] && !matches!(code.make, "prepare" | "onward" | "start") {
         options.push((
             "outputs",
             json!(code.outputs).to_string().replace("\",\"", "\", \""),
@@ -883,6 +891,47 @@ struct Files<'a> {
     dir: &'a Path,
 }
 
+/// A file of the runtime that only some steps need.
+struct Part {
+    name: &'static str,
+    body: &'static str,
+    about: &'static str,
+    used: fn(&Code) -> bool,
+    /// Whether it imports `n8n/lib@1`.
+    on_lib: bool,
+}
+
+const PARTS: &[Part] = &[
+    Part {
+        name: "services",
+        body: SERVICES_FILE,
+        about: "n8n's fields of a service as a Node's input.",
+        used: Code::uses_services,
+        on_lib: true,
+    },
+    Part {
+        name: "texts",
+        body: TEXTS_FILE,
+        about: "HTML as Markdown or a table, XML read and written, and n8n's dates.",
+        used: Code::uses_texts,
+        on_lib: false,
+    },
+    Part {
+        name: "lists",
+        body: LISTS_FILE,
+        about: "What earlier runs saw, two lists compared, fields renamed and files unpacked.",
+        used: Code::uses_lists,
+        on_lib: true,
+    },
+    Part {
+        name: "vectors",
+        body: VECTORS_FILE,
+        about: "Texts in pieces, their vectors, and the stores that keep them.",
+        used: Code::uses_vectors,
+        on_lib: true,
+    },
+];
+
 impl<'a> Files<'a> {
     fn new(dir: &'a Path) -> Self {
         Self { dir }
@@ -948,40 +997,13 @@ impl<'a> Files<'a> {
                 "description": "Lists of items, as the steps brought from n8n pass them on."
             }),
         )?;
-        if uses(Code::uses_services) {
-            self.module(
-                "services",
-                "services.mjs",
-                SERVICES_FILE,
-                &json!({
-                    "id": "n8n/services@1",
-                    "description": "n8n's fields of a service as a Node's input.",
-                    "uses": { "modules": ["n8n/lib@1"] }
-                }),
-            )?;
-        }
-        if uses(Code::uses_texts) {
-            self.module(
-                "texts",
-                "texts.mjs",
-                TEXTS_FILE,
-                &json!({
-                    "id": "n8n/texts@1",
-                    "description": "HTML as Markdown or a table, XML read and written, and n8n's dates."
-                }),
-            )?;
-        }
-        if uses(Code::uses_vectors) {
-            self.module(
-                "vectors",
-                "vectors.mjs",
-                VECTORS_FILE,
-                &json!({
-                    "id": "n8n/vectors@1",
-                    "description": "Texts in pieces, their vectors, and the stores that keep them.",
-                    "uses": { "modules": ["n8n/lib@1"] }
-                }),
-            )?;
+        for one in PARTS.iter().filter(|part| uses(part.used)) {
+            let mut about =
+                json!({ "id": format!("n8n/{}@1", one.name), "description": one.about });
+            if one.on_lib {
+                about["uses"] = json!({ "modules": ["n8n/lib@1"] });
+            }
+            self.module(one.name, &format!("{}.mjs", one.name), one.body, &about)?;
         }
         if uses(|code| code.js.uses_dates) {
             self.module(

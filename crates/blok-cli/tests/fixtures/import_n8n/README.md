@@ -1,6 +1,6 @@
 # Workflows for `import_n8n_e2e`
 
-Twenty-four workflows in n8n's export format, written for this test: none comes from n8n's
+Twenty-eight workflows in n8n's export format, written for this test: none comes from n8n's
 repository, from its template library or from anybody's account, and no code of n8n is here. The
 names, texts, addresses and credentials in them are made up.
 
@@ -10,7 +10,7 @@ each call's method, address and body. Two things were taken out, because they do
 person gets: Telegram's `disable_web_page_preview`, and `+` for a space in an address, written
 `%20`.
 
-The first eleven but `08` and `10`, `13` to `17` and `22`, need nothing from outside. `08` and `23` need Luxon, `10` and
+The first eleven but `08` and `10`, `13` to `17`, `22`, `25` and `26`, need nothing from outside. `08` and `23` need Luxon, `10` and
 `12` the Nodes of the catalog: set `BLOK_TEST_CATALOG` to a checkout of it to run all of them.
 
 `17` starts with a form's page and waits for a person, so it has a test of its own: the steps after
@@ -30,3 +30,8 @@ n8n's dates.
 
 `24` starts with a message on WhatsApp or in a Slack channel. Its test sends what those two send; which messages start it, and what each step reads of
 them, is what the real n8n did with the same calls.
+
+`25` compares two price lists and tells each piece of news once, over its runs; `26` answers with a file.
+
+`27` starts with an answered form of Typeform or a payment of Stripe, and `28` shows a photo to a model that answers with a list. Each has a test of its
+own: what the calls become, and the items of the answer, are the real n8n's.
