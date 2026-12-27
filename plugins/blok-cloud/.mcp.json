@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "blok-cloud": {
+      "type": "http",
+      "url": "https://cloud.tetrix.pro/mcp"
+    }
+  }
+}
