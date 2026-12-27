@@ -3,6 +3,7 @@ import type { RunRow, WorkflowInfo } from "@/api/types";
 import { nodeName } from "@/blocks/names";
 import { iconOf } from "@/canvas/graph";
 import type { IconName } from "@/ds";
+import { t } from "@/lib/lang";
 import { split } from "@/lib/names";
 import { AREAS } from "@/shell/areas";
 import type { Found } from "./api";
@@ -34,15 +35,15 @@ interface Doing {
 /** What can be done from anywhere. One shows up here once its screen exists. */
 const DOINGS: Doing[] = [
 	...AREAS.map((area) => ({ text: area.name, words: "also" in area ? area.also.join(" ") : "", icon: area.icon, link: { to: area.to } })),
-	{ text: "Streams", words: "grupos partição", icon: "stream", link: { to: "/streams" } },
-	{ text: "Agenda", words: "cron horário relógio", icon: "clock", link: { to: "/schedules" } },
-	{ text: "Logs", words: "linhas registro", icon: "code", link: { to: "/panels/logs" } },
-	{ text: "Alertas", words: "avisos regras", icon: "bell", link: { to: "/panels/alerts" } },
-	{ text: "Modelos", words: "receitas prontos exemplos", icon: "sheet", link: { to: "/blocks/templates" } },
-	{ text: "Ajustes", words: "configurações tema", icon: "gear", link: { to: "/settings" } },
-	{ id: "connection.new", text: "Conectar um serviço", words: "nova conexão chave conta", icon: "plus", link: { to: "/connections", search: { new: true } } },
-	{ id: "node.new", text: "Escrever um bloco", words: "novo node código", icon: "plus", link: { to: "/blocks/new" } },
-	{ id: "runs.failed", text: "Execuções que falharam", words: "erros presas", icon: "warn", link: { to: "/runs", search: { tab: "failed" } } },
+	{ text: "Streams", words: t("grupos partição"), icon: "stream", link: { to: "/streams" } },
+	{ text: t("Agenda"), words: t("cron horário relógio"), icon: "clock", link: { to: "/schedules" } },
+	{ text: "Logs", words: t("linhas registro"), icon: "code", link: { to: "/panels/logs" } },
+	{ text: t("Alertas"), words: t("avisos regras"), icon: "bell", link: { to: "/panels/alerts" } },
+	{ text: t("Modelos"), words: t("receitas prontos exemplos"), icon: "sheet", link: { to: "/blocks/templates" } },
+	{ text: t("Ajustes"), words: t("configurações tema"), icon: "gear", link: { to: "/settings" } },
+	{ id: "connection.new", text: t("Conectar um serviço"), words: t("nova conexão chave conta"), icon: "plus", link: { to: "/connections", search: { new: true } } },
+	{ id: "node.new", text: t("Escrever um bloco"), words: t("novo node código"), icon: "plus", link: { to: "/blocks/new" } },
+	{ id: "runs.failed", text: t("Execuções que falharam"), words: t("erros presas"), icon: "warn", link: { to: "/runs", search: { tab: "failed" } } },
 ];
 
 /** Without accents or capitals, as people type. */
@@ -58,8 +59,8 @@ export function rowsOf(typed: string, found: Found | undefined, workflows: Workf
 			rows.push({ key: `workflow ${id}`, group: "found", icon: "flow", text: split(id).name, note: split(id).folders.join("/"), workflow: known.get(id), link: { to: "/w/$", params: { _splat: id } } });
 		}
 		for (const run of found?.runs?.hits ?? []) {
-			const name = run.number ? `nº ${run.number}` : run.id;
-			rows.push({ key: `run ${run.id}`, group: "found", icon: "play", text: `${name}, ${split(run.workflow).name}`, run, link: { to: "/runs/$id", params: { id: run.id } } });
+			const name = run.number ? t("nº {number}", { number: run.number }) : run.id;
+			rows.push({ key: `run ${run.id}`, group: "found", icon: "play", text: t("{name}, {name2}", { name, name2: split(run.workflow).name }), run, link: { to: "/runs/$id", params: { id: run.id } } });
 		}
 		for (const { workflow, at, name } of found?.blocks?.hits ?? []) {
 			rows.push({ key: `block ${workflow} ${at}`, group: "found", icon: "cube", text: name, note: split(workflow).name, link: { to: "/w/$", params: { _splat: workflow }, search: { block: at } } });
@@ -68,7 +69,7 @@ export function rowsOf(typed: string, found: Found | undefined, workflows: Workf
 			rows.push({ key: `node ${node.id}`, group: "found", icon: iconOf(node.id), text: nodeName(node), note: node.id, link: { to: "/blocks/node/$", params: { _splat: node.id } } });
 		}
 		for (const { name } of found?.connections?.hits ?? []) {
-			rows.push({ key: `connection ${name}`, group: "found", icon: "plug", text: name, note: "conexão", link: { to: "/connections", search: { open: name } } });
+			rows.push({ key: `connection ${name}`, group: "found", icon: "plug", text: name, note: t("conexão"), link: { to: "/connections", search: { open: name } } });
 		}
 	}
 	for (const { id, text, words: also, icon, link } of DOINGS) {

@@ -46,6 +46,24 @@ export function tree(workflows: WorkflowInfo[], empty: string[] = []): Folder {
 	return root;
 }
 
+/** The folder at `path`. With none, the first that holds more than one thing: a single folder around everything says nothing. */
+export function folderAt(root: Folder, path?: string): Folder | null {
+	let at = root;
+	if (path) {
+		for (const name of path.split("/")) {
+			const next = at.folders.find((folder) => folder.name === name);
+			if (!next) return null;
+			at = next;
+		}
+		return at;
+	}
+	while (at.folders.length === 1 && at.folders[0] && !at.workflows.length) at = at.folders[0];
+	return at;
+}
+
+/** Every workflow a folder holds, with those of its folders. */
+export const allOf = (folder: Folder): WorkflowInfo[] => [...folder.workflows, ...folder.folders.flatMap(allOf)];
+
 /** What a step is called: its own name, without the blocks around it. */
 export const stepName = (path: string) => path.split(":").pop() ?? path;
 

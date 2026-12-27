@@ -40,7 +40,7 @@ schemes.
 ```json file=workflows/v1/partner-hook/partner-hook.json
 {
   "$schema": "../../../.blok/project-workflow.schema.json",
-  "name": "PartnerHook",
+  "name": "partner-hook",
   "description": "Receives a partner's signed order events.",
   "version": "1.0.0",
   "trigger": {
@@ -108,7 +108,7 @@ To have a receiver for this example, the app delivers to a route of its own:
 ```json file=workflows/v1/inbox/inbox.json
 {
   "$schema": "../../../.blok/project-workflow.schema.json",
-  "name": "Inbox",
+  "name": "inbox",
   "description": "A receiver for this example: answers the event it got.",
   "version": "1.0.0",
   "trigger": { "http": { "method": "POST", "path": "/hooks/inbox" } },

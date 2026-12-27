@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Button, Dialog, Input } from "@/ds";
+import { t } from "@/lib/lang";
 import { type Asked, useWrite } from "./api";
 import { NAME, exampleOf, labelOf, troubleOf } from "./words";
 
@@ -30,7 +31,7 @@ export function ConnectionForm(p: Props) {
 	const typed = own.filter((one) => one.name.trim() && one.value);
 	const fields = Object.fromEntries([...Object.entries(values).filter(([, value]) => value), ...typed.map((one) => [one.name.trim(), one.value])]);
 	const keep = p.asks.filter((ask) => ask.given && !fields[ask.name] && !dropped.includes(ask.name)).map((ask) => ask.name);
-	const wrongName = !p.isNew ? undefined : p.taken?.includes(name) ? "Já existe uma com este nome" : name && !NAME.test(name) ? "Use letras minúsculas, números e hífens" : undefined;
+	const wrongName = !p.isNew ? undefined : p.taken?.includes(name) ? t("Já existe uma com este nome") : name && !NAME.test(name) ? t("Use letras minúsculas, números e hífens") : undefined;
 	const ready = Object.keys(fields).length > 0 && !!name && !wrongName && !write.isPending;
 	const setOne = (index: number, next: Partial<{ name: string; value: string }>) => setOwn(own.map((one, at) => (at === index ? { ...one, ...next } : one)));
 
@@ -41,15 +42,15 @@ export function ConnectionForm(p: Props) {
 			onSubmit={() => ready && write.mutate({ name, fields, keep }, { onSuccess: () => p.onDone(name) })}
 			actions={
 				<>
-					<Button onClick={p.onClose}>Cancelar</Button>
+					<Button onClick={p.onClose}>{t("Cancelar")}</Button>
 					<Button submit variant="primary" disabled={!ready}>
-						{p.isNew ? "Conectar" : "Guardar"}
+						{p.isNew ? t("Conectar") : t("Guardar")}
 					</Button>
 				</>
 			}
 		>
 			<div className="cn-form">
-				{p.isNew && <Input label="Nome" value={name} onChange={setName} error={wrongName} />}
+				{p.isNew && <Input label={t("Nome")} value={name} onChange={setName} error={wrongName} />}
 				{shown.map((ask) => (
 					<div key={ask.name} className="cn-field" title={ask.about ?? undefined}>
 						<Input
@@ -57,13 +58,13 @@ export function ConnectionForm(p: Props) {
 							type={ask.secret ? "password" : "text"}
 							value={values[ask.name] ?? ""}
 							onChange={(value) => setValues({ ...values, [ask.name]: value })}
-							placeholder={dropped.includes(ask.name) ? "sai ao guardar" : ask.given ? "guardado" : exampleOf(ask)}
+							placeholder={dropped.includes(ask.name) ? t("sai ao guardar") : ask.given ? t("guardado") : exampleOf(ask)}
 							autoFocus={ask.name === p.at}
 						/>
 						{ask.given && ask.optional && !values[ask.name] && (
 							<Button
 								icon={dropped.includes(ask.name) ? "undo" : "trash"}
-								label={`${dropped.includes(ask.name) ? "Manter" : "Tirar"} ${labelOf(ask.name)}`}
+								label={`${dropped.includes(ask.name) ? t("Manter") : t("Tirar")} ${labelOf(ask.name)}`}
 								onClick={() => setDropped(dropped.includes(ask.name) ? dropped.filter((one) => one !== ask.name) : [...dropped, ask.name])}
 							/>
 						)}
@@ -72,19 +73,19 @@ export function ConnectionForm(p: Props) {
 				{own.map((one, index) => (
 					// biome-ignore lint/suspicious/noArrayIndexKey: a row is its place
 					<div key={index} className="cn-own">
-						<Input label="Campo" value={one.name} onChange={(next) => setOne(index, { name: next })} placeholder="apiKey" />
-						<Input label="Valor" type="password" value={one.value} onChange={(value) => setOne(index, { value })} />
+						<Input label={t("Campo")} value={one.name} onChange={(next) => setOne(index, { name: next })} placeholder="apiKey" />
+						<Input label={t("Valor")} type="password" value={one.value} onChange={(value) => setOne(index, { value })} />
 					</div>
 				))}
 				<div className="bar">
 					{!more && rest.length > 0 && (
 						<Button compact icon="down" onClick={() => setMore(true)}>
-							Mais campos
+							{t("Mais campos")}
 						</Button>
 					)}
 					{(more || !rest.length) && (
 						<Button compact icon="plus" onClick={() => setOwn([...own, { name: "", value: "" }])}>
-							Outro campo
+							{t("Outro campo")}
 						</Button>
 					)}
 				</div>

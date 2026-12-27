@@ -36,7 +36,7 @@ public, so it validates the body and is rate limited:
 ```json file=workflows/v1/contact/contact.json
 {
   "$schema": "../../../.blok/project-workflow.schema.json",
-  "name": "Contact",
+  "name": "contact",
   "description": "Forwards a contact-form message to support.",
   "version": "1.0.0",
   "trigger": {

@@ -15,6 +15,7 @@ macro_rules! eprintln {
 }
 
 pub mod agent_docs;
+mod assistant;
 mod bun_only;
 mod capabilities;
 pub mod commands;
@@ -85,7 +86,7 @@ use crate::commands::workflow::{
 #[command(
     name = "blokctl",
     version,
-    about = "Blok 3 native CLI — modular runtimes, two-layer Marketplace, zero-Java checker"
+    about = "BLOK 3: build, check, run and deploy backend workflows"
 )]
 pub struct Cli {
     /// Project working directory (defaults to current directory).
@@ -162,7 +163,7 @@ pub enum Command {
     /// Statically check all workflows and emit `.blok/project-workflow.schema.json`.
     Check {
         /// Describe `queries/*.sql` on a fresh database of this Postgres server (migrated, then
-        /// dropped) instead of a scratch SQLite file, to type `db/query@1` rows (ADR 0046).
+        /// dropped) instead of a scratch SQLite file, to type `db/query@1` rows.
         #[arg(long, value_name = "POSTGRES_URL")]
         db: Option<String>,
         /// Print one JSON report: each problem and warning with its code, workflow, entry, field,
@@ -175,7 +176,7 @@ pub enum Command {
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    /// Install a Layer 1 SRI-verified WASI/node package into `blok.lock`.
+    /// Install a package (WASI or node) into `blok.lock`, checked by its SRI hash.
     Install {
         package: String,
         #[arg(long)]
@@ -189,7 +190,7 @@ pub enum Command {
         #[arg(long)]
         require_provenance: bool,
     },
-    /// Publish an SRI-hashed Layer 1 package directory to a remote HTTP/HTTPS registry.
+    /// Publish a package folder, with its SRI hashes, to a remote HTTP/HTTPS registry.
     Publish {
         /// Directory containing `package.json`, `contract.json`, and the artifact binary.
         dir: PathBuf,
@@ -198,7 +199,7 @@ pub enum Command {
         #[arg(long)]
         token: Option<String>,
     },
-    /// Browse the official Layer 2 modular block catalog.
+    /// List the official blocks (auth, billing, mail, ...).
     Blocks {
         #[command(subcommand)]
         action: BlocksAction,
@@ -214,7 +215,7 @@ pub enum Command {
         #[command(subcommand)]
         action: NodeAction,
     },
-    /// Eject a Layer 2 modular block (`@blok/auth`, ...) or a catalog connector into the app.
+    /// Copy a block (`@blok/auth`, ...), a connector or a recipe into the app, as code you own.
     Add {
         #[command(subcommand)]
         target: BlockAddTarget,
@@ -230,12 +231,12 @@ pub enum Command {
         #[command(flatten)]
         args: UpgradeArgs,
     },
-    /// Safely remove an ejected Layer 2 modular block (protects user-modified files).
+    /// Remove a block from the app, except the files you changed.
     Remove {
         #[command(subcommand)]
         target: BlockRemoveTarget,
     },
-    /// Manage isolated `S10` external service connections (`.blok/connections.secret.json`).
+    /// Manage the credentials of outside services (`.blok/connections.secret.json`).
     Connection {
         #[command(subcommand)]
         action: ConnectionAction,
@@ -273,7 +274,7 @@ pub enum Command {
         /// Also write the report as `JUnit` XML to this file (CI), passed or failed.
         #[arg(long)]
         junit: Option<PathBuf>,
-        /// Run this workflow under every fault of the fault kit instead (CLOUD-37): a crash before
+        /// Run this workflow under every fault of the fault kit instead: a crash before
         /// and after each step with effects, a step or an undo delivered twice, a lost lease, the run
         /// stopped, a step failing for good; fails when a run did not end once or ran a step twice.
         #[arg(long, value_name = "WORKFLOW_ID")]
@@ -287,7 +288,7 @@ pub enum Command {
         auth: Option<String>,
     },
     /// Ask a workflow every case of its `<name>.eval.json`, score the answers and compare them with
-    /// the last round kept in `evals/` (BLOK-425).
+    /// the last round kept in `evals/`.
     Eval {
         /// The workflow (`workflows/ai/classify@1`, or `ai/classify`).
         workflow: String,
@@ -328,7 +329,7 @@ pub enum Command {
         #[arg(long, default_value = "http://127.0.0.1:3000", requires = "add_run")]
         app: String,
     },
-    /// Check every proved node (contract "proof", ADR 0043): run its prover on its spec in a fresh
+    /// Check every proved node (contract "proof"): run its prover on its spec in a fresh
     /// folder, accept only theorems resting on the prover's own axioms, check its properties on
     /// the handler, and write the receipt to blok.lock.
     Prove {
@@ -511,13 +512,13 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// The app's streams (CLOUD-8): `ls` (each consumer group's offset and lag), `tail <stream>`,
+    /// The app's streams: `ls` (each consumer group's offset and lag), `tail <stream>`,
     /// `reset <stream> <group> --earliest | --latest | --to-offset N | --to-time T` (replay or skip).
     Stream {
         #[command(subcommand)]
         action: StreamAction,
     },
-    /// BLOK's S3-compatible object storage (CLOUD-18): `serve` the API, `replica` on other hosts,
+    /// BLOK's S3-compatible object storage: `serve` the API, `replica` on other hosts,
     /// `buckets`, `keys`, `scrub`, `backup` and `restore`.
     #[cfg(unix)]
     Objects {
@@ -533,7 +534,7 @@ pub enum Command {
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    /// Third-party packages of Go and Rust handlers (more languages as they land; ADR 0042): a
+    /// Third-party packages of handlers in compiled and other languages (Go, Rust, Ruby, PHP, Java, ...): a
     /// node lists them in its contract's `uses.packages`, the locks live in `locks/<lang>/`.
     Deps {
         #[command(subcommand)]
@@ -993,7 +994,7 @@ pub enum CloudAction {
         /// Build with the local Docker and push, instead of ACR Tasks.
         #[arg(long)]
         local_docker: bool,
-        /// The app's S10 connections in BLOK Cloud, shaped like `.blok/connections.secret.json` (default: `.blok/connections.cloud.secret.json` when present). Sent as one ACA secret.
+        /// The app's connections in BLOK Cloud, shaped like `.blok/connections.secret.json` (default: `.blok/connections.cloud.secret.json` when present). Sent as one ACA secret.
         #[arg(long)]
         connections: Option<PathBuf>,
         /// A plain environment variable, `NAME=VALUE` (repeatable; secrets go in `--connections`).
@@ -1663,7 +1664,15 @@ pub async fn execute_cli(
             name,
             runtimes,
             force,
-        } => cmd_init(dir, &name, &runtimes, force, probe),
+        } => {
+            let next = if name == "." {
+                String::new()
+            } else {
+                format!("cd {name} && ")
+            };
+            cmd_init(dir, &name, &runtimes, force, probe)
+                .map(|made| format!("{made}Next: {next}blokctl dev\n"))
+        }
         Command::New { .. } | Command::Blueprints { .. } => scaffold(dir, cli.command, probe).await,
         Command::Runtime { action } => dispatch_runtime(dir, action, probe),
         Command::Doctor { .. } => dispatch_doctor(dir, &cli.command, probe).await,

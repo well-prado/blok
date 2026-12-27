@@ -1,17 +1,18 @@
 //! The repository's files as Studio's routes ask for them. They call from a thread that may wait.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
 
 use blok_domain::{BlokError, ErrorCategory};
-use blok_server::studio_api::files::{Action, Change, ProjectFiles, Written};
+use blok_server::studio_api::files::{Action, Change, ProjectFiles, QueryText, Written};
 use blok_server::studio_api::shelf::{Draft, Facts, Offers, Shelf};
 use serde_json::Value;
 
 use super::copy::{fits, too_large};
 use super::{Act, Git, refuse};
+use crate::commands::migrate::checksum;
 use crate::commands::studio_files::instance_of;
 use crate::commands::studio_shelf::draft_in;
 
@@ -70,6 +71,16 @@ impl ProjectFiles for GitFiles {
         false
     }
 
+    fn queries(&self) -> Result<Option<BTreeMap<String, QueryText>>, BlokError> {
+        let read = |copy: &super::copy::Copy| crate::project::load_queries(copy.path());
+        let saved = wait(self.git.read(read))?.into_iter();
+        let with_base = |(name, text): (String, String)| {
+            let base = Some(checksum(&text));
+            (name, QueryText { text, base })
+        };
+        Ok(Some(saved.map(with_base).collect()))
+    }
+
     /// Who may write was settled at the door: this Studio is always behind its keys.
     fn allows(&self, _key: &str) -> bool {
         true
@@ -100,6 +111,9 @@ impl ProjectFiles for GitFiles {
 
     fn save(&self, file: &str, written: &Written) -> Result<Value, BlokError> {
         small(file, &written.text)?;
+        for (name, query) in &written.queries {
+            small(&format!("queries/{name}.sql"), &query.text)?;
+        }
         let verb = if written.base.is_some() {
             "Edit"
         } else {

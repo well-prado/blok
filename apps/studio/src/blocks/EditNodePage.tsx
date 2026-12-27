@@ -8,6 +8,7 @@ import { type Source, planQueries, useWrite } from "@/api/plans";
 import type { NodeContract, NodeDetail, Schema } from "@/api/types";
 import { Button, Dialog, Editor, Input, Mark, Mono, Panel, Select, Skeleton, Status, Tabs } from "@/ds";
 import { brief } from "@/lib/format";
+import { t } from "@/lib/lang";
 import { Leave } from "@/shell/Leave";
 import { Header, Page, Trouble } from "@/shell/Page";
 import { useSay } from "@/shell/Toasts";
@@ -24,13 +25,13 @@ export function EditNodePage({ id }: { id: string }) {
 	const error = node.error ?? contract.error ?? code.error ?? test.error;
 	const ready = node.data && contract.data && code.data && test.data !== undefined;
 	return (
-		<Page label="Escrever o bloco">
+		<Page label={t("Escrever o bloco")}>
 			<div style={{ display: "contents" }}>
 				{ready && can.build ? (
 					<Workbench node={node.data} contract={contract.data as Source} code={code.data as Source} test={test.data ?? { file: (file ?? "").replace(".contract.json", ".test.json"), hash: "", text: "" }} />
 				) : (
 					<>
-						<Header path={[{ text: "Blocos", link: { to: "/blocks" } }]} title={node.data ? nodeName(node.data) : id} />
+						<Header path={[{ text: t("Blocos"), link: { to: "/blocks" } }]} title={node.data ? nodeName(node.data) : id} />
 						<div className="page-body scr">
 							{error && !ready ? (
 								<Trouble error={error} retry={() => [node, contract, code, test].forEach((one) => one.refetch())} shape="b" />
@@ -81,7 +82,7 @@ function Workbench({ node, contract, code, test }: { node: NodeDetail; contract:
 
 	const known = readJson<NodeContract>(text.contract);
 	const suite = readJson<TestFile>(text.test || pretty({ node: node.id, cases: [] }));
-	const broken = !known ? "O contrato não é JSON" : !suite ? "O teste não é JSON" : undefined;
+	const broken = !known ? t("O contrato não é JSON") : !suite ? t("O teste não é JSON") : undefined;
 	const set = (part: Part, next: string) => setText((now) => ({ ...now, [part]: next }));
 	const edit = (more: Partial<NodeContract>) => known && set("contract", pretty({ ...known, ...more }, text.contract));
 
@@ -104,7 +105,7 @@ function Workbench({ node, contract, code, test }: { node: NodeDetail; contract:
 				},
 				onError: (error) => {
 					setTesting(false);
-					say({ text: error instanceof ApiError && error.code === "changed" ? "Alguém mudou este arquivo. Abra de novo" : error.message, color: "red" });
+					say({ text: error instanceof ApiError && error.code === "changed" ? t("Alguém mudou este arquivo. Abra de novo") : error.message, color: "red" });
 				},
 			},
 		);
@@ -120,7 +121,7 @@ function Workbench({ node, contract, code, test }: { node: NodeDetail; contract:
 
 	const events = (runs.running ? runs.run : runs.ended.cases)?.events ?? [];
 	const results = new Map(events.flatMap((event) => (event.case ? [[event.case.name, event.case] as const] : [])));
-	const stopped = runs.ended.cases?.state === "error" ? (runs.ended.cases.events?.at(-1)?.message ?? "Os testes não rodaram") : runs.error?.message;
+	const stopped = runs.ended.cases?.state === "error" ? (runs.ended.cases.events?.at(-1)?.message ?? t("Os testes não rodaram")) : runs.error?.message;
 	const busy = testing || !!runs.running;
 	const name = (part: Part) => base[part].file.split("/").pop() ?? "";
 
@@ -128,15 +129,15 @@ function Workbench({ node, contract, code, test }: { node: NodeDetail; contract:
 		<>
 			<Header
 				path={[
-					{ text: "Blocos", link: { to: "/blocks" } },
+					{ text: t("Blocos"), link: { to: "/blocks" } },
 				]}
 				title={nodeName(node)}
 				keep
 				right={
 					<>
-						<Button onClick={() => go({ to: "/blocks/node/$", params: { _splat: node.id } })}>Ver ficha</Button>
-						<Button variant="secondary" icon="check" disabled={!dirty || write.isPending} onClick={() => save(() => say({ text: "Salvo" }))}>
-							Salvar
+						<Button onClick={() => go({ to: "/blocks/node/$", params: { _splat: node.id } })}>{t("Ver ficha")}</Button>
+						<Button variant="secondary" icon="check" disabled={!dirty || write.isPending} onClick={() => save(() => say({ text: t("Salvo") }))}>
+							{t("Salvar")}
 						</Button>
 					</>
 				}
@@ -144,18 +145,18 @@ function Workbench({ node, contract, code, test }: { node: NodeDetail; contract:
 			<div className="page-body scr">
 				<div className="write">
 					<div className="write-form">
-						<Panel title="Bloco">
+						<Panel title={t("Bloco")}>
 							{known ? (
 								<div className="write-in">
 									<Mono color="t3">{node.id}</Mono>
-									<Ports label="Entra" schema={known.input} onChange={(input) => edit({ input })} />
-									<Ports label="Sai" schema={known.output} onChange={(output) => edit({ output })} />
+									<Ports label={t("Entra")} schema={known.input} onChange={(input) => edit({ input })} />
+									<Ports label={t("Sai")} schema={known.output} onChange={(output) => edit({ output })} />
 									<Errors value={known.errors ?? []} onChange={(errors) => edit({ errors, retryable: known.retryable?.filter((one) => errors.includes(one)) })} />
 								</div>
 							) : (
 								<div className="write-in">
 									<p className="err">
-										<Mark color="red" />O contrato não é JSON
+										<Mark color="red" />{t("O contrato não é JSON")}
 									</p>
 								</div>
 							)}
@@ -163,16 +164,16 @@ function Workbench({ node, contract, code, test }: { node: NodeDetail; contract:
 					</div>
 					<div className="write-code">
 						<Panel
-							title={<Tabs compact label="Arquivo" value={at} onChange={setAt} items={[{ value: "code", text: name("code") }, { value: "contract", text: "contrato" }, { value: "test", text: "testes" }]} />}
+							title={<Tabs compact label={t("Arquivo")} value={at} onChange={setAt} items={[{ value: "code", text: name("code") }, { value: "contract", text: t("contrato") }, { value: "test", text: t("testes") }]} />}
 							right={
 								<Button variant="primary" compact icon="play" disabled={busy || write.isPending} onClick={run}>
-									{busy ? "Testando" : "Testar"}
+									{busy ? t("Testando") : t("Testar")}
 								</Button>
 							}
 						>
-							<Editor key={at} label={name(at)} value={text[at]} onChange={(next) => set(at, next)} onSave={() => save(() => say({ text: "Salvo" }))} />
+							<Editor key={at} label={name(at)} value={text[at]} onChange={(next) => set(at, next)} onSave={() => save(() => say({ text: t("Salvo") }))} />
 						</Panel>
-						<Panel title="Testes" right={<Button compact icon="plus" label="Novo teste" disabled={!suite || !known} onClick={() => setAdding(true)} />}>
+						<Panel title={t("Testes")} right={<Button compact icon="plus" label={t("Novo teste")} disabled={!suite || !known} onClick={() => setAdding(true)} />}>
 							{stopped && (
 								<div className="write-in">
 									<p className="err" role="alert">
@@ -192,17 +193,17 @@ function Workbench({ node, contract, code, test }: { node: NodeDetail; contract:
 										<span className="cut" title={result?.message}>
 											{result ? (
 												<Status look={result.ok ? "ok" : "fail"}>
-													<span className="cut">{result.ok ? wanted(one) : (result.message?.split("\n")[0] ?? "falhou")}</span>
+													<span className="cut">{result.ok ? wanted(one) : (result.message?.split("\n")[0] ?? t("falhou"))}</span>
 												</Status>
 											) : (
 												<Mono color="t3">{wanted(one)}</Mono>
 											)}
 										</span>
-										<Button compact icon="trash" label={`Tirar ${one.name}`} onClick={() => set("test", pretty({ ...suite, cases: suite.cases.filter((_, other) => other !== index) }, text.test))} />
+										<Button compact icon="trash" label={t("Tirar {name}", { name: one.name })} onClick={() => set("test", pretty({ ...suite, cases: suite.cases.filter((_, other) => other !== index) }, text.test))} />
 									</div>
 								);
 							})}
-							{suite && !suite.cases.length && <div className="write-in" style={{ color: "var(--t3)" }}>Nenhum teste</div>}
+							{suite && !suite.cases.length && <div className="write-in" style={{ color: "var(--t3)" }}>{t("Nenhum teste")}</div>}
 						</Panel>
 					</div>
 				</div>
@@ -223,7 +224,7 @@ function Workbench({ node, contract, code, test }: { node: NodeDetail; contract:
 	);
 }
 
-const wanted = ({ expect }: Case) => expect.error ?? (expect.output && Object.keys(expect.output).length ? brief(expect.output) : "responde");
+const wanted = ({ expect }: Case) => expect.error ?? (expect.output && Object.keys(expect.output).length ? brief(expect.output) : t("responde"));
 
 /** The fields of one side, as lines. What cannot be read yet stays in the box and leaves the contract as it was. */
 function Ports({ label, schema, onChange }: { label: string; schema: Schema | undefined; onChange: (schema: Schema) => void }) {
@@ -243,7 +244,7 @@ function Ports({ label, schema, onChange }: { label: string; schema: Schema | un
 			value={text}
 			multiline
 			rows={Math.max(2, text.split("\n").length)}
-			placeholder="cliente: texto"
+			placeholder={t("cliente: texto")}
 			error={error}
 			onChange={(next) => {
 				setText(next);
@@ -260,9 +261,9 @@ function Errors({ value, onChange }: { value: string[]; onChange: (errors: strin
 	useEffect(() => setText((now) => (readErrors(now).join() === value.join() ? now : value.join(", "))), [value]);
 	return (
 		<Input
-			label="Erros"
+			label={t("Erros")}
 			value={text}
-			placeholder="sem_cliente"
+			placeholder={t("sem_cliente")}
 			onChange={(next) => {
 				setText(next);
 				onChange(readErrors(next));
@@ -279,11 +280,11 @@ function NewCase({ contract, taken, onClose, onAdd }: { contract: NodeContract; 
 	const [tried, setTried] = useState(false);
 	const into = readJson<unknown>(input);
 	const out = readJson<unknown>(output);
-	const wrongName = !name.trim() ? "Dê um nome" : taken.includes(name.trim()) ? "Já existe" : undefined;
+	const wrongName = !name.trim() ? t("Dê um nome") : taken.includes(name.trim()) ? t("Já existe") : undefined;
 	const errors = contract.errors ?? [];
 	return (
 		<Dialog
-			title="Novo teste"
+			title={t("Novo teste")}
 			onClose={onClose}
 			onSubmit={() => {
 				setTried(true);
@@ -292,18 +293,18 @@ function NewCase({ contract, taken, onClose, onAdd }: { contract: NodeContract; 
 			}}
 			actions={
 				<>
-					<Button onClick={onClose}>Cancelar</Button>
+					<Button onClick={onClose}>{t("Cancelar")}</Button>
 					<Button variant="primary" submit>
-						Criar
+						{t("Criar")}
 					</Button>
 				</>
 			}
 		>
 			<div className="plan">
-				<Input label="Nome" value={name} onChange={setName} mono={false} autoFocus error={tried ? wrongName : undefined} />
-				<Input label="Entra" value={input} onChange={setInput} multiline rows={5} error={tried && into === undefined ? "Não é JSON" : undefined} />
-				{errors.length > 0 && <Select label="Termina com" value={ends} options={[{ value: "", text: "uma resposta" }, ...errors.map((one) => ({ value: one, text: one }))]} onChange={setEnds} />}
-				{!ends && <Input label="Sai" value={output} onChange={setOutput} multiline rows={5} error={tried && out === undefined ? "Não é JSON" : undefined} />}
+				<Input label={t("Nome")} value={name} onChange={setName} mono={false} autoFocus error={tried ? wrongName : undefined} />
+				<Input label={t("Entra")} value={input} onChange={setInput} multiline rows={5} error={tried && into === undefined ? t("Não é JSON") : undefined} />
+				{errors.length > 0 && <Select label={t("Termina com")} value={ends} options={[{ value: "", text: t("uma resposta") }, ...errors.map((one) => ({ value: one, text: one }))]} onChange={setEnds} />}
+				{!ends && <Input label={t("Sai")} value={output} onChange={setOutput} multiline rows={5} error={tried && out === undefined ? t("Não é JSON") : undefined} />}
 			</div>
 		</Dialog>
 	);

@@ -4,6 +4,7 @@ import { ApiError } from "@/api/client";
 import { type Plan, type PlanAsk, type PlanFile, dropPlan, makePlan, planQueries, refusal, useApply } from "@/api/plans";
 import { connectorName } from "@/blocks/words";
 import { Button, Code, Dialog, Icon, Input, Mark, Mono, Select, Skeleton, Tick } from "@/ds";
+import { t } from "@/lib/lang";
 import { useSay } from "@/shell/Toasts";
 import { useTakeBack } from "./undo";
 import { type Kind, diffLines, groups, left } from "./files";
@@ -17,12 +18,12 @@ export interface Choices {
 type Bring = Exclude<PlanAsk, { do: "write" | "newNode" }>;
 
 const WORDS: Record<Kind, [one: string, many: string]> = {
-	nodes: ["bloco", "blocos"],
+	nodes: [t("bloco"), t("blocos")],
 	workflows: ["workflow", "workflows"],
-	queries: ["consulta", "consultas"],
-	migrations: ["mudança no banco", "mudanças no banco"],
-	changed: ["arquivo muda", "arquivos mudam"],
-	other: ["outro arquivo", "outros arquivos"],
+	queries: [t("consulta"), t("consultas")],
+	migrations: [t("mudança no banco"), t("mudanças no banco")],
+	changed: [t("arquivo muda"), t("arquivos mudam")],
+	other: [t("outro arquivo"), t("outros arquivos")],
 };
 
 /**
@@ -67,7 +68,7 @@ export function PlanDialog({ title, ask, choices = {}, onClose, onDone }: { titl
 		kept.current = true;
 		apply.mutate(plan.id, {
 			onSuccess: (done) => {
-				say({ text: done.restart?.length ? "Trazido. Rode blokctl dev de novo" : "Trazido", action: takeBack(plan.id) });
+				say({ text: done.restart?.length ? t("Trazido. Rode blokctl dev de novo") : t("Trazido"), action: takeBack(plan.id) });
 				onClose();
 				onDone?.(plan);
 			},
@@ -88,24 +89,24 @@ export function PlanDialog({ title, ask, choices = {}, onClose, onDone }: { titl
 			onSubmit={() => (asksRule && access !== rule ? setRule(access) : bring())}
 			actions={
 				<>
-					<Button onClick={onClose}>Cancelar</Button>
+					<Button onClick={onClose}>{t("Cancelar")}</Button>
 					{asksRule && access !== rule ? (
 						<Button variant="primary" submit disabled={!access}>
-							Continuar
+							{t("Continuar")}
 						</Button>
 					) : (
 						<Button variant="primary" submit disabled={!plan || !!wrong || apply.isPending}>
-							Trazer
+							{t("Trazer")}
 						</Button>
 					)}
 				</>
 			}
 		>
 			<div className="plan">
-				{(choices.adapters?.length ?? 0) > 1 && <Select label="Guarda em" value={adapter ?? ""} options={(choices.adapters ?? []).map((one) => ({ value: one, text: one }))} onChange={setAdapter} />}
+				{(choices.adapters?.length ?? 0) > 1 && <Select label={t("Guarda em")} value={adapter ?? ""} options={(choices.adapters ?? []).map((one) => ({ value: one, text: one }))} onChange={setAdapter} />}
 				{!!choices.with?.length && (
 					<fieldset className="plan-with">
-						<legend>Com</legend>
+						<legend>{t("Com")}</legend>
 						{choices.with.map((part) => (
 							<label key={part.name} title={part.description}>
 								<Tick label={part.name} checked={parts.includes(part.name)} onChange={(on) => setParts(on ? [...parts, part.name] : parts.filter((one) => one !== part.name))} />
@@ -114,7 +115,7 @@ export function PlanDialog({ title, ask, choices = {}, onClose, onDone }: { titl
 						))}
 					</fieldset>
 				)}
-				{asksRule && <Input label="Regra de acesso das rotas" value={access} onChange={setAccess} autoFocus />}
+				{asksRule && <Input label={t("Regra de acesso das rotas")} value={access} onChange={setAccess} autoFocus />}
 				{failed ? (
 					<p className="err" role="alert">
 						<Mark color="red" />
@@ -136,12 +137,12 @@ export function PlanDialog({ title, ask, choices = {}, onClose, onDone }: { titl
 				{connect.length > 0 && (
 					<p className="plan-note">
 						<Mark color="amber" />
-						Falta conectar {connect.map(connectorName).join(", ")}
+						{t("Falta conectar")} {connect.map(connectorName).join(", ")}
 					</p>
 				)}
 				{steps.length > 0 && (
 					<details className="plan-note">
-						<summary>Depois de trazer</summary>
+						<summary>{t("Depois de trazer")}</summary>
 						<ul>
 							{steps.map((step) => (
 								<li key={step}>{step}</li>
@@ -162,7 +163,7 @@ export function PlanDialog({ title, ask, choices = {}, onClose, onDone }: { titl
 
 function Files({ plan, open, onOpen }: { plan: Plan; open?: Kind; onOpen: (kind: Kind) => void }) {
 	const all = groups(plan.files);
-	if (!all.length) return <p className="plan-note">Nada muda: o app já tem isto</p>;
+	if (!all.length) return <p className="plan-note">{t("Nada muda: o app já tem isto")}</p>;
 	return (
 		<div className="plan-files">
 			{all.map(([kind, files]) => (

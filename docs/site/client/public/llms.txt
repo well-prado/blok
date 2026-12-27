@@ -1,0 +1,99 @@
+# BLOK 3
+
+> Backends made of tested nodes, in 13 languages, wired by workflows in JSON. `blokctl` checks, runs, tests and serves them.
+
+The rules for a coding agent are in https://github.com/well-prado/blok/blob/main/AGENTS.md, and `blokctl init` copies them into each app.
+
+## Start
+
+- [BLOK documentation](https://blok-docs.tetrix.pro/): BLOK 3 builds backends from nodes (one closed contract and one handler, in any of 13 languages) wired by workflows (JSON that says which nodes run, in what order, on what event).
+- [Getting started](https://blok-docs.tetrix.pro/docs/getting-started): ## Install
+- [Concepts](https://blok-docs.tetrix.pro/docs/concepts): ## Node
+- [Writing a workflow](https://blok-docs.tetrix.pro/docs/guides-workflows): A workflow is a JSON file: what starts it, the steps that run in order, and what it answers.
+- [Ready parts: blocks, connectors, recipes and blueprints](https://blok-docs.tetrix.pro/docs/guides-catalog): Most steps of an app exist already.
+- [Testing an app](https://blok-docs.tetrix.pro/docs/guides-testing): blokctl test runs everything: each node in its own language, and each route through the app's own router.
+- [All guides](https://blok-docs.tetrix.pro/docs/guides): One guide per topic, for a developer building an app with BLOK 3 and blokctl.
+- [Writing nodes in 13 languages](https://blok-docs.tetrix.pro/docs/guides-languages): A node's handler can be written in Node.js, Bun (TypeScript), Python, Ruby, PHP, Elixir, Go, Rust, Swift, Java, Kotlin, C# or Dart.
+- [A modular project](https://blok-docs.tetrix.pro/docs/guides-modular-projects): A BLOK app is modular when someone who has never seen it can find where a thing happens, change it in one place, and replace a part without reading the rest.
+
+## Build
+
+- [The project database: migrations, queries, ctx.sql and transactions](https://blok-docs.tetrix.pro/docs/guides-database): Every BLOK app has one SQL database.
+- [Your own query builder, through ctx.sql](https://blok-docs.tetrix.pro/docs/guides-query-builders): BLOK keeps SQL raw (ADR 0046): there is no query builder or ORM in core.
+- [Auth: sign-up, login and protected routes](https://blok-docs.tetrix.pro/docs/guides-auth): @blok/auth gives an app users, password login, short-lived access tokens, refresh tokens and a GET /auth/me route.
+- [Users per tenant: the same e-mail in two shops](https://blok-docs.tetrix.pro/docs/guides-auth-tenants): One app can serve many shops, resellers or companies, each on its own site with its own people.
+- [One sign-in for all your apps: @blok/auth as an OpenID Connect provider](https://blok-docs.tetrix.pro/docs/guides-oidc-provider): @blok/auth --with provider turns a BLOK app into an OpenID Connect provider (ADR 0054 of BLOK Cloud, CLOUD-20).
+- [Teams and roles (multi-tenant apps)](https://blok-docs.tetrix.pro/docs/guides-teams): Most business apps sell to organizations, not people: a user belongs to one or more teams (workspaces, companies), and what they may do depends on their role in that team.
+- [Billing and money](https://blok-docs.tetrix.pro/docs/guides-billing): Code that moves money has to survive the things a network does: a client that times out and sends the request again, a provider that charges but never answers, a retry that runs a step twice.
+- [Sending e-mail](https://blok-docs.tetrix.pro/docs/guides-mail): @blok/mail sends transactional e-mail (a welcome, a receipt, a password reset) through Resend or SMTP.
+- [File uploads and storage](https://blok-docs.tetrix.pro/docs/guides-storage): Files (avatars, invoices, exports) do not belong in the database or on the server's disk: a container's disk disappears on redeploy and replicas do not share it.
+- [Forms](https://blok-docs.tetrix.pro/docs/guides-forms): A route that takes a body can serve the page that asks for it.
+
+## Connect
+
+- [Connections and secrets](https://blok-docs.tetrix.pro/docs/guides-connections): A connection is a named set of secret fields: a Stripe key, an SMTP login, the address of another database.
+- [Connected accounts](https://blok-docs.tetrix.pro/docs/guides-connected-accounts): Gmail, Google Sheets, Outlook, HubSpot, Salesforce and many others give an app a token that ends within an hour.
+- [A connection for each customer](https://blok-docs.tetrix.pro/docs/guides-customer-connections): connect binds a node to a connection of the project: one Slack token, one Stripe key, yours.
+- [Calling an outside service](https://blok-docs.tetrix.pro/docs/guides-outside-services): http/request@1 calls any address: JSON, text, files, a form with files, with the key kept in a connection.
+- [Webhooks: receiving and sending](https://blok-docs.tetrix.pro/docs/guides-webhooks): A webhook is an HTTP call one system makes to another when something happens (a payment succeeded, an order shipped).
+- [Bringing workflows from n8n](https://blok-docs.tetrix.pro/docs/guides-import-n8n): blokctl import n8n reads the file n8n gives when you download a workflow and writes a BLOK workflow that does the same: the triggers, the steps, the expressions and the calls.
+
+## Background work
+
+- [Queues, background jobs and crons](https://blok-docs.tetrix.pro/docs/guides-queues): Work that should not hold up a request (sending an e-mail, charging a card, calling a slow API) goes on a queue.
+- [Background work that starts at once](https://blok-docs.tetrix.pro/docs/guides-channel-triggers): A workflow with a channel trigger runs in the background when a channel speaks.
+- [Something to do once per published version](https://blok-docs.tetrix.pro/docs/guides-releases): A new version often needs one job done: sync the products with the payment provider, fill a new column, warm a cache, tell the team.
+- [Asking a person](https://blok-docs.tetrix.pro/docs/guides-approvals): A workflow can stop and wait for somebody: a manager approves a refund, a customer fills a form, a reviewer writes what to change.
+- [When a run fails](https://blok-docs.tetrix.pro/docs/guides-failed-runs): A workflow with a runs trigger starts when a run of another workflow fails for good.
+- [Time limits](https://blok-docs.tetrix.pro/docs/guides-time-limits): Each step can have a limit (its contract's timeoutMs) and so can each wait.
+- [Stopping a run](https://blok-docs.tetrix.pro/docs/guides-stopping-runs): A run can stop halfway because somebody asked: the customer gave up, the order was wrong, a newer run takes its place.
+- [Pausing a workflow, and turning a step off](https://blok-docs.tetrix.pro/docs/guides-pausing): A provider is down, or a queue's workflow writes something wrong.
+- [Running a run again](https://blok-docs.tetrix.pro/docs/guides-running-again): A run failed because of a bug, and the bug is fixed.
+- [Finding a run](https://blok-docs.tetrix.pro/docs/guides-finding-runs): A customer asks about order 1042.
+
+## HTTP and realtime
+
+- [One limit for a whole API](https://blok-docs.tetrix.pro/docs/guides-request-limits): "rateLimits" in blok.json gives a caller one allowance over many routes, and each answer says what is left of it.
+- [Realtime: channels, presence and who may use them](https://blok-docs.tetrix.pro/docs/guides-realtime): Every BLOK app serves realtime channels under /__blok/realtime.
+- [Routes that answer as things happen](https://blok-docs.tetrix.pro/docs/guides-live-routes): A route with live runs its workflow again each time a channel speaks, and sends what it finds: a stream (text/event-stream or NDJSON), or one answer held back until there is something to say (a long poll).
+- [Answers that arrive in pieces](https://blok-docs.tetrix.pro/docs/guides-streamed-answers): A route with stream sends its answer while its workflow still works: the text of a model as it is written, the parts of a long export, what the server is doing now.
+- [Long and binary bodies](https://blok-docs.tetrix.pro/docs/guides-streaming): A route reads its body whole, up to 10 MiB, before its workflow runs.
+- [Requests that talk both ways](https://blok-docs.tetrix.pro/docs/guides-two-way-requests): Some clients keep one request open, send messages in it, and wait for the answer to each one before they close it.
+- [Answer Socket.IO clients](https://blok-docs.tetrix.pro/docs/guides-socketio): A page or a worker of your own should use a live route or a realtime channel: both are plain HTTP.
+
+## AI
+
+- [An AI agent](https://blok-docs.tetrix.pro/docs/guides-agents): @blok/agent gives an app an agent: it remembers the conversation, uses your workflows as tools, asks a person before the ones you choose, and stops at the limits you set.
+- [MCP: workflows as tools for AI agents](https://blok-docs.tetrix.pro/docs/guides-mcp): The Model Context Protocol (MCP) is how AI agents (Claude, IDE assistants, your own agent) discover and call tools.
+- [Building with an AI agent](https://blok-docs.tetrix.pro/docs/guides-building-with-agents): blokctl mcp lets an agent that has no terminal (Claude Desktop, an IDE assistant, your own) build a BLOK project: find a ready node, write a workflow, check it, test it, run it with made-up data, and read why a run of your app failed.
+- [What AI costs](https://blok-docs.tetrix.pro/docs/guides-ai-costs): BLOK adds up the tokens of every call to a model, by day, run, workflow, node, model and connection.
+- [Is the AI step any good?](https://blok-docs.tetrix.pro/docs/guides-evaluating-ai): A test says whether an answer is exactly right.
+
+## Studio
+
+- [Studio on your computer](https://blok-docs.tetrix.pro/docs/guides-studio): Studio shows a project's workflows and runs in the browser.
+- [Working on a workflow in Studio](https://blok-docs.tetrix.pro/docs/guides-studio-workflows): See what a workflow does, change it, try it and save it, in the browser.
+- [Dashboards in Studio](https://blok-docs.tetrix.pro/docs/guides-studio-dashboards): Studio draws an app's dashboards without Grafana (CLOUD-12): panels on its metrics, its logs and its runs, from JSON files kept in the app.
+- [The Studio API](https://blok-docs.tetrix.pro/docs/guides-studio-api): /__blok/api/v1 is what the Studio reads, and a script of yours can read it too (ADR 0073).
+
+## Run in production
+
+- [BLOK Cloud](https://blok-docs.tetrix.pro/docs/guides-blok-cloud): BLOK Cloud builds, releases and runs a BLOK app from one command, or from each push to GitHub.
+- [Deploying an app](https://blok-docs.tetrix.pro/docs/guides-deploy): A BLOK app runs in production as one command, blokctl serve, in a container.
+- [One server: systemd, Postgres and backups](https://blok-docs.tetrix.pro/docs/guides-vps): The simplest production there is: one Linux machine from any provider, Postgres on it, the app under systemd, and a backup every night that you have restored at least once.
+- [BLOK's edge: HTTPS in front of your apps](https://blok-docs.tetrix.pro/docs/guides-edge): BLOK ships its own edge (plan P1-7): TLS termination with a certificate per hostname (SNI), a reverse proxy by host with WebSocket and streamed (SSE) bodies, :80 redirected to https, and upgrades without dropping a request.
+- [BLOK's object storage: an S3 server in blokctl](https://blok-docs.tetrix.pro/docs/guides-objects): blokctl objects stores files behind the S3 API (CLOUD-18, ADR 0049 in the BLOK Cloud repository).
+- [Observability: metrics, logs, traces and alerts](https://blok-docs.tetrix.pro/docs/guides-observability): In development, Studio (http://127.0.0.1:3000/__blok) shows every run, step by step.
+- [Metrics, logs and alerts kept by the app](https://blok-docs.tetrix.pro/docs/guides-own-observability): An app can keep its own observability, with no Prometheus, Loki or Alertmanager beside it (CLOUD-200; ADR 0031, addendum)
+
+## Reference
+
+- [blokctl command reference](https://blok-docs.tetrix.pro/docs/reference-cli): <!-- Generated by blokctl reference from the CLI's clap definitions.
+- [BLOK project manifest (blok.json), schema v1](https://blok-docs.tetrix.pro/docs/reference-blok-json): <!-- Generated by blokctl reference from schemas/v1/blok.schema.json.
+- [BLOK workflow, schema v1](https://blok-docs.tetrix.pro/docs/reference-workflow): <!-- Generated by blokctl reference from schemas/v1/workflow.schema.json.
+- [BLOK node contract, schema v1](https://blok-docs.tetrix.pro/docs/reference-contract): <!-- Generated by blokctl reference from schemas/v1/contract.schema.json.
+- [BLOK node test (<name>.test.json), schema v1](https://blok-docs.tetrix.pro/docs/reference-node-test): <!-- Generated by blokctl reference from schemas/v1/node-test.schema.json.
+- [BLOK dashboard (dashboards/<name>.json), schema v1](https://blok-docs.tetrix.pro/docs/reference-dashboard): <!-- Generated by blokctl reference from schemas/v1/dashboard.schema.json.
+- [BLOK edge configuration (edge.json), schema v1](https://blok-docs.tetrix.pro/docs/reference-edge): <!-- Generated by blokctl reference from schemas/v1/edge.schema.json.
+- [BLOK file schemas, v1](https://blok-docs.tetrix.pro/docs/reference-schemas): The files a BLOK app is written in have published JSON Schemas.
+- [Versioning and support policy](https://blok-docs.tetrix.pro/docs/versioning): Status: accepted (2026-12-21), from the first release after the beta.

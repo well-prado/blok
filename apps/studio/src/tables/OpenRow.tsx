@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Button, Mono, Skeleton } from "@/ds";
+import { t } from "@/lib/lang";
 import { useCopy } from "@/shell/copy";
 import { ToRows, Kept } from "./Value";
 import { type Line, type TableInfo, tableQueries } from "./api";
@@ -29,7 +30,7 @@ export function OpenRow({ table, line, shown }: { table: TableInfo; line: Line; 
 			<div className="gp">
 				{read.isError ? (
 					<p role="alert" className="err">
-						{read.error.message === "The row is not there any more." ? "Esta linha não existe mais" : "Não deu para ler esta linha"}
+						{read.error.message === "The row is not there any more." ? t("Esta linha não existe mais") : t("Não deu para ler esta linha")}
 					</p>
 				) : (
 					<dl>
@@ -45,7 +46,7 @@ export function OpenRow({ table, line, shown }: { table: TableInfo; line: Line; 
 										{kept ? (
 											<Kept />
 										) : text == null ? (
-											<Mono color="t3">vazio</Mono>
+											<Mono color="t3">{t("vazio")}</Mono>
 										) : (
 											<Mono color="t1">
 												{column.kind === "bool" ? cellText(column, text, now) : whole(text, column.kind === "json")}
@@ -73,8 +74,8 @@ export function OpenRow({ table, line, shown }: { table: TableInfo; line: Line; 
 						</ToRows>
 					))}
 					<span style={{ flex: 1 }} />
-					<Button icon="copy" disabled={read.isLoading || read.isError} onClick={() => copy(asJson(open, columns, table.columns), "Linha copiada")}>
-						Copiar
+					<Button icon="copy" disabled={read.isLoading || read.isError} onClick={() => copy(asJson(open, columns, table.columns), t("Linha copiada"))}>
+						{t("Copiar")}
 					</Button>
 				</div>
 			</div>

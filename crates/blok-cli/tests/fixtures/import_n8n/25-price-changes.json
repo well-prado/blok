@@ -1,0 +1,316 @@
+{
+  "id": "25-price-changes",
+  "name": "Price changes",
+  "nodes": [
+    {
+      "id": "webhook",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "price-changes",
+        "responseMode": "lastNode",
+        "responseData": "allEntries",
+        "options": {}
+      },
+      "webhookId": "price-changes"
+    },
+    {
+      "id": "old-prices",
+      "name": "Old prices",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        200,
+        -100
+      ],
+      "parameters": {
+        "fieldToSplitOut": "body.old",
+        "options": {}
+      }
+    },
+    {
+      "id": "new-prices",
+      "name": "New prices",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        200,
+        100
+      ],
+      "parameters": {
+        "fieldToSplitOut": "body.new",
+        "options": {}
+      }
+    },
+    {
+      "id": "compare",
+      "name": "Compare",
+      "type": "n8n-nodes-base.compareDatasets",
+      "typeVersion": 2.3,
+      "position": [
+        400,
+        0
+      ],
+      "parameters": {
+        "mergeByFields": {
+          "values": [
+            {
+              "field1": "sku",
+              "field2": "sku"
+            }
+          ]
+        },
+        "options": {
+          "skipFields": "seen"
+        }
+      }
+    },
+    {
+      "id": "gone",
+      "name": "Gone",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        600,
+        -200
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a",
+              "name": "news",
+              "type": "string",
+              "value": "={{ $json.sku }} is gone"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "changed",
+      "name": "Changed",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        600,
+        0
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a",
+              "name": "news",
+              "type": "string",
+              "value": "={{ $json.keys.sku }} went from {{ $json.different.price.inputA }} to {{ $json.different.price.inputB }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "arrived",
+      "name": "Arrived",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        600,
+        200
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a",
+              "name": "news",
+              "type": "string",
+              "value": "={{ $json.sku }} arrived at {{ $json.price }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "all-news",
+      "name": "All news",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        800,
+        0
+      ],
+      "parameters": {
+        "numberInputs": 3
+      }
+    },
+    {
+      "id": "only-what-is-new",
+      "name": "Only what is new",
+      "type": "n8n-nodes-base.removeDuplicates",
+      "typeVersion": 2,
+      "position": [
+        1000,
+        0
+      ],
+      "parameters": {
+        "operation": "removeItemsSeenInPreviousExecutions",
+        "dedupeValue": "={{ $json.news }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "name-it",
+      "name": "Name it",
+      "type": "n8n-nodes-base.renameKeys",
+      "typeVersion": 1,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "keys": {
+          "key": [
+            {
+              "currentKey": "news",
+              "newKey": "line"
+            }
+          ]
+        },
+        "additionalOptions": {}
+      }
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Old prices",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "New prices",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Old prices": {
+      "main": [
+        [
+          {
+            "node": "Compare",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New prices": {
+      "main": [
+        [
+          {
+            "node": "Compare",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Compare": {
+      "main": [
+        [
+          {
+            "node": "Gone",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [],
+        [
+          {
+            "node": "Changed",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Arrived",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gone": {
+      "main": [
+        [
+          {
+            "node": "All news",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Changed": {
+      "main": [
+        [
+          {
+            "node": "All news",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Arrived": {
+      "main": [
+        [
+          {
+            "node": "All news",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "All news": {
+      "main": [
+        [
+          {
+            "node": "Only what is new",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Only what is new": {
+      "main": [
+        [
+          {
+            "node": "Name it",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {}
+}

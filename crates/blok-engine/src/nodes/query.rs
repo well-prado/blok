@@ -104,6 +104,17 @@ impl NodeHandler for QueryNode {
         &self.contract
     }
 
+    fn with_queries(
+        &self,
+        queries: &Arc<BTreeMap<String, NamedQuery>>,
+    ) -> Option<Arc<dyn NodeHandler>> {
+        Some(Arc::new(Self {
+            contract: self.contract.clone(),
+            queries: Arc::clone(queries),
+            external: self.external.clone(),
+        }))
+    }
+
     async fn run(&self, input: Value, ctx: &NodeContext) -> Result<Value, BlokError> {
         let expect = input
             .get("expect")

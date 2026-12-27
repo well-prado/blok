@@ -1,5 +1,6 @@
 import type { AlertView } from "@/api/observe";
 import { flat } from "@/blocks/words";
+import { t } from "@/lib/lang";
 import { split } from "@/lib/names";
 import { workflowIn } from "./measures";
 import { unitText } from "./series";
@@ -31,21 +32,21 @@ export interface RuleFile {
 
 /** What the rules `blokctl obs add alerting` writes are about, for a person, and the unit of what they compare. */
 const KNOWN: Record<string, [title: string, unit?: string]> = {
-	BlokWorkflowErrorRate: ["Muitas falhas", "percentunit"],
-	BlokWorkflowP99Latency: ["Workflow lento", "ms"],
-	BlokStepP99Latency: ["Bloco lento", "ms"],
-	BlokStepRetries: ["Muitas tentativas", "ops"],
-	BlokJournalDown: ["Banco fora do ar"],
-	BlokJournalLag: ["Execuções atrasadas", "s"],
-	BlokOrphanedRuns: ["Execuções abandonadas"],
-	BlokStuckRunningRun: ["Execução presa", "s"],
-	BlokDurableRunsRetrying: ["Muitas execuções tentando"],
-	BlokTargetDown: ["App fora do ar"],
-	BlokDbPoolSaturated: ["Banco sem conexão livre", "percentunit"],
-	BlokSqlP99Latency: ["Banco lento", "ms"],
-	BlokRunHistoryLost: ["Histórico perdido"],
-	BlokTraceWriterBacklog: ["Histórico atrasado"],
-	BlokOtlpSpansLost: ["Rastros perdidos"],
+	BlokWorkflowErrorRate: [t("Muitas falhas"), "percentunit"],
+	BlokWorkflowP99Latency: [t("Workflow lento"), "ms"],
+	BlokStepP99Latency: [t("Bloco lento"), "ms"],
+	BlokStepRetries: [t("Muitas tentativas"), "ops"],
+	BlokJournalDown: [t("Banco fora do ar")],
+	BlokJournalLag: [t("Execuções atrasadas"), "s"],
+	BlokOrphanedRuns: [t("Execuções abandonadas")],
+	BlokStuckRunningRun: [t("Execução presa"), "s"],
+	BlokDurableRunsRetrying: [t("Muitas execuções tentando")],
+	BlokTargetDown: [t("App fora do ar")],
+	BlokDbPoolSaturated: [t("Banco sem conexão livre"), "percentunit"],
+	BlokSqlP99Latency: [t("Banco lento"), "ms"],
+	BlokRunHistoryLost: [t("Histórico perdido")],
+	BlokTraceWriterBacklog: [t("Histórico atrasado")],
+	BlokOtlpSpansLost: [t("Rastros perdidos")],
 };
 
 export type Watch = "part" | "failed" | "time" | "stuck" | "late";
@@ -53,18 +54,18 @@ export type Watch = "part" | "failed" | "time" | "stuck" | "late";
 /** What an alert may watch without a query, and what the person compares it with. */
 export const WATCHES: Record<Watch, { text: string; title: string; unit: string; sign: string; limit: string; severity: Rule["severity"]; expr: (filter: string) => string }> = {
 	part: {
-		text: "Falhas, em %",
-		title: "Muitas falhas",
+		text: t("Falhas, em %"),
+		title: t("Muitas falhas"),
 		unit: "percent",
 		sign: "%",
 		limit: "2",
 		severity: "critical",
 		expr: (filter) => `100 * sum by (workflow) (rate(blok_workflow_runs_total{status="error"${filter}}[5m])) / sum by (workflow) (rate(blok_workflow_runs_total{status=~"ok|error"${filter}}[5m]))`,
 	},
-	failed: { text: "Falhas em 5 min", title: "Muitas falhas", unit: "short", sign: "falhas", limit: "3", severity: "critical", expr: (filter) => `sum by (workflow) (increase(blok_workflow_runs_total{status="error"${filter}}[5m]))` },
-	time: { text: "Quanto demora", title: "Workflow lento", unit: "s", sign: "segundos", limit: "2", severity: "warning", expr: (filter) => `histogram_quantile(0.95, sum by (le, workflow) (rate(blok_workflow_duration_ms_bucket{${filter.slice(1)}}[5m]))) / 1000` },
-	stuck: { text: "Execuções presas", title: "Execuções presas", unit: "short", sign: "execuções", limit: "0", severity: "critical", expr: (filter) => `sum by (workflow) (blok_durable_runs{status="stuck"${filter}})` },
-	late: { text: "Execuções atrasadas", title: "Execuções atrasadas", unit: "s", sign: "segundos", limit: "60", severity: "critical", expr: (filter) => `max by (workflow) (blok_durable_run_due_lag_seconds{${filter.slice(1)}})` },
+	failed: { text: t("Falhas em 5 min"), title: t("Muitas falhas"), unit: "short", sign: t("falhas"), limit: "3", severity: "critical", expr: (filter) => `sum by (workflow) (increase(blok_workflow_runs_total{status="error"${filter}}[5m]))` },
+	time: { text: t("Quanto demora"), title: t("Workflow lento"), unit: "s", sign: t("segundos"), limit: "2", severity: "warning", expr: (filter) => `histogram_quantile(0.95, sum by (le, workflow) (rate(blok_workflow_duration_ms_bucket{${filter.slice(1)}}[5m]))) / 1000` },
+	stuck: { text: t("Execuções presas"), title: t("Execuções presas"), unit: "short", sign: t("execuções"), limit: "0", severity: "critical", expr: (filter) => `sum by (workflow) (blok_durable_runs{status="stuck"${filter}})` },
+	late: { text: t("Execuções atrasadas"), title: t("Execuções atrasadas"), unit: "s", sign: t("segundos"), limit: "60", severity: "critical", expr: (filter) => `max by (workflow) (blok_durable_run_due_lag_seconds{${filter.slice(1)}})` },
 };
 
 export interface Asked {
@@ -86,7 +87,7 @@ export function readRule(expr: string): Asked | undefined {
 
 export const titleOf = (name: string, annotations: Record<string, string> = {}) => annotations.title ?? KNOWN[name]?.[0] ?? name.replace(/^Blok/, "").replace(/([a-z])([A-Z])/g, "$1 $2");
 
-const SPAN: Record<string, string> = { s: "s", m: " min", h: " h", d: " dias" };
+const SPAN: Record<string, string> = { s: "s", m: " min", h: " h", d: t(" dias") };
 export const spanText = (span: string) => span.replace(/^(\d+)([smhd])$/, (_, many: string, unit: string) => `${many}${SPAN[unit]}`);
 
 const unitOf = (name: string, expr: string) => {
@@ -97,17 +98,17 @@ const unitOf = (name: string, expr: string) => {
 /** `mais de 2%, por 5 min`. */
 export function whenOf({ alert, expr, for: span }: Rule): string {
 	const [, sign = "", number] = expr.match(/\s(>=|<=|==|>|<)\s*(\d+(?:\.\d+)?)/) ?? [];
-	const word = { ">": "mais de", ">=": "de", "<": "menos de", "<=": "até" }[sign];
-	const what = sign === "==" && number === "0" ? "não responde" : word && number ? `${word} ${unitText(Number(number), unitOf(alert, expr))}` : "sua conta";
-	return span && !/^0/.test(span) ? `${what}, por ${spanText(span)}` : what;
+	const word = { ">": t("mais de"), ">=": t("de|at least"), "<": t("menos de"), "<=": t("até") }[sign];
+	const what = sign === "==" && number === "0" ? t("não responde") : word && number ? `${word} ${unitText(Number(number), unitOf(alert, expr))}` : t("sua conta");
+	return span && !/^0/.test(span) ? t("{what}, por {time}", { what, time: spanText(span) }) : what;
 }
 
 export const targetText = ({ via, to, url }: Target) => {
-	if (via !== "webhooks") return to ?? "todos";
+	if (via !== "webhooks") return to ?? t("todos");
 	try {
 		return new URL(url ?? "").host;
 	} catch {
-		return url ?? "endereço";
+		return url ?? t("endereço");
 	}
 };
 
@@ -148,7 +149,7 @@ export const targetsOf = (file: RuleFile): Target[] => {
 
 /** The name of an alert is an identifier: `Muitas falhas` of `pedidos/criar` is `MuitasFalhasPedidosCriar`. */
 export function alertName(title: string, workflow: string, taken: string[]): string {
-	const words = flat(`${title} ${workflow && [...split(workflow).folders, split(workflow).name].join(" ")}`).match(/[a-z0-9]+/g) ?? ["alerta"];
+	const words = flat(`${title} ${workflow && [...split(workflow).folders, split(workflow).name].join(" ")}`).match(/[a-z0-9]+/g) ?? [t("alerta")];
 	const name = words.map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join("").replace(/^(\d)/, "_$1");
 	let free = name;
 	for (let more = 2; taken.includes(free); more += 1) free = `${name}${more}`;
@@ -176,7 +177,7 @@ export function makeRule({ watch, workflow, limit }: Asked, span: string, notify
 		expr: `${watched({ watch, workflow })} > ${limit}`,
 		for: span,
 		severity: old?.severity ?? about.severity,
-		annotations: { ...old?.annotations, title: about.title, summary: `{{ $labels.workflow }}: ${value}, passou de ${limit}${about.unit === "percent" ? "%" : ` ${about.sign}`}` },
+		annotations: { ...old?.annotations, title: about.title, summary: t("{{ $labels.workflow }}: {value}, passou de {limit}{what}", { value, limit, what: about.unit === "percent" ? "%" : ` ${about.sign}` }) },
 		notify,
 	};
 }

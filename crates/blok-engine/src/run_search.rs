@@ -38,6 +38,9 @@ pub struct RunFacts {
     pub subject: Option<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub tags: BTreeMap<String, String>,
+    /// A cron or a channel started it and it changed nothing, so its history is kept once a minute.
+    #[serde(skip)]
+    pub idle: bool,
 }
 
 /// The tags a run of `workflow` starts with. One whose template reads nothing, a list or an object is left
@@ -310,6 +313,8 @@ pub struct RunSearch {
     /// Took at least this long, waits included; an open run counts up to `now_ms`.
     pub min_ms: Option<u64>,
     pub started_by: Option<String>,
+    /// Started by anything but this.
+    pub not_started_by: Option<String>,
     pub subject: Option<String>,
     pub parent_run_id: Option<String>,
     pub retry_of: Option<String>,
@@ -495,6 +500,7 @@ impl RunRow {
             && search.until_ms.is_none_or(|at| self.started_at_ms < at)
             && search.min_ms.is_none_or(long)
             && is(search.started_by.as_ref(), self.facts.started_by.as_ref())
+            && (search.not_started_by.is_none() || search.not_started_by != self.facts.started_by)
             && is(search.subject.as_ref(), self.facts.subject.as_ref())
             && is(search.parent_run_id.as_ref(), self.parent_run_id.as_ref())
             && is(search.retry_of.as_ref(), of)

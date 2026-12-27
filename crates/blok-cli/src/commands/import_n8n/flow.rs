@@ -13,6 +13,8 @@ use super::triggers::{Answer, Start};
 pub(super) fn link_name(slug: &str, link: &Link, last: bool) -> String {
     if last {
         slug.to_owned()
+    } else if link.then.make == "onward" {
+        format!("{slug}-{}-done", link.name)
     } else {
         format!("{slug}-{}", link.then.make)
     }

@@ -169,7 +169,7 @@ fn render(findings: &[WorkflowFinding], total: usize) -> String {
     }
     let _ = writeln!(
         out,
-        "{} finding(s) in {total} workflow(s). What each rule is for: docs/guides/modular-projects.md in the BLOK repository.",
+        "{} finding(s) in {total} workflow(s). What each rule is for: https://github.com/well-prado/blok/blob/main/docs/guides/modular-projects.md",
         findings.len()
     );
     out

@@ -3,13 +3,17 @@
 //! outside `workflows/`, where everything is a workflow.
 
 mod moving;
+mod trouble;
 
+use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use blok_domain::{BlokError, ErrorCategory};
-use blok_server::studio_api::files::{Action, Change, ProjectFiles, Written};
+use blok_server::studio_api::files::{
+    Action, Change, NotReloaded, ProjectFiles, QueryText, Written,
+};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -38,6 +42,10 @@ pub(crate) struct Files {
     one: Mutex<()>,
     /// Tickets to open Studio with, until when each is good.
     tickets: Mutex<Vec<(String, Instant)>>,
+    /// What did not reload, by what was reloading: the engine or a language.
+    trouble: Mutex<BTreeMap<String, NotReloaded>>,
+    /// Why the pages' dev server did not start.
+    client_off: OnceLock<String>,
 }
 
 /// What a running `dev` left for `blokctl` and the person's own tools.
@@ -110,6 +118,32 @@ struct Draft {
     base: Option<String>,
     text: String,
     saved_at_ms: i64,
+    /// The queries written with it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    queries: BTreeMap<String, QueryText>,
+}
+
+impl Draft {
+    /// What names this draft, its queries included.
+    fn hash(&self) -> String {
+        if self.queries.is_empty() {
+            return checksum(&self.text);
+        }
+        checksum(&format!("{}\n{}", self.text, json!(self.queries)))
+    }
+}
+
+/// The file of a query, when its name is made of plain names.
+fn query_file(name: &str) -> Result<String, BlokError> {
+    let plain = |part: &str| {
+        let known = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+        !part.is_empty() && part.chars().all(known)
+    };
+    if name.split('/').all(plain) {
+        return Ok(format!("queries/{name}.sql"));
+    }
+    let why = format!("\"{name}\" is no name for a query. Write it as orders/one.");
+    Err(refuse("bad_query_name", ErrorCategory::Validation, why))
 }
 
 fn refuse(code: &str, category: ErrorCategory, why: String) -> BlokError {
@@ -169,6 +203,8 @@ impl Files {
             key: random_word()?,
             one: Mutex::new(()),
             tickets: Mutex::default(),
+            trouble: Mutex::default(),
+            client_off: OnceLock::new(),
         };
         keep_out_of_git(project_dir)?;
         files.write_key(None)?;
@@ -182,6 +218,8 @@ impl Files {
             key: random_word()?,
             one: Mutex::new(()),
             tickets: Mutex::default(),
+            trouble: Mutex::default(),
+            client_off: OnceLock::new(),
         })
     }
 
@@ -254,7 +292,7 @@ impl Files {
 
     /// Refuses to go on over a draft the person did not see.
     fn same_draft(&self, file: &str, seen: Option<&str>) -> Result<(), BlokError> {
-        let draft = self.draft_of(file)?.map(|draft| checksum(&draft.text));
+        let draft = self.draft_of(file)?.map(|draft| draft.hash());
         if draft.as_deref() == seen {
             return Ok(());
         }
@@ -275,6 +313,30 @@ impl Files {
         }
     }
 
+    /// The files these queries are written to, once none of them changed since it was opened.
+    fn queries_to_write<'a>(
+        &self,
+        queries: &'a BTreeMap<String, QueryText>,
+    ) -> Result<Vec<(String, &'a str)>, BlokError> {
+        let mut files = Vec::with_capacity(queries.len());
+        for (name, query) in queries {
+            let file = query_file(name)?;
+            let now = self.text(&file)?;
+            let hash = now.as_deref().map(checksum);
+            if hash != query.base {
+                let why = match (&hash, &query.base) {
+                    (Some(_), None) => format!("{file} is already there."),
+                    (None, _) => format!("{file} is gone: it was moved or deleted."),
+                    _ => format!("{file} changed outside this window."),
+                };
+                let details = json!({ "query": name, "hash": hash, "text": now });
+                return Err(conflict("query_changed", why).with_details(details));
+            }
+            files.push((file, query.text.as_str()));
+        }
+        Ok(files)
+    }
+
     fn show(&self, file: &str) -> Result<Value, BlokError> {
         let text = self.text(file)?;
         let draft = self.draft_of(file)?;
@@ -285,8 +347,9 @@ impl Files {
         let hash = text.as_deref().map(checksum);
         let draft = draft.map(|draft| {
             json!({
-                "text": draft.text, "hash": checksum(&draft.text), "base": draft.base,
+                "text": draft.text, "hash": draft.hash(), "base": draft.base,
                 "savedAtMs": draft.saved_at_ms, "fileChanged": draft.base != hash,
+                "queries": draft.queries,
             })
         });
         let editable = editable(file).is_ok();
@@ -336,6 +399,15 @@ impl ProjectFiles for Files {
         key.as_bytes().ct_eq(self.key.as_bytes()).into()
     }
 
+    fn client_off(&self) -> Option<String> {
+        self.client_off.get().cloned()
+    }
+
+    fn not_reloaded(&self) -> Vec<NotReloaded> {
+        let trouble = self.trouble.lock().unwrap_or_else(PoisonError::into_inner);
+        trouble.values().cloned().collect()
+    }
+
     fn instance(&self) -> String {
         instance_of(&self.key)
     }
@@ -382,6 +454,11 @@ impl ProjectFiles for Files {
             return Err(conflict("file_changed", why).with_details(json!({ "hash": hash })));
         }
         let text = made(file, now.as_deref(), written)?;
+        let queries = self.queries_to_write(&written.queries)?;
+        // The queries first: the workflow names them.
+        for (file, text) in &queries {
+            self.put(file, text)?;
+        }
         if now.as_deref() != Some(text.as_str()) {
             self.put(file, &text)?;
         }
@@ -463,7 +540,7 @@ impl ProjectFiles for Files {
             };
             let hash = self.text(&file)?.as_deref().map(checksum);
             drafts.push(json!({
-                "file": file, "hash": checksum(&draft.text), "savedAtMs": draft.saved_at_ms,
+                "file": file, "hash": draft.hash(), "savedAtMs": draft.saved_at_ms,
                 "new": draft.base.is_none(), "fileChanged": draft.base != hash,
             }));
         }
@@ -479,6 +556,7 @@ impl ProjectFiles for Files {
             base: written.base.clone(),
             text: made(file, now.as_deref(), written)?,
             saved_at_ms: chrono::Utc::now().timestamp_millis(),
+            queries: written.queries.clone(),
         };
         let raw = serde_json::to_string(&draft)
             .map_err(|e| BlokError::unexpected(e.to_string(), NODE))?;

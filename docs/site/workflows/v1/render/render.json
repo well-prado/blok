@@ -16,5 +16,5 @@
     { "name": "menu", "node": "render/template@1", "inputs": { "template": "content/nav.json", "data": { "lb": "{{" } } },
     { "name": "nav", "node": "json/parse@1", "inputs": { "text": "${menu.text}" } }
   ],
-  "result": { "slug": "${request.body.slug}", "title": "${found.items.0.title}", "html": "${page.html}", "nav": "${nav.value}" }
+  "result": { "slug": "${request.body.slug}", "title": "${found.items.0.title}", "description": "${found.items.0.description}", "source": "${found.items.0.source}", "html": "${page.html}", "nav": "${nav.value}" }
 }

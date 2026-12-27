@@ -18,6 +18,7 @@ use serde_json::Value;
 use crate::context::CallOptions;
 use crate::deferred::DeferredJournal;
 use crate::layers::{Next, StepCall, StepFailure, StepLayer, StepOutcome};
+use crate::made_up::{MadeUp, changes};
 use crate::nodes::write;
 use crate::ports::{
     BlockJournal, CODE_WRITE_OUTCOME_UNKNOWN, Clock, Fence, RunEvent, RunEventKind, RunJournal,
@@ -127,19 +128,40 @@ pub(crate) struct TxStepLayer {
 /// A run whose one change is one commit, run without the journal (ADR 0059): whether that commit
 /// is behind, so the run is never started again after it.
 #[derive(Debug, Clone, Default)]
-pub struct OneCommit(Arc<AtomicBool>);
+pub struct OneCommit {
+    committed: Arc<AtomicBool>,
+    made_up: Option<MadeUp>,
+}
 
 impl OneCommit {
+    pub(crate) fn of(made_up: Option<MadeUp>) -> Self {
+        Self {
+            committed: Arc::default(),
+            made_up,
+        }
+    }
+
     pub(crate) fn committed(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+        self.committed.load(Ordering::SeqCst)
     }
 
     fn done(&self) {
-        self.0.store(true, Ordering::SeqCst);
+        self.committed.store(true, Ordering::SeqCst);
+        if let Some(run) = &self.made_up {
+            run.note_claimed();
+        }
+    }
+
+    /// Whether something else must land with the run's write, so it needs a transaction around it.
+    fn has_claim(&self) -> bool {
+        self.made_up.as_ref().is_some_and(MadeUp::has_claim)
     }
 
     /// Commits the run's transaction.
     pub(crate) async fn commit(&self, tx: &Arc<dyn SqlTransaction>) -> Result<(), BlokError> {
+        if let Some(run) = &self.made_up {
+            run.claim_in(tx).await?;
+        }
         tx.commit(None).await.map_err(known_outcome)?;
         self.done();
         Ok(())
@@ -179,7 +201,11 @@ impl StepLayer for TxStepLayer {
                     self.lone_step(journal, db, req, next).await
                 }
                 (_, Some(db)) if writes_db(&req) => match req.options.one_commit.clone() {
-                    Some(once) if self.native_write && req.handler.contract().id == write::ID => {
+                    Some(once)
+                        if self.native_write
+                            && req.handler.contract().id == write::ID
+                            && !once.has_claim() =>
+                    {
                         write_once(&once, req, next).await
                     }
                     Some(once) => call_as_step(db, req, next, &once).await,
@@ -309,6 +335,10 @@ async fn write_once(
     match ran {
         Ok(outcome) => {
             once.done();
+            let wrote = outcome.output["rowsAffected"].as_u64().unwrap_or(1) > 0;
+            if let Some(run) = once.made_up.as_ref().filter(|_| wrote) {
+                run.note_change();
+            }
             Ok(outcome)
         }
         Err(failed) => Err(StepFailure {
@@ -513,6 +543,7 @@ impl StepLayer for TxSqlLayer {
             req.sql = Some(Arc::new(BlockSql {
                 tx: Arc::clone(&open.tx),
                 read_only,
+                made_up: (req.options.one_commit.as_ref()).and_then(|once| once.made_up.clone()),
             }));
         }
         next.run(req).await
@@ -523,12 +554,21 @@ impl StepLayer for TxSqlLayer {
 struct BlockSql {
     tx: Arc<dyn SqlTransaction>,
     read_only: bool,
+    /// Told of what changes.
+    made_up: Option<MadeUp>,
 }
 
 #[async_trait]
 impl SqlGateway for BlockSql {
     async fn run(&self, statements: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError> {
-        self.tx.run(statements, self.read_only).await
+        let done = self.tx.run(statements, self.read_only).await?;
+        if let Some(run) = &self.made_up
+            && !self.read_only
+            && changes(statements, done.iter().map(|one| one.rows_affected))
+        {
+            run.note_change();
+        }
+        Ok(done)
     }
 
     async fn read(&self, statements: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError> {
@@ -536,6 +576,9 @@ impl SqlGateway for BlockSql {
     }
 
     async fn publish(&self, channel: &str, payload: &Value) -> Result<(), BlokError> {
+        if let Some(run) = &self.made_up {
+            run.note_change();
+        }
         self.tx.publish(channel, payload).await
     }
 }
