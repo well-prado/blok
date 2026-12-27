@@ -90,6 +90,7 @@ The first line says how much was translated: `92% translated: 23 of 25 nodes, 4 
 |---|---|
 | Webhook, Chat, Telegram | An `http` trigger. The webhook keeps its path under `/webhook/`. |
 | Form | A route under `/form/` with a [page of its own](forms.md): the same questions, choices and files. The form's last page (a text, a page of HTML, an address or a file) is the route's answer. |
+| The next pages of a form | One run that waits between the pages. Each has the address `/form-waiting/<page>`, a random name made for that run, and its questions are worked out from the answers before. |
 | WhatsApp Trigger, Slack Trigger | A route, `/whatsapp/<workflow>` or `/slack/<workflow>`, that checks the signature, answers at once and starts the workflow as a run of its own, for the same messages as in n8n. Give Meta or Slack that address; the app runs with `--workers`. A call with a bad signature gets a 401. |
 | GitHub, Shopify, Calendly, ClickUp, Linear, Typeform, Stripe and HubSpot triggers | A route, `/<service>/<workflow>`, that checks the signature with the catalog's Node, answers at once and starts the workflow as a run of its own, for the same events as in n8n. n8n gave its address to the service by itself; here you do, once, and the report says where. |
 | Jotform, Pipedrive, Postmark and Gumroad triggers | The same, but these sign nothing: the address keeps the part nobody can guess that it had in n8n. |
@@ -108,6 +109,7 @@ The first line says how much was translated: `92% translated: 23 of 25 nodes, 4 
 | Postgres | A query in `queries/<workflow>/`, run by `db/query@1` or `db/write@1` on the connection `postgres`. Values written into the SQL become parameters. |
 | MySQL | The catalog's `mysql/query@1` and `mysql/execute@1`. |
 | Wait | A short one holds the step; a long one is a `wait`, which survives a restart. |
+| Wait for a call or for a form | The run sleeps until somebody calls the address the workflow gave out (`$execution.resumeUrl`, `/webhook-waiting/<page>`) or answers the form at `$execution.resumeFormUrl`. The first one counts; after the time limit the run goes on with the items it had. |
 | Markdown, XML, HTML, dates and spreadsheets | A handler for the texts and dates; `xlsx/read@1`, `xlsx/write@1` and `csv/parse@1` for the files. |
 | Code | A handler with the same JavaScript, marked for review. Of `this.helpers`, it has the files and `httpRequest`. |
 | HTTP Request | [`http/request@1`](outside-services.md), with the files it downloads or sends. One signed in by OAuth takes a [connected account](connected-accounts.md). A key in the address goes in the connection, as `queryAuth`. |
@@ -122,7 +124,7 @@ The first line says how much was translated: `92% translated: 23 of 25 nodes, 4 
 | OpenAI's images and sound: generate or analyze an image, transcribe, make speech | The catalog's Node, with the file on the item. |
 | Basic LLM Chain, Information Extractor, a plain Agent, OpenAI, Gemini, Anthropic, Ollama | The connector's chat Node, with a JSON schema when the answer has a shape, and the photos the question is about. An answer read as a list becomes an item for each line. |
 
-These are always in **Missing**: Python code, SQL put together while the workflow runs, other vector stores (MongoDB Atlas, Weaviate, Milvus), the pages of a form after the first, and
+These are always in **Missing**: Python code, SQL put together while the workflow runs, other vector stores (MongoDB Atlas, Weaviate, Milvus) and
 files on disk read by a pattern.
 
 ## Before you publish
@@ -150,6 +152,10 @@ files on disk read by a pattern.
   model's vectors. The texts n8n already put there are found as they are, by the same model.
 - **The Simple Vector Store keeps its texts.** n8n lost them at each restart. A workflow that writes the same ones every day needs **Clear Store** on, or
   they are there twice. It reads every text of the store at each search: for more than a few thousand, use Postgres or Qdrant.
+- **A run that waits needs three things.** `--workers`, `BLOK_PUBLIC_APP_URL` for the addresses it gives out, and the migration of the table `n8n_pages`,
+  which the import writes. An address of n8n's own that somebody still holds does not work here.
+- **A webhook whose run waits answers 202** with the `runId`, unless n8n answered before the wait. When the caller needs words of its own first, start the
+  workflow from a small route with `run/start@1`.
 - **An agent with tools answers later.** Each tool is a run of its own, so a route that waits for the agent answers 202 with the `runId`, and the app needs
   `--workers`. Answer the person from the workflow (a message on Telegram, an e-mail), or read the run. A conversation starts empty here.
 - **An app's agents share one provider.** The report names an agent whose model was of another.

@@ -15,6 +15,8 @@ pub(super) enum Answer {
     Items,
     /// The `answer` step's options.
     Http(String),
+    /// The last page of a form of several pages: the same options, kept for the page's route.
+    Page(String),
 }
 
 /// A handler that is written whole.

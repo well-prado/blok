@@ -1,6 +1,6 @@
 # Workflows for `import_n8n_e2e`
 
-Twenty-eight workflows in n8n's export format, written for this test: none comes from n8n's
+Thirty workflows in n8n's export format, written for this test: none comes from n8n's
 repository, from its template library or from anybody's account, and no code of n8n is here. The
 names, texts, addresses and credentials in them are made up.
 
@@ -35,3 +35,6 @@ them, is what the real n8n did with the same calls.
 
 `27` starts with an answered form of Typeform or a payment of Stripe, and `28` shows a photo to a model that answers with a list. Each has a test of its
 own: what the calls become, and the items of the answer, are the real n8n's.
+
+`29` is a form of two pages that ends with words of its own, and `30` gives another service the address that goes on with the run and waits for its
+call. Each has a test of its own: the page's item, the call's and the answers are the real n8n's.

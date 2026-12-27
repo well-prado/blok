@@ -86,6 +86,14 @@ function step(name, outputs, run) {
   };
 }
 
+/** The address that goes on with a run that waits. */
+const resuming = (route, input) => {
+  const app = input.env?.BLOK_PUBLIC_APP_URL;
+  if (!input.address) throw fail("expression_failed", "This step has no address of the run to give.");
+  if (!app) throw fail("expression_failed", "Set BLOK_PUBLIC_APP_URL to the app's address: the link that goes on with the run needs it.");
+  return `${app.replace(/\/$/, "")}/${route}/${input.address}`;
+};
+
 /** The names an expression or a piece of code may read, for the item at `at`. */
 export function scope(run, at) {
   const { options, input, ctx, list } = run;
@@ -130,7 +138,13 @@ export function scope(run, at) {
     $position: at,
     $runIndex: input.run ?? 0,
     $workflow: { active: true, ...options.workflow },
-    $execution: { id: String(ctx.stepKey ?? "").split(":")[0], mode: "production", customData: { set() {}, setAll() {}, get() {}, getAll: () => ({}) } },
+    $execution: {
+      id: String(ctx.stepKey ?? "").split(":")[0],
+      mode: "production",
+      get resumeUrl() { return resuming("webhook-waiting", input); },
+      get resumeFormUrl() { return resuming("form-waiting", input); },
+      customData: { set() {}, setAll() {}, get() {}, getAll: () => ({}) },
+    },
     $prevNode: { name: options.input ?? "", outputIndex: 0, runIndex: 0 },
     $env: input.env ?? {},
     $vars: input.env ?? {},

@@ -1,0 +1,116 @@
+{
+  "id": "30kitchenanswerx",
+  "name": "Kitchen answer",
+  "nodes": [
+    {
+      "name": "A wish",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "kitchen-answer",
+        "options": {}
+      },
+      "webhookId": "30-hook-0",
+      "id": "00000000-0000-4000-8000-000000000000",
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "name": "Ask the kitchen",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:18888/messages",
+        "options": {},
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { to: \"kitchen\", text: $json.body.wish, answer: $execution.resumeUrl } }}"
+      },
+      "id": "00000000-0000-4000-8000-000000000001",
+      "position": [
+        200,
+        0
+      ]
+    },
+    {
+      "name": "The kitchen answers",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "parameters": {
+        "resume": "webhook",
+        "httpMethod": "POST",
+        "limitWaitTime": true,
+        "resumeAmount": 2,
+        "resumeUnit": "hours",
+        "options": {}
+      },
+      "webhookId": "30-hook-2",
+      "id": "00000000-0000-4000-8000-000000000002",
+      "position": [
+        400,
+        0
+      ]
+    },
+    {
+      "name": "Tell the guest",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:18888/messages",
+        "options": {},
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { to: \"guest\", text: $(\"A wish\").item.json.body.wish + \": \" + $json.body.answer, got: Object.keys($json) } }}"
+      },
+      "id": "00000000-0000-4000-8000-000000000003",
+      "position": [
+        600,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "A wish": {
+      "main": [
+        [
+          {
+            "node": "Ask the kitchen",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask the kitchen": {
+      "main": [
+        [
+          {
+            "node": "The kitchen answers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "The kitchen answers": {
+      "main": [
+        [
+          {
+            "node": "Tell the guest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": true
+}

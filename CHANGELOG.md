@@ -102,6 +102,8 @@ Studio edits a published app through Git, shows and queries its tables, and draf
   with the signature checked, and Jotform, Pipedrive, Postmark and Gumroad; Google Calendar and Outlook are listened to.
 - **What n8n saw in past runs, two lists side by side, and zips (BLOK-607)**: Remove Duplicates over its past runs, Compare Datasets, Rename Keys and Compression.
 - **A photo in the question to a model, Ollama, and answers read as a list come over (BLOK-606)**, and so does a file as the answer to a webhook (BLOK-608).
+- **Forms of n8n with more than one page come over (BLOK-539)**, and so does a Wait for a call or a form: the run sleeps between them, at an address nobody can
+  guess, and the last page keeps its words, its address or its file.
 
 ### Changed
 

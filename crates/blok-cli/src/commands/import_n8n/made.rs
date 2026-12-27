@@ -153,6 +153,9 @@ const VECTORS: &[&str] = &[
 /// The functions of files/lists.mjs.
 const LISTS: &[&str] = &["unseen", "forgotten", "compared", "renaming", "unpacked"];
 
+/// The functions of files/pages.mjs.
+const PAGES: &[&str] = &["asked", "heard", "closing"];
+
 /// An argument of the shared function that makes a handler.
 #[derive(Debug, Clone)]
 pub(super) enum Arg {
@@ -232,6 +235,11 @@ pub(super) enum Shape {
     },
     /// A wait the workflow makes itself, until the time the step gives.
     Wait(Box<Code>),
+    /// A question to somebody outside: a step that asks, a wait, and one that reads the answer.
+    Page {
+        ask: Box<Code>,
+        hear: Box<Code>,
+    },
 }
 
 #[derive(Debug, Clone, Default)]
@@ -277,6 +285,7 @@ impl Made {
     pub(super) fn codes(&self) -> Vec<&Code> {
         match &self.shape {
             Shape::Step(code) | Shape::Wait(code) => vec![code],
+            Shape::Page { ask, hear } => vec![ask, hear],
             Shape::Service {
                 prepare, results, ..
             } => vec![prepare, results],
@@ -310,6 +319,7 @@ impl Made {
     pub(super) fn codes_mut(&mut self) -> Vec<&mut Code> {
         match &mut self.shape {
             Shape::Step(code) | Shape::Wait(code) => vec![code],
+            Shape::Page { ask, hear } => vec![ask, hear],
             Shape::Service {
                 prepare, results, ..
             } => vec![prepare, results],
@@ -354,6 +364,8 @@ impl Code {
             Some("vectors")
         } else if self.uses_lists() {
             Some("lists")
+        } else if self.uses_pages() {
+            Some("pages")
         } else {
             self.database.map(|_| "tables")
         }
@@ -363,9 +375,18 @@ impl Code {
         VECTORS.contains(&self.make)
     }
 
+    pub(super) fn uses_pages(&self) -> bool {
+        PAGES.contains(&self.make)
+    }
+
+    /// Whether it reads the run's own address: the page it asks on, or a call that goes on with it.
+    pub(super) fn wants_address(&self) -> bool {
+        self.js.env.contains(super::js::APP_URL) || matches!(self.make, "asked" | "closing")
+    }
+
     /// Whether another handler of the same node comes after it.
     pub(super) fn goes_on(&self) -> bool {
-        matches!(self.make, "prepare" | "onward")
+        matches!(self.make, "prepare" | "onward" | "asked")
             || self.others.iter().any(|(name, _)| *name == "held")
     }
 
@@ -483,6 +504,7 @@ impl Code {
         match self.home() {
             Some("vectors") => modules.push("n8n/vectors@1"),
             Some("lists") => modules.push("n8n/lists@1"),
+            Some("pages") => modules.push("n8n/pages@1"),
             Some(_) => modules.push("n8n/tables@1"),
             None => {}
         }
@@ -522,6 +544,9 @@ impl Code {
             _ if self.uses_vectors() => {
                 "It keeps what this step of the n8n workflow did with its texts and their vectors, between the ready Nodes that make and keep them."
             }
+            _ if self.uses_pages() => {
+                "It keeps what this step of the n8n workflow asked somebody, for the route that shows it."
+            }
             Some(_) if !self.uses_lists() => {
                 "It keeps what this step of the n8n workflow did with a data table: which columns and conditions there are comes with each item."
             }
@@ -540,6 +565,8 @@ impl Code {
                 | "start"
                 | "answer"
                 | "collected"
+                | "heard"
+                | "closing"
                 | "turns"
                 | "taken"
                 | "turn"
@@ -580,6 +607,9 @@ impl Code {
         }
         if self.js.scope.contains("$runIndex") {
             all["run"] = json!({ "type": "integer" });
+        }
+        if self.wants_address() {
+            all["address"] = json!({ "type": "string" });
         }
         json!({ "type": "object", "properties": all, "required": [list] })
     }

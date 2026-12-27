@@ -122,6 +122,9 @@ const OWN_METHODS_OF: &[&str] = &[
 ];
 const ON_DATES: &[&str] = &["toDateTime", "diffTo", "diffToNow"];
 
+/// What the links that go on with a run start with.
+pub(super) const APP_URL: &str = "BLOK_PUBLIC_APP_URL";
+
 /// JavaScript that has been written for one step, and what it needs.
 #[derive(Debug, Default, Clone)]
 pub(super) struct Js {
@@ -277,6 +280,8 @@ impl Js {
         for (object, field) in &read.fields {
             if object == "$env" || object == "$vars" {
                 self.env.insert(field.clone());
+            } else if object == "$execution" && field.starts_with("resume") {
+                self.env.insert(APP_URL.to_owned());
             }
         }
         if read.reads.contains("$getWorkflowStaticData") {

@@ -147,7 +147,7 @@ pub(super) fn free(base: &str, taken: &mut BTreeSet<String>) -> String {
 
 /// Names the workflow language keeps for itself.
 const RESERVED: &[&str] = &[
-    "request", "env", "prev", "item", "error", "auth", "access", "answer", "lib",
+    "request", "env", "prev", "item", "error", "auth", "access", "answer", "lib", "address",
 ];
 
 /// Reads an exported workflow: the file itself, or what holds it under `workflow`.

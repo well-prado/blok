@@ -684,12 +684,6 @@ const SHORT_WAIT_MS: f64 = 65_000.0;
 
 fn wait(node: &Node) -> Translated {
     let resume = node.word("resume");
-    if resume == "webhook" || resume == "form" {
-        return Err(
-            "it waits for an answer from outside: a `wait` with an `event`, or the block @blok/approvals when a person answers"
-                .to_owned(),
-        );
-    }
     let mut js = Js::default();
     if resume == "specificTime" {
         let body = js.value(node.param("dateTime"));
