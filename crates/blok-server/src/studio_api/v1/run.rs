@@ -6,13 +6,14 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use blok_domain::BlokError;
+use blok_domain::error::CODE_TRY_STOPPED;
 use blok_engine::{
     RunJournal, RunPlan, RunRecord, RunSearch, RunState, RunStatus, RunValues, TraceQuery,
-    TraceRun, TraceSpan, redact_run_input,
+    TraceRun, TraceSpan, is_try, redact_run_input,
 };
 use serde_json::{Value, json};
 
-use super::steps::{Facts, of_values, view};
+use super::steps::{Facts, StepView, of_values, view};
 use crate::studio_api::StudioState;
 
 type Answer = (StatusCode, Json<Value>);
@@ -82,10 +83,13 @@ async fn kept_run(state: &StudioState, id: &str) -> Result<Option<Value>, BlokEr
             .await
             .map(Some);
     }
-    Ok(trace.map(|run| plain(state, &run, &spans)))
+    Ok(trace.map(|run| {
+        let plan = state.engine.plan(&run.workflow_id);
+        plain(state, &run, &spans, plan.map(Arc::as_ref))
+    }))
 }
 
-async fn history(
+pub(super) async fn history(
     state: &StudioState,
     id: &str,
 ) -> Result<(Option<TraceRun>, Vec<TraceSpan>), BlokError> {
@@ -168,6 +172,41 @@ async fn durable(
     }))
 }
 
+/// The steps of a run laid on `plan`, which need not be the one it ran; `None` when it is not kept.
+pub(super) async fn steps_on(
+    state: &StudioState,
+    id: &str,
+    plan: &RunPlan,
+) -> Result<Option<Vec<StepView>>, BlokError> {
+    let (trace, spans) = history(state, id).await?;
+    let mut facts = Facts {
+        run_id: id,
+        root: plan.root(),
+        plan: Some(plan),
+        outputs: None,
+        events: &[],
+        spans: &spans,
+        waiting_at: None,
+        open: false,
+        error: None,
+        signals: &[],
+        now_ms: state.clock.now_ms(),
+    };
+    if let Some(journal) = &state.journal
+        && let Some(run) = journal.get_run(id).await?
+    {
+        let events = journal.list_events(id).await?;
+        let RunValues { steps, .. } = journal.stored_values(id).await?;
+        let signals = journal.taken_signals(id).await?;
+        facts.outputs = Some(&steps);
+        facts.events = &events;
+        facts.signals = &signals;
+        facts.open = !run.status.has_ended();
+        return Ok(Some(view(&facts).0));
+    }
+    Ok(trace.map(|_| view(&facts).0))
+}
+
 /// The plan a run executes: the one it started with, or the one loaded now.
 async fn plan_of(
     state: &StudioState,
@@ -186,12 +225,16 @@ async fn plan_of(
 
 /// A run that needed no journal: the engine kept its times, and what it read and
 /// answered only as `keepValues` says.
-fn plain(state: &StudioState, run: &TraceRun, spans: &[TraceSpan]) -> Value {
-    let plan = state.engine.plan(&run.workflow_id);
+pub(super) fn plain(
+    state: &StudioState,
+    run: &TraceRun,
+    spans: &[TraceSpan],
+    plan: Option<&RunPlan>,
+) -> Value {
     let facts = Facts {
         run_id: &run.run_id,
         root: &run.workflow_id,
-        plan: plan.map(Arc::as_ref),
+        plan,
         outputs: None,
         events: &[],
         spans,
@@ -211,12 +254,16 @@ fn plain(state: &StudioState, run: &TraceRun, spans: &[TraceSpan]) -> Value {
         "run": {
             "id": run.run_id,
             "workflow": run.workflow_id,
-            "status": RunState::of_trace(run.ok, run.error_code.as_deref()),
+            "status": match run.error_code.as_deref() {
+                Some(CODE_TRY_STOPPED) => json!("stopped"),
+                code => json!(RunState::of_trace(run.ok, code)),
+            },
             "durable": false,
+            "try": is_try(&run.run_id),
             "startedAtMs": run.started_at_ms,
             "endedAtMs": ended_at,
             "durationMs": run.duration_ms,
-            "error": run.error_code,
+            "error": run.error_code.as_deref().filter(|code| *code != CODE_TRY_STOPPED),
             "traceId": run.trace_id,
             "message": values.and_then(|v| v.message.as_deref()),
             "input": of_values(values, |v| v.input.as_ref()),

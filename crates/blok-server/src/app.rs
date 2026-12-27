@@ -15,6 +15,7 @@ use blok_domain::{
     AuthMode, BlokError, ErrorCategory, McpServerConfig, NodeContract, ProjectRuntimeConfig,
     Workflow, WorkflowShape,
 };
+use blok_engine::studio_access::StudioAccess;
 use blok_engine::{
     Clock, DispatchStore, Engine, HostBinaryProbe, Logger, NoopLogger, RunJournal, RuntimeManager,
     StudioMetadataStore, SystemClock, TraceStore,
@@ -36,6 +37,7 @@ use crate::realtime::{
     Beat, ChannelRules, RealtimeHub, RealtimeRouterConfig, SocketIo, SocketIoConfig,
     realtime_router, socketio_router,
 };
+use crate::studio_api::screens::Screens;
 use crate::studio_api::static_ui::{page_errors, serve_public_spa};
 use crate::studio_api::v1::connections::ConnectionsPanel;
 use crate::studio_api::{StudioState, studio_router};
@@ -176,10 +178,17 @@ pub struct BlokServerBuilder {
     workflows: Arc<Vec<(String, Workflow)>>,
     contracts: Arc<Vec<NodeContract>>,
     shapes: Arc<BTreeMap<String, WorkflowShape>>,
-    studio_dist_dir: Option<PathBuf>,
+    screens: Screens,
     dashboards_dir: Option<PathBuf>,
     workflow_sources: Arc<crate::studio_api::WorkflowSources>,
     shelf: Option<Arc<dyn crate::studio_api::shelf::Shelf>>,
+    files: Option<Arc<dyn crate::studio_api::files::ProjectFiles>>,
+    history: Option<Arc<dyn crate::studio_api::history::History>>,
+    releases: Option<Arc<blok_engine::releases::Releases>>,
+    tests: Option<Arc<dyn crate::studio_api::tests::ProjectTests>>,
+    plans: Option<Arc<dyn crate::studio_api::plans::ProjectPlans>>,
+    app_name: Option<String>,
+    settings: Option<Arc<dyn crate::studio_api::settings::ProjectSettings>>,
     public_dir: Option<PathBuf>,
     cors_origins: Vec<String>,
     env: BTreeMap<String, String>,
@@ -191,6 +200,7 @@ pub struct BlokServerBuilder {
     metadata_store: Option<Arc<dyn StudioMetadataStore>>,
     journal: Option<Arc<dyn RunJournal>>,
     dispatch_store: Option<Arc<dyn DispatchStore>>,
+    streams: Option<crate::studio_api::v1::streams::Streams>,
     http_idempotency: Option<Arc<dyn IdempotencyKeys>>,
     inertia: Option<Arc<blok_http::Inertia>>,
     limits: Option<Arc<blok_http::NamedLimits>>,
@@ -200,6 +210,7 @@ pub struct BlokServerBuilder {
     project_runtimes: ProjectRuntimeConfig,
     binary_probe: Arc<dyn HostBinaryProbe>,
     edge: Option<Arc<dyn crate::studio_api::edge::EdgeStatus>>,
+    access: Option<Arc<dyn StudioAccess>>,
     observability: crate::studio_api::observability::Backends,
     connections: Option<Arc<dyn ConnectionsPanel>>,
 }
@@ -227,10 +238,17 @@ impl BlokServerBuilder {
             workflows: workflows.into(),
             contracts: Arc::default(),
             shapes: shapes.into(),
-            studio_dist_dir: None,
+            screens: Screens::default(),
             dashboards_dir: None,
             workflow_sources: Arc::default(),
             shelf: None,
+            files: None,
+            history: None,
+            releases: None,
+            tests: None,
+            plans: None,
+            app_name: None,
+            settings: None,
             public_dir: None,
             cors_origins: Vec::new(),
             env: BTreeMap::new(),
@@ -242,6 +260,7 @@ impl BlokServerBuilder {
             metadata_store: None,
             journal: None,
             dispatch_store: None,
+            streams: None,
             http_idempotency: None,
             inertia: None,
             limits: None,
@@ -251,6 +270,7 @@ impl BlokServerBuilder {
             project_runtimes: ProjectRuntimeConfig::default(),
             binary_probe: Arc::new(SystemBinaryProbe::new()),
             edge: None,
+            access: None,
             observability: crate::studio_api::observability::Backends::default(),
             connections: None,
         }
@@ -272,6 +292,12 @@ impl BlokServerBuilder {
         self
     }
 
+    /// Studio's keys and the record of what they did, for a Studio that asks for a sign-in.
+    pub fn studio_access(mut self, access: Arc<dyn StudioAccess>) -> Self {
+        self.access = Some(access);
+        self
+    }
+
     /// The app's connections: Studio's Connections screen, and, when blok.json declares accounts,
     /// the address a provider sends a person back to.
     pub fn connections(mut self, panel: Arc<dyn ConnectionsPanel>) -> Self {
@@ -286,8 +312,9 @@ impl BlokServerBuilder {
         self
     }
 
-    pub fn studio_dist_dir(mut self, dir: PathBuf) -> Self {
-        self.studio_dist_dir = Some(dir);
+    /// Studio's own pages: the ones packed in the binary, or a build in a folder.
+    pub fn studio_screens(mut self, screens: Screens) -> Self {
+        self.screens = screens;
         self
     }
 
@@ -308,6 +335,59 @@ impl BlokServerBuilder {
     #[must_use]
     pub fn shelf(mut self, nodes: Arc<dyn crate::studio_api::shelf::Shelf>) -> Self {
         self.shelf = Some(nodes);
+        self
+    }
+
+    /// The versions of the workflows, where the project's folder is.
+    #[must_use]
+    pub fn history(mut self, history: Arc<dyn crate::studio_api::history::History>) -> Self {
+        self.history = Some(history);
+        self
+    }
+
+    /// The releases of a published project, which are its workflows' versions too.
+    #[must_use]
+    pub fn releases(mut self, releases: Arc<blok_engine::releases::Releases>) -> Self {
+        self.history = Some(Arc::clone(&releases) as _);
+        self.releases = Some(releases);
+        self
+    }
+
+    /// The project's workflow files, for Studio to edit.
+    #[must_use]
+    pub fn files(mut self, files: Arc<dyn crate::studio_api::files::ProjectFiles>) -> Self {
+        self.files = Some(files);
+        self
+    }
+
+    /// What the project is set to, for Studio.
+    #[must_use]
+    pub fn settings(
+        mut self,
+        settings: Arc<dyn crate::studio_api::settings::ProjectSettings>,
+    ) -> Self {
+        self.settings = Some(settings);
+        self
+    }
+
+    /// What Studio calls the app.
+    #[must_use]
+    pub fn app_name(mut self, name: impl Into<String>) -> Self {
+        self.app_name = Some(name.into());
+        self
+    }
+
+    /// What Studio brings into the project.
+    #[must_use]
+    pub fn plans(mut self, plans: Arc<dyn crate::studio_api::plans::ProjectPlans>) -> Self {
+        self.plans = Some(plans);
+        self
+    }
+
+    /// The project's tests, for Studio to run.
+    #[must_use]
+    pub fn tests(mut self, tests: Arc<dyn crate::studio_api::tests::ProjectTests>) -> Self {
+        self.tests = Some(tests);
         self
     }
 
@@ -383,6 +463,13 @@ impl BlokServerBuilder {
         self
     }
 
+    /// The streams Studio reads and whose groups it moves.
+    #[must_use]
+    pub fn streams(mut self, streams: crate::studio_api::v1::streams::Streams) -> Self {
+        self.streams = Some(streams);
+        self
+    }
+
     /// Where HTTP `Idempotency-Key` records live (ADR 0028); routes with `idempotency` need it.
     pub fn http_idempotency(mut self, keys: Arc<dyn IdempotencyKeys>) -> Self {
         self.http_idempotency = Some(keys);
@@ -440,6 +527,20 @@ impl BlokServerBuilder {
         (self.public_dir.clone(), self.inertia.clone(), limits)
     }
 
+    /// A Studio that asks who calls needs a way to answer it: its keys, or the app's tokens.
+    fn studio_can_open(&self) -> Result<(), BlokError> {
+        let opens = self.authenticator.is_some() || self.access.is_some();
+        if opens || !self.config.studio_require_auth {
+            return Ok(());
+        }
+        Err(BlokError::new(
+            "missing_authenticator",
+            "Studio is enabled with studio_require_auth=true, but it has no database for its keys and no Authenticator (BLOK_JWT_SECRET) is configured.",
+            "server",
+            ErrorCategory::Configuration,
+        ))
+    }
+
     pub fn build(self) -> Result<BlokServer, BlokError> {
         if self.config.enforce_runtime_readiness {
             self.runtime_manager
@@ -492,14 +593,7 @@ impl BlokServerBuilder {
         }
 
         if self.config.enable_studio {
-            if self.config.studio_require_auth && self.authenticator.is_none() {
-                return Err(BlokError::new(
-                    "missing_authenticator",
-                    "Studio is enabled with studio_require_auth=true, but no Authenticator (BLOK_JWT_SECRET) is configured.",
-                    "server",
-                    ErrorCategory::Configuration,
-                ));
-            }
+            self.studio_can_open()?;
             if let Some(ingest) = self.ingest_router(&app_paths) {
                 router = router.merge(ingest);
             }
@@ -814,16 +908,24 @@ impl BlokServerBuilder {
             workflows: self.workflows,
             shapes: self.shapes,
             contracts: self.contracts,
-            studio_dist_dir: self.studio_dist_dir,
+            screens: self.screens,
             dashboards_dir: self.dashboards_dir,
             realtime_hub: self.realtime_hub,
             workflow_sources: self.workflow_sources,
             shelf: self.shelf,
+            files: self.files,
+            history: self.history,
+            releases: self.releases,
+            tests: self.tests,
+            plans: self.plans,
+            app: self.app_name,
+            settings: self.settings,
             clock: self.clock,
             trace_store: self.trace_store,
             metadata_store: self.metadata_store,
             journal: self.journal,
             dispatch_store: self.dispatch_store,
+            streams: self.streams,
             runtime_manager: self.runtime_manager,
             project_runtimes: Arc::new(self.project_runtimes),
             binary_probe: self.binary_probe,
@@ -831,6 +933,7 @@ impl BlokServerBuilder {
             authenticator: self.authenticator,
             require_auth: self.config.studio_require_auth,
             edge: self.edge,
+            access: self.access,
             observability: self.observability,
             connections: self.connections,
         }

@@ -1,0 +1,14 @@
+.cn-form { display: flex; flex-direction: column; gap: 14px; }
+.cn-field { display: flex; align-items: flex-end; gap: 8px; }
+.cn-field > .lab { flex: 1; min-width: 0; }
+.cn-own { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); gap: 10px; }
+.cn-rows { margin: 0 -20px -20px; max-height: min(560px, calc(100vh - 240px)); overflow: auto; }
+.dlg:has(.cn-rows) .dlg-end { padding-top: 16px; border-top: 1px solid var(--line); }
+.cn-rows .tr { padding-top: 6px; padding-bottom: 6px; }
+.cn-users { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px 12px; font-size: 13px; }
+.cn-rows .tr > :last-child { min-width: 0; }
+.cn-why { max-width: 280px; text-align: right; color: var(--rtxt); overflow-wrap: anywhere; }
+.cn-choose { display: flex; flex-direction: column; gap: 18px; }
+.cn-options { min-height: 304px; max-height: min(490px, calc(100vh - 230px)); overflow: auto; padding: 2px 0 6px; margin: 0 -6px; }
+.cn-back { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 4px 4px 12px; border-radius: 10px; background: var(--well); }
+.cn-back > .m { flex: 1; min-width: 0; overflow-wrap: anywhere; user-select: text; }

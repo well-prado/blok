@@ -513,3 +513,26 @@ fn an_on_error_that_always_fails_leaves_only_its_own_code() {
     let half = json!({ "conditions": [{ "if": "${error.code} == \"x\"", "steps": [swap] }] });
     assert_eq!(ending(json!([half])), [true, true, false]);
 }
+
+/// BLOK-448: nothing reads a step that is turned off, not even to ask whether it ran, unless it
+/// is off too. What the step itself holds is not checked until it is on again.
+#[test]
+fn a_step_turned_off_is_read_by_nobody() {
+    let give = |off: bool| json!({ "name": "g", "node": "t/give@1", "inputs": {}, "off": off });
+    let take = |off: bool| json!({ "name": "t", "node": "t/tz@1", "off": off, "inputs": { "timezone": "${g.n}" } });
+    let only = json!({ "name": "t", "node": "t/list@1", "if": "${g.id} != null", "inputs": {} });
+    for reads in [take(false), only.clone()] {
+        let found = problems(&json!([give(true), reads]));
+        let said = |problem: &&String| problem.contains("reads step \"g\", which is turned off");
+        assert_eq!(found.iter().filter(said).count(), 1, "{found:?}");
+    }
+    let alone = json!({ "name": "a", "node": "t/list@1", "inputs": {} });
+    let unfinished = json!({ "name": "u", "node": "nobody/has-it@1", "off": true });
+    for fine in [
+        json!([give(true), take(true), alone]),
+        json!([unfinished, alone]),
+        json!([give(false), only]),
+    ] {
+        assert_eq!(problems(&fine), Vec::<String>::new(), "{fine}");
+    }
+}

@@ -38,7 +38,7 @@ fn steps(value: &Value, at: &str, out: &mut Vec<(String, String)>) {
 fn every_step_of_the_examples_is_on_the_lines_it_says() {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
     let mut seen = 0;
-    for app in ["taskhub", "saas-pilot", "polyglot-chain"] {
+    for app in ["taskhub", "saas-pilot", "polyglot-chain", "every-form"] {
         let dir = examples.join(app);
         let loaded = load_project_units(&dir).unwrap();
         for (id, _) in &loaded.workflows {

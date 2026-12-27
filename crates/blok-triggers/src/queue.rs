@@ -211,6 +211,12 @@ impl QueueWorker {
     /// (CLOUD-221), any other one at a time.
     pub async fn claim_many(&self, free: usize) -> Result<Claimed, BlokError> {
         self.renew_after_thaw().await?;
+        if self.engine.is_paused(&self.workflow_id).await {
+            return Ok(Claimed {
+                jobs: Vec::new(),
+                more: false,
+            });
+        }
         let now = self.clock.now_ms();
         let (queue, worker_id) = (&self.queue, &self.worker_id);
         if !self.dead_letter {

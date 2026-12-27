@@ -1,0 +1,31 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "relatorios/vendas",
+  "description": "Writes the sales of the day in a sheet.",
+  "trigger": {
+    "cron": {
+      "schedule": "0 18 * * *",
+      "timezone": "America/Sao_Paulo"
+    }
+  },
+  "steps": [
+    {
+      "name": "abertos",
+      "node": "db/query@1",
+      "inputs": {
+        "query": "pedidos/abertos",
+        "params": {}
+      }
+    },
+    {
+      "name": "gravar",
+      "node": "planilhas/gravar@1",
+      "connect": {
+        "google": "planilhas"
+      },
+      "inputs": {
+        "linhas": "${abertos.rows}"
+      }
+    }
+  ]
+}

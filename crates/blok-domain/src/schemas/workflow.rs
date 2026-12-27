@@ -113,6 +113,7 @@ fn step() -> Value {
                 "as": string("The name the error has for the steps after it: ${refused.code}, ${refused.message}, ${refused.node}, ${refused.retryAfterMs} and ${refused.details}. It is null when the step succeeded, so the step's own output is read under \"if\": \"${refused} == null\"."),
                 "codes": { "type": "array", "items": { "type": "string" }, "description": "The error codes taken so; any other one fails the run. Every error of the step when absent." }
             }), &["as"]),
+            "off": { "type": "boolean", "default": false, "description": "Turns the step off: every run goes past it, as past a step its if leaves out, and what it holds is not checked. blokctl check refuses anything that still reads its output." },
             "undo": { "$ref": "#/$defs/entries", "description": "Entries that undo the step's effect when a later step fails the run for good, last done first undone." },
             "stream": closed("Sends each piece the step's node writes (ctx.write; its contract has writes) to the caller of a route with stream, as it comes (ADR 0071). On a step that runs a workflow, the pieces are the events its own steps send. Templates read what the step reads, and ${chunk}.", json!({
                 "data": { "description": "The event's data, any JSON with ${} templates (${chunk.text}); the piece itself when absent." },

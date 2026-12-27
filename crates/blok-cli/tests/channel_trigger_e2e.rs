@@ -341,9 +341,13 @@ async fn on_postgres_one_replica_runs_what_all_hear() {
         eprintln!("skipped: no BLOK_TEST_POSTGRES_URL");
         return;
     };
+    let name = format!("blok_channel_{}", std::process::id());
+    let own = blok_store_sql::ScratchDatabase::create(&admin, &name)
+        .await
+        .unwrap();
     let dir = project("pg").await;
-    let a = Server::start(&dir, &admin, "a").await;
-    let b = Server::start(&dir, &admin, "b").await;
+    let a = Server::start(&dir, own.url(), "a").await;
+    let b = Server::start(&dir, own.url(), "b").await;
     // LISTEN starts right after boot.
     tokio::time::sleep(Duration::from_millis(500)).await;
     holds(&a, &b).await;
@@ -365,4 +369,5 @@ async fn on_postgres_one_replica_runs_what_all_hear() {
         (&json!(runs + 2), &json!(0))
     );
     let _ = std::fs::remove_dir_all(&dir);
+    own.drop_database().await.unwrap();
 }

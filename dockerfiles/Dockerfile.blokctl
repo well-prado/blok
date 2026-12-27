@@ -3,14 +3,23 @@
 #   docker build -f dockerfiles/Dockerfile.blokctl -t blokctl:latest .
 #   docker buildx build --platform linux/amd64,linux/arm64 -f dockerfiles/Dockerfile.blokctl -t <your-user>/blokctl:latest --push .
 
+# Studio's screens, packed into the binary below.
+FROM oven/bun:1 AS studio
+WORKDIR /studio
+COPY apps/studio/package.json apps/studio/bun.lock ./
+RUN bun install --frozen-lockfile
+COPY apps/studio ./
+RUN bun run build
+
 FROM rust:1-bookworm AS builder
 WORKDIR /src
 
 COPY Cargo.toml Cargo.lock rustfmt.toml clippy.toml ./
 COPY proto ./proto
 COPY crates ./crates
+COPY --from=studio /studio/dist ./apps/studio/dist
 
-RUN cargo build --release --locked -p blok-cli --bin blokctl \
+RUN BLOK_STUDIO_DIST=/src/apps/studio/dist cargo build --release --locked -p blok-cli --bin blokctl \
     && strip /src/target/release/blokctl
 
 FROM debian:bookworm-slim

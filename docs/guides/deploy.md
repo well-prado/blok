@@ -142,6 +142,38 @@ goes up names those copies, so a deploy does not wait on Docker Hub; the one in 
 A new project goes to your personal team. `--team <name or id>` puts it in another team you can deploy to, and leaves
 a project of the same name in any other team alone.
 
+## Studio in production
+
+[Studio](studio-workflows.md) shows what your app is doing: its runs, its queues, what failed and why. It is off in production until you ask for
+it. There are three ways, and the first needs nothing:
+
+| You want | Do this |
+|---|---|
+| Studio only where you write the app | Nothing. `blokctl studio` on your computer. |
+| To see and act on what runs in production | `--studio` on `serve`, as below. |
+| No Studio in production, and its numbers elsewhere | [Observability](observability.md): metrics, logs and traces for the tools you have. |
+
+To turn it on for an image made by `deploy init`, add the flag to the last line of the `Dockerfile` and ship it as before:
+
+```bash guide-test
+sed -i.old 's/"--workers"\]/"--workers", "--studio"]/' Dockerfile && rm Dockerfile.old
+grep '"--workers", "--studio"\]' Dockerfile
+```
+
+Then make a key for each person, from any computer that reaches the app's database:
+
+```bash
+DATABASE_URL=postgres://... blokctl studio keys add --name Ana --can see,operate
+```
+
+Ana opens `https://<your app>/__blok/studio/` and signs in with it. What each permission opens, and how to cancel a key:
+[Studio on a server](studio.md#on-a-server).
+
+- **Use HTTPS**, which Cloud Run and Fly give you. On Kubernetes it is your ingress.
+- **An open Studio keeps the app awake.** It hears of runs as they happen, so close the tab when you are done with an app that scales to zero.
+- **The values of a run are not kept** under `serve` unless `keepValues` says so ([What the app keeps](studio-api.md#what-the-app-keeps)).
+- **A server's Studio does not change workflows.** They reach it [through Git](studio-workflows.md#save-it-and-take-it-to-production).
+
 ## Pitfalls
 
 - **Scale to zero stops your workers too.** While no replica runs, no queue job

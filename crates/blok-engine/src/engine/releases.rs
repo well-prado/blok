@@ -41,6 +41,10 @@ impl Engine {
             if ran.iter().any(|mark| mark.value["version"] == version) {
                 continue;
             }
+            // Not marked: it runs for this version at the first start after somebody resumed it.
+            if self.is_paused(id).await {
+                continue;
+            }
             ran.sort_by_key(|mark| std::cmp::Reverse(mark.updated_at_ms));
             let previous = ran
                 .first()

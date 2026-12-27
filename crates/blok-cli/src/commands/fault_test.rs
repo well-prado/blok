@@ -17,6 +17,7 @@ use blok_engine::testkit::{FaultKit, FaultReport, run_with_faults};
 use blok_store_memory::MemoryStore;
 use serde_json::{Value, json};
 
+use crate::commands::live_report::Live;
 use crate::commands::node_test::{BenchSite, NodeTestFile, TestBench, test_workers};
 use crate::commands::node_test_http::with_fake_http;
 use crate::commands::workflow_test::{read_workflow_test, workflow_tests};
@@ -25,20 +26,28 @@ use crate::project::{BlokProjectConfig, load_project_units};
 /// The code `blokctl test --faults` fails with when a plan broke a promise.
 pub const CODE_FAULT_TESTS_FAILED: &str = "fault_tests_failed";
 
-pub async fn cmd_test_faults(
-    project_dir: &Path,
-    workflow: &str,
-    input: Option<&str>,
-    auth: Option<&str>,
-    as_json: bool,
-    database: Option<&str>,
-) -> Result<String, BlokError> {
-    let input: Value = match input {
-        Some(raw) => serde_json::from_str(raw).map_err(|e| {
-            BlokError::invalid_input(format!("--input is not JSON: {e}"), "cli.test")
-        })?,
-        None => json!({}),
-    };
+/// What `--faults` runs, and how.
+#[derive(Debug, Clone, Copy)]
+pub struct FaultRun<'a> {
+    pub workflow: &'a str,
+    /// JSON; `-` reads it from stdin, where no other user of the machine sees it.
+    pub input: Option<&'a str>,
+    pub auth: Option<&'a str>,
+    pub as_json: bool,
+    pub database: Option<&'a str>,
+    pub live: Live,
+}
+
+pub async fn cmd_test_faults(project_dir: &Path, run: FaultRun<'_>) -> Result<String, BlokError> {
+    let FaultRun {
+        workflow,
+        auth,
+        as_json,
+        database,
+        live,
+        ..
+    } = run;
+    let input = read_input(run.input)?;
     let project = BlokProjectConfig::load(project_dir)?;
     let workers = test_workers();
     let site = BenchSite {
@@ -46,10 +55,16 @@ pub async fn cmd_test_faults(
         project: &project,
         workers: &workers,
         database,
+        live,
         secrets: None,
     };
     let journal: Arc<dyn RunJournal> = Arc::new(MemoryStore::new());
     let mut kit = FaultKit::new(Arc::clone(&journal), 1_000_000);
+    if live.is_on() {
+        kit = kit.told_by(Arc::new(move |total, outcome| {
+            live.tell("fault", json!({ "total": total, "outcome": outcome }));
+        }));
+    }
     if let Some(subject) = auth {
         kit = kit.with_auth(Principal {
             subject: subject.to_owned(),
@@ -73,11 +88,15 @@ pub async fn cmd_test_faults(
     let report = run_with_faults(&kit, &engine, workflow, &input, "faults").await;
     drop(engine);
     bench.close().await;
-    let report = report?;
+    told(&report?, as_json)
+}
+
+/// The report as text or JSON; an error when a fault did not end as it should.
+fn told(report: &FaultReport, as_json: bool) -> Result<String, BlokError> {
     let text = if as_json {
-        serde_json::to_string_pretty(&report).unwrap_or_default()
+        serde_json::to_string_pretty(report).unwrap_or_default()
     } else {
-        render(&report)
+        render(report)
     };
     if report.ok() {
         return Ok(text);
@@ -87,7 +106,19 @@ pub async fn cmd_test_faults(
         text,
         "cli.test",
         blok_domain::ErrorCategory::Validation,
-    ))
+    )
+    .with_details(json!(report)))
+}
+
+fn read_input(given: Option<&str>) -> Result<Value, BlokError> {
+    let raw = match given {
+        None => return Ok(json!({})),
+        Some("-") => std::io::read_to_string(std::io::stdin())
+            .map_err(|e| crate::project::cli_io("read the input from stdin", &e))?,
+        Some(raw) => raw.to_owned(),
+    };
+    serde_json::from_str(&raw)
+        .map_err(|e| BlokError::invalid_input(format!("--input is not JSON: {e}"), "cli.test"))
 }
 
 /// The connections, setup and fake service of the workflow's `<name>.test.json`, or none without one.

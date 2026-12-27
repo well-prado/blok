@@ -32,6 +32,7 @@ pub enum Code {
     UnknownReference,
     MayNotHaveRun,
     MayBeNull,
+    StepOff,
     AuthNotRequired,
     MissingConnection,
     BadConnection,
@@ -67,6 +68,7 @@ impl Code {
             Self::UnknownReference => "unknown-reference",
             Self::MayNotHaveRun => "may-not-have-run",
             Self::MayBeNull => "may-be-null",
+            Self::StepOff => "step-off",
             Self::AuthNotRequired => "auth-not-required",
             Self::MissingConnection => "missing-connection",
             Self::BadConnection => "bad-connection",
@@ -107,6 +109,7 @@ impl Code {
             }
             Self::MayNotHaveRun => "Read it after the step, under the same \"if\".",
             Self::MayBeNull => "Read it under an \"if\" that proves it is there.",
+            Self::StepOff => "Turn that step on, or turn off what reads it too.",
             Self::AuthNotRequired => "Set the trigger's auth.mode to \"required\".",
             Self::MissingConnection => {
                 "Bind it in the step's \"connect\": blokctl connection add <provider>."

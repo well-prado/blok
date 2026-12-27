@@ -104,6 +104,8 @@ pub const CODE_FORBIDDEN: &str = "forbidden";
 pub const CODE_INVALID_SIGNATURE: &str = "invalid_signature";
 pub const CODE_WORKFLOW_SUSPENDED: &str = "workflow_suspended";
 pub const CODE_LEASE_LOST: &str = "lease_lost";
+/// Somebody trying a workflow out asked it to stop there, or it may not go on (BLOK-444).
+pub const CODE_TRY_STOPPED: &str = "try_stopped";
 /// What an error of the run itself names as its node.
 const RUN_NODE: &str = "engine";
 /// A run that a person or another run stopped (BLOK-416): the error its next step fails with.
@@ -384,10 +386,10 @@ impl BlokError {
         self.code == CODE_RUN_CANCELLED && self.node == RUN_NODE
     }
 
-    /// True for the errors that end an execution without failing its run: a suspension, or a
-    /// lost lease. No `onError`, undo or end write runs for them.
+    /// True for the errors that end an execution without failing its run: a suspension, a lost
+    /// lease, or a try that stops where it was asked to. No `onError`, undo or end write runs for them.
     pub fn stops_run(&self) -> bool {
-        self.code == CODE_WORKFLOW_SUSPENDED || self.code == CODE_LEASE_LOST
+        [CODE_WORKFLOW_SUSPENDED, CODE_LEASE_LOST, CODE_TRY_STOPPED].contains(&self.code.as_str())
     }
 
     /// True if this error may be retried when the node is marked idempotent (`PATTERN.md` step 7).

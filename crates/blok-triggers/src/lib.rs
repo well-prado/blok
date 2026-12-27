@@ -20,7 +20,7 @@ pub mod stream_source;
 pub mod syntax_check;
 
 pub use channel::ChannelWorker;
-pub use cron::{CronJob, CronScheduler, CronTickOutcome};
+pub use cron::{CRON_MARKS, CronJob, CronScheduler, CronTickOutcome};
 pub use http_axum::{
     AxumHttpConfig, RouteProblem, build_http_router, caller_addr, check_routes, count_unrouted,
     openapi_router, path_shape,

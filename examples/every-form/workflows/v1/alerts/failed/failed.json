@@ -1,0 +1,35 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "alerts/failed",
+  "description": "Hears of each payment that failed for good.",
+  "version": "1.0.0",
+  "trigger": {
+    "runs": {
+      "on": [
+        "failed",
+        "stuck"
+      ],
+      "workflows": [
+        "orders/pay"
+      ]
+    }
+  },
+  "steps": [
+    {
+      "name": "id",
+      "node": "id/uuid@1"
+    },
+    {
+      "name": "heard",
+      "node": "db/write@1",
+      "inputs": {
+        "query": "heard/add",
+        "params": {
+          "id": "${id.id}",
+          "who": "alerts/failed",
+          "what": "${request.body.runId}"
+        }
+      }
+    }
+  ]
+}

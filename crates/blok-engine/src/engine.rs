@@ -2,16 +2,18 @@
 
 mod cancel;
 mod failures;
+mod pause;
 mod releases;
 mod rerun;
 mod timeout;
+mod trial;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use blok_domain::error::RETRY_AFTER_MS;
+use blok_domain::error::{CODE_TRY_STOPPED, RETRY_AFTER_MS};
 use blok_domain::{
     BlokError, Branch, CODE_LEASE_LOST, CODE_RUN_CANCELLED, CODE_WORKFLOW_SUSPENDED,
     ConnectionBudget, Entry, ErrorCategory, Finding, Lookup, NodeContract, NodeShape, OnTimeout,
@@ -25,18 +27,21 @@ use serde_json::{Map, Value, json};
 use tokio::sync::Semaphore;
 
 pub use failures::{FAILURE_GAP_MS, FailedStep};
+pub use pause::{CODE_WORKFLOW_PAUSED, CRON_MARKS, PAUSED_QUEUES, Pause};
 pub use releases::RELEASES;
-pub use rerun::{CODE_INPUT_NOT_KEPT, Rerun, RerunAsk, RerunPlan};
+pub use rerun::{CODE_INPUT_NOT_KEPT, Rerun, RerunAsk, RerunPlan, placeholders};
 
 use crate::ai_usage::{AiUsage, AiUsageLayer};
 use crate::budget::BudgetLayer;
+use crate::connection_health::ConnectionHealth;
 use crate::context::CallOptions;
 use crate::deferred::{DeferredJournal, Tracked};
 use crate::forget::Replay;
 use crate::kept_values::{KeepValues, Keeping};
 use crate::layers::{
-    ConnectionInjectionLayer, IdempotencyLayer, JournalLayer, Next, RetryTimeoutLayer, SpanLayer,
-    SqlCapabilityLayer, StepCall, StepLayer, ValidationLayer, is_waiting,
+    ConnectionInjectionLayer, ConnectionOutcomeLayer, IdempotencyLayer, JournalLayer, Next,
+    RetryTimeoutLayer, SpanLayer, SqlCapabilityLayer, StepCall, StepLayer, ValidationLayer,
+    is_waiting,
 };
 use crate::live::{LiveState, Subject};
 use crate::nodes::SystemDeps;
@@ -44,6 +49,7 @@ use crate::nodes::parse_named_files;
 use crate::nodes::signal::fresh_dedupe_key;
 use crate::pieces::StreamOut;
 use crate::plan::{Does, LoadedWorkflow, RunPlan, reached, seal_plans};
+use crate::ports::StudioMetadataStore;
 use crate::ports::{
     BlockJournal, CODE_RUN_NOT_FOUND, CODE_RUN_RETRYING, CODE_WAIT_TIMEOUT, Clock, Fence,
     HttpClient, IdempotencyStore, Logger, MemorySecretStore, NextAttempt, NodeHandler, NoopLogger,
@@ -66,6 +72,10 @@ use crate::tx::{COMMITTED, OneCommit, TxBlock, TxSqlLayer, TxStepLayer};
 pub(crate) use cancel::{first_run, stopped};
 use timeout::in_time;
 pub use timeout::{RunAge, RunEnds};
+pub use trial::{
+    CODE_NEEDS_CONFIRMATION, CODE_UNKNOWN_STEP, Given, Outside, Stop, StopWhy, Trial, Tried,
+    TryAsk, is_try,
+};
 
 /// Builder enforcing explicit dependency injection (DIP — zero singletons, zero `std::env`).
 pub struct EngineBuilder {
@@ -84,6 +94,7 @@ pub struct EngineBuilder {
     trace_store: Option<Arc<dyn TraceStore>>,
     sql: Option<Arc<dyn SqlGateway>>,
     kv: Option<Arc<dyn crate::kv::KvStore>>,
+    pauses: Option<Arc<dyn StudioMetadataStore>>,
     queries: BTreeMap<String, String>,
     templates: BTreeMap<String, String>,
     http: Option<Arc<dyn HttpClient>>,
@@ -135,6 +146,7 @@ impl EngineBuilder {
             trace_store: None,
             sql: None,
             kv: None,
+            pauses: None,
             queries: BTreeMap::new(),
             templates: BTreeMap::new(),
             http: None,
@@ -276,6 +288,12 @@ impl EngineBuilder {
         self
     }
 
+    /// Where the workflows people paused are kept (BLOK-448); without it none can be.
+    pub fn pauses(mut self, store: Arc<dyn StudioMetadataStore>) -> Self {
+        self.pauses = Some(store);
+        self
+    }
+
     /// The project's named queries (`queries/<name>.sql` by `<name>`), for `db/query@1` and
     /// `db/write@1`; `build` refuses one that does not parse, and a step that misuses one.
     pub fn queries(mut self, texts: BTreeMap<String, String>) -> Self {
@@ -382,11 +400,15 @@ impl EngineBuilder {
         spans: &Arc<dyn SpanSink>,
         journal: Option<&Arc<DeferredJournal>>,
         journal_in_tx: bool,
-        ai_usage: Option<&Arc<AiUsage>>,
+        (ai_usage, health): &(Option<Arc<AiUsage>>, Option<Arc<ConnectionHealth>>),
     ) -> Vec<Arc<dyn StepLayer>> {
         let mut layers: Vec<Arc<dyn StepLayer>> = std::mem::take(&mut self.outer_layers);
         layers.push(Arc::new(SpanLayer::new(Arc::clone(spans))));
         layers.push(Arc::new(ValidationLayer));
+        layers.push(Arc::new(ConnectionOutcomeLayer {
+            secrets: Arc::clone(&self.secrets),
+            health: health.clone(),
+        }));
         if self.sql.is_some() {
             layers.push(Arc::new(TxStepLayer {
                 journal: journal.cloned(),
@@ -409,9 +431,10 @@ impl EngineBuilder {
                 ttl,
             )));
         }
-        layers.push(Arc::new(ConnectionInjectionLayer::new(Arc::clone(
-            &self.secrets,
-        ))));
+        layers.push(Arc::new(ConnectionInjectionLayer::new(
+            Arc::clone(&self.secrets),
+            Arc::clone(&self.clock),
+        )));
         if let Some(gateway) = &self.sql {
             layers.push(Arc::new(SqlCapabilityLayer::new(Arc::clone(gateway))));
             layers.push(Arc::new(TxSqlLayer));
@@ -427,7 +450,7 @@ impl EngineBuilder {
         // Innermost, as the budgets: each try of a model node that answered counts.
         let ai_layer =
             |ai: &Arc<AiUsage>| Arc::new(AiUsageLayer(Arc::clone(ai))) as Arc<dyn StepLayer>;
-        layers.extend(ai_usage.map(ai_layer));
+        layers.extend(ai_usage.as_ref().map(ai_layer));
         layers
     }
 
@@ -435,6 +458,16 @@ impl EngineBuilder {
         let mut found = crate::budget::problems(&self.budgets);
         found.extend(self.ai.problems());
         found
+    }
+
+    fn connection_health(&self) -> Option<Arc<ConnectionHealth>> {
+        let sql = self.sql.clone()?;
+        let clock = Arc::clone(&self.clock);
+        Some(Arc::new(ConnectionHealth::new(
+            sql,
+            clock,
+            self.budgets.clone(),
+        )))
     }
 
     fn ai_usage(&self) -> Option<Arc<AiUsage>> {
@@ -474,6 +507,13 @@ impl EngineBuilder {
         Some(Arc::new(DeferredJournal::new(journal, patience, redactor)))
     }
 
+    /// Every problem found, with those of the configuration, or none.
+    fn no_problems(&self, found: &[Problem]) -> Result<(), Vec<String>> {
+        let mut problems = said(found);
+        problems.extend(self.config_problems());
+        problems.is_empty().then_some(()).ok_or(problems)
+    }
+
     pub fn build(mut self) -> Result<(Engine, BTreeMap<String, WorkflowShape>), Vec<String>> {
         let headers = credential_headers(&self.workflows);
         (self.redactor, self.never_store) = hiding(&self.redactor, &self.never_store, &headers);
@@ -488,16 +528,12 @@ impl EngineBuilder {
             .collect();
         let (checked, shapes) = find_problems(&self.workflows, &contracts);
         problems.extend(checked);
-        let mut problems = said(&problems);
-        problems.extend(self.config_problems());
-        if !problems.is_empty() {
-            return Err(problems);
-        }
+        self.no_problems(&problems)?;
         let spans = self.spans_per_run();
         let journal_in_tx = self.journal_in_tx();
         let journal = self.deferred_journal();
-        let ai_usage = self.ai_usage();
-        let layers = self.step_layers(&spans, journal.as_ref(), journal_in_tx, ai_usage.as_ref());
+        let kept = (self.ai_usage(), self.connection_health());
+        let layers = self.step_layers(&spans, journal.as_ref(), journal_in_tx, &kept);
         let built_requests = Arc::new(std::mem::take(&mut self.built_requests));
         self.cards.fill(&self.workflows, &shapes);
         let loaded = load_workflows(self.workflows, &built_requests, &shapes);
@@ -536,7 +572,9 @@ impl EngineBuilder {
             templates,
             cards: self.cards,
             built_requests,
-            ai_usage,
+            ai_usage: kept.0,
+            health: kept.1,
+            pauses: self.pauses.map(|store| Arc::new(pause::Pauses::new(store))),
         };
         Ok((engine, shapes))
     }
@@ -629,6 +667,9 @@ pub struct Engine {
     built_requests: Arc<BTreeMap<String, blok_domain::JsonSchema>>,
     /// What AI models use here; none without a project database.
     ai_usage: Option<Arc<AiUsage>>,
+    health: Option<Arc<ConnectionHealth>>,
+    /// The workflows whose triggers start nothing for now.
+    pauses: Option<Arc<pause::Pauses>>,
 }
 
 /// The fences of the runs an engine runs now, and the thaw their leases were last renewed after.
@@ -671,6 +712,10 @@ impl Drop for HeldRun<'_> {
 
 impl Engine {
     /// What AI models use and cost here; none without a project database.
+    pub fn connection_health(&self) -> Option<&ConnectionHealth> {
+        self.health.as_deref()
+    }
+
     pub fn ai_usage(&self) -> Option<&AiUsage> {
         self.ai_usage.as_deref()
     }
@@ -819,6 +864,8 @@ impl Engine {
             cards: Arc::clone(&self.cards),
             built_requests: Arc::clone(&self.built_requests),
             ai_usage: self.ai_usage.clone(),
+            pauses: self.pauses.clone(),
+            health: self.health.clone(),
         };
         Ok((engine, recheck.shapes))
     }
@@ -902,13 +949,7 @@ impl Engine {
             ..CallOptions::default()
         };
         let scope = self.workflow_scope(wf, request, &options)?;
-        let mut input = Map::new();
-        for (key, value) in step.inputs.iter() {
-            if let Lookup::Present(value) = render_json(value, &scope, id)? {
-                input.insert(key.clone(), value);
-            }
-        }
-        let mut input = Value::Object(input);
+        let mut input = render_inputs(step, &scope, id)?;
         if self.is_workflow(&step.node, &options) {
             input = called_request(input, &scope);
             options.parent = Some(id.to_owned());
@@ -990,7 +1031,11 @@ impl Engine {
         let seg = TraceContext::for_segment(incoming, &run_id, started_at_ms);
         let (outcome, spans) = Box::pin(in_segment(
             seg,
-            collect_spans(&self.keeping, self.dispatch(id, input, options)),
+            collect_spans(
+                &self.keeping,
+                options.trial.is_some(),
+                self.dispatch(id, input, options),
+            ),
         ))
         .await;
         let mut facts = Arc::unwrap_or_clone(facts);
@@ -1000,7 +1045,11 @@ impl Engine {
         let run = TraceRun {
             run_id,
             workflow_id: id.to_owned(),
-            ok: outcome.is_ok(),
+            // A try that got where it was asked to stop did not fail.
+            ok: match &outcome {
+                Ok(_) => true,
+                Err(err) => err.code == CODE_TRY_STOPPED,
+            },
             error_code: outcome.as_ref().err().map(|e| e.code.clone()),
             duration_ms: start.elapsed().as_secs_f64() * 1000.0,
             started_at_ms,
@@ -1021,6 +1070,11 @@ impl Engine {
         options: CallOptions,
     ) -> Result<Value, BlokError> {
         if let Some(handler) = self.nodes.get(id) {
+            // What a node measures in a try is no measure of the app.
+            let metrics: Arc<dyn SpanSink> = match options.trial {
+                Some(_) => Arc::new(NoopSpanSink),
+                None => Arc::clone(&self.spans),
+            };
             let req = StepCall {
                 handler: Arc::clone(handler),
                 contract: self
@@ -1030,7 +1084,7 @@ impl Engine {
                 input,
                 options,
                 log: Arc::clone(&self.log),
-                metrics: Arc::clone(&self.spans),
+                metrics,
                 connections: BTreeMap::new(),
                 sql: None,
                 kv: None,
@@ -1524,6 +1578,7 @@ impl Engine {
         // A sub-workflow step's path is the prefix its steps' keys carry (ADR 0035).
         let path = parent.as_ref().and(options.step_key_prefix.clone());
         let within = options.within.clone();
+        let branch = options.branch.as_deref().map(str::to_owned);
         if path.is_some() {
             options.within.clone_from(&path);
         }
@@ -1555,6 +1610,7 @@ impl Engine {
             error: outcome.as_ref().err().map(|e| e.code.clone()),
             path,
             within,
+            branch,
         });
         keep_ended(kept, outcome.as_ref());
         outcome
@@ -1617,6 +1673,7 @@ impl Engine {
     /// caller or resumed is journaled as ever.
     fn commits_once(&self, options: &CallOptions) -> bool {
         options.caller_waits
+            && options.trial.is_none()
             && options.parent.is_none()
             && options.fence.is_none()
             && options.run_key.is_none()
@@ -2180,7 +2237,8 @@ impl Engine {
         options: &mut CallOptions,
     ) -> Result<Option<Value>, BlokError> {
         // A child step runs under its parent's fence; a claimed or resumed run holds one already.
-        if options.parent.is_some() || options.fence.is_some() {
+        // A try is no run of the app: nothing resumes it, and it holds nothing.
+        if options.parent.is_some() || options.fence.is_some() || options.trial.is_some() {
             return Ok(None);
         }
         let (Some(journal), Some(run_id)) = (&self.journal, &options.run_id) else {
@@ -2422,7 +2480,7 @@ impl Engine {
                 match entry {
                     Entry::Conditions { conditions } => {
                         let nested = child_prefix_options(options, &format!("c{idx}"));
-                        self.run_conditions(wf_id, conditions, scope, undos, &nested)
+                        self.run_conditions(wf_id, conditions, scope, undos, nested)
                             .await?;
                     }
                     Entry::Parallel { parallel } => {
@@ -2457,14 +2515,19 @@ impl Engine {
                     }
                     Entry::Wait(wait) => {
                         let wait_key = wait_key(options, wait, idx);
-                        self.run_wait(wf_id, &wait_key, wait, scope, options)
-                            .await?;
+                        if !self.wait_given(wf_id, &wait_key, wait, scope, options)? {
+                            self.run_wait(wf_id, &wait_key, wait, scope, options)
+                                .await?;
+                        }
                     }
                     Entry::Step(step) => {
                         self.run_step(wf_id, step, scope, undos, options).await?;
                     }
                 }
                 self.keep_late_tags(wf_id, scope, options).await;
+                if let Some(trial) = &options.trial {
+                    trial.after(&trial::entry_key(entry, idx, options))?;
+                }
             }
             Ok(())
         })
@@ -2579,19 +2642,23 @@ impl Engine {
         branches: &[Branch],
         scope: &mut Scope,
         undos: &mut Vec<UndoRecord>,
-        options: &CallOptions,
+        mut options: CallOptions,
     ) -> Result<(), BlokError> {
-        for branch in branches {
-            match branch {
+        for (idx, branch) in branches.iter().enumerate() {
+            let steps = match branch {
                 Branch::If { condition, steps } => {
-                    if eval_condition(condition, scope, wf_id)? {
-                        return self.run_entries(wf_id, steps, scope, undos, options).await;
+                    if !eval_condition(condition, scope, wf_id)? {
+                        continue;
                     }
+                    steps
                 }
-                Branch::Else { steps } => {
-                    return self.run_entries(wf_id, steps, scope, undos, options).await;
-                }
-            }
+                Branch::Else { steps } => steps,
+            };
+            options.branch = Some(match &options.branch {
+                Some(outer) => format!("{outer}.{idx}").into(),
+                None => idx.to_string().into(),
+            });
+            return self.run_entries(wf_id, steps, scope, undos, &options).await;
         }
         Ok(())
     }
@@ -2761,10 +2828,11 @@ impl Engine {
         undos: &mut Vec<UndoRecord>,
         options: &CallOptions,
     ) -> Result<(), BlokError> {
-        if let Some(cond) = &step.condition
-            && !eval_condition(cond, scope, wf_id)?
-        {
+        if !step_runs(step, scope, wf_id)? {
             skip_step(step, scope);
+            return Ok(());
+        }
+        if self.take_given(wf_id, step, scope, options) {
             return Ok(());
         }
         self.known_step(wf_id, step, options)?;
@@ -2811,11 +2879,8 @@ impl Engine {
                 }
             }
         }
-        scope.set(&step.name, output);
-        if let Some(catch) = &step.catch {
-            scope.skip(&catch.name);
-        }
-        if let Some(undo_steps) = &step.undo {
+        set_output(step, scope, output);
+        if let Some(undo_steps) = trial::to_undo(step, options) {
             undos.push(UndoRecord {
                 step_name: step.name.clone(),
                 steps: undo_steps.clone(),
@@ -2970,13 +3035,7 @@ impl Engine {
         parent_options: &CallOptions,
         sink: &SubUndos,
     ) -> Result<Value, BlokError> {
-        let mut rendered_map = Map::new();
-        for (key, val) in step.inputs.iter() {
-            if let Lookup::Present(v) = render_json(val, scope, wf_id)? {
-                rendered_map.insert(key.clone(), v);
-            }
-        }
-        let rendered = Value::Object(rendered_map);
+        let rendered = render_inputs(step, scope, wf_id)?;
 
         let is_subworkflow = self.is_workflow(&step.node, parent_options);
         let payload = if is_subworkflow {
@@ -2989,11 +3048,13 @@ impl Engine {
             Some(i) => format!("{}[{i}]", step.name),
             None => step.name.clone(),
         };
+        let path = undo_key(parent_options, &step_key);
+        let at = (step_key.as_str(), path.as_str());
+        if let Some(output) = self.instead(wf_id, step, at, &payload, parent_options)? {
+            return Ok(output);
+        }
         let step_key_prefix = if is_subworkflow {
-            Some(match &parent_options.step_key_prefix {
-                Some(p) => format!("{p}:{step_key}"),
-                None => step_key.clone(),
-            })
+            Some(path)
         } else {
             parent_options.step_key_prefix.clone()
         };
@@ -3016,6 +3077,7 @@ impl Engine {
             attempt: parent_options.attempt,
             output: step.output.clone(),
             within: parent_options.within.clone(),
+            branch: parent_options.branch.clone(),
             sub_undos: is_subworkflow.then(|| sink.clone()),
             depth: parent_options.depth,
             now_ms: parent_options.now_ms,
@@ -3024,6 +3086,8 @@ impl Engine {
             failed_step: parent_options.failed_step.clone(),
             ends: parent_options.ends.clone(),
             one_commit: parent_options.one_commit.clone(),
+            as_step: parent_options.trial.is_some(),
+            trial: parent_options.trial.clone(),
             stream: Self::step_stream(wf_id, step, scope, parent_options)?,
             ..CallOptions::default()
         };
@@ -3328,6 +3392,9 @@ fn reported(kept: Option<BlokError>, next: BlokError) -> BlokError {
     let Some(kept) = kept else {
         return next;
     };
+    if kept.code == CODE_TRY_STOPPED {
+        return next;
+    }
     let suspended = |err: &BlokError| err.code == CODE_WORKFLOW_SUSPENDED;
     match (suspended(&kept), suspended(&next)) {
         (true, false) => next,
@@ -3405,6 +3472,34 @@ fn undo_key(options: &CallOptions, step_name: &str) -> String {
         Some(prefix) => format!("{prefix}:{step_name}"),
         None => step_name.to_owned(),
     }
+}
+
+/// A step's inputs with its templates filled in, less those that read nothing.
+fn render_inputs(step: &Step, scope: &Scope, wf_id: &str) -> Result<Value, BlokError> {
+    let mut rendered = Map::new();
+    for (key, value) in step.inputs.iter() {
+        if let Lookup::Present(value) = render_json(value, scope, wf_id)? {
+            rendered.insert(key.clone(), value);
+        }
+    }
+    Ok(Value::Object(rendered))
+}
+
+/// A step that succeeded: its output is there, and no error of its `catch`.
+fn set_output(step: &Step, scope: &mut Scope, output: Value) {
+    scope.set(&step.name, output);
+    if let Some(catch) = &step.catch {
+        scope.skip(&catch.name);
+    }
+}
+
+/// Whether a step runs: it is not turned off, and its `if` holds.
+fn step_runs(step: &Step, scope: &Scope, wf_id: &str) -> Result<bool, BlokError> {
+    if step.off {
+        return Ok(false);
+    }
+    let condition = step.condition.as_ref();
+    condition.map_or(Ok(true), |cond| eval_condition(cond, scope, wf_id))
 }
 
 /// A step its `if` left out: neither its output nor the error of its `catch` is there.

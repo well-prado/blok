@@ -1,0 +1,33 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "orders/ship",
+  "description": "Ships one order: other workflows call it.",
+  "version": "1.0.0",
+  "input": {
+    "type": "object",
+    "required": [
+      "order"
+    ],
+    "properties": {
+      "order": {
+        "type": "string"
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "shipped",
+      "node": "db/write@1",
+      "inputs": {
+        "query": "orders/set",
+        "params": {
+          "id": "${request.body.order}",
+          "status": "shipped"
+        }
+      }
+    }
+  ],
+  "result": {
+    "order": "${request.body.order}"
+  }
+}

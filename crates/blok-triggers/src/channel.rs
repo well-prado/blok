@@ -124,7 +124,10 @@ impl ChannelWorker {
             }
             if due {
                 started = Instant::now();
-                self.run_once(&mut hold).await;
+                // What a paused one would find, the first run after the pause finds.
+                if !self.engine.is_paused(&self.workflow_id).await {
+                    self.run_once(&mut hold).await;
+                }
             }
             drop(work);
             if due {

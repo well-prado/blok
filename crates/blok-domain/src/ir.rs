@@ -498,6 +498,10 @@ impl Catch {
 pub struct Step {
     pub name: String,
     pub node: String,
+    /// Turned off (BLOK-448): every run goes past it as past one its `if` leaves out, and nothing
+    /// may read what it would return.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub off: bool,
     #[serde(default, skip_serializing_if = "OrderedInputs::is_empty")]
     pub inputs: OrderedInputs,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

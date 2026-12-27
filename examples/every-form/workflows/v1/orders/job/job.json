@@ -1,0 +1,49 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "orders/job",
+  "description": "Puts a job on the packing queue by hand.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/orders/jobs",
+      "body": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "bank": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "slow",
+              "refused",
+              "away"
+            ],
+            "default": "ok"
+          }
+        }
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "queued",
+      "node": "queue/enqueue@1",
+      "inputs": {
+        "queue": "pack",
+        "payload": {
+          "id": "${request.body.id}",
+          "bank": "${request.body.bank}"
+        }
+      }
+    }
+  ],
+  "result": {
+    "id": "${request.body.id}"
+  }
+}

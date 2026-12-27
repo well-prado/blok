@@ -19,6 +19,7 @@ blok-http.workspace = true
 blok-triggers.workspace = true
 async-trait.workspace = true
 axum.workspace = true
+flate2.workspace = true
 futures.workspace = true
 reqwest.workspace = true
 serde.workspace = true
@@ -34,5 +35,4 @@ tower.workspace = true
 [dev-dependencies]
 blok-store-memory.workspace = true
 blok-store-sql.workspace = true
-flate2.workspace = true
 tokio-tungstenite = "0.24"
