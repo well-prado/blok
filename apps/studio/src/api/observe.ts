@@ -9,10 +9,13 @@ export type Point = [at: number, value: number];
 export interface Series {
 	labels: Record<string, string>;
 	points: Point[];
+	/** The range began before this moment, and the app only has numbers from it on. */
+	since?: number;
 }
 
 interface Answer {
 	missing?: Absent[];
+	sinceMs?: number;
 	data: {
 		resultType: "matrix" | "vector" | "scalar";
 		result: { metric: Record<string, string>; value?: [number, string]; values?: [number, string][] }[] | [number, string];
@@ -22,11 +25,12 @@ interface Answer {
 const point = ([at, value]: [number, string]): Point => [at, Number(value)];
 
 /** The answer of a metrics query as lines; a single value is a line of one point. */
-export function toSeries({ data }: Answer): Series[] {
-	if (data.resultType === "scalar") return [{ labels: {}, points: [point(data.result as [number, string])] }];
+export function toSeries({ data, sinceMs }: Answer): Series[] {
+	if (data.resultType === "scalar") return [{ labels: {}, points: [point(data.result as [number, string])], since: sinceMs }];
 	return (data.result as Exclude<Answer["data"]["result"], [number, string]>).map((one) => ({
 		labels: one.metric,
 		points: (one.values ?? (one.value ? [one.value] : [])).map(point).filter(([, value]) => !Number.isNaN(value)),
+		since: sinceMs,
 	}));
 }
 

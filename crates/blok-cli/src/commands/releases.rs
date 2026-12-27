@@ -1,6 +1,7 @@
 //! The project as `serve` found it, for its history (BLOK-449): the workflows with their text and
-//! their lines, the contracts, and the hash of every other file. Only what is in the project's
-//! folder for everybody to read: no variable, no connection, no `.env`.
+//! their lines, the contracts, and the hash of every other file, with the text of the few a Studio
+//! with no folder shows the app by (BLOK-558). Only what is in the project's folder for everybody to
+//! read: no variable, no connection, no `.env`.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -21,7 +22,9 @@ use crate::project::BlokProjectConfig;
 /// Who published it, where there is no Git to ask: `blokctl cloud deploy` puts it in the upload.
 pub(crate) const ABOUT_FILE: &str = ".blok/release.json";
 /// The folders whose files make the project, apart from `workflows/`.
-const FOLDERS: [&str; 7] = [
+const FOLDERS: [&str; 9] = [
+    "alerts",
+    "dashboards",
     "nodes",
     "queries",
     "migrations",
@@ -30,6 +33,15 @@ const FOLDERS: [&str; 7] = [
     "locks",
     "client",
 ];
+/// What the project is set to, and what its connectors say of themselves.
+const FILES: [&str; 2] = ["blok.json", "blok.lock"];
+
+/// Whether a release keeps the text of the file `path`: a Studio outside the app shows it.
+fn is_read_elsewhere(path: &str) -> bool {
+    let dashboard = path.strip_prefix("dashboards/");
+    let name = dashboard.and_then(|file| file.strip_suffix(".json"));
+    FILES.contains(&path) || name.is_some_and(|name| !name.contains('/'))
+}
 
 /// What a project is made of, read while the server already answers.
 pub(crate) struct Project {
@@ -89,17 +101,23 @@ impl Project {
         for folder in FOLDERS {
             hashes(&self.folder, Path::new(folder), &mut files);
         }
-        if let Ok(bytes) = std::fs::read(self.folder.join("blok.json")) {
-            files.insert("blok.json".to_owned(), hash(&bytes));
+        for file in FILES {
+            if let Ok(bytes) = std::fs::read(self.folder.join(file)) {
+                files.insert(file.to_owned(), hash(&bytes));
+            }
         }
         parts.extend(self.nodes(&mut files));
         parts.extend(files.into_iter().map(|(path, hash)| Part {
             kind: PartKind::File,
-            id: path,
             about: json!({ "hash": hash }),
-            body: None,
+            body: self.text(&path).map(|text| json!({ "text": text })),
+            id: path,
         }));
         parts
+    }
+
+    fn text(&self, path: &str) -> Option<String> {
+        is_read_elsewhere(path).then(|| std::fs::read_to_string(self.folder.join(path)).ok())?
     }
 
     fn workflow(&self, id: &str, workflow: &Workflow) -> Part {

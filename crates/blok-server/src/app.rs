@@ -39,6 +39,7 @@ use crate::realtime::{
     realtime_router, socketio_router,
 };
 use crate::studio_api::apart::{Apart, AskDesk};
+use crate::studio_api::dashboards::Dashboards;
 use crate::studio_api::fleet::Fleet;
 use crate::studio_api::screens::Screens;
 use crate::studio_api::static_ui::{page_errors, serve_public_spa};
@@ -188,7 +189,7 @@ pub struct BlokServerBuilder {
     contracts: Arc<Vec<NodeContract>>,
     shapes: Arc<BTreeMap<String, WorkflowShape>>,
     screens: Screens,
-    dashboards_dir: Option<PathBuf>,
+    dashboards: Option<Dashboards>,
     workflow_sources: Arc<crate::studio_api::WorkflowSources>,
     shelf: Option<Arc<dyn crate::studio_api::shelf::Shelf>>,
     files: Option<Arc<dyn crate::studio_api::files::ProjectFiles>>,
@@ -252,7 +253,7 @@ impl BlokServerBuilder {
             contracts: Arc::default(),
             shapes: shapes.into(),
             screens: Screens::default(),
-            dashboards_dir: None,
+            dashboards: None,
             workflow_sources: Arc::default(),
             shelf: None,
             files: None,
@@ -351,7 +352,14 @@ impl BlokServerBuilder {
 
     /// The app's `dashboards/` folder, which Studio reads at `/__blok/api/dashboards` (CLOUD-12).
     pub fn dashboards_dir(mut self, dir: PathBuf) -> Self {
-        self.dashboards_dir = Some(dir);
+        self.dashboards = Some(Dashboards::Folder(dir));
+        self
+    }
+
+    /// The app's dashboards by name, where there is no folder to read them from.
+    #[must_use]
+    pub fn dashboards(mut self, texts: BTreeMap<String, String>) -> Self {
+        self.dashboards = Some(Dashboards::Kept(Arc::new(texts)));
         self
     }
 
@@ -986,7 +994,7 @@ impl BlokServerBuilder {
             shapes: self.shapes,
             contracts: self.contracts,
             screens: self.screens,
-            dashboards_dir: self.dashboards_dir,
+            dashboards: self.dashboards,
             realtime_hub: self.realtime_hub,
             workflow_sources: self.workflow_sources,
             shelf: self.shelf,

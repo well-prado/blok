@@ -6,18 +6,25 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 
-use blok_domain::{BlokError, ErrorCategory, NodeContract, Workflow};
-use blok_engine::releases::{Kept, PartKind, Releases};
+use blok_domain::{BlokError, ErrorCategory, parse_rfc3339_ms};
+use blok_engine::releases::Releases;
 use blok_engine::{Clock, EngineBuilder, SqlGateway, SystemClock};
+use blok_logs::parse_ndjson_line;
 use blok_server::BlokServerBuilder;
 use blok_server::studio_api::apart::Apart;
-use blok_server::studio_api::gate::{Gate, Grant, OpensProjects, Panel, ProjectStudio};
+use blok_server::studio_api::fleet::Fleet;
+use blok_server::studio_api::gate::{Gate, Grant, OpensProjects, Panel, PanelLine, ProjectStudio};
+use blok_server::studio_api::observability::Backends;
+use blok_server::studio_api::run_numbers::RunNumbers;
 use blok_server::studio_api::v1::streams::Streams;
-use blok_server::studio_api::{WorkflowSource, WorkflowSources};
 use blok_store_sql::{JournalSeal, SqlStore};
 use serde_json::Value;
 
 use super::dev::shutdown_signal;
+use super::obs::backend::line_row;
+use super::studio_published::Published;
+use crate::connection_store::looked::LookedAt;
+use crate::project::ConnectionStoreKind;
 
 /// What this service and the panel both know.
 const SECRET: &str = "BLOK_STUDIO_TICKETS_SECRET";
@@ -76,64 +83,6 @@ fn refused(code: &str, message: String) -> BlokError {
     BlokError::new(code, message, "studio.serve", ErrorCategory::Configuration)
 }
 
-/// What the last release of a project had.
-#[derive(Default)]
-struct Published {
-    release: Option<i64>,
-    workflows: Vec<(String, Workflow)>,
-    sources: WorkflowSources,
-    contracts: Vec<NodeContract>,
-}
-
-impl Published {
-    async fn read(releases: &Releases) -> Result<Self, BlokError> {
-        let mut read = Self::default();
-        let Some((number, parts)) = releases.last().await? else {
-            return Ok(read);
-        };
-        read.release = Some(number);
-        for (kept, mut body) in parts {
-            match kept.kind {
-                PartKind::Workflow => read.workflow(kept, &mut body),
-                PartKind::Node => {
-                    let contract = serde_json::from_value(body["contract"].take());
-                    read.contracts.extend(contract.ok());
-                }
-                PartKind::File => {}
-            }
-        }
-        Ok(read)
-    }
-
-    /// One a newer BLOK wrote, with something this one does not know, is left out.
-    fn workflow(&mut self, kept: Kept, body: &mut Value) {
-        let Ok(workflow) = serde_json::from_value(body["definition"].take()) else {
-            eprintln!("[blok-studio] a workflow was left out: this BLOK does not read it");
-            return;
-        };
-        if let Some(source) = source_of(&kept.about, body) {
-            self.sources.insert(kept.id.clone(), source);
-        }
-        self.workflows.push((kept.id, workflow));
-    }
-}
-
-/// The file a workflow was read from, when the release says it.
-fn source_of(about: &Value, body: &mut Value) -> Option<WorkflowSource> {
-    let text = body["text"].as_str().unwrap_or_default();
-    Some(WorkflowSource {
-        file: about["file"].as_str()?.to_owned(),
-        language: match about["language"].as_str()? {
-            "rust" => "rust",
-            "typescript" => "typescript",
-            _ => "json",
-        },
-        hash: super::migrate::checksum(text),
-        lines: serde_json::from_value(body["lines"].take()).unwrap_or_default(),
-        added: serde_json::from_value(body["added"].take()).unwrap_or_default(),
-    })
-}
-
 /// The app's key and its older ones. A key that is none leaves the values of the runs closed, and
 /// the rest of the Studio open.
 fn seal_of(keys: &[String]) -> Option<JournalSeal> {
@@ -143,6 +92,29 @@ fn seal_of(keys: &[String]) -> Option<JournalSeal> {
         eprintln!("[blok-studio] the panel gave a journal key that is not one");
     }
     seal.ok()
+}
+
+/// The app's numbers, counted from the runs in its database.
+fn numbers(published: &Published, grant: &Grant, sql: &Arc<dyn SqlGateway>) -> RunNumbers {
+    let name = published.name().unwrap_or(&grant.name);
+    RunNumbers::new(Arc::clone(sql), name, published.every_run_for_ms())
+}
+
+/// Its connections, when both the panel and the release say theirs: with one alone, some that are
+/// there would look missing.
+fn connections(
+    published: &Published,
+    grant: &Grant,
+    sql: &Arc<dyn SqlGateway>,
+) -> Option<LookedAt> {
+    let config = published.connections()?;
+    // Those of another server are neither in the environment nor in the database.
+    if config.store == Some(ConnectionStoreKind::Cloud) {
+        return None;
+    }
+    let given = grant.connections.clone()?;
+    let sql = Arc::clone(sql);
+    Some(LookedAt::new(config, given, &published.lock, sql))
 }
 
 #[async_trait::async_trait]
@@ -162,6 +134,9 @@ impl OpensProjects for Projects {
         let published = Published::read(&releases).await?;
         let mut engine = EngineBuilder::new()
             .only_to_show(published.contracts.clone())
+            .redact_keys(published.hidden())
+            .budgets(published.budgets())
+            .ai(published.ai())
             .sql(Arc::clone(&sql))
             .journal(Arc::clone(&store) as _)
             .trace_store(Arc::clone(&store) as _)
@@ -174,8 +149,16 @@ impl OpensProjects for Projects {
             BlokError::unexpected(format!("{count} problems in the last release"), "studio")
         })?;
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+        let asks = Arc::clone(&store) as _;
+        let fleet = Fleet::new(asks, Arc::clone(&clock), None, published.keeps());
         let apart = Apart::new(Arc::clone(&store) as _, clock, grant.url.clone(), false);
-        let server = BlokServerBuilder::new(Arc::new(engine), published.workflows, shapes)
+        let own = Backends {
+            runs: Some(Arc::new(numbers(&published, grant, &sql))),
+            alerts: published.alerts().then(|| Arc::clone(&store) as _),
+            ..Backends::default()
+        };
+        let connections = connections(&published, grant, &sql);
+        let mut server = BlokServerBuilder::new(Arc::new(engine), published.workflows, shapes)
             .app_name(&grant.name)
             .contracts(published.contracts)
             .workflow_sources(published.sources)
@@ -189,12 +172,31 @@ impl OpensProjects for Projects {
             })
             .studio_access(Arc::clone(&store) as _)
             .releases(Arc::clone(&releases))
-            .build_studio_behind(&self.panel, apart)?;
+            .dashboards(published.dashboards)
+            .observability(own)
+            .fleet(fleet);
+        if let Some(connections) = connections {
+            server = server.connections(Arc::new(connections));
+        }
+        let server = server.build_studio_behind(&self.panel, apart)?;
         Ok(ProjectStudio {
             server,
             record: store,
             releases,
             release: published.release,
         })
+    }
+
+    fn line(&self, line: &PanelLine) -> Value {
+        let at = parse_rfc3339_ms(&line.at).ok();
+        let at = at.and_then(|at| i64::try_from(at).ok()).unwrap_or_default();
+        let mut read = parse_ndjson_line(&line.text, at.saturating_mul(1_000_000));
+        if read.replica.is_empty() {
+            read.replica.clone_from(&line.replica);
+        }
+        if read.level.is_empty() {
+            "info".clone_into(&mut read.level);
+        }
+        line_row(read)
     }
 }

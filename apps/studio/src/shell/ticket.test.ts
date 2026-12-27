@@ -69,6 +69,9 @@ describe("a Studio inside the panel", () => {
 		const inside = { ticketsFrom: PANEL };
 		expect(["/map", "/runs", "/queues", "/blocks", "/settings"].every((to) => hasPlace(inside, to))).toBe(true);
 		expect(["/connections", "/panels", "/panels/logs", "/blocks/templates", "/settings/languages"].some((to) => hasPlace(inside, to))).toBe(false);
+		const more = { ...inside, shows: { connections: true, panels: true } };
+		expect(["/connections", "/panels/logs"].every((to) => hasPlace(more, to))).toBe(true);
+		expect(hasPlace(more, "/blocks/templates")).toBe(false);
 		expect(hasPlace({}, "/panels") && hasPlace(undefined, "/connections")).toBe(true);
 	});
 });

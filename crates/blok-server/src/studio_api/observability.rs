@@ -22,6 +22,8 @@ use sha2::{Digest as _, Sha256};
 use crate::otlp_ingest::Taken;
 use crate::studio_api::StudioState;
 use crate::studio_api::fleet::{Fleet, Heard, Keeps, one_count, one_search, unavailable};
+use crate::studio_api::gate::PanelLines;
+use crate::studio_api::run_numbers::{NoCount, RunNumbers};
 
 /// The lines a log search returns when not told.
 const LOG_LIMIT: usize = 200;
@@ -90,6 +92,8 @@ pub trait LogsBackend: Send + Sync {
 #[derive(Clone, Default)]
 pub struct Backends {
     pub metrics: Option<Arc<dyn MetricsBackend>>,
+    /// The numbers of the runs, from the database: asked first, and for the runs alone.
+    pub runs: Option<Arc<RunNumbers>>,
     pub logs: Option<Arc<dyn LogsBackend>>,
     /// The alerts BLOK evaluates and their silences.
     pub alerts: Option<Arc<dyn AlertStore>>,
@@ -99,6 +103,7 @@ impl std::fmt::Debug for Backends {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Backends")
             .field("metrics", &self.metrics.is_some())
+            .field("runs", &self.runs.is_some())
             .field("logs", &self.logs.is_some())
             .field("alerts", &self.alerts.is_some())
             .finish()
@@ -127,12 +132,12 @@ impl IntoResponse for Answer {
     }
 }
 
-fn error(status: StatusCode, kind: &str, message: &str) -> Response {
+pub(crate) fn error(status: StatusCode, kind: &str, message: &str) -> Response {
     let body = json!({ "status": "error", "errorType": kind, "error": message });
     (status, Json(body)).into_response()
 }
 
-fn disabled(module: &str) -> Response {
+pub(crate) fn disabled(module: &str) -> Response {
     let message =
         format!("This server keeps no {module}: run `blokctl obs add {module} --backend blok`.");
     error(StatusCode::NOT_FOUND, "no_backend", &message)
@@ -219,6 +224,9 @@ async fn elsewhere(
 /// `query` over this process's series and those of every other, as one store would answer it.
 async fn metrics(state: &StudioState, params: &Params, when: When) -> Response {
     let query = params.get("query").cloned().unwrap_or_default();
+    if let Some(answer) = of_runs(state, &query, when).await {
+        return answer;
+    }
     let own = state.observability.metrics.clone();
     let Some((fleet, others)) = elsewhere(state, |keeps| keeps.metrics).await else {
         let Some(own) = own else {
@@ -250,6 +258,24 @@ async fn metrics(state: &StudioState, params: &Params, when: When) -> Response {
         Ok(Ok(result)) => heard.over(serde_json::from_str(&result.to_json()).unwrap_or_default()),
         Ok(Err(err)) => refused(&err).into_response(),
         Err(_) => failed(),
+    }
+}
+
+/// The answer counted from the runs in the database, where they are read and are all it asks for.
+async fn of_runs(state: &StudioState, query: &str, when: When) -> Option<Response> {
+    let runs = state.observability.runs.as_ref()?;
+    match runs.answer(query, when, now_ms(state)).await {
+        Ok(counted) => counted.map(|counted| Json(counted.into_json()).into_response()),
+        Err(NoCount::Query(err)) => Some(refused(&err).into_response()),
+        Err(NoCount::Database(err)) => {
+            eprintln!("[blok-studio] the runs were not counted: {}", err.code);
+            let message = "The app's database did not answer.";
+            Some(error(
+                StatusCode::BAD_GATEWAY,
+                "database_unavailable",
+                message,
+            ))
+        }
     }
 }
 
@@ -354,11 +380,18 @@ fn log_search(params: &Params, (default, max): (usize, usize)) -> Result<LogSear
     })
 }
 
-async fn search_logs(State(state): State<StudioState>, Query(params): Query<Params>) -> Response {
+async fn search_logs(
+    State(state): State<StudioState>,
+    kept: Option<Extension<PanelLines>>,
+    Query(params): Query<Params>,
+) -> Response {
     let search = match log_search(&params, (LOG_LIMIT, LOG_MAX)) {
         Ok(search) => search,
         Err(why) => return bad_data(&why),
     };
+    if let Some(Extension(panel)) = kept {
+        return panel.search(&search, now_ms(&state)).await;
+    }
     let limit = search.limit;
     let asked: Vec<_> = params
         .iter()
@@ -408,11 +441,18 @@ fn log_count(params: &Params) -> Result<LogCount, String> {
 
 /// `GET /__blok/api/logs/count`: lines, or the sum of a number in them, by a field or label and
 /// by time step, in the shapes of the metrics queries.
-async fn count_logs(State(state): State<StudioState>, Query(params): Query<Params>) -> Response {
+async fn count_logs(
+    State(state): State<StudioState>,
+    kept: Option<Extension<PanelLines>>,
+    Query(params): Query<Params>,
+) -> Response {
     let mut count = match log_count(&params) {
         Ok(count) => count,
         Err(why) => return bad_data(&why),
     };
+    if let Some(Extension(panel)) = kept {
+        return panel.count(&count, now_ms(&state)).await;
+    }
     let (limit, by) = (count.search.limit, count.by.clone());
     if elsewhere(&state, |keeps| keeps.logs).await.is_none() {
         let mine = move |logs: Arc<dyn LogsBackend>| logs.count(&count);

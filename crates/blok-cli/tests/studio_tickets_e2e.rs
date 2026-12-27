@@ -133,7 +133,10 @@ impl App {
             .current_dir(&self.dir)
             .args(["serve", "--workers"])
             .env("DATABASE_URL", &self.dsn)
-            .env("BLOK_JOURNAL_KEY", &self.key);
+            // Every app of every test here is on one Postgres server, which takes 100.
+            .env("BLOK_DB_POOL_MAX", "2")
+            .env("BLOK_JOURNAL_KEY", &self.key)
+            .env("BLOK_SECRETS_KEY", &self.key);
         self.process = Some(start(&mut command, &self.dir.join("log")).await);
         let releases = format!(
             "SELECT COUNT(*) AS n FROM blok_releases WHERE number > {before} OR number < 0"
@@ -183,6 +186,36 @@ impl App {
 #[derive(Clone, Default)]
 struct Tickets(Arc<Mutex<BTreeMap<String, Value>>>);
 
+/// What reads the shop's log lines, for as long as the panel says.
+const PASS: &str = "what-ana-reads-lines-by";
+
+/// The panel's log store: one error line of the shop, whatever is asked.
+async fn logs(headers: HeaderMap, Json(ask): Json<Value>) -> (StatusCode, Json<Value>) {
+    assert_eq!(headers["authorization"], format!("Bearer {SECRET}"));
+    if ask["pass"] != PASS || ask["project_id"] != "p_shop" {
+        let no = json!({ "error": "invalid_pass" });
+        return (StatusCode::FORBIDDEN, Json(no));
+    }
+    assert_eq!((&ask["q"], &ask["limit"]), (&json!("card"), &json!(1000)));
+    assert_eq!(ask["levels"], json!(["error"]));
+    let (from, to) = (ask["from"].as_str(), ask["to"].as_str());
+    assert!(from < to && to.is_some_and(|to| to.ends_with('Z')), "{ask}");
+    let text = json!({ "level": "error", "message": "card refused", "run_id": "r1", "cents": 990 });
+    let line = json!({ "at": "2026-12-27T12:00:00.5Z", "stream": "stderr",
+        "text": text.to_string(), "replica": "shop-1" });
+    let lines = json!({ "kept": true, "lines": [line], "more": true });
+    (StatusCode::OK, Json(lines))
+}
+
+async fn count_logs(Json(ask): Json<Value>) -> Json<Value> {
+    assert_eq!(
+        (&ask["by"], &ask["step_seconds"]),
+        (&json!("level"), &json!(60))
+    );
+    let counts = json!([{ "at": "2026-12-27T12:01:00Z", "level": "error", "lines": 3 }]);
+    Json(json!({ "kept": true, "counts": counts }))
+}
+
 async fn redeem(
     State(tickets): State<Tickets>,
     headers: HeaderMap,
@@ -224,7 +257,10 @@ impl Cloud {
         let tickets = Tickets::default();
         let door = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let panel = format!("http://{}", door.local_addr().unwrap());
-        let router = Router::new().route("/v1/studio/redeem", post(redeem));
+        let router = Router::new()
+            .route("/v1/studio/redeem", post(redeem))
+            .route("/v1/studio/logs", post(logs))
+            .route("/v1/studio/logs/count", post(count_logs));
         let router = router.with_state(tickets.clone());
         tokio::spawn(async move { axum::serve(door, router).await });
         let dir = std::env::temp_dir().join(format!("studio_{}", &random_hex().unwrap()[..12]));
@@ -673,4 +709,144 @@ async fn nothing_that_opens_a_project_is_told() {
     assert!(log.contains("p_shop did not open"), "{log}");
     drop(other);
     cloud.done().await;
+}
+
+/// Gives the shop connections, a dashboard and names to hide, and publishes it again.
+async fn dressed(shop: &mut App) {
+    let account = json!({ "client": "google-app", "authorizeUrl": "https://accounts.example.com/a",
+        "tokenUrl": "https://accounts.example.com/t", "scopes": ["mail"] });
+    let manifest = json!({ "name": "corner-shop", "version": "1.0.0", "runtimes": {},
+        "redact": ["order"], "connections": { "store": "db", "accounts": { "gmail": account } } });
+    write(&shop.dir.join("blok.json"), &manifest);
+    let board = json!({ "version": 1, "title": "Sales", "panels": [] });
+    write(&shop.dir.join("dashboards/sales.json"), &board);
+    write(
+        &shop.dir.join("stripe.json"),
+        &json!({ "apiKey": "nobody-reads-this" }),
+    );
+    let mut rotate = Command::new(BIN);
+    let rotated = rotate
+        .current_dir(&shop.dir)
+        .args(["connection", "rotate", "stripe", "--from", "stripe.json"])
+        .args(["--by", "ana", "--db", &shop.dsn])
+        .env("BLOK_SECRETS_KEY", &shop.key)
+        .output()
+        .unwrap();
+    assert!(rotated.status.success(), "{rotated:?}");
+    shop.publish("pay-p_shop").await;
+}
+
+async fn shows_the_connections(cloud: &Cloud, cookie: &str) {
+    let api = "/p_shop/__blok/api/v1";
+    let (_, about) = cloud.get(api, cookie).await;
+    let shows = json!({ "connections": true, "panels": true });
+    assert_eq!(about["shows"], shows, "{}", cloud.log());
+    let (status, found) = cloud.get(&format!("{api}/connections"), cookie).await;
+    assert_eq!(status, 200, "{found}");
+    assert_eq!(found["can"], json!({ "write": false, "connect": false }));
+    let rows = found["connections"].as_array().unwrap();
+    let of = |name: &str| rows.iter().find(|row| row["name"] == name).unwrap();
+    assert_eq!(of("resend")["source"], "env");
+    assert_eq!(of("resend")["asks"][0]["name"], "apiKey");
+    let stripe = of("stripe");
+    assert_eq!(
+        (&stripe["state"], &stripe["version"]),
+        (&json!("ok"), &json!(1))
+    );
+    assert_eq!(of("gmail")["state"], "not_connected");
+    assert_eq!(rows.len(), 3, "{found}");
+    let versions = format!("{api}/connections/stripe/versions");
+    let (_, versions) = cloud.get(&versions, cookie).await;
+    assert_eq!(versions["versions"][0]["createdBy"], "ana", "{versions}");
+    assert!(!format!("{found}{versions}").contains("nobody-reads-this"));
+    let value = json!({ "fields": { "apiKey": "another" } });
+    let put = format!("{api}/connections/stripe");
+    assert_eq!(
+        cloud.ask(Method::PUT, &put, cookie, &value).await.0,
+        403,
+        "nobody edits from a panel"
+    );
+}
+
+async fn shows_the_panels(cloud: &Cloud, shop: &App, cookie: &str) {
+    let api = "/p_shop/__blok/api";
+    let (_, boards) = cloud.get(&format!("{api}/dashboards"), cookie).await;
+    assert_eq!(boards["dashboards"][0]["name"], "sales", "{boards}");
+    let (status, board) = cloud.get(&format!("{api}/dashboards/sales"), cookie).await;
+    assert_eq!((status, &board["title"]), (200, &json!("Sales")));
+    let run = shop.run("numbered").await;
+    let sum = "sum(increase(blok_workflow_runs_total%7Bservice=%22corner-shop%22%7D%5B1h%5D))";
+    let ask = format!("{api}/metrics/query?query={sum}");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        // One run, once: what waits for its event has not ended.
+        let (status, found) = cloud.get(&ask, cookie).await;
+        assert_eq!(status, 200, "{found}\n{}", cloud.log());
+        let value = found["data"]["result"][0]["value"][1].as_str();
+        if value.and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) > 0.0 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{found}");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    let (_, seen) = cloud.get(&format!("{api}/v1/runs/{run}"), cookie).await;
+    assert!(!seen.to_string().contains("numbered"), "{seen}");
+}
+
+async fn shows_the_lines(cloud: &Cloud, shop: &App, cookie: &str) {
+    let ask = "/p_shop/__blok/api/logs/search?q=card&level=error&limit=9000";
+    let (status, found) = cloud.get(ask, cookie).await;
+    assert_eq!(status, 200, "{found}\n{}", cloud.log());
+    let line = &found["lines"][0];
+    assert_eq!(
+        (&line["message"], &line["level"], &line["run_id"]),
+        (&json!("card refused"), &json!("error"), &json!("r1"))
+    );
+    assert_eq!(found["more"], true);
+    let ask_count = "/p_shop/__blok/api/logs/count?by=level&step=60";
+    let (_, counted) = cloud.get(ask_count, cookie).await;
+    let points = &counted["data"]["result"][0]["values"];
+    assert_eq!(*points, json!([[1_798_372_860, "3"]]), "{counted}");
+
+    let viewer = with_lines(cloud, shop, &["see"], PASS).await;
+    assert_eq!(cloud.get(ask, &viewer).await.0, 403, "lines hold values");
+    assert_eq!(cloud.get(ask_count, &viewer).await.0, 200);
+    let ended = with_lines(cloud, shop, EVERYTHING, "an-ended-pass").await;
+    let (status, said) = cloud.get(ask, &ended).await;
+    assert_eq!(
+        (status, &said["errorType"]),
+        (502, &json!("logs_unavailable"))
+    );
+}
+
+async fn with_lines(cloud: &Cloud, shop: &App, can: &[&str], pass: &str) -> String {
+    let ticket = cloud.ticket(shop, can, |gives| {
+        gives["connections"] = json!([{ "name": "resend", "fields": ["apiKey"] }]);
+        gives["logs"] = json!({ "pass": pass });
+    });
+    let (status, said, cookie) = cloud.enter(shop.id, &ticket).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{said}\n{}", cloud.log());
+    cookie
+}
+
+/// BLOK-558.
+#[tokio::test(flavor = "multi_thread")]
+async fn it_shows_what_the_panel_and_the_release_say_of_the_app() {
+    for mut cloud in Cloud::each().await {
+        dressed(&mut cloud.apps[0]).await;
+        let shop = &cloud.apps[0];
+        let cookie = with_lines(&cloud, shop, EVERYTHING, PASS).await;
+        shows_the_connections(&cloud, &cookie).await;
+        shows_the_panels(&cloud, shop, &cookie).await;
+        shows_the_lines(&cloud, shop, &cookie).await;
+
+        // A panel from before all this.
+        let older = cloud.somebody(shop, EVERYTHING).await;
+        let (_, about) = cloud.get("/p_shop/__blok/api/v1", &older).await;
+        let shows = json!({ "connections": false, "panels": true });
+        assert_eq!(about["shows"], shows);
+        let (status, said) = cloud.get("/p_shop/__blok/api/logs/search", &older).await;
+        assert_eq!((status, &said["errorType"]), (404, &json!("no_backend")));
+        cloud.done().await;
+    }
 }

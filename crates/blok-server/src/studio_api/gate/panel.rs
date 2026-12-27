@@ -1,6 +1,7 @@
 //! The panel that knows who may see what (BLOK-547): it trades a ticket, server to server, for what
 //! opens one project.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use axum::http::StatusCode;
@@ -8,13 +9,16 @@ use blok_domain::{BlokError, ErrorCategory, parse_rfc3339_ms};
 use blok_engine::studio_access::Permission;
 use reqwest::Url;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::with_extra_roots;
 
 const PATIENCE: Duration = Duration::from_secs(10);
 /// A trade is a few names and keys; more is not the panel.
-const ANSWER_MAX: usize = 64 * 1024;
+const ANSWER_MAX: usize = 256 * 1024;
+/// A page of log lines.
+const LINES_MAX: usize = 16 * 1024 * 1024;
 /// Shorter, and somebody could guess it.
 const SECRET_MIN: usize = 32;
 
@@ -46,6 +50,11 @@ pub struct Grant {
     pub database_url: String,
     /// The app's journal key, then the ones that only open older runs.
     pub journal_keys: Vec<String>,
+    /// The connections the panel gives the app, each with the names of its fields and no value;
+    /// `None` when the panel does not say.
+    pub connections: Option<BTreeMap<String, Vec<String>>>,
+    /// What this person reads the app's log lines by, where the panel keeps them.
+    pub logs: Option<String>,
     pub ends_at_ms: u64,
 }
 
@@ -56,6 +65,16 @@ impl std::fmt::Debug for Grant {
             .field("can", &self.can)
             .finish_non_exhaustive()
     }
+}
+
+/// Why the panel gave no log lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NoLines {
+    /// The pass ended, or the person may no longer see the project.
+    Pass,
+    /// What keeps the lines did not answer the panel.
+    Store,
+    Panel,
 }
 
 /// Why a ticket opened nothing.
@@ -79,7 +98,23 @@ struct Traded {
     database_url: String,
     #[serde(default)]
     journal_keys: Vec<String>,
+    #[serde(default)]
+    connections: Option<Vec<TradedConnection>>,
+    #[serde(default)]
+    logs: Option<TradedLogs>,
     ends_at: String,
+}
+
+#[derive(Deserialize)]
+struct TradedConnection {
+    name: String,
+    #[serde(default)]
+    fields: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct TradedLogs {
+    pass: String,
 }
 
 #[derive(Deserialize)]
@@ -141,7 +176,7 @@ impl Panel {
         let answer = ask.bearer_auth(&self.secret).send().await;
         let answer = answer.map_err(|_| NoGrant::Panel)?;
         let status = answer.status();
-        let body = read(answer).await.ok_or(NoGrant::Panel)?;
+        let body = read(answer, ANSWER_MAX).await.ok_or(NoGrant::Panel)?;
         match status {
             StatusCode::OK => granted(&body, project).ok_or(NoGrant::Panel),
             StatusCode::UNAUTHORIZED => Err(NoGrant::Service),
@@ -154,12 +189,31 @@ impl Panel {
             _ => Err(NoGrant::Panel),
         }
     }
+
+    /// What the panel answers about an app's log lines at `/v1/studio/<path>`.
+    pub(super) async fn logs<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        ask: &Value,
+    ) -> Result<T, NoLines> {
+        let url = self.redeem.join(path).map_err(|_| NoLines::Panel)?;
+        let ask = self.http.post(url).json(ask).bearer_auth(&self.secret);
+        let answer = ask.send().await.map_err(|_| NoLines::Panel)?;
+        let status = answer.status();
+        let body = read(answer, LINES_MAX).await.ok_or(NoLines::Panel)?;
+        match status {
+            StatusCode::OK => serde_json::from_slice(&body).map_err(|_| NoLines::Panel),
+            StatusCode::FORBIDDEN => Err(NoLines::Pass),
+            StatusCode::CONFLICT => Err(NoLines::Store),
+            _ => Err(NoLines::Panel),
+        }
+    }
 }
 
-async fn read(mut answer: reqwest::Response) -> Option<Vec<u8>> {
+async fn read(mut answer: reqwest::Response, most: usize) -> Option<Vec<u8>> {
     let mut body = Vec::new();
     while let Some(chunk) = answer.chunk().await.ok()? {
-        if body.len() + chunk.len() > ANSWER_MAX {
+        if body.len() + chunk.len() > most {
             return None;
         }
         body.extend_from_slice(&chunk);
@@ -200,6 +254,11 @@ fn granted(body: &[u8], project: &str) -> Option<Grant> {
         can,
         database_url: traded.database_url,
         journal_keys: traded.journal_keys,
+        connections: traded.connections.map(|all| {
+            let named = all.into_iter().map(|one| (one.name, one.fields));
+            named.collect()
+        }),
+        logs: traded.logs.map(|logs| logs.pass),
         ends_at_ms: parse_rfc3339_ms(&traded.ends_at).ok()?,
     })
 }
@@ -252,6 +311,8 @@ mod tests {
             "can": ["operate", "see", "edit", "fly"],
             "database_url": "postgres://the-address",
             "journal_keys": ["a-key"],
+            "connections": [{ "name": "stripe", "fields": ["apiKey"] }],
+            "logs": { "pass": "a-pass" },
             "ends_at": "2026-12-27T12:10:00.000Z",
         });
         change(&mut body);
@@ -267,10 +328,18 @@ mod tests {
         assert!(trade(|body| body["project"]["id"] = json!("p_2")).is_none());
         assert!(trade(|body| body["can"] = json!(["operate"])).is_none());
         assert!(trade(|body| body["ends_at"] = json!("soon")).is_none());
+        assert_eq!(grant.connections.as_ref().unwrap()["stripe"], ["apiKey"]);
+        assert_eq!(grant.logs.as_deref(), Some("a-pass"));
         let shown = format!("{grant:?}");
-        assert!(
-            !shown.contains("the-address") && !shown.contains("a-key"),
-            "{shown}"
-        );
+        for secret in ["the-address", "a-key", "a-pass"] {
+            assert!(!shown.contains(secret), "{shown}");
+        }
+        // A panel from before it said these.
+        let older = trade(|body| {
+            let body = body.as_object_mut().unwrap();
+            body.retain(|key, _| key != "connections" && key != "logs");
+        });
+        let older = older.unwrap();
+        assert!(older.connections.is_none() && older.logs.is_none());
     }
 }

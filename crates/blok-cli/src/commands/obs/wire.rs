@@ -61,6 +61,7 @@ impl Stores {
     pub fn backends(&self, alerts: Option<Arc<dyn AlertStore>>) -> Backends {
         Backends {
             metrics: self.metrics.clone().map(|m| m as Arc<dyn MetricsBackend>),
+            runs: None,
             logs: self.logs.clone().map(|l| l as Arc<dyn LogsBackend>),
             alerts,
         }

@@ -14,6 +14,7 @@ pub mod observability;
 pub mod plans;
 pub mod queues;
 mod run_filter;
+pub mod run_numbers;
 pub mod runs;
 pub mod runtimes;
 pub mod screens;
@@ -25,7 +26,6 @@ pub mod trace_view;
 pub mod v1;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use axum::Router;
@@ -85,8 +85,8 @@ pub struct StudioState {
     pub contracts: Arc<Vec<NodeContract>>,
     /// Studio's own pages.
     pub screens: screens::Screens,
-    /// The app's `dashboards/` folder, served read-only at `/__blok/api/dashboards`.
-    pub dashboards_dir: Option<PathBuf>,
+    /// The app's `dashboards/`, served read-only at `/__blok/api/dashboards`.
+    pub dashboards: Option<dashboards::Dashboards>,
     /// Says when the process is closing, so a live view ends instead of holding it open.
     pub realtime_hub: Arc<crate::realtime::RealtimeHub>,
     /// The file each workflow was read from, by workflow id.

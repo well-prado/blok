@@ -13,7 +13,8 @@ export interface Asked {
 	about: string | null;
 	optional: boolean;
 	secret: boolean;
-	given: boolean;
+	/** Null when this Studio cannot know. */
+	given: boolean | null;
 }
 
 export interface Connection {

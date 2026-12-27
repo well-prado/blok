@@ -80,6 +80,7 @@ fn app(workflows: Vec<(String, Workflow)>, logs: &Arc<Kept>, metrics: &Arc<Kept>
         .trace_store(Arc::new(MemoryStore::new()) as Arc<dyn TraceStore>)
         .observability(Backends {
             metrics: Some(Arc::clone(metrics) as Arc<dyn MetricsBackend>),
+            runs: None,
             logs: Some(Arc::clone(logs) as Arc<dyn LogsBackend>),
             alerts: None,
         })

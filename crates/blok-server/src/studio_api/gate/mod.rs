@@ -3,6 +3,7 @@
 //! to a person who may see it. A session reaches the one project its ticket was of; what it may do
 //! there, the guard of the Studio's API holds as it does for a key.
 
+mod lines;
 mod panel;
 mod sessions;
 
@@ -23,6 +24,8 @@ use serde::Deserialize;
 use serde_json::json;
 use tower::ServiceExt as _;
 
+pub use self::lines::PanelLine;
+pub(crate) use self::lines::PanelLines;
 use self::panel::NoGrant;
 pub use self::panel::{Grant, Panel};
 pub use self::sessions::{OpensProjects, ProjectStudio};
@@ -40,7 +43,7 @@ const ANSWER_POLICY: &str = "default-src 'none'; frame-ancestors 'none'; sandbox
 
 /// The door of every project's Studio.
 pub struct Gate {
-    panel: Panel,
+    panel: Arc<Panel>,
     screens: Screens,
     policy: HeaderValue,
     clock: Arc<dyn Clock>,
@@ -65,7 +68,7 @@ impl Gate {
         let policy = framed_by(panel.origin())
             .map_err(|_| BlokError::unexpected("The panel's address is no header.", "studio"))?;
         Ok(Arc::new(Self {
-            panel,
+            panel: Arc::new(panel),
             screens,
             policy,
             clock,
@@ -134,7 +137,10 @@ async fn route(gate: &Arc<Gate>, req: Request) -> Response {
         };
     }
     match gate.session(project, req.headers()) {
-        Some(session) => inside(&session, rest, req, gate.clock.now_ms()).await,
+        Some(session) => {
+            let lines = gate.lines(&session, project);
+            inside(&session, lines, rest, req, gate.clock.now_ms()).await
+        }
         None if rest == API && req.method() == Method::GET => {
             let panel = gate.panel.origin();
             let first =
@@ -172,6 +178,16 @@ impl Gate {
     fn session(&self, project: &str, headers: &HeaderMap) -> Option<Arc<Session>> {
         let kept = kept_as(project, headers)?;
         self.sessions.of(&kept, self.clock.now_ms())
+    }
+
+    /// The app's log lines for whoever `session` is of, where the panel keeps them.
+    fn lines(&self, session: &Session, project: &str) -> Option<PanelLines> {
+        Some(PanelLines {
+            pass: session.logs.clone()?,
+            panel: Arc::clone(&self.panel),
+            opener: Arc::clone(&self.sessions.opener),
+            project: project.to_owned(),
+        })
     }
 
     async fn sign_in(&self, project: &str, req: Request) -> Response {
@@ -234,6 +250,7 @@ impl Gate {
         let session = Session {
             project,
             caller,
+            logs: grant.logs.map(Into::into),
             ends_at_ms: grant.ends_at_ms,
         };
         let kept = hash_of([grant.project.as_str(), &id]);
@@ -269,7 +286,13 @@ async fn came_in(studio: &ProjectStudio, caller: &Caller, now_ms: u64) -> Result
 
 /// The request as the project's own Studio gets it: without the project's id, and with nothing of
 /// what signs in here.
-async fn inside(session: &Arc<Session>, rest: &str, req: Request, now_ms: u64) -> Response {
+async fn inside(
+    session: &Arc<Session>,
+    lines: Option<PanelLines>,
+    rest: &str,
+    req: Request,
+    now_ms: u64,
+) -> Response {
     let (mut parts, body) = req.into_parts();
     let path = match parts.uri.query() {
         Some(query) => format!("{rest}?{query}"),
@@ -289,6 +312,9 @@ async fn inside(session: &Arc<Session>, rest: &str, req: Request, now_ms: u64) -
         .remove(HeaderName::from_static("x-blok-studio-key"));
     *inner.headers_mut() = parts.headers;
     // Fresh extensions: only here is a caller given.
+    if let Some(lines) = lines {
+        inner.extensions_mut().insert(lines);
+    }
     if let Some(peer) = peer {
         inner.extensions_mut().insert(peer);
     }

@@ -57,7 +57,7 @@ const READ: &str = "SELECT i.change, i.about, p.body FROM blok_release_items i
 pub enum PartKind {
     Workflow,
     Node,
-    /// A file of the project with no body kept: only that it changed.
+    /// Another file of the project: that it changed and, of the few that are read, its text.
     File,
 }
 
@@ -86,7 +86,7 @@ pub struct Part {
     /// What a list needs of it, small: its file, its language, the hash of its code. It changed
     /// when this did.
     pub about: Value,
-    /// What is read of it alone; `None` for a file.
+    /// What is read of it alone; `None` for most files.
     pub body: Option<Value>,
 }
 
@@ -270,7 +270,7 @@ impl Releases {
         Ok(last.first().and_then(|row| cell(row, "number")))
     }
 
-    /// The project as its last release had it, each thing with its body (null for a file); `None`
+    /// The project as its last release had it, each thing with its body (null where none is kept); `None`
     /// before the first release.
     pub async fn last(&self) -> Result<Option<(i64, Vec<(Kept, Value)>)>, BlokError> {
         let Some(number) = self.newest().await? else {

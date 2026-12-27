@@ -9,8 +9,10 @@ use axum::Router;
 use blok_domain::BlokError;
 use blok_engine::releases::Releases;
 use blok_engine::studio_access::StudioAccess;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use super::lines::PanelLine;
 use super::panel::Grant;
 use crate::BlokServer;
 use crate::studio_api::access::Caller;
@@ -47,6 +49,8 @@ impl std::fmt::Debug for ProjectStudio {
 #[async_trait::async_trait]
 pub trait OpensProjects: Send + Sync {
     async fn open(&self, grant: &Grant) -> Result<ProjectStudio, BlokError>;
+    /// A log line the panel kept, as `/logs/search` gives one.
+    fn line(&self, line: &PanelLine) -> Value;
 }
 
 /// A project somebody looks at. Its connections close with the last session that holds it.
@@ -58,6 +62,8 @@ pub(super) struct Project {
 pub(super) struct Session {
     pub project: Arc<Project>,
     pub caller: Caller,
+    /// What the panel gives this person the app's log lines by.
+    pub logs: Option<Arc<str>>,
     pub ends_at_ms: u64,
 }
 
@@ -66,7 +72,7 @@ type Shared<T> = Mutex<BTreeMap<String, T>>;
 type Seat = Arc<tokio::sync::Mutex<Weak<Project>>>;
 
 pub(super) struct Sessions {
-    opener: Arc<dyn OpensProjects>,
+    pub(super) opener: Arc<dyn OpensProjects>,
     /// By the hash of the session's id with its project's.
     open: Shared<Arc<Session>>,
     projects: Shared<Seat>,
@@ -134,7 +140,9 @@ impl Sessions {
             app,
             &grant.database_url,
         ];
-        let key = hash_of(what.into_iter().chain(keys));
+        let connections = json!(grant.connections).to_string();
+        let what = what.into_iter().chain([connections.as_str()]);
+        let key = hash_of(what.chain(keys));
         let seat = {
             let mut projects = hold(&self.projects);
             projects.retain(|_, seat| !is_empty(seat));
