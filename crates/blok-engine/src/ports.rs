@@ -1483,6 +1483,11 @@ pub trait StudioMetadataStore: Send + Sync {
     async fn get(&self, namespace: &str, key: &str) -> Result<Option<MetadataRecord>, BlokError>;
     async fn list(&self, namespace: &str) -> Result<Vec<MetadataRecord>, BlokError>;
     async fn delete(&self, namespace: &str, key: &str) -> Result<bool, BlokError>;
+    /// A number that changes each time a workflow is paused or resumed on any replica, or `None`
+    /// while this process cannot be sure to hear of it.
+    fn pauses_heard(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// The code of a `ctx.sql` list whose statement touched other than its `expect`ed rows: the whole

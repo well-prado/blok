@@ -32,6 +32,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **The first request after a quiet moment no longer waits for the paused workflows (BLOK-673).** Since beta.43 a request that came more than 2 seconds
+  after the last one asked the database for them first, one round trip more. A replica now hears of a pause as it is made, so it also holds on the
+  others within milliseconds instead of 2 seconds.
+- **`bench/hardening/run.sh big` runs again (BLOK-674)**: it nested 20 workflows where BLOK takes 16, and timed requests in steps of 50 ms.
 - **Two MCP servers of one app may each have a tool with the same name (BLOK-597).** `blokctl check` refused it, though each server lists only its own.
 - **What n8n's Extract from File gives (BLOK-542):** the file's content alone, unless the step keeps the item it came with.
 

@@ -190,6 +190,10 @@ A tag could read only the start of a run, but the id people search by is often m
   call, and must not wait for a deploy. Turning a step off changes what the workflow does, so that is a field, `"off"`, and goes through Git.
 - **Each process remembers the pauses for 2 seconds.** A request reads the database at most once in that time, and none while the database rests
   (ADR 0078). If it does not answer, the last pauses read hold: an unreachable database neither pauses nor resumes anything.
+- **A replica that hears of the pauses makes no request wait (BLOK-673).** On Postgres a pause tells every replica as it commits, on the
+  `LISTEN` that `serve` already keeps. Once a replica has proved that it hears (it does so at boot, BLOK-409), it goes on with the pauses it
+  read until it hears of a change, and reads them again behind a request after those 2 seconds, in case the connection it listens on went
+  away in silence. Before this, the first request after 2 quiet seconds waited for one more round trip to the database.
 - **The trigger asks, not the engine's call.** Runs that are open, child runs and workflows called as steps must go on, and a queue must leave a job
   unclaimed instead of failing it.
 - **A resumed cron starts from now.** Its mark moves before the pause ends, so no replica finds an old tick to make up for.

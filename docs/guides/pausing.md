@@ -56,7 +56,8 @@ curl -sf -X POST http://localhost:3000/orders | grep '"id"'
 In production `blokctl serve --studio` answers at the same address, and each call sends
 `-H "authorization: Bearer $TOKEN"`, a token with the scope `blok:studio`.
 
-A pause holds on the replica you asked at once, and on the others within 2 seconds. Pausing twice keeps the first pause.
+A pause holds on the replica you asked at once, and on the others a few milliseconds later. A replica that cannot hear of it from
+the database (behind a pooler in transaction mode with no direct address) looks every 2 seconds. Pausing twice keeps the first pause.
 
 ## What each trigger does meanwhile
 

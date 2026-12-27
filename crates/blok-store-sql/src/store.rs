@@ -16,6 +16,7 @@ use sqlx_core::transaction::TransactionManager;
 
 use crate::gateway::Manager;
 use crate::kv_notes::KvNotes;
+use crate::pause_news::PauseNews;
 use crate::schema::{HOST_MIGRATIONS, HOST_SCOPE, MIGRATIONS_TABLE, Migration};
 use crate::seal::JournalSeal;
 use crate::shape::Shapes;
@@ -193,6 +194,8 @@ pub struct SqlStore {
     pub(crate) wakes: Option<Arc<WakeSender>>,
     /// What [`crate::SqlKv`] has yet to tell the other replicas.
     pub(crate) kv_notes: Arc<KvNotes>,
+    /// What this replica heard of workflows paused and resumed.
+    pub(crate) pause_news: Arc<PauseNews>,
 }
 
 impl SqlStore {
@@ -390,6 +393,7 @@ impl SqlStore {
             channels: Arc::default(),
             wakes: (is_postgres && host_max.is_some()).then(Arc::default),
             kv_notes: Arc::default(),
+            pause_news: Arc::default(),
         };
         Ok(store)
     }
@@ -413,6 +417,7 @@ impl SqlStore {
             channels: Arc::default(),
             wakes: None,
             kv_notes: Arc::default(),
+            pause_news: Arc::default(),
         }
     }
 
